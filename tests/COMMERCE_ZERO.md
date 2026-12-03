@@ -1,0 +1,4 @@
+# ADJ-COMMERCE-ZERO-01
+Independent, explicitly owner-authorized correction, outside the original60 findings and outside L15 patch.
+Use nullish defaults for the two CRM customer summary values: actual zero is authoritative; only absent summary/value uses previous fallback. No accounting, authorization, prompt or transport change.
+Run tests/commerce-zero-projection.emulator.mts with demo Firestore and all external transports denied. Seven cases (six core plus one store identity control): full reversal, pending zero, positive/partial refund, absent profile, absent amount, independent tenants. Baseline six cases:3 PASS/3 FAIL; final six core PASS plus one additional store identity PASS. Evidence records original-handler responses and complete tenant-scoped before/after state. No real providers, migration, production or browser certificate.

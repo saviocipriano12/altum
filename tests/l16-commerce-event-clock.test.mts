@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {commerceResourceClock} from '../lib/commerce-event-clock.ts';
+const stamp='2026-11-01T12:00:20Z',expected=Date.parse(stamp);
+test('Shopify signed resource updated_at is the product clock',()=>assert.deepEqual(commerceResourceClock('shopify',{updated_at:stamp},'product'),{occurredAtMs:expected,clockDomain:'commerce:shopify:absolute'}));
+test('Shopify API updatedAt represents the same resource instant',()=>assert.equal(commerceResourceClock('shopify',{updatedAt:stamp},'order').occurredAtMs,expected));
+test('Explicit timezone offset is converted without using the machine timezone',()=>assert.equal(commerceResourceClock('shopify',{updated_at:'2026-11-01T09:00:20-03:00'},'cart').occurredAtMs,expected));
+test('WooCommerce date_modified_gmt has its declared UTC meaning',()=>assert.equal(commerceResourceClock('woocommerce',{date_modified_gmt:'2026-11-01T12:00:20'},'product').occurredAtMs,expected));
+test('WooCommerce local date_modified alone is not silently treated as UTC',()=>assert.equal(commerceResourceClock('woocommerce',{date_modified:'2026-11-01T12:00:20'},'product').occurredAtMs,null));
+test('Created/delivery fields cannot replace a missing resource clock',()=>assert.equal(commerceResourceClock('shopify',{created_at:stamp,dateCreated:stamp,receivedAt:stamp},'order').occurredAtMs,null));
+test('Nested product clock takes precedence over unrelated envelope metadata',()=>assert.equal(commerceResourceClock('shopify',{updated_at:'2099-01-01T00:00:00Z',product:{updated_at:stamp}},'product').occurredAtMs,expected));
+test('Equivalent representations in two update fields are comparable',()=>assert.equal(commerceResourceClock('shopify',{updated_at:stamp,updatedAt:'2026-11-01T09:00:20-03:00'},'product').occurredAtMs,expected));
+test('Contradictory update fields are unknown, not arbitrarily selected',()=>assert.equal(commerceResourceClock('shopify',{updated_at:stamp,updatedAt:'2026-11-01T12:00:40Z'},'product').occurredAtMs,null));
+for(const value of ['2026-02-30T12:00:20Z','2026-11-01T24:00:20Z','2026-11-01T12:60:20Z','2026-11-01T12:00:60Z','2026-11-01T12:00:20+14:30','2026-11-01T12:00:20+03:99','2026-11-01 12:00:20','2026-11-01T12:00:20',1234])test('Invalid or ambiguous clock stays unknown: '+value,()=>assert.equal(commerceResourceClock('shopify',{updated_at:value},'product').occurredAtMs,null));
+test('Malformed second update field does not borrow the first valid clock',()=>assert.equal(commerceResourceClock('shopify',{updated_at:stamp,updatedAt:'invalid'},'product').occurredAtMs,null));
+test('Input payload is immutable',()=>{const input=Object.freeze({updated_at:stamp});commerceResourceClock('shopify',input,'product');assert.equal(input.updated_at,stamp);});
+test('Nested checkout uses its own provider update clock',()=>assert.equal(commerceResourceClock('shopify',{checkout:{updated_at:stamp}},'cart').occurredAtMs,expected));
+test('Normalized webhook envelope uses resource update rather than envelope creation',()=>assert.equal(commerceResourceClock('shopify',{dateCreated:'2099-01-01T00:00:00Z',data:{order:{updated_at:stamp}}},'order').occurredAtMs,expected));

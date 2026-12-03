@@ -1,3 +1,4 @@
+import { getTenantBillingAccessDenial } from "@/lib/tenant-billing-access";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 
 export const TENANT_SCOPED_COLLECTIONS = [
@@ -10,6 +11,7 @@ export const TENANT_SCOPED_COLLECTIONS = [
   "pipeline",
   "kb_docs",
   "chat_state",
+  "chat_external_sync",
   "ai_logs",
   "ai_usage_ledger",
   "automations",
@@ -19,8 +21,37 @@ export const TENANT_SCOPED_COLLECTIONS = [
   "capture_submissions",
   "orcamentos",
   "financeiro",
+  "ecommerce_connections",
+  "ecommerce_products",
+  "ecommerce_orders",
+  "ecommerce_abandoned_carts",
+  "ecommerce_events",
+  "ecommerce_commercial_actions",
+  "ecommerce_agent_runs",
+  "ecommerce_agent_traces",
+  "ecommerce_agent_dead_letters",
+  "commercial_agent_actions",
   "whatsapp_webhook_events",
   "meta_webhook_events",
+  "tenant_notification_state",
+  "agent_missions",
+  "agent_tasks",
+  "agent_runs",
+  "agent_approvals",
+  "agent_approval_policies",
+  "agent_memories",
+  "agent_conversations",
+  "agent_ideas",
+  "agent_experiments",
+  "brand_profiles",
+  "brand_assets",
+  "creative_projects",
+  "creative_jobs",
+  "creative_outputs",
+  "creative_assets",
+  "content_plans",
+  "content_items",
+  "avatar_profiles", "avatar_jobs",
 ] as const;
 
 export type TenantUserRole =
@@ -35,6 +66,7 @@ export type TenantUserRole =
 
 export type TenantCapability =
   | "view_metrics"
+  | "view_team_records"
   | "respond_inbox"
   | "edit_leads"
   | "manage_pipeline"
@@ -42,11 +74,13 @@ export type TenantCapability =
   | "manage_ai"
   | "manage_automations"
   | "manage_channels"
+  | "manage_personal_channel"
   | "manage_users"
   | "manage_settings";
 
 export const TENANT_CAPABILITIES: TenantCapability[] = [
   "view_metrics",
+  "view_team_records",
   "respond_inbox",
   "edit_leads",
   "manage_pipeline",
@@ -54,6 +88,7 @@ export const TENANT_CAPABILITIES: TenantCapability[] = [
   "manage_ai",
   "manage_automations",
   "manage_channels",
+  "manage_personal_channel",
   "manage_users",
   "manage_settings",
 ];
@@ -66,6 +101,7 @@ export type TenantMembership = {
   status: "active" | "blocked";
   isDefault: boolean;
   capabilities: TenantCapability[];
+  capabilitiesConfigured?: boolean;
 };
 
 export type TenantSettings = {
@@ -75,9 +111,15 @@ export type TenantSettings = {
     businessSummary?: string;
     objective?: string;
     responsiblePhone?: string;
+    handoffNotifyEnabled?: boolean;
+    handoffNotifyPhones?: string[] | string;
     guardrails?: string[] | string;
     mandatoryQuestions?: string[] | string;
     escalationTopics?: string[] | string;
+    whatsappTemplateFollowUpEnabled?: boolean;
+    whatsappTemplateFollowUpName?: string;
+    whatsappTemplateFollowUpLanguage?: string;
+    whatsappTemplateFollowUpParams?: string[] | string;
     operatingProfile?: {
       tier?: "essential" | "growth" | "premium" | "elite" | "enterprise";
       autonomyMode?: "copilot" | "hybrid" | "autonomous";
@@ -176,14 +218,23 @@ function normalizeMembership(
 
   if (!tenantId || !userId) return null;
 
+  const role = normalizeRole(data.role);
+  const capabilitiesConfigured = Object.prototype.hasOwnProperty.call(data, "capabilities");
+
   return {
     id,
     tenantId,
     userId,
-    role: normalizeRole(data.role),
+    role,
     status: data.status === "blocked" ? "blocked" : "active",
     isDefault: Boolean(data.isDefault),
-    capabilities: normalizeCapabilities(data.capabilities),
+    // Registros antigos de proprietario/admin nao tinham a lista materializada.
+    // Nesses casos, preserve as permissoes padrao do cargo. Uma lista presente,
+    // inclusive vazia, continua sendo uma configuracao explicita e nao recebe fallback.
+    capabilities: capabilitiesConfigured
+      ? normalizeCapabilities(data.capabilities)
+      : [...DEFAULT_CAPABILITIES_BY_ROLE[role]],
+    capabilitiesConfigured,
   };
 }
 
@@ -212,6 +263,51 @@ async function listMembershipsForUser(userId: string) {
 
 function isGlobalAgencyAdminRole(role: unknown) {
   return role === "agency_owner" || role === "agency_admin" || role === "admin";
+}
+
+function isAgencyTenantRole(role: unknown) {
+  return role === "agency_owner" || role === "agency_admin" || role === "agency_agent";
+}
+
+export async function isTenantBillingBlocked(tenantId: string) {
+  const normalizedTenantId = tenantId.trim();
+  if (!normalizedTenantId) return false;
+  const snap = await adminDb.collection("tenants").doc(normalizedTenantId).get();
+  if (!snap.exists) return false;
+  const data = snap.data() as Record<string, unknown>;
+  return Boolean(getTenantBillingAccessDenial(data));
+}
+
+async function assertTenantNotBillingBlocked(membership: TenantMembership) {
+  if (isAgencyTenantRole(membership.role)) return;
+  if (await isTenantBillingBlocked(membership.tenantId)) {
+    throw new TenantAccessError(
+      "tenant_billing_blocked",
+      "Acesso ao tenant pausado por pendencia financeira."
+    );
+  }
+}
+
+export async function getTenantMembershipForUser(userId: string, tenantId: string) {
+  const normalizedUserId = userId.trim();
+  const normalizedTenantId = tenantId.trim();
+  if (!normalizedUserId || !normalizedTenantId) return null;
+
+  const snap = await adminDb
+    .collection("tenant_users")
+    .where("userId", "==", normalizedUserId)
+    .where("tenantId", "==", normalizedTenantId)
+    .limit(1)
+    .get();
+
+  if (!snap.empty) {
+    return normalizeMembership(snap.docs[0].id, snap.docs[0].data() as Record<string, unknown>);
+  }
+
+  const compositeId = `${normalizedTenantId}_${normalizedUserId}`;
+  const direct = await adminDb.collection("tenant_users").doc(compositeId).get();
+  if (!direct.exists) return null;
+  return normalizeMembership(direct.id, direct.data() as Record<string, unknown>);
 }
 
 export async function getDefaultTenantMembershipForUser(userId: string) {
@@ -253,6 +349,7 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
     if (direct.exists) {
       const parsed = normalizeMembership(direct.id, direct.data() as Record<string, unknown>);
       if (parsed && parsed.status === "active") {
+        await assertTenantNotBillingBlocked(parsed);
         return parsed;
       }
     }
@@ -267,6 +364,12 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
       const legacyTenantId = String(legacy.tenantId || legacy.clientId || "").trim();
       const legacyStatus = legacy.status === "blocked" ? "blocked" : "active";
       if (legacyTenantId === normalizedTenantId && legacyStatus === "active") {
+        if (await isTenantBillingBlocked(normalizedTenantId)) {
+          throw new TenantAccessError(
+            "tenant_billing_blocked",
+            "Acesso ao tenant pausado por pendencia financeira."
+          );
+        }
         return {
           id: `legacy_${normalizedTenantId}_${normalizedUserId}`,
           tenantId: normalizedTenantId,
@@ -312,6 +415,8 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
     throw new TenantAccessError("tenant_access_denied", "Usuario sem acesso a este tenant.");
   }
 
+  await assertTenantNotBillingBlocked(membership);
+
   return membership;
 }
 
@@ -332,8 +437,12 @@ export function assertTenantRole(
   }
 }
 
-export function getTenantCapabilities(membership: Pick<TenantMembership, "role" | "status" | "capabilities">) {
+export function getTenantCapabilities(
+  membership: Pick<TenantMembership, "role" | "status" | "capabilities" | "capabilitiesConfigured">
+) {
   if (membership.status !== "active") return [] as TenantCapability[];
+  const customAware = membership as Pick<TenantMembership, "capabilitiesConfigured">;
+  if (customAware.capabilitiesConfigured) return membership.capabilities;
   return membership.capabilities.length > 0
     ? membership.capabilities
     : DEFAULT_CAPABILITIES_BY_ROLE[membership.role] || [];
@@ -359,24 +468,33 @@ export async function getTenantSettings(tenantId: string): Promise<TenantSetting
   const normalizedTenantId = tenantId.trim();
   if (!normalizedTenantId) return null;
 
-  const byDocId = await adminDb.collection("tenant_settings").doc(normalizedTenantId).get();
-  if (byDocId.exists) {
-    return {
-      tenantId: normalizedTenantId,
-      ...(byDocId.data() as Record<string, unknown>),
-    };
+  try {
+    const byDocId = await adminDb.collection("tenant_settings").doc(normalizedTenantId).get();
+    if (byDocId.exists) {
+      return {
+        tenantId: normalizedTenantId,
+        ...(byDocId.data() as Record<string, unknown>),
+      };
+    }
+  } catch (error) {
+    console.warn("Falha ao buscar tenant_settings por doc id:", normalizedTenantId, error);
   }
 
-  const byField = await adminDb
-    .collection("tenant_settings")
-    .where("tenantId", "==", normalizedTenantId)
-    .limit(1)
-    .get();
+  try {
+    const byField = await adminDb
+      .collection("tenant_settings")
+      .where("tenantId", "==", normalizedTenantId)
+      .limit(1)
+      .get();
 
-  if (byField.empty) return null;
+    if (byField.empty) return null;
 
-  return {
-    tenantId: normalizedTenantId,
-    ...(byField.docs[0].data() as Record<string, unknown>),
-  };
+    return {
+      tenantId: normalizedTenantId,
+      ...(byField.docs[0].data() as Record<string, unknown>),
+    };
+  } catch (error) {
+    console.warn("Falha ao buscar tenant_settings por tenantId:", normalizedTenantId, error);
+    return null;
+  }
 }

@@ -1,104 +1,124 @@
 "use client";
 
 import Link from "next/link";
-import { LifeBuoy, Menu, MoonStar, Sparkles, SunMedium } from "lucide-react";
+import dynamic from "next/dynamic";
+import { usePathname } from "next/navigation";
+import { Search, Sparkles } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import { ClienteGlobalSearch } from "@/app/cliente/painel/components/cliente-global-search";
-import { useTenantReadiness } from "@/app/cliente/painel/hooks/use-tenant-readiness";
-import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
-import { StateBadge } from "@/app/cliente/painel/components/ui";
+import {
+  isRouteMatch,
+  resolveActiveFamily,
+} from "@/app/cliente/painel/components/cliente-navigation";
+
+const ClienteGlobalSearch = dynamic(
+  () => import("@/app/cliente/painel/components/cliente-global-search").then((mod) => mod.ClienteGlobalSearch),
+  { ssr: false, loading: () => null }
+);
+const ClienteNotifications = dynamic(
+  () => import("@/app/cliente/painel/components/cliente-notifications").then((mod) => mod.ClienteNotifications),
+  { ssr: false, loading: () => null }
+);
 
 type Props = {
-  onOpenMenu: () => void;
+  onOpenMenu?: () => void;
 };
 
-export function ClienteTopbar({ onOpenMenu }: Props) {
-  const { tenant } = useClienteTenant();
-  const { pilotReady, readinessScore, blockerCount } = useTenantReadiness(tenant?.tenantId);
-  const { theme, toggleTheme } = useClienteShell();
+export function ClienteTopbar({}: Props) {
+  const pathname = usePathname() || "/cliente/painel";
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const workspaceName = tenant?.tenantName || tenant?.clientName || "Altum";
 
-  const supportUrl =
-    process.env.NEXT_PUBLIC_ALTUM_SUPPORT_URL ||
-    "mailto:suporte.altum@gmail.com?subject=Suporte%20Painel%20Cliente%20ALTUM";
+  const activeFamily = resolveActiveFamily(pathname);
+  const subTabs = (activeFamily.subTabs || []).filter(
+    (tab) =>
+      (!tab.capability || hasCapability(tab.capability)) &&
+      (!tab.module || hasModule(tab.module))
+  );
 
-  const workspaceName = tenant?.tenantName || tenant?.clientName || "Cliente";
-  const operatorName = tenant?.userName || "Operador";
+  const isInbox = pathname.startsWith("/cliente/painel/inbox");
+  const canAskAltum = hasModule("ai") && hasCapability("manage_ai");
 
   return (
-    <header className="client-glass fixed left-0 right-0 top-0 z-30 border-b border-[var(--cliente-border)] bg-[var(--cliente-topbar)] lg:left-[var(--cliente-sidebar-width)]">
-      <div className="flex h-[74px] items-center gap-3 px-4 lg:px-6">
-        <button
-          type="button"
-          onClick={onOpenMenu}
-          className="inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)] lg:hidden"
-          aria-label="Abrir menu"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
-
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <p className="text-[12px] font-black uppercase tracking-[0.28em] text-[var(--cliente-text)]">ALTUM</p>
-            <span className="hidden rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--cliente-accent)] md:inline-flex">
-              Portal do cliente
+    <header className="client-glass client-topbar fixed left-0 right-0 top-0 z-40 h-12 border-b border-[var(--cliente-border)] bg-[var(--cliente-topbar)] lg:left-[var(--cliente-sidebar-width)]">
+      <div className="flex h-full items-center justify-between gap-2.5 px-4 lg:px-5">
+        {/* Breadcrumb + Contextual Family View Switcher */}
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 text-[13px]">
+            {subTabs.length <= 2 ? (
+              <>
+                <span className="hidden max-w-[140px] truncate font-medium text-[var(--cliente-text-soft)] 2xl:inline">
+                  {workspaceName}
+                </span>
+                <span className="hidden text-[var(--cliente-border-strong)] 2xl:inline">/</span>
+              </>
+            ) : null}
+            <span className="whitespace-nowrap font-semibold text-[var(--cliente-text)]">
+              {activeFamily.label}
             </span>
           </div>
-          <div className="mt-1 flex items-center gap-2 text-[11px] uppercase tracking-[0.18em] text-[var(--cliente-text-soft)]">
-            <span className="truncate">{workspaceName}</span>
-            <span className="hidden sm:inline">/</span>
-            <span className="hidden sm:inline">Operacao em tempo real</span>
-          </div>
+
+          {subTabs.length > 1 ? (
+            <>
+              <span className="h-4 w-px shrink-0 bg-[var(--cliente-border)]" aria-hidden="true" />
+              <nav
+                aria-label={`Visões de ${activeFamily.label}`}
+                className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 [scrollbar-width:none]"
+              >
+                {subTabs.map((tab) => {
+                  const active = isRouteMatch(pathname, tab.href, tab.exact);
+                  return (
+                    <Link
+                      key={tab.href}
+                      href={tab.href}
+                      prefetch
+                      aria-current={active ? "page" : undefined}
+                      className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition ${
+                        active
+                          ? "bg-[var(--cliente-surface-muted)] font-semibold text-[var(--cliente-text)] shadow-[inset_0_0_0_1px_var(--cliente-border)]"
+                          : "font-medium text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+                      }`}
+                    >
+                      {tab.label}
+                    </Link>
+                  );
+                })}
+              </nav>
+            </>
+          ) : null}
         </div>
 
-        <div className="ml-auto flex items-center gap-2">
-          <div className="hidden xl:flex">
-            <ClienteGlobalSearch />
-          </div>
+        {/* Right Controls: Search + Copilot + Notifications */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!isInbox ? (
+            <>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event("altum:cliente-command-open"))}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12px] font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)] 2xl:hidden"
+                title="Buscar ou navegar (Ctrl+K)"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="text-[11px] text-[var(--cliente-text-soft)]">⌘K</span>
+              </button>
+              <div className="hidden 2xl:block">
+                <ClienteGlobalSearch />
+              </div>
+            </>
+          ) : null}
 
-          <div className="hidden items-center gap-2 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 shadow-[var(--cliente-shadow-soft)] md:flex">
-            <Sparkles className="h-4 w-4 text-[var(--cliente-accent)]" />
-            <StateBadge
-              label={
-                pilotReady
-                  ? `Piloto pronto ${readinessScore}%`
-                  : blockerCount > 0
-                    ? `${blockerCount} pendencia(s)`
-                    : "Operacao ativa"
-              }
-              tone={pilotReady ? "success" : blockerCount > 0 ? "warning" : "info"}
-            />
-          </div>
+          {canAskAltum && !pathname.startsWith("/cliente/painel/perguntar-altum") ? (
+            <Link
+              href="/cliente/painel/perguntar-altum"
+              className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12px] font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+              title="Perguntar à Altum"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[var(--cliente-ai)]" />
+              <span className="hidden 2xl:inline">Perguntar à IA</span>
+            </Link>
+          ) : null}
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="inline-flex h-11 items-center gap-2 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 text-sm font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)]"
-            aria-label={theme === "dark" ? "Ativar tema claro" : "Ativar tema escuro"}
-            title={theme === "dark" ? "Ativar tema claro" : "Ativar tema escuro"}
-          >
-            {theme === "dark" ? <SunMedium className="h-4 w-4 text-[var(--cliente-accent)]" /> : <MoonStar className="h-4 w-4 text-[var(--cliente-accent)]" />}
-            <span className="hidden lg:inline">{theme === "dark" ? "Claro" : "Escuro"}</span>
-          </button>
-
-          <div className="hidden rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2 text-right shadow-[var(--cliente-shadow-soft)] md:block">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-[var(--cliente-text-soft)]">Usuario</p>
-            <p className="truncate text-sm font-semibold text-[var(--cliente-text)]">{operatorName}</p>
-          </div>
-
-          <Link
-            href={supportUrl}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="inline-flex h-11 items-center gap-2 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 text-sm font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)]"
-          >
-            <LifeBuoy className="h-4 w-4" />
-            <span className="hidden sm:inline">Suporte</span>
-          </Link>
+          {!isInbox ? <ClienteNotifications /> : null}
         </div>
-      </div>
-
-      <div className="px-4 pb-3 xl:hidden">
-        <ClienteGlobalSearch />
       </div>
     </header>
   );

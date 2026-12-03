@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
+import { isAdmin, requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 
 type AdminChatMessageItem = {
   id: string;
@@ -60,7 +60,7 @@ function toMillis(value: unknown) {
 
 export async function GET(req: Request, context: { params: Promise<{ chatId: string }> }) {
   try {
-    await requireRequestUser(req, {
+    const actor = await requireRequestUser(req, {
       roles: ["agency_owner", "agency_admin", "agency_agent"],
     });
 
@@ -70,8 +70,23 @@ export async function GET(req: Request, context: { params: Promise<{ chatId: str
       return NextResponse.json({ error: "Chat invalido." }, { status: 400 });
     }
 
-    const snap = await adminDb.collection("messages").where("chatId", "==", cleanChatId).limit(500).get();
+    const chatSnap = await adminDb.collection("chats").doc(cleanChatId).get();
+    if (!chatSnap.exists) {
+      return NextResponse.json({ error: "Chat nao encontrado." }, { status: 404 });
+    }
+    if (!isAdmin(actor) && chatSnap.get("ownerId") !== actor.uid) {
+      return NextResponse.json({ error: "Sem permissao para acessar esta conversa." }, { status: 403 });
+    }
+
+    const tenantId = chatSnap.get("tenantId");
+    const hasTenant = typeof tenantId === "string" && tenantId.trim().length > 0;
+    const messages = adminDb.collection("messages").where("chatId", "==", cleanChatId);
+    // Global administrators may still select any chat. Once selected, a
+    // tenant-bound chat must not project contradictory messages from another tenant.
+    // Tenantless legacy chats retain their existing policy pending an explicit decision.
+    const snap = await (hasTenant ? messages.where("tenantId", "==", tenantId) : messages).limit(500).get();
     const items: AdminChatMessageItem[] = snap.docs
+      .filter(doc => doc.get("chatId") === cleanChatId && (!hasTenant || doc.get("tenantId") === tenantId))
       .map((doc): AdminChatMessageItem => ({
         id: doc.id,
         ...(doc.data() as Record<string, unknown>),

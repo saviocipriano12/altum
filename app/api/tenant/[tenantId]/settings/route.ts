@@ -3,6 +3,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError, getTenantSettings } from "@/lib/server/tenant";
+import { assertTransactionalTenantAuthority, readTransactionalTenantSettings } from "@/lib/server/tenant-operation-authority";
 import { normalizeBusinessProfileId } from "@/lib/business-profiles";
 
 type Body = {
@@ -18,6 +19,14 @@ type Body = {
   state?: string;
   timezone?: string;
   businessHours?: string;
+  dailyReport?: {
+    enabled?: boolean;
+    ownerName?: string;
+    ownerPhone?: string;
+    sendHour?: string;
+    templateName?: string;
+    templateLanguage?: string;
+  };
   rules?: {
     inbox?: {
       firstResponseSlaMinutes?: number;
@@ -49,6 +58,10 @@ function parseBoolean(value: unknown, fallback: boolean) {
   return typeof value === "boolean" ? value : fallback;
 }
 
+function hasOwn(input: object, key: string) {
+  return Object.prototype.hasOwnProperty.call(input, key);
+}
+
 function clampNumber(value: unknown, fallback: number, min: number, max: number) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
@@ -72,7 +85,7 @@ function parseRules(value: unknown) {
       const id = clean(team.id, 80) || clean(team.name, 80).toLowerCase().replace(/\s+/g, "_") || `team_${index + 1}`;
       const name = clean(team.name, 80) || "Time";
       return {
-        id,
+        id: id.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "").slice(0, 80) || `team_${index + 1}`,
         name,
         description: clean(team.description, 180),
         channels,
@@ -81,8 +94,7 @@ function parseRules(value: unknown) {
     })
     .slice(0, 20);
 
-  return {
-    inbox: {
+  const parsedInbox: Record<string, unknown> = {
       firstResponseSlaMinutes: clampNumber(inbox.firstResponseSlaMinutes, 15, 5, 24 * 60),
       assignmentMode:
         assignmentMode === "round_robin" || assignmentMode === "least_loaded"
@@ -96,7 +108,43 @@ function parseRules(value: unknown) {
       businessHoursOnly: parseBoolean(inbox.businessHoursOnly, false),
       defaultTeam: clean(inbox.defaultTeam, 80) || "comercial",
       teams,
-    },
+      lastAssignedUserId: clean(inbox.lastAssignedUserId, 140),
+  };
+  // Firestore rejects undefined values. This field only exists after the
+  // first automatic distribution, so new workspaces must omit it entirely.
+  if (inbox.lastAssignedAt !== undefined && inbox.lastAssignedAt !== null) {
+    parsedInbox.lastAssignedAt = inbox.lastAssignedAt;
+  }
+
+  return {
+    inbox: parsedInbox,
+  };
+}
+
+function isValidHour(value: string) {
+  if (!/^\d{2}:\d{2}$/.test(value)) return false;
+  const [hour, minute] = value.split(":").map(Number);
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+
+function parseDailyReport(value: unknown, current?: unknown) {
+  const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const fallback = current && typeof current === "object" ? (current as Record<string, unknown>) : {};
+  const sendHour = clean(raw.sendHour ?? fallback.sendHour, 5);
+  const normalizedSendHour = isValidHour(sendHour) ? sendHour : "18:30";
+
+  return {
+    enabled:
+      typeof raw.enabled === "boolean"
+        ? raw.enabled
+        : typeof fallback.enabled === "boolean"
+          ? fallback.enabled
+          : true,
+    ownerName: clean(raw.ownerName ?? fallback.ownerName, 140),
+    ownerPhone: clean(raw.ownerPhone ?? fallback.ownerPhone, 40),
+    sendHour: normalizedSendHour,
+    templateName: clean(raw.templateName ?? fallback.templateName, 120) || "fechamento_dia_altum",
+    templateLanguage: clean(raw.templateLanguage ?? fallback.templateLanguage, 24) || "pt_BR",
   };
 }
 
@@ -131,6 +179,7 @@ export async function GET(
         state: clean(settings?.state, 60),
         timezone: clean(settings?.timezone, 80) || "America/Sao_Paulo",
         businessHours: clean(settings?.businessHours, 240) || "Seg-Sex 09:00-18:00",
+        dailyReport: parseDailyReport(settings?.dailyReport),
         rules: parseRules(settings?.rules),
       },
     });
@@ -157,50 +206,73 @@ export async function POST(
     assertTenantCapability(membership, "manage_settings");
 
     const body = (await req.json()) as Body;
-    const currentSettings = await getTenantSettings(tenantId);
+    const rawBody = body as Record<string, unknown>;
+    await adminDb.runTransaction(async tx => {
+      // Settings require their existing capability; CRM is not a prerequisite.
+      await assertTransactionalTenantAuthority(tx, { tenantId, userId: user.uid, capability: "manage_settings" });
+      const currentSettings = await readTransactionalTenantSettings(tx, tenantId);
     const currentRules = parseRules(currentSettings?.rules);
     const nextInboxRules = {
       ...currentRules.inbox,
       ...(((body.rules || {}).inbox as Record<string, unknown>) || {}),
     };
-    const patch = {
+
+    const patch: Record<string, unknown> = {
       tenantId,
-      name: clean(body.name, 180),
-      niche: clean(body.niche, 120),
-      businessProfileId: normalizeBusinessProfileId(body.businessProfileId || currentSettings?.businessProfileId),
-      responsibleName: clean(body.responsibleName, 140),
-      responsibleEmail: clean(body.responsibleEmail, 180).toLowerCase(),
-      phone: clean(body.phone, 40),
-      website: clean(body.website, 180),
-      addressLine: clean(body.addressLine, 180),
-      city: clean(body.city, 80),
-      state: clean(body.state, 60),
-      timezone: clean(body.timezone, 80) || "America/Sao_Paulo",
-      businessHours: clean(body.businessHours, 240) || "Seg-Sex 09:00-18:00",
       rules: parseRules({ inbox: nextInboxRules }),
       updatedAt: FieldValue.serverTimestamp(),
       updatedBy: user.uid,
       updatedByName: user.name,
     };
+    const tenantPatch: Record<string, unknown> = {
+      updatedAt: FieldValue.serverTimestamp(),
+    };
 
-    await Promise.all([
-      adminDb.collection("tenant_settings").doc(tenantId).set(patch, { merge: true }),
-      adminDb.collection("tenants").doc(tenantId).set(
-        {
-          name: patch.name,
-          niche: patch.niche,
-          businessProfileId: patch.businessProfileId,
-          responsibleName: patch.responsibleName,
-          responsibleEmail: patch.responsibleEmail,
-          phone: patch.phone,
-          website: patch.website,
-          city: patch.city,
-          state: patch.state,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      ),
-    ]);
+    const copyStringField = (field: keyof Body, max: number, targetField = field) => {
+      if (!hasOwn(rawBody, field)) return;
+      const value = clean(rawBody[field], max);
+      patch[targetField] = field === "responsibleEmail" ? value.toLowerCase() : value;
+      if (
+        targetField === "name" ||
+        targetField === "niche" ||
+        targetField === "responsibleName" ||
+        targetField === "responsibleEmail" ||
+        targetField === "phone" ||
+        targetField === "website" ||
+        targetField === "city" ||
+        targetField === "state"
+      ) {
+        tenantPatch[targetField] = patch[targetField];
+      }
+    };
+
+    copyStringField("name", 180);
+    copyStringField("niche", 120);
+    copyStringField("responsibleName", 140);
+    copyStringField("responsibleEmail", 180);
+    copyStringField("phone", 40);
+    copyStringField("website", 180);
+    copyStringField("addressLine", 180);
+    copyStringField("city", 80);
+    copyStringField("state", 60);
+
+    if (hasOwn(rawBody, "businessProfileId")) {
+      patch.businessProfileId = normalizeBusinessProfileId(body.businessProfileId);
+      tenantPatch.businessProfileId = patch.businessProfileId;
+    }
+    if (hasOwn(rawBody, "timezone")) {
+      patch.timezone = clean(body.timezone, 80) || "America/Sao_Paulo";
+    }
+    if (hasOwn(rawBody, "businessHours")) {
+      patch.businessHours = clean(body.businessHours, 240) || "Seg-Sex 09:00-18:00";
+    }
+    if (hasOwn(rawBody, "dailyReport")) {
+      patch.dailyReport = parseDailyReport(body.dailyReport, currentSettings?.dailyReport);
+    }
+
+      tx.set(adminDb.collection("tenant_settings").doc(tenantId), patch, { merge: true });
+      if (Object.keys(tenantPatch).length > 1) tx.set(adminDb.collection("tenants").doc(tenantId), tenantPatch, { merge: true });
+    });
 
     return NextResponse.json({ ok: true, tenantId });
   } catch (error) {

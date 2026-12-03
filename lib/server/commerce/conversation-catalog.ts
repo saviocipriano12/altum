@@ -1,0 +1,201 @@
+import { createHash } from "node:crypto";
+import { FieldValue } from "firebase-admin/firestore";
+import { adminDb } from "@/app/lib/server/firebase-admin";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { connectionConfigFromDoc, getCommerceProvider, readCommerceCredentials } from "./registry";
+import type { AiConversationRollout } from "@/lib/ai-conversation-rollout";
+import { isExplicitAiTestConversation } from "@/lib/ai-exclusive-test-safety";
+import { merchantAliasSearch, matchingMerchantTag } from "@/lib/catalog-merchant-alias";
+import { shopifyConnectionLease, assertShopifyConnectionLease } from "./shopify-connection-authority";
+import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalogConversation,
+  usableCommerceContext, selectedCatalogIntent, applySelectedCatalogSize, isLiveCatalogPilotAllowed, catalogFollowup, catalogSocialReply, wantsStoreWebsite,
+  welcomeCatalogTurn, resolveStoreWebsite, acceptedCatalogInterpretation, isProtectedCommerceTurn,
+  catalogAlternativePhrase, catalogRecoveryTurn, productDisplayName, type CommerceConversationTurn, type CommerceConversationContext } from "@/lib/shopify-conversation-catalog";
+
+// Explicit store allowlist for the pilot. No new behavior for other companies.
+export async function lookupConversationCatalog(input: {
+  tenantId: string; chatId?: string; leadId?: string | null; commercialSelectionId?: string | null;
+  inboundText: string; context?: unknown; campaignOffer?: string | null;
+  allowedTools: readonly string[]; resetTopic?: boolean; preview?: boolean;
+  hasReplied?: boolean;
+  interpretation?: unknown; allowSemanticRetry?: boolean; finalAttempt?: boolean;
+  // Trusted tenant settings, never a value supplied by a contact or model.
+  rollout?: AiConversationRollout;
+}): Promise<CommerceConversationTurn | null> {
+  // Publication does not silently activate new replies to real customers.
+  if (!input.preview && process.env.SHOPIFY_LIVE_CATALOG_MODE !== "live" && !input.chatId) return null;
+  const recent = input.resetTopic ? null : usableCommerceContext(input.context);
+  const referentialIntent = selectedCatalogIntent(input.inboundText);
+  // Recover a selected item after days only when the customer explicitly
+  // refers to it and the stored choice belongs to this lead. Volatile stock,
+  // price and publication must still come from a fresh provider lookup.
+  const durable = !recent && !input.resetTopic && referentialIntent && input.leadId
+    ? usableCommerceContext(input.context, Date.now(), 90 * 86_400_000) : null;
+  const candidate = recent || (durable?.productId && durable.leadId === input.leadId ? durable : null);
+  const previous = candidate && (
+    candidate.leadId && candidate.leadId !== input.leadId
+    || candidate.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
+    || input.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
+  ) ? null : candidate;
+  const interpretedQuery = acceptedCatalogInterpretation(input.interpretation, input.inboundText);
+  if (!input.allowedTools.includes("knowledge_read") || isProtectedCommerceTurn(input.inboundText)
+    || (!isCatalogTurn(input.inboundText, previous) && !interpretedQuery)) return null;
+  const exclusiveTest = isExplicitAiTestConversation(input);
+  const unavailable = () => catalogRecoveryTurn(catalogTurnFallback("unavailable", ""), "lookup_unavailable", catalogSearchPhrase(input.inboundText));
+  const stores = (process.env.SHOPIFY_LIVE_CATALOG_STORES || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+  if (!stores.length) return exclusiveTest ? unavailable() : null;
+  const snap = await adminDb.collection("ecommerce_connections").where("tenantId", "==", input.tenantId).limit(20).get();
+  const connections = snap.docs.filter((doc) => {
+    const data = doc.data();
+    return data.provider === "shopify" && data.status === "active" && stores.includes(String(data.storeId || "").toLowerCase());
+  });
+  if (!connections.length) return exclusiveTest ? unavailable() : null;
+  if (!input.preview && process.env.SHOPIFY_LIVE_CATALOG_MODE !== "live"
+    && !exclusiveTest
+    && !connections.every((doc) => isLiveCatalogPilotAllowed({ tenantId: input.tenantId, chatId: input.chatId, pilot: doc.data().liveCatalogPilot }))) return null;
+  try { await assertTenantModule(input.tenantId, "commerce"); } catch { return exclusiveTest ? unavailable() : null; }
+  if (connections.length !== 1 || snap.size === 20) return catalogTurnFallback("store_selection", "Há mais de uma loja possível. De qual loja e modelo você quer saber?");
+  const connection = connections[0];
+  const compatiblePrevious = previous?.connectionId === connection.id ? previous : null;
+  const present = (turn: CommerceConversationTurn) => welcomeCatalogTurn(turn, input.hasReplied !== false);
+  const social = catalogSocialReply(input.inboundText);
+  if (social) return { ...catalogTurnFallback("social", social), decision: "respond", context: compatiblePrevious || {
+    connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
+  } };
+  const websiteRequested = wantsStoreWebsite(input.inboundText)
+    || Boolean(compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
+  const followup = catalogFollowup(input.inboundText, compatiblePrevious || {
+    connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
+  });
+  if (followup.turn && !websiteRequested && !interpretedQuery) return present({ ...followup.turn,
+    needsInterpretation: Boolean(followup.turn.needsInterpretation && input.allowSemanticRetry && !input.finalAttempt) });
+  const selectionIntent = compatiblePrevious?.productId && followup.productId === compatiblePrevious.productId
+    ? selectedCatalogIntent(input.inboundText) : null;
+  const revisedSelection = compatiblePrevious && selectionIntent?.kind === "size"
+    ? applySelectedCatalogSize(compatiblePrevious, selectionIntent.value, new Date().toISOString()) : compatiblePrevious;
+  const phrase = followup.productId ? "" : interpretedQuery || followup.query || catalogSearchPhrase(input.inboundText);
+  // A campaign supplies a search hint only, never evidence of a product match.
+  const query = phrase || (!compatiblePrevious ? catalogSearchPhrase(input.campaignOffer || "") : "");
+  if (!query && !compatiblePrevious?.productId && !followup.productId && !websiteRequested) return present(catalogTurnFallback("product_required", "Qual é o modelo da camisa e a temporada que você procura?"));
+  try {
+    const data = connection.data();
+    const provider = getCommerceProvider(data.provider);
+    if (!provider.lookupCatalog) return catalogTurnFallback("unavailable", "Não consegui consultar a loja agora. Posso pedir à equipe para verificar?");
+    const lookup = (params: { query?: string; productId?: string }) => provider.lookupCatalog!({ connection: connectionConfigFromDoc(connection.id, data), credentials: readCommerceCredentials(data.apiCredentials), ...params });
+    let catalog = await lookup({
+      ...(websiteRequested ? { query: "camisa" } : followup.productId ? { productId: followup.productId } : query ? { query } : { productId: compatiblePrevious!.productId }) });
+    if (websiteRequested) return present(resolveStoreWebsite(catalog, compatiblePrevious));
+    let aliasResolution: CommerceConversationContext["aliasResolution"] | undefined;
+    if (!followup.productId && query && catalog.productsComplete && !catalog.products.length && provider.lookupCatalogAliases) {
+      const search = merchantAliasSearch(input.inboundText);
+      if (search.aliases.length) {
+        const lease = shopifyConnectionLease(connection.id, data);
+        const verify = async () => {
+          await assertTenantModule(input.tenantId, "commerce");
+          await adminDb.runTransaction(async tx => {
+            await assertShopifyConnectionLease(tx, connection.id, input.tenantId, lease);
+            const current = await tx.get(connection.ref);
+            if (!current.createTime || !connection.createTime || !current.createTime.isEqual(connection.createTime)) throw new Error("COMMERCE_ALIAS_CONNECTION_RECREATED");
+          });
+        };
+        await verify();
+        const result = await provider.lookupCatalogAliases({ connection: connectionConfigFromDoc(connection.id, data),
+          credentials: readCommerceCredentials(data.apiCredentials), aliases: search.aliases, titleTerms: search.titleTerms });
+        await verify();
+        const age = Date.now() - Date.parse(result.checkedAt);
+        if (result.connectionId !== connection.id || result.source !== "shopify_live" || !Number.isFinite(age) || age < 0 || age > 30_000) throw new Error("COMMERCE_ALIAS_SOURCE_CHANGED");
+        const matched = result.products.map(product => ({ product, tag: matchingMerchantTag(product, input.inboundText) })).filter(item => item.tag !== null);
+        const matches = matched.map(({ product, tag }) => ({ productId: product.id, tag: tag!, revision: createHash("sha256").update(JSON.stringify(product)).digest("hex") }));
+        aliasResolution = { policy: "merchant_tag_exact_v1", connectionId: connection.id, checkedAt: result.checkedAt, matches,
+          sourceVersion: createHash("sha256").update(JSON.stringify([input.tenantId, connection.id, connection.createTime, matches])).digest("hex") };
+        catalog = { ...result, products: matched.map(item => item.product),
+          productsComplete: result.productsComplete && search.complete && result.products.every(product => product.tagsComplete === true) };
+      }
+    }
+    const oldRequest = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(input.inboundText)
+      ? (compatiblePrevious?.requestedText || "").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : compatiblePrevious?.requestedText || "";
+    const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : input.inboundText;
+    const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection });
+    if (turn.context && aliasResolution) turn.context.aliasResolution = aliasResolution;
+    if (turn.context && query) turn.context.searchQuery = query;
+    if (aliasResolution && !catalog.products.length) return present({ ...turn, decision: "ask_more",
+      status: "alias_unresolved", reason: "shopify_live_alias_unresolved", verifiedPrice: false, verifiedInventory: false,
+      needsInterpretation: Boolean(input.allowSemanticRetry && !input.finalAttempt),
+      responseText: "Não consegui relacionar esse nome a um produto da loja agora. Você sabe o nome como aparece no catálogo ou prefere que um vendedor confira?" });
+    if (!catalog.productsComplete && !catalog.products.length) return present(catalogRecoveryTurn(turn, "search_incomplete", query));
+    if (catalog.productsComplete && !catalog.products.length && input.allowSemanticRetry && !input.finalAttempt) return { ...turn, needsInterpretation: true };
+    const needsRecovery = (catalog.productsComplete && !catalog.products.length)
+      || ["out_of_stock", "backorder_possible", "unknown", "unpublished", "not_found", "incomplete", "stale"].includes(turn.status);
+    if (!needsRecovery) return present(turn);
+    // Relax only model/season, never club, audience, sleeve or a requested size.
+    const alternativeQuery = catalogAlternativePhrase(query || compatiblePrevious?.productName || "");
+    if (alternativeQuery) {
+      const alternatives = await lookup({ query: alternativeQuery });
+      const originalProduct = turn.context?.productId;
+      const alternativeText = [effectiveText, ...Object.values(turn.context?.selection || {})].join(" ");
+      alternatives.products = alternatives.products.filter((product) => {
+        if (product.id === originalProduct || product.status !== "ACTIVE" || !product.onlineStoreUrl || !product.variantsComplete) return false;
+        const candidate = resolveCatalogConversation({ catalog: { ...alternatives, products: [product], productsComplete: true }, inboundText: alternativeText });
+        // A stated size needs a verified available variant; no size means models
+        // may be presented as choices, never as confirmed stock or replacements.
+        const sizeMentioned = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(alternativeText);
+        return sizeMentioned ? candidate.status === "in_stock" : product.variants.some((variant) => variant.availability === "in_stock");
+      });
+      if (alternatives.products.length) {
+        const offered = resolveCatalogConversation({ catalog: alternatives, inboundText: effectiveText });
+        // A single alternative must be chosen too; never silently replace it.
+        offered.context = { connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: alternatives.checkedAt,
+          pendingProducts: alternatives.products.slice(0, 4).map((product) => ({ id: product.id, name: product.name })), requestedText: effectiveText.slice(0, 300), alternativesOffered: true,
+          searchQuery: alternativeQuery, candidatesComplete: alternatives.productsComplete && alternatives.products.length <= 4 };
+        offered.status = "alternatives_offered"; offered.decision = "ask_more"; offered.reason = "shopify_live_alternatives_offered";
+        offered.verifiedInventory = false; offered.verifiedPrice = false; offered.variantId = null;
+        offered.responseText = `Não consegui confirmar a opção exata que você pediu. Para continuar te ajudando, encontrei modelos relacionados à sua busca, de outra temporada ou versão:\n\n${alternatives.products.slice(0, 4).map((product, index) => `${index + 1}) ${productDisplayName(product.name)}`).join("\n")}\n\nAlgum deles te interessa? Se não, um vendedor pode conferir outras possibilidades.`;
+        return present(offered);
+      }
+      if (!alternatives.productsComplete) return present(catalogRecoveryTurn(turn, "search_incomplete", query));
+    }
+    return present(catalogRecoveryTurn(turn, catalog.products.length ? turn.status : "product_not_located", query));
+  } catch {
+    // Fail closed: old imported catalog is never a fallback for live stock.
+    if (revisedSelection && revisedSelection !== compatiblePrevious) {
+      return present({ ...catalogTurnFallback("selection_saved_stock_unverified",
+        "Anotei a mudança de tamanho. A consulta da loja está indisponível agora, então ainda preciso conferir o estoque."),
+        decision: "respond", context: revisedSelection });
+    }
+    return catalogRecoveryTurn(catalogTurnFallback("unavailable", ""), "lookup_unavailable", query);
+  }
+}
+
+export async function saveConversationCatalogInterest(input: {
+  tenantId: string; chatId: string; leadId?: string | null; messageId: string;
+  turn: CommerceConversationTurn; allowCrmWrite: boolean;
+}) {
+  if (!input.turn.context) return;
+  const chatRef = adminDb.collection("chats").doc(input.chatId);
+  const leadRef = input.leadId ? adminDb.collection("leads").doc(input.leadId) : null;
+  const eventId = `shopify_interest_${createHash("sha256").update(`${input.tenantId}:${input.chatId}:${input.messageId}`).digest("hex").slice(0, 32)}`;
+  await adminDb.runTransaction(async (transaction) => {
+    const chat = await transaction.get(chatRef);
+    const lead = leadRef ? await transaction.get(leadRef) : null;
+    if (!chat.exists || chat.data()?.tenantId !== input.tenantId) return;
+    const current = usableCommerceContext(chat.data()?.commerceConversationContext);
+    if (current && Date.parse(current.updatedAt) > Date.parse(input.turn.context!.updatedAt)) return;
+    const sameLead = !!leadRef && lead?.exists && lead.data()?.tenantId === input.tenantId && chat.data()?.leadId === input.leadId;
+    const selection = chat.data()?.commercialContext;
+    const boundContext = sameLead ? { ...input.turn.context!, leadId: input.leadId!,
+      ...(selection?.mode === "opportunity" && selection?.leadId === input.leadId && typeof selection?.id === "string"
+        ? { commercialSelectionId: selection.id } : {}) } : input.turn.context!;
+    transaction.update(chatRef, { commerceConversationContext: boundContext });
+    if (!input.turn.context!.productId || input.turn.context!.pendingProducts) return;
+    if (!sameLead || !input.allowCrmWrite || !leadRef) return;
+    const interest = { ...boundContext, variantId: input.turn.variantId, source: "shopify_live",
+      chatId: input.chatId, messageId: input.messageId, status: input.turn.status };
+    // References only: no catalog, prices or quantities stored, no stage/revenue mutation.
+    transaction.set(leadRef, { commerceInterest: interest }, { merge: true });
+    transaction.set(leadRef.collection("events").doc(eventId), {
+      type: "commerce_product_interest", title: "Interesse em produto da loja",
+      detail: `${input.turn.context!.productName}. Opções: ${Object.entries(input.turn.context!.selection).map(([key, value]) => `${key}: ${value}`).join(", ") || "a confirmar"}. Consulta, não compra.`,
+      metadata: interest, actorId: "ai_sales_agent", actorName: "Assistente Altum", createdAt: FieldValue.serverTimestamp(),
+    });
+  });
+}

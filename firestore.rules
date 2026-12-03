@@ -22,7 +22,9 @@ service cloud.firestore {
     }
 
     function isActive() {
-      return signedIn() && myUserDoc().exists() && myStatus() == "active";
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(myUid())) &&
+        myStatus() == "active";
     }
 
     function isAgencyAdmin() {
@@ -71,203 +73,530 @@ service cloud.firestore {
         get(/databases/$(database)/documents/tenant_users/$(tenantId + "_" + myUid())).data.status == "active";
     }
 
+    function tenantMembership(tenantId) {
+      return get(/databases/$(database)/documents/tenant_users/$(tenantId + "_" + myUid()));
+    }
+
+    function canManageTenant(tenantId) {
+      return isAgencyAdmin() || (
+        hasTenantMembership(tenantId) && (
+          tenantMembership(tenantId).data.role == "client_owner" ||
+          tenantMembership(tenantId).data.role == "client_admin"
+        )
+      );
+    }
+
+    // Settings writes follow the API capability contract. Presence of a
+    // membership (even blocked or explicitly revoked) prevents global-role
+    // fallback. Only the existing global agency-admin service authority can
+    // operate without a tenant membership.
+    function canWriteTenantSettings(tenantId) {
+      let path = /databases/$(database)/documents/tenant_users/$(tenantId + "_" + myUid());
+      return exists(path) ? (
+        hasTenantMembership(tenantId) && (
+          tenantMembership(tenantId).data.keys().hasAny(["capabilities"]) ?
+            explicitTenantCapability(tenantMembership(tenantId).data, "manage_settings") :
+            tenantMembership(tenantId).data.role in ["client_owner", "client_admin", "agency_owner", "agency_admin", "agency_agent"]
+        )
+      ) : isAgencyAdmin();
+    }
+
+    function tenantIdIsUnchanged() {
+      return request.resource.data.tenantId == resource.data.tenantId;
+    }
+
+    function ownerIdIsUnchanged() {
+      return request.resource.data.ownerId == resource.data.ownerId;
+    }
+
+    // A API do painel aplica a mesma regra no servidor. Estas regras existem
+    // para impedir que um atendente contorne a API consultando o Firestore
+    // diretamente e leia a carteira de outro vendedor.
+    function isTenantCommercialManager(tenantId) {
+      return hasTenantMembership(tenantId) && (
+        tenantMembership(tenantId).data.role == "client_owner" ||
+        tenantMembership(tenantId).data.role == "client_admin"
+      );
+    }
+
+    function recordAssignedToMe(record) {
+      return commercialAssignee(record) is string && commercialAssignee(record) == myUid();
+    }
+
+    function commercialAssignee(record) {
+      return record.keys().hasAny(["assignedTo"]) ? record.assignedTo :
+        record.get("ownerId", null) != null && record.get("ownerId", "") != "" ? record.ownerId :
+        record.get("ownerUserId", null) != null && record.get("ownerUserId", "") != "" ? record.ownerUserId :
+        record.get("assignedUserId", null) != null && record.get("assignedUserId", "") != "" ? record.assignedUserId :
+        record.get("responsavelId", "");
+    }
+
+    function canReadCommercialRecord(tenantId, record) {
+      return isAgencyMember() || isTenantCommercialManager(tenantId) || (
+        hasTenantMembership(tenantId) && recordAssignedToMe(record)
+      );
+    }
+
+    function canWriteCommercialRecord(tenantId) {
+      return isAgencyMember() || isTenantCommercialManager(tenantId);
+    }
+
+    // Server-managed rollout: old tenants keep their existing SDK contract.
+    function requiresTaskIndexWrites(tenantId) {
+      let path = /databases/$(database)/documents/tenant_entitlements/$(tenantId);
+      let control = getAfter(path);
+      return control != null && control.data.get('taskIndexWriteProtocol', 0) == 1;
+    }
+
+    function normalizedTaskState(record) {
+      let status = record.get('status', 'pending');
+      return status in ['done', 'completed'] ? 'done' :
+        status in ['canceled', 'cancelled', 'no_show'] ? 'canceled' :
+        status == 'draft' ? 'suggested' : 'pending';
+    }
+
+    function validTaskIndexShape(record) {
+      let index = record.get('crmTaskIndex', {});
+      let status = record.get('status', 'pending');
+      return index is map &&
+        index.keys().hasAll(['version', 'state', 'openRank', 'dueOrder', 'issue']) &&
+        index.keys().hasOnly(['version', 'state', 'openRank', 'dueOrder', 'issue']) &&
+        index.version == 1 && index.issue == null && index.dueOrder is int &&
+        status is string && status in ['pending', 'done', 'completed', 'canceled', 'cancelled', 'no_show', 'draft'] &&
+        index.state == normalizedTaskState(record) &&
+        index.openRank == (index.state == 'pending' ? 0 : 1);
+    }
+
+    function validTaskDueIndex(record) {
+      let due = record.get('dueAt', null);
+      let index = record.get('crmTaskIndex', {});
+      return validTaskIndexShape(record) && (
+        ((due == null || due == '') && index.dueOrder == 9007199254740991) ||
+        (due is timestamp && index.dueOrder == due.toMillis())
+      );
+    }
+
+    function untouchedLegacyTaskIndex() {
+      return !resource.data.keys().hasAny(['crmTaskIndex']) &&
+        !request.resource.data.keys().hasAny(['crmTaskIndex']) &&
+        request.resource.data.get('dueAt', null) == resource.data.get('dueAt', null) &&
+        request.resource.data.get('status', 'pending') == resource.data.get('status', 'pending');
+    }
+
+    function preservedLegacyTaskDueIndex() {
+      let oldDue = resource.data.get('dueAt', null);
+      let prior = resource.data.get('crmTaskIndex', {});
+      let next = request.resource.data.get('crmTaskIndex', {});
+      return !(oldDue is timestamp) && oldDue != null && oldDue != '' &&
+        prior is map && next is map && prior.get('version', 0) == 1 && prior.get('issue', 'missing') == null &&
+        request.resource.data.get('dueAt', null) == oldDue &&
+        next.get('dueOrder', null) == prior.get('dueOrder', null) &&
+        validTaskIndexShape(request.resource.data);
+    }
+
     function canReadChat(chatId) {
-      return isAdmin() ||
-        (
-          isActive() &&
-          (
-            get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == myUid() ||
-            hasTenantMembership(get(/databases/$(database)/documents/chats/$(chatId)).data.tenantId)
-          )
+      return canReadChatRecord(
+        get(/databases/$(database)/documents/chats/$(chatId)).data.tenantId,
+        get(/databases/$(database)/documents/chats/$(chatId)).data
+      );
+    }
+
+    function canReadChatWithAuthority(tenantId, record, authority) {
+      return isAgencyMember() || isTenantCommercialManager(tenantId) || (
+        hasTenantMembership(tenantId) && (
+          explicitTenantCapability(tenantMembership(tenantId).data, 'view_team_records') ||
+          explicitTenantCapability(tenantMembership(tenantId).data, 'manage_users') ||
+          explicitTenantCapability(tenantMembership(tenantId).data, 'manage_settings') ||
+          (authority.get('channelScope', '') is string && authority.get('channelScope', '').trim().lower() == 'personal' ?
+            authority.get('ownerUserId', '') is string && authority.get('ownerUserId', '').trim() == myUid() :
+            recordAssignedToMe(record))
+        )
+      );
+    }
+
+    function canReadChatRecord(tenantId, record) {
+      let id = record.get('channelId', '');
+      let path = /databases/$(database)/documents/tenant_channels/$(id is string && id != '' ? id : '__invalid_channel__');
+      return id == null || id == '' ?
+        canReadChatWithAuthority(tenantId, record, {
+          'channelScope': record.get('channelScope', ''), 'ownerUserId': record.get('channelOwnerUserId', '')
+        }) : (
+          id is string && id.size() <= 180 && !id.matches('.*/.*') &&
+          exists(path) && get(path).data.get('tenantId', null) == tenantId &&
+          canReadChatWithAuthority(tenantId, record, get(path).data)
         );
+    }
+
+    function messageMatchesChat(record) {
+      return record.tenantId is string && record.chatId is string &&
+        record.chatId.size() > 0 &&
+        exists(/databases/$(database)/documents/chats/$(record.chatId)) &&
+        get(/databases/$(database)/documents/chats/$(record.chatId)).data.tenantId == record.tenantId &&
+        (record.get('leadId', '') == '' || (
+          record.leadId is string &&
+          get(/databases/$(database)/documents/chats/$(record.chatId)).data.get('leadId', '') == record.leadId
+        ));
+    }
+
+    // Direct SDK writes are operator-authored local text/notes. Provider receipts,
+    // incoming customer messages and media are persisted by authenticated server services.
+    function validOperatorMessage(record) {
+      return record.keys().hasOnly([
+          'tenantId', 'chatId', 'leadId', 'sender', 'senderId', 'senderName',
+          'text', 'type', 'status', 'createdAt', 'updatedAt', 'channel', 'replyToId'
+        ]) && record.sender == 'agent' && record.text is string && record.text.size() <= 4000 &&
+        record.get('type', 'text') in ['text', 'internal_note', 'activity'] &&
+        record.get('status', 'draft') in ['draft', 'sent'] &&
+        record.get('senderId', myUid()) == myUid() &&
+        record.get('senderName', '') is string &&
+        record.get('createdAt', request.time) is timestamp &&
+        record.get('updatedAt', request.time) is timestamp &&
+        record.get('channel', '') is string &&
+        record.get('replyToId', '') is string;
+    }
+
+    function proposalLeadMatchesTenant(record) {
+      return record.tenantId is string && record.leadId is string && record.leadId.size() > 0 &&
+        exists(/databases/$(database)/documents/leads/$(record.leadId)) &&
+        get(/databases/$(database)/documents/leads/$(record.leadId)).data.tenantId == record.tenantId;
     }
 
     match /users/{uid} {
       // Nao usar isActive/isOwner aqui para evitar ciclo de avaliacao no proprio users/{uid}.
       allow read: if isSelf(uid) || isAdmin();
-      allow create: if isSelf(uid) || isAdmin();
-      allow update: if isSelf(uid) || isAdmin();
+      // Cadastro e campos de autorizacao sao criados apenas pelo Admin SDK no servidor.
+      allow create: if isAdmin();
+      allow update: if isAdmin() || (
+        isSelf(uid) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "name", "photoURL", "phone", "locale", "updatedAt"
+        ])
+      );
       allow delete: if isAdmin();
     }
 
     match /tenants/{tenantId} {
       allow read: if isAgencyMember() || hasTenantMembership(tenantId);
-      allow create, update, delete: if isAgencyAdmin();
+      allow create, delete: if isAgencyAdmin();
+      allow update: if canWriteTenantSettings(tenantId) && (isAgencyAdmin() || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "name", "responsibleName", "responsibleEmail", "phone", "updatedAt"
+        ])
+      ));
     }
 
     match /tenant_users/{docId} {
       allow read: if isAgencyMember() || resource.data.userId == myUid();
+      // Associacao, papel e bloqueio de usuario passam por API com autorizacao no servidor.
       allow create, update, delete: if isAgencyAdmin();
     }
 
     match /tenant_settings/{tenantId} {
       allow read: if isAgencyMember() || hasTenantMembership(tenantId);
-      allow create, update, delete: if isAgencyMember();
+      allow create, update: if canWriteTenantSettings(tenantId);
+      allow delete: if isAgencyAdmin() && canWriteTenantSettings(tenantId);
+    }
+
+    match /tenant_entitlements/{tenantId} {
+      allow read: if isAgencyMember() || hasTenantMembership(tenantId);
+      allow create, update, delete: if isAgencyAdmin();
     }
 
     match /tenant_channels/{docId} {
-      allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create, update, delete: if isAgencyMember();
+      // Private provider documents can contain legacy plaintext or encrypted
+      // credentials. Customer operations use authenticated, projected APIs.
+      allow read, create, update, delete: if isAgencyAdmin();
+    }
+
+    match /client_contracts/{docId} {
+      allow read: if isAgencyAdmin() || hasTenantMembership(resource.data.tenantId);
+      allow write: if false;
+    }
+
+    match /platform_plans/{docId} {
+      allow read, write: if isAgencyAdmin();
+    }
+
+    match /asaas_checkouts/{docId} {
+      allow read, write: if false;
+    }
+
+    match /asaas_webhook_events_internal/{docId} {
+      allow read, write: if false;
     }
 
     match /leads/{leadId} {
-      allow read: if isAdmin() || isOwner(resource.data.ownerId) || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAdmin() || isOwner(request.resource.data.ownerId) || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAdmin() || isOwner(resource.data.ownerId) || hasTenantMembership(resource.data.tenantId);
-      allow delete: if isAdmin() || isOwner(resource.data.ownerId);
+      allow read: if canReadCommercialRecord(resource.data.tenantId, resource.data);
+      allow create: if canWriteCommercialRecord(request.resource.data.tenantId) &&
+        !request.resource.data.keys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId']);
+      allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId']);
+      allow delete: if canWriteCommercialRecord(resource.data.tenantId);
 
       match /events/{eventId} {
-        allow read, create: if isAdmin() ||
-          isOwner(get(/databases/$(database)/documents/leads/$(leadId)).data.ownerId) ||
-          hasTenantMembership(get(/databases/$(database)/documents/leads/$(leadId)).data.tenantId);
-        allow update, delete: if isAdmin();
+        allow read: if canReadCommercialRecord(
+          get(/databases/$(database)/documents/leads/$(leadId)).data.tenantId,
+          get(/databases/$(database)/documents/leads/$(leadId)).data
+        );
+        allow create, update, delete: if canWriteCommercialRecord(
+          get(/databases/$(database)/documents/leads/$(leadId)).data.tenantId
+        );
       }
     }
 
     match /chats/{chatId} {
-      allow read: if isAdmin() || isOwner(resource.data.ownerId) || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAdmin() || isOwner(request.resource.data.ownerId) || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAdmin() || isOwner(resource.data.ownerId) || hasTenantMembership(resource.data.tenantId);
-      allow delete: if isAdmin();
+      allow read: if canReadChatRecord(resource.data.tenantId, resource.data);
+      allow create: if canWriteCommercialRecord(request.resource.data.tenantId) &&
+        !request.resource.data.keys().hasAny(['opportunityUnlinked']);
+      allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['opportunityUnlinked']) &&
+        (resource.data.get('opportunityUnlinked', false) != true ||
+          request.resource.data.get('leadId', null) == resource.data.get('leadId', null));
+      allow delete: if canWriteCommercialRecord(resource.data.tenantId);
     }
 
     match /messages/{messageId} {
-      allow read: if isAdmin() || canReadChat(resource.data.chatId) || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAdmin() || canReadChat(request.resource.data.chatId) || hasTenantMembership(request.resource.data.tenantId);
-      allow update, delete: if isAdmin();
+      allow read: if messageMatchesChat(resource.data) && canReadChat(resource.data.chatId);
+      allow create: if messageMatchesChat(request.resource.data) &&
+        validOperatorMessage(request.resource.data) && canWriteCommercialRecord(request.resource.data.tenantId);
+      allow update: if tenantIdIsUnchanged() && request.resource.data.chatId == resource.data.chatId &&
+        messageMatchesChat(resource.data) && messageMatchesChat(request.resource.data) &&
+        validOperatorMessage(request.resource.data) && canWriteCommercialRecord(resource.data.tenantId);
+      allow delete: if messageMatchesChat(resource.data) && canWriteCommercialRecord(resource.data.tenantId);
     }
 
     match /chat_notes/{noteId} {
-      allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow read: if canReadCommercialRecord(resource.data.tenantId, resource.data);
+      allow create: if canWriteCommercialRecord(request.resource.data.tenantId);
+      allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId);
+      allow delete: if canWriteCommercialRecord(resource.data.tenantId);
     }
 
     match /lead_notes/{noteId} {
-      allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow read: if canReadCommercialRecord(resource.data.tenantId, resource.data);
+      allow create: if canWriteCommercialRecord(request.resource.data.tenantId);
+      allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId);
+      allow delete: if canWriteCommercialRecord(resource.data.tenantId);
     }
 
     match /lead_tasks/{taskId} {
-      allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow read: if canReadCommercialRecord(resource.data.tenantId, resource.data);
+      allow create: if canWriteCommercialRecord(request.resource.data.tenantId) && (
+        !requiresTaskIndexWrites(request.resource.data.tenantId) || validTaskDueIndex(request.resource.data)
+      );
+      allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId) && (
+        !requiresTaskIndexWrites(resource.data.tenantId) || validTaskDueIndex(request.resource.data) ||
+        untouchedLegacyTaskIndex() || preservedLegacyTaskDueIndex()
+      );
+      allow delete: if canWriteCommercialRecord(resource.data.tenantId);
     }
 
     match /pipeline/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
+      allow create: if isAgencyMember() || canManageTenant(request.resource.data.tenantId);
+      allow update: if tenantIdIsUnchanged() && (
+        isAgencyMember() || canManageTenant(resource.data.tenantId)
+      );
       allow delete: if isAgencyAdmin();
     }
 
     match /kb_docs/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
+      allow create: if isAgencyMember() || canManageTenant(request.resource.data.tenantId);
+      allow update: if tenantIdIsUnchanged() && (
+        isAgencyMember() || canManageTenant(resource.data.tenantId)
+      );
       allow delete: if isAgencyAdmin();
     }
 
     match /chat_state/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow write: if false;
     }
 
     match /ai_logs/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow write: if false;
     }
 
     match /automations/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
+      allow create: if isAgencyMember() || canManageTenant(request.resource.data.tenantId);
+      allow update: if tenantIdIsUnchanged() && (
+        isAgencyMember() || canManageTenant(resource.data.tenantId)
+      );
       allow delete: if isAgencyAdmin();
     }
 
     match /jobs/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow write: if false;
     }
 
     match /metrics/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow write: if false;
     }
 
     match /capture_forms/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
+      allow create: if isAgencyMember() || canManageTenant(request.resource.data.tenantId);
+      allow update: if tenantIdIsUnchanged() && (
+        isAgencyMember() || canManageTenant(resource.data.tenantId)
+      );
       allow delete: if isAgencyAdmin();
     }
 
     match /capture_submissions/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow write: if false;
     }
 
     match /whatsapp_webhook_events/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow write: if false;
     }
 
     match /meta_webhook_events/{docId} {
       allow read: if isAgencyMember() || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAgencyMember() || hasTenantMembership(request.resource.data.tenantId);
-      allow update: if isAgencyMember() || hasTenantMembership(resource.data.tenantId) || hasTenantMembership(request.resource.data.tenantId);
-      allow delete: if isAgencyAdmin();
+      allow write: if false;
     }
 
     match /clientes/{docId} {
       allow read: if isAdmin() || isOwner(resource.data.ownerId);
       allow create: if isAdmin() || isOwner(request.resource.data.ownerId);
-      allow update, delete: if isAdmin() || isOwner(resource.data.ownerId);
+      allow update: if ownerIdIsUnchanged() && (isAdmin() || isOwner(resource.data.ownerId));
+      allow delete: if isAdmin() || isOwner(resource.data.ownerId);
     }
 
     match /projetos/{docId} {
       allow read: if isAdmin() || isOwner(resource.data.ownerId);
       allow create: if isAdmin() || isOwner(request.resource.data.ownerId);
-      allow update, delete: if isAdmin() || isOwner(resource.data.ownerId);
+      allow update: if ownerIdIsUnchanged() && (isAdmin() || isOwner(resource.data.ownerId));
+      allow delete: if isAdmin() || isOwner(resource.data.ownerId);
+    }
+
+    // Proposal scope follows its current lead, never the caller-controlled ownerId.
+    // Explicit capabilities (including an empty/invalid value) replace defaults.
+    function explicitTenantCapability(member, capability) {
+      let caps = member.get("capabilities", []);
+      let text = caps is string ? caps : (caps is list ? caps.join(",") : "");
+      // The server accepts comma-separated legacy strings and normalizes case
+      // and whitespace. A comma inside one list entry is not a separate grant.
+      return (caps is list && caps.hasAny([capability])) ||
+        ((caps is string || (caps is list && text.split(",").size() == caps.size())) &&
+          text.lower().matches("([^,]*,)*\\s*" + capability + "\\s*(,[^,]*)*"));
+    }
+
+    function hasProposalCapability(tenantId) {
+      let member = tenantMembership(tenantId).data;
+      return member.keys().hasAny(["capabilities"]) ?
+        explicitTenantCapability(member, "manage_commercial") :
+        member.role in ["client_owner", "client_admin", "client_agent", "agency_owner", "agency_admin", "agency_agent"];
+    }
+
+    function hasProposalTeamScope(tenantId) {
+      let member = tenantMembership(tenantId).data;
+      return member.role in ["client_owner", "client_admin", "agency_owner", "agency_admin", "agency_agent"] ||
+        explicitTenantCapability(member, "view_team_records") ||
+        explicitTenantCapability(member, "manage_users") || explicitTenantCapability(member, "manage_settings");
+    }
+
+    function proposalLeadAssignedToMe(record) {
+      let scope = record.get("channelScope", "");
+      let owner = record.get("channelOwnerUserId", "");
+      return scope is string && scope.trim().lower() == "personal" ?
+        owner is string && owner.trim() == myUid() : recordAssignedToMe(record);
+    }
+
+    function canAccessProposal(record) {
+      return isAdmin() || (hasTenantMembership(record.get("tenantId", null)) &&
+        hasProposalCapability(record.tenantId) && (hasProposalTeamScope(record.tenantId) ||
+          (proposalLeadMatchesTenant(record) && proposalLeadAssignedToMe(
+            get(/databases/$(database)/documents/leads/$(record.leadId)).data))));
+    }
+
+    // SDK drafts/metadata remain supported. Commercial transitions, financial
+    // amounts and revision receipts must use the transactional proposal service.
+    function validSdkProposalDraft(record) {
+      return record.keys().hasOnly(["tenantId", "leadId", "ownerId", "titulo", "tipo", "status", "valorTotal", "validade", "resumo", "createdAt", "updatedAt", "revision"]) &&
+        record.get("status", "Rascunho") == "Rascunho" && record.get("revision", 0) == 0;
     }
 
     match /orcamentos/{docId} {
-      allow read: if isAdmin() || isOwner(resource.data.ownerId) || hasTenantMembership(resource.data.tenantId);
-      allow create: if isAdmin() || isOwner(request.resource.data.ownerId) || hasTenantMembership(request.resource.data.tenantId);
-      allow update, delete: if isAdmin() || isOwner(resource.data.ownerId) || hasTenantMembership(resource.data.tenantId);
+      allow read: if canAccessProposal(resource.data);
+      allow create: if proposalLeadMatchesTenant(request.resource.data) &&
+        validSdkProposalDraft(request.resource.data) && canAccessProposal(request.resource.data);
+      allow update: if tenantIdIsUnchanged() && ownerIdIsUnchanged() &&
+        request.resource.data.leadId == resource.data.leadId &&
+        proposalLeadMatchesTenant(request.resource.data) && canAccessProposal(resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(["titulo", "resumo", "validade", "updatedAt"]);
+      allow delete: if canAccessProposal(resource.data);
+    }
+
+    // Financial access follows C1: a current lead owns the scope when present;
+    // records without a lead use their own canonical commercial assignment.
+    // Team reading alone never grants manage_commercial.
+    function financeLeadReferenceIsValid(record) {
+      let lead = record.get("leadId", null);
+      return lead == null || lead is string;
+    }
+
+    function financeHasLead(record) {
+      let lead = record.get("leadId", "");
+      return lead is string && lead.trim().size() > 0;
+    }
+
+    function financeLeadMatchesTenant(record) {
+      let lead = record.get("leadId", "");
+      return lead is string && lead.trim().size() > 0 &&
+        exists(/databases/$(database)/documents/leads/$(lead.trim())) &&
+        get(/databases/$(database)/documents/leads/$(lead.trim())).data.get("tenantId", null) == record.tenantId;
+    }
+
+    function financeAssignedToMe(record) {
+      return financeLeadReferenceIsValid(record) && (financeHasLead(record) ?
+        (financeLeadMatchesTenant(record) && proposalLeadAssignedToMe(
+          get(/databases/$(database)/documents/leads/$(record.leadId.trim())).data)) :
+        recordAssignedToMe(record));
+    }
+
+    function canReadFinance(record) {
+      return isAdmin() || (hasTenantMembership(record.get("tenantId", null)) &&
+        (hasProposalTeamScope(record.tenantId) || financeAssignedToMe(record)));
+    }
+
+    function canEditFinanceMetadata(record) {
+      return hasTenantMembership(record.get("tenantId", null)) &&
+        hasProposalCapability(record.tenantId) && financeLeadReferenceIsValid(record) &&
+        (!financeHasLead(record) || financeLeadMatchesTenant(record)) &&
+        (hasProposalTeamScope(record.tenantId) || financeAssignedToMe(record));
+    }
+
+    function validSdkFinanceMetadata() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(["descricao", "categoria", "updatedAt", "updatedBy"]) &&
+        (!changed.hasAny(["descricao"]) || (request.resource.data.descricao is string && request.resource.data.descricao.size() <= 180)) &&
+        (!changed.hasAny(["categoria"]) || (request.resource.data.categoria is string && request.resource.data.categoria.size() <= 120)) &&
+        (!changed.hasAny(["updatedAt"]) || request.resource.data.updatedAt == request.time) &&
+        (!changed.hasAny(["updatedBy"]) || request.resource.data.updatedBy == myUid());
     }
 
     match /financeiro/{docId} {
-      allow read: if isAdmin() ||
-        isOwner(resource.data.ownerId) ||
-        isOwner(resource.data.vendedorId) ||
-        hasTenantMembership(resource.data.tenantId);
-      allow create: if isAdmin() ||
-        hasTenantMembership(request.resource.data.tenantId);
-      allow update, delete: if isAdmin() ||
-        hasTenantMembership(resource.data.tenantId);
+      allow read: if canReadFinance(resource.data);
+      // Amounts, payment transitions, receipts and financial deletion use the
+      // existing authenticated services. No active tenant SDK writer needs
+      // direct creation/deletion. Global agency authority is preserved.
+      allow create, delete: if isAdmin();
+      allow update: if tenantIdIsUnchanged() && (isAdmin() ||
+        (canEditFinanceMetadata(resource.data) && validSdkFinanceMetadata()));
     }
 
     match /atividades/{docId} {
       allow read: if isAdmin() || isOwner(resource.data.ownerId);
       allow create: if isAdmin() || isOwner(request.resource.data.ownerId);
-      allow update, delete: if isAdmin() || isOwner(resource.data.ownerId);
+      allow update: if ownerIdIsUnchanged() && (isAdmin() || isOwner(resource.data.ownerId));
+      allow delete: if isAdmin() || isOwner(resource.data.ownerId);
     }
 
     match /config/{docId} {
@@ -278,6 +607,40 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow write: if false;
     }
+
+    // Agent OS é acessado exclusivamente por handlers autenticados no servidor.
+    // O bloqueio explícito impede acesso direto pelo SDK enquanto as superfícies
+    // de cliente, papéis e políticas por tenant ainda são entregues por fases.
+    match /agent_missions/{docId} { allow read, write: if false; }
+    match /agent_tasks/{docId} { allow read, write: if false; }
+    match /agent_runs/{docId} { allow read, write: if false; }
+    match /agent_approvals/{docId} { allow read, write: if false; }
+    match /agent_approval_policies/{docId} { allow read, write: if false; }
+    match /agent_command_messages/{docId} { allow read, write: if false; }
+    match /agent_conversations/{docId} { allow read, write: if false; }
+    match /agent_domain_events/{docId} { allow read, write: if false; }
+    match /agent_mission_evidence/{docId} { allow read, write: if false; }
+    match /agent_objectives/{docId} { allow read, write: if false; }
+    match /agent_programs/{docId} { allow read, write: if false; }
+    match /agent_ideas/{docId} { allow read, write: if false; }
+    match /agent_memories/{docId} { allow read, write: if false; }
+    match /agent_experiments/{docId} { allow read, write: if false; }
+    match /agent_runtime_dispatches/{docId} { allow read, write: if false; }
+    match /agent_runtime_events/{docId} { allow read, write: if false; }
+    match /agent_task_executions/{docId} { allow read, write: if false; }
+    match /tool_providers/{docId} { allow read, write: if false; }
+    match /tool_connections/{docId} { allow read, write: if false; }
+    match /brand_profiles/{docId} { allow read, write: if false; }
+    match /brand_assets/{docId} { allow read, write: if false; }
+    match /creative_projects/{docId} { allow read, write: if false; }
+    match /creative_jobs/{docId} { allow read, write: if false; }
+    match /creative_outputs/{docId} { allow read, write: if false; }
+    match /creative_assets/{docId} { allow read, write: if false; }
+    match /content_plans/{docId} { allow read, write: if false; }
+    match /content_items/{docId} { allow read, write: if false; }
+    match /avatar_profiles/{docId} { allow read, write: if false; }
+    match /avatar_profiles/{avatarId}/{document=**} { allow read, write: if false; }
+    match /avatar_jobs/{docId} { allow read, write: if false; }
 
     match /{document=**} {
       allow read, write: if false;

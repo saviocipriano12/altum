@@ -1,0 +1,63 @@
+{
+  "screens": 28,
+  "existingScreens": 27,
+  "adminApis": 47,
+  "directRequests": 126,
+  "mappedDirectRequests": 117,
+  "manualReview": [
+    {
+      "file": "app/admin/campanhas/page.tsx",
+      "line": 220,
+      "expression": "`/api/ad-accounts/list${qs}`",
+      "status": "manual_review_unresolved"
+    },
+    {
+      "file": "app/admin/campanhas/page.tsx",
+      "line": 244,
+      "expression": "url",
+      "status": "manual_review_computed_or_external"
+    },
+    {
+      "file": "app/admin/chat/page.tsx",
+      "line": 438,
+      "expression": "finalUrl",
+      "status": "manual_review_computed_or_external"
+    },
+    {
+      "file": "app/admin/equipe/page.tsx",
+      "line": 83,
+      "expression": "path",
+      "status": "manual_review_computed_or_external"
+    },
+    {
+      "file": "app/admin/equipe/page.tsx",
+      "line": 247,
+      "expression": "endpoint",
+      "status": "manual_review_computed_or_external"
+    },
+    {
+      "file": "app/admin/equipe/page.tsx",
+      "line": 250,
+      "expression": "endpoint",
+      "status": "manual_review_computed_or_external"
+    },
+    {
+      "file": "app/admin/estrategias/page.tsx",
+      "line": 34,
+      "expression": "action === \"suggest\" ? \"/api/admin/strategies/suggest\" : \"/api/admin/strategies\"",
+      "status": "manual_review_computed_or_external"
+    },
+    {
+      "file": "app/admin/ia/page.tsx",
+      "line": 320,
+      "expression": "url",
+      "status": "manual_review_computed_or_external"
+    },
+    {
+      "file": "app/admin/prospeccao/[id]/page.tsx",
+      "line": 627,
+      "expression": "path",
+      "status": "manual_review_computed_or_external"
+    }
+  ]
+}

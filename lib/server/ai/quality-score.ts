@@ -1,5 +1,6 @@
 import type { AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
 import type { AltumConversationRuntimeState } from "@/lib/server/ai/runtime-state";
+import { classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
 
 function cleanText(value: unknown, max = 1200) {
   if (typeof value !== "string") return "";
@@ -11,6 +12,44 @@ function normalizeText(value: string) {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
+}
+
+function significantWords(value: string) {
+  return normalizeText(value)
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((word) => word.length >= 4)
+    .filter(
+      (word) =>
+        ![
+          "voce",
+          "para",
+          "como",
+          "essa",
+          "esse",
+          "isso",
+          "aqui",
+          "agora",
+          "posso",
+          "pode",
+          "quero",
+          "sobre",
+          "comercial",
+          "cliente",
+          "lead",
+        ].includes(word)
+    );
+}
+
+function wordOverlapRatio(current: string, previous: string) {
+  const currentWords = new Set(significantWords(current));
+  const previousWords = new Set(significantWords(previous));
+  if (currentWords.size < 5 || previousWords.size < 5) return 0;
+  let hits = 0;
+  for (const word of currentWords) {
+    if (previousWords.has(word)) hits += 1;
+  }
+  return hits / Math.min(currentWords.size, previousWords.size);
 }
 
 type QualityInput = {
@@ -32,6 +71,7 @@ export function scoreAltumConversationQuality(input: QualityInput): AltumQuality
   const previousOutbound = normalizeText(input.runtimeState?.lastOutboundText || "");
   const notes: string[] = [];
   let score = 0.62;
+  const turnPolicy = classifyConversationTurn(inbound);
 
   if (typeof input.plan.confidence === "number") {
     score += Math.max(-0.1, Math.min(0.15, (input.plan.confidence - 0.5) * 0.5));
@@ -77,7 +117,7 @@ export function scoreAltumConversationQuality(input: QualityInput): AltumQuality
     notes.push("resposta_repetida");
   }
 
-  if (previousOutbound && outboundNormalized.includes(previousOutbound.slice(0, 80))) {
+  if (previousOutbound && (outboundNormalized.includes(previousOutbound.slice(0, 80)) || wordOverlapRatio(outbound, previousOutbound) >= 0.72)) {
     score -= 0.08;
     notes.push("muito_parecida_com_a_anterior");
   }
@@ -88,10 +128,22 @@ export function scoreAltumConversationQuality(input: QualityInput): AltumQuality
     outboundNormalized.includes("policy") ||
     outboundNormalized.includes("playbook") ||
     outboundNormalized.includes("guardrail") ||
-    outboundNormalized.includes("catalogo")
+    outboundNormalized.includes("catalogo") ||
+    outboundNormalized.includes("catalog_struct") ||
+    /\b(produto|categoria|perfil|sku|estoque)[_\s-]*(struct|field)\b/.test(outboundNormalized)
   ) {
     score -= 0.22;
     notes.push("vazou_jargao_interno");
+  }
+
+  const commercialPush = /\b(consultoria|diagnostico|oferta|proposta|plano|pacote|gerar leads|vender mais|nicho|orcamento|agendar|reuniao)\b/.test(outboundNormalized);
+  if (["greeting", "relational", "conversation_request"].includes(turnPolicy.kind) && commercialPush) {
+    score -= 0.32;
+    notes.push("forcou_venda_em_turno_conversacional");
+  }
+  if (turnPolicy.kind === "correction" && !/\b(voce tem razao|entendi errado|desculp|vamos deixar|vamos recomecar)\b/.test(outboundNormalized)) {
+    score -= 0.34;
+    notes.push("ignorou_correcao_do_lead");
   }
 
   if (normalizeText(inbound) && outboundNormalized.includes(normalizeText(inbound).slice(0, 90))) {

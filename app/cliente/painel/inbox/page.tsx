@@ -1,50 +1,107 @@
 "use client";
 
+import { MessageImagePreview } from "./message-image-preview";
+import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
+import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
+import { ReferencedConversationMessage } from "@/components/client/referenced-conversation-message";
+import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
+import { VoiceMessagePlayer } from "./voice-message-player";
+import { InstagramStoryPreview } from "./instagram-story-preview";
+import { ConversationChannelBadge, ConversationChannelMark } from "./conversation-channel-badge";
+import { MessageDeliveryStatus } from "./message-delivery-status";
+import channelStyles from "./conversation-channel-theme.module.css";
+import styles from "./conversations.module.css";
+import { PostSaleDraft } from "./post-sale-draft";
+import { InboxConnectDialog, isInboxChannelConnected } from "./inbox-connect-dialog";
+import { requiresWhatsAppTemplate } from "@/lib/whatsapp-service-window";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import { readInboxMedia } from "@/lib/inbox-media-read";
+import { waitForInboxUpload, canFallbackInboxVideoUpload, sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, clearAcknowledgedMediaCaption, describeInboxMediaFailure, type InboxMediaAttempt } from "@/lib/inbox-upload";
+import { InboxRecordingGate, acquireInboxRecordingStream } from "@/lib/inbox-recording";
+import { collectInboxNewMessageIds } from "@/lib/inbox-new-messages";
+import { InboxLoadGate, shouldLoadInboxIncrementally } from "@/lib/inbox-load-gate";
+import { startInboxAiTest } from "@/lib/inbox-ai-test";
+import { getMediaCaption, isMediaPlaceholder } from "@/lib/message-media-placeholder";
+import { mergeConversationMessages } from "@/lib/inbox-message-revision";
+import { compareConversationOrder } from "@/lib/conversation-order";
+import { type InstagramMessageContext } from "@/lib/instagram-message-context";
+import { whatsAppConversationName } from "@/lib/whatsapp-group-name";
+import { CommercialOperationInbox } from "./commercial-operation-inbox";
+import { AiSuspensionDialog } from "./ai-suspension-dialog";
+import { HistoryLinkControl } from "./history-link-control";
+
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import NextImage from "next/image";
+import dynamic from "next/dynamic";
+import { CSSProperties, FormEvent, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { ref as storageRef, uploadBytesResumable, getMetadata } from "firebase/storage";
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   BadgeDollarSign,
+  Bot,
+  CalendarDays,
   Download,
   ExternalLink,
   CheckCircle2,
-  CircleDashed,
   Clock3,
+  Copy,
+  CircleDashed,
   FileText,
-  Flag,
   FolderKanban,
-  Image as ImageIcon,
+  ImagePlus,
   Loader2,
-  MessageSquareText,
+  MessageCircle,
+  MessageSquare,
   Mic,
+  MoreVertical,
   NotebookPen,
+  Paperclip,
+  PanelRightOpen,
   PauseCircle,
+  PhoneCall,
   PlayCircle,
+  Plus,
   RefreshCw,
   Receipt,
+  Reply,
   Search,
   Send,
+  SlidersHorizontal,
+  SmilePlus,
   Sparkles,
+  Trash2,
   UserRound,
+  X,
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { auth, storage } from "@/firebaseConfig";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
+import { useInboxDraft } from "@/app/cliente/painel/hooks/use-inbox-draft";
+import { useInboxReadingPosition } from "@/app/cliente/painel/hooks/use-inbox-reading-position";
+import { useInboxWorkspaceHeight } from "@/app/cliente/painel/hooks/use-inbox-workspace-height";
+import { useInboxLiveMessages } from "@/app/cliente/painel/hooks/use-inbox-live-messages";
+import { useInboxVisualViewport } from "@/app/cliente/painel/hooks/use-inbox-visual-viewport";
+import { useInboxMediaDraft, type QueuedMedia } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
 import {
   CardTitle,
   EmptyState,
-  MetricCard,
   PanelCard,
-  SectionHeader,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
+import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import {
   DEFAULT_PIPELINE_STAGES,
   getPipelineStageLabel,
   normalizePipelineStageId,
 } from "@/lib/pipeline";
+import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
+
+const EmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false });
 
 type ChatAiState = {
   aiEnabled?: boolean;
@@ -71,17 +128,29 @@ type ChatAiState = {
 } | null;
 
 type ChatItem = {
+  isGroup?: boolean;
+  opportunityUnlinked?: boolean;
+  groupJid?: string;
+  groupName?: string;
   id: string;
   contactName?: string;
   contactPhone?: string;
   contactCompany?: string;
   contactPhotoUrl?: string;
+  instagramUsername?: string;
   lastMessage?: string;
   lastMessageTime?: unknown;
   lastClientMessageAt?: unknown;
   lastAgentMessageAt?: unknown;
   slaDueAt?: unknown;
   channel?: string;
+  channelId?: string;
+  channelPhoneNumberId?: string;
+  channelDisplayName?: string;
+  channelPhoneNumber?: string;
+  channelProvider?: string;
+  channelScope?: string;
+  channelOwnerUserName?: string;
   status?: string;
   priority?: string;
   queueStatus?: string;
@@ -91,15 +160,35 @@ type ChatItem = {
   assignedUserName?: string | null;
   tags?: string[];
   leadId?: string;
+  leadHeat?: string;
+  leadTemperature?: string;
+  leadNextAction?: string;
+  leadPriority?: string;
+  leadStage?: string;
+  unreadCount?: number;
+  requiresTemplate?: boolean;
   aiState?: ChatAiState;
 };
 
 type MessageItem = {
+  revision?: string;
+  instagramContext?: InstagramMessageContext | null;
+  metaMessageId?: string | null;
+  participantName?: string | null;
+  participantJid?: string | null;
   id: string;
   text?: string;
   sender?: "agent" | "client" | "system" | "bot";
+  senderName?: string | null;
+  status?: string | null;
+  deliveryStatus?: string | null;
+  deliveryError?: string | null;
+  deliveryAt?: unknown;
+  deliveryUpdatedAt?: unknown;
   createdAt?: unknown;
   type?: string;
+  replyToId?: string | null;
+  reactions?: Record<string, string[]>;
   mediaUrl?: string | null;
   mediaDownloadUrl?: string | null;
   mediaName?: string | null;
@@ -109,8 +198,18 @@ type MessageItem = {
   mediaWidth?: number | null;
   mediaHeight?: number | null;
   mediaSize?: number | null;
+  aiMultimodalSummary?: string | null;
   mediaStatus?: "ready" | "missing" | "not_applicable";
   mediaUnavailableReason?: string | null;
+  templateName?: string | null;
+  templateLanguage?: string | null;
+  templateHeaderMedia?: {
+    type?: "image" | "video" | "document" | string | null;
+    link?: string | null;
+    id?: string | null;
+    filename?: string | null;
+  } | null;
+  outboundJobId?: string | null;
 };
 
 type TimelineEvent = {
@@ -175,6 +274,54 @@ type TeamMember = {
   isDefault?: boolean;
 };
 
+type LeadCommercialDossier = {
+  id?: string;
+  title?: string;
+  status?: string;
+  trigger?: string;
+  triggerLabel?: string;
+  leadName?: string | null;
+  company?: string | null;
+  source?: string | null;
+  score?: number | null;
+  temperature?: string | null;
+  objective?: string | null;
+  recommendedOffer?: string | null;
+  nextAction?: string | null;
+  diagnosis?: string | null;
+  personalizedPlan?: string | null;
+  sellerNextMove?: string | null;
+  materialToSend?: string | null;
+  proposalOutline?: string | null;
+  summary?: string;
+  sellerBrief?: string;
+  painPoints?: string[];
+  objections?: string[];
+  talkingPoints?: string[];
+  questionsToAsk?: string[];
+  recentConversation?: string[];
+  markdown?: string;
+  sourceChatId?: string | null;
+  appointmentId?: string | null;
+  updatedByName?: string | null;
+  updatedAt?: unknown;
+};
+
+type LeadDocument = {
+  id: string;
+  type?: string;
+  title?: string;
+  status?: string;
+  triggerLabel?: string;
+  appointmentId?: string | null;
+  sourceChatId?: string | null;
+  summary?: string | Record<string, unknown>;
+  sellerBrief?: string;
+  markdown?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+};
+
 type LeadSummary = {
   id: string;
   nome?: string;
@@ -183,6 +330,21 @@ type LeadSummary = {
   empresa?: string;
   origem?: string;
   channel?: string;
+  sourceLabel?: string;
+  campaignName?: string;
+  campaignId?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  gclid?: string;
+  fbclid?: string;
+  first_touch?: Record<string, unknown>;
+  last_touch?: Record<string, unknown>;
+  attribution?: Record<string, unknown>;
+  customFields?: Record<string, string | number | boolean | null>;
+  aiLatestMediaInsight?: unknown;
+  aiCommercialReadState?: unknown;
   stage?: string;
   pipelineStage?: string;
   owner?: string;
@@ -191,6 +353,9 @@ type LeadSummary = {
   priority?: string;
   heat?: string;
   potentialValue?: number | null;
+  opportunityTitle?: string;
+  recordKind?: "legacy" | "opportunity";
+  contactId?: string | null;
   tags?: string[];
   aiFieldEvidence?: Record<
     string,
@@ -217,11 +382,22 @@ type LeadSummary = {
     servicoInteresse?: boolean;
     updatedAt?: unknown;
   };
+  aiConversationStage?: string;
+  aiNextAction?: string;
+  aiRecommendedOffer?: string;
+  aiResponseGoal?: string;
+  aiCommercialTemperature?: string;
+  aiLeadSummary?: string;
+  aiPlannerConfidence?: number | null;
+  commercialDossier?: LeadCommercialDossier | null;
+  commercialDossierUpdatedAt?: unknown;
+  documents?: LeadDocument[];
   timeline?: TimelineEvent[];
 };
 
 type ChatDetailPayload = {
   chat: ChatItem;
+  salesJourney?: SalesJourneyRecommendation | null;
   aiState?: ChatAiState;
   lead?: LeadSummary | null;
   leadTasks?: LeadTask[];
@@ -246,16 +422,95 @@ type ChatDetailPayload = {
   error?: string;
 };
 
+type CommercialHandoffView = {
+  noticeStatus?: "pending" | "dispatching" | "accepted" | "delivered" | "failed" | "uncertain" | "unconfirmed" | "cancelled" | null;
+  transferId: string;
+  reason: string;
+  latestCustomerRequest: { messageId: string; text: string } | null;
+  appointmentRequest?: { kind: "reschedule" | "cancel"; appointment: { id: string; leadId: string; title: string } | null };
+  recentMessages: Array<{ kind: string; messageId: string; text: string }>;
+  facts: Array<{ key: string; label?: string; value: string; mode: string; evidenceSourceId: string }>;
+  openCommitments: Array<{ commitmentId: string; title: string; dueAtMs: number; status: string }>;
+  specialistChecks: Array<{ roleId: string; source: string; status: string }>;
+  contextTruncated: boolean;
+};
+
+const HANDOFF_NOTICE_COPY: Record<NonNullable<CommercialHandoffView["noticeStatus"]>, string> = {
+  pending: "Aviso ao vendedor na fila",
+  dispatching: "Enviando aviso ao vendedor",
+  accepted: "Aviso recebido pelo canal. Aguardando confirmação do WhatsApp.",
+  delivered: "WhatsApp confirmou a entrega do aviso ao vendedor",
+  failed: "O aviso ao vendedor falhou",
+  uncertain: "Envio do aviso ao vendedor sem confirmação",
+  unconfirmed: "Entrega do aviso ao vendedor sem confirmação",
+  cancelled: "Aviso cancelado após mudança na operação",
+};
+
+type CommercialCaseView = {
+  caseId: string;
+  version: number;
+  owner: { kind: "human" | "agent"; id: string } | null;
+  humanOverride: boolean;
+  workflow: { state: "new" | "triage" | "awaiting_specialist" | "awaiting_customer" |
+    "awaiting_human" | "awaiting_receipt" | "executing" | "resolved" | "blocked";
+    caseVersion: number; sourceKind: string; sourceId: string } | null;
+};
+
+const COMMERCIAL_WORKFLOW_COPY: Record<NonNullable<CommercialCaseView["workflow"]>["state"], {
+  label: string; description: string; tone: "success" | "warning" | "danger" | "info" | "ai" | "neutral";
+}> = {
+  new: { label: "Novo atendimento", description: "Aguardando a definição do próximo responsável.", tone: "info" },
+  triage: { label: "Em análise", description: "A Altum está organizando o pedido e definindo o próximo passo.", tone: "ai" },
+  awaiting_specialist: { label: "Consultando especialista", description: "Uma consulta interna está em andamento antes da resposta.", tone: "ai" },
+  awaiting_customer: { label: "Aguardando cliente", description: "A última ação foi concluída e o próximo passo depende do cliente.", tone: "info" },
+  awaiting_human: { label: "Aguardando equipe", description: "O atendimento está reservado para uma pessoa da equipe.", tone: "warning" },
+  awaiting_receipt: { label: "Confirmando envio", description: "A mensagem foi encaminhada e aguarda confirmação do canal.", tone: "warning" },
+  executing: { label: "Executando ação", description: "Uma ação autorizada está sendo preparada para esta conversa.", tone: "ai" },
+  resolved: { label: "Resolvido", description: "O objetivo comercial deste atendimento foi concluído.", tone: "success" },
+  blocked: { label: "Precisa de atenção", description: "Há uma pendência que precisa ser resolvida antes de continuar.", tone: "danger" },
+};
+
 type ChatListPayload = {
   items?: ChatItem[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
+  coverageComplete?: boolean;
+  error?: string;
+};
+
+type TenantChannelItem = {
+  id: string;
+  type?: string;
+  provider?: string;
+  status?: string;
+  connectionStatus?: string;
+  displayName?: string;
+  phoneNumber?: string;
+  channelScope?: string;
+  ownerUserName?: string;
+  ownerUserId?: string;
+  inboundReady?: boolean;
+};
+
+type TenantChannelsPayload = {
+  items?: TenantChannelItem[];
+  managedProviders?: { evolution?: boolean };
   error?: string;
 };
 
 type MessageListPayload = {
   items?: MessageItem[];
+  missingIds?: string[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
+  oldestCursor?: string | null;
+  newestCursor?: string | null;
   error?: string;
 };
 
+const INBOX_CHANNEL_ORDER = ["whatsapp", "instagram", "messenger", "site_chat", "site_form"] as const;
+const QUICK_REACTION_EMOJIS = ["\u{1F44D}", "\u2764\uFE0F", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"];
+const INBOX_CHANNEL_SET = new Set<string>(INBOX_CHANNEL_ORDER);
 const STATUS_FILTERS = ["all", "open", "pending", "resolved", "archived"] as const;
 const STATUS_OPTIONS = ["open", "pending", "resolved", "archived"] as const;
 const PRIORITY_OPTIONS = ["low", "medium", "high"] as const;
@@ -274,6 +529,28 @@ function cn(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
 
+const CONTACT_AVATAR_THEMES = [
+  { bg: "linear-gradient(135deg,#d9fdd3,#a7f3d0)", text: "#075e54", ring: "rgba(0,166,106,0.22)" },
+  { bg: "linear-gradient(135deg,#dbeafe,#bfdbfe)", text: "#1d4ed8", ring: "rgba(37,99,235,0.2)" },
+  { bg: "linear-gradient(135deg,#ede9fe,#ddd6fe)", text: "#6d28d9", ring: "rgba(109,40,217,0.18)" },
+  { bg: "linear-gradient(135deg,#fee2e2,#fecaca)", text: "#b91c1c", ring: "rgba(185,28,28,0.16)" },
+  { bg: "linear-gradient(135deg,#ffedd5,#fed7aa)", text: "#c2410c", ring: "rgba(194,65,12,0.16)" },
+  { bg: "linear-gradient(135deg,#ccfbf1,#99f6e4)", text: "#0f766e", ring: "rgba(15,118,110,0.18)" },
+];
+
+function getAvatarTheme(seed: string) {
+  let hash = 0;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash = (hash * 31 + seed.charCodeAt(index)) >>> 0;
+  }
+  return CONTACT_AVATAR_THEMES[hash % CONTACT_AVATAR_THEMES.length];
+}
+
+function getPhoneTail(value?: string) {
+  const digits = String(value || "").replace(/\D/g, "");
+  return digits.length >= 2 ? digits.slice(-2) : "";
+}
+
 function ContactAvatar({
   name,
   phone,
@@ -286,9 +563,14 @@ function ContactAvatar({
   size?: "sm" | "md";
 }) {
   const [imageFailed, setImageFailed] = useState(false);
-  const dimension = size === "sm" ? "h-11 w-11 text-sm" : "h-12 w-12 text-sm";
+  const dimension = size === "sm" ? "h-10 w-10 text-xs" : "h-11 w-11 text-xs";
   const src = String(photoUrl || "").trim();
   const canRenderImage = src && !imageFailed;
+  const displayName = String(name || "").trim();
+  const seed = displayName || phone || "Contato";
+  const theme = getAvatarTheme(seed);
+  const fallbackInitials = isPhoneLike(displayName || phone) ? "" : getInitials(displayName || phone);
+  const fallbackLabel = fallbackInitials || getPhoneTail(phone || displayName);
 
   useEffect(() => {
     setImageFailed(false);
@@ -296,7 +578,7 @@ function ContactAvatar({
 
   if (canRenderImage) {
     return (
-      <div className={cn("shrink-0 overflow-hidden rounded-full border border-white/10 bg-black/20", dimension)}>
+      <div className={cn("shrink-0 overflow-hidden rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)]", dimension)}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={src}
@@ -311,12 +593,19 @@ function ContactAvatar({
 
   return (
     <div
+      style={
+        {
+          "--avatar-bg": theme.bg,
+          "--avatar-text": theme.text,
+          "--avatar-ring": theme.ring,
+        } as CSSProperties
+      }
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-full border border-white/10 bg-[linear-gradient(135deg,rgba(37,211,102,0.16),rgba(255,255,255,0.02))] font-semibold text-[var(--cliente-card-text)]",
+        "flex shrink-0 items-center justify-center rounded-full border border-white bg-[var(--avatar-bg)] font-black text-[var(--avatar-text)] shadow-[0_0_0_1px_var(--avatar-ring),0_8px_18px_-13px_rgba(15,23,42,0.55)]",
         dimension
       )}
     >
-      {getInitials(name || phone)}
+      {fallbackLabel || <UserRound className={size === "sm" ? "h-4 w-4" : "h-5 w-5"} />}
     </div>
   );
 }
@@ -382,13 +671,129 @@ function formatDate(value?: string) {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString("pt-BR");
 }
 
-function formatDuration(seconds?: number | null) {
-  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return "--:--";
-  const safeSeconds = Math.max(0, Math.round(seconds));
-  const minutes = Math.floor(safeSeconds / 60);
-  const remainingSeconds = safeSeconds % 60;
-  return `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
+function cleanInboxText(value: unknown, max = 180) {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value).slice(0, max);
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, max);
 }
+
+function mergeChatMessages(current: MessageItem[], incoming: MessageItem[]) {
+  return mergeConversationMessages(current, incoming);
+}
+
+function mergeChats(current: ChatItem[], incoming: ChatItem[]) {
+  const byId = new Map(current.map((chat) => [chat.id, chat]));
+  for (const chat of incoming) {
+    byId.set(chat.id, { ...byId.get(chat.id), ...chat });
+  }
+  return Array.from(byId.values()).sort(
+    (left, right) => compareConversationOrder({ id: right.id, timestamp: right.lastMessageTime }, { id: left.id, timestamp: left.lastMessageTime })
+  );
+}
+
+function formatLeadDocumentType(value?: string) {
+  const normalized = cleanInboxText(value, 80).toLowerCase();
+  const labels: Record<string, string> = {
+    commercial_dossier: "Dossie comercial",
+    assisted_meeting: "Reuniao assistida",
+    meeting_summary: "Resumo de reuniao",
+    lead_summary: "Resumo do lead",
+  };
+  return labels[normalized] || cleanInboxText(value, 80) || "Documento IA";
+}
+
+function getLeadDocumentTitle(document: LeadDocument) {
+  return cleanInboxText(document.title, 120) || formatLeadDocumentType(document.type || document.id);
+}
+
+function getLeadDocumentSummary(document: LeadDocument) {
+  if (typeof document.summary === "string") return cleanInboxText(document.summary, 240);
+  if (document.summary && typeof document.summary === "object") {
+    const summary = document.summary as Record<string, unknown>;
+    return (
+      cleanInboxText(summary.executiveSummary, 240) ||
+      cleanInboxText(summary.summary, 240) ||
+      cleanInboxText(summary.nextStep, 240) ||
+      cleanInboxText(summary.recommendedStage, 240)
+    );
+  }
+  return (
+    cleanInboxText(document.sellerBrief, 240) ||
+    cleanInboxText(String(document.markdown || "").replace(/[#*_`>|-]/g, " "), 240) ||
+    "Documento salvo pela IA para orientar o atendimento."
+  );
+}
+
+function getLeadDocumentBody(document: LeadDocument) {
+  return cleanInboxText(document.markdown, 5000) || getLeadDocumentSummary(document);
+}
+
+function readInboxRecord(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function resolveInboxAttribution(lead?: LeadSummary | null) {
+  const attribution = readInboxRecord(lead?.attribution);
+  const firstTouch = readInboxRecord(lead?.first_touch || attribution.firstTouch);
+  const lastTouch = readInboxRecord(lead?.last_touch || attribution.lastTouch);
+  const customFields = readInboxRecord(lead?.customFields);
+  const source =
+    cleanInboxText(lead?.sourceLabel) ||
+    cleanInboxText(lead?.origem) ||
+    cleanInboxText(lead?.utmSource || attribution.source || lastTouch.source || firstTouch.source) ||
+    cleanInboxText(lead?.channel);
+  const campaign =
+    cleanInboxText(lead?.campaignName) ||
+    cleanInboxText(lead?.utmCampaign || attribution.campaign || lastTouch.campaign || firstTouch.campaign) ||
+    cleanInboxText(customFields.campaign || customFields.utm_campaign);
+  const medium = cleanInboxText(lead?.utmMedium || attribution.medium || lastTouch.medium || firstTouch.medium);
+  const clickId =
+    cleanInboxText(lead?.gclid || attribution.gclid || lastTouch.gclid || firstTouch.gclid) ||
+    cleanInboxText(lead?.fbclid || attribution.fbclid || lastTouch.fbclid || firstTouch.fbclid);
+
+  return {
+    source: source || "Nao registrado",
+    campaign: campaign || "Sem campanha",
+    medium: medium || "Nao registrado",
+    clickId: clickId ? "Registrado" : "Nao registrado",
+  };
+}
+
+function resolveAiEvidence(lead?: LeadSummary | null) {
+  return commercialEvidenceFacts(lead);
+}
+
+function formatAiAction(value?: string | null) {
+  const clean = cleanInboxText(value, 120);
+  if (!clean) return "Sem acao sugerida";
+  const labels: Record<string, string> = {
+    assumir_handoff_humano: "Humano deve assumir",
+    qualificar_contexto_minimo: "Qualificar melhor",
+    aprofundar_oportunidade: "Aprofundar oportunidade",
+    tratar_objecao_suave: "Tratar objecao",
+    preparar_proposta_comercial: "Preparar proposta",
+    agendar_proximo_passo: "Agendar proximo passo",
+    conduzir_para_proximo_passo: "Conduzir proximo passo",
+  };
+  return labels[clean] || clean.replaceAll("_", " ");
+}
+
+function getTemperatureTone(value?: string | null) {
+  const normalized = cleanInboxText(value, 40).toLowerCase();
+  if (normalized === "hot") return "danger" as const;
+  if (normalized === "warm") return "warning" as const;
+  if (normalized === "cold") return "neutral" as const;
+  return "info" as const;
+}
+
+function formatTemperature(value?: string | null) {
+  const normalized = cleanInboxText(value, 40).toLowerCase();
+  if (normalized === "hot") return "quente";
+  if (normalized === "warm") return "morno";
+  if (normalized === "cold") return "frio";
+  return "em leitura";
+}
+
 
 function formatFileSize(bytes?: number | null) {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return null;
@@ -408,22 +813,8 @@ function formatMimeType(mimeType?: string | null) {
   return value.toUpperCase();
 }
 
-function normalizePlainText(value?: string | null) {
-  return String(value || "")
-    .toLowerCase()
-    .replace(/[\[\]]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function isGeneratedMediaPlaceholder(type: string, text?: string | null) {
-  const normalized = normalizePlainText(text);
-  if (!normalized) return true;
-  if (type === "image") return normalized === "imagem recebida";
-  if (type === "audio") return normalized === "audio recebido";
-  if (type === "document") return normalized === "arquivo recebido";
-  if (type === "video") return normalized === "video recebido";
-  return false;
+  return isMediaPlaceholder(type, text);
 }
 
 function normalizeTags(value: string) {
@@ -438,12 +829,25 @@ function normalizeTags(value: string) {
 }
 
 function formatChannelLabel(channel?: string) {
-  if (channel === "site_chat") return "Site chat";
-  if (channel === "site_form") return "Site form";
+  if (channel === "whatsapp") return "WhatsApp";
+  if (channel === "instagram") return "Instagram";
+  if (channel === "messenger") return "Messenger";
+  if (channel === "site_chat") return "Chat do site";
+  if (channel === "site_form") return "Formulario do site";
   if (channel === "meta_ads") return "Meta Ads";
   if (channel === "google_ads") return "Google Ads";
   if (!channel) return "WhatsApp";
   return channel.replaceAll("_", " ");
+}
+
+function getChannelAccessBadge(channel?: Pick<ChatItem, "channelScope" | "channelProvider" | "channel"> | null) {
+  if (channel?.channelScope === "personal") {
+    return { label: "Pessoal", tone: "neutral" as const };
+  }
+  if (channel?.channelScope === "shared" && channel?.channel === "whatsapp") {
+    return { label: "Oficial compartilhado", tone: "success" as const };
+  }
+  return { label: formatChannelLabel(channel?.channel), tone: "neutral" as const };
 }
 
 function formatPriorityLabel(priority?: string) {
@@ -461,7 +865,7 @@ function formatStatusLabel(status?: string) {
 
 function formatQueueStatusLabel(queueStatus?: string) {
   const value = String(queueStatus || "").toLowerCase();
-  if (value === "sla_breached") return "SLA estourado";
+  if (value === "sla_breached") return "Prazo vencido";
   if (value === "assigned_waiting") return "Aguardando resposta";
   if (value === "assigned") return "Em atendimento";
   if (value === "unassigned") return "Sem responsavel";
@@ -471,36 +875,13 @@ function formatQueueStatusLabel(queueStatus?: string) {
   return "Fila aberta";
 }
 
-function formatQueueFilterLabel(filter: QueueFilter) {
-  if (filter === "sla_breached") return "SLA estourado";
-  if (filter === "unassigned") return "Sem responsavel";
-  if (filter === "assigned_waiting") return "Aguardando resposta";
-  if (filter === "assigned") return "Em atendimento";
-  if (filter === "triage") return "Triagem";
-  return "Todas as filas";
-}
-
-function formatAiFilterLabel(filter: AiFilter) {
-  if (filter === "ai_active") return "IA ativa";
-  if (filter === "ai_paused") return "IA pausada";
-  if (filter === "human_owned") return "Com takeover";
-  return "IA + humano";
-}
-
 function formatTaskType(type?: string) {
-  if (type === "follow_up") return "Follow-up";
+  if (type === "follow_up") return "Retorno";
   if (type === "ligacao") return "Ligacao";
   if (type === "reuniao") return "Reuniao";
   if (type === "proposta") return "Proposta";
   if (type === "pendencia") return "Pendencia";
   return "Tarefa";
-}
-
-function getStatusTone(status?: string) {
-  if (status === "resolved") return "success" as const;
-  if (status === "pending") return "warning" as const;
-  if (status === "archived") return "neutral" as const;
-  return "info" as const;
 }
 
 function getPriorityTone(priority?: string) {
@@ -516,21 +897,6 @@ function getHeatTone(heat?: string) {
   return "neutral" as const;
 }
 
-function humanizeEvidenceSource(value?: string | null) {
-  const normalized = String(value || "").trim().toLowerCase();
-  if (normalized === "agent_extracted") return "extraido";
-  if (normalized === "conversation_context") return "contexto";
-  if (normalized === "derived") return "derivado";
-  return normalized || "desconhecido";
-}
-
-function getEvidenceConfidenceTone(confidence?: number | null) {
-  if (typeof confidence !== "number" || !Number.isFinite(confidence)) return "neutral" as const;
-  if (confidence >= 0.82) return "success" as const;
-  if (confidence >= 0.66) return "info" as const;
-  return "warning" as const;
-}
-
 function getInitials(value?: string) {
   return String(value || "")
     .trim()
@@ -538,6 +904,73 @@ function getInitials(value?: string) {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() || "")
     .join("") || "LD";
+}
+
+function isPhoneLike(value?: string) {
+  const normalized = String(value || "").trim();
+  if (!normalized) return false;
+  return normalized.replace(/\D/g, "").length >= 8 && !/[a-zA-ZÀ-ÿ]/.test(normalized);
+}
+
+function buildTelUrl(phone?: string) {
+  if (/@g\.us$/i.test(phone || "")) return "";
+  const digits = String(phone || "").replace(/\D/g, "");
+  return digits ? `tel:+${digits}` : "";
+}
+
+function buildWhatsAppUrl(phone?: string) {
+  if (/@g\.us$/i.test(phone || "")) return "";
+  const digits = String(phone || "").replace(/\D/g, "");
+  return digits ? `https://wa.me/${digits}` : "";
+}
+
+function getSupportedAudioMimeType() {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return "";
+  }
+  return (
+    [
+      "audio/ogg;codecs=opus",
+      "audio/ogg; codecs=opus",
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+    ].find((type) => MediaRecorder.isTypeSupported(type)) || ""
+  );
+}
+
+function audioExtensionForMime(type: string) {
+  const clean = String(type || "").toLowerCase();
+  if (clean.includes("ogg")) return "ogg";
+  if (clean.includes("mp4") || clean.includes("m4a")) return "m4a";
+  return "webm";
+}
+
+function isWhatsAppServiceWindowClosed(chat?: ChatItem | null, provider?: string) {
+  if (!chat) return false;
+  return requiresWhatsAppTemplate({
+    channel: chat.channel,
+    provider,
+    requiresTemplate: chat.requiresTemplate === true,
+    lastInboundAt: toDate(chat.lastClientMessageAt)?.getTime(),
+  });
+}
+
+function humanizeDeliveryError(value?: string | null) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (/re-engagement/i.test(text)) {
+    return "Janela de 24h encerrada. O WhatsApp bloqueou texto livre; use um template aprovado ou aguarde o contato responder.";
+  }
+  return text;
+}
+
+function parseTemplateParams(value: string) {
+  return value
+    .split(/\n|,/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 20);
 }
 
 function getMessagePreview(message: MessageItem | ChatItem) {
@@ -551,6 +984,36 @@ function getMessagePreview(message: MessageItem | ChatItem) {
   return text || "Sem mensagem registrada.";
 }
 
+function normalizeReactionMap(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .map(([emoji, users]) => [
+        emoji,
+        Array.isArray(users)
+          ? users.map((item) => String(item || "").trim()).filter(Boolean).slice(0, 100)
+          : [],
+      ])
+      .filter(([emoji, users]) => String(emoji).trim() && (users as string[]).length > 0)
+  );
+}
+
+function getMessageActorLabel(message: MessageItem) {
+  if (message.sender === "agent") return message.senderName || "Time";
+  if (message.sender === "system") return "Sistema";
+  return message.participantName || message.senderName || message.participantJid || "Contato";
+}
+
+function getReplyPreviewLabel(message: MessageItem) {
+  const type = String(message.type || "text").toLowerCase();
+  if (type === "image") return "Imagem";
+  if (type === "audio") return "Audio";
+  if (type === "video") return "Video";
+  if (type === "document") return message.mediaName || "Documento";
+  if (type === "template") return "Template";
+  return getMessagePreview(message);
+}
+
 function getTaskTone(task: LeadTask) {
   if (task.status === "done") return "success" as const;
   if (task.priority === "high") return "danger" as const;
@@ -558,7 +1021,8 @@ function getTaskTone(task: LeadTask) {
   return "neutral" as const;
 }
 
-function isAiPaused(chat: Pick<ChatItem, "aiState"> | null | undefined) {
+function isAiPaused(chat: Pick<ChatItem, "aiState" | "isGroup"> | null | undefined) {
+  if (chat?.isGroup) return true;
   if (!chat?.aiState) return false;
   if (chat.aiState.aiEnabled === false) return true;
   const pausedUntil = toDate(chat.aiState.pausedUntil);
@@ -573,33 +1037,33 @@ function aiErrorStatusMessage(code: string, mode: "retrying" | "dead_letter") {
   const retrying = mode === "retrying";
   if (code === "quota_exceeded") {
     return retrying
-      ? "IA sem quota/saldo no provider atual. Ajuste billing ou troque para modelo economico no painel IA."
-      : "IA parou por falta de quota/saldo no provider. Ajuste billing/modelo e clique em Reprocessar ultima mensagem.";
+      ? "A IA atingiu o limite de uso atual. Revise o plano ou reduza o consumo no Assistente Altum."
+      : "A IA pausou por limite de uso. Revise o plano e clique em Reprocessar ultima mensagem.";
   }
   if (code === "auth_invalid") {
     return retrying
-      ? "IA com credencial invalida/expirada no provider ou canal atual. Revise chave/API token do tenant."
-      : "IA parou por credencial invalida/expirada no provider/canal. Atualize a chave/API token e reprocese.";
+      ? "A IA precisa de ajuste de acesso no servico conectado. Revise o canal ou chame o suporte."
+      : "A IA pausou por ajuste pendente no servico conectado. Atualize o acesso e reprocese.";
   }
   if (code === "rate_limited") {
     return retrying
-      ? "IA aguardando janela do provider por limite de requisicoes (rate limit)."
-      : "IA excedeu limite de requisicoes no provider e entrou em fila de falha.";
+      ? "A IA esta aguardando uma nova janela de uso do servico."
+      : "A IA excedeu o limite momentaneo do servico e precisa de nova tentativa.";
   }
   if (code === "timeout") {
     return retrying
-      ? "IA enfrentou timeout no provider e esta tentando novamente."
-      : "IA parou por timeout repetido no provider. Tente reprocessar agora.";
+      ? "A IA demorou para responder e esta tentando novamente."
+      : "A IA demorou varias vezes para responder. Tente reprocessar agora.";
   }
   if (code === "provider_unavailable") {
     return retrying
-      ? "Provider de IA indisponivel no momento; tentativa automatica em andamento."
-      : "Provider de IA indisponivel por tempo prolongado. Reprocessamento manual recomendado.";
+      ? "O servico de IA esta instavel no momento; nova tentativa em andamento."
+      : "O servico de IA ficou instavel por tempo prolongado. Reprocessamento manual recomendado.";
   }
   if (code === "network_error") {
     return retrying
-      ? "Instabilidade de rede entre plataforma e provider; nova tentativa em andamento."
-      : "Falha de rede persistente no envio ao provider. Reprocessamento manual recomendado.";
+      ? "Instabilidade de rede; nova tentativa em andamento."
+      : "Falha de rede persistente. Reprocessamento manual recomendado.";
   }
   if (code === "payload_invalid") {
     return retrying
@@ -616,41 +1080,28 @@ function normalizeHandoffNotifyStatus(status: unknown) {
   return String(status || "").trim().toLowerCase();
 }
 
-function getHandoffNotifyStatusMeta(status: unknown) {
-  const normalized = normalizeHandoffNotifyStatus(status);
-  if (!normalized) return null;
-  if (normalized === "success") return { label: "handoff notify ok", tone: "success" as const };
-  if (normalized === "partial_failure") return { label: "handoff notify parcial", tone: "warning" as const };
-  if (normalized === "failed") return { label: "handoff notify falhou", tone: "danger" as const };
-  if (normalized === "skipped_no_channel") return { label: "handoff sem canal", tone: "danger" as const };
-  if (normalized === "skipped_no_recipients") return { label: "handoff sem destinatario", tone: "danger" as const };
-  if (normalized === "skipped_disabled") return { label: "handoff notify desativado", tone: "warning" as const };
-  if (normalized === "skipped_duplicate") return { label: "handoff notify duplicado", tone: "neutral" as const };
-  return { label: `handoff notify ${normalized.replaceAll("_", " ")}`, tone: "neutral" as const };
-}
-
 function getHandoffNotifyStatusHint(status: unknown) {
   const normalized = normalizeHandoffNotifyStatus(status);
   if (!normalized) return "";
   if (normalized === "skipped_no_channel") {
-    return "Handoff foi gerado, mas nao havia canal WhatsApp ativo para alertar o humano.";
+    return "A transferencia foi gerada, mas nao havia canal WhatsApp ativo para alertar o humano.";
   }
   if (normalized === "skipped_no_recipients") {
-    return "Handoff foi gerado, mas nao havia telefone de responsavel configurado para receber alerta.";
+    return "A transferencia foi gerada, mas nao havia telefone de responsavel configurado para receber alerta.";
   }
   if (normalized === "skipped_disabled") {
-    return "Handoff foi gerado, mas a notificacao de handoff esta desativada nas configuracoes da IA.";
+    return "A transferencia foi gerada, mas a notificacao de transferencia esta desativada nas configuracoes da IA.";
   }
   if (normalized === "partial_failure") {
-    return "Parte dos alertas de handoff falhou. Revise os telefones dos responsaveis.";
+    return "Parte dos alertas de transferencia falhou. Revise os telefones dos responsaveis.";
   }
   if (normalized === "failed") {
-    return "Os alertas de handoff falharam. Revise canal e telefones dos responsaveis.";
+    return "Os alertas de transferencia falharam. Revise canal e telefones dos responsaveis.";
   }
   return "";
 }
 
-function getAiStateDescription(chat: Pick<ChatItem, "aiState"> | null | undefined) {
+function getAiStateDescription(chat: Pick<ChatItem, "aiState" | "isGroup"> | null | undefined) {
   if (!chat?.aiState) return "IA pronta para respostas automaticas nesta conversa.";
   const updatedByName = String(chat.aiState.updatedByName || "").trim();
   const pausedUntil = toDate(chat.aiState.pausedUntil);
@@ -663,12 +1114,12 @@ function getAiStateDescription(chat: Pick<ChatItem, "aiState"> | null | undefine
 
   if (chat.aiState.humanOwnerUserId && isStillPaused) {
     const suffix = pausedUntil ? ` ate ${formatDateTime(pausedUntil)}` : "";
-    return `Takeover humano ativo${updatedByName ? ` por ${updatedByName}` : ""}${suffix}.`;
+    return `Atendimento humano ativo${updatedByName ? ` por ${updatedByName}` : ""}${suffix}.`;
   }
 
   if (chat.aiState.aiEnabled === false || isStillPaused) {
     const suffix = pausedUntil ? ` ate ${formatDateTime(pausedUntil)}` : "";
-    return `IA pausada${updatedByName ? ` por ${updatedByName}` : ""}${suffix}.`;
+    return `Assistente pausado${updatedByName ? ` por ${updatedByName}` : ""}${suffix}.`;
   }
 
   if (lastJobStatus === "pending" || lastJobStatus === "processing") {
@@ -679,7 +1130,7 @@ function getAiStateDescription(chat: Pick<ChatItem, "aiState"> | null | undefine
     const base = aiErrorStatusMessage(lastJobErrorCode, "retrying");
     const detail =
       (!lastJobErrorCode || lastJobErrorCode === "unknown_error") && lastJobError
-        ? ` Detalhe tecnico: ${compactAiError(lastJobError)}.`
+        ? ` Detalhe: ${compactAiError(lastJobError)}.`
         : "";
     return `${base}${detail}`;
   }
@@ -688,7 +1139,7 @@ function getAiStateDescription(chat: Pick<ChatItem, "aiState"> | null | undefine
     const base = aiErrorStatusMessage(lastJobErrorCode, "dead_letter");
     const detail =
       (!lastJobErrorCode || lastJobErrorCode === "unknown_error") && lastJobError
-        ? ` Detalhe tecnico: ${compactAiError(lastJobError)}.`
+        ? ` Detalhe: ${compactAiError(lastJobError)}.`
         : "";
     return `${base}${detail}`;
   }
@@ -711,28 +1162,31 @@ function getAiStateDescription(chat: Pick<ChatItem, "aiState"> | null | undefine
 
   const handoffNotifyStatus = normalizeHandoffNotifyStatus(chat.aiState.lastHandoffNotifyStatus);
   if (handoffNotifyStatus === "skipped_no_channel") {
-    return "IA ativa, mas o ultimo handoff nao conseguiu notificar humano por falta de canal WhatsApp ativo.";
+    return "Assistente ativo, mas a ultima escalada nao conseguiu notificar humano por falta de canal WhatsApp ativo.";
   }
   if (handoffNotifyStatus === "skipped_no_recipients") {
-    return "IA ativa, mas o ultimo handoff nao conseguiu notificar humano por falta de telefone de responsavel.";
+    return "Assistente ativo, mas a ultima escalada nao conseguiu notificar humano por falta de telefone de responsavel.";
   }
   if (handoffNotifyStatus === "skipped_disabled") {
-    return "IA ativa, mas a notificacao de handoff esta desativada nas configuracoes.";
+    return "Assistente ativo, mas a notificacao de escalada esta desativada nas configuracoes.";
   }
   if (handoffNotifyStatus === "partial_failure" || handoffNotifyStatus === "failed") {
-    return "IA ativa, mas o ultimo alerta de handoff teve falha de entrega para parte do time.";
+    return "Assistente ativo, mas o ultimo alerta de escalada teve falha de entrega para parte do time.";
   }
 
   return "IA pronta para respostas automaticas nesta conversa.";
 }
 
-function shouldOfferAiRetry(chat: Pick<ChatItem, "aiState"> | null | undefined) {
+function shouldOfferAiRetry(chat: Pick<ChatItem, "aiState" | "isGroup"> | null | undefined) {
   const lastJobStatus = String(chat?.aiState?.lastJobStatus || "").trim().toLowerCase();
   const lastDecision = String(chat?.aiState?.lastDecision || "").trim().toLowerCase();
   return lastJobStatus === "retrying" || lastJobStatus === "dead_letter" || lastDecision === "skip";
 }
 
 function getSlaState(chat: ChatItem) {
+  if (chat.isGroup) {
+    return { breached: false, label: "grupo" };
+  }
   const status = String(chat.status || "open").toLowerCase();
   if (status === "resolved" || status === "archived") {
     return { breached: false, label: "resolvida" };
@@ -742,7 +1196,7 @@ function getSlaState(chat: ChatItem) {
   const agentAt = toDate(chat.lastAgentMessageAt);
   const explicitDueAt = toDate(chat.slaDueAt);
   if (!clientAt) {
-    return { breached: false, label: "sem SLA" };
+    return { breached: false, label: "sem prazo" };
   }
   if (agentAt && agentAt.getTime() >= clientAt.getTime()) {
     return { breached: false, label: "em dia" };
@@ -751,11 +1205,154 @@ function getSlaState(chat: ChatItem) {
   const dueAt = explicitDueAt || new Date(clientAt.getTime() + 15 * 60 * 1000);
   const remainingMs = dueAt.getTime() - Date.now();
   if (remainingMs <= 0) {
-    return { breached: true, label: "SLA estourado" };
+    return { breached: true, label: "prazo vencido" };
   }
 
-  return { breached: false, label: `SLA ${Math.ceil(remainingMs / 60000)}m` };
+  return { breached: false, label: `${Math.ceil(remainingMs / 60000)}m para responder` };
 }
+
+function getConversationResponseState(chat: ChatItem) {
+  if (chat.isGroup) {
+    return { label: "Grupo", tone: "neutral" as const };
+  }
+  const clientAt = toDate(chat.lastClientMessageAt);
+  const agentAt = toDate(chat.lastAgentMessageAt);
+
+  if (clientAt && (!agentAt || clientAt.getTime() > agentAt.getTime())) {
+    return { label: "Precisa de resposta", tone: "success" as const };
+  }
+  if (agentAt && (!clientAt || agentAt.getTime() >= clientAt.getTime())) {
+    return { label: "Aguardando cliente", tone: "neutral" as const };
+  }
+  return { label: "Nova conversa", tone: "info" as const };
+}
+
+type MobileLeadTag = {
+  label: string;
+  tone: "hot" | "warm" | "cold" | "human" | "reply" | "risk" | "neutral";
+};
+
+function normalizeLeadTemperatureLabel(value?: string) {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (["hot", "quente", "alta", "high"].includes(normalized)) return "Quente";
+  if (["warm", "morno", "media", "medium"].includes(normalized)) return "Morno";
+  if (["cold", "frio", "baixa", "low"].includes(normalized)) return "Frio";
+  return "";
+}
+
+function getMobileLeadTags(chat: ChatItem, responseState: ReturnType<typeof getConversationResponseState>, sla: ReturnType<typeof getSlaState>) {
+  const tags: MobileLeadTag[] = [];
+  const temperature = normalizeLeadTemperatureLabel(chat.leadTemperature || chat.leadHeat);
+  const priority = String(chat.leadPriority || chat.priority || "").trim().toLowerCase();
+  const nextAction = String(chat.leadNextAction || "").trim().toLowerCase();
+
+  if (chat.aiState?.humanOwnerUserId || nextAction.includes("humano") || nextAction.includes("handoff")) {
+    tags.push({ label: "Humano", tone: "human" });
+  }
+
+  if (responseState.label === "Precisa de resposta") {
+    tags.push({ label: "Responder", tone: "reply" });
+  } else if (responseState.label === "Aguardando cliente") {
+    tags.push({ label: "Aguardando", tone: "neutral" });
+  }
+
+  if (temperature) {
+    tags.push({
+      label: temperature,
+      tone: temperature === "Quente" ? "hot" : temperature === "Morno" ? "warm" : "cold",
+    });
+  } else if (priority === "high") {
+    tags.push({ label: "Urgente", tone: "risk" });
+  }
+
+  if (sla.breached) {
+    tags.push({ label: "Atrasado", tone: "risk" });
+  }
+
+  return tags.slice(0, 3);
+}
+
+function MobileLeadTagPill({ tag }: { tag: MobileLeadTag }) {
+  const toneClass = {
+    hot: "bg-[#ffe1df] text-[#b42318]",
+    warm: "bg-[#fff3c4] text-[#a15c07]",
+    cold: "bg-[#dbeafe] text-[#1d4ed8]",
+    human: "bg-[#ede9fe] text-[#6d28d9]",
+    reply: "bg-[#d9fdd3] text-[#147d45]",
+    risk: "bg-[#ffe4c7] text-[#c2410c]",
+    neutral: "bg-[#eef2f6] text-[#54656f]",
+  }[tag.tone];
+
+  return (
+    <span className={cn("inbox-mobile-lead-tag inline-flex h-5 max-w-[6.8rem] items-center rounded-full px-2 text-[10px] font-bold leading-none", toneClass)}>
+      <span className="truncate">{tag.label}</span>
+    </span>
+  );
+}
+
+function InboxHero({
+  title,
+  subtitle,
+  action,
+}: {
+  title: string;
+  subtitle: string;
+  action?: React.ReactNode;
+}) {
+  return (
+    <section className="overflow-hidden rounded-[20px] border border-[color:color-mix(in_srgb,var(--cliente-success)_20%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-success)_10%,var(--cliente-card)),var(--cliente-card)_58%,color-mix(in_srgb,var(--cliente-primary)_7%,var(--cliente-card)))] shadow-[var(--cliente-shadow-soft)]">
+      <div className="grid gap-3 p-3.5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center lg:px-4 lg:py-3">
+        <div className="min-w-0">
+          <h1 className="max-w-4xl text-xl font-extrabold leading-tight text-[var(--cliente-card-text)]">
+            {title}
+          </h1>
+          <p className="mt-1 max-w-2xl truncate text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+            {subtitle}
+          </p>
+        </div>
+        {action ? <div className="flex flex-wrap justify-start gap-2 lg:justify-end">{action}</div> : null}
+      </div>
+    </section>
+  );
+}
+
+function InboxMetricCard({
+  label,
+  value,
+  detail,
+  icon: Icon,
+  tone,
+}: {
+  label: string;
+  value: string;
+  detail: string;
+  icon: typeof Bot;
+  tone: "success" | "warning" | "danger" | "info" | "ai";
+}) {
+  const toneClass = {
+    success: "border-[color:color-mix(in_srgb,var(--cliente-success)_18%,transparent)] bg-[var(--cliente-success-soft)] text-[var(--cliente-success)]",
+    warning: "border-[color:color-mix(in_srgb,var(--cliente-warning)_18%,transparent)] bg-[var(--cliente-warning-soft)] text-[var(--cliente-warning)]",
+    danger: "border-[color:color-mix(in_srgb,var(--cliente-danger)_18%,transparent)] bg-[var(--cliente-danger-soft)] text-[var(--cliente-danger)]",
+    info: "border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,transparent)] bg-[var(--cliente-primary-soft)] text-[var(--cliente-primary)]",
+    ai: "border-[color:color-mix(in_srgb,var(--cliente-ai)_18%,transparent)] bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]",
+  }[tone];
+
+  return (
+    <PanelCard className="min-h-[122px] p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">{label}</p>
+          <p className="mt-3 text-2xl font-black text-[var(--cliente-card-text)]">{value}</p>
+          <p className="mt-1 truncate text-xs text-[var(--cliente-card-text-soft)]">{detail}</p>
+        </div>
+        <span className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[15px] border ${toneClass}`}>
+          <Icon className="h-4 w-4" />
+        </span>
+      </div>
+    </PanelCard>
+  );
+}
+
 function ConversationListItem({
   chat,
   active,
@@ -766,45 +1363,58 @@ function ConversationListItem({
   onSelect: () => void;
 }) {
   const sla = getSlaState(chat);
-  const aiPaused = isAiPaused(chat);
+  const responseState = getConversationResponseState(chat);
+  const mobileLeadTags = getMobileLeadTags(chat, responseState, sla);
+  const unreadCount =
+    typeof chat.unreadCount === "number" && chat.unreadCount > 0
+      ? chat.unreadCount
+      : 0;
 
   return (
     <button
       type="button"
       onClick={onSelect}
       className={cn(
-        "w-full min-w-0 rounded-[24px] border px-3 py-3.5 text-left transition",
+        "inbox-conversation-card inbox-whatsapp-row w-full min-w-0 border px-3.5 py-3.5 text-left transition",
         active
-          ? "border-[rgba(37,211,102,0.28)] bg-[linear-gradient(180deg,rgba(37,211,102,0.12),rgba(255,255,255,0.02))] shadow-[0_0_0_1px_rgba(37,211,102,0.12)]"
-          : "border-[var(--cliente-border)] bg-[rgba(255,255,255,0.02)] hover:border-[rgba(255,255,255,0.14)] hover:bg-[rgba(255,255,255,0.045)]"
+          ? "inbox-whatsapp-row-active"
+          : "",
+        chat.channel === "instagram" && channelStyles.instagramRow,
+        chat.channel === "instagram" && active && channelStyles.instagramActive
       )}
     >
       <div className="flex items-start gap-3">
-        <ContactAvatar
-          name={chat.contactName}
-          phone={chat.contactPhone}
-          photoUrl={chat.contactPhotoUrl}
-          size="sm"
-        />
+        <div className="relative shrink-0">
+          <ContactAvatar name={chat.contactName} phone={chat.contactPhone} photoUrl={chat.contactPhotoUrl} size="sm" />
+          <ConversationChannelMark channel={chat.channel} />
+        </div>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <p className="truncate text-sm font-semibold text-[var(--cliente-card-text)]">
-                  {chat.contactName || chat.contactPhone || "Contato sem nome"}
+                  {whatsAppConversationName(chat)}
                 </p>
                 {chat.priority === "high" ? (
                   <span className="h-2 w-2 rounded-full bg-[var(--cliente-accent)]" />
                 ) : null}
               </div>
-              <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--cliente-card-text-soft)]">
-                <span>{formatChannelLabel(chat.channel)}</span>
-                <span>•</span>
+              {mobileLeadTags.length ? (
+                <div className="inbox-mobile-lead-tags mt-1.5 hidden min-w-0 items-center gap-1.5 overflow-hidden">
+                  {mobileLeadTags.map((tag) => (
+                    <MobileLeadTagPill key={`${tag.tone}-${tag.label}`} tag={tag} />
+                  ))}
+                </div>
+              ) : null}
+              {chat.channel === "instagram" && chat.instagramUsername ? (
+                <p className="truncate text-xs text-[var(--cliente-card-text-soft)]">@{chat.instagramUsername.replace(/^@/, "")}</p>
+              ) : null}
+              <div className="inbox-conversation-owner mt-1 flex items-center gap-2 text-[11px] text-[var(--cliente-card-text-soft)]">
                 <span>{chat.assignedUserName || chat.ownerName || "Sem responsavel"}</span>
                 {chat.contactCompany ? (
                   <>
-                    <span>•</span>
+                    <span>|</span>
                     <span className="truncate">{chat.contactCompany}</span>
                   </>
                 ) : null}
@@ -813,7 +1423,14 @@ function ConversationListItem({
 
             <div className="text-right text-[11px] text-[var(--cliente-card-text-soft)]">
               <p>{formatTime(chat.lastMessageTime)}</p>
-              <p className="mt-1">{formatRelative(chat.lastMessageTime)}</p>
+              <div className="mt-1 flex items-center justify-end gap-2">
+                {unreadCount > 0 ? (
+                  <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--cliente-success)] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </span>
+                ) : null}
+                <span>{formatRelative(chat.lastMessageTime)}</span>
+              </div>
             </div>
           </div>
 
@@ -821,15 +1438,17 @@ function ConversationListItem({
             {getMessagePreview(chat)}
           </p>
 
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <StateBadge label={formatQueueStatusLabel(chat.queueStatus)} tone={sla.breached ? "danger" : "neutral"} />
-            <StateBadge label={sla.label} tone={sla.breached ? "danger" : "info"} />
-            <StateBadge label={aiPaused ? "IA pausada" : "IA ativa"} tone={aiPaused ? "warning" : "success"} />
+          <div className="inbox-conversation-badges mt-2 flex flex-wrap items-center gap-2">
+            <StateBadge label={responseState.label} tone={responseState.tone} />
+            {sla.breached ? <StateBadge label={sla.label} tone="danger" /> : null}
           </div>
 
-          <div className="mt-3 flex items-center justify-between gap-3 text-[11px] text-[var(--cliente-card-text-soft)]">
-            <span>{formatStatusLabel(chat.status)}</span>
-            <span className="truncate text-right">{chat.tags?.slice(0, 2).join(" / ") || "sem tags"}</span>
+          <div className="inbox-conversation-footer mt-3 flex items-center justify-between gap-3 text-[11px] text-[var(--cliente-card-text-soft)]">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <ConversationChannelBadge channel={chat.channel} label={getChannelAccessBadge(chat).label !== formatChannelLabel(chat.channel) ? `${formatChannelLabel(chat.channel)} · ${getChannelAccessBadge(chat).label}` : undefined} />
+              {chat.channelPhoneNumber ? <span className="truncate">{chat.channelPhoneNumber}</span> : null}
+            </span>
+            <span className="truncate text-right">{chat.tags?.slice(0, 1).join(" / ") || formatStatusLabel(chat.status)}</span>
           </div>
         </div>
       </div>
@@ -841,8 +1460,41 @@ function buildMessageMediaUrl(message: MessageItem) {
   return String(message.mediaUrl || "").trim();
 }
 
-function buildMessageDownloadUrl(message: MessageItem) {
-  return String(message.mediaDownloadUrl || message.mediaUrl || "").trim();
+function useProtectedMessageMedia(message: MessageItem) {
+  const protectedUrl = buildMessageMediaUrl(message);
+  const [resolved, setResolved] = useState({ source: "", url: "", contentType: "", failed: false });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    let blobUrl = "";
+    let authTimer: ReturnType<typeof setTimeout> | undefined;
+    const load = async (authAttempt = 0): Promise<void> => {
+      if (!protectedUrl || controller.signal.aborted) return;
+      if (!auth.currentUser && authAttempt < 8) {
+        authTimer = setTimeout(() => void load(authAttempt + 1), 350);
+        return;
+      }
+      try {
+        const blob = await readInboxMedia((signal) => authedFetch(protectedUrl, { signal }), controller.signal);
+        if (controller.signal.aborted) return;
+        blobUrl = URL.createObjectURL(blob);
+        setResolved({ source: protectedUrl, url: blobUrl, contentType: blob.type, failed: false });
+      } catch {
+        if (!controller.signal.aborted) setResolved({ source: protectedUrl, url: "", contentType: "", failed: true });
+      }
+    };
+    setResolved({ source: protectedUrl, url: "", contentType: "", failed: false });
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(authTimer);
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [protectedUrl, attempt]);
+  const current = resolved.source === protectedUrl ? resolved : { url: "", contentType: "", failed: false };
+  return { protectedUrl, mediaUrl: current.url, mediaContentType: current.contentType,
+    isLoading: Boolean(protectedUrl) && !current.url && !current.failed, failed: current.failed,
+    retry: () => setAttempt((value) => value + 1) };
 }
 
 function getMessageMediaUnavailableReason(message: MessageItem) {
@@ -877,9 +1529,9 @@ function MessageMediaFallback({
           : "Midia indisponivel";
 
   return (
-    <div className="mt-3 rounded-[22px] border border-dashed border-white/12 bg-[rgba(8,12,11,0.45)] p-4 text-[var(--cliente-card-text-soft)]">
+    <div className="mt-3 rounded-[22px] border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-[var(--cliente-card-text-soft)]">
       <div className="flex items-start gap-3">
-        <div className="rounded-2xl border border-amber-300/18 bg-amber-500/12 p-2 text-amber-100">
+        <div className="rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_28%,transparent)] bg-[color:color-mix(in_srgb,var(--cliente-warning)_14%,transparent)] p-2 text-[var(--cliente-warning)]">
           <AlertCircle className="h-4 w-4" />
         </div>
         <div className="min-w-0">
@@ -891,105 +1543,164 @@ function MessageMediaFallback({
   );
 }
 
+function getClientMediaType(file: File) {
+  const mime = String(file.type || "").toLowerCase();
+  if (mime.startsWith("image/")) return "image" as const;
+  if (mime.startsWith("video/")) return "video" as const;
+  if (mime.startsWith("audio/")) return "audio" as const;
+  return "document" as const;
+}
+
+function safeUploadExtension(filename: string) {
+  return String(filename || "").toLowerCase().match(/\.([a-z0-9]{1,8})$/)?.[1] || "bin";
+}
+
+function getClientMediaLimit(file: File) {
+  const type = getClientMediaType(file);
+  if (type === "image") return 8 * 1024 * 1024;
+  if (type === "video") return 32 * 1024 * 1024;
+  if (type === "audio") return 16 * 1024 * 1024;
+  return 24 * 1024 * 1024;
+}
+
+function getAudioTranscript(message: MessageItem) {
+  return getMediaCaption("audio", getMessagePreview(message));
+}
+
 function ImageAttachment({ message }: { message: MessageItem }) {
   const [imageFailed, setImageFailed] = useState(false);
-  const mediaUrl = buildMessageMediaUrl(message);
+  const resolved = useProtectedMessageMedia(message);
+  const mediaUrl = resolved.mediaUrl;
   const unavailableReason = getMessageMediaUnavailableReason(message);
 
   useEffect(() => {
     setImageFailed(false);
   }, [mediaUrl]);
 
-  if (!mediaUrl || message.mediaStatus === "missing" || imageFailed) {
+  if (message.mediaStatus === "missing" || imageFailed || resolved.failed) {
     return (
-      <MessageMediaFallback
+      <div><MessageMediaFallback
         type="image"
-        reason={imageFailed ? "Nao foi possivel carregar a imagem protegida." : unavailableReason}
-      />
+        reason={imageFailed || resolved.failed ? "Nao foi possivel carregar a imagem protegida." : unavailableReason}
+      />{message.mediaUrl ? <button type="button" onClick={() => { setImageFailed(false); resolved.retry(); }} className="mt-2 text-xs font-semibold text-[var(--cliente-primary)]">Tentar abrir imagem novamente</button> : null}</div>
     );
   }
 
+  if (!mediaUrl) {
+    return <div className="mt-3 flex h-36 items-center justify-center rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-xs text-[var(--cliente-card-text-soft)]"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Carregando imagem segura...</div>;
+  }
+
   return (
-    <div className="mt-3 overflow-hidden rounded-[22px] border border-white/10 bg-black/20">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={mediaUrl}
-        alt={message.mediaName || "Imagem recebida"}
-        className="max-h-[360px] w-full object-cover"
-        loading="lazy"
-        referrerPolicy="no-referrer"
-        onError={() => setImageFailed(true)}
-      />
-      {message.mediaWidth && message.mediaHeight ? (
-        <div className="border-t border-white/10 px-3 py-2 text-[11px] text-[var(--cliente-card-text-soft)]">
-          {message.mediaWidth} x {message.mediaHeight} px
-        </div>
-      ) : null}
+    <div className="mt-3 overflow-hidden rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)]">
+      <MessageImagePreview src={mediaUrl} name={message.mediaName} onError={() => setImageFailed(true)} />
     </div>
   );
 }
 
 function AudioAttachment({ message }: { message: MessageItem }) {
-  const [duration, setDuration] = useState<number | null>(message.mediaDuration ?? null);
   const [audioFailed, setAudioFailed] = useState(false);
-  const mediaUrl = buildMessageMediaUrl(message);
+  const resolved = useProtectedMessageMedia(message);
+  const mediaUrl = resolved.mediaUrl;
   const unavailableReason = getMessageMediaUnavailableReason(message);
+  const transcript = getAudioTranscript(message);
 
   useEffect(() => {
-    setDuration(message.mediaDuration ?? null);
     setAudioFailed(false);
   }, [message.id, message.mediaDuration, mediaUrl]);
 
-  if (!mediaUrl || message.mediaStatus === "missing" || audioFailed) {
+  if (message.mediaStatus === "missing" || audioFailed || resolved.failed) {
+    return (
+      <div className="mt-3 rounded-[18px] border border-[#d7e4ef] bg-[#f8fbfd] p-3 text-[#3b4a54]">
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#e7fce9] text-[#128C7E]">
+            <Mic className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-bold uppercase tracking-[0.08em] text-[#128C7E]">Audio</p>
+              <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-[#667781]">
+                {audioFailed || resolved.failed ? "falha ao carregar" : "arquivo indisponivel"}
+              </span>
+            </div>
+            {transcript ? (
+              <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[#111b21]">{transcript}</p>
+            ) : (
+              <p className="mt-1 text-sm leading-6 text-[#667781]">
+                {audioFailed || resolved.failed ? "Nao foi possivel carregar o audio protegido." : unavailableReason}
+              </p>
+            )}
+            {message.mediaUrl ? <button type="button" onClick={() => { setAudioFailed(false); resolved.retry(); }} className="mt-2 text-xs font-semibold text-[var(--cliente-primary)]">Tentar carregar áudio novamente</button> : null}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!mediaUrl) {
+    return <div className="flex min-h-16 items-center gap-2 py-2 text-xs text-current opacity-70"><Loader2 className="h-4 w-4 animate-spin" />Carregando áudio...</div>;
+  }
+
+  return (
+    <div className="py-0.5">
+      <VoiceMessagePlayer src={mediaUrl} initialDuration={message.mediaDuration} onError={() => setAudioFailed(true)} />
+      {transcript ? (
+        <details className="mt-1 text-xs text-[#54656f]"><summary className="cursor-pointer">Ver transcrição</summary><p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{transcript}</p></details>
+      ) : null}
+    </div>
+  );
+}
+
+function VideoAttachment({ message }: { message: MessageItem }) {
+  const [videoFailed, setVideoFailed] = useState(false);
+  const resolved = useProtectedMessageMedia(message);
+  const mediaUrl = resolved.mediaUrl;
+  const unavailableReason = getMessageMediaUnavailableReason(message);
+
+  useEffect(() => {
+    setVideoFailed(false);
+  }, [mediaUrl]);
+
+  if (message.mediaStatus === "missing" || videoFailed || resolved.failed) {
     return (
       <MessageMediaFallback
-        type="audio"
-        reason={audioFailed ? "Nao foi possivel carregar o audio protegido." : unavailableReason}
+        type="video"
+        reason={videoFailed || resolved.failed ? "Nao foi possivel carregar o video protegido." : unavailableReason}
       />
     );
   }
 
+  if (!mediaUrl) {
+    return <div className="mt-3 flex h-40 items-center justify-center rounded-[22px] border border-[var(--cliente-border)] bg-black/90 text-xs text-white/80"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Preparando video seguro...</div>;
+  }
+
   return (
-    <div className="mt-3 rounded-[22px] border border-white/10 bg-[rgba(8,12,11,0.45)] p-3">
-      <div className="mb-2 flex items-center justify-between gap-3 text-xs text-[var(--cliente-card-text-soft)]">
-        <span className="inline-flex items-center gap-2">
-          <Mic className="h-4 w-4" />
-          {message.mediaName || "Audio protegido"}
-        </span>
-        <span>{formatDuration(duration)}</span>
-      </div>
-      <audio
+    <div className="mt-3 overflow-hidden rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)]">
+      <video
+        src={mediaUrl}
         controls
         preload="metadata"
-        className="w-full"
-        onLoadedMetadata={(event) => {
-          const nextDuration = event.currentTarget.duration;
-          if (Number.isFinite(nextDuration) && nextDuration > 0) {
-            setDuration(Math.round(nextDuration));
-          }
-        }}
-        onError={() => setAudioFailed(true)}
-      >
-        <source src={mediaUrl} type={message.mediaMimeType || "audio/mpeg"} />
-      </audio>
+        className="max-h-[420px] w-full bg-black object-contain"
+        onError={() => setVideoFailed(true)}
+      />
     </div>
   );
 }
 
 function DocumentAttachment({ message }: { message: MessageItem }) {
-  const mediaUrl = buildMessageMediaUrl(message);
-  const downloadUrl = buildMessageDownloadUrl(message);
+  const resolved = useProtectedMessageMedia(message);
+  const mediaUrl = resolved.mediaUrl;
 
-  if (!mediaUrl || message.mediaStatus === "missing") {
+
+  if (message.mediaStatus === "missing" || resolved.failed) {
     return <MessageMediaFallback type="document" reason={getMessageMediaUnavailableReason(message)} />;
   }
 
   const metaLine = [formatMimeType(message.mediaMimeType), formatFileSize(message.mediaSize)].filter(Boolean).join(" / ");
 
   return (
-    <div className="mt-3 rounded-[22px] border border-white/10 bg-[rgba(8,12,11,0.45)] p-3">
+    <div className="mt-3 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
       <div className="flex items-start gap-3">
-        <div className="rounded-2xl border border-sky-300/18 bg-sky-500/12 p-2 text-sky-100">
+        <div className="rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-primary)_28%,transparent)] bg-[color:color-mix(in_srgb,var(--cliente-primary)_14%,transparent)] p-2 text-[var(--cliente-primary)]">
           <FileText className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
@@ -1001,89 +1712,274 @@ function DocumentAttachment({ message }: { message: MessageItem }) {
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
         <a
-          href={mediaUrl}
+          href={mediaUrl || undefined}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-black/10 px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text)] transition hover:bg-black/20"
+          className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
         >
           <ExternalLink className="h-4 w-4" />
           Abrir com seguranca
         </a>
         <a
-          href={downloadUrl}
-          className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-black/10 px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text)] transition hover:bg-black/20"
-          download
+          href={mediaUrl || undefined}
+          className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
+          download={message.mediaName || "documento"}
         >
           <Download className="h-4 w-4" />
           Baixar
         </a>
       </div>
+      {!mediaUrl ? <p className="mt-3 inline-flex items-center gap-2 text-xs text-[var(--cliente-card-text-soft)]"><Loader2 className="h-4 w-4 animate-spin" />Preparando documento seguro...</p> : null}
     </div>
   );
+}
+
+function TemplateHeaderPreview({ message }: { message: MessageItem }) {
+  const media = message.templateHeaderMedia;
+  const link = String(media?.link || "").trim();
+  const type = String(media?.type || "").toLowerCase();
+  if (!media || !link) return null;
+
+  if (type === "image") {
+    return (
+      <a href={link} target="_blank" rel="noreferrer" className="mb-2 block overflow-hidden rounded-xl border border-black/10 bg-black/5">
+        <span className="relative block h-56 w-full">
+          <NextImage src={link} alt="" fill unoptimized className="object-cover" sizes="(max-width: 768px) 80vw, 360px" />
+        </span>
+      </a>
+    );
+  }
+
+  if (type === "video") {
+    return (
+      <video controls src={link} className="mb-2 max-h-64 w-full rounded-xl border border-black/10 bg-black" preload="metadata" />
+    );
+  }
+
+  if (type === "document") {
+    return (
+      <a
+        href={link}
+        target="_blank"
+        rel="noreferrer"
+        className="mb-2 flex items-center gap-3 rounded-xl border border-black/10 bg-black/5 px-3 py-2 text-sm font-bold"
+      >
+        <FileText className="h-4 w-4" />
+        {media.filename || "Documento do template"}
+      </a>
+    );
+  }
+
+  return null;
 }
 
 function MessageBubble({
   message,
+  chatId,
+  channel,
+  latestOutgoing,
+  replied,
+  onReply,
+  onCopy,
+  onReact,
+  onRetryOutbound,
+  retrying,
+  canOperate,
 }: {
   message: MessageItem;
+  chatId: string;
+  channel?: string;
+  latestOutgoing?: boolean;
+  replied?: MessageItem | null;
+  onReply?: () => void;
+  onCopy?: () => void;
+  onReact?: (emoji: string) => void;
+  onRetryOutbound?: (confirmedNotDelivered: boolean) => void;
+  retrying?: boolean;
+  canOperate?: boolean;
 }) {
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [aiSummaryExpanded, setAiSummaryExpanded] = useState(false);
   const isAgent = message.sender === "agent";
   const isSystem = message.sender === "system";
   const type = String(message.type || "text").toLowerCase();
+  const outboundStatus = String(message.deliveryStatus || message.status || "").toLowerCase();
   const preview = getMessagePreview(message);
-  const shouldRenderText = !["image", "audio", "document", "video"].includes(type) || !isGeneratedMediaPlaceholder(type, preview);
+  const shouldRenderText =
+    type !== "audio" && (!["image", "document", "video"].includes(type) || !isGeneratedMediaPlaceholder(type, preview));
+  const reactions = normalizeReactionMap(message.reactions);
+  const reactionEntries = Object.entries(reactions).filter(([, users]) => users.length > 0);
 
-  const mediaLabel =
-    type === "audio" ? "Audio" : type === "image" ? "Imagem" : type === "document" ? "Documento" : null;
-  const MediaIcon = type === "audio" ? Mic : type === "image" ? ImageIcon : type === "document" ? FileText : null;
+  const mediaLabel = type === "template" ? "Template" : null;
+  const MediaIcon =
+    type === "template" ? Receipt : null;
 
-  return (
-    <div className={cn("flex", isAgent ? "justify-end" : "justify-start")}>
-      <div
-        className={cn(
-          "max-w-[92%] min-w-0 rounded-[20px] border px-4 py-3 text-sm shadow-[0_10px_32px_rgba(0,0,0,0.16)] sm:max-w-[86%] xl:max-w-[78%] 2xl:max-w-[74%]",
-          isAgent
-            ? "border-[rgba(37,211,102,0.22)] bg-[linear-gradient(180deg,rgba(37,211,102,0.16),rgba(37,211,102,0.08))]"
-            : isSystem
-              ? "border-amber-300/24 bg-amber-500/10"
-              : "border-[rgba(255,255,255,0.10)] bg-[rgba(255,255,255,0.045)]"
-        )}
-      >
-        <div className="flex items-center gap-2 text-[11px] text-[var(--cliente-card-text-soft)]">
-          <span className="font-semibold uppercase tracking-[0.14em]">
-            {isAgent ? "Time" : isSystem ? "Sistema" : "Lead"}
-          </span>
-          {mediaLabel && MediaIcon ? (
-            <>
-              <span>â€¢</span>
-              <span className="inline-flex items-center gap-1">
-                <MediaIcon className="h-3.5 w-3.5" />
-                {mediaLabel}
-              </span>
-            </>
-          ) : null}
-        </div>
-        {type === "image" ? <ImageAttachment message={message} /> : null}
-        {type === "audio" ? <AudioAttachment message={message} /> : null}
-        {type === "document" ? <DocumentAttachment message={message} /> : null}
-        {shouldRenderText ? (
-          <p className="mt-2 whitespace-pre-wrap break-words text-[14px] leading-6 text-[var(--cliente-card-text)]">
-            {preview}
-          </p>
-        ) : null}
-        <div className="mt-3 flex items-center justify-end gap-2 text-[11px] text-[var(--cliente-card-text-soft)]">
-          <span>{formatDateTime(message.createdAt)}</span>
+  if (isSystem) {
+    return (
+      <div className="flex justify-center px-3 py-1">
+        <div className="max-w-[88%] rounded-full bg-white/80 px-3 py-1 text-center text-[11px] font-semibold text-[#667781] shadow-[0_1px_0.5px_rgba(11,20,26,0.08)]">
+          {preview}
         </div>
       </div>
-    </div>
-  );
-}
+    );
+  }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-start justify-between gap-4 border-b border-[var(--cliente-border)] py-2.5 last:border-b-0 last:pb-0">
-      <span className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">{label}</span>
-      <span className="max-w-[62%] text-right text-sm text-[var(--cliente-card-text-muted)]">{value || "--"}</span>
+    <div className={cn("group flex items-end gap-2", isAgent ? "justify-end" : "justify-start")}>
+      <div className={cn("relative flex min-w-0 max-w-[92%] flex-col sm:max-w-[84%] xl:max-w-[74%] 2xl:max-w-[70%]", type === "audio" && "w-[320px]", type === "image" && "w-[360px]", isAgent ? "items-end" : "items-start")}>
+        {canOperate ? (
+          <div
+            className={cn(
+              "relative z-20 flex items-center gap-1 self-end opacity-100 transition sm:absolute sm:top-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100",
+              isAgent ? "sm:right-full sm:mr-1.5" : "sm:left-full sm:ml-1.5"
+            )}
+          >
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setReactionPickerOpen((current) => !current)}
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-white text-[#667781] shadow-sm transition hover:bg-[#f0f2f5]"
+                aria-label="Reagir a mensagem"
+              >
+                <SmilePlus className="h-4 w-4" />
+              </button>
+              {reactionPickerOpen ? (
+                <div
+                  className={cn(
+                    "absolute top-9 z-30 flex gap-1 rounded-2xl border border-[var(--cliente-border)] bg-white p-1.5 shadow-[0_16px_34px_-20px_rgba(15,23,42,0.6)]",
+                    isAgent ? "right-0" : "left-0"
+                  )}
+                >
+                  {QUICK_REACTION_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        onReact?.(emoji);
+                        setReactionPickerOpen(false);
+                      }}
+                      className="flex h-8 w-8 items-center justify-center rounded-xl text-lg transition hover:bg-[#f0f2f5]"
+                      aria-label={`Reagir com ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={onReply}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-white text-[#667781] shadow-sm transition hover:bg-[#f0f2f5]"
+              aria-label="Responder mensagem"
+            >
+              <Reply className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onCopy}
+              className="hidden h-8 w-8 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-white text-[#667781] shadow-sm transition hover:bg-[#f0f2f5] sm:flex"
+              aria-label="Copiar mensagem"
+            >
+              <Copy className="h-4 w-4" />
+            </button>
+          </div>
+        ) : null}
+
+        <div
+          data-message-type={type}
+          className={cn(
+            "min-w-0 max-w-full border px-3.5 py-2.5 text-sm shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]",
+            ["audio", "image"].includes(type) && "w-full",
+            isAgent
+              ? "inbox-message-out rounded-[18px] rounded-br-[5px]"
+              : "inbox-message-in rounded-[18px] rounded-bl-[5px]"
+          )}
+        >
+          {message.participantName || message.participantJid ? <p className="inbox-message-actor mb-1 text-xs font-bold text-[#128C7E]">{getMessageActorLabel(message)}</p> : null}
+          {message.instagramContext ? <InstagramStoryPreview key={message.id} context={message.instagramContext} chatId={chatId} messageId={message.id} repliedText={replied ? getReplyPreviewLabel(replied) : undefined} /> : null}
+          {(mediaLabel && MediaIcon) || replied ? (
+            <div className="mb-2 space-y-2">
+              {replied && !message.instagramContext ? (
+                <div className="inbox-quoted-message rounded-xl border-l-4 border-[#25D366] bg-black/5 px-3 py-2">
+                  <p className="inbox-message-actor text-[11px] font-bold text-[#128C7E]">{getMessageActorLabel(replied)}</p>
+                  <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-current opacity-65">{getReplyPreviewLabel(replied)}</p>
+                </div>
+              ) : null}
+              {mediaLabel && MediaIcon ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/5 px-2 py-1 text-[11px] font-semibold text-current opacity-65">
+                  <MediaIcon className="h-3.5 w-3.5" />
+                  {mediaLabel}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          {type === "image" ? <ImageAttachment message={message} /> : null}
+          {type === "video" ? <VideoAttachment message={message} /> : null}
+          {type === "audio" ? <AudioAttachment message={message} /> : null}
+          {type === "document" ? <DocumentAttachment message={message} /> : null}
+          {type === "template" ? <TemplateHeaderPreview message={message} /> : null}
+          {message.aiMultimodalSummary ? (
+            <div className="mt-3 flex gap-2 rounded-2xl border border-violet-100 bg-violet-50/80 px-3 py-2 text-xs leading-5 text-violet-950">
+              <Bot className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" />
+              <div className="min-w-0">
+                <p className={cn(!aiSummaryExpanded && "line-clamp-4 sm:line-clamp-none")}>
+                  <span className="font-semibold">Leitura da Altum:</span> {message.aiMultimodalSummary}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAiSummaryExpanded((current) => !current)}
+                  className="mt-1 text-[11px] font-bold text-violet-700 sm:hidden"
+                  aria-expanded={aiSummaryExpanded}
+                >
+                  {aiSummaryExpanded ? "Mostrar menos" : "Ver transcricao"}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {shouldRenderText ? (
+            <p className="whitespace-pre-wrap break-words text-sm leading-6 text-current">
+              {getMediaCaption(type, preview)}
+            </p>
+          ) : null}
+          {isAgent && outboundStatus === "failed" && message.deliveryError ? (
+            <p className="inbox-delivery-failure mt-2 text-xs text-[var(--cliente-danger)]">Falha de entrega: {humanizeDeliveryError(message.deliveryError)}</p>
+          ) : null}
+          {isAgent && outboundStatus === "confirmation_pending" ? (
+            <p className="inbox-delivery-notice mt-2 text-xs text-amber-700">Confirmando entrega. A Altum nao reenviara automaticamente para evitar duplicidade.</p>
+          ) : null}
+          {canOperate && onRetryOutbound && isAgent && message.outboundJobId && ["failed", "confirmation_pending"].includes(outboundStatus) ? (
+            <button
+              type="button"
+              disabled={retrying}
+              onClick={() => onRetryOutbound?.(outboundStatus === "confirmation_pending")}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-current/20 px-2 py-1 text-xs font-semibold disabled:opacity-50"
+            >
+              {retrying ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+              {outboundStatus === "confirmation_pending" ? "Confirmar e reenviar" : "Tentar novamente"}
+            </button>
+          ) : null}
+          <div className="inbox-message-meta mt-1.5 flex items-center justify-end gap-1.5 text-[10px] text-current opacity-55">
+            <span>{formatTime(message.createdAt)}</span>
+            {isAgent ? <MessageDeliveryStatus channel={channel} status={outboundStatus} latest={latestOutgoing} /> : null}
+          </div>
+        </div>
+        {reactionEntries.length ? (
+          <div
+            className={cn(
+              "-mt-1 flex flex-wrap gap-1 rounded-full border border-[var(--cliente-border)] bg-white px-1.5 py-0.5 text-xs shadow-sm",
+              isAgent ? "mr-2" : "ml-2"
+            )}
+          >
+            {reactionEntries.map(([emoji, users]) => (
+              <span key={emoji} className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5">
+                <span>{emoji}</span>
+                {users.length > 1 ? <span className="text-[10px] font-semibold text-[#667781]">{users.length}</span> : null}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -1152,50 +2048,261 @@ function CommercialMetric({
   );
 }
 
+type OpportunityChoices = {
+  current: { expectedLeadId: string | null; expectedRouteVersion: number; expectedCaseVersion: number };
+  options: Array<{ id: string; title: string }>;
+};
+
+function ConversationOpportunitySwitch({ tenantId, chatId, unlinked, onChange }: {
+  tenantId: string; chatId: string; unlinked: boolean; onChange: () => Promise<void>;
+}) {
+  const [choices, setChoices] = useState<OpportunityChoices | null>(null);
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [newTitle, setNewTitle] = useState("");
+  const attempt = useRef<{ intent: string; switchId: string } | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/chats/${encodeURIComponent(chatId)}/commercial-opportunity`;
+
+  async function showChoices() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const { response, payload } = await fetchInboxJson<OpportunityChoices & { error?: string }>((signal) => authedFetch(endpoint, { signal }));
+      if (!mounted.current) return;
+      if (!response.ok) {
+        setMessage(payload.error || "Não foi possível consultar as oportunidades deste cliente.");
+        return;
+      }
+      setChoices(payload);
+      setSelected("");
+      attempt.current = null;
+    } catch {
+      if (mounted.current) setMessage("Não foi possível consultar as oportunidades deste cliente.");
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  async function confirmSwitch(target: string | null, createTitle?: string) {
+    if (!choices || target === "" || busy) return;
+    setBusy(true);
+    setMessage("");
+    const intent = JSON.stringify([target, createTitle]);
+    if (attempt.current?.intent !== intent) attempt.current = { intent, switchId: crypto.randomUUID() };
+    try {
+      const { response, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(endpoint, {
+        method: "POST", signal, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...choices.current, targetLeadId: target, createTitle, switchId: attempt.current?.switchId }),
+      }));
+      if (!mounted.current) return;
+      if (!response.ok) {
+        setMessage(payload.error || "Não foi possível confirmar a troca de oportunidade.");
+        if (response.status === 409) {
+          setChoices(null);
+          await onChange();
+        }
+        return;
+      }
+      if (createTitle) {
+        setNewTitle("");
+        await showChoices();
+        if (mounted.current) setMessage("Oportunidade criada. Selecione-a para vincular ao atendimento.");
+        return;
+      }
+      setChoices(null);
+      setMessage(target ? "Oportunidade vinculada. As próximas mensagens serão registradas nela."
+        : "A conversa continua com a equipe. A oportunidade anterior pode ser arquivada no CRM.");
+      await onChange();
+    } catch {
+      if (mounted.current) setMessage("A troca está sem confirmação. Você pode tentar novamente ou atualizar a conversa.");
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  return <div className="mt-3">
+    {!choices ? <button type="button" className={styles.secondaryButton} disabled={busy} onClick={() => void showChoices()}>
+      {busy ? "Carregando…" : unlinked ? "Vincular uma oportunidade" : "Trocar oportunidade"}
+    </button> : <div className="space-y-2">
+      {choices.options.length ? <>
+        <label>Outra oportunidade<select value={selected} onChange={event => setSelected(event.target.value)} disabled={busy}>
+          <option value="">Selecione uma oportunidade</option>
+          {choices.options.map(option => <option key={option.id} value={option.id}>{option.title}</option>)}
+        </select></label>
+        <p className={styles.hint}>As próximas mensagens ficam vinculadas à oportunidade escolhida. O atendimento continua com a equipe.</p>
+        <button type="button" className={styles.secondaryButton} onClick={() => void confirmSwitch(selected)} disabled={!selected || busy}>
+          {busy ? "Vinculando…" : "Vincular oportunidade"}
+        </button>
+      </> : <p className={styles.hint}>As oportunidades cadastradas ou recuperadas para este cliente aparecem aqui.</p>}
+      {choices.current.expectedLeadId ? <button className={styles.secondaryButton} type="button" disabled={busy}
+        onClick={() => {
+          if (window.confirm("Manter a conversa com a equipe e desvincular esta oportunidade?")) void confirmSwitch(null);
+        }}>Manter conversa sem oportunidade</button> : null}
+      {choices.current.expectedLeadId === null ? <form className="space-y-2" onSubmit={event => {
+        event.preventDefault();
+        if (newTitle.trim()) void confirmSwitch(null, newTitle.trim());
+      }}>
+        <label>Nova oportunidade<input value={newTitle} onChange={event => setNewTitle(event.target.value)} maxLength={180} disabled={busy} /></label>
+        <button className={styles.secondaryButton} type="submit" disabled={!newTitle.trim() || busy}>Criar oportunidade</button>
+      </form> : null}
+      <button className={`${styles.textButton} ml-2`} type="button" disabled={busy} onClick={() => { setChoices(null); setMessage(""); }}>Fechar</button>
+    </div>}
+    {message ? <p className={`${styles.hint} mt-2`} role="status">{message}</p> : null}
+  </div>;
+}
+
 export default function ClienteInboxPage() {
-  const { tenant, hasCapability } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const { experienceMode, setExperienceMode } = useClienteShell();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const conversationWorkspaceRef = useRef<HTMLElement | null>(null);
+  const workspaceHeight = useInboxWorkspaceHeight(conversationWorkspaceRef);
+  useInboxVisualViewport(conversationWorkspaceRef);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingGateRef = useRef(new InboxRecordingGate());
+  const audioChunksRef = useRef<BlobPart[]>([]);
+  const messagesRef = useRef<MessageItem[]>([]);
+  const liveMessageVersionRef = useRef(0);
+  const removedMessageIdsRef = useRef(new Set<string>());
+  const selectedChatContextRef = useRef<{ tenantId?: string; chatId: string | null }>({ chatId: null });
+  const selectedChatRequestRef = useRef(0);
+  const selectedChatLoadGateRef = useRef(new InboxLoadGate());
+  const messageOldestCursorRef = useRef<string | null>(null);
+  const messageNewestCursorRef = useRef<string | null>(null);
+  const messageHasOlderRef = useRef(false);
+  const shouldAutoScrollRef = useRef(true);
+  const [newMessageNotice, setNewMessageNotice] = useState<{ scope: string; ids: string[] }>({ scope: "", ids: [] });
   const [loadingChats, setLoadingChats] = useState(true);
+  const [loadingMoreChats, setLoadingMoreChats] = useState(false);
+  const [chatNextCursor, setChatNextCursor] = useState<string | null>(null);
+  const [chatHasMore, setChatHasMore] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sendingTemplate, setSendingTemplate] = useState(false);
+  const [sendingMedia, setSendingMedia] = useState(false);
+  const [retryingOutboundJobId, setRetryingOutboundJobId] = useState<string | null>(null);
+  const [mediaUploadProgress, setMediaUploadProgress] = useState(0);
+  const [recordingAudio, setRecordingAudio] = useState(false);
   const [updatingAi, setUpdatingAi] = useState(false);
   const [retryingAi, setRetryingAi] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
+  const [uploadingContactPhoto, setUploadingContactPhoto] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
   const [savingLeadNote, setSavingLeadNote] = useState(false);
   const [savingLeadTask, setSavingLeadTask] = useState(false);
   const [savingLeadStage, setSavingLeadStage] = useState(false);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
   const [distributing, setDistributing] = useState(false);
+  const [loadingAiSettings, setLoadingAiSettings] = useState(false);
+  const [updatingGlobalAi, setUpdatingGlobalAi] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
+  const [deletingChats, setDeletingChats] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conversationLoadError, setConversationLoadError] = useState<string | null>(null);
+  const [requestingMicrophone, setRequestingMicrophone] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
 
   const [chats, setChats] = useState<ChatItem[]>([]);
-  const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
+  const [tenantChannels, setTenantChannels] = useState<TenantChannelItem[]>([]);
+  const [channelsState, setChannelsState] = useState<"loading" | "ready" | "error">("loading");
+  const [channelsScope, setChannelsScope] = useState("");
+  const channelsRequestRef = useRef<AbortController | null>(null);
+  const [managedQrAvailable, setManagedQrAvailable] = useState(false);
+  const [connectScope, setConnectScope] = useState("");
+  const openConnectDialog = () => setConnectScope(tenant?.tenantId && tenant?.userId ? `${tenant.tenantId}:${tenant.userId}` : "");
+  const promptedChannelScope = useRef("");
+  const [composerMode, setComposerMode] = useState<"message" | "note">("message");
+  const [outboundChannelId, setOutboundChannelId] = useState("");
+  const [selectedChatId, setSelectedChatId] = useState<string | null>(() => searchParams.get("chatId"));
+  const postSaleTaskId = selectedChatId && searchParams.get("chatId") === selectedChatId
+    ? searchParams.get("postSaleTaskId") : null;
+  const arrivalScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId]);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [detail, setDetail] = useState<ChatDetailPayload | null>(null);
-  const [messageText, setMessageText] = useState("");
+  const [commercialHandoff, setCommercialHandoff] = useState<CommercialHandoffView | null>(null);
+  const [commercialCase, setCommercialCase] = useState<CommercialCaseView | null>(null);
+  const [commercialHandoffError, setCommercialHandoffError] = useState(false);
+  const { text: messageText, postSaleProof, setText: setMessageText, beginAttempt: beginTextAttempt,
+    acknowledge: acknowledgeTextAttempt, completeLeadStart, isActive: isActiveDraft,
+    persistenceFailed: draftPersistenceFailed } = useInboxDraft(
+    tenant?.tenantId, tenant?.userId, selectedChatId ? `chat:${selectedChatId}` : searchParams.get("leadId") ? `lead:${searchParams.get("leadId")}` : null
+  );
+  const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const { files: mediaFiles, setFiles: setMediaFiles, beginAttempt: beginMediaAttempt } = useInboxMediaDraft(tenant?.tenantId, tenant?.userId, selectedChatId);
+  const mediaContextChanged = mediaFiles.some((media) => media.attempt && (
+    (media.attempt.composerText ?? "") !== messageText || media.attempt.replyToId !== (replyTo?.id || null)
+  ));
+  const [templateName, setTemplateName] = useState("follow_up_geral");
+  const [templateLanguage, setTemplateLanguage] = useState("pt_BR");
+  const [templateParamsText, setTemplateParamsText] = useState("");
+  const templateAttempts = useRef(new Map<string, { id: string; payloadKey: string }>());
   const [internalNoteText, setInternalNoteText] = useState("");
   const [leadNoteText, setLeadNoteText] = useState("");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>("all");
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
+  const [waitingCustomerOnly, setWaitingCustomerOnly] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [aiFilter, setAiFilter] = useState<AiFilter>("all");
+  const [conversationTypeFilter, setConversationTypeFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
-  const [assignedUserFilter, setAssignedUserFilter] = useState("all");
+  const [channelInstanceFilter, setChannelInstanceFilter] = useState(() => searchParams.get("channelAccount") || "all");
+  const [assignedUserFilter, setAssignedUserFilter] = useState(() => searchParams.get("assignee") || "all");
+  const [temperatureFilter, setTemperatureFilter] = useState("all");
   const [metaForm, setMetaForm] = useState({
     status: "open",
     priority: "medium",
     assignedUserId: "",
     tagsInput: "",
+    photoUrl: "",
   });
   const [leadStage, setLeadStage] = useState(DEFAULT_PIPELINE_STAGES[0].id);
   const [leadTaskTitle, setLeadTaskTitle] = useState("");
   const [leadTaskDueAt, setLeadTaskDueAt] = useState("");
   const [leadTaskPriority, setLeadTaskPriority] = useState<(typeof TASK_PRIORITIES)[number]>("medium");
   const [leadTaskType, setLeadTaskType] = useState<(typeof TASK_TYPES)[number]>("follow_up");
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [filtersHydrated, setFiltersHydrated] = useState(false);
+  const [showQueueOverview, setShowQueueOverview] = useState(false);
+  const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
+  const [isWideContextViewport, setIsWideContextViewport] = useState(false);
+  const aiScope = tenant?.tenantId && tenant.userId ? `${tenant.tenantId}:${tenant.userId}` : "";
+  const aiScopeRef = useRef(aiScope);
+  const aiSettingsRequest = useRef(0);
+  const [aiSettings, setAiSettings] = useState<{
+    scope: string; responsePaused: boolean; testChatIds: string[] | null; enabled: boolean;
+    commercialExecution: { status: "active" | "suspended"; certificateId?: string;
+      suspensionId?: string; planRevision?: number } | null;
+  } | null>(null);
+  const [aiExecutionDialog, setAiExecutionDialog] = useState<({ scope: string; id: string } & (
+    { mode: "pause"; certificateId: string } |
+    { mode: "resume"; suspensionId: string; planRevision: number }
+  )) | null>(null);
+  const [aiExecutionError, setAiExecutionError] = useState<{ message: string; blockers?: string[] } | null>(null);
+  const currentAiSettings = aiSettings?.scope === aiScope ? aiSettings : null;
+  const commercialExecution = currentAiSettings?.commercialExecution;
+  const globalAiResponsePaused = currentAiSettings?.responsePaused === true;
+  const aiTestChatIds = commercialExecution ? null : currentAiSettings?.testChatIds ?? null;
+  const tenantAiEnabled = currentAiSettings?.enabled === true;
 
   const initialChatId = searchParams.get("chatId");
   const leadIdFromQuery = searchParams.get("leadId");
@@ -1204,76 +2311,473 @@ export default function ClienteInboxPage() {
   const queueFromQuery = searchParams.get("queue");
   const aiFromQuery = searchParams.get("ai");
   const channelFromQuery = searchParams.get("channel");
+  const channelAccountFromQuery = searchParams.get("channelAccount");
   const assignedUserFromQuery = searchParams.get("assignedUser");
+  const temperatureFromQuery = searchParams.get("temperature");
   const canOperate = hasCapability("respond_inbox");
-  const canManageQueue = hasCapability("manage_settings") || hasCapability("manage_users");
+  const canManageAi = hasCapability("manage_ai");
+  const canViewTeamRecords = hasCapability("view_team_records") || hasCapability("manage_users") || hasCapability("manage_settings");
+  const canManageQueue = canViewTeamRecords;
+  const allowAdvanced = experienceMode === "completo";
+  const showContextPanel = Boolean(selectedChatId);
+  const showDesktopContextPanel = Boolean(selectedChatId);
 
-  const loadChats = useCallback(async (options?: { silent?: boolean }) => {
+  useEffect(() => {
+    const syncNetwork = () => setIsOffline(navigator.onLine === false);
+    syncNetwork();
+    window.addEventListener("online", syncNetwork);
+    window.addEventListener("offline", syncNetwork);
+    return () => {
+      window.removeEventListener("online", syncNetwork);
+      window.removeEventListener("offline", syncNetwork);
+    };
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 1440px)");
+    const sync = () => setIsWideContextViewport(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!allowAdvanced) {
+      setShowAdvancedFilters(false);
+    }
+  }, [allowAdvanced]);
+
+  useEffect(() => {
+    if (!tenant?.tenantId) return;
+    setFiltersHydrated(false);
+    try {
+      const raw = window.localStorage.getItem(`altum:inbox-filters:${tenant.tenantId}`);
+      const saved = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+      if (STATUS_FILTERS.includes(saved.status as StatusFilter)) setStatusFilter(saved.status as StatusFilter);
+      if (PRIORITY_FILTERS.includes(saved.priority as PriorityFilter)) setPriorityFilter(saved.priority as PriorityFilter);
+      if (QUEUE_FILTERS.includes(saved.queue as QueueFilter)) setQueueFilter(saved.queue as QueueFilter);
+      if (AI_FILTERS.includes(saved.ai as AiFilter)) setAiFilter(saved.ai as AiFilter);
+      if (typeof saved.conversationType === "string") setConversationTypeFilter(saved.conversationType);
+      if (typeof saved.channel === "string") setChannelFilter(saved.channel);
+      if (typeof saved.channelInstance === "string") setChannelInstanceFilter(saved.channelInstance);
+      if (typeof saved.assignedUser === "string") setAssignedUserFilter(saved.assignedUser);
+      if (["all", "hot", "warm", "cold"].includes(String(saved.temperature))) setTemperatureFilter(String(saved.temperature));
+      setShowAdvancedFilters(false);
+    } catch {
+      window.localStorage.removeItem(`altum:inbox-filters:${tenant.tenantId}`);
+    } finally {
+      setFiltersHydrated(true);
+    }
+  }, [allowAdvanced, tenant?.tenantId]);
+
+  useEffect(() => {
+    if (!tenant?.tenantId || !filtersHydrated) return;
+    window.localStorage.setItem(`altum:inbox-filters:${tenant.tenantId}`, JSON.stringify({
+      status: statusFilter,
+      priority: priorityFilter,
+      queue: queueFilter,
+      ai: aiFilter,
+      conversationType: conversationTypeFilter,
+      channel: channelFilter,
+      channelInstance: channelInstanceFilter,
+      assignedUser: assignedUserFilter,
+      temperature: temperatureFilter,
+      expanded: showAdvancedFilters,
+    }));
+  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, filtersHydrated, priorityFilter, queueFilter, showAdvancedFilters, statusFilter, temperatureFilter, tenant?.tenantId]);
+
+  useEffect(() => {
+    if (!selectedChatId) {
+      setShowDetailsDrawer(false);
+    }
+    setReplyTo(null);
+    recordingGateRef.current.invalidate();
+    setRequestingMicrophone(false);
+    const recorder = mediaRecorderRef.current;
+    if (recorder) {
+      recorder.onstop = null;
+      if (recorder.state !== "inactive") recorder.stop();
+      recorder.stream.getTracks().forEach((track) => track.stop());
+      mediaRecorderRef.current = null;
+      audioChunksRef.current = [];
+      setRecordingAudio(false);
+    }
+  }, [selectedChatId, tenant?.tenantId, tenant?.userId]);
+
+  useEffect(() => () => {
+    recordingGateRef.current.invalidate();
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) return;
+    recorder.onstop = null;
+    if (recorder.state !== "inactive") recorder.stop();
+    recorder.stream.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  function toggleChatSelection(chatId: string) {
+    setSelectedChatIds((current) =>
+      current.includes(chatId) ? current.filter((id) => id !== chatId) : [...current, chatId]
+    );
+  }
+
+  async function deleteChats(ids: string[]) {
+    if (!tenant?.tenantId || !ids.length || !canOperate) return;
+    if (!window.confirm(`Mover ${ids.length} conversa(s) e todas as mensagens para a lixeira? Elas poderao ser restauradas durante o prazo de retencao.`)) return;
+    setDeletingChats(true);
+    setError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/chats/bulk-delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { deleted?: number; error?: string };
+      if (!res.ok) throw new Error(payload.error || "Falha ao mover conversas para a lixeira.");
+      setSelectedChatIds([]);
+      setSelectionMode(false);
+      if (selectedChatId && ids.includes(selectedChatId)) {
+        setSelectedChatId(null);
+        setDetail(null);
+        setMessages([]);
+      }
+      await loadChats();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "Falha ao mover conversas para a lixeira.");
+    } finally {
+      setDeletingChats(false);
+    }
+  }
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const loadChats = useCallback(async (options?: { silent?: boolean; syncExternal?: boolean; append?: boolean; cursor?: string | null; preserveExisting?: boolean }) => {
     if (!tenant?.tenantId) return [] as ChatItem[];
     const silent = options?.silent ?? false;
+    const append = options?.append ?? false;
 
     if (!silent) {
-      setLoadingChats(true);
+      if (append) setLoadingMoreChats(true);
+      else setLoadingChats(true);
       setError(null);
     }
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/chats`);
-      const payload = (await res.json()) as ChatListPayload;
+      // A lista inicial precisa abrir a operacao, nao montar todos os sinais
+      // de IA e perfis de centenas de contatos antes de mostrar a primeira
+      // conversa. Detalhes completos continuam sendo buscados ao abrir o chat.
+      const params = new URLSearchParams({ limit: "50", view: "compact" });
+      if (options?.syncExternal) params.set("sync", "recent");
+      if (options?.cursor) params.set("cursor", options.cursor);
+      if (deferredSearch.trim()) params.set("q", deferredSearch.trim());
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (priorityFilter !== "all") params.set("priority", priorityFilter);
+      if (queueFilter !== "all") params.set("queue", queueFilter);
+      if (aiFilter !== "all") params.set("ai", aiFilter);
+      if (conversationTypeFilter !== "all") params.set("conversationType", conversationTypeFilter);
+      if (channelFilter !== "all") params.set("channel", channelFilter);
+      if (channelInstanceFilter !== "all") params.set("channelId", channelInstanceFilter);
+      if (assignedUserFilter !== "all") params.set("assignedUserId", assignedUserFilter);
+      if (temperatureFilter !== "all") params.set("temperature", temperatureFilter);
+      if (leadIdFromQuery) params.set("leadId", leadIdFromQuery);
+      const initialPage = await fetchInboxJson<ChatListPayload>((signal) =>
+        authedFetch(`/api/tenant/${tenant.tenantId}/chats?${params.toString()}`, { signal }));
+      const res = initialPage.response;
+      let payload = initialPage.payload;
 
       if (!res.ok) {
         setError(payload.error || "Falha ao carregar inbox.");
-        setChats([]);
+        if (res.status === 401 || res.status === 403) {
+          setChats([]);
+          setSelectedChatId(null);
+          setDetail(null);
+          setMessages([]);
+          messagesRef.current = [];
+        }
         return [];
       }
 
-      const nextChats = payload.items || [];
-      setChats(nextChats);
+      let nextChats = payload.items || [];
+      const filteredRequest = Boolean(
+        deferredSearch.trim() || leadIdFromQuery || statusFilter !== "all" || priorityFilter !== "all" ||
+        queueFilter !== "all" || aiFilter !== "all" || conversationTypeFilter !== "all" ||
+        channelFilter !== "all" || channelInstanceFilter !== "all" || assignedUserFilter !== "all" ||
+        temperatureFilter !== "all"
+      );
+      let scanPages = 0;
+      // A search/filter action must traverse the ordered tenant dataset instead
+      // of pretending that the first scanned window is the complete result.
+      while (!append && filteredRequest && payload.hasMore && payload.nextCursor && nextChats.length < 50 && scanPages < 50) {
+        params.set("cursor", payload.nextCursor);
+        params.delete("sync");
+        const { response: continuationRes, payload: continuationPayload } = await fetchInboxJson<ChatListPayload>((signal) =>
+          authedFetch(`/api/tenant/${tenant.tenantId}/chats?${params.toString()}`, { signal }));
+        if (!continuationRes.ok) throw new Error(continuationPayload.error || "Falha ao completar busca de conversas.");
+        nextChats = mergeChats(nextChats, continuationPayload.items || []);
+        payload = continuationPayload;
+        scanPages += 1;
+      }
+      if (!options?.preserveExisting) {
+        setChatNextCursor(payload.nextCursor || null);
+        setChatHasMore(payload.hasMore === true && Boolean(payload.nextCursor));
+      }
+      setChats((current) => append || options?.preserveExisting ? mergeChats(current, nextChats) : nextChats);
       setSelectedChatId((current) => {
-        if (current && nextChats.some((chat) => chat.id === current)) return current;
+        // A selected chat may be older than the newest limited page.
+        // Its detail endpoint remains responsible for access verification.
+        if (current) return current;
         if (initialChatId && nextChats.some((chat) => chat.id === initialChatId)) return initialChatId;
         if (leadIdFromQuery) {
           const leadChat = nextChats.find((chat) => chat.leadId === leadIdFromQuery);
           if (leadChat) return leadChat.id;
         }
-        return nextChats[0]?.id || null;
+        return null;
       });
       return nextChats;
-    } catch {
+    } catch (loadError) {
       if (!silent) {
-        setError("Falha ao carregar conversas.");
-        setChats([]);
+        setError(loadError instanceof Error ? loadError.message : "Falha ao carregar conversas.");
       }
       return [];
     } finally {
-      if (!silent) setLoadingChats(false);
+      if (!silent) {
+        if (append) setLoadingMoreChats(false);
+        else setLoadingChats(false);
+      }
     }
-  }, [tenant?.tenantId, initialChatId, leadIdFromQuery]);
+  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, deferredSearch, initialChatId, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, tenant?.tenantId]);
+
+  const loadTenantChannels = useCallback(async () => {
+    if (!tenant?.tenantId) return;
+    channelsRequestRef.current?.abort();
+    const controller = new AbortController();
+    channelsRequestRef.current = controller;
+    setChannelsState("loading");
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels`, { signal: controller.signal });
+      const payload = (await res.json()) as TenantChannelsPayload;
+      if (controller.signal.aborted) return;
+      if (!res.ok || payload.error) { setChannelsState("error"); return; }
+      setTenantChannels(payload.items || []);
+      setManagedQrAvailable(payload.managedProviders?.evolution === true);
+      setChannelsScope(`${tenant.tenantId}:${tenant.userId}`);
+      setChannelsState("ready");
+    } catch {
+      if (!controller.signal.aborted) setChannelsState("error");
+    }
+  }, [tenant?.tenantId, tenant?.userId]);
+
+  useEffect(() => () => { channelsRequestRef.current?.abort(); }, [tenant?.tenantId, tenant?.userId]);
+
+  const connectedInboxChannels = tenantChannels.filter(isInboxChannelConnected);
+  useEffect(() => {
+    if (channelsState !== "ready" || !tenant?.tenantId || !tenant.userId || connectedInboxChannels.length || channelsScope !== `${tenant.tenantId}:${tenant.userId}`) return;
+    const scope = `${tenant.tenantId}:${tenant.userId}`;
+    if (promptedChannelScope.current === scope) return;
+    promptedChannelScope.current = scope;
+    setConnectScope(scope);
+  }, [channelsState, channelsScope, connectedInboxChannels.length, tenant?.tenantId, tenant?.userId]);
+
+  useEffect(() => { setComposerMode("message"); }, [selectedChatId]);
+
+  useLayoutEffect(() => {
+    aiScopeRef.current = aiScope;
+    aiSettingsRequest.current++;
+  }, [aiScope]);
+
+  const loadTenantAiSettings = useCallback(async () => {
+    if (!tenant?.tenantId || !aiScope) return;
+    const request = ++aiSettingsRequest.current;
+    const isCurrent = () => aiScopeRef.current === aiScope && aiSettingsRequest.current === request;
+    setLoadingAiSettings(true);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/settings/ai`);
+      const payload = (await res.json().catch(() => ({}))) as {
+        tenantId?: string;
+        ai?: { enabled?: boolean; responsePaused?: boolean; testOnly?: boolean; testChatIds?: string[] };
+        commercialExecution?: NonNullable<typeof currentAiSettings>["commercialExecution"];
+      };
+      if (!isCurrent() || !res.ok || payload.tenantId !== tenant.tenantId) return;
+      setAiSettings({ scope: aiScope, responsePaused: payload.ai?.responsePaused === true,
+        testChatIds: payload.ai?.testOnly ? payload.ai.testChatIds || [] : null,
+        enabled: payload.ai?.enabled === true, commercialExecution: payload.commercialExecution ?? null });
+    } catch {
+      // A failed read does not prove that the tenant has resumed responses.
+    } finally {
+      if (isCurrent()) setLoadingAiSettings(false);
+    }
+  }, [aiScope, tenant?.tenantId]);
+
+  async function handleStartAiTest() {
+    if (!tenant?.tenantId || !currentAiSettings || commercialExecution || !selectedChatId || activeChat?.isGroup || !canManageAi || !canOperate || updatingGlobalAi) return;
+    if (!window.confirm("A IA enviara respostas REAIS somente nesta conversa, inclusive a ultima mensagem pendente. As demais conversas desta empresa ficarao sem respostas automaticas. A pausa humana desta conversa sera removida. Iniciar teste?")) return;
+    const tenantId = tenant.tenantId;
+    const chatId = selectedChatId;
+    setUpdatingGlobalAi(true);
+    setError(null);
+    try {
+      await startInboxAiTest({ tenantId, chatId, request: authedFetch });
+    } catch (testError) {
+      setError(testError instanceof Error ? testError.message : "Nao foi possivel confirmar o teste. Confira o estado da IA antes de tentar novamente.");
+    } finally {
+      await loadTenantAiSettings();
+      await refreshSelected(true);
+      setUpdatingGlobalAi(false);
+    }
+  }
+
+  async function handleToggleGlobalAiResponses() {
+    if (!tenant?.tenantId || !canManageAi || !currentAiSettings || updatingGlobalAi) return;
+    if (commercialExecution) {
+      const dialog = { scope: aiScope, id: crypto.randomUUID() };
+      setAiExecutionError(null);
+      if (commercialExecution.status === "active" && commercialExecution.certificateId) {
+        setAiExecutionDialog({ ...dialog, mode: "pause", certificateId: commercialExecution.certificateId });
+      } else if (commercialExecution.status === "suspended") {
+        if (commercialExecution.suspensionId && commercialExecution.planRevision) {
+          setAiExecutionDialog({ ...dialog, mode: "resume", suspensionId: commercialExecution.suspensionId,
+            planRevision: commercialExecution.planRevision });
+        } else {
+          setError("Atualize o estado da IA e confira se o plano de atendimento está publicado.");
+          await loadTenantAiSettings();
+        }
+      }
+      return;
+    }
+
+    const nextPaused = !globalAiResponsePaused;
+    setUpdatingGlobalAi(true);
+    setError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/settings/ai`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ responsePaused: nextPaused }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        ai?: { responsePaused?: boolean };
+      };
+      if (!res.ok) {
+        if (aiScopeRef.current !== aiScope) return;
+        setError(payload.error || "Falha ao alterar respostas automaticas da IA.");
+        if (res.status === 409) await loadTenantAiSettings();
+        return;
+      }
+      if (aiScopeRef.current !== aiScope) return;
+      setAiSettings((current) => current?.scope === aiScope
+        ? { ...current, responsePaused: payload.ai?.responsePaused === true } : current);
+      await loadChats({ silent: true });
+    } catch {
+      setError("Falha ao alterar respostas automaticas da IA.");
+    } finally {
+      setUpdatingGlobalAi(false);
+    }
+  }
+
+  async function handleCommercialExecution(reason: string) {
+    const dialog = aiExecutionDialog;
+    if (!dialog || dialog.scope !== aiScope || !tenant?.tenantId || !canManageAi || updatingGlobalAi) return;
+    const operation = dialog.mode === "pause" ? "suspension" : "resumption";
+    const body = dialog.mode === "pause"
+      ? { suspensionId: dialog.id, expectedCertificateId: dialog.certificateId, reason }
+      : { activationId: dialog.id, expectedSuspensionId: dialog.suspensionId, expectedPlanRevision: dialog.planRevision };
+    const operationName = dialog.mode === "pause" ? "pausa" : "reativação";
+    setUpdatingGlobalAi(true);
+    setAiExecutionError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/commercial-operations/${operation}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        currentStatus?: string; status?: string; error?: string; blockers?: string[];
+      };
+      if (aiScopeRef.current !== aiScope) return;
+      if (res.ok || res.status === 409) {
+        setAiExecutionDialog(null);
+        const expectedStatus = dialog.mode === "pause" ? payload.currentStatus === "suspended" : payload.status === "active";
+        setError(res.ok && expectedStatus ? null
+          : payload.error || "O estado da IA mudou. Confira o status antes de tentar novamente.");
+        await Promise.all([loadTenantAiSettings(), loadChats({ silent: true })]);
+        return;
+      }
+      setAiExecutionError({ message: payload.error || `Não foi possível confirmar a ${operationName} da IA.`,
+        blockers: payload.blockers });
+    } catch {
+      if (aiScopeRef.current === aiScope) setAiExecutionError({
+        message: `Não foi possível confirmar a ${operationName} da IA. Tente novamente.`,
+      });
+    } finally {
+      setUpdatingGlobalAi(false);
+    }
+  }
 
   const loadSelectedChat = useCallback(
-    async (chatId: string, options?: { withMessages?: boolean; silent?: boolean }) => {
+    async (chatId: string, options?: { withMessages?: boolean; silent?: boolean; incrementalMessages?: boolean }) => {
       if (!tenant?.tenantId) return;
+      if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenant.tenantId) return;
+      const loadToken = selectedChatLoadGateRef.current.begin(tenant.tenantId, chatId);
+      const liveVersionAtStart = liveMessageVersionRef.current;
+      if (loadToken === null) return;
+      const requestId = ++selectedChatRequestRef.current;
+      const isCurrentRequest = () => selectedChatRequestRef.current === requestId && selectedChatContextRef.current.chatId === chatId && selectedChatContextRef.current.tenantId === tenant.tenantId;
       const withMessages = options?.withMessages ?? true;
+      const incrementalMessages = shouldLoadInboxIncrementally(
+        messagesRef.current.length, messageNewestCursorRef.current, options?.incrementalMessages
+      );
       const silent = options?.silent ?? false;
+      const scrollContainer = messagesScrollRef.current;
+      const wasNearBottom = !scrollContainer ||
+        scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight < 140;
 
       if (!silent) {
         setLoadingDetail(true);
-        if (withMessages) setLoadingMessages(true);
+        // Keep the existing wall mounted during recovery, preserving its anchor.
+        if (withMessages && !incrementalMessages) setLoadingMessages(true);
       }
 
       try {
-        const requests: Promise<Response>[] = [authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}`)];
+        void fetchInboxJson<{ handoff?: CommercialHandoffView | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
+          `/api/tenant/${tenant.tenantId}/chats/${chatId}/commercial-handoff`, { signal }
+        )).then(({ response, payload }) => {
+          if (!isCurrentRequest()) return;
+          setCommercialHandoff(response.ok ? payload.handoff || null : null);
+          setCommercialCase(response.ok ? payload.commercialCase || null : null);
+          setCommercialHandoffError(!response.ok && response.status !== 404);
+        }).catch(() => {
+          if (!isCurrentRequest()) return;
+          setCommercialHandoff(null);
+          setCommercialCase(null);
+          setCommercialHandoffError(true);
+        });
+        const detailRequest = fetchInboxJson<ChatDetailPayload>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}`, { signal }));
+        let messagesRequest: ReturnType<typeof fetchInboxJson<MessageListPayload>> | null = null;
         if (withMessages) {
-          requests.push(authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}/messages`));
+          const messageParams = new URLSearchParams({ limit: "100" });
+          if (incrementalMessages && messageNewestCursorRef.current) {
+            messageParams.set("direction", "newer");
+            messageParams.set("cursor", messageNewestCursorRef.current);
+          }
+          messagesRequest = fetchInboxJson<MessageListPayload>((signal) =>
+            authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?${messageParams.toString()}`, { signal }));
         }
 
-        const [detailRes, messagesRes] = await Promise.all(requests);
-        const detailPayload = (await detailRes.json()) as ChatDetailPayload;
+        const [detailResult, messagesResult] = await Promise.all([detailRequest, messagesRequest]);
+        const { response: detailRes, payload: detailPayload } = detailResult;
+        if (!isCurrentRequest()) return;
 
         if (!detailRes.ok) {
-          if (!silent) {
-            setError(detailPayload.error || "Falha ao carregar detalhe da conversa.");
+          if (detailRes.status === 403 || detailRes.status === 404) {
             setDetail(null);
-            if (withMessages) setMessages([]);
+            setMessages([]);
+            messagesRef.current = [];
+            setSelectedChatId(null);
+            setError(detailPayload.error || "Você não tem mais acesso a esta conversa.");
+            return;
+          }
+          if (!silent) {
+            setConversationLoadError(detailPayload.error || "Falha ao carregar detalhe da conversa.");
+            setDetail(null);
           }
           return;
         }
@@ -1290,6 +2794,7 @@ export default function ClienteInboxPage() {
           priority: detailPayload.chat.priority || "medium",
           assignedUserId: detailPayload.chat.assignedTo || detailPayload.chat.ownerId || "",
           tagsInput: (detailPayload.chat.tags || []).join(", "),
+          photoUrl: detailPayload.chat.contactPhotoUrl || "",
         });
         setLeadStage(
           normalizePipelineStageId(
@@ -1297,34 +2802,153 @@ export default function ClienteInboxPage() {
           )
         );
 
-        if (withMessages && messagesRes) {
-          const messagesPayload = (await messagesRes.json()) as MessageListPayload;
+        if (withMessages && messagesResult) {
+          const { response: messagesRes, payload: messagesPayload } = messagesResult;
+          if (!isCurrentRequest()) return;
           if (!messagesRes.ok) {
-            if (!silent) {
-              setError(messagesPayload.error || "Falha ao carregar mensagens.");
+            if (messagesRes.status === 403 || messagesRes.status === 404) {
+              setDetail(null);
               setMessages([]);
+              messagesRef.current = [];
+              setSelectedChatId(null);
+              setError(messagesPayload.error || "Você não tem mais acesso às mensagens desta conversa.");
+              return;
+            }
+            if (!silent) {
+              setConversationLoadError(messagesPayload.error || "Falha ao carregar mensagens.");
             }
             return;
           }
-          setMessages(messagesPayload.items || []);
+          let nextMessages = messagesPayload.items || [];
+          if (incrementalMessages) {
+            // Backstop for unavailable realtime and updates to existing bubbles.
+            const recent = await fetchInboxJson<MessageListPayload>((signal) => authedFetch(
+              `/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?limit=100`, { signal }));
+            if (!isCurrentRequest()) return;
+            if (!recent.response.ok) throw new Error("Falha ao reconciliar mensagens.");
+            nextMessages = mergeChatMessages(nextMessages, recent.payload.items || []);
+          }
+          let newestCursor = messagesPayload.newestCursor || messageNewestCursorRef.current;
+          let hasMoreNewer = incrementalMessages && messagesPayload.hasMore === true;
+          let continuationCursor = messagesPayload.nextCursor || newestCursor;
+          let drainedPages = 0;
+
+          // Drain every incremental page before advancing the polling cursor.
+          // This prevents bursts larger than one API page from creating gaps.
+          while (hasMoreNewer && continuationCursor && drainedPages < 50) {
+            const continuationParams = new URLSearchParams({
+              limit: "200",
+              direction: "newer",
+              cursor: continuationCursor,
+            });
+            const { response: continuationRes, payload: continuationPayload } = await fetchInboxJson<MessageListPayload>((signal) => authedFetch(
+              `/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?${continuationParams.toString()}`, { signal }
+            ));
+            if (!isCurrentRequest()) return;
+            if (!continuationRes.ok) {
+              throw new Error(continuationPayload.error || "Falha ao completar atualizacao de mensagens.");
+            }
+            nextMessages = mergeChatMessages(nextMessages, continuationPayload.items || []);
+            newestCursor = continuationPayload.newestCursor || newestCursor;
+            continuationCursor = continuationPayload.nextCursor || newestCursor;
+            hasMoreNewer = continuationPayload.hasMore === true;
+            drainedPages += 1;
+          }
+
+          if (newestCursor) messageNewestCursorRef.current = newestCursor;
+          if (!incrementalMessages) {
+            messageOldestCursorRef.current = messagesPayload.oldestCursor || null;
+            messageHasOlderRef.current = messagesPayload.hasMore === true;
+            setHasOlderMessages(messagesPayload.hasMore === true);
+            shouldAutoScrollRef.current = true;
+          } else {
+            const currentContainer = messagesScrollRef.current;
+            shouldAutoScrollRef.current = wasNearBottom && (!currentContainer ||
+              currentContainer.scrollHeight - currentContainer.scrollTop - currentContainer.clientHeight < 140);
+          }
+          const scope = JSON.stringify([tenant.tenantId, tenant.userId, chatId]);
+          const existingIds = messagesRef.current.map((message) => message.id);
+          const incomingIds = nextMessages.map((message) => message.id);
+          const followingLatest = !incrementalMessages || shouldAutoScrollRef.current;
+          setNewMessageNotice((current) => ({ scope, ids: collectInboxNewMessageIds(
+            existingIds, incrementalMessages ? incomingIds : [], current.scope === scope ? current.ids : [], followingLatest
+          ) }));
+          setMessages((current) => {
+            const visible = nextMessages.filter((message) => !removedMessageIdsRef.current.has(message.id));
+            return current.length || incrementalMessages || liveVersionAtStart !== liveMessageVersionRef.current ? mergeChatMessages(current, visible) : visible;
+          });
         }
+        if (isCurrentRequest()) setConversationLoadError(null);
       } catch {
-        if (!silent) setError("Falha ao carregar detalhe da conversa.");
+        if (isCurrentRequest()) setConversationLoadError("Não foi possível atualizar a conversa. Tente novamente.");
       } finally {
-        if (!silent) {
+        selectedChatLoadGateRef.current.finish(loadToken);
+        if (isCurrentRequest()) {
           setLoadingDetail(false);
           if (withMessages) setLoadingMessages(false);
         }
       }
     },
-    [tenant?.tenantId]
+    [tenant?.tenantId, tenant?.userId]
   );
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!tenant?.tenantId || !selectedChatId || !messageOldestCursorRef.current || loadingOlderMessages) return;
+    const chatId = selectedChatId;
+    const tenantId = tenant.tenantId;
+    const container = messagesScrollRef.current;
+    const previousHeight = container?.scrollHeight || 0;
+    const previousTop = container?.scrollTop || 0;
+    setLoadingOlderMessages(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams({
+        limit: "100",
+        direction: "older",
+        cursor: messageOldestCursorRef.current,
+      });
+      const { response: res, payload } = await fetchInboxJson<MessageListPayload>((signal) =>
+        authedFetch(`/api/tenant/${tenantId}/chats/${chatId}/messages?${params.toString()}`, { signal }));
+      if (!res.ok) throw new Error(payload.error || "Falha ao carregar mensagens anteriores.");
+      if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
+      shouldAutoScrollRef.current = false;
+      messageOldestCursorRef.current = payload.oldestCursor || messageOldestCursorRef.current;
+      messageHasOlderRef.current = payload.hasMore === true;
+      setHasOlderMessages(payload.hasMore === true);
+      setMessages((current) => mergeChatMessages(current, (payload.items || []).filter((message) => !removedMessageIdsRef.current.has(message.id))));
+      window.requestAnimationFrame(() => {
+        if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
+        const nextContainer = messagesScrollRef.current;
+        if (!nextContainer) return;
+        nextContainer.scrollTop = previousTop + Math.max(0, nextContainer.scrollHeight - previousHeight);
+      });
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar mensagens anteriores.");
+    } finally {
+      setLoadingOlderMessages(false);
+    }
+  }, [loadingOlderMessages, selectedChatId, tenant?.tenantId]);
+  const onReadingScroll = useCallback((nearBottom: boolean) => {
+    shouldAutoScrollRef.current = nearBottom;
+    if (nearBottom) setNewMessageNotice((current) => current.ids.length ? { ...current, ids: [] } : current);
+  }, []);
+  const readingPosition = useInboxReadingPosition({
+    tenantId: tenant?.tenantId, userId: tenant?.userId, chatId: selectedChatId,
+    containerRef: messagesScrollRef, loading: loadingMessages || detail?.chat?.id !== selectedChatId, messageCount: messages.length,
+    hasOlder: hasOlderMessages, loadingOlder: loadingOlderMessages, loadOlder: loadOlderMessages,
+    onUserScroll: onReadingScroll,
+  });
   const refreshSelected = useCallback(
-    async (withMessages = false) => {
-      const nextChats = await loadChats();
-      const targetId = selectedChatId || nextChats[0]?.id;
-      if (targetId) {
-        await loadSelectedChat(targetId, { withMessages });
+    async (withMessages = false, syncExternal = false) => {
+      // Atualizacoes da propria tela nao precisam consultar o provider externo.
+      // Isso deixava o envio de texto/midia e alteracoes simples mais lentos.
+      if (selectedChatId) {
+        await Promise.all([
+          loadChats({ silent: true, syncExternal, preserveExisting: true }),
+          loadSelectedChat(selectedChatId, { withMessages, silent: true, incrementalMessages: true }),
+        ]);
+      } else {
+        await loadChats({ silent: true, syncExternal, preserveExisting: true });
       }
     },
     [loadChats, loadSelectedChat, selectedChatId]
@@ -1346,21 +2970,30 @@ export default function ClienteInboxPage() {
     if (channelFromQuery) {
       setChannelFilter(channelFromQuery);
     }
+    if (channelAccountFromQuery) {
+      setChannelInstanceFilter(channelAccountFromQuery);
+    }
     if (assignedUserFromQuery) {
       setAssignedUserFilter(assignedUserFromQuery);
     }
-  }, [aiFromQuery, assignedUserFromQuery, channelFromQuery, priorityFromQuery, queueFromQuery, statusFromQuery]);
+    if (["hot", "warm", "cold"].includes(String(temperatureFromQuery || "").toLowerCase())) {
+      setTemperatureFilter(String(temperatureFromQuery).toLowerCase());
+    }
+  }, [aiFromQuery, assignedUserFromQuery, channelAccountFromQuery, channelFromQuery, priorityFromQuery, queueFromQuery, statusFromQuery, temperatureFromQuery]);
 
   useEffect(() => {
     const next = new URLSearchParams();
     if (selectedChatId) next.set("chatId", selectedChatId);
+    if (postSaleTaskId) next.set("postSaleTaskId", postSaleTaskId);
     if (leadIdFromQuery) next.set("leadId", leadIdFromQuery);
     if (statusFilter !== "all") next.set("status", statusFilter);
     if (priorityFilter !== "all") next.set("priority", priorityFilter);
     if (queueFilter !== "all") next.set("queue", queueFilter);
     if (aiFilter !== "all") next.set("ai", aiFilter);
     if (channelFilter !== "all") next.set("channel", channelFilter);
+    if (channelInstanceFilter !== "all") next.set("channelAccount", channelInstanceFilter);
     if (assignedUserFilter !== "all") next.set("assignedUser", assignedUserFilter);
+    if (temperatureFilter !== "all") next.set("temperature", temperatureFilter);
     const nextQuery = next.toString();
     const currentQuery = searchParams.toString();
     if (nextQuery === currentQuery) return;
@@ -1369,50 +3002,166 @@ export default function ClienteInboxPage() {
     aiFilter,
     assignedUserFilter,
     channelFilter,
+    channelInstanceFilter,
     leadIdFromQuery,
     priorityFilter,
+    postSaleTaskId,
     queueFilter,
     router,
     searchParams,
     selectedChatId,
     statusFilter,
+    temperatureFilter,
   ]);
 
   useEffect(() => {
     void loadChats();
-  }, [loadChats]);
+    // Canais e controle global de IA alimentam menus secundários. Deixá-los
+    // competir com lista + conversa selecionada atrasava justamente a primeira
+    // tela que o vendedor precisa para começar a atender.
+    const deferredLoad = window.setTimeout(() => {
+      void loadTenantChannels();
+      void loadTenantAiSettings();
+    }, 900);
+    return () => window.clearTimeout(deferredLoad);
+  }, [loadChats, loadTenantChannels, loadTenantAiSettings]);
 
   useEffect(() => {
+    selectedChatLoadGateRef.current.invalidate();
+    setConversationLoadError(null);
+    setCommercialHandoff(null);
+    setCommercialCase(null);
+    setCommercialHandoffError(false);
+    selectedChatContextRef.current = { tenantId: tenant?.tenantId, chatId: selectedChatId };
+    selectedChatRequestRef.current += 1;
+    messagesRef.current = [];
+    removedMessageIdsRef.current.clear();
+    messageOldestCursorRef.current = null;
+    messageNewestCursorRef.current = null;
+    messageHasOlderRef.current = false;
+    setHasOlderMessages(false);
+    shouldAutoScrollRef.current = true;
     if (!selectedChatId) {
       setDetail(null);
       setMessages([]);
       return;
     }
 
+    setDetail(null);
+    setMessages([]);
     void loadSelectedChat(selectedChatId);
-  }, [selectedChatId, loadSelectedChat]);
+    return () => { selectedChatRequestRef.current += 1; };
+  }, [selectedChatId, loadSelectedChat, tenant?.tenantId]);
+
+  async function refreshChangedInboxMessages(ids: string[]) {
+    const chatId = selectedChatId;
+    const tenantId = tenant?.tenantId;
+    if (!chatId || !tenantId) return;
+    const params = new URLSearchParams();
+    ids.forEach((id) => params.append("id", id));
+    const { response, payload } = await fetchInboxJson<MessageListPayload>((signal) => authedFetch(
+      `/api/tenant/${tenantId}/chats/${chatId}/messages?${params}`, { signal }));
+    if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
+    if (!response.ok) throw new Error(payload.error || "Falha ao atualizar mensagens.");
+    const container = messagesScrollRef.current;
+    shouldAutoScrollRef.current = !container || container.scrollHeight - container.scrollTop - container.clientHeight < 140;
+    const incoming = payload.items || [];
+    liveMessageVersionRef.current += 1;
+    payload.missingIds?.forEach((id) => removedMessageIdsRef.current.add(id));
+    setNewMessageNotice((current) => ({ scope: JSON.stringify([tenantId, tenant?.userId, chatId]),
+      ids: collectInboxNewMessageIds(messagesRef.current.map((message) => message.id), incoming.map((message) => message.id), current.ids, shouldAutoScrollRef.current) }));
+    setMessages((current) => mergeChatMessages(current.filter((message) => !payload.missingIds?.includes(message.id)), incoming));
+    void loadSelectedChat(chatId, { withMessages: false, silent: true });
+  }
+
+  const liveMessagesConnected = useInboxLiveMessages({
+    tenantId: tenant?.tenantId, chatId: selectedChatId,
+    oldestMs: messages.length ? toDate(messages[0].createdAt)?.getTime() || 0 : 0,
+    onChatsChange: async () => { await loadChats({ silent: true, preserveExisting: true }); },
+    onChange: refreshChangedInboxMessages,
+  });
+
+  useAdaptivePolling({
+    enabled: Boolean(tenant?.tenantId && selectedChatId && ["whatsapp", "instagram", "messenger"].includes(detail?.chat?.channel || "")),
+    onTick: async () => {
+      const tenantId = tenant?.tenantId, chatId = selectedChatId;
+      if (!tenantId || !chatId) return;
+      const { response, payload } = await fetchInboxJson<{ imported?: number; importedMessages?: { id: string; occurredAtMs: number }[] }>(signal =>
+        authedFetch(`/api/tenant/${tenantId}/chats/${chatId}/sync-external`, { method: "POST", signal }), 120000);
+      if (!response.ok || !payload.imported || selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
+
+      const oldestLoaded = toDate(messagesRef.current[0]?.createdAt)?.getTime();
+      if (!payload.importedMessages || !oldestLoaded) {
+        await loadSelectedChat(chatId, { withMessages: true, silent: true, incrementalMessages: true });
+        return;
+      }
+      const visibleIds = payload.importedMessages.filter(message => message.occurredAtMs >= oldestLoaded).map(message => message.id);
+      for (let index = 0; index < visibleIds.length; index += 40) {
+        if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
+        await refreshChangedInboxMessages(visibleIds.slice(index, index + 40));
+      }
+    },
+    fastIntervalMs: 10000, slowIntervalMs: 60000, runOnMount: true,
+    source: `inbox-device-recovery:${selectedChatId}`, refreshOnResume: true,
+  });
 
   useAdaptivePolling({
     enabled: Boolean(tenant?.tenantId && selectedChatId),
     onTick: () => {
       if (!selectedChatId) return;
-      return loadSelectedChat(selectedChatId, { withMessages: true, silent: true });
+      return loadSelectedChat(selectedChatId, { withMessages: true, silent: true, incrementalMessages: true });
     },
-    fastIntervalMs: 5000,
-    slowIntervalMs: 30000,
+    fastIntervalMs: liveMessagesConnected ? 30000 : 3000,
+    slowIntervalMs: 60000,
     runOnMount: false,
     source: "inbox-chat",
+    refreshOnResume: true,
   });
+
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
+    const context = selectedChatContextRef.current;
+    window.requestAnimationFrame(() => {
+      if (selectedChatContextRef.current !== context) return;
+      const container = messagesScrollRef.current;
+      if (container) {
+        container.scrollTo({ top: container.scrollHeight, behavior });
+        return;
+      }
+      messagesEndRef.current?.scrollIntoView({ block: "end", behavior });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!selectedChatId || loadingMessages || readingPosition.restoring) return;
+    if (!shouldAutoScrollRef.current) return;
+    shouldAutoScrollRef.current = false;
+    scrollMessagesToBottom("auto");
+  }, [loadingMessages, messages.length, readingPosition.restoring, scrollMessagesToBottom, selectedChatId]);
 
   useAdaptivePolling({
     enabled: Boolean(tenant?.tenantId),
     onTick: async () => {
-      await loadChats({ silent: true });
+      await loadChats({ silent: true, preserveExisting: true });
     },
-    fastIntervalMs: 15000,
-    slowIntervalMs: 90000,
+    fastIntervalMs: liveMessagesConnected ? 30000 : 5000,
+    slowIntervalMs: 120000,
     runOnMount: false,
     source: "inbox-list",
+    refreshOnResume: true,
+  });
+
+  useAdaptivePolling({
+    enabled: Boolean(tenant?.tenantId && tenantChannels.some(channel => channel.type === "instagram" || channel.type === "messenger")),
+    onTick: async () => {
+      if (!tenant?.tenantId) return;
+      const { response, payload } = await fetchInboxJson<{ synced?: number; profilesUpdated?: number }>((signal) => authedFetch(
+        `/api/tenant/${tenant.tenantId}/chats/sync-meta`, { method: "POST", signal }), 120000);
+      if (response.ok && (Number(payload.synced || 0) > 0 || Number(payload.profilesUpdated || 0) > 0)) await loadChats({ silent: true, preserveExisting: true });
+    },
+    fastIntervalMs: 60000,
+    slowIntervalMs: 180000,
+    source: "inbox-meta-recovery",
+    refreshOnResume: true,
   });
 
   const selectedChat = useMemo(
@@ -1420,24 +3169,55 @@ export default function ClienteInboxPage() {
     [chats, selectedChatId, detail]
   );
 
+  const latestOutgoingMessageId = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index--) if (messages[index].sender === "agent") return messages[index].id;
+    return null;
+  }, [messages]);
+
   const activeChat = detail?.chat?.id === selectedChat?.id ? (detail?.chat ?? null) : selectedChat;
   const aiPaused = useMemo(() => isAiPaused(activeChat), [activeChat]);
   const aiStateDescription = useMemo(() => getAiStateDescription(activeChat), [activeChat]);
+  const commercialWorkflow = commercialCase?.workflow
+    ? COMMERCIAL_WORKFLOW_COPY[commercialCase.workflow.state] : null;
+  const canReturnToCommercialAgent = Boolean(commercialExecution?.status === "active" && commercialCase &&
+    (commercialCase.owner?.kind === "human" || commercialCase.humanOverride && !commercialCase.owner) &&
+    (canManageQueue || commercialCase.owner?.id === tenant?.userId) && canOperate && activeChat &&
+    !activeChat.opportunityUnlinked && !activeChat.isGroup && activeChat.status !== "resolved" && activeChat.status !== "archived");
   const aiRetryAvailable = useMemo(() => shouldOfferAiRetry(activeChat), [activeChat]);
-  const handoffNotifyMeta = useMemo(
-    () => getHandoffNotifyStatusMeta(activeChat?.aiState?.lastHandoffNotifyStatus),
-    [activeChat?.aiState?.lastHandoffNotifyStatus]
+  const activeChannelConfig = useMemo(
+    () => tenantChannels.find((channel) => channel.id === activeChat?.channelId) || null,
+    [activeChat?.channelId, tenantChannels]
   );
+  const whatsappWindowClosed = useMemo(
+    () => isWhatsAppServiceWindowClosed(activeChat, activeChat?.channelProvider || activeChannelConfig?.provider),
+    [activeChat, activeChannelConfig?.provider]
+  );
+  const activeChannel = String(activeChat?.channel || "whatsapp").trim().toLowerCase();
+  const canSendMediaInChat = activeChannel === "whatsapp" && !whatsappWindowClosed;
   const handoffNotifyHint = useMemo(
     () => getHandoffNotifyStatusHint(activeChat?.aiState?.lastHandoffNotifyStatus),
     [activeChat?.aiState?.lastHandoffNotifyStatus]
   );
 
-  const filteredChats = useMemo(() => {
+  const matchingChats = useMemo(() => {
+    const normalizedSearch = deferredSearch.trim().toLowerCase();
     return chats.filter((chat) => {
+      if (conversationTypeFilter === "groups" && !chat.isGroup) return false;
+      if (conversationTypeFilter === "contacts" && chat.isGroup) return false;
       if (statusFilter !== "all" && (chat.status || "open") !== statusFilter) return false;
+      if (waitingCustomerOnly && getConversationResponseState(chat).label !== "Aguardando cliente") return false;
       if (priorityFilter !== "all" && (chat.priority || "low") !== priorityFilter) return false;
-      if (channelFilter !== "all" && (chat.channel || "whatsapp") !== channelFilter) return false;
+      if (channelFilter !== "all" && (chat.channel || "whatsapp").toLowerCase() !== channelFilter.toLowerCase()) return false;
+      if (channelInstanceFilter !== "all" && String(chat.channelId || "") !== channelInstanceFilter) return false;
+      const temperature = String(chat.leadTemperature || chat.leadHeat || "").trim().toLowerCase();
+      const normalizedTemperature = ["hot", "quente", "alta", "high"].includes(temperature)
+        ? "hot"
+        : ["warm", "morno", "media", "medium"].includes(temperature)
+          ? "warm"
+          : ["cold", "frio", "baixa", "low"].includes(temperature)
+            ? "cold"
+            : "";
+      if (temperatureFilter !== "all" && normalizedTemperature !== temperatureFilter) return false;
       if (queueFilter === "sla_breached" && !getSlaState(chat).breached) return false;
       if (queueFilter !== "all" && queueFilter !== "sla_breached" && (chat.queueStatus || "open") !== queueFilter) return false;
       if (aiFilter === "ai_active" && isAiPaused(chat)) return false;
@@ -1451,7 +3231,7 @@ export default function ClienteInboxPage() {
       }
       if (leadIdFromQuery && chat.leadId !== leadIdFromQuery) return false;
 
-      if (!search.trim()) return true;
+      if (!normalizedSearch) return true;
       const haystack = [
         chat.contactName,
         chat.contactPhone,
@@ -1464,13 +3244,55 @@ export default function ClienteInboxPage() {
         .join(" ")
         .toLowerCase();
 
-      return haystack.includes(search.trim().toLowerCase());
+      return haystack.includes(normalizedSearch);
     });
-  }, [aiFilter, assignedUserFilter, channelFilter, chats, leadIdFromQuery, priorityFilter, queueFilter, search, statusFilter]);
+  }, [conversationTypeFilter, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chats, deferredSearch, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, waitingCustomerOnly]);
+
+  const unreadConversationCount = matchingChats.filter(chat => (chat.unreadCount || 0) > 0).length;
+  const filteredChats = useMemo(() => unreadOnly
+    ? matchingChats.filter(chat => (chat.unreadCount || 0) > 0)
+    : matchingChats, [matchingChats, unreadOnly]);
+
+  const availableChannelInstances = useMemo(() => {
+    const usedIds = new Set(chats.map((chat) => String(chat.channelId || "")).filter(Boolean));
+    return tenantChannels
+      .filter((channel) => usedIds.has(channel.id) || channel.status === "active")
+      .map((channel) => ({
+        id: channel.id,
+        label: [channel.displayName || formatChannelLabel(channel.type), channel.phoneNumber, channel.ownerUserName]
+          .filter(Boolean)
+          .join(" · "),
+      }));
+  }, [chats, tenantChannels]);
+
+  const availableOutboundWhatsApps = useMemo(
+    () => tenantChannels.filter((channel) => channel.type === "whatsapp" && channel.status === "active"),
+    [tenantChannels]
+  );
+
+  useEffect(() => {
+    if (outboundChannelId && availableOutboundWhatsApps.some((channel) => channel.id === outboundChannelId)) return;
+    setOutboundChannelId(availableOutboundWhatsApps[0]?.id || "");
+  }, [availableOutboundWhatsApps, outboundChannelId]);
 
   const availableChannels = useMemo(() => {
-    return Array.from(new Set(chats.map((chat) => (chat.channel || "whatsapp").trim()).filter(Boolean)));
-  }, [chats]);
+    const configuredChannels = tenantChannels
+      .filter((channel) => {
+        const type = String(channel.type || "").trim().toLowerCase();
+        if (!INBOX_CHANNEL_SET.has(type)) return false;
+        const status = String(channel.status || "").toLowerCase();
+        const connectionStatus = String(channel.connectionStatus || "").toLowerCase();
+        return status === "active" || ["connected", "ready", "webhook_pending"].includes(connectionStatus);
+      })
+      .map((channel) => String(channel.type || "").trim().toLowerCase());
+    const chatChannels = chats.map((chat) => (chat.channel || "whatsapp").trim().toLowerCase()).filter(Boolean);
+    return Array.from(new Set([...INBOX_CHANNEL_ORDER, ...configuredChannels, ...chatChannels])).sort((a, b) => {
+      const aIndex = INBOX_CHANNEL_ORDER.indexOf(a as (typeof INBOX_CHANNEL_ORDER)[number]);
+      const bIndex = INBOX_CHANNEL_ORDER.indexOf(b as (typeof INBOX_CHANNEL_ORDER)[number]);
+      if (aIndex !== -1 || bIndex !== -1) return (aIndex === -1 ? 999 : aIndex) - (bIndex === -1 ? 999 : bIndex);
+      return a.localeCompare(b, "pt-BR");
+    });
+  }, [chats, tenantChannels]);
 
   const availableAssignees = useMemo(() => {
     return Array.from(
@@ -1484,53 +3306,479 @@ export default function ClienteInboxPage() {
     ).map(([userId, name]) => ({ userId, name }));
   }, [chats]);
 
-  const inboxStats = useMemo(() => {
-    const open = chats.filter((chat) => (chat.status || "open") === "open").length;
-    const pending = chats.filter((chat) => chat.status === "pending").length;
-    const resolved = chats.filter((chat) => chat.status === "resolved").length;
-    const unassigned = chats.filter((chat) => !(chat.assignedTo || chat.ownerId)).length;
-    const slaBreached = chats.filter((chat) => getSlaState(chat).breached).length;
-    const highPriority = chats.filter((chat) => chat.priority === "high").length;
+  function removeMediaSelection(id: string) {
+    setMediaFiles((current) => {
+      const removed = current.find((media) => media.id === id);
+      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+      return current.filter((media) => media.id !== id);
+    });
+  }
 
-    return {
-      total: chats.length,
-      open,
-      pending,
-      resolved,
-      unassigned,
-      slaBreached,
-      highPriority,
-    };
-  }, [chats]);
+  function handleFilesSelected(files: FileList | File[] | null) {
+    if (!files?.length) return;
+    const selected = Array.from(files);
+    const valid: QueuedMedia[] = [];
+    const invalid: string[] = [];
+    selected.forEach((file) => {
+      const limit = getClientMediaLimit(file);
+      if (file.size <= 0 || file.size > limit) {
+        invalid.push(file.name || "arquivo");
+        return;
+      }
+      valid.push({
+        id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        file,
+        previewUrl: file.type.startsWith("image/") || file.type.startsWith("video/") ? URL.createObjectURL(file) : "",
+      });
+    });
+    if (valid.length) {
+      setMediaFiles((current) => {
+        const next = [...current, ...valid];
+        next.slice(10).forEach((media) => {
+          if (media.previewUrl) URL.revokeObjectURL(media.previewUrl);
+        });
+        return next.slice(0, 10);
+      });
+    }
+    if (invalid.length) {
+      setError(`${invalid.length === 1 ? `“${invalid[0]}” não pôde ser anexado` : `${invalid.length} arquivos não puderam ser anexados`}. Confira o tamanho permitido.`);
+    } else {
+      setError(null);
+    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function appendEmoji(emoji: string) {
+    setMessageText((current) => `${current}${emoji}`);
+    setEmojiOpen(false);
+  }
+
+  async function startAudioRecording() {
+    if (!canOperate || !selectedChatId || recordingAudio || requestingMicrophone || !canSendMediaInChat || mediaFiles.length >= 10) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setError("Gravacao de audio nao esta disponivel neste navegador.");
+      return;
+    }
+
+    const recordingContext = selectedChatContextRef.current;
+    const gate = recordingGateRef.current;
+    const recordingToken = gate.begin();
+    if (recordingToken === null) return;
+    setRequestingMicrophone(true);
+    let acquiredStream: MediaStream | null = null;
+    try {
+      const stream = await acquireInboxRecordingStream(gate, recordingToken, () => navigator.mediaDevices.getUserMedia({ audio: true }));
+      if (!stream) return;
+      acquiredStream = stream;
+      if (selectedChatContextRef.current !== recordingContext) {
+        stream.getTracks().forEach((track) => track.stop());
+        gate.finish(recordingToken);
+        return;
+      }
+      const mimeType = getSupportedAudioMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (gate.isCurrent(recordingToken) && event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (!gate.isCurrent(recordingToken)) return;
+        gate.finish(recordingToken);
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        setRecordingAudio(false);
+        if (blob.size <= 0 || selectedChatContextRef.current !== recordingContext) return;
+        const extension = audioExtensionForMime(blob.type || recorder.mimeType);
+        const file = new File([blob], `audio-${Date.now()}.${extension}`, { type: blob.type || "audio/webm" });
+        const requestId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        if (file.size > getClientMediaLimit(file)) {
+          setError("O audio ultrapassou o tamanho permitido. Grave uma mensagem mais curta.");
+          return;
+        }
+        // Keep bytes and the same request ID until the server acknowledges.
+        // A failed request must leave the recording available for a manual retry.
+        setMediaFiles((current) => [...current, { id: requestId, file, previewUrl: "", caption: "" }]);
+        const attempt = beginMediaAttempt(requestId, { caption: "", replyToId: replyTo?.id || null });
+        if (!attempt) return;
+        void sendMediaFile(file, attempt, requestId).then((delivered) => {
+          if (delivered) removeMediaSelection(requestId);
+        });
+      };
+
+      recorder.start();
+      setRecordingAudio(true);
+      setError(null);
+    } catch {
+      acquiredStream?.getTracks().forEach((track) => track.stop());
+      if (!gate.isCurrent(recordingToken)) return;
+      gate.finish(recordingToken);
+      setRecordingAudio(false);
+      setError("Nao foi possivel acessar o microfone.");
+    } finally {
+      if (gate.isLatest(recordingToken)) setRequestingMicrophone(false);
+    }
+  }
+
+  function stopAudioRecording() {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === "inactive") return;
+    recorder.stop();
+  }
+
+  function cancelAudioRecording() {
+    recordingGateRef.current.invalidate();
+    setRequestingMicrophone(false);
+    const recorder = mediaRecorderRef.current;
+    audioChunksRef.current = [];
+    if (recorder) {
+      recorder.onstop = null;
+      recorder.stream.getTracks().forEach((track) => track.stop());
+      if (recorder.state !== "inactive") recorder.stop();
+    }
+    mediaRecorderRef.current = null;
+    setRecordingAudio(false);
+  }
+
+  async function handleCopyMessage(message: MessageItem) {
+    const text = getMessagePreview(message);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setError("Nao foi possivel copiar a mensagem.");
+    }
+  }
+
+  async function handleCopyLeadDocument(document: LeadDocument) {
+    try {
+      await navigator.clipboard.writeText(getLeadDocumentBody(document));
+    } catch {
+      setError("Nao foi possivel copiar o documento.");
+    }
+  }
+
+  async function handleReactToMessage(messageId: string, emoji: string) {
+    if (!tenant?.tenantId || !selectedChatId || !canOperate) return;
+    setError(null);
+    try {
+      const res = await authedFetch(
+        `/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/messages/${messageId}/reaction`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emoji }),
+        }
+      );
+      const payload = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(payload.error || "Falha ao reagir a mensagem.");
+        return;
+      }
+      await refreshSelected(true);
+    } catch {
+      setError("Falha ao reagir a mensagem.");
+    }
+  }
 
   async function handleSend(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate) return;
+    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending) return;
+    if (navigator.onLine === false) {
+      setError("Sem conexao. Seu texto foi mantido; envie quando a rede voltar.");
+      return;
+    }
+    if (whatsappWindowClosed) {
+      setError("A janela de 24h do WhatsApp encerrou. Use o envio de follow-up aprovado logo abaixo.");
+      return;
+    }
 
     setSending(true);
     setError(null);
+    const normalizedText = messageText.trim();
+    const sendChatId = selectedChatId;
+    const sendTenantId = tenant.tenantId;
+    const attempt = beginTextAttempt(normalizedText, replyTo?.id || null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send`, {
+      const { response: res, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send`, {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: messageText.trim() }),
-      });
-      const payload = (await res.json()) as { error?: string };
+        body: JSON.stringify({
+          text: normalizedText,
+          replyToId: attempt.replyToId,
+          clientRequestId: attempt.id,
+          postSaleProof: attempt.postSaleProof,
+        }),
+      }));
       if (!res.ok) {
         setError(payload.error || "Falha ao enviar mensagem.");
         return;
       }
 
-      setMessageText("");
-      await refreshSelected(true);
+      acknowledgeTextAttempt(attempt.draftKey, attempt.id);
+      if (selectedChatContextRef.current.chatId === sendChatId && selectedChatContextRef.current.tenantId === sendTenantId) {
+        setReplyTo(null);
+        await refreshSelected(true);
+        scrollMessagesToBottom("smooth");
+      }
     } catch {
-      setError("Falha ao enviar mensagem.");
+      setError("Nao foi possivel confirmar o envio. O texto foi mantido; tente novamente com seguranca.");
     } finally {
       setSending(false);
     }
   }
 
+  async function handleRetryOutbound(message: MessageItem, confirmedNotDelivered: boolean) {
+    if (!tenant?.tenantId || !message.outboundJobId || !canOperate) return;
+    if (confirmedNotDelivered && !window.confirm("Confirme somente se a mensagem realmente nao chegou ao cliente. Reenviar pode gerar duplicidade se ela ja tiver sido entregue.")) return;
+    setRetryingOutboundJobId(message.outboundJobId);
+    setError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/chats/outbound-queue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId: message.outboundJobId, confirmedNotDelivered }),
+      });
+      const payload = await res.json() as { error?: string };
+      if (!res.ok) {
+        setError(payload.error || "Nao foi possivel reprocessar o envio.");
+        return;
+      }
+      await refreshSelected(true);
+    } catch {
+      setError("Nao foi possivel reprocessar o envio.");
+    } finally {
+      setRetryingOutboundJobId(null);
+    }
+  }
+
+  async function handleStartLeadConversation(event: FormEvent) {
+    event.preventDefault();
+    if (!tenant?.tenantId || !leadIdFromQuery || !messageText.trim() || !canOperate || sending) return;
+    if (!outboundChannelId) { setError("Selecione um WhatsApp ativo antes de iniciar a conversa."); return; }
+    if (navigator.onLine === false) { setError("Sem conexao. Seu texto foi mantido; tente novamente quando a rede voltar."); return; }
+
+    const attempt = beginTextAttempt(messageText.trim(), null, { channelId: outboundChannelId || null });
+    if (attempt.channelId !== outboundChannelId) {
+      setError("Esta tentativa pertence ao WhatsApp selecionado anteriormente. Selecione o canal original para verificar o envio sem duplicar.");
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      const { response: res, payload } = await fetchInboxJson<{ chatId?: string | null; requiresTemplate?: boolean; error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/whatsapp/send`, {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: leadIdFromQuery, text: attempt.text, channelId: attempt.channelId || undefined, clientRequestId: attempt.id }),
+      }));
+      if (!res.ok || !payload.chatId) {
+        if (isActiveDraft(attempt.draftKey)) setError(payload.error || "Falha ao iniciar a conversa. Confira se o WhatsApp esta conectado.");
+        return;
+      }
+
+      const completed = completeLeadStart(attempt.draftKey, attempt.id, payload.chatId, payload.requiresTemplate !== true);
+      if (!completed.applied || !isActiveDraft(attempt.draftKey)) return;
+      await loadChats({ silent: true });
+      if (!isActiveDraft(attempt.draftKey)) return;
+      setSelectedChatId(payload.chatId);
+      if (payload.requiresTemplate) {
+        setError("A API oficial exige um template aprovado para iniciar a conversa. Selecione o template abaixo e envie.");
+      }
+      if (!completed.moved) setError("O rascunho existente da conversa foi mantido. O texto de origem continua salvo no lead.");
+    } catch {
+      if (isActiveDraft(attempt.draftKey)) setError("Nao foi possivel confirmar o inicio da conversa. Seu texto foi mantido; tente novamente com seguranca.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function sendMediaFile(file: File, attempt: InboxMediaAttempt, clientRequestId: string) {
+    if (!tenant?.tenantId || !selectedChatId || !file || !canOperate) return false;
+    if (navigator.onLine === false) {
+      setError("Sem conexao. O arquivo foi mantido nesta pagina; tente novamente quando a rede voltar.");
+      return false;
+    }
+    const mediaChatId = selectedChatId;
+    const mediaTenantId = tenant.tenantId;
+    const { caption, replyToId } = attempt;
+    if (whatsappWindowClosed) {
+      setError("A janela de 24h do WhatsApp encerrou. Para retomar, use um template aprovado.");
+      return false;
+    }
+
+    setSendingMedia(true);
+    setMediaUploadProgress(0);
+    setError(null);
+    try {
+      const mediaType = getClientMediaType(file);
+      const shouldUploadDirectly = mediaType === "video" || file.size >= 3 * 1024 * 1024;
+      let result: { response: Response; payload: { error?: string } };
+
+      const sendThroughPanel = () => {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("clientRequestId", clientRequestId);
+        if (caption.trim()) form.append("caption", caption.trim());
+        if (replyToId) form.append("replyToId", replyToId);
+        return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-media`, {
+          method: "POST",
+          signal,
+          body: form,
+        }), 60000);
+      };
+
+      if (shouldUploadDirectly) {
+        const currentUser = auth.currentUser;
+        if (!currentUser) throw new Error("Sessao expirada. Entre novamente para enviar o arquivo.");
+        const storagePath = `chat-media/${tenant.tenantId}/${selectedChatId}/${currentUser.uid}/${clientRequestId}.${safeUploadExtension(file.name)}`;
+        result = await sendInboxDirectMedia({
+          attempt, file, storagePath,
+          probeUploaded: () => probeInboxUploadedObject(() => getMetadata(storageRef(storage, storagePath))),
+          allowPanelFallback: canFallbackInboxVideoUpload(mediaType, file.size, false),
+          upload: async () => {
+            const uploadTask = uploadBytesResumable(storageRef(storage, storagePath), file, {
+              contentType: file.type || "application/octet-stream",
+              customMetadata: {
+                tenantId: tenant.tenantId,
+                chatId: selectedChatId,
+                uploadedBy: currentUser.uid,
+              },
+            });
+            await waitForInboxUpload(uploadTask, setMediaUploadProgress);
+          },
+          sendStored: async () => {
+            const contentSha256 = await inboxMediaContentSha256(file);
+            return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-stored-media`, {
+            method: "POST",
+            signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              storagePath,
+              contentSha256,
+              mediaType,
+              filename: file.name,
+              caption: caption.trim(),
+              replyToId,
+              clientRequestId,
+            }),
+            }), 60000);
+          },
+          sendPanel: () => { setMediaUploadProgress(0); return sendThroughPanel(); },
+        });
+      } else {
+        result = await sendThroughPanel();
+      }
+
+      if (!result.response.ok) {
+        setError(result.payload.error || "Falha ao enviar midia.");
+        return false;
+      }
+
+      if (selectedChatContextRef.current.chatId === mediaChatId && selectedChatContextRef.current.tenantId === mediaTenantId) {
+        await refreshSelected(true);
+        scrollMessagesToBottom("smooth");
+      }
+      return true;
+    } catch (uploadError) {
+      setError(describeInboxMediaFailure(uploadError));
+      return false;
+    } finally {
+      setSendingMedia(false);
+      setMediaUploadProgress(0);
+    }
+  }
+
+  async function handleSendMedia(event: FormEvent) {
+    event.preventDefault();
+    if (!mediaFiles.length || sendingMedia || !canOperate || !tenant?.tenantId || !selectedChatId) return;
+    if (postSaleProof) {
+      setError("Envie o retorno como texto. Remova o anexo para enviar o rascunho.");
+      return;
+    }
+    if (navigator.onLine === false) {
+      setError("Sem conexao. O arquivo foi mantido nesta pagina; tente novamente quando a rede voltar.");
+      return;
+    }
+    const queued = [...mediaFiles];
+    let acknowledgedCaption: InboxMediaAttempt | null = null;
+    const mediaContext = { tenantId: tenant?.tenantId, chatId: selectedChatId };
+    for (const [index, media] of queued.entries()) {
+      const attempt = beginMediaAttempt(media.id, { caption: media.caption ?? (index === 0 ? messageText : ""),
+        replyToId: replyTo?.id || null, composerText: index === 0 && media.caption === undefined ? messageText : null });
+      if (!attempt) break;
+      const delivered = await sendMediaFile(media.file, attempt, media.id);
+      if (!delivered) break;
+      if (index === 0 && attempt.composerText !== null) acknowledgedCaption = attempt;
+      removeMediaSelection(media.id);
+    }
+    if (acknowledgedCaption) {
+      const sentText = acknowledgedCaption.composerText!;
+      const sentReplyId = acknowledgedCaption.replyToId;
+      setMessageText((current) => clearAcknowledgedMediaCaption(current, sentText));
+      if (selectedChatContextRef.current.tenantId === mediaContext.tenantId
+        && selectedChatContextRef.current.chatId === mediaContext.chatId) {
+        setReplyTo((current) => (current?.id || null) === sentReplyId ? null : current);
+      }
+    }
+  }
+
+  function handleComposerSubmit(event: FormEvent) {
+    if (mediaFiles.length) {
+      void handleSendMedia(event);
+      return;
+    }
+    void handleSend(event);
+  }
+
+  async function handleSendTemplate(event: FormEvent) {
+    event.preventDefault();
+    if (!tenant?.tenantId || !selectedChatId || !canOperate || sendingTemplate) return;
+    if (navigator.onLine === false) { setError("Sem conexao. O template foi mantido; tente novamente quando a rede voltar."); return; }
+
+    const normalizedTemplateName = templateName.trim();
+    if (!normalizedTemplateName) {
+      setError("Informe o nome exato de um template aprovado na Meta.");
+      return;
+    }
+
+    setSendingTemplate(true);
+    setError(null);
+    try {
+      const paramsText = templateParamsText;
+      const template = { templateName: normalizedTemplateName, languageCode: templateLanguage.trim() || "pt_BR", bodyParams: parseTemplateParams(paramsText) };
+      const payloadKey = JSON.stringify(template);
+      const scope = JSON.stringify([tenant.tenantId, auth.currentUser?.uid, selectedChatId, payloadKey]);
+      const previous = templateAttempts.current.get(scope);
+      const attempt = previous?.payloadKey === payloadKey ? previous : { id: crypto.randomUUID(), payloadKey };
+      templateAttempts.current.set(scope, attempt);
+      const { response: res, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-template`, {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...template, clientRequestId: attempt.id }),
+      }), 60000);
+      if (!res.ok) {
+        setError(payload.error || "Falha ao enviar template. Confira se ele esta aprovado na Meta e se o idioma/variaveis batem.");
+        return;
+      }
+
+      if (templateAttempts.current.get(scope)?.id === attempt.id) templateAttempts.current.delete(scope);
+      setTemplateParamsText((current) => current === paramsText ? "" : current);
+      await refreshSelected(true);
+      scrollMessagesToBottom("smooth");
+    } catch {
+      setError("Nao foi possivel confirmar o envio. O template foi mantido; repita com os mesmos dados para evitar duplicidade.");
+    } finally {
+      setSendingTemplate(false);
+    }
+  }
+
   async function handleToggleAi() {
+    if (activeChat?.isGroup) { setError("Respostas automaticas da IA ficam desativadas em grupos."); return; }
     if (!tenant?.tenantId || !selectedChatId || !canOperate) return;
 
     setUpdatingAi(true);
@@ -1558,6 +3806,58 @@ export default function ClienteInboxPage() {
     }
   }
 
+  async function handleReturnToQueue() {
+    if (!tenant?.tenantId || !selectedChatId || !canOperate || updatingAi) return;
+    setUpdatingAi(true);
+    setError(null);
+    try {
+      const { response, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(
+        `/api/tenant/${tenant.tenantId}/chats/${selectedChatId}`, {
+          method: "PATCH", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ assignedUserId: null }),
+        }));
+      if (!response.ok) { setError(payload.error || "Não foi possível devolver à fila."); return; }
+      if (!canManageQueue) {
+        // Returning ownership also removes this attendant's access to the thread.
+        // Close it before refreshing instead of presenting the expected 403 as a failure.
+        setSelectedChatId(null);
+        setShowDetailsDrawer(false);
+        await loadChats({ silent: true, preserveExisting: false });
+      } else await refreshSelected(true);
+    } catch { setError("Não foi possível confirmar a devolução. Atualize a conversa."); }
+    finally { setUpdatingAi(false); }
+  }
+
+  async function handleReturnToCommercialAgent() {
+    const selection = selectedChatContextRef.current;
+    const tenantId = tenant?.tenantId, chatId = selectedChatId, currentCase = commercialCase;
+    if (!tenantId || !chatId || !currentCase || !canReturnToCommercialAgent || updatingAi ||
+        selection.tenantId !== tenantId || selection.chatId !== chatId) return;
+    if (!window.confirm("A IA continua este atendimento a partir da próxima mensagem do cliente, com o histórico da conversa. Devolver à IA?")) return;
+    setUpdatingAi(true);
+    setError(null);
+    try {
+      const { response, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(
+        `/api/tenant/${encodeURIComponent(tenantId)}/chats/${encodeURIComponent(chatId)}/commercial-handoff`, {
+          method: "POST", signal, headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ caseId: currentCase.caseId, expectedVersion: currentCase.version,
+            transferId: crypto.randomUUID() }),
+        }));
+      if (selectedChatContextRef.current !== selection) return;
+      if (!response.ok) {
+        setError(payload.error || "Não foi possível devolver a conversa à IA.");
+        if (response.status === 409) await refreshSelected(true);
+        return;
+      }
+      if (!canManageQueue) {
+        setSelectedChatId(null);
+        setShowDetailsDrawer(false);
+        await loadChats({ silent: true, preserveExisting: false });
+      } else await refreshSelected(true);
+    } catch {
+      if (selectedChatContextRef.current === selection) setError("Atualize a conversa para conferir se ela foi devolvida à IA.");
+    } finally { setUpdatingAi(false); }
+  }
+
   async function handleTakeover() {
     if (!tenant?.tenantId || !selectedChatId || !canOperate) return;
 
@@ -1574,13 +3874,13 @@ export default function ClienteInboxPage() {
       });
       const payload = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setError(payload.error || "Falha ao assumir handoff.");
+        setError(payload.error || "Falha ao assumir transferencia.");
         return;
       }
 
       await refreshSelected(true);
     } catch {
-      setError("Falha ao assumir handoff.");
+      setError("Falha ao assumir transferencia.");
     } finally {
       setUpdatingAi(false);
     }
@@ -1627,6 +3927,7 @@ export default function ClienteInboxPage() {
           priority: metaForm.priority,
           assignedUserId: metaForm.assignedUserId || null,
           tags: normalizeTags(metaForm.tagsInput),
+          photoUrl: metaForm.photoUrl.trim() || undefined,
         }),
       });
       const payload = (await res.json()) as { error?: string };
@@ -1635,11 +3936,43 @@ export default function ClienteInboxPage() {
         return;
       }
 
+      const savedPhotoUrl = metaForm.photoUrl.trim();
+      if (savedPhotoUrl) {
+        setChats((current) =>
+          current.map((chat) =>
+            chat.id === selectedChatId ? { ...chat, contactPhotoUrl: savedPhotoUrl } : chat
+          )
+        );
+      }
+
       await refreshSelected(false);
     } catch {
       setError("Falha ao atualizar operacao da conversa.");
     } finally {
       setSavingMeta(false);
+    }
+  }
+
+  async function handleContactPhotoUpload(file: File) {
+    if (!tenant?.tenantId || !canOperate) return;
+    setUploadingContactPhoto(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/contact-photo`, {
+        method: "POST",
+        body: form,
+      });
+      const payload = (await response.json()) as { photoUrl?: string; error?: string };
+      if (!response.ok || !payload.photoUrl) {
+        throw new Error(payload.error || "Falha ao subir foto.");
+      }
+      setMetaForm((current) => ({ ...current, photoUrl: payload.photoUrl || "" }));
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "Falha ao subir foto.");
+    } finally {
+      setUploadingContactPhoto(false);
     }
   }
 
@@ -1657,6 +3990,7 @@ export default function ClienteInboxPage() {
           priority: metaForm.priority,
           assignedUserId: metaForm.assignedUserId || null,
           tags: normalizeTags(metaForm.tagsInput),
+          photoUrl: metaForm.photoUrl.trim() || undefined,
         }),
       });
       const payload = (await res.json()) as { error?: string };
@@ -1723,8 +4057,10 @@ export default function ClienteInboxPage() {
       setDistributing(false);
     }
   }
-  async function handleMoveLeadStage() {
+  async function handleMoveLeadStage(nextStage?: string) {
     if (!tenant?.tenantId || !detail?.lead?.id || !canOperate) return;
+    const stageToSave = nextStage || leadStage;
+    if (nextStage) setLeadStage(nextStage);
 
     setSavingLeadStage(true);
     setError(null);
@@ -1732,19 +4068,58 @@ export default function ClienteInboxPage() {
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${detail.lead.id}/stage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage: leadStage }),
+        body: JSON.stringify({ stage: stageToSave }),
       });
       const payload = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setError(payload.error || "Falha ao atualizar stage do lead.");
+        setError(payload.error || "Falha ao atualizar etapa do contato.");
         return;
       }
 
       await refreshSelected(false);
     } catch {
-      setError("Falha ao atualizar stage do lead.");
+      setError("Falha ao atualizar etapa do contato.");
     } finally {
       setSavingLeadStage(false);
+    }
+  }
+
+  async function handleQuickFollowUp(preset: "today" | "tomorrow" | "three_days") {
+    if (!tenant?.tenantId || !detail?.lead?.id || !canOperate || savingLeadTask) return;
+    const due = new Date();
+    if (preset === "today") {
+      due.setHours(due.getHours() + 3, 0, 0, 0);
+    } else if (preset === "tomorrow") {
+      due.setDate(due.getDate() + 1);
+      due.setHours(10, 0, 0, 0);
+    } else {
+      due.setDate(due.getDate() + 3);
+      due.setHours(10, 0, 0, 0);
+    }
+
+    setSavingLeadTask(true);
+    setError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${detail.lead.id}/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: `Retornar contato com ${detail.lead.nome || activeChat?.contactName || "cliente"}`,
+          dueAt: due.toISOString(),
+          priority: "medium",
+          type: "follow_up",
+        }),
+      });
+      const payload = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(payload.error || "Falha ao agendar retorno rápido.");
+        return;
+      }
+      await refreshSelected(false);
+    } catch {
+      setError("Falha ao agendar retorno rápido.");
+    } finally {
+      setSavingLeadTask(false);
     }
   }
 
@@ -1778,6 +4153,41 @@ export default function ClienteInboxPage() {
       await refreshSelected(false);
     } catch {
       setError("Falha ao criar tarefa.");
+    } finally {
+      setSavingLeadTask(false);
+    }
+  }
+
+  async function handleCreateCallTask() {
+    if (!tenant?.tenantId || !canOperate) return;
+
+    setSavingLeadTask(true);
+    setError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/calls/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId: selectedChatId,
+          leadId: detail?.lead?.id,
+          phone: detail?.lead?.telefone || activeChat?.contactPhone,
+          channelId: activeChat?.channelId,
+          title: "Ligar para o cliente",
+        }),
+      });
+      const payload = (await res.json()) as { error?: string; callUrl?: string; telUrl?: string; whatsappUrl?: string };
+      if (!res.ok) {
+        setError(payload.error || "Falha ao iniciar ligacao.");
+        return;
+      }
+
+      const url = payload.callUrl || payload.whatsappUrl || payload.telUrl;
+      if (url && typeof window !== "undefined") {
+        window.open(url, "_self");
+      }
+      await refreshSelected(false);
+    } catch {
+      setError("Falha ao iniciar ligacao.");
     } finally {
       setSavingLeadTask(false);
     }
@@ -1839,49 +4249,6 @@ export default function ClienteInboxPage() {
   }
 
   const activeLead = detail?.lead || null;
-  const aiEvidenceTop = useMemo(() => {
-    const source = activeLead?.aiFieldEvidence || {};
-    return Object.entries(source)
-      .map(([field, raw]) => {
-        const evidence =
-          raw && typeof raw === "object"
-            ? (raw as { value?: unknown; source?: unknown; confidence?: unknown; capturedAt?: unknown })
-            : null;
-        const value = typeof evidence?.value === "string" ? evidence.value.trim() : "";
-        const src = typeof evidence?.source === "string" ? evidence.source : "";
-        const confidence =
-          typeof evidence?.confidence === "number" && Number.isFinite(evidence.confidence)
-            ? evidence.confidence
-            : null;
-        return {
-          field,
-          value: value || "--",
-          source: src,
-          confidence,
-          capturedAt: evidence?.capturedAt,
-        };
-      })
-      .sort((a, b) => (b.confidence ?? -1) - (a.confidence ?? -1))
-      .slice(0, 6);
-  }, [activeLead?.aiFieldEvidence]);
-  const aiChecklistProgress = useMemo(() => {
-    const checklist = activeLead?.aiCaptureChecklist;
-    if (!checklist) return { done: 0, total: 0 };
-    const keys = [
-      "nome",
-      "tipoEmpresa",
-      "objetivo",
-      "orcamento",
-      "urgencia",
-      "decisor",
-      "canaisAtuais",
-      "cidade",
-      "tamanhoTime",
-      "servicoInteresse",
-    ] as const;
-    const done = keys.filter((key) => Boolean(checklist[key])).length;
-    return { done, total: keys.length };
-  }, [activeLead?.aiCaptureChecklist]);
   const leadTasks = detail?.leadTasks || [];
   const leadNotes = detail?.leadNotes || [];
   const leadBudgets = detail?.leadBudgets || [];
@@ -1890,1029 +4257,800 @@ export default function ClienteInboxPage() {
   const chatNotes = detail?.notes || [];
   const teamMembers = detail?.teamMembers || [];
   const timeline = activeLead?.timeline || [];
-  const activeSla = activeChat ? getSlaState(activeChat) : { breached: false, label: "sem SLA" };
+  const commercialDossier = activeLead?.commercialDossier || null;
+  const leadDocuments = activeLead?.documents || [];
+  const activeAttribution = useMemo(() => resolveInboxAttribution(activeLead), [activeLead]);
+  const activeAiEvidence = useMemo(() => resolveAiEvidence(activeLead), [activeLead]);
+  const activeSla = activeChat ? getSlaState(activeChat) : { breached: false, label: "sem prazo" };
+  const activeResponseState = activeChat ? getConversationResponseState(activeChat) : { label: "Nova conversa", tone: "info" as const };
+  const activeCallHref =
+    buildWhatsAppUrl(activeLead?.telefone || activeChat?.contactPhone) ||
+    buildTelUrl(activeLead?.telefone || activeChat?.contactPhone);
+  const conversationsNeedingReply = chats.filter((chat) => getConversationResponseState(chat).label === "Precisa de resposta").length;
+  const breachedConversations = chats.filter((chat) => getSlaState(chat).breached).length;
+  const unassignedConversations = chats.filter((chat) => {
+    const queue = String(chat.queueStatus || "").toLowerCase();
+    return queue === "unassigned" || (!chat.assignedTo && !chat.ownerId);
+  }).length;
+  const aiPausedConversations = chats.filter((chat) => isAiPaused(chat)).length;
+  const linkedLeadConversations = chats.filter((chat) => chat.leadId).length;
+  // Resize on typing, restored drafts, tab changes and width changes, without an inner scroll area.
+  useLayoutEffect(() => {
+    const input = messageInputRef.current;
+    if (!input) return;
+    const resize = () => {
+      input.style.height = "auto";
+      const borderHeight = input.offsetHeight - input.clientHeight;
+      input.style.height = `${input.scrollHeight + borderHeight}px`;
+    };
+    resize();
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth !== width) {
+        width = input.clientWidth;
+        resize();
+      }
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [messageText, composerMode, selectedChatId, whatsappWindowClosed]);
 
-  const focusSignals = useMemo(() => {
-    const items: Array<{
-      id: string;
-      href: string;
-      title: string;
-      detail: string;
-      badge: string;
-      tone: "neutral" | "success" | "warning" | "danger" | "info";
-    }> = [];
+  const activeFilterCount = [
+    statusFilter !== "all",
+    priorityFilter !== "all",
+    queueFilter !== "all",
+    aiFilter !== "all",
+    conversationTypeFilter !== "all",
+    channelFilter !== "all",
+    channelInstanceFilter !== "all",
+    assignedUserFilter !== "all",
+    temperatureFilter !== "all",
+    waitingCustomerOnly,
+  ].filter(Boolean).length;
 
-    if (inboxStats.slaBreached > 0) {
-      items.push({
-        id: "sla",
-        href: "/cliente/painel/inbox?queue=sla_breached",
-        title: "SLA estourado",
-        detail: `${inboxStats.slaBreached} conversa(s) precisam de resposta imediata.`,
-        badge: "urgente",
-        tone: "danger",
-      });
-    }
-
-    if (inboxStats.unassigned > 0) {
-      items.push({
-        id: "unassigned",
-        href: "/cliente/painel/inbox?queue=unassigned",
-        title: "Fila sem responsavel",
-        detail: `${inboxStats.unassigned} conversa(s) ainda nao foram atribuidas.`,
-        badge: "fila",
-        tone: "warning",
-      });
-    }
-
-    if (inboxStats.pending > 0) {
-      items.push({
-        id: "pending",
-        href: "/cliente/painel/inbox?status=pending",
-        title: "Conversas pendentes",
-        detail: `${inboxStats.pending} conversa(s) aguardam a proxima acao do time.`,
-        badge: "pendente",
-        tone: "info",
-      });
-    }
-
-    if (inboxStats.highPriority > 0) {
-      items.push({
-        id: "priority",
-        href: "/cliente/painel/inbox?priority=high",
-        title: "Alta prioridade",
-        detail: `${inboxStats.highPriority} conversa(s) marcadas como prioridade alta.`,
-        badge: "prioridade",
-        tone: "warning",
-      });
-    }
-
-    if (activeLead?.id) {
-      items.push({
-        id: "lead_context",
-        href: `/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`,
-        title: "Lead atual com contexto comercial",
-        detail: "Abrir proposta, financeiro e negociacao sem perder o fio da conversa.",
-        badge: "lead",
-        tone: "success",
-      });
-    }
-
-    return items.slice(0, 5);
-  }, [activeLead?.id, inboxStats.highPriority, inboxStats.pending, inboxStats.slaBreached, inboxStats.unassigned]);
-
-  if (!selectedChat && !loadingChats && chats.length === 0) {
-    return (
-      <div className="space-y-4">
-        <SectionHeader
-          title="Inbox"
-          subtitle="Operacao omnichannel, takeover humano e contexto comercial no mesmo workspace."
-        />
-        <EmptyState
-          title="Nenhuma conversa encontrada"
-          description="Quando novas mensagens chegarem no WhatsApp ou nos canais conectados deste tenant, elas aparecerao aqui com contexto, SLA e controle operacional."
-        />
-      </div>
-    );
+  function clearConversationFilters() {
+    setStatusFilter("all");
+    setPriorityFilter("all");
+    setQueueFilter("all");
+    setAiFilter("all");
+    setConversationTypeFilter("all");
+    setChannelFilter("all");
+    setChannelInstanceFilter("all");
+    setAssignedUserFilter("all");
+    setTemperatureFilter("all");
+    setWaitingCustomerOnly(false);
+    setUnreadOnly(false);
   }
 
-  return (
-    <div className="space-y-5">
-      <SectionHeader
-        title="Inbox"
-        subtitle="Workspace operacional para atendimento, CRM e takeover com contexto completo do lead."
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            <StateBadge
-              label={aiPaused ? "IA pausada nesta conversa" : "IA ativa nesta conversa"}
-              tone={aiPaused ? "warning" : "success"}
-            />
-            {canManageQueue ? (
-              <button
-                type="button"
-                onClick={handleDistributeQueue}
-                disabled={distributing}
-                className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-60"
-              >
-                {distributing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <UserRound className="h-3.5 w-3.5" />
-                )}
-                Distribuir fila
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => void refreshSelected(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Atualizar
-            </button>
-          </div>
-        }
-      />
-
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <MetricCard
-          label="Conversas"
-          value={inboxStats.total.toLocaleString("pt-BR")}
-          icon={MessageSquareText}
-          trend="volume total do tenant"
-        />
-        <MetricCard
-          label="Abertas"
-          value={inboxStats.open.toLocaleString("pt-BR")}
-          icon={Sparkles}
-          trend="em operacao agora"
-        />
-        <MetricCard
-          label="Pendentes"
-          value={inboxStats.pending.toLocaleString("pt-BR")}
-          icon={Clock3}
-          trend="aguardando proxima acao"
-        />
-        <MetricCard
-          label="Sem dono"
-          value={inboxStats.unassigned.toLocaleString("pt-BR")}
-          icon={UserRound}
-          trend="fila para distribuir"
-        />
-        <MetricCard
-          label="SLA"
-          value={inboxStats.slaBreached.toLocaleString("pt-BR")}
-          icon={Flag}
-          trend="conversas estouradas"
-        />
-      </section>
-
-      <section className="grid gap-3 xl:grid-cols-5">
-        {focusSignals.length === 0 ? (
-          <PanelCard className="p-4 xl:col-span-5">
-            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Inbox sem gargalos relevantes no momento</p>
-            <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
-              O atendimento atual nao mostra fila critica, SLA estourado ou operacao sem ownership.
-            </p>
-          </PanelCard>
-        ) : (
-          focusSignals.map((item) => (
-            <Link
-              key={item.id}
-              href={item.href}
-              className="block rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{item.title}</p>
-                  <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{item.detail}</p>
-                </div>
-                <StateBadge label={item.badge} tone={item.tone} />
-              </div>
-            </Link>
-          ))
-        )}
-      </section>
-
-      {error ? (
-        <PanelCard className="border-rose-400/20 bg-rose-500/10 p-4 text-sm text-rose-100">
-          {error}
-        </PanelCard>
-      ) : null}
-
+  const shouldRenderContextPanel = showDetailsDrawer || (showDesktopContextPanel && isWideContextViewport);
+  const extendedContextPanelContent = shouldRenderContextPanel ? (
+    <div className="space-y-4">
       <PanelCard className="p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-[260px] flex-1">
-            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Estado operacional da IA nesta conversa</p>
-            <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{aiStateDescription}</p>
-            {activeChat?.aiState?.lastProcessedAt || activeChat?.aiState?.lastDecision || activeChat?.aiState?.lastJobStatus ? (
-              <div className="mt-3 flex flex-wrap gap-2 text-[11px] uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
-                {activeChat?.aiState?.lastJobStatus ? (
-                  <span className="rounded-full border border-[var(--cliente-border)] px-2 py-1">
-                    job {String(activeChat.aiState.lastJobStatus).replaceAll("_", " ")}
-                  </span>
-                ) : null}
-                {activeChat?.aiState?.lastDecision ? (
-                  <span className="rounded-full border border-[var(--cliente-border)] px-2 py-1">
-                    decisao {String(activeChat.aiState.lastDecision).replaceAll("_", " ")}
-                  </span>
-                ) : null}
-                {activeChat?.aiState?.lastProcessedAt ? (
-                  <span className="rounded-full border border-[var(--cliente-border)] px-2 py-1">
-                    ultimo ciclo {formatDateTime(activeChat.aiState.lastProcessedAt)}
-                  </span>
-                ) : null}
-                {handoffNotifyMeta ? (
-                  <span
-                    className={cn(
-                      "rounded-full border px-2 py-1",
-                      handoffNotifyMeta.tone === "danger"
-                        ? "border-rose-300/30 text-rose-100"
-                        : handoffNotifyMeta.tone === "warning"
-                        ? "border-amber-300/30 text-amber-100"
-                        : handoffNotifyMeta.tone === "success"
-                        ? "border-emerald-300/30 text-emerald-100"
-                        : "border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)]"
-                    )}
-                  >
-                    {handoffNotifyMeta.label}
-                  </span>
-                ) : null}
-                {typeof activeChat?.aiState?.lastHandoffNotifySuccessCount === "number" ? (
-                  <span className="rounded-full border border-[var(--cliente-border)] px-2 py-1">
-                    notify ok {activeChat.aiState.lastHandoffNotifySuccessCount}
-                  </span>
-                ) : null}
-                {typeof activeChat?.aiState?.lastHandoffNotifyFailureCount === "number" &&
-                Number(activeChat.aiState.lastHandoffNotifyFailureCount || 0) > 0 ? (
-                  <span className="rounded-full border border-[var(--cliente-border)] px-2 py-1">
-                    notify falha {activeChat.aiState.lastHandoffNotifyFailureCount}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-            <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">
-              Quando a conversa entra em handoff ou pausa manual, a IA para de responder ate ser retomada novamente.
-            </p>
-            {handoffNotifyHint ? (
-              <div className="mt-2 rounded-xl border border-amber-300/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-                {handoffNotifyHint}
-              </div>
-            ) : null}
-          </div>
-          <div className="flex flex-col items-start gap-2 sm:items-end">
-            <StateBadge
-              label={activeChat?.aiState?.humanOwnerUserId ? "Takeover humano" : aiPaused ? "IA pausada" : "IA pronta"}
-              tone={activeChat?.aiState?.humanOwnerUserId ? "warning" : aiPaused ? "warning" : "success"}
-            />
-            {aiPaused ? (
-              <button
-                type="button"
-                onClick={() => void handleToggleAi()}
-                disabled={!selectedChatId || updatingAi || !canOperate}
-                className="inline-flex items-center gap-2 rounded-xl border border-emerald-300/20 bg-emerald-500/12 px-3 py-2 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-500/18 disabled:opacity-50"
-              >
-                {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PlayCircle className="h-3.5 w-3.5" />}
-                {activeChat?.aiState?.humanOwnerUserId ? "Liberar handoff e retomar IA" : "Retomar IA agora"}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleToggleAi()}
-                disabled={!selectedChatId || updatingAi || !canOperate}
-                className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
-              >
-                {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PauseCircle className="h-3.5 w-3.5" />}
-                Pausar IA agora
-              </button>
-            )}
-            {aiRetryAvailable ? (
-              <button
-                type="button"
-                onClick={() => void handleRetryAi()}
-                disabled={!selectedChatId || retryingAi || updatingAi || !canOperate || aiPaused}
-                className="inline-flex items-center gap-2 rounded-xl border border-sky-300/20 bg-sky-500/12 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/18 disabled:opacity-50"
-              >
-                {retryingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                Reprocessar ultima mensagem
-              </button>
-            ) : null}
-            {handoffNotifyHint ? (
-              <Link
-                href="/cliente/painel/ia"
-                className="inline-flex items-center gap-2 rounded-xl border border-amber-300/20 bg-amber-500/12 px-3 py-2 text-xs font-semibold text-amber-100 transition hover:bg-amber-500/18"
-              >
-                Ajustar alerta de handoff
-              </Link>
-            ) : null}
-          </div>
+        <div className="flex items-start justify-between gap-3">
+          <CardTitle
+            title="Cliente e oportunidade"
+            subtitle="Dados principais, contexto comercial e proximas acoes desta conversa"
+          />
+          <StateBadge
+            label={activeLead ? "cliente vinculado" : "sem lead vinculado"}
+            tone={activeLead ? "success" : "warning"}
+          />
         </div>
-      </PanelCard>
 
-      <section className="grid min-h-[82vh] min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,352px)_minmax(0,1.45fr)] 2xl:grid-cols-[minmax(0,352px)_minmax(0,1.62fr)_minmax(280px,332px)]">
-        <PanelCard className="flex min-h-0 min-w-0 flex-col overflow-hidden xl:sticky xl:top-4 xl:max-h-[calc(100vh-8rem)]">
-          <div className="border-b border-[var(--cliente-border)] p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle title="Conversas" subtitle={`${filteredChats.length} visiveis agora`} />
-              <StateBadge label={`${inboxStats.highPriority} prioritarias`} tone="danger" />
-            </div>
-
-            <div className="mt-4 space-y-3">
-              <label className="client-input flex items-center gap-2 rounded-xl border px-3 py-2 text-sm text-[var(--cliente-card-text-muted)]">
-                <Search className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
-                <input
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Buscar por nome, telefone, tag..."
-                  className="w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
-                />
-              </label>
-
-              <div className="flex flex-wrap gap-2">
-                {STATUS_FILTERS.map((filter) => (
-                  <button
-                    key={filter}
-                    type="button"
-                    onClick={() => setStatusFilter(filter)}
-                    className={cn(
-                      "rounded-full border px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.14em] transition",
-                      statusFilter === filter
-                        ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] text-[var(--cliente-accent)]"
-                        : "border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-panel-soft)]"
-                    )}
-                  >
-                    {filter === "all" ? "todas" : filter}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 gap-2">
-                <select
-                  value={priorityFilter}
-                  onChange={(event) => setPriorityFilter(event.target.value as PriorityFilter)}
-                  className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  {PRIORITY_FILTERS.map((option) => (
-                    <option key={option} value={option}>
-                      {option === "all" ? "Todas prioridades" : formatPriorityLabel(option)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2">
-                <select
-                  value={queueFilter}
-                  onChange={(event) => setQueueFilter(event.target.value as QueueFilter)}
-                  className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  {QUEUE_FILTERS.map((option) => (
-                    <option key={option} value={option}>
-                      {formatQueueFilterLabel(option)}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={aiFilter}
-                  onChange={(event) => setAiFilter(event.target.value as AiFilter)}
-                  className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  {AI_FILTERS.map((option) => (
-                    <option key={option} value={option}>
-                      {formatAiFilterLabel(option)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2">
-                <select
-                  value={channelFilter}
-                  onChange={(event) => setChannelFilter(event.target.value)}
-                  className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  <option value="all">Todos os canais</option>
-                  {availableChannels.map((channel) => (
-                    <option key={channel} value={channel}>
-                      {formatChannelLabel(channel)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2">
-                <select
-                  value={assignedUserFilter}
-                  onChange={(event) => setAssignedUserFilter(event.target.value)}
-                  className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  <option value="all">Todos os responsaveis</option>
-                  {availableAssignees.map((assignee) => (
-                    <option key={assignee.userId} value={assignee.userId}>
-                      {assignee.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+        {loadingDetail ? (
+          <div className="py-8 text-center text-[var(--cliente-card-text-soft)]">
+            <Loader2 className="mx-auto h-5 w-5 animate-spin" />
           </div>
-          <div className="flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-2 pb-3 pt-2 sm:px-3">
-            {loadingChats ? (
-              <div className="py-10 text-center text-[var(--cliente-card-text-soft)]">
-                <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-              </div>
-            ) : filteredChats.length === 0 ? (
-              <div className="p-2">
-                <EmptyState
-                  title="Nenhuma conversa encontrada"
-                  description="Ajuste os filtros ou aguarde novas entradas nos canais conectados."
-                />
-              </div>
-            ) : (
-              filteredChats.map((chat) => (
-                <ConversationListItem
-                  key={chat.id}
-                  chat={chat}
-                  active={chat.id === selectedChatId}
-                  onSelect={() => setSelectedChatId(chat.id)}
-                />
-              ))
-            )}
-          </div>
-        </PanelCard>
-
-        <PanelCard className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-          <div className="border-b border-[var(--cliente-border)] bg-[linear-gradient(180deg,rgba(255,255,255,0.04),rgba(255,255,255,0.01))] p-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="flex min-w-0 items-start gap-3">
+        ) : activeLead ? (
+          <>
+            <div className="mt-4 rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+              <div className="flex items-start gap-3">
                 <ContactAvatar
-                  name={activeChat?.contactName}
-                  phone={activeChat?.contactPhone}
+                  name={activeLead.nome || activeChat?.contactName}
+                  phone={activeLead.telefone || activeChat?.contactPhone}
                   photoUrl={activeChat?.contactPhotoUrl}
                   size="md"
                 />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="truncate text-xl font-semibold tracking-tight text-[var(--cliente-card-text)]">
-                      {activeChat?.contactName || activeChat?.contactPhone || "Contato sem nome"}
-                    </h3>
-                    <StateBadge label={formatChannelLabel(activeChat?.channel)} tone="neutral" />
-                    <StateBadge label={formatStatusLabel(activeChat?.status)} tone={getStatusTone(activeChat?.status)} />
-                    <StateBadge label={activeSla.label} tone={activeSla.breached ? "danger" : "info"} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-base font-semibold text-[var(--cliente-card-text)]">
+                    {activeLead.nome || activeChat?.contactName || "Contato"}
+                  </p>
+                  <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
+                    {[activeLead.opportunityTitle, activeLead.empresa || activeLead.origem || "Sem empresa informada"].filter(Boolean).join(" · ")}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <ConversationChannelBadge channel={activeLead.channel || activeChat?.channel} label={formatChannelLabel(activeLead.channel || activeChat?.channel)} />
+                    <StateBadge
+                      label={getPipelineStageLabel(
+                        normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado")
+                      )}
+                      tone="info"
+                    />
+                    <StateBadge label={activeLead.heat || "sem temperatura"} tone={getHeatTone(activeLead.heat)} />
+                    <StateBadge
+                      label={formatPriorityLabel(activeLead.priority)}
+                      tone={getPriorityTone(activeLead.priority)}
+                    />
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-3">
-                    <div className="inline-flex min-w-0 items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-2.5 py-1.5">
-                      <ContactAvatar
-                        name={detail?.company?.name || tenant?.tenantName || "Cliente"}
-                        photoUrl={detail?.company?.photoUrl || null}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                          Empresa
+                </div>
+              </div>
+
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3">
+                  <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Responsavel</p>
+                  <p className="mt-2 text-sm font-semibold text-[var(--cliente-card-text)]">
+                    {activeLead.owner || activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsavel"}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3">
+                  <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Valor potencial</p>
+                  <p className="mt-2 text-sm font-semibold text-[var(--cliente-card-text)]">
+                    {formatMoney(activeLead.potentialValue)}
+                  </p>
+                </div>
+              </div>
+
+              {detail?.salesJourney ? (
+                <div className="mt-4 rounded-[20px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StateBadge label={detail.salesJourney.lifecycleLabel} tone="ai" />
+                    <StateBadge label={detail.salesJourney.motionLabel} tone="info" />
+                    <StateBadge
+                      label={detail.salesJourney.urgency === "now" ? "agir agora" : detail.salesJourney.urgency === "today" ? "agir hoje" : detail.salesJourney.urgency === "waiting" ? "aguardando" : "programar"}
+                      tone={detail.salesJourney.urgency === "now" || detail.salesJourney.urgency === "today" ? "warning" : "neutral"}
+                    />
+                  </div>
+                  <p className="mt-3 text-sm font-black text-[var(--cliente-card-text)]">{detail.salesJourney.actionLabel}</p>
+                  <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{detail.salesJourney.reason}</p>
+                  <div className="mt-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-ai)]">Mensagem sugerida</p>
+                    <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">{detail.salesJourney.suggestedMessage}</p>
+                    <button
+                      type="button"
+                      disabled={!canOperate || sending || Boolean(messageText.trim()) || !detail.salesJourney.suggestedMessage?.trim()}
+                      className="mr-4 mt-2 inline-flex items-center gap-2 text-xs font-black text-[var(--cliente-primary)] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                      title={messageText.trim() ? "Conclua ou limpe o rascunho atual para inserir a sugestão." : "Revise e edite a sugestão antes de enviar."}
+                      onClick={() => {
+                        const suggestion = detail.salesJourney?.suggestedMessage?.trim();
+                        if (suggestion) setMessageText((current) => current.trim() ? current : suggestion);
+                      }}
+                    >
+                      Usar como rascunho
+                    </button>
+                    <button
+                      type="button"
+                      className="mt-2 inline-flex items-center gap-2 text-xs font-black text-[var(--cliente-primary)] hover:underline"
+                      onClick={() => navigator.clipboard.writeText(detail.salesJourney?.suggestedMessage || "")}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Copiar para responder
+                    </button>
+                  </div>
+                  {detail.salesJourney.requiresTemplate ? (
+                    <p className="mt-2 text-xs font-bold text-orange-700">Fora da janela do WhatsApp: envie por template aprovado.</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="mt-4 rounded-[20px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-card)] p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--cliente-primary)]">Origem e campanha</p>
+                    <p className="mt-2 truncate text-sm font-black text-[var(--cliente-card-text)]">{activeAttribution.campaign}</p>
+                    <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                      {activeAttribution.source} / {activeAttribution.medium}
+                    </p>
+                  </div>
+                  <StateBadge label={activeAttribution.clickId === "Registrado" ? "click rastreado" : "sem click id"} tone={activeAttribution.clickId === "Registrado" ? "success" : "warning"} />
+                </div>
+              </div>
+
+              <div className="mt-4 rounded-[20px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_18%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--cliente-ai)]">O que a IA ja entendeu</p>
+                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Use isso para responder sem repetir perguntas desnecessarias.</p>
+                  </div>
+                  <StateBadge label={activeLead.aiCaptureChecklist ? "qualificando" : "sem captura"} tone={activeLead.aiCaptureChecklist ? "ai" : "neutral"} />
+                </div>
+
+                <div className="mt-4 rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-ai)_16%,var(--cliente-border))] bg-[var(--cliente-card)] p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StateBadge label={formatTemperature(activeLead.aiCommercialTemperature)} tone={getTemperatureTone(activeLead.aiCommercialTemperature)} />
+                    <StateBadge label={activeLead.aiResponseGoal || "sem objetivo"} tone="ai" />
+                    {typeof activeLead.aiPlannerConfidence === "number" ? (
+                      <StateBadge label={`${Math.round(activeLead.aiPlannerConfidence * 100)}% confianca`} tone={activeLead.aiPlannerConfidence >= 0.7 ? "success" : "warning"} />
+                    ) : null}
+                  </div>
+                  <p className="mt-3 text-sm font-black text-[var(--cliente-card-text)]">
+                    {formatAiAction(activeLead.aiNextAction)}
+                  </p>
+                  <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                    Oferta provavel: {activeLead.aiRecommendedOffer || "ainda nao definida"}
+                  </p>
+                  {activeLead.aiLeadSummary ? (
+                    <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                      {activeLead.aiLeadSummary}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  {activeAiEvidence.map((item) => (
+                    <CommercialEvidenceFact key={item.label} fact={item} />
+                  ))}
+                </div>
+                <CommercialMediaInsight insight={activeLead?.aiLatestMediaInsight} />
+                <CommercialReadNotice state={activeLead?.aiCommercialReadState} />
+              </div>
+
+              {commercialDossier ? (
+                <div className="mt-4 rounded-[20px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_20%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_10%,var(--cliente-card)),var(--cliente-card))] p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--cliente-primary)]">
+                        <FileText className="h-3.5 w-3.5" />
+                        Brief comercial
+                      </div>
+                      <p className="mt-2 text-sm font-black text-[var(--cliente-card-text)]">
+                        {commercialDossier.title || "Dossie pronto para o vendedor"}
+                      </p>
+                      <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                        {commercialDossier.sellerBrief || commercialDossier.summary || "A IA vai consolidar o roteiro quando houver handoff, reuniao, proposta ou venda."}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end gap-2">
+                      <StateBadge label={commercialDossier.triggerLabel || "atualizado"} tone="success" />
+                      <span className="text-[10px] font-semibold text-[var(--cliente-card-text-soft)]">
+                        {formatRelative(commercialDossier.updatedAt)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">Oferta sugerida</p>
+                      <p className="mt-1 text-xs font-bold text-[var(--cliente-card-text)]">
+                        {commercialDossier.recommendedOffer || activeLead.aiRecommendedOffer || "Validar oferta na conversa"}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">Proximo passo</p>
+                      <p className="mt-1 text-xs font-bold text-[var(--cliente-card-text)]">
+                        {formatAiAction(commercialDossier.nextAction || activeLead.aiNextAction)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {(commercialDossier.diagnosis || commercialDossier.personalizedPlan || commercialDossier.sellerNextMove) ? (
+                    <div className="mt-4 rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_18%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-ai)]">Plano da IA para este lead</p>
+                      {commercialDossier.diagnosis ? (
+                        <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">
+                          <span className="font-bold">Diagnostico:</span> {commercialDossier.diagnosis}
                         </p>
-                        <p className="truncate text-sm text-[var(--cliente-card-text-muted)]">
-                          {detail?.company?.name || tenant?.tenantName || "Cliente"}
-                          {detail?.company?.niche ? ` / ${detail.company.niche}` : ""}
+                      ) : null}
+                      {commercialDossier.personalizedPlan ? (
+                        <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">
+                          <span className="font-bold">Plano:</span> {commercialDossier.personalizedPlan}
                         </p>
+                      ) : null}
+                      {commercialDossier.sellerNextMove ? (
+                        <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">
+                          <span className="font-bold">Vendedor:</span> {commercialDossier.sellerNextMove}
+                        </p>
+                      ) : null}
+                      {commercialDossier.materialToSend ? (
+                        <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                          Material: {commercialDossier.materialToSend}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {(commercialDossier.talkingPoints || []).length ? (
+                    <div className="mt-4">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">Roteiro recomendado</p>
+                      <div className="mt-2 space-y-2">
+                        {(commercialDossier.talkingPoints || []).slice(0, 3).map((item) => (
+                          <p key={item} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs leading-5 text-[var(--cliente-card-text)]">
+                            {item}
+                          </p>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">Dores</p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {(commercialDossier.painPoints || []).slice(0, 4).map((item) => (
+                          <StateBadge key={item} label={item} tone="warning" />
+                        ))}
+                        {!(commercialDossier.painPoints || []).length ? <StateBadge label="sem dores mapeadas" tone="neutral" /> : null}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">Perguntas pendentes</p>
+                      <div className="mt-2 space-y-1">
+                        {(commercialDossier.questionsToAsk || []).slice(0, 3).map((item) => (
+                          <p key={item} className="text-xs leading-5 text-[var(--cliente-card-text-soft)]">- {item}</p>
+                        ))}
+                        {!(commercialDossier.questionsToAsk || []).length ? (
+                          <p className="text-xs text-[var(--cliente-card-text-soft)]">Nenhuma pergunta critica pendente.</p>
+                        ) : null}
                       </div>
                     </div>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[var(--cliente-card-text-soft)]">
-                    <span>
-                      Responsavel: {activeChat?.assignedUserName || activeChat?.ownerName || "Sem atribuicao"}
-                    </span>
-                    <span>â€¢</span>
-                    <span>{formatQueueStatusLabel(activeChat?.queueStatus)}</span>
-                    <span>â€¢</span>
-                    <span>Ultima atividade {formatRelative(activeChat?.lastMessageTime)}</span>
+                </div>
+              ) : null}
+
+              {leadDocuments.length ? (
+                <div className="mt-4 rounded-[20px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_18%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--cliente-ai)]">
+                        <FileText className="h-3.5 w-3.5" />
+                        Documentos da IA
+                      </div>
+                      <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                        Use resumos e reunioes salvas para responder com contexto.
+                      </p>
+                    </div>
+                    <StateBadge label={String(leadDocuments.length)} tone="ai" />
+                  </div>
+                  <div className="mt-3 space-y-2">
+                    {leadDocuments.slice(0, 3).map((document) => (
+                      <div key={document.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{getLeadDocumentTitle(document)}</p>
+                            <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--cliente-card-text-muted)]">
+                              {formatLeadDocumentType(document.type)} | {formatRelative(document.updatedAt || document.createdAt)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyLeadDocument(document)}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] hover:text-[var(--cliente-card-text)]"
+                            aria-label="Copiar documento da IA"
+                            title="Copiar documento"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                          {getLeadDocumentSummary(document)}
+                        </p>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleToggleAi()}
-                  disabled={!selectedChat || updatingAi || !canOperate}
-                  className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
-                >
-                  {updatingAi ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : aiPaused ? (
-                    <PlayCircle className="h-3.5 w-3.5" />
-                  ) : (
-                    <PauseCircle className="h-3.5 w-3.5" />
-                  )}
-                  {aiPaused ? "Retomar IA" : "Pausar IA"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleTakeover()}
-                  disabled={!selectedChat || updatingAi || !canOperate}
-                  className="inline-flex items-center gap-2 rounded-xl border border-amber-300/20 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-100 transition hover:bg-amber-500/16 disabled:opacity-50"
-                >
-                  {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserRound className="h-3.5 w-3.5" />}
-                  Assumir handoff
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleQuickStatus("pending")}
-                  disabled={!selectedChat || savingMeta || !canOperate}
-                  className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
-                >
-                  Marcar pendente
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleQuickStatus("resolved")}
-                  disabled={!selectedChat || savingMeta || !canOperate}
-                  className="rounded-xl border border-emerald-300/20 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-500/16 disabled:opacity-50"
-                >
-                  Resolver
-                </button>
-              </div>
+              ) : null}
             </div>
 
-            {activeLead ? (
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-                  <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Lead</p>
-                  <p className="mt-2 text-base font-semibold text-[var(--cliente-card-text)]">{activeLead.nome || "Lead"}</p>
-                  <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
-                    {activeLead.empresa || activeLead.origem || "Sem empresa"}
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-                  <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Pipeline</p>
-                  <p className="mt-2 text-base font-semibold text-[var(--cliente-card-text)]">
-                    {getPipelineStageLabel(
-                      normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado")
-                    )}
-                  </p>
-                  <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">{activeLead.owner || "Sem dono comercial"}</p>
-                </div>
-                <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-                  <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Valor potencial</p>
-                  <p className="mt-2 text-base font-semibold text-[var(--cliente-card-text)]">
-                    {formatMoney(activeLead.potentialValue)}
-                  </p>
-                  <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Score {activeLead.score ?? "--"}</p>
-                </div>
-              </div>
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <Link
+                href={`/cliente/painel/crm?leadId=${encodeURIComponent(activeLead.id)}`}
+                className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
+              >
+                <span>Abrir ficha completa</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <Link
+                href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}
+                className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
+              >
+                <span>Criar proposta</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <button
+                type="button"
+                onClick={() => void handleMoveLeadStage()}
+                disabled={!canOperate || savingLeadStage}
+                className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
+              >
+                <span>Mover etapa</span>
+                {savingLeadStage ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderKanban className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTakeover()}
+                disabled={!selectedChat || updatingAi || !canOperate}
+                className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
+              >
+                <span>Assumir atendimento</span>
+                {updatingAi ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserRound className="h-4 w-4" />}
+              </button>
+              {activeCallHref && hasModule("calls") ? (
+                <button
+                  type="button"
+                  onClick={() => void handleCreateCallTask()}
+                  disabled={savingLeadTask || !canOperate}
+                  className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-emerald-300/20 bg-emerald-500/10 px-3 py-3 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-500/16 disabled:opacity-60"
+                >
+                  <span>Ligar e registrar</span>
+                  {savingLeadTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <PhoneCall className="h-4 w-4" />}
+                </button>
+              ) : null}
+            </div>
+          </>
+        ) : (
+          <div className="mt-4 rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-card-text-soft)]">
+            Esta conversa ainda nao tem um lead com contexto comercial completo. As mensagens continuam disponiveis normalmente.
+          </div>
+        )}
+      </PanelCard>
+
+      <PanelCard className="p-4">
+        <div className="flex items-center justify-between gap-3">
+          <CardTitle title="Acoes da conversa" subtitle="Status, IA, responsavel e operacao sem sair do atendimento" />
+          <StateBadge label={canOperate ? "editavel" : "somente leitura"} tone={canOperate ? "info" : "neutral"} />
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void handleQuickStatus("pending")}
+            disabled={!selectedChat || savingMeta || !canOperate}
+            className="inbox-thread-action inline-flex items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
+          >
+            Marcar pendente
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleQuickStatus("resolved")}
+            disabled={!selectedChat || savingMeta || !canOperate}
+            className="inbox-thread-action inline-flex items-center gap-2 rounded-full border border-emerald-300/20 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/16 disabled:opacity-50"
+          >
+            Marcar resolvida
+          </button>
+          {!commercialExecution ? <button
+            type="button"
+            onClick={() => void handleToggleAi()}
+            disabled={!selectedChat || updatingAi || !canOperate}
+            className="inbox-thread-action inline-flex items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
+          >
+            {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : aiPaused ? <PlayCircle className="h-3.5 w-3.5" /> : <PauseCircle className="h-3.5 w-3.5" />}
+            {activeChat?.isGroup ? "IA desativada neste grupo" : aiPaused ? "Retomar assistente" : "Pausar assistente"}
+          </button> : null}
+          {aiRetryAvailable && !commercialExecution ? (
+            <button
+              type="button"
+              onClick={() => void handleRetryAi()}
+              disabled={!selectedChat || retryingAi || updatingAi || !canOperate || aiPaused}
+              className="inbox-thread-action inline-flex items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
+            >
+              {retryingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              Reprocessar assistente
+            </button>
+          ) : null}
+          {canOperate && (canManageQueue || (activeChat?.assignedTo || activeChat?.ownerId) === tenant?.userId) && (activeChat?.assignedTo || activeChat?.ownerId) ? (
+            <button type="button" onClick={() => void handleReturnToQueue()} disabled={updatingAi}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--cliente-border)] px-3 py-2 text-sm font-semibold disabled:opacity-50">
+              <Reply className="h-4 w-4" />Devolver à fila
+            </button>
+          ) : null}
+          {canManageAi && canOperate && currentAiSettings && !commercialExecution && !activeChat?.isGroup ? (
+            <button type="button" onClick={() => void handleStartAiTest()}
+              disabled={!selectedChat || updatingGlobalAi || updatingAi || loadingAiSettings}
+              className="inbox-thread-action inline-flex items-center gap-2 rounded-full border border-violet-300/30 bg-violet-500/10 px-3 py-2 text-xs font-semibold text-violet-700 disabled:opacity-50">
+              {updatingGlobalAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bot className="h-3.5 w-3.5" />}
+              Testar IA so nesta conversa
+            </button>
+          ) : null}
+        </div>
+
+        {aiTestChatIds !== null ? (
+          <div role="status" className="mt-3 rounded-2xl border border-violet-300/30 bg-violet-500/10 p-3 text-xs text-violet-700">
+            {globalAiResponsePaused || !tenantAiEnabled ? "Teste restrito pausado. Nenhuma conversa recebe respostas automaticas."
+              : selectedChatId && aiTestChatIds.includes(selectedChatId)
+                ? aiPaused ? "Esta conversa esta no teste, mas o assistente esta pausado nela. Retome para receber respostas."
+                  : "Esta conversa esta no teste restrito da IA. Conversas fora do teste nao recebem respostas automaticas."
+                : "Esta conversa esta fora do teste. A IA responde somente nas conversas selecionadas para teste."}
+            {!globalAiResponsePaused && canManageAi ? (
+              <button type="button" disabled={updatingGlobalAi || loadingAiSettings}
+                onClick={() => void handleToggleGlobalAiResponses()} className="ml-2 font-semibold underline disabled:opacity-50">
+                Encerrar teste e pausar IA
+              </button>
             ) : null}
           </div>
+        ) : null}
 
-          <div className="min-h-[50vh] flex-1 space-y-4 overflow-x-hidden overflow-y-auto bg-[linear-gradient(180deg,rgba(10,18,14,0.96),rgba(11,15,18,0.99)),radial-gradient(circle_at_top_left,rgba(37,211,102,0.08),transparent_24%),radial-gradient(circle_at_bottom_right,rgba(255,255,255,0.04),transparent_26%)] px-3 py-4 sm:px-4 lg:px-5 xl:max-h-[calc(100vh-22rem)]">
-            {loadingMessages ? (
-              <div className="py-10 text-center text-[var(--cliente-card-text-soft)]">
-                <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-              </div>
-            ) : messages.length === 0 ? (
-              <EmptyState
-                title="Sem mensagens"
-                description="Esta conversa ainda nao tem historico visivel no inbox."
-              />
-            ) : (
-              messages.map((message) => (
-                <MessageBubble key={message.id} message={message} />
-              ))
-            )}
+        <div className="mt-4 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Estado do assistente</p>
+              <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
+                {commercialWorkflow?.description || aiStateDescription}
+              </p>
+            </div>
+            <StateBadge
+              label={commercialWorkflow?.label || (activeChat?.aiState?.humanOwnerUserId ? "Atendimento humano" : aiPaused ? "Assistente pausado" : "Assistente ativo")}
+              tone={commercialWorkflow?.tone || (activeChat?.aiState?.humanOwnerUserId ? "warning" : aiPaused ? "warning" : "ai")}
+            />
           </div>
+          {handoffNotifyHint ? (
+            <div className="mt-3 rounded-2xl border border-amber-300/20 bg-amber-500/10 px-3 py-3 text-xs text-amber-700">
+              {handoffNotifyHint}
+            </div>
+          ) : null}
+        </div>
 
-          <form onSubmit={handleSend} className="border-t border-[var(--cliente-border)] bg-[rgba(255,255,255,0.02)] p-3">
-            <div className="flex gap-2 rounded-[20px] border border-[rgba(255,255,255,0.10)] bg-[rgba(12,18,16,0.96)] p-2">
-              <input
-                value={messageText}
-                onChange={(event) => setMessageText(event.target.value)}
-                placeholder={canOperate ? "Digite a mensagem manual do time" : "Perfil sem permissao para responder"}
-                className="flex-1 bg-transparent px-2 py-2 text-sm text-[var(--cliente-card-text)] outline-none placeholder:text-[var(--cliente-card-text-soft)]"
-                disabled={!selectedChatId || sending || !canOperate}
-              />
-              <button
-                type="submit"
-                disabled={!selectedChatId || sending || !messageText.trim() || !canOperate}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#25D366] px-4 py-2 text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
+        <details className="mt-4 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4" open={allowAdvanced}>
+          <summary className="cursor-pointer list-none text-sm font-semibold text-[var(--cliente-card-text)]">
+            Detalhes avancados da conversa
+          </summary>
+          <div className="mt-4 grid gap-3">
+            <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
+              <span>Status</span>
+              <select
+                value={metaForm.status}
+                onChange={(event) => setMetaForm((current) => ({ ...current, status: event.target.value }))}
+                disabled={!canOperate}
+                className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
               >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                Enviar
-              </button>
-            </div>
-          </form>
-        </PanelCard>
+                {STATUS_OPTIONS.map((status) => (
+                  <option key={status} value={status}>
+                    {formatStatusLabel(status)}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-        <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto 2xl:sticky 2xl:top-4 2xl:max-h-[calc(100vh-8rem)]">
-          <PanelCard className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle
-                title="Cockpit do lead"
-                subtitle="Dados comerciais, pipeline e contexto de conta"
+            <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
+              <span>Prioridade</span>
+              <select
+                value={metaForm.priority}
+                onChange={(event) => setMetaForm((current) => ({ ...current, priority: event.target.value }))}
+                disabled={!canOperate}
+                className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
+              >
+                {PRIORITY_OPTIONS.map((priority) => (
+                  <option key={priority} value={priority}>
+                    {formatPriorityLabel(priority)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
+              <span>Responsavel</span>
+              <select
+                value={metaForm.assignedUserId}
+                onChange={(event) => setMetaForm((current) => ({ ...current, assignedUserId: event.target.value }))}
+                disabled={!canOperate || !canManageQueue}
+                className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
+              >
+                <option value="">Sem atribuicao</option>
+                {teamMembers.map((member) => (
+                  <option key={member.userId} value={member.userId}>
+                    {member.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
+              <span>Tags</span>
+              <input
+                value={metaForm.tagsInput}
+                onChange={(event) => setMetaForm((current) => ({ ...current, tagsInput: event.target.value }))}
+                disabled={!canOperate}
+                placeholder="vip, proposta, urgente"
+                className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
               />
-              {activeLead ? (
-                <StateBadge label="conectado ao CRM" tone="success" />
-              ) : (
-                <StateBadge label="sem lead vinculado" tone="warning" />
-              )}
-            </div>
+            </label>
 
-            {loadingDetail ? (
-              <div className="py-8 text-center text-[var(--cliente-card-text-soft)]">
-                <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-              </div>
-            ) : activeLead ? (
-              <>
-                <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-                  <InfoRow label="Nome" value={activeLead.nome || "Lead"} />
-                  <InfoRow label="Telefone" value={activeLead.telefone || activeChat?.contactPhone || "--"} />
-                  <InfoRow label="Email" value={activeLead.email || "--"} />
-                  <InfoRow label="Empresa" value={activeLead.empresa || "--"} />
-                  <InfoRow label="Origem" value={activeLead.origem || formatChannelLabel(activeLead.channel)} />
-                  <InfoRow label="Responsavel" value={activeLead.owner || activeChat?.assignedUserName || "Sem dono"} />
-                </div>
-
-                {aiEvidenceTop.length > 0 || aiChecklistProgress.total > 0 ? (
-                  <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                        IA rastreabilidade
-                      </p>
-                      {aiChecklistProgress.total > 0 ? (
-                        <StateBadge
-                          label={`checklist ${aiChecklistProgress.done}/${aiChecklistProgress.total}`}
-                          tone={aiChecklistProgress.done >= Math.ceil(aiChecklistProgress.total * 0.6) ? "success" : "warning"}
-                        />
-                      ) : null}
-                    </div>
-                    <div className="mt-3 space-y-2">
-                      {aiEvidenceTop.map((item) => (
-                        <div key={item.field} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                              {item.field.replaceAll("_", " ").replaceAll(".", " / ")}
-                            </p>
-                            <StateBadge
-                              label={typeof item.confidence === "number" ? `${Math.round(item.confidence * 100)}%` : "--"}
-                              tone={getEvidenceConfidenceTone(item.confidence)}
-                            />
-                          </div>
-                          <p className="mt-1 text-sm text-[var(--cliente-card-text)]">{item.value}</p>
-                          <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">
-                            {humanizeEvidenceSource(item.source)} · {formatDateTime(item.capturedAt)}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="mt-4 grid gap-3">
-                  <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                    <span>Stage do pipeline</span>
-                    <select
-                      value={leadStage}
-                      onChange={(event) => setLeadStage(event.target.value)}
-                      disabled={!canOperate}
-                      className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                    >
-                      {DEFAULT_PIPELINE_STAGES.map((stage) => (
-                        <option key={stage.id} value={stage.id}>
-                          {stage.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleMoveLeadStage()}
-                    disabled={!canOperate || savingLeadStage}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2.5 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-50"
-                  >
-                    {savingLeadStage ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <FolderKanban className="h-4 w-4" />
-                    )}
-                    Atualizar stage
-                  </button>
-                </div>
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <StateBadge label={getPipelineStageLabel(leadStage)} tone="info" />
-                  <StateBadge label={`Score ${activeLead.score ?? "--"}`} tone="neutral" />
-                  <StateBadge label={activeLead.heat || "sem heat"} tone={getHeatTone(activeLead.heat)} />
-                  <StateBadge
-                    label={formatPriorityLabel(activeLead.priority)}
-                    tone={getPriorityTone(activeLead.priority)}
-                  />
-                </div>
-
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {(activeLead.tags || []).length > 0 ? (
-                    activeLead.tags?.map((tag) => <StateBadge key={tag} label={tag} tone="neutral" />)
-                  ) : (
-                    <p className="text-sm text-[var(--cliente-card-text-soft)]">Sem tags comerciais no lead.</p>
-                  )}
-                </div>
-
-                <div className="mt-4 grid gap-2">
-                  <Link
-                    href={`/cliente/painel/crm?leadId=${encodeURIComponent(activeLead.id)}`}
-                    className="inline-flex items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-                  >
-                    <span>Abrir CRM</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </Link>
-                  <Link
-                    href={`/cliente/painel/pipeline?leadId=${encodeURIComponent(activeLead.id)}`}
-                    className="inline-flex items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-                  >
-                    <span>Ver no pipeline</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </Link>
-                  <Link
-                    href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}
-                    className="inline-flex items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-                  >
-                    <span>Abrir comercial</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </Link>
-                  {activeLead.telefone || activeChat?.contactPhone ? (
-                    <a
-                      href={`https://wa.me/${encodeURIComponent(String(activeLead.telefone || activeChat?.contactPhone || "").replace(/\D/g, ""))}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-                    >
-                      <span>Abrir no WhatsApp</span>
-                      <ArrowRight className="h-4 w-4" />
-                    </a>
-                  ) : null}
-                  <Link
-                    href={`/cliente/painel/metricas`}
-                    className="inline-flex items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-                  >
-                    <span>Ver metricas da operacao</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </Link>
-                </div>
-              </>
-            ) : (
-              <div className="mt-4 rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-card-text-soft)]">
-                Esta conversa ainda nao esta associada a um lead com perfil comercial completo.
-              </div>
-            )}
-          </PanelCard>
-
-          <PanelCard className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle
-                title="Operacao da conversa"
-                subtitle="Responsavel, status, prioridade e tags do atendimento"
-              />
-              <StateBadge
-                label={canOperate ? "editavel" : "somente leitura"}
-                tone={canOperate ? "info" : "neutral"}
-              />
-            </div>
-
-            <div className="mt-4 grid gap-3">
-              <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                <span>Status</span>
-                <select
-                  value={metaForm.status}
-                  onChange={(event) => setMetaForm((current) => ({ ...current, status: event.target.value }))}
-                  disabled={!canOperate}
-                  className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  {STATUS_OPTIONS.map((status) => (
-                    <option key={status} value={status}>
-                      {formatStatusLabel(status)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                <span>Prioridade</span>
-                <select
-                  value={metaForm.priority}
-                  onChange={(event) => setMetaForm((current) => ({ ...current, priority: event.target.value }))}
-                  disabled={!canOperate}
-                  className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  {PRIORITY_OPTIONS.map((priority) => (
-                    <option key={priority} value={priority}>
-                      {formatPriorityLabel(priority)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                <span>Responsavel</span>
-                <select
-                  value={metaForm.assignedUserId}
-                  onChange={(event) =>
-                    setMetaForm((current) => ({ ...current, assignedUserId: event.target.value }))
-                  }
-                  disabled={!canOperate}
-                  className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                >
-                  <option value="">Sem atribuicao</option>
-                  {teamMembers.map((member) => (
-                    <option key={member.userId} value={member.userId}>
-                      {member.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                <span>Tags</span>
-                <input
-                  value={metaForm.tagsInput}
-                  onChange={(event) => setMetaForm((current) => ({ ...current, tagsInput: event.target.value }))}
-                  disabled={!canOperate}
-                  placeholder="vip, proposta, urgente"
-                  className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
+            <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
+              <span>Foto real do contato</span>
+              <div className="flex items-center gap-3">
+                <ContactAvatar
+                  name={activeLead?.nome || activeChat?.contactName}
+                  phone={activeLead?.telefone || activeChat?.contactPhone}
+                  photoUrl={metaForm.photoUrl || activeChat?.contactPhotoUrl}
+                  size="md"
                 />
-              </label>
-            </div>
+                <input
+                  value={metaForm.photoUrl}
+                  onChange={(event) => setMetaForm((current) => ({ ...current, photoUrl: event.target.value }))}
+                  disabled={!canOperate}
+                  placeholder="https://..."
+                  className="client-input min-w-0 flex-1 rounded-xl border px-3 py-2 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
+                />
+                <label
+                  title="Enviar foto"
+                  className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-[var(--cliente-primary)] transition hover:bg-[var(--cliente-surface-hover)]"
+                >
+                  {uploadingContactPhoto ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    disabled={!canOperate || uploadingContactPhoto}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void handleContactPhotoUpload(file);
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+              <span className="block text-[11px] normal-case leading-5 tracking-normal text-[var(--cliente-card-text-soft)]">
+                Envie uma foto ou use uma URL publica. Instagram, Facebook, Google e CRM sao aproveitados quando entregam uma imagem.
+              </span>
+            </label>
 
             <button
               type="button"
               onClick={() => void handleSaveMeta()}
               disabled={savingMeta || !canOperate}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2.5 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2.5 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-50"
             >
-              {savingMeta ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4" />
-              )}
+              {savingMeta ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
               Salvar operacao
             </button>
-          </PanelCard>
+          </div>
+        </details>
+      </PanelCard>
 
-          <PanelCard className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle
-                title="Comercial conectado"
-                subtitle="Propostas, receita e pendencias do lead dentro da conversa"
+      <PanelCard className="p-4">
+        <CardTitle title="Propostas e financeiro" subtitle="Tudo o que ajuda a avancar a venda no contexto da conversa" />
+
+        {activeLead ? (
+          <>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <CommercialMetric
+                label="Propostas"
+                value={String(commercialSummary.budgets ?? 0)}
+                icon={FileText}
+                hint={`${commercialSummary.approvedBudgets ?? 0} aprovadas`}
               />
-              <StateBadge
-                label={activeLead ? "sincronizado" : "aguardando lead"}
-                tone={activeLead ? "success" : "warning"}
+              <CommercialMetric
+                label="Valor aprovado"
+                value={formatMoney(commercialSummary.approvedValue ?? 0)}
+                icon={BadgeDollarSign}
+                hint="volume comercial ganho"
+              />
+              <CommercialMetric
+                label="Receita paga"
+                value={formatMoney(commercialSummary.paidRevenue ?? 0)}
+                icon={Receipt}
+                hint="valor recebido"
+              />
+              <CommercialMetric
+                label="Receita pendente"
+                value={formatMoney(commercialSummary.pendingRevenue ?? 0)}
+                icon={Receipt}
+                hint="proximos recebimentos"
               />
             </div>
 
-            {activeLead ? (
-              <>
-                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                  <CommercialMetric
-                    label="Propostas"
-                    value={String(commercialSummary.budgets ?? 0)}
-                    icon={FileText}
-                    hint={`${commercialSummary.approvedBudgets ?? 0} aprovadas`}
-                  />
-                  <CommercialMetric
-                    label="Valor aprovado"
-                    value={formatMoney(commercialSummary.approvedValue ?? 0)}
-                    icon={BadgeDollarSign}
-                    hint="volume comercial ganho"
-                  />
-                  <CommercialMetric
-                    label="Receita paga"
-                    value={formatMoney(commercialSummary.paidRevenue ?? 0)}
-                    icon={Receipt}
-                    hint="valor recebido"
-                  />
-                  <CommercialMetric
-                    label="Receita pendente"
-                    value={formatMoney(commercialSummary.pendingRevenue ?? 0)}
-                    icon={Clock3}
-                    hint={`${commercialSummary.financeItems ?? 0} lancamentos`}
-                  />
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Propostas recentes</p>
-                    <Link
-                      href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}
-                      className="text-xs font-semibold text-[var(--cliente-accent)] transition hover:brightness-95"
-                    >
-                      Abrir comercial
-                    </Link>
-                  </div>
-                  {leadBudgets.length === 0 ? (
-                    <p className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3 text-sm text-[var(--cliente-card-text-soft)]">
-                      Nenhuma proposta vinculada a este lead ainda.
-                    </p>
-                  ) : (
-                    leadBudgets.map((budget) => (
-                      <div key={budget.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{budget.titulo || "Proposta"}</p>
-                            <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-                              validade {formatDate(budget.validade)} / atualizada {formatDateTime(budget.updatedAt)}
-                            </p>
-                          </div>
-                          <StateBadge
-                            label={budget.status || "Rascunho"}
-                            tone={
-                              budget.status === "Aprovado"
-                                ? "success"
-                                : budget.status === "Perdido"
-                                  ? "danger"
-                                  : "neutral"
-                            }
-                          />
+            <details className="mt-4 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4" open>
+              <summary className="cursor-pointer list-none text-sm font-semibold text-[var(--cliente-card-text)]">
+                Propostas abertas
+              </summary>
+              <div className="mt-4 space-y-3">
+                {leadBudgets.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 text-sm text-[var(--cliente-card-text-soft)]">
+                    Nenhuma proposta vinculada a este contato ainda.
+                  </p>
+                ) : (
+                  leadBudgets.map((budget) => (
+                    <div key={budget.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{budget.titulo || "Proposta"}</p>
+                          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+                            validade {formatDate(budget.validade)} / atualizada {formatDateTime(budget.updatedAt)}
+                          </p>
                         </div>
-                        <div className="mt-3 flex items-center justify-between gap-3">
-                          <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{formatMoney(Number(budget.valorTotal || 0))}</p>
-                          {budget.resumo ? (
-                            <p className="line-clamp-1 max-w-[62%] text-right text-xs text-[var(--cliente-card-text-soft)]">{budget.resumo}</p>
-                          ) : null}
-                        </div>
+                        <StateBadge
+                          label={budget.status || "Rascunho"}
+                          tone={budget.status === "Aprovado" ? "success" : budget.status === "Perdido" ? "danger" : "neutral"}
+                        />
                       </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="mt-4 space-y-3 border-t border-[var(--cliente-border)] pt-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Financeiro recente</p>
-                    <StateBadge label={`${leadFinance.length}`} tone="neutral" />
-                  </div>
-                  {leadFinance.length === 0 ? (
-                    <p className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3 text-sm text-[var(--cliente-card-text-soft)]">
-                      Nenhum lancamento comercial associado a este lead.
-                    </p>
-                  ) : (
-                    leadFinance.map((item) => (
-                      <div key={item.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{item.descricao || "Lancamento"}</p>
-                            <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-                              {item.categoria || item.tipo || "Comercial"} / vencimento {formatDate(item.vencimento)}
-                            </p>
-                          </div>
-                          <StateBadge
-                            label={item.status || "pendente"}
-                            tone={String(item.status || "").toLowerCase() === "pago" ? "success" : "warning"}
-                          />
-                        </div>
-                        <div className="mt-3 flex items-center justify-between gap-3 text-sm">
-                          <p className="font-semibold text-[var(--cliente-card-text)]">{formatMoney(Number(item.valor || 0))}</p>
-                          <p className="text-xs text-[var(--cliente-card-text-soft)]">{item.meioPagamento || "Sem meio de pagamento"}</p>
-                        </div>
+                      <div className="mt-3 flex items-center justify-between gap-3">
+                        <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{formatMoney(Number(budget.valorTotal || 0))}</p>
+                        {budget.resumo ? (
+                          <p className="line-clamp-1 max-w-[62%] text-right text-xs text-[var(--cliente-card-text-soft)]">{budget.resumo}</p>
+                        ) : null}
                       </div>
-                    ))
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="mt-4 rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-card-text-soft)]">
-                Vincule um lead a conversa para enxergar propostas, receita e pendencias financeiras aqui.
-              </div>
-            )}
-          </PanelCard>
-
-          <PanelCard className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle
-                title="Tarefas do lead"
-                subtitle="Follow-up, proposta e pendencias sem sair do inbox"
-              />
-              <StateBadge label={`${leadTasks.length}`} tone="neutral" />
-            </div>
-
-            <div className="mt-4 space-y-3">
-              {leadTasks.length === 0 ? (
-                <p className="text-sm text-[var(--cliente-card-text-soft)]">Nenhuma tarefa criada para este lead ainda.</p>
-              ) : (
-                leadTasks.map((task) => (
-                  <div key={task.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{task.title || "Tarefa"}</p>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <StateBadge label={formatTaskType(task.type)} tone="neutral" />
-                          <StateBadge label={formatPriorityLabel(task.priority)} tone={getTaskTone(task)} />
-                          <StateBadge
-                            label={task.status === "done" ? "Concluida" : "Pendente"}
-                            tone={getTaskTone(task)}
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleLeadTask(task)}
-                        disabled={!canOperate || updatingTaskId === task.id}
-                        className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
-                      >
-                        {updatingTaskId === task.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : task.status === "done" ? (
-                          <CircleDashed className="h-3.5 w-3.5" />
-                        ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        )}
-                        {task.status === "done" ? "Reabrir" : "Concluir"}
-                      </button>
                     </div>
-                    <p className="mt-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                      prazo {formatDateTime(task.dueAt || task.createdAt)}
-                    </p>
+                  ))
+                )}
+              </div>
+            </details>
+
+            <details className="mt-4 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
+              <summary className="cursor-pointer list-none text-sm font-semibold text-[var(--cliente-card-text)]">
+                Financeiro recente
+              </summary>
+              <div className="mt-4 space-y-3">
+                {leadFinance.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 text-sm text-[var(--cliente-card-text-soft)]">
+                    Nenhum lancamento comercial associado a este contato.
+                  </p>
+                ) : (
+                  leadFinance.map((item) => (
+                    <div key={item.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{item.descricao || "Lancamento"}</p>
+                          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+                            {item.categoria || item.tipo || "Comercial"} / vencimento {formatDate(item.vencimento)}
+                          </p>
+                        </div>
+                        <StateBadge
+                          label={item.status || "pendente"}
+                          tone={String(item.status || "").toLowerCase() === "pago" ? "success" : "warning"}
+                        />
+                      </div>
+                      <div className="mt-3 flex items-center justify-between gap-3 text-sm">
+                        <p className="font-semibold text-[var(--cliente-card-text)]">{formatMoney(Number(item.valor || 0))}</p>
+                        <p className="text-xs text-[var(--cliente-card-text-soft)]">{item.meioPagamento || "Sem meio de pagamento"}</p>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </details>
+          </>
+        ) : (
+          <div className="mt-4 rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-card-text-soft)]">
+            Vincule um cliente a conversa para enxergar propostas, receita e pendencias financeiras aqui.
+          </div>
+        )}
+      </PanelCard>
+
+      <PanelCard className="p-4">
+        <CardTitle title="Proxima acao e historico" subtitle="Tarefas, notas e eventos conectados a este atendimento" />
+
+        <details className="mt-4 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4" open>
+          <summary className="cursor-pointer list-none text-sm font-semibold text-[var(--cliente-card-text)]">
+            Tarefas e proxima acao
+          </summary>
+          <div className="mt-4 space-y-3">
+            {leadTasks.length === 0 ? (
+              <p className="text-sm text-[var(--cliente-card-text-soft)]">Nenhuma tarefa criada para este contato ainda.</p>
+            ) : (
+              leadTasks.map((task) => (
+                <div key={task.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{task.title || "Tarefa"}</p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <StateBadge label={formatTaskType(task.type)} tone="neutral" />
+                        <StateBadge label={formatPriorityLabel(task.priority)} tone={getTaskTone(task)} />
+                        <StateBadge label={task.status === "done" ? "Concluida" : "Pendente"} tone={getTaskTone(task)} />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleLeadTask(task)}
+                      disabled={!canOperate || updatingTaskId === task.id}
+                      className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
+                    >
+                      {updatingTaskId === task.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : task.status === "done" ? (
+                        <CircleDashed className="h-3.5 w-3.5" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      {task.status === "done" ? "Reabrir" : "Concluir"}
+                    </button>
                   </div>
-                ))
-              )}
-            </div>
+                  <p className="mt-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
+                    prazo {formatDateTime(task.dueAt || task.createdAt)}
+                  </p>
+                </div>
+              ))
+            )}
+
             {activeLead ? (
-              <form onSubmit={handleCreateLeadTask} className="mt-4 space-y-3 border-t border-[var(--cliente-border)] pt-4">
+              <form onSubmit={handleCreateLeadTask} className="space-y-3 border-t border-[var(--cliente-border)] pt-4">
                 <input
                   value={leadTaskTitle}
                   onChange={(event) => setLeadTaskTitle(event.target.value)}
@@ -2942,9 +5080,7 @@ export default function ClienteInboxPage() {
                   </select>
                   <select
                     value={leadTaskPriority}
-                    onChange={(event) =>
-                      setLeadTaskPriority(event.target.value as (typeof TASK_PRIORITIES)[number])
-                    }
+                    onChange={(event) => setLeadTaskPriority(event.target.value as (typeof TASK_PRIORITIES)[number])}
                     disabled={!canOperate}
                     className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
                   >
@@ -2960,112 +5096,1379 @@ export default function ClienteInboxPage() {
                   disabled={!canOperate || savingLeadTask || !leadTaskTitle.trim()}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
                 >
-                  {savingLeadTask ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <NotebookPen className="h-4 w-4" />
-                  )}
+                  {savingLeadTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
                   Criar tarefa
                 </button>
               </form>
             ) : null}
-          </PanelCard>
+          </div>
+        </details>
 
-          <PanelCard className="p-4">
-            <CardTitle
-              title="Notas e inteligencia operacional"
-              subtitle="Notas internas da conversa e observacoes do lead"
+        <details className="mt-4 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
+          <summary className="cursor-pointer list-none text-sm font-semibold text-[var(--cliente-card-text)]">
+            Notas rapidas
+          </summary>
+          <form onSubmit={handleCreateInternalNote} className="mt-4 space-y-3">
+            <textarea
+              value={internalNoteText}
+              onChange={(event) => setInternalNoteText(event.target.value)}
+              placeholder="Registrar contexto interno desta conversa"
+              disabled={!canOperate}
+              rows={3}
+              className="client-input w-full rounded-2xl border px-3 py-3 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
             />
+            <button
+              type="submit"
+              disabled={!canOperate || savingNote || !internalNoteText.trim()}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
+            >
+              {savingNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
+              Salvar nota interna
+            </button>
+          </form>
 
-            <form onSubmit={handleCreateInternalNote} className="mt-4 space-y-3">
+          {activeLead ? (
+            <form onSubmit={handleCreateLeadNote} className="mt-4 space-y-3 border-t border-[var(--cliente-border)] pt-4">
               <textarea
-                value={internalNoteText}
-                onChange={(event) => setInternalNoteText(event.target.value)}
-                placeholder="Registrar contexto interno desta conversa"
+                value={leadNoteText}
+                onChange={(event) => setLeadNoteText(event.target.value)}
+                placeholder="Registrar nota comercial no perfil do cliente"
                 disabled={!canOperate}
                 rows={3}
                 className="client-input w-full rounded-2xl border px-3 py-3 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
               />
               <button
                 type="submit"
-                disabled={!canOperate || savingNote || !internalNoteText.trim()}
+                disabled={!canOperate || savingLeadNote || !leadNoteText.trim()}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
               >
-                {savingNote ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <NotebookPen className="h-4 w-4" />
-                )}
-                Salvar nota interna
+                {savingLeadNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
+                Salvar nota comercial
               </button>
             </form>
+          ) : null}
+        </details>
 
-            {activeLead ? (
-              <form onSubmit={handleCreateLeadNote} className="mt-4 space-y-3 border-t border-[var(--cliente-border)] pt-4">
-                <textarea
-                  value={leadNoteText}
-                  onChange={(event) => setLeadNoteText(event.target.value)}
-                  placeholder="Registrar nota comercial no perfil do lead"
-                  disabled={!canOperate}
-                  rows={3}
-                  className="client-input w-full rounded-2xl border px-3 py-3 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
-                />
-                <button
-                  type="submit"
-                  disabled={!canOperate || savingLeadNote || !leadNoteText.trim()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
-                >
-                  {savingLeadNote ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <NotebookPen className="h-4 w-4" />
-                  )}
-                  Salvar nota do lead
-                </button>
-              </form>
-            ) : null}
-          </PanelCard>
+        <NoteCard
+          title="Notas internas"
+          subtitle="Contexto operacional desta conversa"
+          notes={chatNotes}
+          emptyLabel="Nenhuma nota interna registrada para este chat."
+        />
 
-          <NoteCard
-            title="Notas internas"
-            subtitle="Contexto operacional desta conversa"
-            notes={chatNotes}
-            emptyLabel="Nenhuma nota interna registrada para este chat."
-          />
-
+        <div className="pt-4">
           <NoteCard
             title="Notas comerciais"
-            subtitle="Anotacoes persistidas no CRM do lead"
+            subtitle="Anotacoes persistidas na ficha do contato"
             notes={leadNotes}
-            emptyLabel="Nenhuma nota comercial registrada para o lead."
+            emptyLabel="Nenhuma nota comercial registrada para o contato."
           />
-
-          <PanelCard className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle title="Timeline recente" subtitle="Eventos do lead conectados a esta conversa" />
-              <StateBadge label={`${timeline.length}`} tone="neutral" />
-            </div>
-
-            <div className="mt-4 space-y-3">
-              {timeline.length === 0 ? (
-                <p className="text-sm text-[var(--cliente-card-text-soft)]">Nenhum evento recente no lead.</p>
-              ) : (
-                timeline.slice(0, 8).map((event) => (
-                  <div key={event.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{event.title || "Evento"}</p>
-                      <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                        {formatDateTime(event.createdAt)}
-                      </p>
-                    </div>
-                    {event.detail ? <p className="mt-2 text-sm leading-6 text-[var(--cliente-card-text-muted)]">{event.detail}</p> : null}
-                  </div>
-                ))
-              )}
-            </div>
-          </PanelCard>
         </div>
+
+        <details className="mt-4 rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
+          <summary className="cursor-pointer list-none text-sm font-semibold text-[var(--cliente-card-text)]">
+            Historico recente
+          </summary>
+          <div className="mt-4 space-y-3">
+            {timeline.length === 0 ? (
+              <p className="text-sm text-[var(--cliente-card-text-soft)]">Nenhum evento recente no contato.</p>
+            ) : (
+              timeline.slice(0, 8).map((event) => (
+                <div key={event.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{event.title || "Evento"}</p>
+                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
+                      {formatDateTime(event.createdAt)}
+                    </p>
+                  </div>
+                  {event.detail ? <p className="mt-2 text-sm leading-6 text-[var(--cliente-card-text-muted)]">{event.detail}</p> : null}
+                </div>
+              ))
+            )}
+          </div>
+        </details>
+      </PanelCard>
+    </div>
+  ) : null;
+
+  const registeredTasks = leadTasks.filter(task => task.status !== "done").slice(0, 3);
+  const suggestedMessage = detail?.salesJourney?.suggestedMessage?.trim() || "";
+  const isCommerceTenant = hasModule("commerce");
+  const activeStageId = normalizePipelineStageId(activeLead?.pipelineStage || activeLead?.stage || leadStage || "captado");
+  const aiBriefText = activeLead?.aiLeadSummary || commercialDossier?.sellerBrief || "";
+
+  const contextPanelContent = shouldRenderContextPanel ? <div className={styles.context}>
+    {aiBriefText && !loadingDetail ? (
+      <section className={styles.contextCard} style={{ background: "var(--cliente-ai-soft)", borderColor: "color-mix(in srgb, var(--cliente-ai) 22%, transparent)" }}>
+        <div className="flex items-center justify-between gap-2">
+          <h2 style={{ color: "var(--cliente-ai)" }} className="inline-flex items-center gap-1.5">
+            <Sparkles size={13} /> Resumo da IA
+          </h2>
+          {activeLead?.aiCommercialTemperature ? (
+            <StateBadge
+              label={activeLead.aiCommercialTemperature === "hot" ? "Quente" : activeLead.aiCommercialTemperature === "warm" ? "Morno" : "Em leitura"}
+              tone={activeLead.aiCommercialTemperature === "hot" ? "danger" : activeLead.aiCommercialTemperature === "warm" ? "warning" : "ai"}
+            />
+          ) : null}
+        </div>
+        <p className="mt-1.5 text-xs leading-5 text-[var(--cliente-card-text)]">{aiBriefText}</p>
       </section>
+    ) : null}
+
+    <section className={styles.contextCard}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2>{isCommerceTenant ? "Cliente & Pedido" : "Cliente & Negócio"}</h2>
+          {loadingDetail ? <p role="status" className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Carregando dados…</p> : <>
+            <p className={styles.contactName}>{activeLead?.nome || activeChat?.contactName || activeChat?.contactPhone || "Contato"}</p>
+            {activeLead?.empresa ? <p className={styles.hint}>{activeLead.empresa}</p> : null}
+            {(activeLead?.telefone || activeChat?.contactPhone) ? <p className="mt-0.5 text-xs text-[var(--cliente-card-text-soft)]">{activeLead?.telefone || activeChat?.contactPhone}</p> : null}
+          </>}
+        </div>
+        {activeLead?.potentialValue != null ? (
+          <StateBadge label={formatMoney(activeLead.potentialValue)} tone="success" />
+        ) : null}
+      </div>
+
+      {activeLead && !loadingDetail ? (
+        <>
+          <label>
+            Etapa do funil
+            <select
+              aria-label="Etapa do funil"
+              value={activeStageId}
+              disabled={!canOperate || savingLeadStage}
+              onChange={event => void handleMoveLeadStage(event.target.value)}
+            >
+              {DEFAULT_PIPELINE_STAGES.map(stage => (
+                <option key={stage.id} value={stage.id}>{stage.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <div className={styles.contextActions}>
+            {isCommerceTenant ? (
+              <Link className={`${styles.secondaryButton} flex-1`} href="/cliente/painel/produtos-servicos">
+                Catálogo <ArrowRight size={13} />
+              </Link>
+            ) : (
+              <Link className={`${styles.secondaryButton} flex-1`} href={`/cliente/painel/agenda?leadId=${encodeURIComponent(activeLead.id)}&view=appointments`}>
+                Reunião <CalendarDays size={13} />
+              </Link>
+            )}
+            <Link className={`${styles.secondaryButton} flex-1`} href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}>
+              Proposta / PIX <ArrowRight size={13} />
+            </Link>
+          </div>
+          <Link className={`${styles.textButton} mt-1`} href={`/cliente/painel/crm?leadId=${encodeURIComponent(activeLead.id)}`}>
+            Abrir ficha completa <ExternalLink size={12} />
+          </Link>
+        </>
+      ) : !loadingDetail ? (
+        <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Conversa ainda sem negócio vinculado no funil.</p>
+      ) : null}
+    </section>
+    {commercialHandoff ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
+      {commercialHandoff.noticeStatus ? <p role="status" className={`${styles.hint} mb-2`}>{HANDOFF_NOTICE_COPY[commercialHandoff.noticeStatus]}</p> : null}
+      <h2>Passagem da Altum para a equipe</h2>
+      {commercialHandoff.latestCustomerRequest ? <div className="mt-3">
+        <p className={styles.hint}>Pedido que motivou a passagem</p>
+        <p className="mt-1 whitespace-pre-wrap break-words font-medium">{commercialHandoff.latestCustomerRequest.text}</p>
+      </div> : null}
+      <p className={`${styles.hint} mt-3`}>Motivo sugerido para a passagem</p>
+      <p className="mt-1 whitespace-pre-wrap break-words">{commercialHandoff.reason}</p>
+      {commercialHandoff.appointmentRequest ? <div className="mt-3">
+        {commercialHandoff.appointmentRequest.appointment ? <>
+          <p className={styles.hint}>Compromisso associado</p>
+          <p className="mt-1 break-words font-medium">{commercialHandoff.appointmentRequest.appointment.title}</p>
+          <Link className={styles.textButton} href={`/cliente/painel/agenda?view=appointments&leadId=${encodeURIComponent(commercialHandoff.appointmentRequest.appointment.leadId)}&appointmentId=${encodeURIComponent(commercialHandoff.appointmentRequest.appointment.id)}`}>
+            Abrir compromisso na Agenda <ArrowRight size={14} />
+          </Link>
+        </> : <p className={styles.hint}>Confira o compromisso na Agenda antes de responder.</p>}
+      </div> : null}
+      {commercialHandoff.openCommitments.length ? <div className="mt-3">
+        <p className="font-semibold">Pendências em aberto</p>
+        <ul className="mt-1 list-disc space-y-1 pl-5">{commercialHandoff.openCommitments.map(item =>
+          <li key={item.commitmentId}>{item.title}{Number.isFinite(item.dueAtMs) && item.dueAtMs > 0 ? ` · ${new Date(item.dueAtMs).toLocaleString("pt-BR")}` : ""}</li>)}</ul>
+      </div> : null}
+      {commercialHandoff.facts.length || commercialHandoff.specialistChecks.length || commercialHandoff.recentMessages.length ?
+        <details className="mt-3"><summary className="cursor-pointer font-medium">Contexto e verificações</summary>
+          {commercialHandoff.facts.length ? <div className="mt-2"><p className={styles.hint}>Dados registrados</p><ul className="mt-1 space-y-1">{commercialHandoff.facts.map(fact =>
+            <li key={fact.key}><strong>{fact.label || fact.key}:</strong> {fact.value}{fact.mode === "inferred" ? " · inferido, confirme com o cliente" : ""}</li>)}</ul></div> : null}
+          {commercialHandoff.specialistChecks.length ? <div className="mt-3"><p className={styles.hint}>Consultas feitas</p><ul className="mt-1 space-y-1">{commercialHandoff.specialistChecks.map((check, index) =>
+            <li key={`${check.roleId}-${index}`}>{check.roleId === "catalog" ? "Catálogo" : check.roleId === "knowledge" ? "Conhecimento da empresa" : check.roleId}: {check.status}</li>)}</ul></div> : null}
+          {commercialHandoff.recentMessages.length ? <div className="mt-3"><p className={styles.hint}>Mensagens anteriores</p><ul className="mt-1 space-y-2">{commercialHandoff.recentMessages.map((message, index) =>
+            <li key={`${message.messageId}-${index}`}><strong>{message.kind === "customer_message" ? "Cliente" : message.kind === "human_message" ? "Equipe" : "Altum"}:</strong> {message.text}</li>)}</ul></div> : null}
+        </details> : null}
+      {commercialHandoff.contextTruncated ? <p className={`${styles.hint} mt-2`}>Há mais histórico nesta conversa. Confira as mensagens antes de responder.</p> : null}
+    </section> : commercialHandoffError ? <section className={styles.contextCard} role="status">
+      <h2>Passagem indisponível</h2><p className="mt-2 text-[var(--cliente-card-text-soft)]">Não foi possível carregar o contexto da transferência. Atualize a conversa antes de responder.</p>
+    </section> : null}
+    {(activeLead || activeChat?.opportunityUnlinked) && !loadingDetail ? (
+      <section className={styles.contextCard}>
+        <h2>Oportunidade</h2><p className="mt-3 font-semibold">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Conversa sem oportunidade"}</p>
+        {activeLead ? <>
+        <dl><div><dt>Etapa</dt><dd>{getPipelineStageLabel(normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado"))}</dd></div><div><dt>Valor</dt><dd>{activeLead.potentialValue == null ? "Não informado" : formatMoney(activeLead.potentialValue)}</dd></div></dl>
+        <Link className={styles.secondaryButton} href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}>Ver propostas <ArrowRight size={14} /></Link>
+        </> : null}
+        {tenant?.tenantId && activeChat?.id && commercialExecution && canOperate && hasCapability("edit_leads") &&
+          (commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride) &&
+          !["resolved", "archived"].includes(activeChat.status || "") ? <ConversationOpportunitySwitch
+            key={`${tenant.tenantId}:${activeChat.id}`} tenantId={tenant.tenantId} chatId={activeChat.id}
+            unlinked={activeChat.opportunityUnlinked === true} onChange={async () => {
+              const current = selectedChatContextRef.current;
+              if (current.tenantId !== tenant.tenantId || current.chatId !== activeChat.id) return;
+              selectedChatLoadGateRef.current.invalidate();
+              await loadSelectedChat(activeChat.id, { silent: true, withMessages: false });
+            }} /> : null}
+      </section>
+    ) : null}
+    {activeLead && !loadingDetail ? <>
+      <section className={styles.contextCard}>
+        <h2>Próxima ação registrada</h2>
+        {registeredTasks.length ? registeredTasks.map(task => <div key={task.id} className={styles.task}><strong>{task.title || "Retorno com o cliente"}</strong><p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem prazo definido"}</p><div className={styles.contextActions}><button type="button" className={styles.secondaryButton} disabled={!canOperate || updatingTaskId === task.id} onClick={() => void handleToggleLeadTask(task)}>{updatingTaskId === task.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Concluir</button></div></div>) : <p className="mt-3 text-[var(--cliente-card-text-soft)]">Nenhuma próxima ação registrada.</p>}
+        <Link className={`${styles.secondaryButton} mt-3`} href={`/cliente/painel/agenda?leadId=${encodeURIComponent(activeLead.id)}`}>Agendar retorno <CalendarDays size={14} /></Link>
+      </section>
+    </> : null}
+    <section className={styles.contextCard}>
+      <h2>Atendimento</h2>
+      {tenant?.tenantId && activeChat?.id && !activeChat.isGroup && hasCapability("manage_settings") ? <HistoryLinkControl
+        key={`${tenant.tenantId}:${tenant.userId}:${activeChat.id}`} tenantId={tenant.tenantId} chatId={activeChat.id} /> : null}
+      <p className="mt-2 text-[var(--cliente-card-text-soft)]">{commercialCase?.owner?.kind === "human" ||
+        commercialCase?.humanOverride || activeChat?.aiState?.humanOwnerUserId ? "Atendimento humano"
+        : commercialExecution?.status === "suspended" ? "IA pausada para a empresa"
+          : commercialExecution && commercialWorkflow ? commercialWorkflow.label
+            : aiPaused ? "Assistente pausado" : "Assistente habilitado nesta conversa"}</p>
+      {canReturnToCommercialAgent ? (
+        <button type="button" onClick={() => void handleReturnToCommercialAgent()} disabled={updatingAi}
+          className={`${styles.secondaryButton} mt-2 min-h-11`}>
+          <Bot className="h-4 w-4" aria-hidden="true" /> Devolver à IA
+        </button>
+      ) : null}
+      <label>Responsável<select aria-label="Responsável pelo atendimento" value={metaForm.assignedUserId} disabled={!canOperate || !canManageQueue || savingMeta} onChange={event => setMetaForm(current => ({ ...current, assignedUserId: event.target.value }))}><option value="">Sem responsável</option>{teamMembers.map(member => <option key={member.userId} value={member.userId}>{member.name}</option>)}</select></label>
+      {canOperate && canManageQueue ? <button type="button" className={`${styles.secondaryButton} mt-2`} disabled={savingMeta} onClick={() => void handleSaveMeta()}>{savingMeta ? "Salvando…" : "Salvar responsável"}</button> : null}
+      <div className={styles.contextActions}><button type="button" className={styles.secondaryButton} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir atendimento" : "Resolver atendimento"}</button></div>
+    </section>
+
+    {activeLead && !loadingDetail ? (
+      <section className={styles.contextCard}>
+        <div className="flex items-center justify-between gap-2">
+          <h2>Próximo passo</h2>
+          {savingLeadTask ? <Loader2 size={13} className="animate-spin text-[var(--cliente-primary)]" /> : null}
+        </div>
+
+        {registeredTasks.length ? (
+          registeredTasks.map(task => (
+            <div key={task.id} className={styles.task}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <strong className="block truncate">{task.title || "Retorno com o cliente"}</strong>
+                  <p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem horário"}</p>
+                </div>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  disabled={!canOperate || updatingTaskId === task.id}
+                  onClick={() => void handleToggleLeadTask(task)}
+                >
+                  {updatingTaskId === task.id ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
+                  Feito
+                </button>
+              </div>
+            </div>
+          ))
+        ) : (
+          <p className="mt-1.5 text-xs text-[var(--cliente-warning)]">Nenhum retorno agendado — agende em 1 clique:</p>
+        )}
+
+        {canOperate ? (
+          <div className={styles.contextActions}>
+            <button type="button" className={styles.secondaryButton} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("today")}>
+              Hoje +3h
+            </button>
+            <button type="button" className={styles.secondaryButton} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("tomorrow")}>
+              Amanhã 10h
+            </button>
+            <button type="button" className={styles.secondaryButton} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("three_days")}>
+              +3 dias
+            </button>
+          </div>
+        ) : null}
+      </section>
+    ) : null}
+
+    <section className={styles.contextCard}>
+      <div className="flex items-center justify-between gap-2">
+        <h2>Atendimento & IA</h2>
+        <StateBadge
+          label={activeChat?.aiState?.humanOwnerUserId ? "Humano" : aiPaused ? "IA pausada" : "IA ativa"}
+          tone={activeChat?.aiState?.humanOwnerUserId || aiPaused ? "warning" : "ai"}
+        />
+      </div>
+
+      <label>
+        Responsável (SDR / Closer / Atendente)
+        <select
+          aria-label="Responsável pelo atendimento"
+          value={metaForm.assignedUserId}
+          disabled={!canOperate || !canManageQueue || savingMeta}
+          onChange={event => setMetaForm(current => ({ ...current, assignedUserId: event.target.value }))}
+        >
+          <option value="">Sem responsável</option>
+          {teamMembers.map(member => <option key={member.userId} value={member.userId}>{member.name}</option>)}
+        </select>
+      </label>
+
+      <div className={styles.contextActions}>
+        {canOperate && canManageQueue ? (
+          <button type="button" className={styles.secondaryButton} disabled={savingMeta} onClick={() => void handleSaveMeta()}>
+            {savingMeta ? "Salvando…" : "Atribuir"}
+          </button>
+        ) : null}
+        {canOperate && !activeChat?.isGroup ? (
+          <button type="button" className={styles.secondaryButton} disabled={updatingAi} onClick={() => void handleToggleAi()}>
+            {aiPaused ? "Reativar IA" : "Pausar IA"}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={styles.secondaryButton}
+          disabled={!canOperate || savingMeta}
+          onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}
+        >
+          {["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}
+        </button>
+      </div>
+    </section>
+
+    <details className={styles.contextCard}>
+      <summary>Notas internas · {chatNotes.length}</summary>
+      <div className="mt-2.5 space-y-2.5">
+        {chatNotes.length ? chatNotes.slice(0, 3).map(note => (
+          <div key={note.id} className="rounded-[7px] bg-[var(--cliente-surface-muted)] p-2">
+            <p className="text-xs">{note.text}</p>
+            <span className={styles.hint}>{note.authorName || "Equipe"}</span>
+          </div>
+        )) : <p className="text-xs text-[var(--cliente-card-text-soft)]">Nenhuma nota interna registrada.</p>}
+        <button type="button" className={styles.textButton} onClick={() => { setComposerMode("note"); setShowDetailsDrawer(false); }}>
+          + Escrever nota interna
+        </button>
+      </div>
+    </details>
+
+    <details className={styles.contextCard}>
+      <summary>Histórico, propostas e avançado</summary>
+      <div className="mt-2.5">{extendedContextPanelContent}</div>
+    </details>
+  </div> : null;
+
+  return (
+    <div className={`inbox-refined client-daily-page space-y-3 ${styles.surface}`}>
+      {aiExecutionDialog?.scope === aiScope && canManageAi ? <AiSuspensionDialog key={aiExecutionDialog.id}
+        mode={aiExecutionDialog.mode} busy={updatingGlobalAi} error={aiExecutionError?.message ?? null}
+        blockers={aiExecutionError?.blockers ?? []} onDismiss={() => setAiExecutionDialog(null)}
+        onConfirm={handleCommercialExecution} /> : null}
+      {connectScope === `${tenant?.tenantId}:${tenant?.userId}` && tenant?.tenantId && tenant?.userId ? <InboxConnectDialog key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId} userId={tenant.userId} channels={channelsScope === connectScope ? tenantChannels : []} managedQrAvailable={channelsScope === connectScope && managedQrAvailable} canManageChannels={hasCapability("manage_channels")} canManagePersonalChannel={hasCapability("manage_personal_channel")} onClose={() => setConnectScope("")} onConnected={loadTenantChannels} /> : null}
+      <details className={styles.tools}><summary>Opções da operação</summary>
+      <div className="hidden xl:block">
+        <InboxHero
+          title={canViewTeamRecords ? "Operação de conversas" : "Minha carteira de conversas"}
+          subtitle={canViewTeamRecords
+            ? "Acompanhe canais, responsáveis, prazos e onde a equipe precisa de ajuda."
+            : "Veja quem precisa de resposta e quais oportunidades exigem sua próxima ação."}
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setExperienceMode(allowAdvanced ? "essencial" : "completo")}
+                className={cn(
+                  "inline-flex items-center gap-2 rounded-[18px] border px-3 py-2.5 text-xs font-semibold transition",
+                  allowAdvanced
+                    ? "border-[color:color-mix(in_srgb,var(--cliente-ai)_18%,transparent)] bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]"
+                    : "border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-[var(--cliente-card-text-muted)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-card-text)]"
+                )}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {allowAdvanced ? "Modo simples" : "Mais opcoes"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowQueueOverview((current) => !current)}
+                className="inline-flex items-center gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-card-text)]"
+                aria-expanded={showQueueOverview}
+              >
+                <PanelRightOpen className="h-3.5 w-3.5" />
+                {showQueueOverview ? "Ocultar resumo" : "Resumo da fila"}
+              </button>
+              {allowAdvanced && canManageQueue ? (
+                <button
+                  type="button"
+                  onClick={handleDistributeQueue}
+                  disabled={distributing}
+                  className="inbox-toolbar-button inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-60"
+                >
+                  {distributing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <UserRound className="h-3.5 w-3.5" />
+                  )}
+                  Distribuir conversas
+                </button>
+              ) : null}
+              <StateBadge
+                label={activeResponseState.label}
+                tone={activeResponseState.tone}
+              />
+              <button
+                type="button"
+                onClick={() => void refreshSelected(true, true)}
+                className="inbox-toolbar-button inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Atualizar
+              </button>
+            </div>
+          }
+        />
+      </div>
+      </details>
+
+      {tenant?.tenantId && canViewTeamRecords ? <CommercialOperationInbox tenantId={tenant.tenantId}
+        canOperate={canOperate} /> : null}
+
+      <div className={cn("hidden gap-3 md:grid-cols-2 xl:grid-cols-5", showQueueOverview && "xl:grid")}>
+        <InboxMetricCard
+          label="Conversas ativas"
+          value={String(chats.length)}
+          detail={`${filteredChats.length} visiveis agora`}
+          icon={PanelRightOpen}
+          tone="info"
+        />
+        <InboxMetricCard
+          label="Precisa resposta"
+          value={String(conversationsNeedingReply)}
+          detail={breachedConversations ? `${breachedConversations} fora do prazo` : "fila sob controle"}
+          icon={Clock3}
+          tone={conversationsNeedingReply ? "warning" : "success"}
+        />
+        <InboxMetricCard
+          label="Sem responsavel"
+          value={String(unassignedConversations)}
+          detail="distribuir para nao perder lead"
+          icon={UserRound}
+          tone={unassignedConversations ? "warning" : "success"}
+        />
+        <InboxMetricCard
+          label="Assistente pausado"
+          value={String(aiPausedConversations)}
+          detail="conversas em modo humano"
+          icon={Bot}
+          tone={aiPausedConversations ? "ai" : "success"}
+        />
+        <InboxMetricCard
+          label="Com oportunidade"
+          value={String(linkedLeadConversations)}
+          detail="conectadas a oportunidades"
+          icon={FolderKanban}
+          tone="info"
+        />
+      </div>
+
+      {error && !selectedChatId ? (
+        <div role="alert" aria-live="assertive" className="inbox-notice inbox-notice-danger flex items-start gap-3 rounded-2xl border px-4 py-3 text-sm">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <p>{error}</p>
+        </div>
+      ) : null}
+
+      <section
+        ref={conversationWorkspaceRef}
+        data-has-context={showDesktopContextPanel && isWideContextViewport}
+        data-chat-open={Boolean(selectedChatId)}
+        style={workspaceHeight ? { height: workspaceHeight, maxHeight: workspaceHeight, minHeight: 0, gridTemplateRows: "minmax(0, 1fr)" } : undefined}
+        className={cn(
+          "inbox-workspace grid min-w-0 grid-cols-1 gap-0 xl:h-[calc(100dvh-14rem)] xl:min-h-0 xl:grid-cols-[minmax(280px,330px)_minmax(0,1.7fr)] xl:gap-3",
+          selectedChatId
+            ? "min-h-0 max-xl:fixed max-xl:inset-0 max-xl:z-[60] max-xl:block max-xl:bg-white"
+            : "max-xl:min-h-[82vh]",
+          showDesktopContextPanel && isWideContextViewport
+            ? "2xl:grid-cols-[minmax(280px,330px)_minmax(0,1.7fr)_minmax(280px,320px)]"
+            : "2xl:grid-cols-[minmax(280px,330px)_minmax(0,1.8fr)]"
+        )}
+      >
+        <PanelCard className={cn(
+          "inbox-rail inbox-whatsapp-list min-h-0 min-w-0 flex-col overflow-hidden max-xl:min-h-[100dvh] max-xl:rounded-none max-xl:border-0 max-xl:shadow-none xl:flex xl:h-full",
+          selectedChatId ? "hidden" : "flex"
+        )}>
+          <div className="inbox-mobile-list-header border-b border-[var(--cliente-border)] p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <Link
+                  href="/cliente/painel"
+                  className="hidden h-10 shrink-0 items-center justify-center gap-1 rounded-full px-2 text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] sm:hidden"
+                  aria-label="Voltar para Inicio"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                  <span className="text-xs font-semibold">Inicio</span>
+                </Link>
+                <div className="min-w-0">
+                  <h1 className="truncate text-[22px] font-bold tracking-normal text-[#111b21] sm:text-base sm:text-[var(--cliente-card-text)]">
+                    Conversas
+                  </h1>
+                  <p className="mt-0.5 text-xs text-[#667781] sm:text-[var(--cliente-card-text-soft)]">
+                    {filteredChats.length} conversas <span className="sm:hidden">· {canViewTeamRecords ? "Visao da empresa" : "Minha fila"}</span>
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={openConnectDialog}><Plus className="h-4 w-4" /></button>
+                {selectionMode && selectedChatIds.length ? (
+                  <button
+                    type="button"
+                    onClick={() => void deleteChats(selectedChatIds)}
+                    disabled={deletingChats}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-rose-600 px-3 text-xs font-bold text-white disabled:opacity-60"
+                    aria-label="Apagar conversas selecionadas"
+                  >
+                    {deletingChats ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                    {selectedChatIds.length}
+                  </button>
+                ) : null}
+                {canOperate ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectionMode((current) => !current);
+                      setSelectedChatIds([]);
+                    }}
+                    className={cn("h-10 items-center justify-center rounded-full px-3 text-xs font-bold text-[var(--cliente-card-text-soft)]", showAdvancedFilters || selectionMode ? "inline-flex" : "hidden")}
+                  >
+                    {selectionMode ? "Cancelar" : "Selecionar"}
+                  </button>
+                ) : null}
+                {commercialExecution?.status === "suspended" ? (
+                  <span role="status" className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold">
+                    <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" /> IA pausada
+                  </span>
+                ) : null}
+                {canManageAi && allowAdvanced && showAdvancedFilters && commercialExecution?.status === "suspended" ? (
+                  <button type="button" onClick={() => void handleToggleGlobalAiResponses()}
+                    disabled={updatingGlobalAi || loadingAiSettings}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#ede9fe] px-3 text-xs font-bold text-[#6d28d9] hover:brightness-95 disabled:opacity-55">
+                    <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" /> Reativar IA
+                  </button>
+                ) : null}
+                {canManageAi && allowAdvanced && showAdvancedFilters && currentAiSettings && commercialExecution?.status !== "suspended" ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleGlobalAiResponses()}
+                    disabled={updatingGlobalAi || loadingAiSettings || Boolean(commercialExecution && !commercialExecution.certificateId)}
+                    className={cn(
+                      "h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-bold transition disabled:opacity-55",
+                      commercialExecution ? "inline-flex" : "hidden sm:inline-flex",
+                      !commercialExecution && globalAiResponsePaused
+                        ? "bg-[#d9fdd3] text-[#147d45] hover:brightness-95"
+                        : "bg-[#ede9fe] text-[#6d28d9] hover:brightness-95"
+                    )}
+                    aria-label={!commercialExecution && globalAiResponsePaused ? (aiTestChatIds !== null ? "Retomar IA somente no teste restrito" : "Retomar IA em todas as conversas") : "Pausar IA em todas as conversas"}
+                    title={!commercialExecution && globalAiResponsePaused ? "Retomar respostas automáticas" : "Pausar respostas automáticas"}
+                  >
+                    {updatingGlobalAi || loadingAiSettings ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : !commercialExecution && globalAiResponsePaused ? (
+                      <PlayCircle className="h-3.5 w-3.5" />
+                    ) : (
+                      <PauseCircle className="h-3.5 w-3.5" />
+                    )}
+                    <span className="hidden min-[360px]:inline">{!commercialExecution && globalAiResponsePaused ? "Retomar IA" : "Pausar IA"}</span>
+                    <span className="min-[360px]:hidden">IA</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedFilters((current) => !current)}
+                  className={styles.iconButton}
+                  aria-label={showAdvancedFilters ? "Ocultar filtros" : "Mostrar filtros"}
+                  aria-expanded={showAdvancedFilters}
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                  {activeFilterCount ? (
+                    <span className="absolute -right-1 -top-1 inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cliente-primary)] px-1 text-[10px] font-black text-white">
+                      {activeFilterCount}
+                    </span>
+                  ) : null}
+                </button>
+              </div>
+
+            </div>
+
+            <div className="mt-3 space-y-3 sm:mt-4">
+              <label className="client-input inbox-mobile-search flex items-center gap-2 rounded-full border px-3.5 py-3 text-sm text-[var(--cliente-card-text-muted)] sm:rounded-[20px]">
+                <Search className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
+                <input
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Buscar conversa"
+                  className="w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
+                />
+              </label>
+
+              <nav className={styles.queueNav} aria-label="Conversas na lista">
+                <button type="button" aria-pressed={!unreadOnly && queueFilter === "all" && assignedUserFilter === "all" && conversationTypeFilter === "all"} onClick={() => { clearConversationFilters(); }}>Todas</button>
+                <button type="button" aria-pressed={conversationTypeFilter === "contacts" && !unreadOnly && queueFilter === "all"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); }}>Clientes</button>
+                <button type="button" aria-pressed={queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); setQueueFilter("assigned_waiting"); }}>Esperando</button>
+                <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas <span className={styles.unreadCount}>{unreadConversationCount}</span></button>
+                <button type="button" aria-pressed={conversationTypeFilter === "groups"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("groups"); }}>Grupos</button>
+              </nav>
+              {showAdvancedFilters ? (
+                <div className={styles.filtersPanel}>
+                  <nav className={styles.queueNav} aria-label="Filas adicionais">
+                    <button type="button" aria-pressed={assignedUserFilter === tenant?.userId} onClick={() => setAssignedUserFilter(assignedUserFilter === tenant?.userId ? "all" : (tenant?.userId || "all"))}>
+                      Minhas
+                    </button>
+                    {canViewTeamRecords ? (
+                      <button type="button" aria-pressed={queueFilter === "unassigned"} onClick={() => setQueueFilter(queueFilter === "unassigned" ? "all" : "unassigned")}>
+                        Sem atendente
+                      </button>
+                    ) : null}
+                    <button type="button" aria-pressed={queueFilter === "sla_breached"} onClick={() => setQueueFilter(queueFilter === "sla_breached" ? "all" : "sla_breached")}>
+                      Atrasadas
+                    </button>
+                    <button type="button" aria-pressed={waitingCustomerOnly} onClick={() => setWaitingCustomerOnly(!waitingCustomerOnly)}>
+                      Aguardando cliente
+                    </button>
+                    <button type="button" aria-pressed={statusFilter === "resolved"} onClick={() => setStatusFilter(statusFilter === "resolved" ? "all" : "resolved")}>
+                      Resolvidas
+                    </button>
+                  </nav>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <select
+                      aria-label="Canal de atendimento"
+                      value={channelFilter}
+                      onChange={(event) => setChannelFilter(event.target.value)}
+                      className="client-input h-8 w-full rounded-[7px] border px-2.5 text-xs font-medium outline-none"
+                    >
+                      <option value="all">Todos os canais</option>
+                      {availableChannels.map((channel) => (
+                        <option key={channel} value={channel}>
+                          {formatChannelLabel(channel)}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Filtrar por número conectado"
+                      value={channelInstanceFilter}
+                      onChange={(event) => setChannelInstanceFilter(event.target.value)}
+                      className="client-input h-8 w-full rounded-[7px] border px-2.5 text-xs font-medium outline-none"
+                    >
+                      <option value="all">Todos os números</option>
+                      {availableChannelInstances.map((channel) => (
+                        <option key={channel.id} value={channel.id}>{channel.label}</option>
+                      ))}
+                    </select>
+
+                    {canViewTeamRecords ? (
+                      <select
+                        aria-label="Filtrar por responsável"
+                        value={assignedUserFilter}
+                        onChange={(event) => setAssignedUserFilter(event.target.value)}
+                        className="client-input h-8 w-full rounded-[7px] border px-2.5 text-xs font-medium outline-none"
+                      >
+                        <option value="all">Toda a equipe</option>
+                        {availableAssignees.map((assignee) => (
+                          <option key={assignee.userId} value={assignee.userId}>
+                            {assignee.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+
+                    <select
+                      aria-label="Filtrar por temperatura"
+                      value={temperatureFilter}
+                      onChange={(event) => setTemperatureFilter(event.target.value)}
+                      className="client-input h-8 w-full rounded-[7px] border px-2.5 text-xs font-medium outline-none"
+                    >
+                      <option value="all">Qualquer temperatura</option>
+                      <option value="hot">Quentes</option>
+                      <option value="warm">Mornos</option>
+                      <option value="cold">Frios</option>
+                    </select>
+                  </div>
+
+                  {activeFilterCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={clearConversationFilters}
+                      className="justify-self-start text-xs font-semibold text-[var(--cliente-danger)] hover:underline"
+                    >
+                      Limpar filtros ativos ({activeFilterCount})
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {channelsState === "error" ? <p role="status" className="text-xs">Não foi possível verificar os canais. <button type="button" className="underline" onClick={() => void loadTenantChannels()}>Tentar novamente</button></p> : null}
+              {channelsState === "ready" && !connectedInboxChannels.length ? <button type="button" className={styles.secondaryButton} onClick={openConnectDialog}>Conectar canal de atendimento</button> : null}
+            </div>
+          </div>
+          <div className="flex-1 overflow-x-hidden overflow-y-auto max-xl:pb-24">
+            {loadingChats ? (
+              <div className="space-y-1 p-2.5" role="status" aria-label="Carregando conversas">
+                {Array.from({ length: 7 }, (_, index) => (
+                  <div key={index} className="flex min-h-[76px] items-center gap-3 rounded-2xl px-2.5 py-3">
+                    <div className="h-11 w-11 shrink-0 animate-pulse rounded-full bg-[var(--cliente-surface-muted)]" />
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="h-3.5 w-2/5 animate-pulse rounded bg-[var(--cliente-surface-muted)]" />
+                        <div className="h-3 w-10 animate-pulse rounded bg-[var(--cliente-surface-muted)]" />
+                      </div>
+                      <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--cliente-surface-muted)]" />
+                    </div>
+                  </div>
+                ))}
+                <span className="sr-only">Carregando conversas</span>
+              </div>
+            ) : filteredChats.length === 0 ? (
+              <div className="p-2">
+                <EmptyState
+                  title={leadIdFromQuery ? "Este cliente ainda nao tem conversa" : "Nenhuma conversa encontrada"}
+                  description={leadIdFromQuery
+                    ? "Envie a primeira mensagem por um WhatsApp conectado e continue todo o atendimento dentro da Altum."
+                    : "Ajuste os filtros ou aguarde novas entradas nos canais conectados."}
+                  action={leadIdFromQuery && canOperate ? (
+                    <form onSubmit={handleStartLeadConversation} className="mx-auto max-w-md space-y-2 text-left">
+                      <label className="block">
+                        <span className="mb-1 block text-xs font-bold text-[var(--cliente-card-text-soft)]">Enviar usando</span>
+                        <select value={outboundChannelId} onChange={(event) => setOutboundChannelId(event.target.value)} className="client-input w-full rounded-xl border px-3 py-2.5 text-sm font-semibold outline-none" disabled={sending || availableOutboundWhatsApps.length <= 1}>
+                          {availableOutboundWhatsApps.length === 0 ? <option value="">Nenhum WhatsApp disponível</option> : null}
+                          {availableOutboundWhatsApps.map((channel) => (
+                            <option key={channel.id} value={channel.id}>{[channel.displayName || "WhatsApp", channel.phoneNumber, channel.ownerUserName].filter(Boolean).join(" · ")}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          value={messageText}
+                          onChange={(event) => setMessageText(event.target.value)}
+                          placeholder="Escreva a primeira mensagem"
+                          className="client-input min-w-0 flex-1 rounded-xl border px-3 py-2.5 text-sm outline-none"
+                          disabled={sending || !outboundChannelId}
+                          autoFocus
+                        />
+                        <button
+                          type="submit"
+                          disabled={sending || !messageText.trim() || !outboundChannelId}
+                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-2.5 text-sm font-bold text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
+                        >
+                          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                          Iniciar conversa
+                        </button>
+                      </div>
+                    </form>
+                  ) : undefined}
+                />
+              </div>
+            ) : (
+              filteredChats.map((chat) => (
+                <div key={chat.id} className="inbox-conversation-row relative">
+                  {selectionMode ? (
+                    <input
+                      type="checkbox"
+                      aria-label={`Selecionar conversa de ${chat.contactName || chat.contactPhone || "contato"}`}
+                      checked={selectedChatIds.includes(chat.id)}
+                      onChange={() => toggleChatSelection(chat.id)}
+                      className="absolute left-3 top-1/2 z-10 h-5 w-5 -translate-y-1/2 accent-[#00a884]"
+                    />
+                  ) : null}
+                  <div className={selectionMode ? "pl-9" : ""}>
+                    <ConversationListItem
+                      chat={chat}
+                      active={chat.id === selectedChatId}
+                      onSelect={() => selectionMode ? toggleChatSelection(chat.id) : setSelectedChatId(chat.id)}
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+            {!loadingChats && chatHasMore && chatNextCursor ? (
+              <div className="p-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => void loadChats({ append: true, cursor: chatNextCursor })}
+                  disabled={loadingMoreChats}
+                  className="inline-flex min-h-9 items-center gap-2 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 text-xs font-medium text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-60"
+                >
+                  {loadingMoreChats ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  {loadingMoreChats
+                    ? "Buscando..."
+                    : deferredSearch.trim() || activeFilterCount
+                      ? "Buscar em mais conversas"
+                      : "Carregar mais conversas"}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </PanelCard>
+
+        {!selectedChatId ? <div className={`${styles.emptyThread} ${styles.desktopEmpty}`}><MessageSquare className="h-10 w-10 text-[var(--cliente-primary)]" /><h2>Seu atendimento começa aqui</h2><p>Selecione uma conversa para responder e acompanhar o cliente.</p><div className={styles.contextActions}><button type="button" className={styles.primaryButton} onClick={openConnectDialog}>Conectar canal</button><Link href="/cliente/painel/crm" className={styles.secondaryButton}>Buscar cliente</Link></div></div> : null}
+        <PanelCard className={cn(
+          "inbox-thread-shell min-h-0 min-w-0 flex-col overflow-hidden max-xl:rounded-none max-xl:border-0 max-xl:shadow-none xl:flex",
+          activeChat?.channel === "instagram" && channelStyles.instagramThread,
+          selectedChatId ? "flex h-[100dvh] max-h-[100dvh] xl:h-full xl:max-h-none" : "hidden"
+        )}>
+          {(error || conversationLoadError) && selectedChatId ? (
+            <div role="alert" className="inbox-notice inbox-notice-danger flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <p className="min-w-0 flex-1">{error || conversationLoadError}</p>
+              <button type="button" disabled={loadingDetail || loadingMessages} onClick={() => {
+                setError(null);
+                setConversationLoadError(null);
+                void loadSelectedChat(selectedChatId);
+              }} className="min-h-10 shrink-0 rounded-lg border px-2 font-semibold disabled:opacity-50">Atualizar conversa</button>
+            </div>
+          ) : null}
+          <div className="inbox-thread-header inbox-chat-header max-h-[45%] shrink-0 overflow-y-auto border-b border-[var(--cliente-border)] p-2.5 pt-[calc(env(safe-area-inset-top)+0.625rem)] sm:p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-2 sm:basis-56 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSelectedChatId(null)}
+                  className="inbox-thread-back-button inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)] xl:hidden"
+                  aria-label="Voltar para conversas"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                </button>
+                <ContactAvatar
+                  name={activeChat?.contactName}
+                  phone={activeChat?.contactPhone}
+                  photoUrl={activeChat?.contactPhotoUrl}
+                  size="md"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2 sm:flex-wrap">
+                    <h3 className="truncate text-[15px] font-semibold tracking-normal text-[var(--cliente-card-text)] sm:text-lg">
+                      {whatsAppConversationName(activeChat || {})}
+                    </h3>
+                    <span className="hidden sm:inline-flex">
+                      <ConversationChannelBadge channel={activeChat?.channel} label={activeChat?.channelDisplayName || formatChannelLabel(activeChat?.channel)} />
+                    </span>
+                    {getChannelAccessBadge(activeChat).label !== formatChannelLabel(activeChat?.channel) ? <span className="hidden sm:inline-flex">
+                      <StateBadge {...getChannelAccessBadge(activeChat)} />
+                    </span> : null}
+                    {activeChat?.channelPhoneNumber ? <span className="hidden text-xs font-semibold text-[var(--cliente-card-text-soft)] sm:inline">{activeChat.channelPhoneNumber}</span> : null}
+                    <span className="hidden sm:inline-flex">
+                      <StateBadge label={activeResponseState.label} tone={activeResponseState.tone} />
+                    </span>
+                    {activeChat?.aiState?.humanOwnerUserId ? (
+                      <span className="hidden sm:inline-flex">
+                        <StateBadge label="Humano no controle" tone="warning" />
+                      </span>
+                    ) : aiPaused ? (
+                      <span className="hidden sm:inline-flex">
+                        <StateBadge label="IA pausada" tone="warning" />
+                      </span>
+                    ) : !activeChat?.isGroup ? (
+                      <span className="hidden sm:inline-flex">
+                        <StateBadge label="IA respondendo" tone="ai" />
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-xs text-[#667781] sm:mt-1 sm:gap-2 sm:text-[var(--cliente-card-text-soft)]">
+                    <span className="hidden sm:inline">
+                      <span className="hidden sm:inline">Responsavel: </span>{activeChat?.assignedUserName || activeChat?.ownerName || "Sem atribuicao"}
+                    </span>
+                    <span className="hidden sm:inline">|</span>
+                    <span className="hidden sm:inline">{formatQueueStatusLabel(activeChat?.queueStatus)}</span>
+                    <span className="hidden sm:inline">|</span>
+                    <span className="hidden sm:inline">{activeSla.label}</span>
+                    <span className="hidden sm:inline">|</span>
+                    <span className="min-w-0 sm:hidden"><ConversationChannelBadge channel={activeChat?.channel} /></span>
+                    <span className="hidden truncate sm:inline">Ultima atividade {formatRelative(activeChat?.lastMessageTime)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 sm:flex-wrap sm:gap-2`}>
+                {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
+                {canManageQueue && selectedChatId ? <button type="button" className={`${styles.secondaryButton} hidden sm:inline-flex`} onClick={() => setShowDetailsDrawer(true)}>Transferir</button> : null}
+                {canOperate && !activeChat?.aiState?.humanOwnerUserId ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleTakeover()}
+                    disabled={!selectedChat || updatingAi}
+                    data-v4-solid
+                    className="inbox-thread-takeover inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] bg-[var(--cliente-whatsapp)] px-3 text-xs font-semibold text-white hover:brightness-95 disabled:opacity-55"
+                    aria-label="Assumir esta conversa"
+                    title="Assumir esta conversa e pausar respostas automaticas aqui"
+                  >
+                    {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserRound className="h-3.5 w-3.5" />}
+                    <span>Assumir</span>
+                  </button>
+                ) : canOperate && !activeChat?.isGroup ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleAi()}
+                    disabled={!selectedChat || updatingAi}
+                    className="inbox-thread-takeover inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-card-text)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-55"
+                    title={aiPaused ? "Devolver atendimento automatico para a IA" : "Pausar a IA nesta conversa"}
+                  >
+                    {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bot className="h-3.5 w-3.5 text-[var(--cliente-ai)]" />}
+                    <span className="hidden sm:inline">{aiPaused ? "Reativar IA" : "Pausar IA"}</span>
+                  </button>
+                ) : null}
+                {activeCallHref && hasModule("calls") ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateCallTask()}
+                    disabled={savingLeadTask || !canOperate}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-emerald-300/20 bg-emerald-500/10 text-emerald-700 transition hover:bg-emerald-500/16 disabled:opacity-60 sm:w-auto sm:px-3 sm:py-2.5"
+                    aria-label="Ligar"
+                  >
+                    {savingLeadTask ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PhoneCall className="h-3.5 w-3.5" />}
+                    <span className="hidden sm:inline">Ligar</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setShowDetailsDrawer(true)}
+                  disabled={!showContextPanel}
+                  className="inbox-thread-details-button inline-flex h-10 w-10 items-center justify-center gap-2 rounded-full border border-transparent bg-transparent text-[#54656f] transition hover:bg-black/5 disabled:opacity-50 sm:w-auto sm:border-[var(--cliente-border)] sm:bg-[var(--cliente-surface-muted)] sm:px-3 sm:text-xs sm:font-semibold sm:text-[var(--cliente-card-text-muted)] sm:hover:bg-[var(--cliente-panel-soft)] 2xl:hidden"
+                  aria-label="Abrir opcoes da conversa"
+                >
+                  <MoreVertical className="h-5 w-5 sm:hidden" />
+                  <SlidersHorizontal className="hidden h-3.5 w-3.5 sm:block" />
+                  <span className="hidden sm:inline">Ver cliente</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshSelected(true, true)}
+                  className="hidden items-center gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] sm:inline-flex"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Atualizar
+                </button>
+                {canOperate && selectedChatId && allowAdvanced ? (
+                  <button
+                    type="button"
+                    onClick={() => void deleteChats([selectedChatId])}
+                    disabled={deletingChats}
+                    className="hidden h-10 w-10 items-center justify-center rounded-full border border-rose-200 bg-rose-50 text-rose-600 transition hover:bg-rose-100 disabled:opacity-60 sm:inline-flex"
+                    aria-label="Apagar conversa"
+                    title="Apagar conversa definitivamente"
+                  >
+                    {deletingChats ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {activeLead ? (
+              <div className="mt-2 sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDetailsDrawer(true)}
+                  disabled={!showContextPanel}
+                  className="flex min-h-11 w-full items-center gap-2 rounded-[14px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_16%,var(--cliente-border))] bg-[var(--cliente-panel-soft)] px-3 text-left disabled:opacity-55"
+                  aria-label="Abrir ficha do cliente"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-primary)]">Cliente vinculado</span>
+                    <span className="mt-0.5 block truncate text-sm font-black text-[var(--cliente-card-text)]">{activeLead.nome || activeChat?.contactName || "Contato em conversa"}</span>
+                  </span>
+                  <StateBadge label={formatTemperature(activeLead.aiCommercialTemperature)} tone={getTemperatureTone(activeLead.aiCommercialTemperature)} />
+                  <ArrowRight className="h-4 w-4 shrink-0 text-[var(--cliente-card-text-soft)]" />
+                </button>
+              </div>
+            ) : null}
+
+            {activeLead ? (
+              <details className="mt-2 hidden">
+                <summary className="cursor-pointer py-1 text-xs font-semibold text-[var(--cliente-card-text-muted)]">Contexto comercial</summary>
+                <div className="max-h-[30vh] overflow-y-auto py-2">
+                  <p className="mb-2 truncate text-xs text-[var(--cliente-card-text-soft)]">
+                    Empresa: {detail?.company?.name || tenant?.tenantName || "Cliente"}
+                    {detail?.company?.niche ? ` / ${detail.company.niche}` : ""}
+                  </p>
+              <div className="grid min-w-0 grid-cols-1 gap-2 lg:grid-cols-3">
+                <div className="rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-primary)_16%,var(--cliente-border))] bg-[var(--cliente-panel-soft)] px-3 py-3">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-primary)]">Origem</p>
+                  <p className="mt-1 truncate text-sm font-black text-[var(--cliente-card-text)]">{activeAttribution.campaign}</p>
+                  <p className="mt-1 truncate text-xs text-[var(--cliente-card-text-soft)]">{activeAttribution.source}</p>
+                </div>
+                <div className="rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-ai)_16%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] px-3 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-ai)]">Proxima acao</p>
+                    <StateBadge label={formatTemperature(activeLead.aiCommercialTemperature)} tone={getTemperatureTone(activeLead.aiCommercialTemperature)} />
+                  </div>
+                  <p className="mt-1 truncate text-sm font-black text-[var(--cliente-card-text)]">{formatAiAction(activeLead.aiNextAction)}</p>
+                  <p className="mt-1 truncate text-xs text-[var(--cliente-card-text-soft)]">{activeLead.aiResponseGoal || "sem objetivo da IA"}</p>
+                </div>
+                <div className="rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-success)_16%,var(--cliente-border))] bg-[var(--cliente-card)] px-3 py-3">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-success)]">Oferta provavel</p>
+                  <p className="mt-1 truncate text-sm font-black text-[var(--cliente-card-text)]">{activeLead.aiRecommendedOffer || "Ainda nao definida"}</p>
+                  <p className="mt-1 truncate text-xs text-[var(--cliente-card-text-soft)]">Use para responder sem perder o contexto comercial.</p>
+                </div>
+              </div>
+                </div>
+              </details>
+            ) : null}
+
+          </div>
+
+          {tenant?.tenantId && selectedChatId && selectedChatId === searchParams.get("chatId") && searchParams.get("messageId") ?
+            <ReferencedConversationMessage<MessageItem> key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
+              tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
+              renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} /></>} /> : null}
+          <div
+            ref={messagesScrollRef}
+            style={{ overflowAnchor: "none" }}
+            onScroll={readingPosition.onScroll}
+            onWheel={readingPosition.cancelRestore}
+            onTouchStart={readingPosition.cancelRestore}
+            className="inbox-thread-wall inbox-chat-wall min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 scroll-smooth sm:px-4 lg:px-5"
+          >
+            {readingPosition.restoring ? <button type="button" onClick={readingPosition.cancelRestore} className="mx-auto block rounded-full bg-white px-3 py-2 text-xs text-[#667781]">Retomando ponto de leitura · cancelar</button> : null}
+            {selectedChatId && !loadingMessages && hasOlderMessages ? (
+              <div className="flex justify-center pb-1">
+                <button
+                  type="button"
+                  onClick={() => void loadOlderMessages()}
+                  disabled={loadingOlderMessages}
+                  className="inline-flex min-h-9 items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-white/90 px-4 text-xs font-bold text-[var(--cliente-card-text-muted)] shadow-sm transition hover:bg-white disabled:opacity-60"
+                >
+                  {loadingOlderMessages ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  {loadingOlderMessages ? "Carregando historico" : "Carregar mensagens anteriores"}
+                </button>
+              </div>
+            ) : null}
+            {!selectedChatId ? (
+              <EmptyState
+                title="Selecione uma conversa"
+                description="Escolha um contato na lista para abrir o atendimento."
+              />
+            ) : loadingMessages && !messages.length ? (
+              <div className="py-10 text-center text-[#667781]">
+                <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="mx-auto mt-10 flex max-w-[16rem] flex-col items-center rounded-2xl bg-white/80 px-5 py-5 text-center shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]">
+                <MessageCircle className="h-6 w-6 text-[#667781]" />
+                <p className="mt-2 text-sm font-semibold text-[#111b21]">Sem mensagens</p>
+                <p className="mt-1 text-xs leading-5 text-[#667781]">O historico desta conversa ainda nao apareceu aqui.</p>
+              </div>
+            ) : (
+              messages.map((message) => {
+                const replied = message.replyToId ? messages.find((item) => item.id === message.replyToId) || null : message.instagramContext?.messageId ? messages.find((item) => item.metaMessageId === message.instagramContext?.messageId) || null : null;
+                return (
+                  <div key={message.id} data-message-id={message.id}>
+                  <MessageBubble
+                    message={message}
+                    chatId={selectedChatId || ""}
+                    channel={activeChat?.channel}
+                    latestOutgoing={message.id === latestOutgoingMessageId}
+                    replied={replied}
+                    canOperate={canOperate}
+                    onReply={() => setReplyTo(message)}
+                    onCopy={() => void handleCopyMessage(message)}
+                    onReact={(emoji) => void handleReactToMessage(message.id, emoji)}
+                    onRetryOutbound={(confirmed) => void handleRetryOutbound(message, confirmed)}
+                    retrying={retryingOutboundJobId === message.outboundJobId}
+                  />
+                  </div>
+                );
+              })
+            )}
+            <div ref={messagesEndRef} className="h-1" />
+          </div>
+
+          {tenant?.tenantId && selectedChatId && postSaleTaskId && composerMode === "message" &&
+            !whatsappWindowClosed && !replyTo && !mediaFiles.length ? (
+              <PostSaleDraft key={JSON.stringify([arrivalScope, postSaleTaskId])}
+                tenantId={tenant.tenantId} chatId={selectedChatId} taskId={postSaleTaskId}
+                disabled={!canOperate || isOffline || sending || sendingMedia || Boolean(messageText.trim())}
+                onUse={setMessageText} />
+            ) : null}
+          {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" ? <aside className={styles.suggestion} aria-label="Sugestão da Altum"><div><strong><Bot size={15} /> Sugestão da Altum</strong><button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia || Boolean(messageText.trim()) || Boolean(mediaFiles.length)} onClick={() => setMessageText(current => current.trim() ? current : suggestedMessage)}>Usar rascunho</button></div><p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span></aside> : null}
+          {selectedChatId ? <div className={styles.composerTabs} role="group" aria-label="Tipo de composição"><button type="button" aria-pressed={composerMode === "message"} onClick={() => setComposerMode("message")}>Mensagem</button><button type="button" aria-pressed={composerMode === "note"} onClick={() => setComposerMode("note")}>Nota interna</button></div> : null}
+          {composerMode === "note" ? <form onSubmit={event => void handleCreateInternalNote(event)} className={styles.noteComposer}><p className={`${styles.hint} mb-2`}>Visível apenas para sua equipe. Não será enviada ao cliente.</p><textarea aria-label="Nota interna" value={internalNoteText} onChange={event => setInternalNoteText(event.target.value)} placeholder="Registrar contexto para a equipe…" disabled={!canOperate || savingNote} /><button type="submit" className={`${styles.primaryButton} mt-2`} disabled={!canOperate || savingNote || !internalNoteText.trim()}>{savingNote ? "Salvando…" : "Salvar nota interna"}</button></form> : <form
+            onSubmit={(event) => (whatsappWindowClosed ? void handleSendTemplate(event) : handleComposerSubmit(event))}
+            className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-2.5 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4"
+          >
+            {newMessageNotice.scope === arrivalScope && newMessageNotice.ids.length > 0 ? (
+              <div className="mb-2 flex justify-center" aria-live="polite">
+                <button type="button" onClick={() => {
+                  readingPosition.followLatest();
+                  setNewMessageNotice({ scope: arrivalScope, ids: [] });
+                }} className="min-h-9 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 text-xs font-semibold text-[var(--cliente-primary)] shadow-sm">
+                  {newMessageNotice.ids.length === 1 ? "1 nova mensagem" : `${newMessageNotice.ids.length} novas mensagens`} · Ir para o fim
+                </button>
+              </div>
+            ) : null}
+            {isOffline ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">Sem conexao. As conversas serao atualizadas quando a rede voltar. Nenhuma mensagem sera enviada automaticamente.</p> : null}
+            {draftPersistenceFailed ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">O navegador nao conseguiu salvar o rascunho. Nao feche esta pagina antes de enviar.</p> : null}
+            {whatsappWindowClosed ? (
+              <>
+              <div className="flex items-center gap-2 sm:hidden">
+                <div className="min-w-0 flex-1 rounded-[22px] bg-white px-4 py-2.5 text-sm text-[#54656f]">
+                  <p className="truncate font-semibold text-[#111b21]">Janela de 24h fechada</p>
+                  <p className="truncate text-xs">Use um follow-up aprovado para chamar o contato.</p>
+                </div>
+                <button
+                  type="submit"
+                  disabled={!selectedChatId || sendingTemplate || !templateName.trim() || !canOperate}
+                  className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
+                  aria-label="Enviar follow-up"
+                >
+                  {sendingTemplate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                </button>
+              </div>
+              <div className="hidden rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_28%,transparent)] bg-[color:color-mix(in_srgb,var(--cliente-warning)_14%,transparent)] p-3 text-[var(--cliente-card-text)] sm:block">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Enviar follow-up aprovado</p>
+                    <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-muted)]">
+                      A janela de 24h fechou. Para chamar o contato agora, envie um template aprovado na Meta.
+                    </p>
+                  </div>
+                  <a
+                    href="https://business.facebook.com/wa/manage/message-templates/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center rounded-full border border-[color:color-mix(in_srgb,var(--cliente-warning)_28%,transparent)] bg-[color:color-mix(in_srgb,var(--cliente-warning)_14%,transparent)] px-2.5 py-1 text-xs font-semibold text-[var(--cliente-warning)] transition hover:brightness-95"
+                  >
+                    Gerenciar templates
+                  </a>
+                </div>
+
+                <div className="mt-3 grid gap-2 lg:grid-cols-[minmax(180px,1fr)_92px_minmax(180px,1fr)_auto]">
+                  <label className="min-w-0">
+                    <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
+                      Template
+                    </span>
+                    <input
+                      value={templateName}
+                      onChange={(event) => setTemplateName(event.target.value)}
+                      placeholder="Ex: follow_up_geral"
+                      className="client-input w-full rounded-xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_22%,transparent)] px-3 py-2 text-sm outline-none focus:border-[color:color-mix(in_srgb,var(--cliente-warning)_42%,transparent)]"
+                      disabled={sendingTemplate || !canOperate}
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
+                      Idioma
+                    </span>
+                    <input
+                      value={templateLanguage}
+                      onChange={(event) => setTemplateLanguage(event.target.value)}
+                      placeholder="pt_BR"
+                      className="client-input w-full rounded-xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_22%,transparent)] px-3 py-2 text-sm outline-none focus:border-[color:color-mix(in_srgb,var(--cliente-warning)_42%,transparent)]"
+                      disabled={sendingTemplate || !canOperate}
+                    />
+                  </label>
+                  <label className="min-w-0">
+                    <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
+                      Variaveis, se tiver
+                    </span>
+                    <input
+                      value={templateParamsText}
+                      onChange={(event) => setTemplateParamsText(event.target.value)}
+                      placeholder="Ex: Savio, proposta"
+                      className="client-input w-full rounded-xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_22%,transparent)] px-3 py-2 text-sm outline-none focus:border-[color:color-mix(in_srgb,var(--cliente-warning)_42%,transparent)]"
+                      disabled={sendingTemplate || !canOperate}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={!selectedChatId || sendingTemplate || !templateName.trim() || !canOperate}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-2 text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 lg:self-end"
+                  >
+                    {sendingTemplate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                    Enviar follow-up
+                  </button>
+                </div>
+              </div>
+              </>
+            ) : (
+              <div className="relative">
+                {emojiOpen ? (
+                  <div className="absolute bottom-[calc(100%+0.5rem)] left-0 z-30 overflow-hidden rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-hard)]">
+                    <EmojiPicker
+                      onEmojiClick={(emoji) => appendEmoji(emoji.emoji)}
+                      lazyLoadEmojis
+                      searchPlaceHolder="Buscar emoji"
+                      width="min(360px, calc(100vw - 1.25rem))"
+                      height={360}
+                    />
+                  </div>
+                ) : null}
+
+                {replyTo ? (
+                  <div className="mb-2 flex items-start gap-3 rounded-3xl border border-[#b7e4d4] bg-[#e7fce3] px-3 py-2 text-[#111b21] shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
+                    <div className="min-w-0 flex-1 border-l-4 border-[#25D366] pl-3">
+                      <p className="text-xs font-black text-[#128C7E]">Respondendo {getMessageActorLabel(replyTo)}</p>
+                      <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-[#54656f]">{getReplyPreviewLabel(replyTo)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReplyTo(null)}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#54656f] transition hover:bg-white/60"
+                      aria-label="Cancelar resposta"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                ) : null}
+
+                {mediaFiles.length ? (
+                  <div className="mb-2 flex max-h-36 gap-2 overflow-x-auto rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
+                    {mediaFiles.map((media, index) => (
+                      <div key={media.id} className="relative flex w-24 shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--cliente-surface-muted)] p-1.5 text-[var(--cliente-card-text-muted)]">
+                        <div className="flex h-16 items-center justify-center overflow-hidden rounded-xl bg-[var(--cliente-card)]">
+                          {media.previewUrl && media.file.type.startsWith("image/") ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={media.previewUrl} alt="" className="h-full w-full object-cover" />
+                          ) : media.previewUrl && media.file.type.startsWith("video/") ? (
+                            <video src={media.previewUrl} className="h-full w-full object-cover" muted />
+                          ) : media.file.type.startsWith("audio/") ? <Mic className="h-5 w-5" /> : <FileText className="h-5 w-5" />}
+                        </div>
+                        <p className="mt-1 truncate text-[10px] font-medium">{media.file.name}</p>
+                        {sendingMedia && index === 0 && mediaUploadProgress > 0 ? <p className="text-[10px] text-[var(--cliente-success)]">Enviando {mediaUploadProgress}%</p> : null}
+                        <button type="button" onClick={() => removeMediaSelection(media.id)} disabled={sendingMedia} className="absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-white disabled:opacity-50" aria-label={`Remover ${media.file.name}`}>
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sendingMedia || mediaFiles.length >= 10} className="flex h-[86px] w-16 shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--cliente-border-strong)] text-[var(--cliente-primary)] disabled:opacity-50" aria-label="Adicionar mais arquivos">
+                      <ImagePlus className="h-5 w-5" />
+                      <span className="mt-1 text-[10px] font-semibold">Adicionar</span>
+                    </button>
+                  </div>
+                ) : null}
+
+                {mediaContextChanged && !sendingMedia ? (
+                  <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-muted)]">
+                    Ao repetir o arquivo, manteremos a legenda e a mensagem respondida originais. O texto novo fica no rascunho.
+                  </p>
+                ) : null}
+
+                {recordingAudio || requestingMicrophone ? (
+                  <div className="mb-2 flex items-center justify-between gap-3 rounded-full bg-[#fee2e2] px-3 py-2 text-sm text-[#7f1d1d]">
+                    <span className="inline-flex items-center gap-2 font-semibold">
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" />
+                      {requestingMicrophone ? "Aguardando microfone" : "Gravando audio"}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={cancelAudioRecording}
+                        className="rounded-full px-3 py-1.5 text-xs font-semibold transition hover:bg-white/60"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopAudioRecording}
+                        disabled={requestingMicrophone}
+                        className="rounded-full bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-500"
+                      >
+                        Concluir
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+              <div className="inbox-compose-row flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEmojiOpen((current) => !current)}
+                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || !canOperate}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
+                  aria-label="Adicionar emoji"
+                >
+                  <SmilePlus className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate || !canSendMediaInChat}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
+                  aria-label="Anexar arquivo"
+                  title={canSendMediaInChat ? "Anexar arquivo" : "Midia disponivel apenas dentro da janela WhatsApp"}
+                >
+                  <Paperclip className="h-5 w-5" />
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*,video/*,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
+                  className="hidden"
+                  onChange={(event) => handleFilesSelected(event.target.files)}
+                />
+                <textarea
+                  ref={messageInputRef}
+                  value={messageText}
+                  onChange={(event) => setMessageText(event.target.value)}
+                  placeholder={mediaFiles.length ? "Legenda para o primeiro arquivo" : canOperate ? "Mensagem" : "Sem permissao para responder"}
+                  rows={1}
+                  className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[#25D366]"
+                  disabled={!selectedChatId || sending || sendingMedia || !canOperate}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      event.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                />
+                {!messageText.trim() && !mediaFiles.length ? (
+                  <button
+                    type="button"
+                    onClick={recordingAudio ? stopAudioRecording : () => void startAudioRecording()}
+                    disabled={!selectedChatId || sending || sendingMedia || requestingMicrophone || !canOperate || !canSendMediaInChat}
+                    className="inbox-channel-record inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
+                    aria-label={recordingAudio ? "Concluir audio" : "Gravar audio"}
+                    title={canSendMediaInChat ? "Gravar audio" : "Audio disponivel apenas dentro da janela WhatsApp"}
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+                ) : null}
+                <button
+                  type="submit"
+                  disabled={!selectedChatId || sending || sendingMedia || (!messageText.trim() && !mediaFiles.length) || !canOperate}
+                  className={cn(
+                    "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
+                    !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"
+                  )}
+                  aria-label="Enviar mensagem"
+                >
+                  {sending || sendingMedia ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                  <span className="hidden sm:inline">Enviar</span>
+                </button>
+              </div>
+              </div>
+            )}
+          </form>}
+        </PanelCard>
+
+        {showDesktopContextPanel && isWideContextViewport ? (
+          <div className={`${styles.contextDesktop} hidden h-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto`}>
+            {!showDetailsDrawer ? contextPanelContent : null}
+          </div>
+        ) : null}
+      </section>
+
+      {showDetailsDrawer ? (
+        <CustomerProfileDrawer
+          open={showDetailsDrawer}
+          onClose={() => setShowDetailsDrawer(false)}
+          title="Cliente e atendimento"
+          subtitle="Contexto e próximas ações da conversa"
+        >
+          {contextPanelContent}
+        </CustomerProfileDrawer>
+      ) : null}
     </div>
   );
 }

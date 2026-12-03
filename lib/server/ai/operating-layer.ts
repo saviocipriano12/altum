@@ -46,6 +46,10 @@ export const AI_AUTONOMY_LABELS: Record<AltumAiAutonomyMode, string> = {
   autonomous: "Autonomo",
 };
 
+export function canAutonomouslyAdvanceCommercialWorkflow(mode: AltumAiAutonomyMode) {
+  return mode === "autonomous";
+}
+
 export const AI_REASONING_LABELS: Record<AltumAiReasoningLevel, string> = {
   fast: "Rapido",
   balanced: "Equilibrado",
@@ -91,7 +95,10 @@ function normalizeProviders(value: unknown): AltumAiProvider[] {
 
 function normalizePositiveNumber(value: unknown, fallback: number, max: number) {
   const numeric = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numeric) || numeric <= 0) return fallback;
+  if (!Number.isFinite(numeric) || numeric < 0) return fallback;
+  // Zero is an explicit "unlimited" setting. Treating it as absent silently
+  // re-enabled the default cap and forced live conversations into contingency.
+  if (numeric === 0) return 0;
   return Math.min(max, Math.max(1, Math.round(numeric)));
 }
 
@@ -118,6 +125,8 @@ function isPremiumOpenAiModel(model: string) {
 
 export function normalizeTenantAiOperatingProfile(value: unknown): TenantAiOperatingProfile {
   const source = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const conversationModelOverride = normalizeModelOverride(source.conversationModelOverride);
+  const extractionModelOverride = normalizeModelOverride(source.extractionModelOverride);
 
   return {
     tier: normalizeEnum(source.tier, ["essential", "growth", "premium", "elite", "enterprise"], "growth"),
@@ -126,8 +135,8 @@ export function normalizeTenantAiOperatingProfile(value: unknown): TenantAiOpera
     responseStyle: normalizeEnum(source.responseStyle, ["concise", "consultative", "premium_sales", "closer"], "consultative"),
     allowPremiumModels: normalizeBoolean(source.allowPremiumModels, false),
     preferredProviders: normalizeProviders(source.preferredProviders),
-    conversationModelOverride: normalizeModelOverride(source.conversationModelOverride),
-    extractionModelOverride: normalizeModelOverride(source.extractionModelOverride),
+    ...(conversationModelOverride ? { conversationModelOverride } : {}),
+    ...(extractionModelOverride ? { extractionModelOverride } : {}),
     monthlyBudgetUsd: normalizePositiveNumber(source.monthlyBudgetUsd, 100, 100000),
     monthlyUsageCap: normalizePositiveNumber(source.monthlyUsageCap, 1500, 1000000),
   };

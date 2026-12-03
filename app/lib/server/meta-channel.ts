@@ -1,6 +1,7 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { decryptSecret } from "@/app/lib/server/secret-crypto";
 
-const VERSION = process.env.META_GRAPH_VERSION || "v21.0";
+const VERSION = process.env.META_GRAPH_VERSION?.trim() || "v21.0";
 
 export type MetaConversationChannelType = "instagram" | "messenger";
 export type MetaWebhookChannelType = MetaConversationChannelType | "meta_ads";
@@ -74,7 +75,7 @@ function normalizeMetaChannelDoc(id: string, data: ChannelDoc): MetaChannelConfi
   const tenantId = normalizeString(data.tenantId, 180);
   const type = normalizeType(data.type);
   const status = normalizeString(data.status || "active", 40).toLowerCase();
-  const accessToken = normalizeString(data.accessToken);
+  const accessToken = normalizeString(decryptSecret(data.accessToken));
   const metadata =
     data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)
       ? (data.metadata as Record<string, unknown>)
@@ -90,15 +91,19 @@ function normalizeMetaChannelDoc(id: string, data: ChannelDoc): MetaChannelConfi
     displayName: normalizeString(data.displayName, 160) || type,
     accessToken,
     appSecret:
-      normalizeString(data.appSecret, 400) ||
+      normalizeString(decryptSecret(data.appSecret), 400) ||
       normalizeString(metadata.appSecret, 400) ||
       undefined,
     verifyToken:
+      normalizeString((data as { verifyToken?: unknown }).verifyToken, 240) ||
       normalizeString(metadata.verifyToken, 240) ||
       normalizeString(metadata.webhookVerifyToken, 240) ||
       undefined,
-    externalAccountId: normalizeString(data.externalAccountId, 180) || undefined,
-    pageId: normalizeString(data.pageId, 180) || undefined,
+    externalAccountId:
+      normalizeString(data.externalAccountId, 180) ||
+      normalizeString(metadata.instagramBusinessId, 180) ||
+      undefined,
+    pageId: normalizeString(data.pageId, 180) || normalizeString(metadata.pageId, 180) || undefined,
     username: normalizeString(data.username, 180) || undefined,
   };
 }
@@ -107,7 +112,7 @@ function normalizeMetaWebhookChannelDoc(id: string, data: ChannelDoc): MetaWebho
   const tenantId = normalizeString(data.tenantId, 180);
   const type = normalizeWebhookType(data.type);
   const status = normalizeString(data.status || "active", 40).toLowerCase();
-  const accessToken = normalizeString(data.accessToken);
+  const accessToken = normalizeString(decryptSecret(data.accessToken));
   const metadata = normalizeMetadata(data.metadata);
 
   if (!tenantId || !type || status !== "active" || !accessToken) return null;
@@ -120,15 +125,19 @@ function normalizeMetaWebhookChannelDoc(id: string, data: ChannelDoc): MetaWebho
     displayName: normalizeString(data.displayName, 160) || type,
     accessToken,
     appSecret:
-      normalizeString(data.appSecret, 400) ||
+      normalizeString(decryptSecret(data.appSecret), 400) ||
       normalizeString(metadata.appSecret, 400) ||
       undefined,
     verifyToken:
+      normalizeString((data as { verifyToken?: unknown }).verifyToken, 240) ||
       normalizeString(metadata.verifyToken, 240) ||
       normalizeString(metadata.webhookVerifyToken, 240) ||
       undefined,
-    externalAccountId: normalizeString(data.externalAccountId, 180) || undefined,
-    pageId: normalizeString(data.pageId, 180) || undefined,
+    externalAccountId:
+      normalizeString(data.externalAccountId, 180) ||
+      normalizeString(metadata.instagramBusinessId, 180) ||
+      undefined,
+    pageId: normalizeString(data.pageId, 180) || normalizeString(metadata.pageId, 180) || undefined,
     username: normalizeString(data.username, 180) || undefined,
     metadata,
   };
@@ -158,6 +167,21 @@ async function queryChannelsByField(field: "externalAccountId" | "pageId", value
     .filter((item): item is MetaChannelConfig => Boolean(item));
 }
 
+async function queryChannelsByMetadataField(field: "instagramBusinessId" | "pageId", value: string) {
+  const normalized = normalizeString(value, 180);
+  if (!normalized) return [] as MetaChannelConfig[];
+
+  const snap = await adminDb
+    .collection("tenant_channels")
+    .where(`metadata.${field}`, "==", normalized)
+    .limit(10)
+    .get();
+
+  return snap.docs
+    .map((doc) => normalizeMetaChannelDoc(doc.id, doc.data() as ChannelDoc))
+    .filter((item): item is MetaChannelConfig => Boolean(item));
+}
+
 async function queryWebhookChannelsByField(field: "externalAccountId" | "pageId", value: string) {
   const normalized = normalizeString(value, 180);
   if (!normalized) return [] as MetaWebhookChannelConfig[];
@@ -165,6 +189,21 @@ async function queryWebhookChannelsByField(field: "externalAccountId" | "pageId"
   const snap = await adminDb
     .collection("tenant_channels")
     .where(field, "==", normalized)
+    .limit(10)
+    .get();
+
+  return snap.docs
+    .map((doc) => normalizeMetaWebhookChannelDoc(doc.id, doc.data() as ChannelDoc))
+    .filter((item): item is MetaWebhookChannelConfig => Boolean(item));
+}
+
+async function queryWebhookChannelsByMetadataField(field: "instagramBusinessId" | "pageId", value: string) {
+  const normalized = normalizeString(value, 180);
+  if (!normalized) return [] as MetaWebhookChannelConfig[];
+
+  const snap = await adminDb
+    .collection("tenant_channels")
+    .where(`metadata.${field}`, "==", normalized)
     .limit(10)
     .get();
 
@@ -183,12 +222,23 @@ export async function getMetaChannelByVerifyToken(verifyToken: string) {
 
   const snap = await adminDb
     .collection("tenant_channels")
+    .where("verifyToken", "==", normalized)
+    .limit(10)
+    .get();
+
+  const fromRoot = snap.docs
+    .map((doc) => normalizeMetaWebhookChannelDoc(doc.id, doc.data() as ChannelDoc))
+    .find((item): item is MetaWebhookChannelConfig => Boolean(item));
+  if (fromRoot) return fromRoot;
+
+  const legacySnap = await adminDb
+    .collection("tenant_channels")
     .where("metadata.verifyToken", "==", normalized)
     .limit(10)
     .get();
 
   return (
-    snap.docs
+    legacySnap.docs
       .map((doc) => normalizeMetaWebhookChannelDoc(doc.id, doc.data() as ChannelDoc))
       .find((item): item is MetaWebhookChannelConfig => Boolean(item)) || null
   );
@@ -204,6 +254,8 @@ export async function getMetaAdsChannelForLeadgen(input: {
   const candidates = [
     ...(await queryWebhookChannelsByField("pageId", entryId)),
     ...(await queryWebhookChannelsByField("externalAccountId", entryId)),
+    ...(await queryWebhookChannelsByMetadataField("pageId", entryId)),
+    ...(await queryWebhookChannelsByMetadataField("instagramBusinessId", entryId)),
   ].filter((item) => item.type === "meta_ads");
 
   const byPage = candidates.find((item) => item.pageId === entryId);
@@ -253,6 +305,8 @@ export async function getMetaChannelForTenant(
   const accountCandidates = dedupeChannels([
     ...(await queryChannelsByField("externalAccountId", options?.externalAccountId || "")),
     ...(await queryChannelsByField("pageId", options?.pageId || "")),
+    ...(await queryChannelsByMetadataField("instagramBusinessId", options?.externalAccountId || "")),
+    ...(await queryChannelsByMetadataField("pageId", options?.pageId || "")),
   ]);
 
   const preferredAccountMatch = accountCandidates.find(
@@ -285,6 +339,10 @@ export async function findMetaChannelForWebhook(input: {
     ...(await queryChannelsByField("pageId", input.recipientId || "")),
     ...(await queryChannelsByField("externalAccountId", input.entryId || "")),
     ...(await queryChannelsByField("pageId", input.entryId || "")),
+    ...(await queryChannelsByMetadataField("instagramBusinessId", input.recipientId || "")),
+    ...(await queryChannelsByMetadataField("pageId", input.recipientId || "")),
+    ...(await queryChannelsByMetadataField("instagramBusinessId", input.entryId || "")),
+    ...(await queryChannelsByMetadataField("pageId", input.entryId || "")),
   ]);
 
   if (candidates.length === 0) return null;
@@ -334,4 +392,78 @@ export async function sendMetaConversationText(input: {
   }
 
   return payload;
+}
+
+export async function sendMetaConversationMedia(input: {
+  channel: MetaChannelConfig;
+  recipientId: string;
+  mediaUrl: string;
+  mediaType: "image" | "video" | "document";
+}) {
+  const attachmentType = input.mediaType === "document" ? "file" : input.mediaType;
+  const response = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${input.channel.accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      recipient: { id: input.recipientId },
+      messaging_type: "RESPONSE",
+      message: {
+        attachment: {
+          type: attachmentType,
+          payload: { url: input.mediaUrl, is_reusable: true },
+        },
+      },
+    }),
+  });
+
+  const payload = await response.json();
+  if (!response.ok) {
+    const errMessage = payload?.error?.message || "Erro ao enviar midia pela API da Meta.";
+    throw new Error(errMessage);
+  }
+  return payload;
+}
+
+export async function fetchMetaConversationProfile(input: {
+  channel: MetaChannelConfig;
+  userId: string;
+}) {
+  const userId = normalizeString(input.userId, 180);
+  if (!userId) return null;
+
+  const fieldSets =
+    input.channel.type === "instagram"
+      ? ["name,username,profile_pic", "name,username", "username", "name"]
+      : ["first_name,last_name,profile_pic", "name,profile_pic"];
+
+  for (const fields of fieldSets) {
+    const url = new URL(`https://graph.facebook.com/${VERSION}/${encodeURIComponent(userId)}`);
+    url.searchParams.set("fields", fields);
+    const response = await fetch(url, { cache: "no-store", headers: { Authorization: `Bearer ${input.channel.accessToken}` }, signal: AbortSignal.timeout(5000) }).catch(() => null);
+    if (!response) continue;
+    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if ((payload.error as { code?: number } | undefined)?.code === 190) return null;
+    if (!response.ok) continue;
+
+    const firstName = normalizeString(payload.first_name, 120);
+    const lastName = normalizeString(payload.last_name, 120);
+    const name =
+      normalizeString(payload.name, 180) ||
+      [firstName, lastName].filter(Boolean).join(" ").trim();
+    const username = normalizeString(payload.username, 180);
+    const photoUrl = normalizeString(payload.profile_pic, 1200);
+
+    if (name || username) {
+      return {
+        name,
+        username,
+        photoUrl,
+      };
+    }
+  }
+
+  return null;
 }

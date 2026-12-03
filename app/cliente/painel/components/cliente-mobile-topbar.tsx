@@ -1,0 +1,80 @@
+"use client";
+
+import Link from "next/link";
+import { Menu, Search } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import {
+  isRouteMatch,
+  resolveActiveFamily,
+} from "@/app/cliente/painel/components/cliente-navigation";
+
+type Props = { onOpenMenu: () => void };
+
+export function ClienteMobileTopbar({ onOpenMenu }: Props) {
+  const pathname = usePathname() || "/cliente/painel";
+  const { hasCapability, hasModule } = useClienteTenant();
+
+  if (pathname.startsWith("/cliente/painel/inbox")) return null;
+
+  const activeFamily = resolveActiveFamily(pathname);
+  const subTabs = (activeFamily.subTabs || []).filter(
+    (tab) =>
+      (!tab.capability || hasCapability(tab.capability)) &&
+      (!tab.module || hasModule(tab.module))
+  );
+
+  return (
+    <header className="sticky inset-x-0 top-0 z-40 border-b border-[var(--cliente-border)] bg-[var(--cliente-panel-solid)]/95 pt-[env(safe-area-inset-top)] backdrop-blur-md lg:hidden">
+      <div className="flex h-12 items-center gap-2 px-3">
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+          aria-label="Abrir menu"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+
+        <p className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[var(--cliente-text)]">
+          {activeFamily.shortLabel || activeFamily.label}
+        </p>
+
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new Event("altum:cliente-command-open"))}
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+          aria-label="Buscar"
+        >
+          <Search className="h-4.5 w-4.5" />
+        </button>
+      </div>
+
+      {subTabs.length > 1 ? (
+        <nav
+          aria-label={`Visões de ${activeFamily.label}`}
+          className="flex gap-1 overflow-x-auto border-t border-[var(--cliente-border-subtle)] px-3 py-1.5 [scrollbar-width:none]"
+        >
+          {subTabs.map((tab) => {
+            const active = isRouteMatch(pathname, tab.href, tab.exact);
+            return (
+              <Link
+                key={tab.href}
+                href={tab.href}
+                prefetch
+                aria-current={active ? "page" : undefined}
+                className={`inline-flex min-h-[34px] items-center whitespace-nowrap rounded-[6px] px-2.5 text-xs transition ${
+                  active
+                    ? "bg-[var(--cliente-surface-muted)] font-semibold text-[var(--cliente-text)] shadow-[inset_0_0_0_1px_var(--cliente-border)]"
+                    : "font-medium text-[var(--cliente-text-soft)]"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            );
+          })}
+        </nav>
+      ) : null}
+    </header>
+  );
+}

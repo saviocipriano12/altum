@@ -1,11 +1,12 @@
 import { after, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { enqueueIncomingMessageJob, kickAiQueueNow, processAiJobNow, triggerAiQueueWorker } from "@/lib/server/ai/queue";
+import { enqueueIncomingMessageJob, processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
 import { runLeadAutomations } from "@/lib/server/automations";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 
 type Body = {
   token?: string;
@@ -24,6 +25,7 @@ async function getChat(chatId: string, token: string) {
 
   const data = chatSnap.data() as Record<string, unknown>;
   if (String(data.publicAccessToken || "") !== token.trim()) return null;
+  if (typeof data.tenantId !== "string" || !data.tenantId.trim()) return null;
 
   return { chatRef, data };
 }
@@ -68,11 +70,13 @@ export async function GET(
 
     const messagesSnap = await adminDb
       .collection("messages")
+      .where("tenantId", "==", chat.data.tenantId)
       .where("chatId", "==", chatId)
       .limit(120)
       .get();
 
     const items = messagesSnap.docs
+      .filter((doc) => doc.data().tenantId === chat.data.tenantId && doc.data().chatId === chatId)
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
         return {
@@ -100,6 +104,8 @@ export async function POST(
     const body = (await req.json()) as Body;
     const token = clean(body.token, 240);
     const text = clean(body.text, 4000);
+
+    await assertPublicRateLimit(req, { scope: "public_chat_message", subject: `${chatId}:${token}`, limit: 30, windowMs: 10 * 60 * 1000 });
 
     if (!token) {
       return NextResponse.json({ error: "Token obrigatorio." }, { status: 400 });
@@ -176,6 +182,7 @@ export async function POST(
       await runLeadAutomations({
         tenantId,
         trigger: "message_received",
+        sourceMessageId: messageRef.id,
         leadId,
         chatId,
         channel: "site_chat",
@@ -192,17 +199,16 @@ export async function POST(
       source: "site_chat_widget",
       dedupeKey: `${tenantId}_${messageRef.id}`,
     });
-    await processAiJobNow(queue.jobId);
-    await kickAiQueueNow({ limit: 8, drain: true, maxBatches: 6, timeoutMs: 18000 });
     triggerAiQueueWorker({ limit: 8, drain: true });
     after(async () => {
-      await processAiJobNow(queue.jobId);
-      await kickAiQueueNow({ limit: 8, drain: true, maxBatches: 6, timeoutMs: 18000 });
-      triggerAiQueueWorker({ limit: 8, drain: true });
+      await processAiJobAfterSettle(queue.jobId, { source: "site_chat_widget" });
     });
 
     return NextResponse.json({ ok: true, chatId });
   } catch (error) {
+    if (error instanceof PublicRateLimitError) {
+      return NextResponse.json({ error: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });
+    }
     console.error("Erro ao criar mensagem publica:", error);
     return NextResponse.json({ error: "Falha ao enviar mensagem." }, { status: 500 });
   }

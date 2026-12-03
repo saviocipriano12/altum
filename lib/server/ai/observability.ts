@@ -386,10 +386,29 @@ export function classifyAiQueueError(error: unknown): AiErrorClassification {
   const normalized = message.toLowerCase();
 
   if (
+    normalized.includes("instagram_manage_messages") ||
+    normalized.includes("advanced access") ||
+    normalized.includes("recipient user does not have role on app") ||
+    normalized.includes("permissão") ||
+    normalized.includes("permissao")
+  ) {
+    return {
+      errorCode: "auth_invalid",
+      reasonCode: "meta_permission_denied",
+      message: message || "Meta bloqueou a resposta automatica por permissao do app.",
+    };
+  }
+
+  if (
     normalized.includes("unauthorized") ||
     normalized.includes("forbidden") ||
     normalized.includes("authentication") ||
     normalized.includes("auth") ||
+    normalized.includes("token has expired") ||
+    normalized.includes("oauth exception") ||
+    normalized.includes("oauthexception") ||
+    normalized.includes("code\":190") ||
+    normalized.includes("code: 190") ||
     normalized.includes("invalid api key") ||
     normalized.includes("api key")
   ) {
@@ -548,7 +567,7 @@ export async function upsertAiOperationalAlert(input: {
   reasonCode?: string;
   scope?: string;
   source?: string;
-}) {
+}, transaction?: FirebaseFirestore.Transaction) {
   const tenantId = sanitizeText(input.tenantId, 140);
   if (!tenantId) return null;
 
@@ -557,7 +576,7 @@ export async function upsertAiOperationalAlert(input: {
   const docId = sanitizeDocId(`ops_${tenantId}_${type}_${scope}`);
   const ref = adminDb.collection("ai_internal_notifications").doc(docId);
 
-  await adminDb.runTransaction(async (tx) => {
+  const apply = async (tx: FirebaseFirestore.Transaction) => {
     const snap = await tx.get(ref);
     const existing = snap.exists ? (snap.data() as Record<string, unknown>) : null;
     const occurrences = typeof existing?.occurrences === "number" ? existing.occurrences : 0;
@@ -590,7 +609,9 @@ export async function upsertAiOperationalAlert(input: {
       },
       { merge: true }
     );
-  });
+  };
+  if (transaction) await apply(transaction);
+  else await adminDb.runTransaction(apply);
 
   return docId;
 }

@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Script from "next/script";
 import { notFound } from "next/navigation";
 import ProgrammaticLanding from "@/components/programmatic/ProgrammaticLanding";
 import { cityPages, getCityPageBySlug } from "@/data/city-pages";
@@ -11,7 +10,7 @@ type PageProps = {
   }>;
 };
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br").trim().replace(/\/+$/, "");
 
 export const dynamicParams = false;
 
@@ -29,6 +28,14 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   return {
     title: `Geracao de leads em ${item.city} (${item.state}) com IA e WhatsApp | ALTUM`,
     description: `Operacao comercial para empresas em ${item.city}/${item.state} com IA, automacao e WhatsApp focados em demanda qualificada.`,
+    robots: {
+      index: false,
+      follow: true,
+      googleBot: {
+        index: false,
+        follow: true,
+      },
+    },
     alternates: {
       canonical,
     },
@@ -67,8 +74,8 @@ export default async function CityPage({ params }: PageProps) {
 
   return (
     <>
-      <Script id={`city-service-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(serviceSchema)} />
-      <Script id={`city-faq-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(faqSchema)} />
+      <script id={`city-service-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(serviceSchema)} />
+      <script id={`city-faq-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(faqSchema)} />
       <ProgrammaticLanding
         eyebrow="Cidades"
         title={`IA e automacao em ${item.city}/${item.state}`}

@@ -1,12 +1,17 @@
+import { getTenantBillingAccessDenial } from "@/lib/tenant-billing-access";
 import { DecodedIdToken } from "firebase-admin/auth";
 import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import {
+  TenantAccessError,
   assertTenantAccess,
   getDefaultTenantMembershipForUser,
   getTenantCapabilities,
   getTenantSettings,
+  isTenantBillingBlocked,
   type TenantCapability,
 } from "@/lib/server/tenant";
+import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
+import type { TenantEntitlementsSnapshot } from "@/lib/tenant-entitlements";
 
 export type PortalUserStatus = "active" | "blocked";
 export type PortalTenantRole =
@@ -44,12 +49,14 @@ export type PortalRequestUser = {
   clientName: string;
   status: PortalUserStatus;
   capabilities: TenantCapability[];
+  entitlements: TenantEntitlementsSnapshot;
   token: DecodedIdToken;
 };
 
 export class PortalAuthError extends Error {
   status: number;
   code: string;
+  tenantId?: string;
 
   constructor(status: number, code: string, message: string) {
     super(message);
@@ -69,6 +76,22 @@ function getBearerToken(req: Request): string | null {
 
 function normalizeStatus(value: unknown): PortalUserStatus {
   return value === "blocked" ? "blocked" : "active";
+}
+
+function isResourceExhausted(error: unknown) {
+  if (typeof error !== "object" || !error) return false;
+  const code = "code" in error ? String((error as { code?: unknown }).code || "") : "";
+  const details = "details" in error ? String((error as { details?: unknown }).details || "") : "";
+  const message = "message" in error ? String((error as { message?: unknown }).message || "") : "";
+  return code === "8" || details.includes("Quota exceeded") || message.includes("RESOURCE_EXHAUSTED");
+}
+
+function quotaExceededError() {
+  return new PortalAuthError(
+    429,
+    "firebase_quota_exceeded",
+    "A cota do Firebase/Firestore foi excedida. Aguarde a liberacao da cota ou ative billing no Firebase."
+  );
 }
 
 function normalizePortalRole(value: unknown): PortalTenantRole {
@@ -100,7 +123,7 @@ function isPortalRole(value: unknown) {
   );
 }
 
-async function buildPortalUserFromMembership(
+async function buildPortalUserFromMembershipUnchecked(
   decoded: DecodedIdToken,
   membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>
 ) {
@@ -113,9 +136,21 @@ async function buildPortalUserFromMembership(
     throw new PortalAuthError(403, "forbidden_portal_role", "Perfil sem acesso ao painel do cliente.");
   }
 
-  const tenantSnap = await adminDb.collection("tenants").doc(membership.tenantId).get();
+  const tenantSnap = await adminDb.collection("tenants").doc(membership.tenantId).get().catch((error) => {
+    if (isResourceExhausted(error)) throw quotaExceededError();
+    throw error;
+  });
   const tenantData = tenantSnap.exists ? (tenantSnap.data() as Record<string, unknown>) : {};
-  const settings = await getTenantSettings(membership.tenantId);
+  if (tenantData.signupSource === "self_service" && !decoded.email_verified) {
+    throw new PortalAuthError(403, "email_not_verified", "Confirme seu e-mail antes de acessar a plataforma.");
+  }
+  const billingDenial = getTenantBillingAccessDenial(tenantData);
+  if (billingDenial) throw new PortalAuthError(billingDenial.status, billingDenial.code, billingDenial.message);
+  const settings = await getTenantSettings(membership.tenantId).catch((error) => {
+    console.warn("Falha ao carregar configuracoes do tenant no portal:", membership.tenantId, error);
+    return null;
+  });
+  const entitlements = await getTenantEntitlements(membership.tenantId);
 
   const tenantName =
     (typeof settings?.name === "string" ? settings.name : "") ||
@@ -133,8 +168,20 @@ async function buildPortalUserFromMembership(
     clientName: tenantName,
     status: "active" as const,
     capabilities: getTenantCapabilities(membership),
+    entitlements,
     token: decoded,
   };
+}
+
+async function buildPortalUserFromMembership(
+  decoded: DecodedIdToken,
+  membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>
+) {
+  try { return await buildPortalUserFromMembershipUnchecked(decoded, membership); }
+  catch (error) {
+    if (error instanceof PortalAuthError) error.tenantId = membership?.tenantId;
+    throw error;
+  }
 }
 
 export async function requirePortalRequestUser(
@@ -177,27 +224,49 @@ export async function requirePortalRequestUser(
     throw new PortalAuthError(401, "invalid_token", "Token de autenticacao invalido.");
   }
 
+  // O bloqueio global prevalece sobre membership e compatibilidade legada.
+  // Ausencia de perfil global conserva o contrato legado; nao cria autoridade.
+  const globalUserSnap = await adminDb.collection("users").doc(decoded.uid).get().catch((error) => {
+    if (isResourceExhausted(error)) throw quotaExceededError();
+    throw error;
+  });
+  if (globalUserSnap.exists && normalizeStatus(globalUserSnap.data()?.status) !== "active") {
+    throw new PortalAuthError(403, "blocked_portal_user", "Usuario do portal bloqueado.");
+  }
+
   const requestedTenantId = String(options?.tenantId || "").trim();
   if (requestedTenantId) {
     try {
+      // A abertura "como Altum" usa um tenant específico. assertTenantAccess
+      // inclui administradores globais da agência, sem exigir que o admin tenha
+      // um vínculo individual gravado para cada cliente.
       const requestedMembership = await assertTenantAccess(decoded.uid, requestedTenantId);
       const requestedPortalUser = await buildPortalUserFromMembership(decoded, requestedMembership);
       if (requestedPortalUser) {
         return requestedPortalUser;
       }
-    } catch {
-      // Falls back to default membership or legacy portal below.
+    } catch (error) {
+      if (isResourceExhausted(error)) throw quotaExceededError();
+      // Usuários sem vínculo explícito seguem para a compatibilidade do portal
+      // legado, preservando a abertura para clientes cadastrados antes do tenant.
+      if (!(error instanceof TenantAccessError) || error.code !== "tenant_access_denied") throw error;
     }
   }
 
-  const membership = await getDefaultTenantMembershipForUser(decoded.uid);
+  const membership = requestedTenantId ? null : await getDefaultTenantMembershipForUser(decoded.uid).catch((error) => {
+    if (isResourceExhausted(error)) throw quotaExceededError();
+    throw error;
+  });
   if (membership) {
     const portalUser = await buildPortalUserFromMembership(decoded, membership);
     if (portalUser) return portalUser;
   }
 
   const portalRef = adminDb.collection("client_portal_users").doc(decoded.uid);
-  const portalSnap = await portalRef.get();
+  const portalSnap = await portalRef.get().catch((error) => {
+    if (isResourceExhausted(error)) throw quotaExceededError();
+    throw error;
+  });
   if (!portalSnap.exists) {
     throw new PortalAuthError(403, "portal_user_not_found", "Acesso ao portal nao encontrado.");
   }
@@ -212,6 +281,20 @@ export async function requirePortalRequestUser(
   if (!tenantId) {
     throw new PortalAuthError(403, "portal_tenant_missing", "Tenant do portal nao configurado.");
   }
+  if (requestedTenantId && tenantId !== requestedTenantId) {
+    throw new PortalAuthError(403, "portal_user_not_found", "Acesso a esta empresa nao encontrado.");
+  }
+
+  const billingBlocked = await isTenantBillingBlocked(tenantId).catch((error) => {
+    if (isResourceExhausted(error)) throw quotaExceededError();
+    throw error;
+  });
+  if (billingBlocked) {
+    const error = new PortalAuthError(403, "tenant_billing_blocked", "Acesso ao portal pausado por pendencia financeira.");
+    error.tenantId = tenantId;
+    throw error;
+  }
+  const entitlements = await getTenantEntitlements(tenantId);
 
   return {
     uid: decoded.uid,
@@ -228,6 +311,7 @@ export async function requirePortalRequestUser(
       status,
       capabilities: [],
     }),
+    entitlements,
     token: decoded,
   };
 }

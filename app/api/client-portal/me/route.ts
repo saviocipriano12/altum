@@ -3,6 +3,43 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
 import { getTenantSettings } from "@/lib/server/tenant";
 
+function cleanDocId(value: unknown, max = 180) {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, max);
+}
+
+function timestampToIso(value: unknown) {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "object" && "toDate" in value && typeof (value as { toDate?: unknown }).toDate === "function") {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  const parsed = new Date(String(value));
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+async function safeGetDoc(collection: string, docId: string) {
+  const id = cleanDocId(docId);
+  if (!id) return {};
+
+  try {
+    const snap = await adminDb.collection(collection).doc(id).get();
+    return snap.exists ? (snap.data() as Record<string, unknown>) : {};
+  } catch (error) {
+    console.warn(`Falha ao buscar ${collection}/${id} no portal:`, error);
+    return {};
+  }
+}
+
+async function safeGetTenantSettings(tenantId: string) {
+  try {
+    return await getTenantSettings(tenantId);
+  } catch (error) {
+    console.warn("Falha ao carregar tenant settings no portal:", tenantId, error);
+    return null;
+  }
+}
+
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
@@ -11,16 +48,15 @@ export async function GET(req: Request) {
       tenantId: tenantId || undefined,
     });
 
-    const [tenantSnap, settings, legacyClientSnap] = await Promise.all([
-      adminDb.collection("tenants").doc(portalUser.tenantId).get(),
-      getTenantSettings(portalUser.tenantId),
-      adminDb.collection("clientes").doc(portalUser.clientId).get(),
+    const [tenantData, settings] = await Promise.all([
+      safeGetDoc("tenants", portalUser.tenantId),
+      safeGetTenantSettings(portalUser.tenantId),
     ]);
-
-    const tenantData = tenantSnap.exists ? (tenantSnap.data() as Record<string, unknown>) : {};
-    const legacyClientData = legacyClientSnap.exists
-      ? (legacyClientSnap.data() as Record<string, unknown>)
-      : {};
+    const legacyClientId =
+      cleanDocId(portalUser.clientId) ||
+      cleanDocId(tenantData.legacyClientId) ||
+      cleanDocId(tenantData.clientId);
+    const legacyClientData = await safeGetDoc("clientes", legacyClientId);
 
     const clientData = {
       ...legacyClientData,
@@ -42,13 +78,28 @@ export async function GET(req: Request) {
         clientId: portalUser.clientId,
         clientName: portalUser.clientName,
         capabilities: portalUser.capabilities,
+        // Esta rota é somente leitura. A oferta efetiva já foi resolvida em
+        // requirePortalRequestUser; abrir o painel nunca pode regravar ou
+        // substituir a configuração comercial feita pelo admin.
+        entitlements: portalUser.entitlements,
       },
       client: clientData,
+      billing: {
+        status: cleanDocId(tenantData.billingStatus, 40) || "active",
+        provider: cleanDocId(tenantData.billingProvider, 40) || null,
+        planId: cleanDocId(tenantData.platformPlan, 80) || null,
+        pendingPlanId: cleanDocId(tenantData.pendingPlan, 80) || null,
+        trialEndsAt: timestampToIso(tenantData.trialEndsAt),
+        blockAt: timestampToIso(tenantData.billingBlockAt),
+        accessEndsAt: timestampToIso(tenantData.accessEndsAt),
+        cancelAtPeriodEnd: Boolean(tenantData.cancelAtPeriodEnd),
+        subscriptionId: cleanDocId(tenantData.asaasSubscriptionId, 180) || null,
+      },
     });
   } catch (error) {
     if (error instanceof PortalAuthError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: error.message, code: error.code, tenantId: error.tenantId },
         { status: error.status }
       );
     }

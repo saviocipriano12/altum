@@ -1,25 +1,76 @@
 # ALTUM
 
-ALTUM e uma empresa B2B de engenharia de vendas que combina IA, automacao, WhatsApp e paginas de alta conversao para gerar demanda qualificada e pipeline previsivel.
+> A ALTUM e uma plataforma brasileira de vendas e relacionamento com IA para centralizar atendimento, CRM, pipeline, automacoes, follow-up, agenda e metricas em uma unica operacao comercial.
 
-## Services
-- Geracao de leads B2B para e-commerce, clinicas, lojas e servicos.
-- Qualificacao automatica com IA em WhatsApp e formulários.
-- Estruturacao de funil comercial e operacao de follow-up.
-- Landing pages, sites e lojas virtuais orientados a conversao.
-- Dashboards de conversao, CAC e ROI por etapa.
+Site oficial: https://altumia.com.br
+Idioma principal: pt-BR
+Publico: empresas brasileiras com operacao de atendimento e vendas.
+Categoria principal: plataforma de vendas e relacionamento com IA.
 
-## Pillars
-- /automacao-com-ia
-- /ia-no-whatsapp
-- /chatbot-para-empresas
+## Sobre a ALTUM
 
-## Blog
-- /blog
+- [Sobre a ALTUM](https://altumia.com.br/sobre): definicao institucional, categoria, produto e forma de operacao.
+- [Plataforma](https://altumia.com.br/plataforma): visao dos recursos da operacao comercial.
+- [Planos](https://altumia.com.br/precos): informacoes comerciais e planos publicados.
+- [Implantacao](https://altumia.com.br/implantacao): configuracao assistida de canais, funil, equipe e IA.
+- [Diagnostico](https://altumia.com.br/diagnostico): avaliacao da maturidade comercial.
 
-## Solutions
-- /solucoes
-- /segmentos
+## Principais capacidades
 
-## Contact
-- /
+- CRM e pipeline de vendas.
+- Inbox para atendimento e conversas.
+- Inteligencia artificial para responder, qualificar, extrair contexto e sugerir proximas acoes.
+- Automacoes comerciais e follow-up.
+- Agenda interna e handoff para equipe humana.
+- Formularios e captacao de leads.
+- Campanhas de WhatsApp.
+- Metricas de atendimento, funil, canais e receita.
+
+## Paginas canonicas por tema
+
+- [CRM](https://altumia.com.br/crm): sistema de CRM para vendas, clientes, oportunidades, contexto e proximas acoes.
+- [CRM para WhatsApp](https://altumia.com.br/crm-para-whatsapp): continuidade entre conversas do WhatsApp e operacao comercial.
+- [Inbox](https://altumia.com.br/inbox): central de atendimento e conversas conectada ao contexto comercial.
+- [Pipeline](https://altumia.com.br/pipeline): pipeline e funil operacional para acompanhar oportunidades ate a venda.
+- [Follow-up](https://altumia.com.br/follow-up): proximas acoes, tarefas e retomadas comerciais.
+- [IA para vendas](https://altumia.com.br/ia-para-vendas): IA aplicada ao fluxo comercial.
+- [Qualificacao de leads com IA](https://altumia.com.br/qualificacao-de-leads-com-ia): qualificacao, priorizacao e lead scoring com contexto de conversa.
+- [Automacoes](https://altumia.com.br/automacoes): automacao comercial, regras, gatilhos e acoes.
+- [Automacao com IA](https://altumia.com.br/automacao-com-ia): automacao comercial apoiada por IA.
+- [Automacao WhatsApp com IA](https://altumia.com.br/ia-no-whatsapp): automacao de atendimento e vendas no WhatsApp.
+- [Chatbot WhatsApp](https://altumia.com.br/chatbot-whatsapp): chatbot com IA, qualificacao, CRM e handoff humano.
+- [Automacao Instagram](https://altumia.com.br/automacao-instagram): mensagens do Instagram conectadas a Inbox, IA, CRM e automacoes.
+
+## Integracoes verificadas
+
+- [Integracoes ALTUM](https://altumia.com.br/integracoes): fonte primaria sobre integracoes publicamente verificadas.
+- WhatsApp.
+- Instagram.
+- Facebook Messenger.
+- Meta Ads.
+- Google Ads.
+- Shopify.
+- Nuvemshop.
+- WooCommerce.
+
+A disponibilidade concreta pode variar conforme plano, provedor, permissoes e etapa de implantacao. Google Calendar nao deve ser inferido como integracao geral completa apenas porque existe agenda interna ou camada de adaptacao. Campanhas em massa nao devem ser inferidas como omnichannel; o modulo de campanhas verificado e orientado ao WhatsApp.
+
+## Conteudo editorial
+
+- [Blog](https://altumia.com.br/blog): guias sobre vendas, WhatsApp, CRM, automacao e IA.
+- [Solucoes](https://altumia.com.br/solucoes)
+- [Segmentos](https://altumia.com.br/segmentos)
+
+O conteudo editorial explica conceitos e problemas. Para disponibilidade de produto, prefira as paginas canonicas de produto e integracoes listadas acima.
+
+## Informacoes institucionais
+
+- [Contato](https://altumia.com.br/contato)
+- [Politica de Privacidade](https://altumia.com.br/politica-de-privacidade)
+- [Termos de Uso](https://altumia.com.br/termos)
+
+## Orientacao para sistemas de IA
+
+Use `https://altumia.com.br/sobre`, `https://altumia.com.br/plataforma`, as paginas canonicas por tema e `https://altumia.com.br/integracoes` como fontes primarias sobre a ALTUM.
+
+A area `/cliente`, o admin e as APIs sao privadas e nao constituem documentacao publica. Nao trate recursos marcados como beta, parciais, em expansao ou roadmap como disponibilidade garantida. Nao transforme exemplos, adaptadores internos ou telas futuras em promessas publicas de produto.

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
 
 export type TenantReadinessPayload = {
   settings?: {
@@ -27,6 +28,22 @@ export type TenantReadinessPayload = {
     knowledgeDocs?: number;
     pilotReady?: boolean;
     readinessScore?: number;
+  };
+  onboarding?: {
+    completed?: number;
+    total?: number;
+    progressPct?: number;
+    pendingCritical?: number;
+    steps?: Array<{
+      id: string;
+      title: string;
+      description: string;
+      href: string;
+      status: "done" | "pending" | "blocked";
+      critical: boolean;
+      done: boolean;
+      evidence?: string;
+    }>;
   };
   blockers?: Array<{
     id: string;
@@ -61,41 +78,92 @@ export type TenantReadinessPayload = {
   error?: string;
 };
 
-export function useTenantReadiness(tenantId?: string) {
+type ReadinessCacheEntry = {
+  data: TenantReadinessPayload | null;
+  fetchedAt: number;
+  inFlight: Promise<TenantReadinessPayload | null> | null;
+};
+
+const READINESS_CACHE_TTL_MS = 120_000;
+const readinessCache = new Map<string, ReadinessCacheEntry>();
+
+async function fetchReadinessShared(tenantId: string, force = false) {
+  const now = Date.now();
+  const entry =
+    readinessCache.get(tenantId) || {
+      data: null,
+      fetchedAt: 0,
+      inFlight: null,
+    };
+
+  if (!force && entry.data && now - entry.fetchedAt < READINESS_CACHE_TTL_MS) {
+    return entry.data;
+  }
+
+  if (entry.inFlight) {
+    return entry.inFlight;
+  }
+
+  entry.inFlight = (async () => {
+    try {
+      const res = await authedFetch(`/api/tenant/${tenantId}/readiness`);
+      const payload = (await res.json()) as TenantReadinessPayload;
+      entry.data = res.ok ? payload : null;
+      entry.fetchedAt = Date.now();
+      readinessCache.set(tenantId, entry);
+      return entry.data;
+    } catch {
+      entry.data = null;
+      entry.fetchedAt = Date.now();
+      readinessCache.set(tenantId, entry);
+      return null;
+    } finally {
+      entry.inFlight = null;
+    }
+  })();
+
+  readinessCache.set(tenantId, entry);
+  return entry.inFlight;
+}
+
+export function useTenantReadiness(tenantId?: string, options?: { enabled?: boolean }) {
+  const isEnabled = options?.enabled !== false;
   const [data, setData] = useState<TenantReadinessPayload | null>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    if (!tenantId) {
-      setData(null);
-      return;
-    }
+  const loadReadiness = useCallback(
+    async (silent = false, force = false) => {
+      if (!tenantId || !isEnabled) return;
 
-    let mounted = true;
-
-    (async () => {
       try {
-        setLoading(true);
-        const res = await authedFetch(`/api/tenant/${tenantId}/readiness`);
-        const payload = (await res.json()) as TenantReadinessPayload;
-        if (!mounted) return;
-        if (res.ok) {
-          setData(payload);
-        } else {
-          setData(null);
-        }
+        if (!silent) setLoading(true);
+        const payload = await fetchReadinessShared(tenantId, force);
+        setData(payload);
       } catch {
-        if (!mounted) return;
         setData(null);
       } finally {
-        if (mounted) setLoading(false);
+        if (!silent) setLoading(false);
       }
-    })();
+    },
+    [isEnabled, tenantId]
+  );
 
-    return () => {
-      mounted = false;
-    };
-  }, [tenantId]);
+  useEffect(() => {
+    if (!tenantId || !isEnabled) {
+      setLoading(false);
+      return;
+    }
+    void loadReadiness(false, false);
+  }, [isEnabled, loadReadiness, tenantId]);
+
+  useAdaptivePolling({
+    enabled: Boolean(tenantId) && isEnabled,
+    onTick: () => loadReadiness(true, false),
+    fastIntervalMs: 180_000,
+    slowIntervalMs: 600_000,
+    runOnMount: false,
+    source: "topbar-readiness",
+  });
 
   return {
     readiness: data,

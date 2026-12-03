@@ -1,39 +1,48 @@
-﻿"use client";
+"use client";
 
-import Image from "next/image";
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  ArrowRightLeft,
-  BadgeDollarSign,
+  CheckCircle2,
   Copy,
+  CreditCard,
   ExternalLink,
   FileText,
   Loader2,
+  MessageSquareText,
   Plus,
+  QrCode,
   Receipt,
-  Sparkles,
-  Target,
-  Wallet,
-  WalletCards,
+  RefreshCw,
+  Search,
+  UserRound,
+  X,
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
+import { StatStrip } from "@/app/cliente/painel/components/ui";
 import {
-  getBusinessProfile,
-  getBusinessProfilePlaybookPreset,
-  type BusinessProfileId,
-} from "@/lib/business-profiles";
-import {
-  CardTitle,
-  EmptyState,
-  MetricCard,
-  PanelCard,
-  SectionHeader,
-  StateBadge,
-} from "@/app/cliente/painel/components/ui";
-import { humanizeAiNextAction } from "@/lib/ai-next-actions";
+  CrmAvatar,
+  CrmBadge,
+  CrmButton,
+  CrmEmpty,
+  CrmHero,
+  CrmInput,
+  CrmLinkButton,
+  CrmNotice,
+  CrmPanel,
+  CrmSectionTitle,
+  CrmSelect,
+  CrmTextarea,
+  CrmWorkspace,
+  formatCrmDate,
+  formatCrmMoney,
+  toCrmDate,
+} from "@/app/cliente/painel/components/crm-workspace";
+import { getPipelineStageLabel } from "@/lib/pipeline";
+import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/proposal-create-attempt";
 
 type LeadItem = {
   id: string;
@@ -49,6 +58,8 @@ type LeadItem = {
 
 type BudgetItem = {
   id: string;
+  revision?: number;
+  deliveryRevision?: string | null;
   titulo?: string;
   leadId?: string;
   leadName?: string;
@@ -56,6 +67,21 @@ type BudgetItem = {
   valorTotal?: number;
   validade?: string;
   resumo?: string;
+  source?: string;
+  commercialDelivery?: {
+    state?: "approved_for_delivery" | "sending" | "provider_accepted" | "sent" | "delivered" |
+      "projection_pending" | "uncertain" | "needs_attention";
+    actionId?: string;
+    providerReference?: string;
+  };
+  commercialRevision?: {
+    kind?: "counterproposal";
+    baseProposalId?: string;
+  };
+  commercialNegotiation?: {
+    status?: string;
+    supersededByProposalId?: string;
+  };
   updatedAt?: unknown;
 };
 
@@ -68,189 +94,199 @@ type FinanceItem = {
   valor?: number;
   leadId?: string;
   leadName?: string;
-  orcamentoId?: string;
-  dataPagamento?: string;
   vencimento?: string;
   meioPagamento?: string;
   billingType?: string;
   invoiceUrl?: string;
   bankSlipUrl?: string;
-  asaasChargeId?: string;
   updatedAt?: unknown;
 };
 
-type FocusSignal = {
-  id: string;
-  title: string;
-  detail: string;
-  href: string;
-  tone: "neutral" | "success" | "warning" | "danger" | "info";
-  badge: string;
+type ChargePreview = {
+  chargeId?: string;
+  financeId?: string;
+  invoiceUrl?: string;
+  bankSlipUrl?: string;
+  billingType?: string;
+  pix?: { payload?: string };
 };
 
-type TenantSettingsResponse = {
-  settings?: {
-    businessProfileId?: BusinessProfileId | string;
+type CommercialChargeAction = {
+  id: string;
+  leadId?: string;
+  type?: string;
+  status?: string;
+  title?: string;
+  detail?: string | null;
+  amount?: number | null;
+  currency?: string | null;
+  payload?: {
+    billingType?: string | null;
+    dueDate?: string | null;
+    description?: string | null;
+    budgetId?: string | null;
   };
 };
 
-type AiSignalLog = {
-  id: string;
-  leadId?: string;
-  chatId?: string;
-  decision?: "respond" | "ask_more" | "handoff" | "skip";
-  confidence?: number | null;
-  nextAction?: string | null;
-  extractedFields?: Record<string, string> | null;
-  createdAt?: unknown;
-};
+type ActiveTab = "proposals" | "finance";
+type DrawerMode = "none" | "proposal" | "charge" | "finance";
 
-function money(value: number) {
-  return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const BUDGET_STATUSES = ["Rascunho", "Enviado", "Aprovado", "Perdido"];
+const FINANCE_STATUSES = [
+  { value: "pendente", label: "Pendente" },
+  { value: "pago", label: "Pago" },
+  { value: "cancelado", label: "Cancelado" },
+];
+const BILLING_TYPES = [
+  { value: "PIX", label: "PIX imediato" },
+  { value: "BOLETO", label: "Boleto bancário" },
+  { value: "CREDIT_CARD", label: "Cartão de crédito" },
+];
+
+function formatBillingLabel(value?: string | null) {
+  const clean = String(value || "").toUpperCase();
+  if (clean === "PIX") return "PIX";
+  if (clean === "BOLETO") return "Boleto";
+  if (clean === "CREDIT_CARD") return "Cartão";
+  return value || "Cobrança";
 }
 
-function toTime(value: unknown) {
-  if (!value) return 0;
-  if (typeof value === "number") return value;
-  if (
-    typeof value === "object" &&
-    value &&
-    "toDate" in value &&
-    typeof (value as { toDate?: () => Date }).toDate === "function"
-  ) {
-    return (value as { toDate: () => Date }).toDate().getTime();
-  }
-  if (
-    typeof value === "object" &&
-    value &&
-    "_seconds" in value &&
-    typeof (value as { _seconds?: number })._seconds === "number"
-  ) {
-    return (value as { _seconds: number })._seconds * 1000;
-  }
-  return 0;
-}
-
-function formatDate(value?: string) {
-  if (!value) return "-";
-  const parsed = new Date(`${value}T00:00:00`);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString("pt-BR");
-}
-
-function nextBusinessDate(days = 0) {
+function nextBusinessDate(days = 3) {
   const date = new Date();
   date.setDate(date.getDate() + days);
   return date.toISOString().split("T")[0];
 }
 
+function formatIsoDayPt(value?: string) {
+  if (!value) return "—";
+  const parsed = new Date(`${value}T00:00:00`);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString("pt-BR");
+}
+
+function budgetTone(status?: string) {
+  if (status === "Aprovado") return "green" as const;
+  if (status === "Perdido") return "red" as const;
+  if (status === "Enviado") return "blue" as const;
+  return "neutral" as const;
+}
+
+function financeTone(status?: string) {
+  if (status === "pago") return "green" as const;
+  if (status === "cancelado") return "red" as const;
+  return "orange" as const;
+}
+
 export default function ClienteComercialPage() {
-  const { tenant, hasCapability } = useClienteTenant();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const leadFromQuery = searchParams.get("leadId");
-  const budgetStatusFromQuery = searchParams.get("budgetStatus");
-  const financeStatusFromQuery = searchParams.get("financeStatus");
-  const financeTypeFromQuery = searchParams.get("financeType");
-  const [loading, setLoading] = useState(true);
-  const [savingBudget, setSavingBudget] = useState(false);
-  const [savingFinance, setSavingFinance] = useState(false);
-  const [creatingCharge, setCreatingCharge] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [leads, setLeads] = useState<LeadItem[]>([]);
-  const [aiLogs, setAiLogs] = useState<AiSignalLog[]>([]);
-  const [budgets, setBudgets] = useState<BudgetItem[]>([]);
-  const [finance, setFinance] = useState<FinanceItem[]>([]);
-  const [businessProfileId, setBusinessProfileId] = useState<BusinessProfileId>("generic");
-  const [budgetSearch, setBudgetSearch] = useState("");
-  const [budgetStatusFilter, setBudgetStatusFilter] = useState("all");
-  const [financeSearch, setFinanceSearch] = useState("");
-  const [financeStatusFilter, setFinanceStatusFilter] = useState("all");
-  const [financeTypeFilter, setFinanceTypeFilter] = useState("all");
+  const leadFromQuery = searchParams.get("leadId") || "";
+  const { tenant, hasCapability } = useClienteTenant();
   const canOperate = hasCapability("manage_commercial");
 
+  const [leads, setLeads] = useState<LeadItem[]>([]);
+  const [budgets, setBudgets] = useState<BudgetItem[]>([]);
+  const [finance, setFinance] = useState<FinanceItem[]>([]);
+  const [chargeActions, setChargeActions] = useState<CommercialChargeAction[]>([]);
+  const [activeTab, setActiveTab] = useState<ActiveTab>("proposals");
+  const [drawerMode, setDrawerMode] = useState<DrawerMode>("none");
+
+  const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const [budgetStatus, setBudgetStatus] = useState("all");
+  const [financeStatus, setFinanceStatus] = useState("all");
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [savingBudget, setSavingBudget] = useState(false);
+  const budgetSubmission = useRef(false);
+  const [savingFinance, setSavingFinance] = useState(false);
+  const [creatingCharge, setCreatingCharge] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [chargePreview, setChargePreview] = useState<ChargePreview | null>(null);
+
   const [budgetForm, setBudgetForm] = useState({
-    leadId: "",
+    leadId: leadFromQuery,
     titulo: "",
     tipo: "Projeto unico",
-    status: "Rascunho",
+    status: "Enviado",
     valorTotal: "",
-    validade: "",
+    validade: nextBusinessDate(7),
     resumo: "",
   });
+
   const [financeForm, setFinanceForm] = useState({
-    leadId: "",
+    leadId: leadFromQuery,
     descricao: "",
     tipo: "Receita",
     categoria: "Receita comercial",
     status: "pendente",
     valor: "",
-    vencimento: "",
-    meioPagamento: "",
+    vencimento: nextBusinessDate(5),
+    meioPagamento: "PIX",
   });
+
   const [chargeForm, setChargeForm] = useState({
-    leadId: "",
+    leadId: leadFromQuery,
     budgetId: "",
     description: "",
     amount: "",
-    dueDate: "",
+    dueDate: nextBusinessDate(3),
     billingType: "PIX",
   });
-  const [chargePreview, setChargePreview] = useState<{
-    chargeId: string;
-    financeId: string;
-    invoiceUrl?: string;
-    bankSlipUrl?: string;
-    billingType?: string;
-    pix?: { encodedImage?: string; payload?: string };
-  } | null>(null);
-  const [copiedChargeKey, setCopiedChargeKey] = useState<string | null>(null);
-
-  const selectedLead = useMemo(
-    () => leads.find((lead) => lead.id === (budgetForm.leadId || financeForm.leadId || leadFromQuery)) || null,
-    [budgetForm.leadId, financeForm.leadId, leadFromQuery, leads]
-  );
-  const businessProfile = useMemo(() => getBusinessProfile(businessProfileId), [businessProfileId]);
-  const playbookPreset = useMemo(() => getBusinessProfilePlaybookPreset(businessProfileId), [businessProfileId]);
-  const selectedLeadAiLogs = useMemo(() => {
-    if (!selectedLead) return [] as AiSignalLog[];
-    return aiLogs
-      .filter((item) => item.leadId === selectedLead.id && (item.nextAction || item.extractedFields))
-      .slice(0, 2);
-  }, [aiLogs, selectedLead]);
 
   const load = useCallback(async () => {
     if (!tenant?.tenantId) return;
-
+    setLoading(true);
+    setError(null);
     try {
-      setLoading(true);
-      setError(null);
-      const [leadsRes, budgetsRes, financeRes, settingsRes, aiLogsRes] = await Promise.all([
+      const [leadsRes, budgetsRes, financeRes, actionsRes] = await Promise.all([
         authedFetch(`/api/tenant/${tenant.tenantId}/leads`),
         authedFetch(`/api/tenant/${tenant.tenantId}/budgets`),
         authedFetch(`/api/tenant/${tenant.tenantId}/finance`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/ai-logs`),
+        authedFetch(`/api/tenant/${tenant.tenantId}/commercial-agent/actions`),
       ]);
-
       const leadsPayload = (await leadsRes.json()) as { items?: LeadItem[]; error?: string };
       const budgetsPayload = (await budgetsRes.json()) as { items?: BudgetItem[]; error?: string };
       const financePayload = (await financeRes.json()) as { items?: FinanceItem[]; error?: string };
-      const settingsPayload = (await settingsRes.json()) as TenantSettingsResponse;
-      const aiLogsPayload = (await aiLogsRes.json().catch(() => ({}))) as { items?: AiSignalLog[] };
-
-      if (!leadsRes.ok || !budgetsRes.ok || !financeRes.ok) {
-        setError(leadsPayload.error || budgetsPayload.error || financePayload.error || "Falha ao carregar comercial.");
-        return;
+      const actionsPayload = (await actionsRes.json()) as { items?: CommercialChargeAction[]; error?: string };
+      if (
+        !leadsRes.ok ||
+        !budgetsRes.ok ||
+        !financeRes.ok ||
+        !actionsRes.ok ||
+        leadsPayload.error ||
+        budgetsPayload.error ||
+        financePayload.error ||
+        actionsPayload.error
+      ) {
+        throw new Error(
+          leadsPayload.error ||
+            budgetsPayload.error ||
+            financePayload.error ||
+            actionsPayload.error ||
+            "Falha ao carregar propostas e cobranças."
+        );
       }
-
       setLeads(leadsPayload.items || []);
-      setAiLogs(aiLogsRes.ok ? aiLogsPayload.items || [] : []);
-      setBudgets((budgetsPayload.items || []).sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt)));
-      setFinance((financePayload.items || []).sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt)));
-      setBusinessProfileId((settingsPayload.settings?.businessProfileId as BusinessProfileId) || "generic");
-    } catch {
-      setError("Falha ao carregar comercial.");
+      setBudgets(
+        (budgetsPayload.items || []).sort(
+          (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
+        )
+      );
+      setFinance(
+        (financePayload.items || []).sort(
+          (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
+        )
+      );
+      setChargeActions(
+        (actionsPayload.items || []).filter(
+          (item) => item.type === "review_charge" && ["approved", "execution_failed"].includes(item.status || "")
+        )
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao carregar propostas e cobranças.");
     } finally {
       setLoading(false);
     }
@@ -262,249 +298,107 @@ export default function ClienteComercialPage() {
 
   useEffect(() => {
     if (!leadFromQuery) return;
-    setBudgetForm((current) => ({
-      ...current,
-      leadId: current.leadId || leadFromQuery,
-    }));
-    setFinanceForm((current) => ({
-      ...current,
-      leadId: current.leadId || leadFromQuery,
-    }));
-    setChargeForm((current) => ({
-      ...current,
-      leadId: current.leadId || leadFromQuery,
-    }));
+    setBudgetForm((current) => ({ ...current, leadId: leadFromQuery }));
+    setFinanceForm((current) => ({ ...current, leadId: leadFromQuery }));
+    setChargeForm((current) => ({ ...current, leadId: leadFromQuery }));
   }, [leadFromQuery]);
 
-  useEffect(() => {
-    if (!selectedLead) return;
-    setChargeForm((current) => ({
-      ...current,
-      leadId: current.leadId || selectedLead.id,
-      description: current.description || selectedLead.nome || "",
-      dueDate: current.dueDate || nextBusinessDate(3),
-    }));
-  }, [selectedLead]);
+  const activeLeadFilter = useMemo(
+    () => (leadFromQuery ? leads.find((lead) => lead.id === leadFromQuery) || null : null),
+    [leadFromQuery, leads]
+  );
 
-  useEffect(() => {
-    if (budgetStatusFromQuery) setBudgetStatusFilter(budgetStatusFromQuery);
-    if (financeStatusFromQuery) setFinanceStatusFilter(financeStatusFromQuery);
-    if (financeTypeFromQuery) setFinanceTypeFilter(financeTypeFromQuery);
-  }, [budgetStatusFromQuery, financeStatusFromQuery, financeTypeFromQuery]);
-
-  useEffect(() => {
-    const next = new URLSearchParams();
-    if (leadFromQuery) next.set("leadId", leadFromQuery);
-    if (budgetStatusFilter !== "all") next.set("budgetStatus", budgetStatusFilter);
-    if (financeStatusFilter !== "all") next.set("financeStatus", financeStatusFilter);
-    if (financeTypeFilter !== "all") next.set("financeType", financeTypeFilter);
-    const nextQuery = next.toString();
-    const currentQuery = searchParams.toString();
-    if (nextQuery === currentQuery) return;
-    router.replace(nextQuery ? `/cliente/painel/comercial?${nextQuery}` : "/cliente/painel/comercial");
-  }, [budgetStatusFilter, financeStatusFilter, financeTypeFilter, leadFromQuery, router, searchParams]);
-
-  const summary = useMemo(() => {
-    const approvedBudgets = budgets.filter((item) => item.status === "Aprovado");
-    const paidRevenue = finance
-      .filter((item) => item.tipo !== "Despesa" && item.status === "pago")
-      .reduce((sum, item) => sum + Number(item.valor || 0), 0);
-    const pendingRevenue = finance
-      .filter((item) => item.tipo !== "Despesa" && item.status !== "pago")
-      .reduce((sum, item) => sum + Number(item.valor || 0), 0);
-
-    return {
-      budgets: budgets.length,
-      approvedBudgets: approvedBudgets.length,
-      approvedValue: approvedBudgets.reduce((sum, item) => sum + Number(item.valorTotal || 0), 0),
-      paidRevenue,
-      pendingRevenue,
-    };
-  }, [budgets, finance]);
-
-  const overdueRevenue = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    return finance.filter((item) => {
-      if (item.tipo === "Despesa") return false;
-      if (item.status === "pago" || item.status === "cancelado") return false;
-      if (!item.vencimento) return false;
-      const dueAt = new Date(`${item.vencimento}T00:00:00`);
-      return !Number.isNaN(dueAt.getTime()) && dueAt.getTime() < today.getTime();
-    });
-  }, [finance]);
-
-  const focusSignals = useMemo<FocusSignal[]>(() => {
-    const items: FocusSignal[] = [];
-    const sentBudgets = budgets.filter((item) => item.status === "Enviado");
-    const lostBudgets = budgets.filter((item) => item.status === "Perdido");
-
-    if (overdueRevenue.length > 0) {
-      const overdueAmount = overdueRevenue.reduce((sum, item) => sum + Number(item.valor || 0), 0);
-      items.push({
-        id: "overdue_revenue",
-        title: "Receita vencida em aberto",
-        detail: `${overdueRevenue.length} lancamento(s) atrasados somando ${money(overdueAmount)}.`,
-        href: "/cliente/painel/comercial?financeStatus=pendente",
-        tone: "danger",
-        badge: "cobranca",
-      });
-    }
-
-    if (sentBudgets.length > 0) {
-      const sentValue = sentBudgets.reduce((sum, item) => sum + Number(item.valorTotal || 0), 0);
-      items.push({
-        id: "sent_budgets",
-        title: "Propostas aguardando decisao",
-        detail: `${sentBudgets.length} proposta(s) enviadas ainda sem fechamento, totalizando ${money(sentValue)}.`,
-        href: "/cliente/painel/comercial?budgetStatus=Enviado",
-        tone: "warning",
-        badge: "follow-up",
-      });
-    }
-
-    if (summary.pendingRevenue > 0) {
-      items.push({
-        id: "pending_revenue",
-        title: "Receita pendente para converter",
-        detail: `${money(summary.pendingRevenue)} ainda depende de pagamento ou conclusao comercial.`,
-        href: "/cliente/painel/comercial?financeStatus=pendente",
-        tone: "info",
-        badge: "receita",
-      });
-    }
-
-    if (summary.approvedBudgets === 0 && summary.budgets > 0) {
-      items.push({
-        id: "no_approved",
-        title: "Nenhuma proposta aprovada",
-        detail: "O desk comercial ainda nao converteu propostas em aprovacao nesta base atual.",
-        href: "/cliente/painel/comercial",
-        tone: "warning",
-        badge: "atencao",
-      });
-    }
-
-    if (lostBudgets.length > 0) {
-      items.push({
-        id: "lost",
-        title: "Propostas perdidas na janela atual",
-        detail: `${lostBudgets.length} oportunidade(s) foram marcadas como perdidas e merecem revisao.`,
-        href: "/cliente/painel/comercial?budgetStatus=Perdido",
-        tone: "neutral",
-        badge: "revisar",
-      });
-    }
-
-    return items.slice(0, 4);
-  }, [budgets, overdueRevenue, summary.approvedBudgets, summary.budgets, summary.pendingRevenue]);
-
-  const selectedLeadSummary = useMemo(() => {
-    if (!selectedLead) {
-      return {
-        budgets: 0,
-        approvedBudgets: 0,
-        approvedValue: 0,
-        paidRevenue: 0,
-        pendingRevenue: 0,
-      };
-    }
-
-    const leadBudgets = budgets.filter((item) => item.leadId === selectedLead.id);
-    const approvedBudgets = leadBudgets.filter((item) => item.status === "Aprovado");
-    const leadFinance = finance.filter((item) => item.leadId === selectedLead.id);
-
-    return {
-      budgets: leadBudgets.length,
-      approvedBudgets: approvedBudgets.length,
-      approvedValue: approvedBudgets.reduce((sum, item) => sum + Number(item.valorTotal || 0), 0),
-      paidRevenue: leadFinance
-        .filter((item) => item.tipo !== "Despesa" && item.status === "pago")
-        .reduce((sum, item) => sum + Number(item.valor || 0), 0),
-      pendingRevenue: leadFinance
-        .filter((item) => item.tipo !== "Despesa" && item.status !== "pago")
-        .reduce((sum, item) => sum + Number(item.valor || 0), 0),
-    };
-  }, [budgets, finance, selectedLead]);
-
-  const displayedBudgets = useMemo(() => {
-    if (!selectedLead) return budgets;
-    const related = budgets.filter((item) => item.leadId === selectedLead.id);
-    const others = budgets.filter((item) => item.leadId !== selectedLead.id);
-    return [...related, ...others];
-  }, [budgets, selectedLead]);
-
-  const displayedFinance = useMemo(() => {
-    if (!selectedLead) return finance;
-    const related = finance.filter((item) => item.leadId === selectedLead.id);
-    const others = finance.filter((item) => item.leadId !== selectedLead.id);
-    return [...related, ...others];
-  }, [finance, selectedLead]);
-
-  const availableChargeBudgets = useMemo(() => {
-    const source = selectedLead ? budgets.filter((item) => item.leadId === selectedLead.id) : budgets;
-    return source.filter((item) => item.status === "Aprovado" || item.status === "Enviado" || item.status === "Rascunho");
-  }, [budgets, selectedLead]);
+  const openNegotiationValue = useMemo(
+    () =>
+      budgets
+        .filter((item) => item.status === "Enviado" || item.status === "Rascunho")
+        .reduce((sum, item) => sum + Number(item.valorTotal || 0), 0),
+    [budgets]
+  );
+  const approvedValue = useMemo(
+    () => budgets.filter((item) => item.status === "Aprovado").reduce((sum, item) => sum + Number(item.valorTotal || 0), 0),
+    [budgets]
+  );
+  const pendingFinance = useMemo(
+    () => finance.filter((item) => item.status === "pendente").reduce((sum, item) => sum + Number(item.valor || 0), 0),
+    [finance]
+  );
+  const sentBudgetsCount = useMemo(() => budgets.filter((item) => item.status === "Enviado").length, [budgets]);
 
   const filteredBudgets = useMemo(() => {
-    const search = budgetSearch.trim().toLowerCase();
-    return displayedBudgets.filter((budget) => {
-      if (budgetStatusFilter !== "all" && budget.status !== budgetStatusFilter) return false;
-      if (!search) return true;
-      const haystack = [budget.titulo, budget.leadName, budget.resumo, budget.status].join(" ").toLowerCase();
-      return haystack.includes(search);
+    const term = deferredSearch.trim().toLowerCase();
+    return budgets.filter((item) => {
+      if (budgetStatus !== "all" && item.status !== budgetStatus) return false;
+      if (leadFromQuery && item.leadId !== leadFromQuery) return false;
+      if (!term) return true;
+      return `${item.titulo || ""} ${item.resumo || ""} ${item.leadName || ""} ${item.status || ""}`
+        .toLowerCase()
+        .includes(term);
     });
-  }, [budgetSearch, budgetStatusFilter, displayedBudgets]);
+  }, [budgetStatus, budgets, deferredSearch, leadFromQuery]);
 
   const filteredFinance = useMemo(() => {
-    const search = financeSearch.trim().toLowerCase();
-    return displayedFinance.filter((item) => {
-      if (financeStatusFilter !== "all" && item.status !== financeStatusFilter) return false;
-      if (financeTypeFilter !== "all" && item.tipo !== financeTypeFilter) return false;
-      if (!search) return true;
-      const haystack = [item.descricao, item.leadName, item.categoria, item.status, item.tipo, item.meioPagamento]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(search);
+    const term = deferredSearch.trim().toLowerCase();
+    return finance.filter((item) => {
+      if (financeStatus !== "all" && item.status !== financeStatus) return false;
+      if (leadFromQuery && item.leadId !== leadFromQuery) return false;
+      if (!term) return true;
+      return `${item.descricao || ""} ${item.leadName || ""} ${item.status || ""} ${item.meioPagamento || ""}`
+        .toLowerCase()
+        .includes(term);
     });
-  }, [displayedFinance, financeSearch, financeStatusFilter, financeTypeFilter]);
+  }, [deferredSearch, finance, financeStatus, leadFromQuery]);
 
   async function createBudget(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canOperate) return;
-
+    if (!tenant?.tenantId || !canOperate || budgetSubmission.current) return;
+    budgetSubmission.current = true;
+    setSavingBudget(true);
+    setError(null);
+    setNotice(null);
     try {
-      setSavingBudget(true);
-      setNotice(null);
-      setError(null);
+      const requestId = getProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId);
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/budgets`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...budgetForm,
-          valorTotal: Number(budgetForm.valorTotal || 0),
-        }),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": requestId },
+        body: JSON.stringify({ ...budgetForm, valorTotal: Number(budgetForm.valorTotal || 0) }),
       });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao criar proposta.");
-        return;
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        id?: string;
+        code?: string;
+        existingProposalId?: string;
+        retryProtected?: boolean;
+      };
+      if (res.status === 409 && payload.code === "CREATION_REQUEST_CONFLICT" && payload.existingProposalId) {
+        completeProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId, requestId);
+        setDrawerMode("none");
+        setActiveTab("proposals");
+        await load();
+        throw new Error("A tentativa anterior já criou esta proposta. Confira a lista antes de criar outra.");
       }
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao criar proposta.");
+      if (!payload.id || payload.retryProtected !== true) {
+        throw new Error("Criação sem confirmação segura. Repita a tentativa.");
+      }
+      completeProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId, requestId);
       setBudgetForm({
         leadId: leadFromQuery || "",
         titulo: "",
         tipo: "Projeto unico",
-        status: "Rascunho",
+        status: "Enviado",
         valorTotal: "",
-        validade: "",
+        validade: nextBusinessDate(7),
         resumo: "",
       });
-      setNotice("Proposta criada.");
+      setDrawerMode("none");
+      setActiveTab("proposals");
+      setNotice("Proposta criada e pronta para acompanhamento.");
       await load();
-    } catch {
-      setError("Falha ao criar proposta.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao criar proposta.");
     } finally {
+      budgetSubmission.current = false;
       setSavingBudget(false);
     }
   }
@@ -512,24 +406,17 @@ export default function ClienteComercialPage() {
   async function createFinance(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate) return;
-
+    setSavingFinance(true);
+    setError(null);
+    setNotice(null);
     try {
-      setSavingFinance(true);
-      setNotice(null);
-      setError(null);
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/finance`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...financeForm,
-          valor: Number(financeForm.valor || 0),
-        }),
+        body: JSON.stringify({ ...financeForm, valor: Number(financeForm.valor || 0) }),
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao criar lancamento.");
-        return;
-      }
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao registrar lançamento.");
       setFinanceForm({
         leadId: leadFromQuery || "",
         descricao: "",
@@ -537,956 +424,953 @@ export default function ClienteComercialPage() {
         categoria: "Receita comercial",
         status: "pendente",
         valor: "",
-        vencimento: "",
-        meioPagamento: "",
+        vencimento: nextBusinessDate(5),
+        meioPagamento: "PIX",
       });
-      setNotice("Lancamento criado.");
+      setDrawerMode("none");
+      setActiveTab("finance");
+      setNotice("Recebimento registrado.");
       await load();
-    } catch {
-      setError("Falha ao criar lancamento.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao registrar lançamento.");
     } finally {
       setSavingFinance(false);
     }
   }
 
-  async function updateBudgetStatus(budgetId: string, status: string) {
+  async function updateBudgetStatus(budgetId: string, nextStatus: string) {
     if (!tenant?.tenantId || !canOperate) return;
-    const res = await authedFetch(`/api/tenant/${tenant.tenantId}/budgets/${budgetId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setError(payload.error || "Falha ao atualizar proposta.");
-      return;
-    }
-    setNotice("Proposta atualizada.");
-    await load();
-  }
-
-  async function updateFinanceStatus(financeId: string, status: string) {
-    if (!tenant?.tenantId || !canOperate) return;
-    const res = await authedFetch(`/api/tenant/${tenant.tenantId}/finance/${financeId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setError(payload.error || "Falha ao atualizar financeiro.");
-      return;
-    }
-    setNotice("Financeiro atualizado.");
-    await load();
-  }
-
-  async function copyChargeValue(key: string, value: string) {
-    if (!value || typeof navigator === "undefined" || !navigator.clipboard) return;
+    setBusyId(budgetId);
     try {
-      await navigator.clipboard.writeText(value);
-      setCopiedChargeKey(key);
-      setNotice("Conteudo da cobranca copiado.");
-      setTimeout(() => {
-        setCopiedChargeKey((current) => (current === key ? null : current));
-      }, 1800);
-    } catch {
-      setError("Falha ao copiar conteudo da cobranca.");
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/budgets/${budgetId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: nextStatus,
+          expectedRevision: budgets.find((item) => item.id === budgetId)?.revision ?? 0,
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar proposta.");
+      setNotice(`Proposta marcada como ${nextStatus}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao atualizar proposta.");
+    } finally {
+      setBusyId(null);
     }
   }
 
-  async function createCharge(event: FormEvent) {
+  async function approveAndDeliverBudget(budget: BudgetItem) {
+    if (!tenant?.tenantId || !canOperate || !budget.deliveryRevision) return;
+    if (!window.confirm("Você revisou título, resumo, valor, validade e destinatário desta proposta? O conteúdo exibido será enviado ao cliente.")) return;
+    setBusyId(budget.id); setError(null); setNotice(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/budgets/${budget.id}/deliver`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedRevision: budget.deliveryRevision }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string;
+        delivery?: { status?: string } };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao enviar proposta.");
+      const status = payload.delivery?.status;
+      setNotice(status === "completed" ? "Proposta enviada com recibo do canal."
+        : status === "awaiting_approval" ? "Conteúdo congelado; falta a aprovação operacional final."
+        : status === "projection_pending" ? "O canal aceitou o envio; o registro interno será reparado sem reenviar."
+        : "A proposta foi aprovada, mas o envio precisa de conferência operacional.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao enviar proposta.");
+    } finally { setBusyId(null); }
+  }
+
+  async function updateFinanceStatus(financeId: string, nextStatus: string) {
+    if (!tenant?.tenantId || !canOperate) return;
+    setBusyId(financeId);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/finance/${financeId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar cobrança.");
+      setNotice("Status do pagamento atualizado.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao atualizar cobrança.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function prepareChargeRequest(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate) return;
-
+    setCreatingCharge(true);
+    setError(null);
+    setNotice(null);
+    setChargePreview(null);
     try {
-      setCreatingCharge(true);
-      setNotice(null);
-      setError(null);
-      setChargePreview(null);
-
-      const lead = leads.find((item) => item.id === chargeForm.leadId);
-      const selectedBudget = budgets.find((item) => item.id === chargeForm.budgetId);
-
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/finance/create-charge`, {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/commercial-agent/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           leadId: chargeForm.leadId,
           budgetId: chargeForm.budgetId || null,
+          title: `Cobrança ${formatBillingLabel(chargeForm.billingType)} — ${chargeForm.description || "Comercial"}`,
+          detail: chargeForm.description || "Revise valor e vencimento para liberar o link de pagamento.",
           description: chargeForm.description,
           amount: Number(chargeForm.amount || 0),
           dueDate: chargeForm.dueDate,
           billingType: chargeForm.billingType,
-          customerInfo: {
-            name: lead?.nome,
-            email: lead?.email,
-            phone: lead?.telefone,
-          },
         }),
       });
-      const payload = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        chargeId?: string;
-        financeId?: string;
-        invoiceUrl?: string;
-        bankSlipUrl?: string;
-        billingType?: string;
-        pix?: { encodedImage?: string; payload?: string };
-      };
-
-      if (!res.ok || !payload.chargeId || !payload.financeId) {
-        setError(payload.error || "Falha ao gerar cobranca.");
-        return;
-      }
-
-      setChargePreview({
-        chargeId: payload.chargeId,
-        financeId: payload.financeId,
-        invoiceUrl: payload.invoiceUrl,
-        bankSlipUrl: payload.bankSlipUrl,
-        billingType: payload.billingType,
-        pix: payload.pix,
-      });
-      setChargeForm({
-        leadId: chargeForm.leadId,
-        budgetId: selectedBudget?.id || "",
-        description: selectedBudget?.titulo || chargeForm.description,
-        amount: chargeForm.amount,
-        dueDate: chargeForm.dueDate,
-        billingType: chargeForm.billingType,
-      });
-      setNotice("Cobranca criada no Asaas e registrada no financeiro.");
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao preparar cobrança.");
+      setDrawerMode("none");
+      setNotice("Cobrança pronta para confirmação acima antes de gerar o link oficial.");
       await load();
-    } catch {
-      setError("Falha ao gerar cobranca.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao preparar cobrança.");
     } finally {
       setCreatingCharge(false);
     }
   }
 
-  function prefillChargeFromBudget(budget: BudgetItem) {
-    setChargeForm((current) => ({
-      ...current,
-      leadId: budget.leadId || current.leadId,
+  async function executeApprovedCharge(action: CommercialChargeAction) {
+    if (!tenant?.tenantId || !canOperate) return;
+    setBusyId(action.id);
+    setError(null);
+    setNotice(null);
+    setChargePreview(null);
+    try {
+      const lead = leads.find((item) => item.id === action.leadId);
+      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/finance/create-charge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          approvalActionId: action.id,
+          leadId: action.leadId,
+          budgetId: action.payload?.budgetId || null,
+          description: action.payload?.description || action.title,
+          amount: action.amount,
+          dueDate: action.payload?.dueDate,
+          billingType: action.payload?.billingType,
+          customerInfo: { name: lead?.nome, email: lead?.email, phone: lead?.telefone },
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as ChargePreview & { error?: string };
+      if (!response.ok || payload.error) throw new Error(payload.error || "Falha ao gerar link de cobrança.");
+      setChargePreview(payload);
+      setNotice("Link de cobrança emitido e salvo nos recebimentos!");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao gerar link de cobrança.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function copyValue(key: string, value?: string) {
+    if (!value || typeof navigator === "undefined" || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(value);
+    setCopied(key);
+    setTimeout(() => setCopied((current) => (current === key ? null : current)), 1800);
+  }
+
+  function openChargeFromBudget(budget: BudgetItem) {
+    setChargeForm({
+      leadId: budget.leadId || leadFromQuery || "",
       budgetId: budget.id,
-      description: budget.titulo || current.description,
-      amount: budget.valorTotal ? String(Number(budget.valorTotal)) : current.amount,
-      dueDate: budget.validade || current.dueDate || nextBusinessDate(3),
-    }));
-    setNotice("Cobranca preparada com base na proposta selecionada.");
-    setError(null);
-  }
-
-  function applyBusinessOfferPreset(index = 0) {
-    const offer = playbookPreset.offers[index];
-    if (!offer) return;
-
-    setBudgetForm((current) => ({
-      ...current,
-      leadId: current.leadId || leadFromQuery || selectedLead?.id || "",
-      titulo: offer.title,
-      resumo: `${offer.whenToOffer}\n\nCliente ideal: ${offer.targetProfile}`,
-      valorTotal: offer.priceFrom > 0 ? String(offer.priceFrom) : current.valorTotal,
-      validade: current.validade || nextBusinessDate(7),
-    }));
-    setNotice(`Sugestão comercial do modo ${businessProfile.label} aplicada na proposta.`);
-    setError(null);
-  }
-
-  function applyAiCommercialSuggestion(log: AiSignalLog) {
-    const extractedOffer = String(log.extractedFields?.offer_interest || "").trim().toLowerCase();
-    const matchedOffer =
-      playbookPreset.offers.find((offer) => offer.title.toLowerCase().includes(extractedOffer) || extractedOffer.includes(offer.title.toLowerCase())) ||
-      playbookPreset.offers[0];
-
-    setBudgetForm((current) => ({
-      ...current,
-      leadId: current.leadId || leadFromQuery || selectedLead?.id || "",
-      titulo: current.titulo || matchedOffer?.title || "Proposta comercial",
-      resumo:
-        current.resumo ||
-        [
-          matchedOffer?.whenToOffer || "",
-          matchedOffer?.targetProfile ? `Cliente ideal: ${matchedOffer.targetProfile}` : "",
-          Object.entries(log.extractedFields || {})
-            .slice(0, 4)
-            .map(([field, value]) => `${field}: ${value}`)
-            .join(" | "),
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-      valorTotal: current.valorTotal || (matchedOffer?.priceFrom ? String(matchedOffer.priceFrom) : ""),
-      validade: current.validade || nextBusinessDate(7),
-    }));
-    setNotice("Sugestao da IA aplicada na proposta.");
-    setError(null);
-  }
-
-  if (loading) {
-    return (
-      <div className="flex min-h-[45vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-accent)]" />
-      </div>
-    );
-  }
-
-  if (error && !budgets.length && !finance.length) {
-    return <EmptyState title="Falha ao carregar comercial" description={error} />;
+      description: budget.titulo || "Proposta comercial",
+      amount: budget.valorTotal ? String(Number(budget.valorTotal)) : "",
+      dueDate: budget.validade || nextBusinessDate(3),
+      billingType: "PIX",
+    });
+    setDrawerMode("charge");
   }
 
   return (
-    <div className="space-y-4">
-      <SectionHeader
-        title="Comercial"
-        subtitle="Propostas, receita e acompanhamento financeiro do tenant em um unico modulo."
-        action={<StateBadge label="Revenue desk" tone="info" />}
+    <CrmWorkspace>
+      <CrmHero
+        active="Propostas"
+        eyebrow="Clientes & Negócios"
+        title="Propostas e cobranças"
+        description="Envie propostas claras, acompanhe aprovações e gere PIX ou link de pagamento sem sair do cliente."
+        actions={
+          <>
+            <CrmButton type="button" onClick={() => void load()}>
+              {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              Atualizar
+            </CrmButton>
+            {canOperate ? (
+              <>
+                <CrmButton
+                  type="button"
+                  onClick={() => {
+                    setChargeForm((current) => ({ ...current, leadId: leadFromQuery || current.leadId }));
+                    setDrawerMode("charge");
+                  }}
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  Gerar PIX / Cobrança
+                </CrmButton>
+                <CrmButton
+                  type="button"
+                  tone="primary"
+                  onClick={() => {
+                    setBudgetForm((current) => ({ ...current, leadId: leadFromQuery || current.leadId }));
+                    setDrawerMode("proposal");
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Nova proposta
+                </CrmButton>
+              </>
+            ) : null}
+          </>
+        }
       />
 
-      {error ? <div className="rounded-2xl border border-rose-300/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">{error}</div> : null}
-      {notice ? <div className="rounded-2xl border border-emerald-300/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100">{notice}</div> : null}
+      <StatStrip
+        items={[
+          {
+            label: "Em negociação",
+            value: formatCrmMoney(openNegotiationValue),
+            subvalue: `${sentBudgetsCount} enviada(s)`,
+            tone: "info",
+          },
+          {
+            label: "Propostas aprovadas",
+            value: formatCrmMoney(approvedValue),
+            tone: "success",
+          },
+          {
+            label: "A receber",
+            value: formatCrmMoney(pendingFinance),
+            tone: pendingFinance > 0 ? "warning" : "neutral",
+          },
+          {
+            label: "Total de propostas",
+            value: String(budgets.length),
+          },
+        ]}
+      />
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <Link href="/cliente/painel/comercial" className="block">
-          <MetricCard label="Propostas" value={String(summary.budgets)} icon={FileText} />
-        </Link>
-        <Link href="/cliente/painel/comercial?budgetStatus=Aprovado" className="block">
-          <MetricCard label="Aprovadas" value={String(summary.approvedBudgets)} icon={BadgeDollarSign} />
-        </Link>
-        <Link href="/cliente/painel/comercial?budgetStatus=Aprovado" className="block">
-          <MetricCard label="Valor aprovado" value={money(summary.approvedValue)} icon={Wallet} />
-        </Link>
-        <Link href="/cliente/painel/comercial?financeStatus=pago" className="block">
-          <MetricCard label="Receita paga" value={money(summary.paidRevenue)} icon={Receipt} />
-        </Link>
-        <Link href="/cliente/painel/comercial?financeStatus=pendente" className="block">
-          <MetricCard label="Receita pendente" value={money(summary.pendingRevenue)} icon={ArrowRightLeft} />
-        </Link>
-      </section>
+      {error ? <CrmNotice tone="red">{error}</CrmNotice> : null}
+      {notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
 
-      <section className="grid gap-4 xl:grid-cols-[0.95fr_1.05fr]">
-        <PanelCard className="p-5">
-          <div className="flex items-start justify-between gap-3">
-            <CardTitle title={`Modo do negocio: ${businessProfile.label}`} subtitle="Leitura comercial e ofertas sugeridas para este tenant." />
-            <StateBadge label={businessProfile.id} tone="info" />
+      {/* Filtro ativo por cliente vindo da Conversa ou Ficha */}
+      {leadFromQuery ? (
+        <CrmPanel className="flex flex-wrap items-center justify-between gap-3 p-3">
+          <div className="flex items-center gap-2.5">
+            <CrmAvatar
+              name={activeLeadFilter?.nome || "Cliente selecionado"}
+              subtitle={activeLeadFilter?.empresa || activeLeadFilter?.telefone || activeLeadFilter?.email}
+            />
+            {activeLeadFilter ? (
+              <CrmBadge tone="blue">
+                {getPipelineStageLabel(activeLeadFilter.pipelineStage || activeLeadFilter.stage || "captado")}
+              </CrmBadge>
+            ) : null}
           </div>
-          <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-            <p className="text-sm text-[var(--cliente-card-text-muted)]">{businessProfile.description}</p>
-            <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Movimento comercial: {businessProfile.commercialMotion}</p>
-            <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">Métricas naturais: {businessProfile.metrics.join(" · ")}</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CrmLinkButton href={`/cliente/painel/inbox?leadId=${encodeURIComponent(leadFromQuery)}`}>
+              <MessageSquareText className="h-3.5 w-3.5" />
+              Conversa
+            </CrmLinkButton>
+            <CrmLinkButton href={`/cliente/painel/crm?leadId=${encodeURIComponent(leadFromQuery)}`}>
+              <UserRound className="h-3.5 w-3.5" />
+              Ficha
+            </CrmLinkButton>
+            <CrmButton type="button" tone="subtle" onClick={() => router.replace("/cliente/painel/comercial")}>
+              <X className="h-3.5 w-3.5" />
+              Ver todos os clientes
+            </CrmButton>
           </div>
-        </PanelCard>
+        </CrmPanel>
+      ) : null}
 
-        <PanelCard className="p-5">
-          <CardTitle title="Ofertas sugeridas pelo modo" subtitle="Aplique uma sugestão base para acelerar proposta e cobrança." />
-          <div className="mt-4 grid gap-3">
-            {playbookPreset.offers.slice(0, 3).map((offer, index) => (
-              <div key={offer.title} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-white">{offer.title}</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{offer.category} · {offer.targetProfile}</p>
-                    <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{offer.whenToOffer}</p>
+      {/* Links gerados na sessão (PIX Copia e Cola / Link / Boleto) */}
+      {chargePreview ? (
+        <CrmPanel className="border-[color:color-mix(in_srgb,var(--cliente-success)_30%,var(--cliente-border))] bg-[var(--cliente-success-soft)] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--cliente-card-text)]">
+              <CheckCircle2 className="h-4 w-4 text-[var(--cliente-success)]" />
+              Link de pagamento pronto para enviar ao cliente
+            </div>
+            <button
+              type="button"
+              onClick={() => setChargePreview(null)}
+              className="text-[11.5px] font-medium text-[var(--cliente-card-text-soft)] hover:text-[var(--cliente-card-text)]"
+            >
+              Fechar
+            </button>
+          </div>
+          <div className="mt-3 grid gap-2 sm:grid-cols-3">
+            {chargePreview.invoiceUrl ? (
+              <CopyBox
+                label="Link de pagamento"
+                value={chargePreview.invoiceUrl}
+                copied={copied === "invoice"}
+                onCopy={() => void copyValue("invoice", chargePreview.invoiceUrl)}
+              />
+            ) : null}
+            {chargePreview.pix?.payload ? (
+              <CopyBox
+                label="PIX Copia e Cola"
+                value={chargePreview.pix.payload}
+                copied={copied === "pix"}
+                onCopy={() => void copyValue("pix", chargePreview.pix?.payload)}
+              />
+            ) : null}
+            {chargePreview.bankSlipUrl ? (
+              <CopyBox
+                label="Boleto"
+                value={chargePreview.bankSlipUrl}
+                copied={copied === "bankSlip"}
+                onCopy={() => void copyValue("bankSlip", chargePreview.bankSlipUrl)}
+              />
+            ) : null}
+          </div>
+        </CrmPanel>
+      ) : null}
+
+      {/* Cobranças aguardando confirmação humana antes de emitir no Asaas */}
+      {chargeActions.length > 0 ? (
+        <CrmPanel className="space-y-2.5 p-3.5">
+          <CrmSectionTitle
+            eyebrow="Confirmação rápida"
+            title="Cobranças prontas para gerar link"
+            description="Confirme os valores abaixo para emitir o PIX, boleto ou link oficial."
+          />
+          <div className="grid gap-2 md:grid-cols-2">
+            {chargeActions.map((action) => (
+              <div
+                key={action.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3.5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <CrmBadge tone={action.status === "execution_failed" ? "red" : "green"}>
+                      {action.status === "execution_failed" ? "Tentar novamente" : "Pronta"}
+                    </CrmBadge>
+                    <CrmBadge tone="blue">{formatBillingLabel(action.payload?.billingType)}</CrmBadge>
                   </div>
-                  <StateBadge label={money(offer.priceFrom)} tone="success" />
+                  <p className="mt-1 truncate text-[13px] font-semibold text-[var(--cliente-card-text)]">
+                    {action.title || "Cobrança comercial"}
+                  </p>
+                  <p className="text-[11.5px] text-[var(--cliente-card-text-soft)]">
+                    <strong className="tabular-nums text-[var(--cliente-card-text)]">
+                      {formatCrmMoney(action.amount)}
+                    </strong>{" "}
+                    · vencimento {formatIsoDayPt(action.payload?.dueDate || undefined)}
+                  </p>
                 </div>
-                {canOperate ? (
-                  <div className="mt-3">
-                    <button
-                      type="button"
-                      onClick={() => applyBusinessOfferPreset(index)}
-                      className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-accent)] transition hover:brightness-95"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Aplicar na proposta
-                    </button>
-                  </div>
-                ) : null}
+                <CrmButton
+                  type="button"
+                  tone="primary"
+                  disabled={!canOperate || busyId === action.id}
+                  onClick={() => void executeApprovedCharge(action)}
+                >
+                  {busyId === action.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CreditCard className="h-3.5 w-3.5" />}
+                  Emitir link agora
+                </CrmButton>
               </div>
             ))}
           </div>
-        </PanelCard>
-      </section>
-
-      <section className="grid gap-4 xl:grid-cols-[1fr_0.95fr]">
-        <PanelCard className="p-5">
-          <CardTitle title="Foco comercial" subtitle="Negociacoes e receita que pedem acao agora" />
-          <div className="mt-4 space-y-3">
-            {focusSignals.length === 0 ? (
-              <EmptyState
-                title="Sem alertas comerciais relevantes"
-                description="O desk comercial nao apresenta gargalos urgentes neste recorte."
-              />
-            ) : (
-              focusSignals.map((item) => (
-                <Link
-                  key={item.id}
-                  href={item.href}
-                  className="block rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-3 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">{item.title}</p>
-                      <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{item.detail}</p>
-                    </div>
-                    <StateBadge label={item.badge} tone={item.tone} />
-                  </div>
-                </Link>
-              ))
-            )}
-          </div>
-        </PanelCard>
-
-        <PanelCard className="p-5">
-          <CardTitle title="Resumo do desk" subtitle="Leitura rapida da mesa comercial atual" />
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <DeskCard
-              title="Ticket aprovado"
-              value={summary.approvedBudgets > 0 ? money(summary.approvedValue / summary.approvedBudgets) : money(0)}
-              detail="media por proposta aprovada"
-            />
-            <DeskCard
-              title="Receita em risco"
-              value={money(overdueRevenue.reduce((sum, item) => sum + Number(item.valor || 0), 0))}
-              detail={`${overdueRevenue.length} vencimento(s) em atraso`}
-            />
-            <DeskCard
-              title="Propostas enviadas"
-              value={String(budgets.filter((item) => item.status === "Enviado").length)}
-              detail="aguardando decisao do lead"
-            />
-            <DeskCard
-              title="Fluxo financeiro"
-              value={summary.pendingRevenue > 0 ? "aberto" : "estavel"}
-              detail={`${money(summary.pendingRevenue)} ainda pendente`}
-            />
-          </div>
-        </PanelCard>
-      </section>
-
-      {selectedLead ? (
-        <section className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
-          <PanelCard className="p-5">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <div className="inline-flex items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-1 text-[11px] uppercase tracking-[0.16em] text-[var(--cliente-card-text)]">
-                  <WalletCards className="h-3.5 w-3.5" />
-                  Lead em negociacao
-                </div>
-                <h3 className="mt-4 text-2xl font-semibold text-white">{selectedLead.nome || "Lead"}</h3>
-                <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
-                  {selectedLead.empresa || selectedLead.email || selectedLead.telefone || "Sem contato principal"}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {selectedLead.pipelineStage || selectedLead.stage ? (
-                  <StateBadge label={selectedLead.pipelineStage || selectedLead.stage || "captado"} tone="info" />
-                ) : null}
-                {selectedLead.owner ? <StateBadge label={selectedLead.owner} tone="neutral" /> : null}
-              </div>
-            </div>
-
-            <div className="mt-5 grid gap-3 md:grid-cols-4">
-              <MetricCard label="Propostas" value={String(selectedLeadSummary.budgets)} icon={FileText} trend="vinculadas ao lead" />
-              <MetricCard label="Aprovadas" value={String(selectedLeadSummary.approvedBudgets)} icon={Target} trend="status comercial" />
-              <MetricCard label="Receita paga" value={money(selectedLeadSummary.paidRevenue)} icon={Receipt} trend="valor recebido" />
-              <MetricCard label="Pendente" value={money(selectedLeadSummary.pendingRevenue)} icon={Sparkles} trend="receita em aberto" />
-            </div>
-          </PanelCard>
-
-          <PanelCard className="p-5">
-            <CardTitle title="Continuar operacao" subtitle="Acesse os modulos conectados a este lead." />
-            <div className="mt-4 space-y-2">
-              <Link
-                href={`/cliente/painel/crm?leadId=${encodeURIComponent(selectedLead.id)}`}
-                className="flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3 text-sm text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-              >
-                <span>Abrir ficha no CRM</span>
-                <span className="text-[var(--cliente-card-text-soft)]">→</span>
-              </Link>
-              <Link
-                href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`}
-                className="flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3 text-sm text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-              >
-                <span>Ver conversas no inbox</span>
-                <span className="text-[var(--cliente-card-text-soft)]">→</span>
-              </Link>
-              <Link
-                href={`/cliente/painel/pipeline?leadId=${encodeURIComponent(selectedLead.id)}`}
-                className="flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3 text-sm text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-              >
-                <span>Destacar no pipeline</span>
-                <span className="text-[var(--cliente-card-text-soft)]">→</span>
-              </Link>
-              <Link
-                href="/cliente/painel/comercial"
-                className="flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3 text-sm text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-              >
-                <span>Limpar contexto do lead</span>
-                <span className="text-[var(--cliente-card-text-soft)]">→</span>
-              </Link>
-            </div>
-
-            {selectedLeadAiLogs.length ? (
-              <div className="mt-4 rounded-2xl border border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] p-4">
-                <p className="text-[11px] uppercase tracking-[0.16em] text-[var(--cliente-card-text-soft)]">Pulso comercial da IA</p>
-                <div className="mt-3 space-y-3">
-                  {selectedLeadAiLogs.map((log) => (
-                    <div key={log.id} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                      <p className="text-sm font-medium text-white">{humanizeAiNextAction(log.nextAction)}</p>
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {Object.entries(log.extractedFields || {}).slice(0, 4).map(([field, value]) => (
-                          <span
-                            key={`${log.id}_${field}`}
-                            className="rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-2.5 py-1 text-xs text-[var(--cliente-card-text-muted)]"
-                          >
-                            {field}: {value}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => applyAiCommercialSuggestion(log)}
-                          disabled={!canOperate}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-medium text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
-                        >
-                          Aplicar na proposta
-                        </button>
-                        {log.nextAction === "agendar_proximo_passo" ? (
-                          <Link
-                            href={`/cliente/painel/agenda?leadId=${encodeURIComponent(selectedLead.id)}`}
-                            className="rounded-xl border border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] px-3 py-2 text-xs font-medium text-[var(--cliente-accent)] transition hover:brightness-95"
-                          >
-                            Ir para agenda
-                          </Link>
-                        ) : null}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </PanelCard>
-        </section>
+        </CrmPanel>
       ) : null}
 
-      <section className="grid gap-4 xl:grid-cols-[1fr_1fr]">
-        <PanelCard className="p-5">
-          <form onSubmit={createBudget} className="space-y-3">
-            <CardTitle title="Nova proposta" subtitle="Crie uma proposta comercial vinculada ao lead." />
-            <select
-              value={budgetForm.leadId}
-              onChange={(event) => setBudgetForm((current) => ({ ...current, leadId: event.target.value }))}
-              disabled={!canOperate}
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+      {/* Mesa principal: Propostas | Cobranças & Recebimentos */}
+      <CrmPanel padded={false} className="overflow-hidden">
+        <div className="flex flex-col gap-2.5 border-b border-[var(--cliente-border)] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("proposals")}
+              className={
+                activeTab === "proposals"
+                  ? "inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--cliente-card)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--cliente-card-text)] shadow-xs"
+                  : "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-[var(--cliente-card-text-muted)] hover:text-[var(--cliente-card-text)]"
+              }
             >
-              <option value="">Selecione um lead</option>
-              {leads.map((lead) => (
-                <option key={lead.id} value={lead.id}>
-                  {lead.nome || "Lead"} {lead.empresa ? `• ${lead.empresa}` : ""}
-                </option>
-              ))}
-            </select>
-            <input value={budgetForm.titulo} onChange={(event) => setBudgetForm((current) => ({ ...current, titulo: event.target.value }))} disabled={!canOperate} placeholder="Ex: Proposta performance trimestral" className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-            <div className="grid gap-3 md:grid-cols-3">
-              <select value={budgetForm.tipo} onChange={(event) => setBudgetForm((current) => ({ ...current, tipo: event.target.value }))} disabled={!canOperate} className="w-full rounded-xl border client-input px-3 py-2.5 text-sm">
-                <option>Projeto unico</option>
-                <option>Recorrente</option>
-              </select>
-              <select value={budgetForm.status} onChange={(event) => setBudgetForm((current) => ({ ...current, status: event.target.value }))} disabled={!canOperate} className="w-full rounded-xl border client-input px-3 py-2.5 text-sm">
-                <option>Rascunho</option>
-                <option>Enviado</option>
-                <option>Aprovado</option>
-                <option>Perdido</option>
-              </select>
-              <input value={budgetForm.valorTotal} onChange={(event) => setBudgetForm((current) => ({ ...current, valorTotal: event.target.value }))} disabled={!canOperate} placeholder="Valor total" className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-            </div>
-            <input type="date" value={budgetForm.validade} onChange={(event) => setBudgetForm((current) => ({ ...current, validade: event.target.value }))} disabled={!canOperate} className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-            <textarea value={budgetForm.resumo} onChange={(event) => setBudgetForm((current) => ({ ...current, resumo: event.target.value }))} disabled={!canOperate} placeholder="Escopo, premissas e resumo comercial" rows={4} className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-            <button type="submit" disabled={!canOperate || savingBudget} className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-60">
-              {savingBudget ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-              Salvar proposta
+              <FileText className="h-3.5 w-3.5" />
+              Propostas ({filteredBudgets.length})
             </button>
-          </form>
-        </PanelCard>
-
-        <PanelCard className="p-5">
-          <form onSubmit={createFinance} className="space-y-3">
-            <CardTitle title="Novo lancamento" subtitle="Receita ou despesa comercial com vinculo ao lead." />
-            <select
-              value={financeForm.leadId}
-              onChange={(event) => setFinanceForm((current) => ({ ...current, leadId: event.target.value }))}
-              disabled={!canOperate}
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+            <button
+              type="button"
+              onClick={() => setActiveTab("finance")}
+              className={
+                activeTab === "finance"
+                  ? "inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--cliente-card)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--cliente-card-text)] shadow-xs"
+                  : "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-[var(--cliente-card-text-muted)] hover:text-[var(--cliente-card-text)]"
+              }
             >
-              <option value="">Sem lead vinculado</option>
-              {leads.map((lead) => (
-                <option key={lead.id} value={lead.id}>
-                  {lead.nome || "Lead"} {lead.empresa ? `• ${lead.empresa}` : ""}
-                </option>
-              ))}
-            </select>
-            <input value={financeForm.descricao} onChange={(event) => setFinanceForm((current) => ({ ...current, descricao: event.target.value }))} disabled={!canOperate} placeholder="Ex: Sinal da proposta ou setup inicial" className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-            <div className="grid gap-3 md:grid-cols-4">
-              <select value={financeForm.tipo} onChange={(event) => setFinanceForm((current) => ({ ...current, tipo: event.target.value, categoria: event.target.value === "Despesa" ? "Despesa operacional" : "Receita comercial" }))} disabled={!canOperate} className="w-full rounded-xl border client-input px-3 py-2.5 text-sm">
-                <option>Receita</option>
-                <option>Despesa</option>
-              </select>
-              <input value={financeForm.valor} onChange={(event) => setFinanceForm((current) => ({ ...current, valor: event.target.value }))} disabled={!canOperate} placeholder="Valor" className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-              <input type="date" value={financeForm.vencimento} onChange={(event) => setFinanceForm((current) => ({ ...current, vencimento: event.target.value }))} disabled={!canOperate} className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-              <select value={financeForm.status} onChange={(event) => setFinanceForm((current) => ({ ...current, status: event.target.value }))} disabled={!canOperate} className="w-full rounded-xl border client-input px-3 py-2.5 text-sm">
-                <option value="pendente">pendente</option>
-                <option value="pago">pago</option>
-                <option value="cancelado">cancelado</option>
-              </select>
-            </div>
-            <input value={financeForm.meioPagamento} onChange={(event) => setFinanceForm((current) => ({ ...current, meioPagamento: event.target.value }))} disabled={!canOperate} placeholder="Ex: Pix, boleto, cartao" className="w-full rounded-xl border client-input px-3 py-2.5 text-sm" />
-            <button type="submit" disabled={!canOperate || savingFinance} className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-60">
-              {savingFinance ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-              Salvar lancamento
+              <Receipt className="h-3.5 w-3.5" />
+              Cobranças & Recebimentos ({filteredFinance.length})
             </button>
-          </form>
-        </PanelCard>
-      </section>
+          </div>
 
-      <section className="grid gap-4 xl:grid-cols-[1.05fr_0.95fr]">
-        <PanelCard className="p-5">
-          <form onSubmit={createCharge} className="space-y-3">
-            <CardTitle title="Gerar cobranca" subtitle="Crie link de pagamento, PIX ou boleto dentro do tenant." />
-            {chargeForm.leadId ? (
-              (() => {
-                const chargeLead = leads.find((item) => item.id === chargeForm.leadId);
-                if (!chargeLead) return null;
-                return (
-                  <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-white">{chargeLead.nome || "Lead"}</p>
-                        <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-                          {chargeLead.empresa || chargeLead.email || chargeLead.telefone || "Sem contato principal"}
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative min-w-[210px] flex-1 sm:w-[250px]">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cliente-card-text-soft)]" />
+              <input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Buscar proposta ou cliente..."
+                className="client-input h-8 w-full rounded-[7px] border pl-8 pr-2.5 text-[16px] outline-none sm:text-[12.5px]"
+              />
+            </label>
+
+            {activeTab === "proposals" ? (
+              <CrmSelect value={budgetStatus} onChange={(event) => setBudgetStatus(event.target.value)}>
+                <option value="all">Todos status</option>
+                {BUDGET_STATUSES.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </CrmSelect>
+            ) : (
+              <>
+                <CrmSelect value={financeStatus} onChange={(event) => setFinanceStatus(event.target.value)}>
+                  <option value="all">Todos status</option>
+                  {FINANCE_STATUSES.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </CrmSelect>
+                {canOperate ? (
+                  <CrmButton type="button" onClick={() => setDrawerMode("finance")}>
+                    <Plus className="h-3.5 w-3.5" />
+                    Registrar manual
+                  </CrmButton>
+                ) : null}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* ABA 1: PROPOSTAS */}
+        {activeTab === "proposals" ? (
+          <div>
+            {loading ? (
+              <div className="p-8">
+                <CrmEmpty title="Carregando propostas..." />
+              </div>
+            ) : filteredBudgets.length === 0 ? (
+              <div className="p-8">
+                <CrmEmpty
+                  title="Nenhuma proposta encontrada"
+                  description="Crie uma proposta comercial para registrar escopo, validade e gerar PIX em 1 clique."
+                />
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--cliente-border)]">
+              {filteredBudgets.map((budget) => (
+                <article key={budget.id} className="grid gap-4 px-5 py-4 transition hover:bg-[var(--cliente-surface-muted)] lg:grid-cols-[minmax(0,1fr)_150px_160px_220px] lg:items-center">
+                  <div>
+                    <CrmAvatar name={budget.titulo || "Proposta"} subtitle={budget.leadName || "Sem cliente"} />
+                    {budget.resumo ? <p className="mt-2 line-clamp-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{budget.resumo}</p> : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <CrmBadge tone={budgetTone(budget.status)}>{budget.status || "Rascunho"}</CrmBadge>
+                    {budget.commercialRevision?.kind === "counterproposal" ? <CrmBadge tone="blue">Contraproposta</CrmBadge> : null}
+                    {budget.commercialNegotiation?.status === "counterproposal_sent" ? <CrmBadge tone="orange">Substituída</CrmBadge> : null}
+                    {budget.commercialDelivery?.state ? <CrmBadge tone={budget.commercialDelivery.state === "delivered" || budget.commercialDelivery.state === "sent" ? "green"
+                      : budget.commercialDelivery.state === "uncertain" || budget.commercialDelivery.state === "needs_attention" ? "red" : "orange"}>
+                      {budget.commercialDelivery.state === "approved_for_delivery" ? "aprovada para envio"
+                        : budget.commercialDelivery.state === "provider_accepted" ? "canal aceitou"
+                        : budget.commercialDelivery.state === "sent" ? "enviada"
+                        : budget.commercialDelivery.state === "delivered" ? "entregue"
+                        : budget.commercialDelivery.state === "uncertain" ? "envio incerto"
+                        : budget.commercialDelivery.state === "needs_attention" ? "revisar envio"
+                        : "processando"}</CrmBadge> : null}
+                  </div>
+                  <div>
+                    <p className="text-sm font-black text-[var(--cliente-card-text)]">{formatCrmMoney(budget.valorTotal)}</p>
+                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Validade {formatIsoDayPt(budget.validade)}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 lg:justify-end">
+                    {budget.source === "commercial_os" ? (
+                      <CrmButton type="button" tone="primary" onClick={() => approveAndDeliverBudget(budget)}
+                        disabled={!canOperate || busyId === budget.id || budget.status !== "Rascunho" ||
+                          Boolean(budget.commercialDelivery?.state)}>
+                        {busyId === budget.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                        {budget.commercialDelivery?.state ? "Envio registrado" : "Aprovar e enviar"}
+                      </CrmButton>
+                    ) : <CrmSelect value={budget.status || "Rascunho"} onChange={(event) => updateBudgetStatus(budget.id, event.target.value)} disabled={!canOperate || busyId === budget.id} className="max-w-[130px]">
+                      {BUDGET_STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
+                    </CrmSelect>}
+                    {budget.leadId ? (
+                      <Link href={"/cliente/painel/inbox?leadId=" + encodeURIComponent(budget.leadId)}
+                        aria-label="Abrir conversa do cliente"
+                        className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border border-[var(--cliente-border)]">
+                        <MessageSquareText className="h-4 w-4" aria-hidden="true" />
+                      </Link>
+                    ) : null}
+                    <CrmButton type="button" onClick={() => openChargeFromBudget(budget)}
+                      disabled={!canOperate || budget.commercialNegotiation?.status === "counterproposal_sent" ||
+                        (budget.source === "commercial_os" && budget.status !== "Aprovado")}
+                      title={budget.commercialNegotiation?.status === "counterproposal_sent"
+                        ? "Esta versão foi substituída por uma contraproposta." : undefined}>
+                      <CreditCard className="h-4 w-4" />
+                      {budget.commercialNegotiation?.status === "counterproposal_sent" ? "Substituída" : "Cobrar"}
+                    </CrmButton>
+                  </div>
+                </article>
+              ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {/* ABA 2: COBRANÇAS & RECEBIMENTOS */}
+        {activeTab === "finance" ? (
+          <div>
+            {loading ? (
+              <div className="p-8">
+                <CrmEmpty title="Carregando cobranças..." />
+              </div>
+            ) : filteredFinance.length === 0 ? (
+              <div className="p-8">
+                <CrmEmpty
+                  title="Nenhuma cobrança ou recebimento"
+                  description="Gere uma cobrança PIX/Boleto ou registre um recebimento manual."
+                />
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--cliente-border)]">
+                {filteredFinance.map((item) => (
+                  <article
+                    key={item.id}
+                    className="flex flex-col gap-3 px-4 py-3.5 transition hover:bg-[var(--cliente-surface-muted)] lg:flex-row lg:items-center lg:justify-between"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="truncate text-[13.5px] font-semibold text-[var(--cliente-card-text)]">
+                          {item.descricao || "Cobrança comercial"}
                         </p>
+                        <CrmBadge tone={financeTone(item.status)}>
+                          {item.status === "pago" ? "Pago" : item.status === "cancelado" ? "Cancelado" : "Pendente"}
+                        </CrmBadge>
+                        {item.billingType || item.meioPagamento ? (
+                          <CrmBadge tone="neutral">{formatBillingLabel(item.billingType || item.meioPagamento)}</CrmBadge>
+                        ) : null}
                       </div>
-                      {chargeLead.pipelineStage || chargeLead.stage ? (
-                        <StateBadge label={chargeLead.pipelineStage || chargeLead.stage || "captado"} tone="info" />
+                      <p className="mt-0.5 text-[12px] text-[var(--cliente-card-text-soft)]">
+                        {item.leadName || item.categoria || "Receita comercial"} · Vencimento{" "}
+                        {item.vencimento ? formatIsoDayPt(item.vencimento) : formatCrmDate(item.updatedAt)}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 lg:justify-end">
+                      <span className="text-[14px] font-semibold tabular-nums text-[var(--cliente-card-text)]">
+                        {formatCrmMoney(item.valor)}
+                      </span>
+
+                      <select
+                        aria-label="Status do pagamento"
+                        value={item.status || "pendente"}
+                        onChange={(event) => void updateFinanceStatus(item.id, event.target.value)}
+                        disabled={!canOperate || busyId === item.id}
+                        className="client-input h-8 rounded-[7px] border px-2 text-[12px] font-medium text-[var(--cliente-card-text)] outline-none"
+                      >
+                        {FINANCE_STATUSES.map((st) => (
+                          <option key={st.value} value={st.value}>
+                            {st.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      {item.invoiceUrl ? (
+                        <CrmButton
+                          type="button"
+                          onClick={() => void copyValue(`fin-${item.id}`, item.invoiceUrl)}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          {copied === `fin-${item.id}` ? "Copiado" : "Copiar link"}
+                        </CrmButton>
+                      ) : null}
+
+                      {item.invoiceUrl ? (
+                        <a
+                          href={item.invoiceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-card-text-muted)] hover:text-[var(--cliente-primary)]"
+                          title="Abrir fatura"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
                       ) : null}
                     </div>
-                    {!chargeLead.email ? (
-                      <div className="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-                        Este lead ainda nao tem e-mail. Para gerar cobranca Asaas, preencha o e-mail no CRM.
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })()
-            ) : null}
-            <select
-              value={chargeForm.leadId}
-              onChange={(event) => {
-                const nextLeadId = event.target.value;
-                const lead = leads.find((item) => item.id === nextLeadId);
-                setChargeForm((current) => ({
-                  ...current,
-                  leadId: nextLeadId,
-                  budgetId: "",
-                  description: current.description || lead?.nome || "",
-                }));
-              }}
-              disabled={!canOperate}
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </CrmPanel>
+
+      {/* Gaveta: Nova Proposta */}
+      <CustomerProfileDrawer
+        open={drawerMode === "proposal"}
+        onClose={() => setDrawerMode("none")}
+        title="Nova proposta comercial"
+        subtitle="Registre o valor, validade e resumo do escopo combinado com o cliente."
+        footer={
+          <div className="flex justify-end gap-2">
+            <CrmButton type="button" onClick={() => setDrawerMode("none")}>
+              Cancelar
+            </CrmButton>
+            <CrmButton
+              form="budget-create-form"
+              type="submit"
+              tone="primary"
+              disabled={!canOperate || savingBudget || !budgetForm.titulo.trim()}
             >
-              <option value="">Selecione um lead</option>
-              {leads.map((lead) => (
-                <option key={lead.id} value={lead.id}>
-                  {lead.nome || "Lead"} {lead.empresa ? `• ${lead.empresa}` : ""}
-                </option>
-              ))}
-            </select>
-            <select
+              {savingBudget ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+              Salvar proposta
+            </CrmButton>
+          </div>
+        }
+      >
+        <form id="budget-create-form" onSubmit={createBudget} className="space-y-3.5">
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Cliente</label>
+            <LeadSelect
+              leads={leads}
+              value={budgetForm.leadId}
+              onChange={(leadId) => setBudgetForm((c) => ({ ...c, leadId }))}
+              disabled={!canOperate}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Título da proposta</label>
+            <CrmInput
+              autoFocus
+              value={budgetForm.titulo}
+              onChange={(event) => setBudgetForm((c) => ({ ...c, titulo: event.target.value }))}
+              disabled={!canOperate}
+              placeholder="Ex.: Plano Comercial Anual / Pedido Atacado"
+              className="w-full"
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Valor total (R$)</label>
+              <CrmInput
+                type="number"
+                min="0"
+                step="0.01"
+                value={budgetForm.valorTotal}
+                onChange={(event) => setBudgetForm((c) => ({ ...c, valorTotal: event.target.value }))}
+                disabled={!canOperate}
+                placeholder="0,00"
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Validade</label>
+              <CrmInput
+                type="date"
+                value={budgetForm.validade}
+                onChange={(event) => setBudgetForm((c) => ({ ...c, validade: event.target.value }))}
+                disabled={!canOperate}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Status inicial</label>
+              <CrmSelect
+                value={budgetForm.status}
+                onChange={(event) => setBudgetForm((c) => ({ ...c, status: event.target.value }))}
+                disabled={!canOperate}
+                className="w-full"
+              >
+                {BUDGET_STATUSES.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </CrmSelect>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Escopo e condições</label>
+            <CrmTextarea
+              value={budgetForm.resumo}
+              onChange={(event) => setBudgetForm((c) => ({ ...c, resumo: event.target.value }))}
+              disabled={!canOperate}
+              placeholder="Itens inclusos, prazo de entrega e condições de pagamento..."
+              rows={4}
+              className="w-full"
+            />
+          </div>
+        </form>
+      </CustomerProfileDrawer>
+
+      {/* Gaveta: Gerar PIX / Cobrança */}
+      <CustomerProfileDrawer
+        open={drawerMode === "charge"}
+        onClose={() => setDrawerMode("none")}
+        title="Gerar PIX ou link de pagamento"
+        subtitle="Prepare a cobrança vinculada ao cliente para emitir PIX Copia e Cola, Boleto ou Cartão."
+        footer={
+          <div className="flex justify-end gap-2">
+            <CrmButton type="button" onClick={() => setDrawerMode("none")}>
+              Cancelar
+            </CrmButton>
+            <CrmButton
+              form="charge-create-form"
+              type="submit"
+              tone="primary"
+              disabled={!canOperate || creatingCharge || !chargeForm.leadId || !chargeForm.amount}
+            >
+              {creatingCharge ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <QrCode className="h-3.5 w-3.5" />}
+              Preparar cobrança
+            </CrmButton>
+          </div>
+        }
+      >
+        <form id="charge-create-form" onSubmit={prepareChargeRequest} className="space-y-3.5">
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Cliente</label>
+            <LeadSelect
+              leads={leads}
+              value={chargeForm.leadId}
+              onChange={(leadId) => setChargeForm((c) => ({ ...c, leadId }))}
+              disabled={!canOperate}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Vincular a uma proposta (opcional)</label>
+            <CrmSelect
               value={chargeForm.budgetId}
               onChange={(event) => {
-                const nextBudgetId = event.target.value;
-                const budget = budgets.find((item) => item.id === nextBudgetId);
-                setChargeForm((current) => ({
-                  ...current,
-                  budgetId: nextBudgetId,
-                  description: budget?.titulo || current.description,
-                  amount: budget?.valorTotal ? String(Number(budget.valorTotal)) : current.amount,
-                  dueDate: budget?.validade || current.dueDate,
+                const budget = budgets.find((item) => item.id === event.target.value);
+                setChargeForm((c) => ({
+                  ...c,
+                  budgetId: event.target.value,
+                  description: budget?.titulo || c.description,
+                  amount: budget?.valorTotal ? String(Number(budget.valorTotal)) : c.amount,
                 }));
               }}
               disabled={!canOperate || !chargeForm.leadId}
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+              className="w-full"
             >
-              <option value="">Sem proposta vinculada</option>
-              {availableChargeBudgets.map((budget) => (
-                <option key={budget.id} value={budget.id}>
-                  {budget.titulo || "Proposta"} • {money(Number(budget.valorTotal || 0))}
-                </option>
-              ))}
-            </select>
-            <input
+              <option value="">Cobrança avulsa</option>
+              {budgets
+                .filter((item) => !chargeForm.leadId || item.leadId === chargeForm.leadId)
+                .map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.titulo || "Proposta"} — {formatCrmMoney(item.valorTotal)}
+                  </option>
+                ))}
+            </CrmSelect>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Descrição na cobrança</label>
+            <CrmInput
               value={chargeForm.description}
-              onChange={(event) => setChargeForm((current) => ({ ...current, description: event.target.value }))}
+              onChange={(event) => setChargeForm((c) => ({ ...c, description: event.target.value }))}
               disabled={!canOperate}
-              placeholder="Descricao da cobranca"
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+              placeholder="Ex.: Entrada Pedido #104 / Mensalidade"
+              className="w-full"
             />
-            <div className="grid gap-3 md:grid-cols-3">
-              <input
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Valor (R$)</label>
+              <CrmInput
+                type="number"
+                min="0"
+                step="0.01"
                 value={chargeForm.amount}
-                onChange={(event) => setChargeForm((current) => ({ ...current, amount: event.target.value }))}
+                onChange={(event) => setChargeForm((c) => ({ ...c, amount: event.target.value }))}
                 disabled={!canOperate}
-                placeholder="Valor"
-                className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+                placeholder="0,00"
+                className="w-full"
               />
-              <input
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Vencimento</label>
+              <CrmInput
                 type="date"
                 value={chargeForm.dueDate}
-                onChange={(event) => setChargeForm((current) => ({ ...current, dueDate: event.target.value }))}
+                onChange={(event) => setChargeForm((c) => ({ ...c, dueDate: event.target.value }))}
                 disabled={!canOperate}
-                className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+                className="w-full"
               />
-              <select
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Forma de pagamento</label>
+              <CrmSelect
                 value={chargeForm.billingType}
-                onChange={(event) => setChargeForm((current) => ({ ...current, billingType: event.target.value }))}
+                onChange={(event) => setChargeForm((c) => ({ ...c, billingType: event.target.value }))}
                 disabled={!canOperate}
-                className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+                className="w-full"
               >
-                <option value="PIX">PIX</option>
-                <option value="BOLETO">BOLETO</option>
-                <option value="CREDIT_CARD">CREDIT_CARD</option>
-              </select>
+                {BILLING_TYPES.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </CrmSelect>
             </div>
-            <button type="submit" disabled={!canOperate || creatingCharge || !chargeForm.leadId || !chargeForm.amount || !leads.find((item) => item.id === chargeForm.leadId)?.email} className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-60">
-              {creatingCharge ? <Loader2 className="h-4 w-4 animate-spin" /> : <WalletCards className="h-4 w-4" />}
-              Gerar cobranca
-            </button>
-          </form>
-        </PanelCard>
+          </div>
+        </form>
+      </CustomerProfileDrawer>
 
-        <PanelCard className="p-5">
-          <CardTitle title="Retorno da cobranca" subtitle="Link, boleto ou PIX da ultima cobranca gerada neste contexto." />
-          {chargePreview ? (
-            <div className="mt-4 space-y-3">
-              <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-white">Charge #{chargePreview.chargeId}</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Financeiro vinculado: {chargePreview.financeId}</p>
-                  </div>
-                  <StateBadge label={chargePreview.billingType || "cobranca"} tone="success" />
-                </div>
-                {chargePreview.invoiceUrl ? (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <a href={chargePreview.invoiceUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]">
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Abrir link
-                    </a>
-                    <button type="button" onClick={() => void copyChargeValue("invoice", chargePreview.invoiceUrl || "")} className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]">
-                      <Copy className="h-3.5 w-3.5" />
-                      {copiedChargeKey === "invoice" ? "Copiado" : "Copiar link"}
-                    </button>
-                  </div>
-                ) : null}
-                {chargePreview.bankSlipUrl ? (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <a href={chargePreview.bankSlipUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]">
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Abrir boleto
-                    </a>
-                  </div>
-                ) : null}
-                {chargePreview.pix?.encodedImage ? (
-                  <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-                    <p className="text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">PIX gerado</p>
-                    <Image src={`data:image/png;base64,${chargePreview.pix.encodedImage}`} alt="QR Code PIX" width={192} height={192} className="mt-3 h-48 w-48 rounded-2xl border border-[var(--cliente-border)] bg-white p-2" unoptimized />
-                    {chargePreview.pix.payload ? (
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button type="button" onClick={() => void copyChargeValue("pix", chargePreview.pix?.payload || "")} className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]">
-                          <Copy className="h-3.5 w-3.5" />
-                          {copiedChargeKey === "pix" ? "Copiado" : "Copiar payload PIX"}
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
+      {/* Gaveta: Lançamento Manual */}
+      <CustomerProfileDrawer
+        open={drawerMode === "finance"}
+        onClose={() => setDrawerMode("none")}
+        title="Registrar recebimento manual"
+        subtitle="Adicione um pagamento direto, transferência ou parcela combinada fora do link automático."
+        footer={
+          <div className="flex justify-end gap-2">
+            <CrmButton type="button" onClick={() => setDrawerMode("none")}>
+              Cancelar
+            </CrmButton>
+            <CrmButton
+              form="finance-create-form"
+              type="submit"
+              tone="primary"
+              disabled={!canOperate || savingFinance || !financeForm.descricao.trim()}
+            >
+              {savingFinance ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Receipt className="h-3.5 w-3.5" />}
+              Registrar
+            </CrmButton>
+          </div>
+        }
+      >
+        <form id="finance-create-form" onSubmit={createFinance} className="space-y-3.5">
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Cliente</label>
+            <LeadSelect
+              leads={leads}
+              value={financeForm.leadId}
+              onChange={(leadId) => setFinanceForm((c) => ({ ...c, leadId }))}
+              disabled={!canOperate}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Descrição</label>
+            <CrmInput
+              value={financeForm.descricao}
+              onChange={(event) => setFinanceForm((c) => ({ ...c, descricao: event.target.value }))}
+              disabled={!canOperate}
+              placeholder="Ex.: Sinal pago via PIX direto"
+              className="w-full"
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Valor (R$)</label>
+              <CrmInput
+                type="number"
+                min="0"
+                step="0.01"
+                value={financeForm.valor}
+                onChange={(event) => setFinanceForm((c) => ({ ...c, valor: event.target.value }))}
+                disabled={!canOperate}
+                placeholder="0,00"
+                className="w-full"
+              />
             </div>
-          ) : (
-            <EmptyState title="Nenhuma cobranca gerada nesta sessao" description="Depois de criar uma cobranca, o retorno com link, boleto ou PIX aparece aqui para uso imediato." />
-          )}
-        </PanelCard>
-      </section>
-
-      <section className="grid gap-4 xl:grid-cols-[1fr_1fr]">
-        <PanelCard className="p-5">
-          <CardTitle title="Pipeline de propostas" subtitle="Envio, aprovacao e perda comercial por lead." />
-          <div className="mt-4 grid gap-3 md:grid-cols-[1.2fr_0.8fr]">
-            <input
-              value={budgetSearch}
-              onChange={(event) => setBudgetSearch(event.target.value)}
-              placeholder="Buscar proposta, lead ou resumo"
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
-            />
-            <select
-              value={budgetStatusFilter}
-              onChange={(event) => setBudgetStatusFilter(event.target.value)}
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
-            >
-              <option value="all">Todos os status</option>
-              <option value="Rascunho">Rascunho</option>
-              <option value="Enviado">Enviado</option>
-              <option value="Aprovado">Aprovado</option>
-              <option value="Perdido">Perdido</option>
-            </select>
-          </div>
-          <div className="mt-4 space-y-3">
-            {filteredBudgets.length ? (
-              filteredBudgets.map((budget) => (
-                <div key={budget.id} className={`rounded-2xl border p-4 ${selectedLead && budget.leadId === selectedLead.id ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)]" : "border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)]"}`}>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">{budget.titulo || "Proposta"}</p>
-                      <p className="mt-1 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                        {budget.leadName || "Sem lead"} • validade {formatDate(budget.validade)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <StateBadge
-                        label={budget.status || "Rascunho"}
-                        tone={
-                          budget.status === "Aprovado"
-                            ? "success"
-                            : budget.status === "Perdido"
-                              ? "danger"
-                              : budget.status === "Enviado"
-                                ? "info"
-                                : "neutral"
-                        }
-                      />
-                      <p className="mt-2 text-sm font-semibold text-white">{money(Number(budget.valorTotal || 0))}</p>
-                    </div>
-                  </div>
-                  {budget.resumo ? <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">{budget.resumo}</p> : null}
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {budget.leadId ? (
-                      <>
-                        <Link
-                          href={`/cliente/painel/crm?leadId=${encodeURIComponent(budget.leadId)}`}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Abrir lead
-                        </Link>
-                        <Link
-                          href={`/cliente/painel/inbox?leadId=${encodeURIComponent(budget.leadId)}`}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Ver conversa
-                        </Link>
-                        {canOperate && budget.status === "Aprovado" ? (
-                          <button
-                            type="button"
-                            onClick={() => prefillChargeFromBudget(budget)}
-                            className="rounded-xl border border-emerald-400/20 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100 transition hover:bg-emerald-500/15"
-                          >
-                            Preparar cobranca
-                          </button>
-                        ) : null}
-                      </>
-                    ) : null}
-                  </div>
-                  {canOperate ? (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {["Rascunho", "Enviado", "Aprovado", "Perdido"].map((status) => (
-                        <button
-                          key={status}
-                          type="button"
-                          onClick={() => void updateBudgetStatus(budget.id, status)}
-                          className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                            budget.status === status
-                              ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] text-[var(--cliente-accent)]"
-                              : "border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)]"
-                          }`}
-                        >
-                          {status}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))
-            ) : (
-              <EmptyState
-                title="Nenhuma proposta encontrada"
-                description={
-                  displayedBudgets.length
-                    ? "Nenhuma proposta corresponde aos filtros atuais."
-                    : "Crie a primeira proposta vinculada a um lead para fechar o fluxo comercial."
-                }
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Vencimento / Data</label>
+              <CrmInput
+                type="date"
+                value={financeForm.vencimento}
+                onChange={(event) => setFinanceForm((c) => ({ ...c, vencimento: event.target.value }))}
+                disabled={!canOperate}
+                className="w-full"
               />
-            )}
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Status</label>
+              <CrmSelect
+                value={financeForm.status}
+                onChange={(event) => setFinanceForm((c) => ({ ...c, status: event.target.value }))}
+                disabled={!canOperate}
+                className="w-full"
+              >
+                {FINANCE_STATUSES.map((st) => (
+                  <option key={st.value} value={st.value}>
+                    {st.label}
+                  </option>
+                ))}
+              </CrmSelect>
+            </div>
           </div>
-        </PanelCard>
-
-        <PanelCard className="p-5">
-          <CardTitle title="Financeiro comercial" subtitle="Receitas e despesas ligadas ao tenant e aos leads." />
-          <div className="mt-4 grid gap-3 md:grid-cols-[1.1fr_0.8fr_0.8fr]">
-            <input
-              value={financeSearch}
-              onChange={(event) => setFinanceSearch(event.target.value)}
-              placeholder="Buscar descricao, lead, categoria ou meio"
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Meio de pagamento</label>
+            <CrmInput
+              value={financeForm.meioPagamento}
+              onChange={(event) => setFinanceForm((c) => ({ ...c, meioPagamento: event.target.value }))}
+              disabled={!canOperate}
+              placeholder="PIX, Cartão, Transferência..."
+              className="w-full"
             />
-            <select
-              value={financeStatusFilter}
-              onChange={(event) => setFinanceStatusFilter(event.target.value)}
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
-            >
-              <option value="all">Todos os status</option>
-              <option value="pendente">Pendente</option>
-              <option value="pago">Pago</option>
-              <option value="cancelado">Cancelado</option>
-            </select>
-            <select
-              value={financeTypeFilter}
-              onChange={(event) => setFinanceTypeFilter(event.target.value)}
-              className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
-            >
-              <option value="all">Receitas e despesas</option>
-              <option value="Receita">Receita</option>
-              <option value="Despesa">Despesa</option>
-            </select>
           </div>
-          <div className="mt-4 space-y-3">
-            {filteredFinance.length ? (
-              filteredFinance.map((item) => (
-                <div key={item.id} className={`rounded-2xl border p-4 ${selectedLead && item.leadId === selectedLead.id ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)]" : "border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)]"}`}>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">{item.descricao || "Lancamento"}</p>
-                      <p className="mt-1 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                        {item.leadName || "Sem lead"} • vencimento {formatDate(item.vencimento)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <StateBadge
-                        label={item.status || "pendente"}
-                        tone={item.status === "pago" ? "success" : item.status === "cancelado" ? "danger" : "warning"}
-                      />
-                      <p className="mt-2 text-sm font-semibold text-white">{money(Number(item.valor || 0))}</p>
-                    </div>
-                  </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[var(--cliente-card-text-soft)]">
-                    <span>{item.tipo || "Receita"}</span>
-                    <span>•</span>
-                    <span>{item.categoria || "Sem categoria"}</span>
-                    {item.meioPagamento ? (
-                      <>
-                        <span>•</span>
-                        <span>{item.meioPagamento}</span>
-                      </>
-                    ) : null}
-                    {item.billingType ? (
-                      <>
-                        <span>•</span>
-                        <span>{item.billingType}</span>
-                      </>
-                    ) : null}
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {item.leadId ? (
-                      <>
-                        <Link
-                          href={`/cliente/painel/crm?leadId=${encodeURIComponent(item.leadId)}`}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Abrir lead
-                        </Link>
-                        <Link
-                          href={`/cliente/painel/inbox?leadId=${encodeURIComponent(item.leadId)}`}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Ver conversa
-                        </Link>
-                      </>
-                    ) : null}
-                    {item.invoiceUrl ? (
-                      <a
-                        href={item.invoiceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                      >
-                        Abrir cobranca
-                      </a>
-                    ) : null}
-                    {item.bankSlipUrl ? (
-                      <a
-                        href={item.bankSlipUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                      >
-                        Abrir boleto
-                      </a>
-                    ) : null}
-                  </div>
-                  {canOperate ? (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {["pendente", "pago", "cancelado"].map((status) => (
-                        <button
-                          key={status}
-                          type="button"
-                          onClick={() => void updateFinanceStatus(item.id, status)}
-                          className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                            item.status === status
-                              ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] text-[var(--cliente-accent)]"
-                              : "border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)]"
-                          }`}
-                        >
-                          {status}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))
-            ) : (
-              <EmptyState
-                title="Nenhum lancamento encontrado"
-                description={
-                  displayedFinance.length
-                    ? "Nenhum lancamento corresponde aos filtros atuais."
-                    : "Registre receitas e despesas para consolidar o valor entregue ao cliente."
-                }
-              />
-            )}
-          </div>
-        </PanelCard>
-      </section>
-    </div>
+        </form>
+      </CustomerProfileDrawer>
+    </CrmWorkspace>
   );
 }
 
-function DeskCard({
-  title,
+function LeadSelect({
+  leads,
   value,
-  detail,
+  onChange,
+  disabled,
 }: {
-  title: string;
+  leads: LeadItem[];
   value: string;
-  detail: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
 }) {
   return (
-    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-      <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">{title}</p>
-      <p className="mt-2 text-lg font-semibold text-white">{value}</p>
-      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{detail}</p>
-    </div>
+    <CrmSelect value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} className="w-full">
+      <option value="">Selecionar cliente</option>
+      {leads.map((lead) => (
+        <option key={lead.id} value={lead.id}>
+          {lead.nome || "Cliente"} {lead.empresa ? `· ${lead.empresa}` : ""}
+        </option>
+      ))}
+    </CrmSelect>
   );
 }
 
-
-
-
+function CopyBox({
+  label,
+  value,
+  copied,
+  onCopy,
+}: {
+  label: string;
+  value: string;
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  return (
+    <div className="flex flex-col justify-between rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2.5">
+      <div>
+        <p className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[var(--cliente-card-text-soft)]">
+          {label}
+        </p>
+        <p className="mt-1 line-clamp-2 break-all text-[11.5px] text-[var(--cliente-card-text)]">{value}</p>
+      </div>
+      <CrmButton type="button" onClick={onCopy} className="mt-2 w-full">
+        <Copy className="h-3.5 w-3.5" />
+        {copied ? "Copiado!" : "Copiar"}
+      </CrmButton>
+    </div>
+  );
+}

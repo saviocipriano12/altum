@@ -7,6 +7,16 @@ export type SocialActiveHours = {
   days: number[];
 };
 
+export type SocialCommentRule = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  mediaIds: string[];
+  keywords: string[];
+  message: string;
+  privateReply: boolean;
+};
+
 export type TenantSocialAutomationConfig = {
   tenantId: string;
   enabled: boolean;
@@ -17,6 +27,10 @@ export type TenantSocialAutomationConfig = {
   dmPrompt: string;
   commentPrompt: string;
   optOutKeywords: string[];
+  commentIntentPricingKeywords: string[];
+  commentIntentPurchaseKeywords: string[];
+  commentIntentSchedulingKeywords: string[];
+  commentRules: SocialCommentRule[];
   activeHours: SocialActiveHours;
   updatedAt?: unknown;
   updatedBy?: string;
@@ -53,12 +67,43 @@ function cleanDays(value: unknown) {
 
 function cleanTime(value: unknown, fallback: string) {
   const candidate = cleanText(value, 5);
-  return /^\d{2}:\d{2}$/.test(candidate) ? candidate : fallback;
+  if (!/^\d{2}:\d{2}$/.test(candidate)) return fallback;
+  const [hour, minute] = candidate.split(":").map((item) => Number(item));
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 ? candidate : fallback;
 }
 
 function cleanTimezone(value: unknown, fallback: string) {
-  const candidate = cleanText(value, 80);
-  return candidate || fallback;
+  const candidate = cleanText(value, 80) || fallback;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(new Date());
+    return candidate;
+  } catch {
+    return fallback || "America/Sao_Paulo";
+  }
+}
+
+function cleanStringList(value: unknown, maxItems: number, maxLength: number) {
+  if (!Array.isArray(value)) return [];
+  return Array.from(new Set(value.map((item) => cleanText(item, maxLength)).filter(Boolean))).slice(0, maxItems);
+}
+
+function cleanCommentRules(value: unknown): SocialCommentRule[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 30).flatMap((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const source = entry as Record<string, unknown>;
+    const message = cleanText(source.message, 900);
+    if (!message) return [];
+    return [{
+      id: cleanText(source.id, 100) || `comment_rule_${index + 1}`,
+      name: cleanText(source.name, 120) || `Automacao ${index + 1}`,
+      enabled: cleanBoolean(source.enabled, true),
+      mediaIds: cleanStringList(source.mediaIds, 30, 180),
+      keywords: parseKeywordList(source.keywords, []),
+      message,
+      privateReply: cleanBoolean(source.privateReply, true),
+    }];
+  });
 }
 
 export function parseKeywordList(value: unknown, fallback: string[] = ["parar", "stop", "sair"]) {
@@ -103,7 +148,8 @@ export function normalizeTenantSocialAutomationConfig(
     enabled: cleanBoolean(data?.enabled, true),
     dmAutoReply: cleanBoolean(data?.dmAutoReply, true),
     commentAutoReply: cleanBoolean(data?.commentAutoReply, false),
-    newFollowerMessageEnabled: cleanBoolean(data?.newFollowerMessageEnabled, false),
+    // A API oficial nao oferece um gatilho confiavel para iniciar DM apenas por novo follow.
+    newFollowerMessageEnabled: false,
     newFollowerMessageTemplate:
       cleanText(data?.newFollowerMessageTemplate, 600) ||
       "Oi, {{nome}}! Obrigado por seguir a gente. Se quiser, me conta aqui o que voce esta buscando e eu continuo com voce por mensagem.",
@@ -114,6 +160,33 @@ export function normalizeTenantSocialAutomationConfig(
       cleanText(data?.commentPrompt, 800) ||
       "Responda em portugues do Brasil, com tom publico, curto e convidando a conversa continuar no direct quando fizer sentido.",
     optOutKeywords: parseKeywordList(data?.optOutKeywords),
+    commentIntentPricingKeywords: parseKeywordList(data?.commentIntentPricingKeywords, [
+      "preco",
+      "valor",
+      "quanto custa",
+      "orcamento",
+      "investimento",
+      "condicao",
+    ]),
+    commentIntentPurchaseKeywords: parseKeywordList(data?.commentIntentPurchaseKeywords, [
+      "quero",
+      "tenho interesse",
+      "me chama",
+      "chama no direct",
+      "chama no dm",
+      "contratar",
+      "comprar",
+      "fechar",
+    ]),
+    commentIntentSchedulingKeywords: parseKeywordList(data?.commentIntentSchedulingKeywords, [
+      "agendar",
+      "agenda",
+      "horario",
+      "consulta",
+      "reuniao",
+      "marcar",
+    ]),
+    commentRules: cleanCommentRules(data?.commentRules),
     activeHours: {
       timezone,
       start: cleanTime(hours.start, "08:00"),
@@ -170,7 +243,8 @@ export function isWithinSocialActiveHours(
   activeHours: SocialActiveHours,
   now = new Date()
 ) {
-  const { dayOfWeek, minutes } = extractTimeParts(now, activeHours.timezone);
+  const timezone = cleanTimezone(activeHours.timezone, "America/Sao_Paulo");
+  const { dayOfWeek, minutes } = extractTimeParts(now, timezone);
   if (!activeHours.days.includes(dayOfWeek)) {
     return false;
   }

@@ -10,6 +10,7 @@ import {
   getTenantSocialAutomationSummary,
   saveTenantSocialAutomationConfig,
 } from "@/lib/server/social/service";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
 export async function GET(
   req: Request,
@@ -19,10 +20,17 @@ export async function GET(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "social_automation");
     assertTenantRole(membership, "client_viewer");
 
     const payload = await getTenantSocialAutomationSummary(tenantId);
-    return NextResponse.json({ ok: true, tenantId, ...payload });
+    const canManage = hasTenantCapability(membership, "manage_channels") || hasTenantCapability(membership, "manage_automations");
+    return NextResponse.json({
+      ok: true,
+      tenantId,
+      ...payload,
+      logs: canManage ? payload.logs : [],
+    });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
@@ -43,6 +51,7 @@ export async function PATCH(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "social_automation");
     const canManage = hasTenantCapability(membership, "manage_channels") || hasTenantCapability(membership, "manage_automations");
 
     if (!canManage) {

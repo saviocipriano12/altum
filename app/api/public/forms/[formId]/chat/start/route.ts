@@ -8,13 +8,15 @@ import {
   normalizeCaptureFields,
   normalizeCaptureFieldValue,
 } from "@/lib/capture-form";
-import { enqueueIncomingMessageJob, kickAiQueueNow, processAiJobNow, triggerAiQueueWorker } from "@/lib/server/ai/queue";
+import { enqueueIncomingMessageJob, processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
 import { runLeadAutomations } from "@/lib/server/automations";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
+import { recordNativeGrowthEvent } from "@/lib/server/growth/record-event";
 
 type Body = {
   nome?: string;
@@ -47,6 +49,7 @@ export async function POST(
 ) {
   try {
     const { formId } = await context.params;
+    await assertPublicRateLimit(req, { scope: "capture_chat_start", subject: formId, limit: 5, windowMs: 10 * 60 * 1000 });
     const body = (await req.json()) as Body;
 
     const formSnap = await adminDb.collection("capture_forms").doc(formId).get();
@@ -218,6 +221,16 @@ export async function POST(
 
     await chatRef.set(chatPayload, { merge: true });
 
+    await recordNativeGrowthEvent({
+      tenantId,
+      eventId: `site-chat:${chatRef.id}:${Date.now()}`,
+      name: "form_submitted",
+      externalId: intake.leadId,
+      url: landingPage,
+      properties: { formId, chatId: chatRef.id, channel: "site_chat" },
+      attribution: { source: utmSource, medium: utmMedium || "chat", campaign: utmCampaign, content: utmContent, term: utmTerm, gclid, fbclid },
+    }).catch((error) => console.error("Falha ao registrar evento nativo do chat:", error));
+
     await upsertContactProfile({
       tenantId,
       phone: telefone || clean(resolvedLead.telefone, 40),
@@ -259,13 +272,9 @@ export async function POST(
         source: "site_chat_widget",
         dedupeKey: `${tenantId}_${messageRef.id}`,
       });
-      await processAiJobNow(queue.jobId);
-      await kickAiQueueNow({ limit: 8, drain: true, maxBatches: 6, timeoutMs: 18000 });
       triggerAiQueueWorker({ limit: 8, drain: true });
       after(async () => {
-        await processAiJobNow(queue.jobId);
-        await kickAiQueueNow({ limit: 8, drain: true, maxBatches: 6, timeoutMs: 18000 });
-        triggerAiQueueWorker({ limit: 8, drain: true });
+        await processAiJobAfterSettle(queue.jobId, { source: "site_chat_widget" });
       });
     }
 
@@ -277,6 +286,9 @@ export async function POST(
       token: publicAccessToken,
     });
   } catch (error) {
+    if (error instanceof PublicRateLimitError) {
+      return NextResponse.json({ error: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });
+    }
     console.error("Erro ao iniciar chat publico:", error);
     return NextResponse.json({ error: "Falha ao iniciar chat." }, { status: 500 });
   }

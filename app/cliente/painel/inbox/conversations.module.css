@@ -1,0 +1,139 @@
+/* Scoped to the Conversas screen; preserves WhatsApp familiarity with v4 Linear/Attio precision. */
+.surface { min-width: 0; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card) { background: var(--cliente-card) !important; border: 1px solid var(--cliente-border) !important; border-radius: 10px !important; box-shadow: none !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card)::before { display: none !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace) { gap: 10px !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-mobile-list-header) { background: var(--cliente-card) !important; flex-shrink: 0; max-height: min(68dvh, 560px); overflow-y: auto; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-mobile-search) { background: var(--cliente-surface-muted) !important; border-color: var(--cliente-border) !important; border-radius: 8px !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-mobile-search) input { min-width: 0; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-header) { background: var(--cliente-card) !important; max-height: 30%; overflow-x: hidden; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-header) button { flex-shrink: 0; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-wall) { background: var(--cliente-bg-elevated) !important; background-image: none !important; min-height: 100px; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-composer) { background: var(--cliente-card) !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-message-in) { background: var(--cliente-card) !important; color: var(--cliente-card-text) !important; border: 1px solid var(--cliente-border); box-shadow: none !important; }
+:global(.client-portal[data-client-theme="light"][data-client-style="v4"]) .surface :global(.inbox-message-out) { background: #dfedff !important; color: #18243c !important; border: 1px solid #d2e5ff; box-shadow: none !important; }
+:global(.client-portal[data-client-theme="dark"][data-client-style="v4"]) .surface :global(.inbox-message-out) { background: #1e2d4a !important; color: #f1f5f9 !important; border: 1px solid rgba(96, 165, 250, 0.28); box-shadow: none !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-chat-input) { background: var(--cliente-surface-muted) !important; color: var(--cliente-card-text) !important; border-radius: 10px !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(textarea.inbox-chat-input) { height: auto; max-height: none !important; overflow: hidden !important; resize: none; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-compose-row) { align-items: flex-end; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-channel-send) { background: var(--cliente-primary) !important; color: #fff !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-channel-record) { background: var(--cliente-primary-soft) !important; color: var(--cliente-primary) !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-conversation-card) { padding: 11px 12px !important; border: 0 !important; border-bottom: 1px solid var(--cliente-border-subtle, var(--cliente-border)) !important; background: transparent !important; border-radius: 0 !important; box-shadow: none !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-whatsapp-row-active) { background: var(--cliente-primary-soft) !important; box-shadow: inset 3px 0 var(--cliente-primary) !important; border-radius: 0 !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-conversation-footer) { display: none; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-conversation-badges) { margin-top: 5px; gap: 4px; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-conversation-owner) { margin-top: 2px; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-shell) { overflow-y: auto !important; }
+
+.tools { color: var(--cliente-card-text-soft); font-size: 12px; }
+.tools > summary { cursor: pointer; padding: 2px; width: fit-content; font-weight: 500; }
+.tools :global(.client-panel-card) { margin-top: 8px; }
+
+.queueNav { display: flex; flex-wrap: wrap; gap: 5px; }
+.queueNav button { min-height: 28px; padding: 4px 10px; border-radius: 6px; background: var(--cliente-surface-muted); color: var(--cliente-card-text-muted); border: 1px solid transparent; font-size: 12px; font-weight: 500; }
+.queueNav button:hover { color: var(--cliente-card-text); background: var(--cliente-surface-hover); }
+.queueNav button[aria-pressed="true"] { background: var(--cliente-primary-soft); color: var(--cliente-primary); border-color: color-mix(in srgb, var(--cliente-primary) 24%, transparent); font-weight: 600; }
+
+.channelBar { display: flex; align-items: center; gap: 6px; }
+.channelBar select { min-width: 0; flex: 1; background: var(--cliente-card); border: 1px solid var(--cliente-border); border-radius: 7px; padding: 6px 8px; font-size: 12px; color: var(--cliente-card-text); }
+.channelBar button { font-size: 11px; padding: 6px 9px; border-radius: 7px; color: var(--cliente-danger); background: var(--cliente-danger-soft); font-weight: 600; }
+
+.iconButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 34px; height: 34px; flex-shrink: 0; border: 1px solid var(--cliente-border); border-radius: 8px; background: var(--cliente-card); color: var(--cliente-card-text); }
+.primaryButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 12px; border-radius: 8px; background: var(--cliente-primary); color: white !important; font-weight: 600; font-size: 12.5px; }
+.secondaryButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 10px; border: 1px solid var(--cliente-border); border-radius: 7px; background: var(--cliente-card); color: var(--cliente-card-text); font-size: 12px; font-weight: 500; }
+.secondaryButton:hover { background: var(--cliente-surface-hover); border-color: var(--cliente-border-strong); }
+.textButton { display: inline-flex; align-items: center; gap: 6px; padding: 6px 0; color: var(--cliente-primary); font-size: 12.5px; font-weight: 600; }
+.hint { display: inline-flex; align-items: center; gap: 6px; color: var(--cliente-card-text-soft); font-size: 11.5px; line-height: 1.45; }
+
+.context { display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+.contextCard { background: var(--cliente-card); border: 1px solid var(--cliente-border); border-radius: 10px; padding: 12px; min-width: 0; }
+.contextCard h2, .contextCard summary { font-size: 12.5px; font-weight: 600; color: var(--cliente-card-text); }
+.contextCard summary { cursor: pointer; }
+.contextCard p { font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.contextCard dl { display: grid; gap: 8px; margin: 10px 0; font-size: 12px; }
+.contextCard dl > div { display: flex; gap: 10px; justify-content: space-between; align-items: center; }
+.contextCard dt { color: var(--cliente-card-text-soft); }
+.contextCard dd { font-weight: 600; text-align: right; max-width: 72%; }
+.contactName { font-weight: 650; font-size: 13.5px !important; margin: 6px 0 2px; }
+.contextActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.contextCard label { display: grid; gap: 5px; margin-top: 8px; font-size: 11.5px; color: var(--cliente-card-text-soft); font-weight: 500; }
+.contextCard select { background: var(--cliente-input-bg); color: var(--cliente-card-text); border: 1px solid var(--cliente-border); padding: 6px 8px; border-radius: 7px; width: 100%; font-size: 12.5px; font-weight: 500; }
+.task { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--cliente-border-subtle, var(--cliente-border)); }
+.task strong { font-size: 12.5px; font-weight: 600; }
+
+.suggestion { margin: 6px 12px; padding: 10px 12px; flex-shrink: 0; background: var(--cliente-ai-soft); border: 1px solid color-mix(in srgb, var(--cliente-ai) 20%, transparent); border-radius: 9px; }
+.suggestion > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.suggestion strong { display: inline-flex; gap: 6px; align-items: center; color: var(--cliente-ai); font-size: 12px; }
+.suggestion p { font-size: 12px; line-height: 1.45; color: var(--cliente-card-text); margin-top: 5px; }
+
+.composerTabs { display: flex; gap: 4px; padding: 5px 12px; background: var(--cliente-card); flex-shrink: 0; border-top: 1px solid var(--cliente-border); }
+.composerTabs button { min-height: 30px; border-radius: 6px; padding: 5px 10px; color: var(--cliente-card-text-soft); font-size: 12px; font-weight: 500; }
+.composerTabs button[aria-pressed="true"] { color: var(--cliente-primary); background: var(--cliente-primary-soft); font-weight: 600; }
+.noteComposer { background: var(--cliente-warning-soft); padding: 12px; }
+.noteComposer textarea { width: 100%; resize: vertical; min-height: 80px; padding: 10px; border-radius: 8px; background: var(--cliente-card); border: 1px solid var(--cliente-border); color: var(--cliente-card-text); }
+
+.emptyThread { min-height: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px; gap: 12px; background: var(--cliente-card); border: 1px solid var(--cliente-border); border-radius: 10px; }
+.emptyThread h2 { font-size: 18px; font-weight: 650; }
+.emptyThread p { max-width: 340px; font-size: 13px; color: var(--cliente-card-text-soft); }
+
+.connectDialog { width: min(540px, calc(100vw - 28px)); max-height: calc(100dvh - 32px); overflow: auto; margin: auto; padding: 22px; border: 1px solid var(--cliente-border); border-radius: 12px; background: var(--cliente-card); color: var(--cliente-card-text); box-shadow: var(--cliente-shadow-hard); }
+.connectDialog::backdrop { background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(3px); }
+.connectHeader { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.connectHeader h2 { font-size: 18px; font-weight: 650; margin: 4px 0 8px; }
+.eyebrow { font-size: 11px; font-weight: 600; color: var(--cliente-primary); }
+.connectIntro { font-size: 13px; line-height: 1.55; color: var(--cliente-card-text-soft); }
+.channelChoices { display: grid; gap: 8px; margin: 16px 0 8px; }
+.channelChoices > :is(button,a) { display: flex; align-items: center; gap: 12px; text-align: left; border: 1px solid var(--cliente-border); border-radius: 10px; padding: 12px; background: var(--cliente-card); color: inherit; }
+.channelChoices > :is(button,a):hover { border-color: var(--cliente-border-strong); background: var(--cliente-surface-hover); }
+.channelChoices > :is(button,a) > span:nth-child(2) { flex: 1; }
+.channelChoices strong { display: block; font-size: 13.5px; }
+.channelChoices small { display: block; font-size: 12px; margin-top: 2px; color: var(--cliente-card-text-soft); line-height: 1.4; }
+.whatsappMark,.instagramMark,.metaMark { display: grid; place-items: center; height: 40px; width: 40px; flex-shrink: 0; border-radius: 9px; }
+.whatsappMark { background: #e4f7ed; color: #158658; }
+.instagramMark { background: linear-gradient(135deg, #feefe0, #fae6f8); color: #c136a3; }
+.metaMark { background: #edf2ff; color: #2563eb; }
+.connectForm { display: grid; gap: 12px; margin-top: 14px; }
+.connectForm label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; }
+.connectForm input { min-height: 40px; border: 1px solid var(--cliente-border); border-radius: 8px; padding: 8px 12px; background: var(--cliente-input-bg); color: inherit; }
+.connectionError,.permissionNotice { border-radius: 8px; padding: 11px 12px; margin: 10px 0; font-size: 12.5px; line-height: 1.5; background: var(--cliente-warning-soft); color: var(--cliente-card-text); }
+.connectionError { background: var(--cliente-danger-soft); }
+.permissionNotice a { color: var(--cliente-primary); text-decoration: underline; }
+.qrPanel { display: grid; justify-items: center; gap: 12px; margin-top: 16px; font-size: 12.5px; line-height: 1.5; }
+.qrPanel img { background: white; padding: 12px; border-radius: 10px; max-width: 100%; }
+.connectSuccess { padding: 24px 0 10px; display: grid; justify-items: center; gap: 14px; text-align: center; }
+.connectSuccess > svg { color: #16a34a; }
+.connectSuccess p { font-size: 13px; color: var(--cliente-card-text-soft); }
+.surface :is(button,a,select,textarea,input):focus-visible,.connectDialog :is(button,a,input):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
+.surface button:disabled,.connectDialog button:disabled { opacity: .5; cursor: not-allowed; }
+
+@media (min-width: 1280px) {
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace) { grid-template-columns: 296px minmax(0, 1fr) !important; }
+}
+@media (min-width: 1440px) {
+  .contextDesktop { display: block !important; }
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace[data-has-context="true"]) { grid-template-columns: 288px minmax(0, 1fr) 304px !important; }
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-details-button) { display: none !important; }
+}
+@media (max-width: 1279px) {
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-rail) { padding-top: 0; }
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace[data-chat-open="true"]) :global(.inbox-rail) { display: none !important; }
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace[data-chat-open="false"]) :global(.inbox-thread-shell) { display: none !important; }
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-shell) { border-radius: 0 !important; }
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-header) { max-height: 25%; }
+  .desktopEmpty { display: none; }
+  .suggestion p { max-height: 54px; overflow-y: auto; }
+  .tools { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .surface *, .connectDialog * { scroll-behavior: auto !important; transition: none !important; } }
+
+.headerActions { max-width: 100%; flex-wrap: wrap; }
+:global(.client-route-stage):has(> .surface) { animation: none !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card) { animation: none !important; }
+
+@media (max-width: 639px) {
+  .headerActions > :is(.primaryButton,.secondaryButton) { display: none; }
+}
+
+.task .hint { display: flex; margin-top: 4px; }
+.unreadCount { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--cliente-primary-soft); color: var(--cliente-primary); font-size: 10px; font-weight: 700; }
+.filtersPanel { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--cliente-border); }

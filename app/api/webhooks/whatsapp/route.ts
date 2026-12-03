@@ -3,46 +3,45 @@ import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import {
   extractWebhookPhoneNumberId,
+  getWhatsAppChannelById,
   getWhatsAppChannelByPhoneNumberId,
   getWhatsAppChannelByVerifyToken,
   verifyMetaSignature,
 } from "@/app/lib/server/whatsapp-channel";
 import { normalizePhone } from "@/app/lib/server/phone";
-import { enqueueIncomingMessageJob, kickAiQueueNow, processAiJobNow, triggerAiQueueWorker } from "@/lib/server/ai/queue";
+import { processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
+import { observeCommittedInboundMessage } from "@/lib/server/commercial-os/observation-job";
+import { runQueuedCommercialCaseWork } from "@/lib/server/commercial-os/case-work-queue";
 import { cacheInboundMessageMedia } from "@/lib/server/ai/multimodal";
-import { runLeadAutomations } from "@/lib/server/automations";
+import { captureMessageMediaSource, markMessageMediaCacheFailed, type MessageMediaSource } from "@/lib/server/message-media-source";
+import { evolutionMediaReference } from "@/lib/server/messaging/evolution-media-recovery";
+import { persistExternalWhatsAppMessage } from "@/lib/server/messaging/whatsapp-external-message";
+import { isInboundOpportunityUnlinked, requireInboundOpportunityIntake,
+  skipUnlinkedOpportunityIntake, updateExistingInboundOpportunity } from "@/lib/server/messaging/inbound-chat-lead";
+import { resolveWhatsAppGroupName } from "@/lib/server/messaging/whatsapp-group-name";
+import { dispatchInboundAdmission, isWhatsAppOptOutMessage, persistInboundMessageWithAdmission } from "@/lib/server/messaging/inbound-admission";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
-import { upsertContactProfile } from "@/lib/server/contact-profile";
-import { recordInboundLead } from "@/lib/server/lead-intake";
+import { findContactProfile, upsertContactProfile } from "@/lib/server/contact-profile";
+import { applyInboundCampaignAttribution, recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { readGatewayWhatsAppGroup } from "@/lib/server/messaging/whatsapp-group";
+import { parseEvolutionWebhook, type EvolutionInbound } from "@/lib/server/messaging/evolution-webhook";
+import { admitEvolutionWebhook } from "@/lib/server/messaging/evolution-webhook-binding";
+import { projectInboundChat } from "@/lib/server/messaging/inbound-chat-projection";
+import { cacheEvolutionProfilePicture, downloadEvolutionInboundMedia, evolutionInstanceName, fetchEvolutionProfilePicture } from "@/lib/server/messaging/evolution-provider";
+import { resolveCanonicalWhatsAppChat, whatsappChatIdentityId } from "@/lib/server/whatsapp-chat-identity";
+import { isEvolutionWhatsAppProvider } from "@/lib/server/messaging/registry";
+import { getMetaEnv } from "@/app/lib/server/integration-oauth";
+import {
+  normalizeCanonicalInboundEvent,
+} from "@/lib/server/messaging/inbound-event";
+import { recordInboundEventMetricSafe } from "@/lib/server/messaging/inbound-observability";
+import { persistWhatsappStatusEvents } from "@/lib/server/whatsapp-delivery-status";
+import { captureCommercialHandoffEcho } from "@/lib/server/commercial-os/handoff-notice";
+import { isLiveWhatsAppWebhookClaim, isProcessedWhatsAppWebhookClaim, readWhatsAppWebhookClaim } from "@/lib/server/messaging/whatsapp-webhook-claim";
 
-function sanitizeId(value: string, max = 220) {
-  const cleaned = value.replace(/[^a-zA-Z0-9_-]/g, "_").trim();
-  return cleaned.slice(0, max) || `evt_${Date.now()}`;
-}
-
-function toDate(value: unknown) {
-  if (!value) return null;
-  if (value instanceof Date) return value;
-  if (
-    typeof value === "object" &&
-    value &&
-    "toDate" in value &&
-    typeof (value as { toDate?: () => Date }).toDate === "function"
-  ) {
-    return (value as { toDate: () => Date }).toDate();
-  }
-  if (
-    typeof value === "object" &&
-    value &&
-    "_seconds" in value &&
-    typeof (value as { _seconds?: number })._seconds === "number"
-  ) {
-    return new Date((value as { _seconds: number })._seconds * 1000);
-  }
-  return null;
-}
+export const maxDuration = 300;
 
 function cleanString(value: unknown, max = 320) {
   if (typeof value !== "string") return "";
@@ -111,7 +110,72 @@ function extractWhatsappProfilePhoto(valueObj: Record<string, unknown> | undefin
   );
 }
 
+type WhatsAppDeliveryStatus = "sent" | "delivered" | "read" | "failed";
+
+type ParsedWhatsAppStatusEvent = {
+  messageId: string;
+  status: WhatsAppDeliveryStatus;
+  timestampMs: number | null;
+  recipientId: string;
+  errorCode: string;
+  errorMessage: string;
+};
+
+function normalizeWhatsAppDeliveryStatus(value: unknown): WhatsAppDeliveryStatus | null {
+  const normalized = cleanString(value, 40).toLowerCase();
+  if (normalized === "sent" || normalized === "delivered" || normalized === "read" || normalized === "failed") {
+    return normalized;
+  }
+  return null;
+}
+
+function parseWhatsAppTimestampMs(value: unknown) {
+  const raw = cleanString(value, 40);
+  if (!raw) return null;
+  const numeric = Number(raw);
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  // Meta pode enviar em segundos.
+  return numeric > 1_000_000_000_000 ? Math.floor(numeric) : Math.floor(numeric * 1000);
+}
+
+function extractWhatsappStatusEvents(valueObj: Record<string, unknown> | undefined) {
+  const statuses = Array.isArray(valueObj?.statuses) ? valueObj.statuses : [];
+  return statuses
+    .map((item) => {
+      const statusEntry = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+      const normalizedStatus = normalizeWhatsAppDeliveryStatus(statusEntry.status);
+      const messageId = cleanString(statusEntry.id, 260);
+      if (!normalizedStatus || !messageId) return null;
+
+      const errors = Array.isArray(statusEntry.errors) ? statusEntry.errors : [];
+      const firstError = errors[0] && typeof errors[0] === "object" ? (errors[0] as Record<string, unknown>) : {};
+
+      return {
+        messageId,
+        status: normalizedStatus,
+        timestampMs: parseWhatsAppTimestampMs(statusEntry.timestamp),
+        recipientId: cleanString(statusEntry.recipient_id, 80),
+        errorCode: cleanString(firstError.code, 80),
+        errorMessage: cleanString(firstError.title, 240) || cleanString(firstError.message, 240),
+      } satisfies ParsedWhatsAppStatusEvent;
+    })
+    .filter((item): item is ParsedWhatsAppStatusEvent => Boolean(item));
+}
+
+
 async function resolveLeadOwner(phone: string, tenantId: string) {
+  const contact = await findContactProfile({ tenantId, phone });
+  const contactLeadId = cleanString(contact?.primaryLeadId || contact?.leadId, 180);
+  if (contactLeadId) {
+    const contactLead = await adminDb.collection("leads").doc(contactLeadId).get();
+    if (contactLead.exists && cleanString(contactLead.data()?.tenantId, 180) === tenantId) {
+      return {
+        ownerId: cleanString(contactLead.data()?.ownerId, 180) || null,
+        leadId: contactLead.id,
+        tenantId,
+      };
+    }
+  }
   const scopedSnap = await adminDb
     .collection("leads")
     .where("telefone", "==", phone)
@@ -176,62 +240,37 @@ async function claimWebhookEvent(input: {
     };
   }
 
-  const eventId = sanitizeId(`${input.tenantId}_${input.phoneNumberId}_${metaMessageId}`, 220);
-  const eventRef = adminDb.collection("whatsapp_webhook_events").doc(eventId);
-
   const result = await adminDb.runTransaction(async (tx) => {
-    const snap = await tx.get(eventRef);
-    if (!snap.exists) {
-      tx.set(eventRef, {
-        tenantId: input.tenantId,
-        phoneNumberId: input.phoneNumberId,
-        metaMessageId,
-        status: "claimed",
-        attempts: 1,
-        claimedAt: FieldValue.serverTimestamp(),
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
-      return { shouldProcess: true, reason: "claimed_new" };
+    const { ref: eventRef, data, currentExists, matchedRef } = await readWhatsAppWebhookClaim({
+      tenantId: input.tenantId, phoneNumberId: input.phoneNumberId, inboundEventKey: metaMessageId,
+    }, { tx });
+    if (matchedRef && data?.admissionId === matchedRef.id && !isProcessedWhatsAppWebhookClaim(data)) {
+      return { shouldProcess: false, eventRef: matchedRef, reason: "resume_admission" };
+    }
+    if (isProcessedWhatsAppWebhookClaim(data)) {
+      return { shouldProcess: false, eventRef, reason: "duplicate_processed" };
     }
 
-    const data = snap.data() as {
-      status?: string;
-      claimedAt?: unknown;
-    };
-
-    const status = String(data.status || "").toLowerCase();
-    const claimedAt = toDate(data.claimedAt);
-    const isClaimStale = !claimedAt || Date.now() - claimedAt.getTime() > 5 * 60_000;
-
-    if (status === "processed") {
-      return { shouldProcess: false, reason: "duplicate_processed" };
+    if (isLiveWhatsAppWebhookClaim(data)) {
+      throw new Error("INBOUND_ADMISSION_IN_PROGRESS");
     }
 
-    if (status === "claimed" && !isClaimStale) {
-      return { shouldProcess: false, reason: "duplicate_claimed" };
-    }
+    const previousAttempts = data?.attempts;
+    const attempts = typeof previousAttempts === "number" && Number.isSafeInteger(previousAttempts) && previousAttempts >= 0 ? previousAttempts : 0;
+    const now = FieldValue.serverTimestamp();
+    tx.set(eventRef, { tenantId: input.tenantId, phoneNumberId: input.phoneNumberId, metaMessageId, status: "claimed",
+      attempts: attempts + 1, claimedAt: now, updatedAt: now,
+      ...(currentExists ? {} : { createdAt: data?.createdAt ?? now }) }, { merge: true });
 
-    tx.set(
-      eventRef,
-      {
-        status: "claimed",
-        attempts: FieldValue.increment(1),
-        claimedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    return { shouldProcess: true, reason: status === "failed" ? "reclaimed_failed" : "reclaimed_stale" };
+    const status = String(data?.status || "").toLowerCase();
+    return { shouldProcess: true, eventRef,
+      reason: !data ? "claimed_new" : status === "failed" ? "reclaimed_failed" : "reclaimed_stale" };
   });
-
-  return {
-    shouldProcess: result.shouldProcess,
-    eventRef,
-    reason: result.reason,
-  };
+  if (result.reason === "resume_admission") {
+    if (!await dispatchInboundAdmission(result.eventRef)) throw new Error("INBOUND_ADMISSION_MISSING");
+    return { ...result, reason: "duplicate_processed" };
+  }
+  return result;
 }
 
 export async function GET(req: Request) {
@@ -252,14 +291,530 @@ export async function GET(req: Request) {
   return new Response(challenge, { status: 200 });
 }
 
-export async function POST(req: Request) {
+async function persistGenericWhatsAppInbound(input: {
+  channel: NonNullable<Awaited<ReturnType<typeof getWhatsAppChannelById>>>;
+  from: string;
+  text: string;
+  group?: Pick<EvolutionInbound, "isGroup" | "groupJid" | "groupName" | "participantJid" | "participantName">;
+  contactName?: string;
+  messageId?: string;
+  messageType?: string;
+  occurredAt?: unknown;
+  receivedAt?: unknown;
+  quotedMessage?: { providerMessageId?: string; senderExternalId?: string; text?: string } | null;
+  media?: Pick<EvolutionInbound, "mediaUrl" | "mediaBase64" | "mediaMimeType" | "mediaName" | "mediaThumbnail" | "rawMessage">;
+}) {
+  const tenantId = input.channel.tenantId;
+  const phoneNumberId = input.channel.phoneNumberId || input.channel.id;
+  if (input.group?.isGroup && !/@g\.us$/i.test(input.group.groupJid)) return { status: "ignored_invalid_group_identity" };
+  const isGroup = input.group?.isGroup === true && /@g\.us$/i.test(input.group.groupJid);
+  const from = isGroup ? input.group!.groupJid : normalizePhone(input.from);
+  const rawText = cleanString(input.text, 4000);
+  let contactName = isGroup ? cleanString(input.group?.groupName, 180) || "Grupo do WhatsApp" : cleanString(input.contactName, 180) || from || "Contato";
+  const rawMessageType = normalizeInboundMessageType(input.messageType || "text");
+
+  if (!from) {
+    return { status: "ignored_invalid_phone" };
+  }
+
+  const normalizedInbound = normalizeCanonicalInboundEvent({
+    tenantId,
+    channel: "whatsapp",
+    channelId: input.channel.id,
+    provider: input.channel.provider || "whatsapp_gateway",
+    providerEventId: input.messageId,
+    senderExternalId: from,
+    recipientExternalId: phoneNumberId,
+    occurredAt: input.occurredAt,
+    receivedAt: input.receivedAt,
+    text: rawText,
+    attachments: rawMessageType === "text"
+      ? []
+      : [{
+          type: rawMessageType,
+          url: input.media?.mediaUrl,
+          name: input.media?.mediaName,
+          mimeType: input.media?.mediaMimeType,
+          thumbnailUrl: input.media?.mediaThumbnail,
+          caption: rawText,
+        }],
+    quotedMessage: input.quotedMessage,
+  });
+  if (!normalizedInbound.accepted) {
+    await recordInboundEventMetricSafe({
+      tenantId,
+      channel: "whatsapp",
+      outcome: "invalid",
+      reason: normalizedInbound.reason,
+    });
+    return { status: "ignored_invalid_inbound", reason: normalizedInbound.reason };
+  }
+  const inbound = normalizedInbound.event;
+  const text = inbound.text;
+  const inboundMessageId = inbound.providerEventId || inbound.eventKey;
+  const messageType = inbound.messageType;
+
+  const tenantSettings = await getTenantSettings(tenantId);
+  const slaMinutes = resolveFirstResponseSlaMinutes(tenantSettings as Record<string, unknown> | null);
+  const claim = await claimWebhookEvent({ tenantId, phoneNumberId, metaMessageId: inbound.eventKey });
+  if (!claim.shouldProcess) {
+    await recordInboundEventMetricSafe({
+      tenantId,
+      channel: "whatsapp",
+      outcome: "duplicate",
+      reason: claim.reason,
+      deliveryClass: inbound.deliveryClass,
+      attachmentCount: inbound.attachments.length,
+    });
+    return {
+      status: "ignored_duplicate_message",
+      reason: claim.reason,
+      tenantId,
+      phoneNumberId,
+    };
+  }
+
+  try {
+  const opportunityScope = { tenantId, channelId: input.channel.id, contact: from, channel: "whatsapp" as const,
+    identityId: whatsappChatIdentityId({ tenantId, channelId: input.channel.id, phone: from }) };
+  const unlinked = !isGroup && await isInboundOpportunityUnlinked(opportunityScope);
+  const ownerFromLead = isGroup || unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId);
+  let resolvedLeadId = ownerFromLead.leadId;
+  let resolvedOwnerId = input.channel.channelScope === "personal" && input.channel.ownerUserId
+    ? input.channel.ownerUserId
+    : ownerFromLead.ownerId || input.channel.ownerUserId || null;
+  let resolvedOwnerName = await resolveOwnerName(resolvedOwnerId);
+
+  if (!isGroup && !unlinked && !resolvedLeadId) {
+    const inboundAssignee = input.channel.channelScope === "personal" && input.channel.ownerUserId
+      ? { userId: input.channel.ownerUserId, name: input.channel.ownerUserName || await resolveOwnerName(input.channel.ownerUserId) || "Vendedor" }
+      : input.channel.distributionEnabled !== false
+        ? await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium", responsibility: "lead" })
+        : null;
+    const intake = await recordInboundLead({
+      tenantId,
+      sourceType: "whatsapp_inbound",
+      sourceId: `whatsapp_${from}`,
+      sourceLabel: input.channel.displayName || "WhatsApp",
+      channel: "whatsapp",
+      nome: contactName,
+      telefone: from,
+      mensagem: text,
+      tags: ["whatsapp", "inbound"],
+      defaultOwnerId: inboundAssignee?.userId || null,
+      defaultOwnerName: inboundAssignee?.name || null,
+      automationActorId: "whatsapp_gateway",
+      automationActorName: "WhatsApp Gateway",
+    }, requireInboundOpportunityIntake(opportunityScope)).catch(skipUnlinkedOpportunityIntake);
+    if (intake) {
+      resolvedLeadId = intake.leadId;
+      resolvedOwnerId = inboundAssignee?.userId || null;
+      resolvedOwnerName = inboundAssignee?.name || null;
+    }
+  }
+
+  const canonicalChat = await resolveCanonicalWhatsAppChat({
+    tenantId,
+    channelId: input.channel.id,
+    phone: from,
+    createData: {
+      isGroup,
+      conversationType: isGroup ? "group" : "direct",
+      ...(isGroup ? { groupJid: from, groupName: contactName, aiEnabled: false } : {}),
+      contactName,
+      contactPhone: from,
+      contactPhoneNormalized: from,
+      channel: "whatsapp",
+      channelId: input.channel.id,
+      channelPhoneNumberId: phoneNumberId,
+      channelScope: input.channel.channelScope,
+      channelOwnerUserId: input.channel.ownerUserId || null,
+      lastMessage: text,
+      lastMessageTime: new Date(inbound.orderingTimestampMs),
+      lastInboundOccurredAtMs: inbound.orderingTimestampMs,
+      ownerId: resolvedOwnerId,
+      ownerName: resolvedOwnerName,
+      assignedUserName: resolvedOwnerName,
+      leadId: resolvedLeadId,
+      tenantId,
+      ...buildIncomingChatOperationalPatch({
+        status: "open",
+        assignedTo: resolvedOwnerId,
+        slaMinutes,
+      }),
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+  });
+
+  const chatDoc = await canonicalChat.chatRef.get();
+  const chatId = canonicalChat.chatRef.id;
+  if (isGroup && !input.group?.groupName) {
+    const name = await resolveWhatsAppGroupName(tenantId, chatId, chatDoc.data() || {});
+    if (name && input.group) { input.group.groupName = name; contactName = name; }
+  }
+  const projection = await projectInboundChat({ tenantId, chatId, channelId: input.channel.id,
+    channel: "whatsapp", text, incomingOccurredAtMs: inbound.orderingTimestampMs }, async (chatData, advancesCursor) => {
+    const currentOwnerId = input.channel.channelScope === "personal" && input.channel.ownerUserId
+      ? input.channel.ownerUserId
+      : chatData.ownerId || chatData.assignedTo || resolvedOwnerId;
+    return {
+        isGroup,
+        conversationType: isGroup ? "group" : "direct",
+        ...(isGroup ? { groupJid: from, groupName: input.group?.groupName || chatData?.groupName || chatData?.contactName || contactName, aiEnabled: false, contactId: null } : {}),
+        contactName: isGroup && !input.group?.groupName ? chatData?.contactName || contactName : contactName,
+        channel: "whatsapp",
+        channelId: input.channel.id,
+        channelPhoneNumberId: phoneNumberId,
+        channelScope: input.channel.channelScope,
+        channelOwnerUserId: input.channel.ownerUserId || null,
+        updatedAt: FieldValue.serverTimestamp(),
+        ownerId: currentOwnerId,
+        ownerName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
+        assignedUserName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
+        ...(isGroup ? { leadId: null }
+          : advancesCursor && !chatData.opportunityUnlinked && !chatData.leadId && resolvedLeadId ? { leadId: resolvedLeadId } : {}),
+        tenantId,
+        ...(advancesCursor
+          ? buildIncomingChatOperationalPatch({
+              ...chatData,
+              status: String(chatData.status || "open"),
+              assignedTo: currentOwnerId,
+              slaMinutes,
+            })
+          : {}),
+      };
+  });
+  const outOfOrder = projection.outOfOrder;
+  resolvedLeadId = projection.leadId;
+  resolvedOwnerId = projection.ownerId;
+  resolvedOwnerName = await resolveOwnerName(resolvedOwnerId);
+
+  if (!isGroup) {
+    const contactId = await upsertContactProfile({
+      tenantId,
+      phone: from,
+      leadId: resolvedLeadId,
+      channel: "whatsapp",
+      name: contactName,
+    });
+    if (contactId) {
+      await Promise.all([
+        canonicalChat.chatRef.set({ contactId, updatedAt: FieldValue.serverTimestamp() }, { merge: true }),
+        resolvedLeadId
+          ? updateExistingInboundOpportunity(opportunityScope, resolvedLeadId, { contactId, updatedAt: FieldValue.serverTimestamp() })
+          : Promise.resolve(),
+      ]);
+    }
+  }
+
+  const existingPhotoSource = cleanString(chatDoc.data()?.contactPhotoSource, 80);
+  // URLs da Evolution expiram. Enquanto a foto ainda não estiver armazenada
+  // pela Altum, cada nova interação pode reparar uma URL antiga/quebrada.
+  if (!isGroup && isEvolutionWhatsAppProvider(input.channel.provider) && existingPhotoSource !== "whatsapp_profile_cached") {
+    after(async () => {
+      try {
+        const remotePhotoUrl = await fetchEvolutionProfilePicture(input.channel, from);
+        if (!remotePhotoUrl) return;
+        const cachedPhotoUrl = await cacheEvolutionProfilePicture({ tenantId, phone: from, sourceUrl: remotePhotoUrl });
+        const photoUrl = cachedPhotoUrl || remotePhotoUrl;
+        await Promise.all([
+          canonicalChat.chatRef.set(
+            {
+              contactPhotoUrl: photoUrl,
+              contactPhotoSource: cachedPhotoUrl ? "whatsapp_profile_cached" : "whatsapp_profile",
+              contactPhotoUpdatedAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          ),
+          upsertContactProfile({
+            tenantId,
+            phone: from,
+            leadId: resolvedLeadId,
+            channel: "whatsapp",
+            name: contactName,
+            photoUrl,
+          }),
+        ]);
+      } catch (error) {
+        console.warn("[whatsapp-webhook] profile photo unavailable", {
+          tenantId,
+          channelId: input.channel.id,
+          chatId,
+          reason: error instanceof Error ? cleanString(error.message, 180) : "profile_photo_failed",
+        });
+      }
+    });
+  }
+
+  const incomingMessageRef = adminDb
+    .collection("messages")
+    .doc(inbound.messageDocumentId);
+
+  const incomingWrite = await persistInboundMessageWithAdmission({
+    messageRef: incomingMessageRef, receiptRef: claim.eventRef, channel: input.channel, leadId: resolvedLeadId, outOfOrder, isGroup,
+    requireHumanReview: isWhatsAppOptOutMessage(text), message:
+    {
+      chatId,
+      text,
+      sender: "client",
+      ...(isGroup ? { participantJid: input.group?.participantJid || "", participantName: input.group?.participantName || "", senderName: input.group?.participantName || "Participante", isGroup: true } : {}),
+      type: messageType,
+      tenantId,
+      channel: "whatsapp",
+      channelId: input.channel.id,
+      channelPhoneNumberId: phoneNumberId,
+      inboundMetaMessageId: inboundMessageId,
+      inboundEventKey: inbound.eventKey,
+      inboundCanonicalVersion: inbound.version,
+      conversationIdentityKey: inbound.conversationIdentityKey,
+      providerOccurredAtMs: inbound.occurredAtMs,
+      providerOccurredAt: new Date(inbound.occurredAtMs),
+      receivedAt: FieldValue.serverTimestamp(),
+      deliveryClass: inbound.deliveryClass,
+      normalizationNotes: inbound.normalizationNotes,
+      quotedMessage: inbound.quotedMessage,
+      attachments: inbound.attachments,
+      ...(input.media && isEvolutionWhatsAppProvider(input.channel.provider) && messageType !== "text" ? {
+        mediaRecovery: evolutionMediaReference(input.media.rawMessage), mediaProcessingStatus: "pending",
+      } : {}),
+      source: "whatsapp_gateway",
+      ...(input.media?.mediaName ? { mediaName: input.media.mediaName } : {}),
+      ...(input.media?.mediaMimeType ? { mediaMimeType: input.media.mediaMimeType } : {}),
+      ...(input.media?.mediaThumbnail
+        ? { mediaThumbnail: `data:image/jpeg;base64,${input.media.mediaThumbnail}` }
+        : {}),
+      createdAt: new Date(inbound.orderingTimestampMs),
+    },
+  });
+
+  const commercialObservation = await observeCommittedInboundMessage(incomingWrite.observationRef).catch((error) => {
+    console.error("[commercial-os-shadow] whatsapp inbound observation failed", { tenantId, chatId, messageId: incomingMessageRef.id, error });
+    return "disabled" as const;
+  });
+  if (typeof commercialObservation === "object" && commercialObservation.status === "queued") after(() =>
+    runQueuedCommercialCaseWork({ tenantId, caseId: commercialObservation.caseId }).catch((error) => {
+      if (error instanceof Error && error.message === "case_work_not_claimable") return;
+      console.error("[commercial-os] whatsapp immediate work failed", { tenantId, chatId, error });
+    }));
+
+  let mediaCacheSource: MessageMediaSource | undefined;
+  if (["audio", "image", "video", "document"].includes(messageType) && input.media) {
+    try {
+      mediaCacheSource = await captureMessageMediaSource({tenantId, chatId, messageId: incomingMessageRef.id, expectedRevision: incomingWrite.writeTime});
+      let base64 = input.media.mediaBase64;
+      let contentType = input.media.mediaMimeType || "application/octet-stream";
+      let filename = input.media.mediaName;
+      // O webhook da Evolution pode trazer apenas a miniatura em `base64`.
+      // Para exibir e analisar o arquivo real, sempre baixamos a midia original.
+      if (isEvolutionWhatsAppProvider(input.channel.provider)) {
+        const downloaded = await downloadEvolutionInboundMedia(input.channel, input.media.rawMessage);
+        base64 = downloaded.base64;
+        contentType = downloaded.contentType && downloaded.contentType !== "application/octet-stream" ? downloaded.contentType : contentType;
+        filename = downloaded.filename || filename;
+      }
+      const mediaSource = base64
+        ? (base64.startsWith("data:") ? base64 : `data:${contentType};base64,${base64}`)
+        : input.media.mediaUrl;
+      if (mediaSource) {
+        await cacheInboundMessageMedia({
+          tenantId,
+          chatId,
+          messageId: incomingMessageRef.id,
+          source: mediaCacheSource,
+          message: {
+            type: messageType,
+            mediaUrl: mediaSource,
+            mediaMimeType: contentType,
+            mediaName: filename,
+          },
+        });
+      }
+    } catch (error) {
+      console.error("[whatsapp-webhook] inbound media processing failed", {
+        tenantId,
+        channelId: input.channel.id,
+        chatId,
+        messageId: incomingMessageRef.id,
+        messageType,
+        error: error instanceof Error ? cleanString(error.message, 500) : "evolution_media_failed",
+      });
+      if (mediaCacheSource) await markMessageMediaCacheFailed(mediaCacheSource, error instanceof Error ? cleanString(error.message, 500) : "evolution_media_failed");
+      await recordInboundEventMetricSafe({
+        tenantId,
+        channel: "whatsapp",
+        outcome: "media_failed",
+        reason: "evolution_media_processing_failed",
+        deliveryClass: inbound.deliveryClass,
+        attachmentCount: inbound.attachments.length,
+      });
+    }
+  }
+
+  const dispatch = await dispatchInboundAdmission(claim.eventRef!);
+  if (!dispatch) throw new Error("INBOUND_ADMISSION_MISSING");
+  const queue = dispatch.queue;
+  if (queue) {
+    triggerAiQueueWorker({ limit: 8, drain: true });
+    after(() => processAiJobAfterSettle(queue.jobId, { source: "webhook_whatsapp" }));
+  }
+
+  await recordInboundEventMetricSafe({
+    tenantId,
+    channel: "whatsapp",
+    outcome: outOfOrder ? "out_of_order" : "accepted",
+    reason: outOfOrder ? "older_than_conversation_cursor" : (isGroup ? "group_ai_disabled" : "queued_for_ai"),
+    deliveryClass: inbound.deliveryClass,
+    attachmentCount: inbound.attachments.length,
+  });
+
+  if (canonicalChat.duplicateRefs.length > 0) {
+    console.warn("[whatsapp-webhook] duplicate chats detected", {
+      tenantId,
+      channelId: input.channel.id,
+      canonicalChatId: chatId,
+      duplicateCount: canonicalChat.duplicateRefs.length,
+    });
+  }
+
+  return {
+    status: "ok",
+    tenantId,
+    chatId,
+    phoneNumberId,
+    queueJobId: queue?.jobId || null,
+    queueCreated: queue?.created || false,
+    outOfOrder,
+  };
+  } catch (error) {
+    await markClaimFailed(claim.eventRef);
+    throw error;
+  }
+}
+
+async function processOneWebhook(req: Request, originalRaw?: string, fragment?: Record<string, unknown>) {
   let eventRef: DocumentReference | null = null;
 
   try {
-    const rawBody = await req.text();
+    const webhookReceivedAtMs = Date.now();
+    const rawBody = originalRaw ?? await req.text();
     const signature = req.headers.get("x-hub-signature-256");
 
-    const body = JSON.parse(rawBody) as Record<string, unknown>;
+    const body = fragment ?? JSON.parse(rawBody) as Record<string, unknown>;
+    const genericChannelId =
+      cleanString(req.headers.get("x-altum-whatsapp-channel-id"), 180) ||
+      cleanString(body.channelId, 180);
+    if (genericChannelId) {
+      const channel = await getWhatsAppChannelById(genericChannelId);
+      if (!channel) {
+        return NextResponse.json({ status: "ignored_unknown_channel" }, { status: 404 });
+      }
+
+      const authHeader = cleanString(req.headers.get("authorization"), 500);
+      if (isEvolutionWhatsAppProvider(channel.provider)) {
+        const admission = await admitEvolutionWebhook(channel, body, authHeader);
+        if (!admission.ok) return NextResponse.json({ error: "Origem do webhook Evolution nao autorizada.", code: admission.code }, { status: admission.status });
+      } else if (channel.accessToken && authHeader !== `Bearer ${channel.accessToken}`) {
+        return NextResponse.json({ error: "Token do gateway invalido." }, { status: 401 });
+      }
+
+      const isEvolutionChannel = isEvolutionWhatsAppProvider(channel.provider);
+      if (isEvolutionChannel && typeof body.instance === "string" && body.instance !== evolutionInstanceName(channel)) {
+        console.warn("[whatsapp-webhook] Evolution event ignored for a different instance", { channelId: channel.id });
+        return NextResponse.json({ status: "ignored_evolution_instance_mismatch" });
+      }
+
+      const evolutionEvent = isEvolutionChannel ? parseEvolutionWebhook(body) : null;
+      if (evolutionEvent?.kind === "delivery") {
+        const result = await persistWhatsappStatusEvents({
+          tenantId: channel.tenantId,
+          phoneNumberId: channel.phoneNumberId || channel.id,
+          events: [{
+            messageId: evolutionEvent.messageId,
+            status: evolutionEvent.status,
+            // Evolution does not supply a receipt timestamp. The stored event must have the same identity on retry.
+            timestampMs: null,
+            recipientId: evolutionEvent.recipientId,
+            recipientJid: evolutionEvent.recipientJid,
+            errorCode: evolutionEvent.errorCode,
+            errorMessage: evolutionEvent.errorMessage,
+          }],
+        });
+        return NextResponse.json({ status: "ok_status_update", tenantId: channel.tenantId, ...result });
+      }
+      if (evolutionEvent?.kind === "connection") {
+        const connectionStatus = evolutionEvent.status === "connected"
+          ? "ready"
+          : evolutionEvent.status === "connecting"
+            ? "syncing"
+            : evolutionEvent.status === "error"
+              ? "error"
+              : "degraded";
+        await adminDb.collection("tenant_channels").doc(channel.id).set(
+          {
+            connectionStatus,
+            lastSyncAt: FieldValue.serverTimestamp(),
+            lastActivityAt: FieldValue.serverTimestamp(),
+            lastError: evolutionEvent.errorMessage || (connectionStatus === "ready" ? "" : "WhatsApp desconectado."),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        return NextResponse.json({ status: "ok_connection_update", tenantId: channel.tenantId, connectionStatus });
+      }
+      const evolutionInbound = evolutionEvent?.kind === "message" ? evolutionEvent : null;
+      if (evolutionInbound?.fromMe) {
+        if (await captureCommercialHandoffEcho(channel, evolutionInbound)) {
+          return NextResponse.json({ status: "ok_handoff_notice_echo" });
+        }
+        return NextResponse.json(await persistExternalWhatsAppMessage(channel, evolutionInbound));
+      }
+      if (isEvolutionChannel && !evolutionInbound) {
+        return NextResponse.json({ status: "ignored_evolution_event" });
+      }
+      const result = await persistGenericWhatsAppInbound({
+        channel,
+        group: evolutionInbound || readGatewayWhatsAppGroup(body),
+        from: evolutionInbound?.from ||
+          cleanString(body.from, 80) ||
+          cleanString(body.phone, 80) ||
+          cleanString(body.contactPhone, 80) ||
+          cleanString(body.to, 80),
+        text: evolutionInbound?.text ||
+          cleanString(body.text, 4000) ||
+          cleanString((body.message as { text?: unknown } | undefined)?.text, 4000) ||
+          cleanString((body.message as { body?: unknown } | undefined)?.body, 4000),
+        contactName: evolutionInbound?.contactName ||
+          cleanString(body.contactName, 180) ||
+          cleanString(body.name, 180) ||
+          cleanString((body.contact as { name?: unknown } | undefined)?.name, 180),
+        messageId: evolutionInbound?.messageId ||
+          cleanString(body.messageId, 260) ||
+          cleanString(body.id, 260) ||
+          cleanString((body.message as { id?: unknown } | undefined)?.id, 260),
+        messageType: evolutionInbound?.messageType || cleanString(body.type, 40) || cleanString((body.message as { type?: unknown } | undefined)?.type, 40),
+        occurredAt: evolutionInbound?.occurredAtMs || body.messageTimestamp || body.timestamp,
+        receivedAt: webhookReceivedAtMs,
+        quotedMessage: evolutionInbound?.quotedMessageId || evolutionInbound?.quotedMessageText
+          ? {
+              providerMessageId: evolutionInbound.quotedMessageId,
+              text: evolutionInbound.quotedMessageText,
+            }
+          : null,
+        media: evolutionInbound ? {
+          mediaUrl: evolutionInbound.mediaUrl,
+          mediaBase64: evolutionInbound.mediaBase64,
+          mediaThumbnail: evolutionInbound.mediaThumbnail,
+          mediaMimeType: evolutionInbound.mediaMimeType,
+          mediaName: evolutionInbound.mediaName,
+          rawMessage: evolutionInbound.rawMessage,
+        } : undefined,
+      });
+
+      return NextResponse.json(result);
+    }
+
     const phoneNumberId = extractWebhookPhoneNumberId(body);
     if (!phoneNumberId) {
       return NextResponse.json({ status: "ignored_no_phone_number_id" });
@@ -270,7 +825,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ status: "ignored_unknown_channel" });
     }
 
-    if (!verifyMetaSignature(rawBody, signature, channel.appSecret)) {
+    const signatureSecret = channel.appSecret || getMetaEnv().appSecret;
+    if (!signatureSecret) {
+      console.error("Webhook WhatsApp bloqueado: canal sem appSecret configurado.", {
+        tenantId: channel.tenantId,
+        phoneNumberId: channel.phoneNumberId,
+      });
+      return NextResponse.json({ error: "Canal sem segredo de assinatura configurado." }, { status: 503 });
+    }
+
+    if (!verifyMetaSignature(rawBody, signature, signatureSecret)) {
       return NextResponse.json({ error: "Assinatura invalida." }, { status: 401 });
     }
 
@@ -290,23 +854,128 @@ export async function POST(req: Request) {
     const message = Array.isArray(valueObj?.messages)
       ? (valueObj.messages[0] as Record<string, unknown> | undefined)
       : undefined;
+    const statusEvents = extractWhatsappStatusEvents(valueObj);
 
-    if (!message || typeof message !== "object") {
+    if ((!message || typeof message !== "object") && statusEvents.length === 0) {
       return NextResponse.json({ status: "ignored_no_message" });
     }
 
     const tenantId = channel.tenantId;
+
+    if (statusEvents.length > 0) {
+      const result = await persistWhatsappStatusEvents({
+        tenantId,
+        phoneNumberId: channel.phoneNumberId,
+        events: statusEvents,
+      });
+
+      if (!message || typeof message !== "object") {
+        return NextResponse.json({
+          status: "ok_status_update",
+          tenantId,
+          phoneNumberId: channel.phoneNumberId,
+          processedEvents: result.processedEvents,
+          matchedMessages: result.matchedMessages,
+          updatedChats: result.updatedChats,
+        });
+      }
+    }
+
+    if (!message || typeof message !== "object") {
+      return NextResponse.json({ status: "ignored_no_message" });
+    }
+    const inboundMessage = message as Record<string, unknown>;
+
     const tenantSettings = await getTenantSettings(tenantId);
     const slaMinutes = resolveFirstResponseSlaMinutes(tenantSettings as Record<string, unknown> | null);
-    const inboundMetaMessageId = String((message as { id?: unknown }).id || "").trim();
+    const inboundMetaMessageId = cleanString(inboundMessage.id, 260);
+    const from = normalizePhone(cleanString(inboundMessage.from, 40));
+    const mediaMeta = extractWhatsappMediaMeta(inboundMessage);
+    const messageContext = inboundMessage.context && typeof inboundMessage.context === "object"
+      ? (inboundMessage.context as Record<string, unknown>)
+      : {};
+    const referral = inboundMessage.referral && typeof inboundMessage.referral === "object"
+      ? (inboundMessage.referral as Record<string, unknown>)
+      : {};
+    const contacts = Array.isArray(valueObj?.contacts) ? valueObj.contacts as Array<Record<string, unknown>> : [];
+    const contact = contacts.find(item => normalizePhone(cleanString(item.wa_id, 80)) === from)
+      || (contacts.length === 1 && !contacts[0].wa_id ? contacts[0] : undefined);
+    const contactName = cleanString((contact?.profile as Record<string, unknown> | undefined)?.name, 180) || from || "Contato";
+    const contactPhotoUrl = extractWhatsappProfilePhoto({ contacts: contact ? [contact] : [] });
 
+    if (!from) {
+      return NextResponse.json({ status: "ignored_invalid_phone" });
+    }
+
+    const normalizedInbound = normalizeCanonicalInboundEvent({
+      tenantId,
+      channel: "whatsapp",
+      channelId: channel.id,
+      provider: channel.provider || "meta_whatsapp",
+      providerEventId: inboundMetaMessageId,
+      senderExternalId: from,
+      recipientExternalId: channel.phoneNumberId,
+      occurredAt: inboundMessage.timestamp,
+      receivedAt: webhookReceivedAtMs,
+      text: mediaMeta.text,
+      attachments: mediaMeta.type === "text"
+        ? []
+        : [{
+            type: mediaMeta.type,
+            url: mediaMeta.mediaUrl,
+            providerMediaId: mediaMeta.mediaId,
+            name: mediaMeta.mediaName,
+            mimeType: mediaMeta.mediaMimeType,
+            caption: mediaMeta.text,
+            durationMs: mediaMeta.mediaDuration,
+            width: mediaMeta.mediaWidth,
+            height: mediaMeta.mediaHeight,
+            sizeBytes: mediaMeta.mediaSize,
+            thumbnailUrl: mediaMeta.mediaThumbnail,
+          }],
+      quotedMessage: Object.keys(messageContext).length
+        ? {
+            providerMessageId: cleanString(messageContext.id, 260),
+            senderExternalId: cleanString(messageContext.from, 80),
+          }
+        : null,
+      campaign: Object.keys(referral).length
+        ? {
+            id: null,
+            name: null,
+            source: "meta",
+            medium: "whatsapp_referral",
+            adId: cleanString(referral.source_id, 240),
+            clickId: cleanString(referral.ctwa_clid, 300),
+          }
+        : null,
+    });
+    if (!normalizedInbound.accepted) {
+      await recordInboundEventMetricSafe({
+        tenantId,
+        channel: "whatsapp",
+        outcome: "invalid",
+        reason: normalizedInbound.reason,
+      });
+      return NextResponse.json({ status: "ignored_invalid_inbound", reason: normalizedInbound.reason });
+    }
+    const inbound = normalizedInbound.event;
+    const text = inbound.text;
     const claim = await claimWebhookEvent({
       tenantId,
       phoneNumberId: channel.phoneNumberId,
-      metaMessageId: inboundMetaMessageId,
+      metaMessageId: inbound.eventKey,
     });
 
     if (!claim.shouldProcess) {
+      await recordInboundEventMetricSafe({
+        tenantId,
+        channel: "whatsapp",
+        outcome: "duplicate",
+        reason: claim.reason,
+        deliveryClass: inbound.deliveryClass,
+        attachmentCount: inbound.attachments.length,
+      });
       return NextResponse.json({
         status: "ignored_duplicate_message",
         reason: claim.reason,
@@ -317,35 +986,29 @@ export async function POST(req: Request) {
 
     eventRef = claim.eventRef;
 
-    const from = normalizePhone(String((message as { from?: unknown }).from || ""));
-    const mediaMeta = extractWhatsappMediaMeta(message);
-    const text = mediaMeta.text;
-    const contactName =
-      String(
-        (valueObj as { contacts?: Array<{ profile?: { name?: unknown } }> } | undefined)?.contacts?.[0]
-          ?.profile?.name || ""
-      ) ||
-      from ||
-      "Contato";
-    const contactPhotoUrl = extractWhatsappProfilePhoto(valueObj);
-
-    if (!from) {
-      return NextResponse.json({ status: "ignored_invalid_phone" });
-    }
-
-    const ownerFromLead = await resolveLeadOwner(from, tenantId);
+    const opportunityScope = { tenantId, channelId: channel.id, contact: from, channel: "whatsapp" as const,
+      identityId: whatsappChatIdentityId({ tenantId, channelId: channel.id, phone: from }) };
+    const unlinked = await isInboundOpportunityUnlinked(opportunityScope);
+    const ownerFromLead = unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId);
     let resolvedLeadId = ownerFromLead.leadId;
     let resolvedOwnerId = ownerFromLead.ownerId;
     let resolvedOwnerName = await resolveOwnerName(resolvedOwnerId);
 
-    if (!resolvedLeadId) {
-      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium" });
+    if (!resolvedLeadId && !unlinked) {
+      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium", responsibility: "lead" });
       const intake = await recordInboundLead({
         tenantId,
         sourceType: "whatsapp_inbound",
         sourceId: `whatsapp_${from}`,
         sourceLabel: "WhatsApp",
         channel: "whatsapp",
+        attribution: inbound.campaign ? {
+          source: "meta",
+          medium: "whatsapp_referral",
+          adId: inbound.campaign.adId || "",
+          ctwaClid: inbound.campaign.clickId || "",
+          channel: "whatsapp",
+        } : undefined,
         nome: contactName,
         telefone: from,
         mensagem: text,
@@ -354,46 +1017,54 @@ export async function POST(req: Request) {
         defaultOwnerName: inboundAssignee?.name || null,
         automationActorId: "whatsapp_webhook",
         automationActorName: "WhatsApp Webhook",
-      });
+      }, requireInboundOpportunityIntake(opportunityScope)).catch(skipUnlinkedOpportunityIntake);
 
-      resolvedLeadId = intake.leadId;
-      resolvedOwnerId = inboundAssignee?.userId || null;
-      resolvedOwnerName = inboundAssignee?.name || null;
-    } else if (!resolvedOwnerId) {
-      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium" });
+      if (intake) {
+        resolvedLeadId = intake.leadId;
+        resolvedOwnerId = inboundAssignee?.userId || null;
+        resolvedOwnerName = inboundAssignee?.name || null;
+      }
+    } else if (resolvedLeadId && !resolvedOwnerId) {
+      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium", responsibility: "lead" });
       if (inboundAssignee) {
         resolvedOwnerId = inboundAssignee.userId;
         resolvedOwnerName = inboundAssignee.name;
 
-        await adminDb.collection("leads").doc(resolvedLeadId).set(
+        await updateExistingInboundOpportunity(opportunityScope, resolvedLeadId,
           {
             ownerId: inboundAssignee.userId,
             owner: inboundAssignee.name,
             updatedAt: FieldValue.serverTimestamp(),
           },
-          { merge: true }
         );
       }
     }
 
-    const chatsRef = adminDb.collection("chats");
-    const chatQuery = await chatsRef
-      .where("contactPhone", "==", from)
-      .where("tenantId", "==", tenantId)
-      .limit(1)
-      .get();
+    if (resolvedLeadId && inbound.campaign) {
+      await applyInboundCampaignAttribution({
+        tenantId,
+        leadId: resolvedLeadId,
+        channel: "whatsapp",
+        sourceType: "whatsapp_inbound",
+        sourceLabel: "WhatsApp via anuncio Meta",
+        campaign: inbound.campaign,
+        occurredAtMs: inbound.orderingTimestampMs,
+      });
+    }
 
-    let chatId: string;
-    let currentOwnerId = resolvedOwnerId;
-
-    if (chatQuery.empty) {
-      const newChat = await chatsRef.add({
+    const canonicalChat = await resolveCanonicalWhatsAppChat({
+      tenantId,
+      channelId: channel.id,
+      phone: from,
+      createData: {
         contactName,
         contactPhone: from,
         contactPhoneNormalized: from,
         channel: "whatsapp",
+        channelId: channel.id,
         lastMessage: text,
-        lastMessageTime: FieldValue.serverTimestamp(),
+        lastMessageTime: new Date(inbound.orderingTimestampMs),
+        lastInboundOccurredAtMs: inbound.orderingTimestampMs,
         ownerId: resolvedOwnerId,
         ownerName: resolvedOwnerName,
         assignedUserName: resolvedOwnerName,
@@ -407,41 +1078,36 @@ export async function POST(req: Request) {
         }),
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
-      });
-      chatId = newChat.id;
-    } else {
-      const chatDoc = chatQuery.docs[0];
-      const chatData = chatDoc.data() as {
-        ownerId?: string;
-        leadId?: string;
-        assignedTo?: string;
-      };
-
-      chatId = chatDoc.id;
-      currentOwnerId = chatData.ownerId || chatData.assignedTo || resolvedOwnerId;
-
-      await chatDoc.ref.set(
-        {
+      },
+    });
+    const chatId = canonicalChat.chatRef.id;
+    const projection = await projectInboundChat({ tenantId, chatId, channelId: channel.id,
+      channel: "whatsapp", text, incomingOccurredAtMs: inbound.orderingTimestampMs }, async (chatData, advancesCursor) => {
+      const currentOwnerId = chatData.ownerId || chatData.assignedTo || resolvedOwnerId;
+      return {
           contactName,
           channel: "whatsapp",
-          lastMessage: text,
-          lastMessageTime: FieldValue.serverTimestamp(),
+          channelId: channel.id,
           updatedAt: FieldValue.serverTimestamp(),
           ownerId: currentOwnerId,
           ownerName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
           assignedUserName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
-          leadId: chatData.leadId || resolvedLeadId,
           tenantId,
           channelPhoneNumberId: channel.phoneNumberId,
-          ...buildIncomingChatOperationalPatch({
-            status: "open",
-            assignedTo: currentOwnerId,
-            slaMinutes,
-          }),
-        },
-        { merge: true }
-      );
-    }
+          ...(advancesCursor && !chatData.opportunityUnlinked && !chatData.leadId && resolvedLeadId ? { leadId: resolvedLeadId } : {}),
+          ...(advancesCursor
+            ? buildIncomingChatOperationalPatch({
+                ...chatData,
+                status: String(chatData.status || "open"),
+                assignedTo: currentOwnerId,
+                slaMinutes,
+              })
+            : {}),
+        };
+    });
+    resolvedLeadId = projection.leadId;
+    const currentOwnerId = projection.ownerId;
+    const outOfOrder = projection.outOfOrder;
 
     let leadEmail = "";
     let leadCompany = "";
@@ -454,7 +1120,7 @@ export async function POST(req: Request) {
       }
     }
 
-    await upsertContactProfile({
+    const contactId = await upsertContactProfile({
       tenantId,
       phone: from,
       leadId: resolvedLeadId,
@@ -464,46 +1130,41 @@ export async function POST(req: Request) {
       company: leadCompany,
       photoUrl: contactPhotoUrl,
     });
+    if (contactId) {
+      await Promise.all([
+        canonicalChat.chatRef.set({ contactId, updatedAt: FieldValue.serverTimestamp() }, { merge: true }),
+        resolvedLeadId
+          ? updateExistingInboundOpportunity(opportunityScope, resolvedLeadId, { contactId, updatedAt: FieldValue.serverTimestamp() })
+          : Promise.resolve(),
+      ]);
+    }
 
-    let incomingMessageRef: DocumentReference;
-
-    if (inboundMetaMessageId) {
-      const inboundDocId = sanitizeId(`in_${tenantId}_${channel.phoneNumberId}_${inboundMetaMessageId}`, 240);
-      incomingMessageRef = adminDb.collection("messages").doc(inboundDocId);
-
-      await incomingMessageRef.set(
-        {
-          chatId,
-          text,
-          sender: "client",
-          type: mediaMeta.type,
-          ownerId: currentOwnerId,
-          tenantId,
-          channelPhoneNumberId: channel.phoneNumberId,
-          inboundMetaMessageId,
-          source: "whatsapp_webhook",
-          mediaUrl: mediaMeta.mediaUrl,
-          mediaName: mediaMeta.mediaName,
-          mediaMimeType: mediaMeta.mediaMimeType,
-          mediaDuration: mediaMeta.mediaDuration,
-          mediaWidth: mediaMeta.mediaWidth,
-          mediaHeight: mediaMeta.mediaHeight,
-          mediaSize: mediaMeta.mediaSize,
-          mediaThumbnail: mediaMeta.mediaThumbnail,
-          mediaId: mediaMeta.mediaId,
-          createdAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } else {
-      incomingMessageRef = await adminDb.collection("messages").add({
+    const incomingMessageRef = adminDb.collection("messages").doc(inbound.messageDocumentId);
+    const incomingWrite = await persistInboundMessageWithAdmission({
+      messageRef: incomingMessageRef, receiptRef: eventRef, channel, leadId: resolvedLeadId, outOfOrder,
+      requireHumanReview: isWhatsAppOptOutMessage(text), message:
+      {
         chatId,
         text,
         sender: "client",
-        type: mediaMeta.type,
+        type: inbound.messageType,
         ownerId: currentOwnerId,
         tenantId,
+        channel: "whatsapp",
+        channelId: channel.id,
         channelPhoneNumberId: channel.phoneNumberId,
+        inboundMetaMessageId: inbound.providerEventId,
+        inboundEventKey: inbound.eventKey,
+        inboundCanonicalVersion: inbound.version,
+        conversationIdentityKey: inbound.conversationIdentityKey,
+        providerOccurredAtMs: inbound.occurredAtMs,
+        providerOccurredAt: new Date(inbound.occurredAtMs),
+        receivedAt: FieldValue.serverTimestamp(),
+        deliveryClass: inbound.deliveryClass,
+        normalizationNotes: inbound.normalizationNotes,
+        quotedMessage: inbound.quotedMessage,
+        campaignContext: inbound.campaign,
+        attachments: inbound.attachments,
         source: "whatsapp_webhook",
         mediaUrl: mediaMeta.mediaUrl,
         mediaName: mediaMeta.mediaName,
@@ -514,40 +1175,40 @@ export async function POST(req: Request) {
         mediaSize: mediaMeta.mediaSize,
         mediaThumbnail: mediaMeta.mediaThumbnail,
         mediaId: mediaMeta.mediaId,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    }
-
-    if (resolvedLeadId) {
-      await runLeadAutomations({
-        tenantId,
-        trigger: "message_received",
-        leadId: resolvedLeadId,
-        chatId,
-        channel: "whatsapp",
-        messageText: text,
-        actorId: "whatsapp_webhook",
-        actorName: "WhatsApp Webhook",
-      });
-    }
-
-    const queue = await enqueueIncomingMessageJob({
-      tenantId,
-      chatId,
-      messageId: incomingMessageRef.id,
-      source: "webhook_whatsapp",
-      dedupeKey: `${tenantId}_${incomingMessageRef.id}`,
+        createdAt: new Date(inbound.orderingTimestampMs),
+      },
     });
 
-    await processAiJobNow(queue.jobId);
-    await kickAiQueueNow({ limit: 8, drain: true, maxBatches: 6, timeoutMs: 18000 });
-    triggerAiQueueWorker({ limit: 8, drain: true });
+    const commercialObservation = await observeCommittedInboundMessage(incomingWrite.observationRef).catch((error) => {
+      console.error("[commercial-os-shadow] whatsapp inbound observation failed", { tenantId, chatId, messageId: incomingMessageRef.id, error });
+      return "disabled" as const;
+    });
+    if (typeof commercialObservation === "object" && commercialObservation.status === "queued") after(() =>
+      runQueuedCommercialCaseWork({ tenantId, caseId: commercialObservation.caseId }).catch((error) => {
+        if (error instanceof Error && error.message === "case_work_not_claimable") return;
+        console.error("[commercial-os] whatsapp immediate work failed", { tenantId, chatId, error });
+      }));
+
+    const mediaCacheSource = ["audio", "image", "video", "document"].includes(String(mediaMeta.type || "").toLowerCase())
+      ? await captureMessageMediaSource({tenantId, chatId, messageId: incomingMessageRef.id, expectedRevision: incomingWrite.writeTime}).catch(() => null) : null;
+
+    const dispatch = await dispatchInboundAdmission(eventRef!);
+    if (!dispatch) throw new Error("INBOUND_ADMISSION_MISSING");
+    const queue = dispatch.queue;
+    if (dispatch.optOut) {
+      await recordInboundEventMetricSafe({ tenantId, channel: "whatsapp", outcome: "ignored_policy",
+        reason: "whatsapp_opt_out", deliveryClass: inbound.deliveryClass, attachmentCount: inbound.attachments.length });
+      return NextResponse.json({ status: "ok_opt_out", chatId, tenantId, phoneNumberId: channel.phoneNumberId });
+    }
+
+    if (queue) triggerAiQueueWorker({ limit: 8, drain: true });
     after(async () => {
-      if (["audio", "image", "video", "document"].includes(String(mediaMeta.type || "").toLowerCase())) {
+      if (mediaCacheSource && ["audio", "image", "video", "document"].includes(String(mediaMeta.type || "").toLowerCase())) {
         await cacheInboundMessageMedia({
           tenantId,
           chatId,
           messageId: incomingMessageRef.id,
+          source: mediaCacheSource,
           message: {
             type: mediaMeta.type,
             mediaUrl: mediaMeta.mediaUrl,
@@ -556,52 +1217,41 @@ export async function POST(req: Request) {
             mediaId: mediaMeta.mediaId,
             channelPhoneNumberId: channel.phoneNumberId,
           },
-        }).catch((error) => {
+        }).catch(async (error) => {
           console.error("Falha ao cachear midia inbound do WhatsApp:", error);
+          await recordInboundEventMetricSafe({
+            tenantId,
+            channel: "whatsapp",
+            outcome: "media_failed",
+            reason: "meta_media_cache_failed",
+            deliveryClass: inbound.deliveryClass,
+            attachmentCount: inbound.attachments.length,
+          });
         });
       }
-      await processAiJobNow(queue.jobId);
-      await kickAiQueueNow({ limit: 8, drain: true, maxBatches: 6, timeoutMs: 18000 });
-      triggerAiQueueWorker({ limit: 8, drain: true });
+      if (queue) await processAiJobAfterSettle(queue.jobId, { source: "webhook_whatsapp" });
     });
 
-    if (eventRef) {
-      await eventRef.set(
-        {
-          status: "processed",
-          chatId,
-          tenantId,
-          messageDocId: incomingMessageRef.id,
-          queueJobId: queue.jobId,
-          queueCreated: queue.created,
-          queueStatus: queue.status,
-          processedAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+    await recordInboundEventMetricSafe({
+      tenantId,
+      channel: "whatsapp",
+      outcome: outOfOrder ? "out_of_order" : "accepted",
+      reason: outOfOrder ? "older_than_conversation_cursor" : "queued_for_ai",
+      deliveryClass: inbound.deliveryClass,
+      attachmentCount: inbound.attachments.length,
+    });
 
     return NextResponse.json({
       status: "ok",
       chatId,
       tenantId,
       phoneNumberId: channel.phoneNumberId,
-      queueJobId: queue.jobId,
-      queueCreated: queue.created,
+      queueJobId: queue?.jobId || null,
+      queueCreated: queue?.created || false,
+      outOfOrder,
     });
-  } catch (error) {
-    if (eventRef) {
-      await eventRef.set(
-        {
-          status: "failed",
-          lastError: error instanceof Error ? error.message.slice(0, 300) : "Erro desconhecido.",
-          failedAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+    } catch (error) {
+    await markClaimFailed(eventRef);
 
     console.error("Erro no webhook WhatsApp:", error);
     return NextResponse.json({ error: "Erro" }, { status: 500 });
@@ -609,3 +1259,53 @@ export async function POST(req: Request) {
 }
 
 
+
+async function markClaimFailed(ref: DocumentReference | null) {
+  if (!ref) return;
+  await adminDb.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || ["processed", "processed_out_of_order", "processed_opt_out"].includes(String(snap.data()?.status))) return;
+    tx.set(ref, { status: "failed", lastError: "INBOUND_ADMISSION_FAILED", failedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  });
+}
+
+// Every server-derived fragment is verified against the ORIGINAL signed bytes.
+// No caller-controlled header can select this internal path or bypass authentication.
+export async function POST(req: Request) {
+  const raw = await req.text();
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(raw); } catch { return NextResponse.json({ error: "JSON invalido." }, { status: 400 }); }
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "Payload invalido." }, { status: 400 });
+  if (req.headers.get("x-altum-whatsapp-channel-id") || body.channelId || !Array.isArray(body.entry)) return processOneWebhook(req, raw, body);
+  const fragments: Record<string, unknown>[] = [];
+  for (const entry of body.entry) {
+    if (!entry || typeof entry !== "object" || !Array.isArray(entry.changes)) continue;
+    for (const change of entry.changes) {
+      const value = change?.value;
+      if (!value || typeof value !== "object") continue;
+      const messages = Array.isArray(value.messages) ? value.messages : [];
+      // Statuses are processed once per change, independently from the message count.
+      if (Array.isArray(value.statuses) && value.statuses.length) fragments.push({ ...body, entry: [{ ...entry, changes: [{ ...change, value: { ...value, messages: [] } }] }] });
+      for (const message of messages) fragments.push({ ...body, entry: [{ ...entry, changes: [{ ...change, value: { ...value, messages: [message], statuses: [] } }] }] });
+      if (!messages.length && !value.statuses?.length) fragments.push({ ...body, entry: [{ ...entry, changes: [change] }] });
+    }
+  }
+  if (!fragments.length) return processOneWebhook(req, raw, body);
+  // Authenticate all managed origins before the first business write, including mixed-tenant envelopes.
+  for (const fragment of fragments) {
+    const phoneId = extractWebhookPhoneNumberId(fragment);
+    const channel = phoneId ? await getWhatsAppChannelByPhoneNumberId(phoneId) : null;
+    if (!channel) continue;
+    const secret = channel.appSecret || getMetaEnv().appSecret;
+    if (!secret) return NextResponse.json({ error: "Canal sem segredo de assinatura configurado." }, { status: 503 });
+    if (!verifyMetaSignature(raw, req.headers.get("x-hub-signature-256"), secret)) return NextResponse.json({ error: "Assinatura invalida." }, { status: 401 });
+  }
+  const results = [];
+  for (const fragment of fragments) {
+    const response = await processOneWebhook(req, raw, fragment);
+    if (fragments.length === 1) return response;
+    results.push({ httpStatus: response.status, ...await response.json() });
+  }
+  const incomplete = results.some(result => result.httpStatus >= 400);
+  return NextResponse.json({ status: incomplete ? "retry_required" : "ok_batch", processedItems: results.length, results }, { status: incomplete ? 503 : 200 });
+}

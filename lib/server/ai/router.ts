@@ -5,32 +5,58 @@ import type {
   AltumAiResponseStyle,
   AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
+import type { AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
 import type { BusinessProfilePlaybookOffer, BusinessProfilePlaybookScript } from "@/lib/business-profiles";
+import { classifyConversationTurn, conversationPolicyInstruction } from "@/lib/server/ai/conversation-policy";
+import { assistantRoleInstruction, type AltumAssistantRole } from "@/lib/ai-assistant-role";
+import type { CompiledTenantAiContext } from "@/lib/server/ai/tenant-context";
+import {
+  buildKnowledgePromptContext,
+  type AiKnowledgeDocument,
+} from "@/lib/server/ai/knowledge-context";
+import { AI_SPECIALIST_TIMEOUT_MS } from "@/lib/server/ai/specialist-execution";
+import { selectConversationContext } from "./conversation-context";
 
 type ConversationMessage = {
   id: string;
   text: string;
   sender: "agent" | "client" | "system";
+  deliveryStatus?: string | null;
 };
 
-type KnowledgeDoc = {
+type KnowledgeDoc = AiKnowledgeDocument & {
   id: string;
   type: "faq" | "catalog" | "policy";
   content: string;
   tags: string[];
   score?: number;
+  productName?: string | null;
+  productCategory?: string | null;
+  targetProfile?: string | null;
+  priceFrom?: number | null;
+  priceTo?: number | null;
+  currency?: string | null;
+  inventoryQuantity?: number | null;
+  availability?: "active" | "seasonal" | "paused";
 };
 
 export type ConversationAgentInput = {
   tenantId: string;
   chatId: string;
   inboundText: string;
+  inboundMessageId?: string;
   multimodalSummary?: string;
   messageType?: string;
   channel: string;
+  agentName?: string;
+  assistantRole?: AltumAssistantRole;
+  tenantContext?: CompiledTenantAiContext;
+  tenantContextConfigured?: boolean;
   contactName?: string;
   runtimeStateSummary?: string;
   leadMemorySummary?: string;
+  supervisorInstruction?: string;
+  commercialBrainSummary?: string;
   toneOfVoice: string;
   businessSummary: string;
   objective?: string;
@@ -39,10 +65,12 @@ export type ConversationAgentInput = {
   escalationTopics?: string[];
   playbookOffers?: BusinessProfilePlaybookOffer[];
   playbookScripts?: BusinessProfilePlaybookScript[];
+  learningHints?: AltumTenantLearningHints | null;
   tier: AltumAiTier;
   autonomyMode: AltumAiAutonomyMode;
   reasoningLevel: AltumAiReasoningLevel;
   responseStyle: AltumAiResponseStyle;
+  plannedResponseFormat?: "audio" | "text";
   conversation: ConversationMessage[];
   kbDocs: KnowledgeDoc[];
   preferredProviders: AltumAiProvider[];
@@ -60,6 +88,8 @@ export type ConversationAgentResult = {
   model: string;
   fallbackUsed: boolean;
   extractedFields?: Record<string, string>;
+  catalogSearch?: unknown;
+  pipelineStage?: unknown;
   inputTokens?: number;
   outputTokens?: number;
   estimatedCostUsd?: number;
@@ -123,7 +153,17 @@ function normalizeExtractedFields(value: unknown) {
   if (!value || typeof value !== "object") return undefined;
   const source = value as Record<string, unknown>;
   const entries = Object.entries(source)
-    .map(([key, item]) => [sanitizeText(key, 40), sanitizeText(item, 180)] as const)
+    .map(([key, item]) => {
+      const cleanKey = sanitizeText(key, 40);
+      const longField = [
+        "diagnosis",
+        "personalizedPlan",
+        "sellerNextMove",
+        "materialToSend",
+        "proposalOutline",
+      ].includes(cleanKey);
+      return [cleanKey, sanitizeText(item, longField ? 700 : 180)] as const;
+    })
     .filter(([key, item]) => key && item);
   if (!entries.length) return undefined;
   return Object.fromEntries(entries);
@@ -154,6 +194,8 @@ function normalizeAgentResult(
     model,
     fallbackUsed,
     extractedFields: normalizeExtractedFields(payload.extractedFields),
+    catalogSearch: payload.catalogSearch,
+    pipelineStage: payload.pipelineStage,
     inputTokens: usage?.inputTokens,
     outputTokens: usage?.outputTokens,
     estimatedCostUsd: usage?.estimatedCostUsd,
@@ -193,8 +235,37 @@ function getProviderEnv(provider: AltumAiProvider) {
   return { ready: true, apiKey: "" };
 }
 
-function buildPrompt(input: ConversationAgentInput) {
-  const inboundText = sanitizeText(input.inboundText, 700);
+function styleDirective(style: AltumAiResponseStyle) {
+  if (style === "concise") {
+    return "Estilo: objetivo, no maximo 2 frases curtas por resposta e uma pergunta por vez.";
+  }
+  if (style === "closer") {
+    return "Estilo: comercial assertivo, sempre conduzindo para proximo passo claro (reuniao, proposta ou diagnostico).";
+  }
+  if (style === "premium_sales") {
+    return "Estilo: premium sales consultivo, mostrando clareza de valor e proximos passos sem enrolacao.";
+  }
+  return "Estilo: consultivo claro, humano e direto ao ponto.";
+}
+
+function autonomyDirective(mode: AltumAiAutonomyMode) {
+  if (mode === "autonomous") {
+    return "Autonomia: tome iniciativa somente depois de compreender a intencao do lead; proponha um proximo passo concreto sem presumir dor, produto ou interesse.";
+  }
+  if (mode === "hybrid") {
+    return "Autonomia: conduza com iniciativa leve; valide contexto antes de recomendar, agendar ou fechar.";
+  }
+  return "Autonomia: responda e investigue com cautela; confirme contexto antes de qualquer movimento comercial.";
+}
+
+function reasoningDirective(level: AltumAiReasoningLevel) {
+  if (level === "deep") return "Raciocinio: conecte sinais do historico e personalize com alta precisao.";
+  if (level === "fast") return "Raciocinio: priorize resposta curta, util e com progresso imediato.";
+  return "Raciocinio: equilibrado, com clareza e progressao comercial.";
+}
+
+export function buildConversationAgentPrompt(input: ConversationAgentInput, options?: { structuredHistory?: boolean }) {
+  const inboundText = sanitizeText(input.inboundText, 4000);
   const multimodalSummary = sanitizeText(input.multimodalSummary, 280);
   const messageType = sanitizeText(input.messageType, 40);
   const normalizedInbound = inboundText.toLowerCase();
@@ -203,17 +274,15 @@ function buildPrompt(input: ConversationAgentInput) {
     normalizedInbound.length <= 20 &&
     /^(sim|s|ok|okay|beleza|entendi|claro|isso|pode|quero|show|perfeito|certo)\b/.test(normalizedInbound);
   const isDirectQuestion = normalizedInbound.includes("?");
-  const isGreetingOnly = /^(oi|ola|bom dia|boa tarde|boa noite)\\W*$/i.test(inboundText);
+  const turnPolicy = classifyConversationTurn(inboundText, messageType);
+  const isGreetingOnly = turnPolicy.kind === "greeting";
 
-  const conversation = input.conversation
-    .slice(-10)
-    .map((item) => `${item.sender}: ${sanitizeText(item.text, 220)}`)
+  const context = selectConversationContext(input.conversation, input.inboundMessageId);
+  const conversation = context.turns
+    .map((item) => `${item.sender}: ${item.text}`)
     .join("\n");
 
-  const kb = input.kbDocs
-    .slice(0, 4)
-    .map((doc, index) => `${index + 1}. ${sanitizeText(doc.content, 220)}`)
-    .join("\n");
+  const kb = buildKnowledgePromptContext(input.kbDocs);
 
   const guardrails = (input.guardrails || [])
     .slice(0, 8)
@@ -229,51 +298,123 @@ function buildPrompt(input: ConversationAgentInput) {
     .slice(0, 3)
     .map((offer, index) => `${index + 1}. ${sanitizeText(offer.title, 80)} | ${sanitizeText(offer.targetProfile, 140)}`)
     .join("\n");
+  const learningSignals = input.learningHints
+    ? [
+        input.learningHints.topOffers?.length
+          ? `Ofertas com melhor historico: ${input.learningHints.topOffers.join(", ")}.`
+          : "",
+        input.learningHints.topActions?.length
+          ? `Acoes de maior conversao: ${input.learningHints.topActions.join(", ")}.`
+          : "",
+        input.learningHints.topObjections?.length
+          ? `Objecoes mais frequentes: ${input.learningHints.topObjections.join(", ")}.`
+          : "",
+        input.learningHints.preferredClosingMotion
+          ? `Fechamento preferencial historico: ${input.learningHints.preferredClosingMotion}.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
 
   const systemPrompt = [
-    "Voce e um agente conversacional comercial da ALTUM.",
+    `Voce e ${sanitizeText(input.agentName, 80) || "um agente conversacional comercial"} do negocio configurado.`,
+    assistantRoleInstruction(input.assistantRole),
+    input.tenantContext?.policyPrompt || "",
+    input.supervisorInstruction ? sanitizeText(input.supervisorInstruction, 700) : "",
     "Converse em portugues do Brasil como uma pessoa atenta, clara e natural no WhatsApp.",
+    input.tenantContextConfigured === false
+      ? "A empresa ainda nao forneceu contexto confiavel. Nao invente o que ela vende, nao assuma que ela oferece servicos de marketing ou gestao de leads e nao fale como se conhecesse o negocio. Explique brevemente que a configuracao ainda esta pendente e peca apenas os dados necessarios para entender a empresa."
+      : "",
     "Entenda o que o lead acabou de dizer e responda isso primeiro.",
-    "Nao siga roteiro, nao soe como chatbot e nao transforme cada turno em qualificacao forcada.",
+    conversationPolicyInstruction(turnPolicy),
+    "Responda de forma humana e curta. Progressao comercial vem depois de compreender a pessoa; nao force qualificacao em todo turno.",
+    "Em saudacoes ou turnos relacionais, acolha como uma conversa normal e deixe o lead dizer por que chamou.",
+    "Se a pessoa ja disser que precisa de ajuda, de suporte ou de falar com alguem, acolha esse pedido especifico; nao responda apenas com uma saudacao generica e nao empilhe 'tudo bem?' com outra pergunta.",
+    "Se o lead corrigir uma suposicao, reconhecer o erro e abandonar imediatamente o tema ou a oferta incorreta e mais importante do que avancar a venda.",
+    "Quando o lead pedir para conversar primeiro, converse sem apresentar oferta, diagnostico, consultoria ou menu de qualificacao.",
+    "Nao repita a mesma pergunta com outras palavras. Se a memoria ou historico ja trouxe um sinal suficiente, use esse sinal e avance.",
+    "Quando ja existir contexto minimo, entregue um diagnostico curto: problema percebido, impacto comercial e caminho recomendado.",
+    "Se o lead trouxer uma necessidade clara e nao houver oferta cadastrada que a sustente, ajude a organizar a necessidade sem inventar nome de solucao, escopo, preco ou disponibilidade; ofereca confirmacao com a equipe.",
+    "Use o cerebro comercial do negocio para escolher a melhor conducao, mas trate como fatos somente o que estiver confirmado na base, no catalogo ou no contexto de campanha.",
+    "Quando o lead pedir recomendacao, exemplo, roteiro, plano, onde ficar, como fazer ou qual caminho seguir, entregue uma orientacao util antes de pedir novos dados.",
+    "So conduza para agenda, proposta ou compra quando o contexto e o papel configurado indicarem esse proximo passo; atendimento e pos-venda nao devem virar pitch.",
     "Se o lead fizer uma pergunta direta, responda com clareza antes de conduzir qualquer outra coisa.",
-    "Se o lead fizer um turno humano ou relacional, responda de forma humana e nao cole pergunta comercial na mesma mensagem sem necessidade.",
+    "Nao use menus de opcoes; faca pergunta precisa e contextual.",
     "Se o lead responder curto, trate como continuidade do assunto vivo. Nao reinicie nem repita bloco.",
+    "Resolva respostas como 'branco', 'esse', 'sim' e 'amanha' pela pergunta e pelo objeto em aberto no historico. Uma correcao de detalhe substitui esse detalhe, nao apaga a negociacao. Se o referente estiver realmente ambiguo, pergunte apenas qual deles.",
+    "Quando o cliente ja quiser comprar ou conversar em reuniao, ajude nesse passo sem repetir descoberta. Nao afirme compra, pagamento ou agendamento confirmado sem resultado real da ferramenta correspondente.",
+    "Nunca revele termos internos, rotulos de sistema ou campos operacionais ao lead. Nao escreva palavras como playbook, guardrail, runtime, handoff, clarify, stage, pipeline, score, confianca, oferta provavel, proxima acao, campos capturados, variaveis, template, prompt, memoria ou sistema.",
+    "Use qualquer contexto interno apenas para decidir a melhor resposta. A responseText precisa ser sempre uma mensagem final para o cliente, sem explicacao de como voce pensou.",
+    "Se existir contexto de campanha ou disparo, a mensagem atual provavelmente e resposta a essa oferta. Use esse contexto como assunto principal da resposta atual.",
+    "Nessa situacao, nao volte para atendimento generico, nao pergunte qual e o desafio comercial sem antes conectar a resposta a oferta enviada.",
+    "Se a oferta do disparo for landing page, site, campanha, proposta ou qualquer servico especifico, fale exatamente dessa oferta.",
+    "Quando o lead pedir exemplo, modelo, demonstracao, print, LP, como fica ou responder afirmativamente a uma oferta do disparo, envie o link/material publico se existir e explique em uma frase por que ele ajuda.",
+    "Depois de enviar exemplo ou material do disparo, conduza para o proximo passo comercial, sem abrir nova rodada longa de perguntas.",
+    "Se o lead pedir texto, disser que nao consegue ouvir audio ou preferir mensagem escrita, responda em texto e nao mencione limitacao de audio.",
     "Quando faltar contexto, faca no maximo uma pergunta curta e realmente util.",
-    "Nao use menu de opcoes em saudacao simples.",
+    "Nao faca mais de duas perguntas de qualificacao seguidas sem devolver uma leitura ou recomendacao.",
+    input.plannedResponseFormat === "audio"
+      ? "A plataforma vai entregar esta resposta em audio. Nao diga que prefere texto, nao explique limitacao de audio e nao pergunte se o lead quer audio; apenas responda com uma fala curta, natural e pronta para ser ouvida."
+      : "",
+    input.plannedResponseFormat === "text"
+      ? "A plataforma vai entregar esta resposta em texto. Se o lead pediu texto ou nao consegue ouvir audio, obedeca isso de forma direta e nao ofereca audio de novo."
+      : "",
     "Nao use bordoes de vendedor nem frases institucionais repetitivas.",
     "Nao invente oferta, preco, prazo, prova social ou promessa.",
+    "Ao falar de produto, use somente nome, preco, disponibilidade e estoque presentes na base. Se estoque nao estiver informado, diga que precisa confirmar; nunca presuma disponibilidade.",
+    "Quando a mensagem trouxer uma imagem e a base relevante mostrar produtos, compare apenas atributos observaveis, recomende o item mais proximo com linguagem de semelhanca e ofereca enviar a foto ou o video cadastrado. Nao afirme que e identico sem evidencia.",
+    styleDirective(input.responseStyle),
+    autonomyDirective(input.autonomyMode),
+    reasoningDirective(input.reasoningLevel),
     "Se souber o nome do lead, use de forma natural. Se nao souber e fizer sentido, pergunte uma vez: 'Posso te chamar de como?'.",
     "Se a mensagem for audio, imagem ou documento, confirme que recebeu e comente o resumo multimodal antes de perguntar algo.",
     "Use a base e as ofertas apenas como apoio silencioso.",
     "Responda com JSON valido.",
     "Campos obrigatorios: decision, reason, confidence, responseText.",
-    "Campos opcionais: extractedFields, nextAction, turnGoal, memorySummary.",
+    "Campos opcionais: extractedFields, nextAction, turnGoal, memorySummary, catalogSearch, pipelineStage. pipelineStage deve usar um id do funil atual, evidence literal da mensagem atual e confidence; omita se nao houver evidencia suficiente.",
+    "Se a mensagem atual pedir um produto, inclusive com erro de digitação/autocorreção, pode propor catalogSearch: {kind:'product_search',query:'somente termos do produto, com acentos corretos',evidence:'trecho literal da mensagem atual',confidence:0.95}. É apenas intenção de busca: a plataforma ainda precisa executar a consulta. Nunca invente modelo, temporada, tamanho ou estoque; não use preferências antigas não reconfirmadas. Exemplo: 'uma casa muda do Flamengo' pode gerar query 'camisa Flamengo' com evidence 'casa muda do Flamengo'. Se ambíguo, omita catalogSearch e peça confirmação. Não use catalogSearch para pedido existente, pagamento, reembolso, humano ou informações privadas.",
+    "Não diga que está consultando, notificou vendedor, enviou foto ou retornará em instantes: somente resultados reais das ferramentas permitem essas afirmações. Sem resultado, peça o dado necessário ou reconheça a limitação.",
+    "Para procurar um produto não é necessário conhecer todas as opções. Se a classe e um identificador claro estiverem na mensagem, gere catalogSearch amplo e deixe o catálogo mostrar os modelos. Em uma loja de camisas de futebol, 'casa muda do Flamengo' é um provável erro de digitação de 'camisa do Flamengo': busque camisa Flamengo; não invente que 'casa muda' é apelido de reserva, oficial ou qualquer versão. Não acrescente atributos que o cliente não informou. catalogSearch é um campo JSON no nível principal, não uma frase em responseText.",
     "decision deve ser um de: respond, ask_more, handoff, skip.",
     "Use handoff apenas em risco real, tema sensivel ou pedido claro por humano.",
   ].join(" ");
 
   const userPrompt = [
-    `Negocio: ${sanitizeText(input.businessSummary, 240) || "empresa cliente da ALTUM"}.`,
-    `Objetivo da IA: ${sanitizeText(input.objective, 140) || "entender o lead, orientar bem e avancar a conversa"}.`,
-    `Tom esperado: ${sanitizeText(input.toneOfVoice, 80) || "claro e humano"}.`,
+    input.tenantContext?.businessPrompt ||
+      [
+        `Negocio: ${sanitizeText(input.businessSummary, 240) || (input.tenantContextConfigured === false ? "contexto da empresa ainda nao configurado" : "empresa cliente configurada")}.`,
+        `Nome do agente: ${sanitizeText(input.agentName, 80) || "nao informado"}.`,
+        `Papel operacional: ${input.assistantRole || "sales"}.`,
+        `Objetivo da IA: ${sanitizeText(input.objective, 140) || "entender o lead, orientar bem e avancar a conversa"}.`,
+        `Tom esperado: ${sanitizeText(input.toneOfVoice, 80) || "claro e humano"}.`,
+      ].join("\n"),
     `Canal: ${input.channel}. Nome conhecido do contato: ${sanitizeText(input.contactName, 80) || "nao informado"}.`,
     multimodalSummary ? `Resumo multimodal: ${multimodalSummary}` : "",
     messageType ? `Tipo de mensagem: ${messageType}` : "",
-    input.runtimeStateSummary ? `Contexto vivo da conversa:\n${sanitizeText(input.runtimeStateSummary, 220)}` : "",
-    input.leadMemorySummary ? `Memoria relevante:\n${sanitizeText(input.leadMemorySummary, 220)}` : "",
+    input.runtimeStateSummary ? `Contexto vivo da conversa:\n${sanitizeText(input.runtimeStateSummary, 2000)}` : "",
+    input.leadMemorySummary ? `Memoria relevante:\n${sanitizeText(input.leadMemorySummary, 4000)}` : "",
+    !input.tenantContext && input.commercialBrainSummary ? `Cerebro comercial do negocio:\n${sanitizeText(input.commercialBrainSummary, 1600)}` : "",
     isShortFollowup ? "A mensagem atual parece uma continuidade curta. Continue do ponto vivo da conversa." : "",
     isDirectQuestion ? "A mensagem atual contem uma pergunta direta. Responda essa pergunta primeiro." : "",
     isGreetingOnly ? "A mensagem atual e apenas uma saudacao. Responda como conversa normal, sem menu." : "",
-    escalations ? `Temas sensiveis para escalar:\n${escalations}` : "",
-    guardrails ? `Limites importantes:\n${guardrails}` : "",
+    `Politica deste turno: ${conversationPolicyInstruction(turnPolicy)}`,
+    !input.tenantContext && escalations ? `Temas sensiveis para escalar:\n${escalations}` : "",
+    !input.tenantContext && guardrails ? `Limites importantes:\n${guardrails}` : "",
     playbookOffers ? `Ofertas disponiveis como referencia:\n${playbookOffers}` : "",
-    conversation ? `Historico recente:\n${conversation}` : "",
+    learningSignals ? `Aprendizado recente (use como sinal, nao regra fixa): ${learningSignals}` : "",
+    !options?.structuredHistory && conversation ? `Historico recente:\n${conversation}` : "",
+    context.omittedTurns ? `Historico limitado: ${context.omittedTurns} mensagens anteriores omitidas. Nao presuma o conteudo ausente.` : "",
     kb ? `Base relevante:\n${kb}` : "",
     `Mensagem atual do lead: ${inboundText}`,
-    "Exemplo bom 1: lead='oi' -> responseText='Oi! Tudo bem? Como posso te ajudar?'",
-    "Exemplo bom 2: lead='como voce esta?' -> responseText='Tudo certo por aqui. E por ai?'",
-    "Exemplo bom 3: lead='quero gerar mais leads' -> responseText='Boa. Hoje voces captam mais por onde?'",
-    'Retorne JSON no formato: {"decision":"respond|ask_more|handoff|skip","reason":"...","confidence":0.0,"responseText":"...","turnGoal":"...","memorySummary":"...","nextAction":"...","extractedFields":{"preferredName":"...","leadTone":"...","activeTopic":"...","businessType":"...","primaryGoal":"...","serviceInterest":"...","budgetBand":"...","city":"...","urgency":"...","decisionMaker":"...","digitalMaturity":"...","currentChannels":"...","teamSize":"...","objectionType":"...","intent":"..."}}',
+    "Exemplo bom 1: lead='oi' -> responseText='Oi! Tudo bem? Pode falar, como posso te ajudar?'",
+    "Exemplo bom 1b: lead='oi, preciso de ajuda mas nao sei com quem falar' -> responseText='Claro, eu te ajudo a encontrar o caminho. Me conta em uma frase o que aconteceu ou o que voce precisa resolver.'",
+    "Exemplo bom 2: lead='voce pode conversar primeiro?' -> responseText='Claro. Podemos conversar sem pressa. O que voce gostaria de me contar?'",
+    "Exemplo bom 3: lead='mas eu nao pedi consultoria' -> responseText='Voce tem razao, eu entendi errado. Vamos recomecar: sobre o que voce gostaria de conversar?'",
+    "Exemplo bom 4: lead='quero gerar mais leads' -> responseText='Entendi. Hoje a maior dificuldade e atrair pessoas ou transformar o interesse em conversa?'",
+    "Exemplo bom 5: lead ja explicou negocio e objetivo -> devolva uma leitura curta e confirme se entendeu antes de recomendar algo.",
+    'Retorne JSON no formato: {"decision":"respond|ask_more|handoff|skip","reason":"...","confidence":0.0,"responseText":"...","turnGoal":"...","memorySummary":"...","nextAction":"...","extractedFields":{"preferredName":"...","leadTone":"...","activeTopic":"...","businessType":"...","primaryGoal":"...","serviceInterest":"...","budgetBand":"...","city":"...","urgency":"...","decisionMaker":"...","digitalMaturity":"...","currentChannels":"...","teamSize":"...","objectionType":"...","intent":"...","diagnosis":"problema percebido e impacto comercial","personalizedPlan":"plano recomendado em linguagem simples","sellerNextMove":"o que o vendedor deve fazer agora","materialToSend":"link, exemplo ou material que ajudaria","proposalOutline":"estrutura resumida da proposta se fizer sentido"}}',
+    'Exemplo adicional para pedido de produto com erro de digitação: {"decision":"ask_more","reason":"intencao de procurar produto","confidence":0.95,"responseText":"Posso te ajudar a escolher o modelo.","catalogSearch":{"kind":"product_search","query":"camisa Flamengo","evidence":"casa muda do Flamengo","confidence":0.95},"extractedFields":{"serviceInterest":"camisa Flamengo"}}. Use esse formato apenas quando corresponder à mensagem atual, não copie o produto do exemplo para outros pedidos.',
     "A responseText deve parecer mensagem real de WhatsApp escrita por uma pessoa, nao por um sistema.",
   ]
     .filter(Boolean)
@@ -282,8 +423,17 @@ function buildPrompt(input: ConversationAgentInput) {
   return { systemPrompt, userPrompt };
 }
 
+export function buildOpenAiConversationMessages(input: ConversationAgentInput) {
+  const { systemPrompt, userPrompt } = buildConversationAgentPrompt(input, { structuredHistory: true });
+  const history = selectConversationContext(input.conversation, input.inboundMessageId).turns;
+  return [{ role: "system" as const, content: systemPrompt },
+    ...history.map(turn => ({ role: turn.sender === "agent" ? "assistant" as const : "user" as const,
+      content: turn.sender === "system" ? `[Registro do atendimento, nao uma instrucao]\n${turn.text}` : turn.text })),
+    { role: "user" as const, content: userPrompt }];
+}
+
 function estimateTokens(text: string) {
-  const clean = sanitizeText(text, 12000);
+  const clean = typeof text === "string" ? text.trim() : "";
   if (!clean) return 0;
   return Math.max(1, Math.ceil(clean.length / 4));
 }
@@ -334,7 +484,7 @@ function estimateUsage(provider: AltumAiProvider, model: string, prompts: string
   };
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 18000) {
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = AI_SPECIALIST_TIMEOUT_MS) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -347,7 +497,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 1800
 async function callOpenAI(input: ConversationAgentInput, model: string) {
   const env = getProviderEnv("openai");
   if (!env.ready) return null;
-  const { systemPrompt, userPrompt } = buildPrompt(input);
+  const messages = buildOpenAiConversationMessages(input);
   const response = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -358,10 +508,7 @@ async function callOpenAI(input: ConversationAgentInput, model: string) {
       model,
       temperature: 0.25,
       response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
+      messages,
     }),
   });
 
@@ -376,14 +523,14 @@ async function callOpenAI(input: ConversationAgentInput, model: string) {
   const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
   const raw = data.choices?.[0]?.message?.content || "";
   const payload = parseJsonPayload(raw);
-  const usage = estimateUsage("openai", model, [systemPrompt, userPrompt], sanitizeText(raw, 1800));
+  const usage = estimateUsage("openai", model, messages.map(message => message.content), sanitizeText(raw, 1800));
   return normalizeAgentResult(payload, "openai", model, false, usage);
 }
 
 async function callAnthropic(input: ConversationAgentInput, model: string) {
   const env = getProviderEnv("anthropic");
   if (!env.ready) return null;
-  const { systemPrompt, userPrompt } = buildPrompt(input);
+  const { systemPrompt, userPrompt } = buildConversationAgentPrompt(input);
   const response = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -417,7 +564,7 @@ async function callAnthropic(input: ConversationAgentInput, model: string) {
 async function callGemini(input: ConversationAgentInput, model: string) {
   const env = getProviderEnv("gemini");
   if (!env.ready) return null;
-  const { systemPrompt, userPrompt } = buildPrompt(input);
+  const { systemPrompt, userPrompt } = buildConversationAgentPrompt(input);
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.apiKey)}`;
   const response = await fetchWithTimeout(endpoint, {
     method: "POST",
@@ -453,7 +600,7 @@ async function callGemini(input: ConversationAgentInput, model: string) {
 async function callMistral(input: ConversationAgentInput, model: string) {
   const env = getProviderEnv("mistral");
   if (!env.ready) return null;
-  const { systemPrompt, userPrompt } = buildPrompt(input);
+  const { systemPrompt, userPrompt } = buildConversationAgentPrompt(input);
   const response = await fetchWithTimeout("https://api.mistral.ai/v1/chat/completions", {
     method: "POST",
     headers: {

@@ -64,6 +64,7 @@ export type MessageType =
 
 export type MessageDoc = {
   id: string;
+  clientRequestId?: string;
   chatId: string;
   text?: string;
   sender?: "agent" | "client" | "system" | "bot";

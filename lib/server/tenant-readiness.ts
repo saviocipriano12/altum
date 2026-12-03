@@ -117,6 +117,11 @@ export type TenantOperationalHealth = {
   status: TenantOperationalStatus;
   label: string;
   reason: string;
+  queueBacklog?: number;
+  activeBacklog?: number;
+  activeChannels?: number;
+  disconnectedChannels?: number;
+  stuckJobs?: number;
 };
 
 export type TenantOperationalAlert = {
@@ -130,6 +135,31 @@ export type TenantOperationalAlert = {
   href: string;
   source: string;
   lastOccurredAt: string | null;
+};
+
+export type TenantOnboardingStep = {
+  id: string;
+  title: string;
+  description: string;
+  href: string;
+  mode: "auto" | "manual";
+  status: "done" | "pending" | "blocked";
+  critical: boolean;
+  done: boolean;
+  blocking: boolean;
+  evidence: string;
+  doneAt: string | null;
+  doneByName: string;
+};
+
+export type TenantOnboardingProgress = {
+  completed: number;
+  total: number;
+  progressPct: number;
+  pendingCritical: number;
+  manualPending: number;
+  autoPending: number;
+  steps: TenantOnboardingStep[];
 };
 
 export type TenantReadinessSnapshot = {
@@ -160,6 +190,7 @@ export type TenantReadinessSnapshot = {
   summary: TenantReadinessSummary;
   operationalHealth: TenantOperationalHealth;
   operationalAlerts: TenantOperationalAlert[];
+  onboarding: TenantOnboardingProgress;
   checklist: TenantGoLiveCriterion[];
   activation: TenantGoLiveActivation;
   blockers: TenantReadinessItem[];
@@ -205,6 +236,13 @@ function toIso(value: unknown) {
     return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
   }
   return null;
+}
+
+function toMillis(value: unknown) {
+  const iso = toIso(value);
+  if (!iso) return 0;
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? 0 : parsed.getTime();
 }
 
 function parseGuardrails(value: unknown) {
@@ -272,6 +310,32 @@ function parseGoLiveValidation(value: unknown): TenantGoLiveValidation {
   };
 }
 
+function parseOnboardingManualAcks(value: unknown) {
+  const source = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const entries = Object.entries(source).slice(0, 20);
+  const map = new Map<
+    string,
+    {
+      done: boolean;
+      doneAt: string | null;
+      doneByName: string;
+    }
+  >();
+
+  for (const [key, raw] of entries) {
+    const id = clean(key, 80).toLowerCase();
+    if (!id) continue;
+    const item = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    map.set(id, {
+      done: item.done === true,
+      doneAt: toIso(item.doneAt),
+      doneByName: clean(item.doneByName, 140),
+    });
+  }
+
+  return map;
+}
+
 function statusToTone(status: ModuleStatus): Tone {
   if (status === "ready") return "success";
   if (status === "partial") return "warning";
@@ -296,6 +360,30 @@ function buildCriterion(input: Omit<TenantGoLiveCriterion, "tone">): TenantGoLiv
     ...input,
     tone: criterionTone(input.status),
   };
+}
+
+function isChannelConnected(item: Record<string, unknown>) {
+  if (clean(item.status, 40).toLowerCase() !== "active") return false;
+  const connectionStatus = clean(item.connectionStatus, 40).toLowerCase();
+  return (
+    connectionStatus === "ready" ||
+    connectionStatus === "connected" ||
+    item.routingReady === true ||
+    item.syncReady === true ||
+    item.inboundReady === true ||
+    item.outboundReady === true
+  );
+}
+
+function isChannelOperational(item: Record<string, unknown>) {
+  const type = clean(item.type, 40).toLowerCase();
+  if (!["whatsapp", "instagram", "messenger", "meta_ads"].includes(type)) return false;
+  if (!isChannelConnected(item)) return false;
+
+  const connectionStatus = clean(item.connectionStatus, 40).toLowerCase();
+  if (connectionStatus === "ready" || item.routingReady === true) return true;
+  if (type === "meta_ads") return connectionStatus === "connected" || item.syncReady === true;
+  return item.inboundReady === true || item.outboundReady === true;
 }
 
 function normalizeSeverity(value: unknown): AiOperationalSeverity {
@@ -325,9 +413,14 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
   const settings = await getTenantSettings(tenantId);
   const inboxRules = parseInboxRules(settings?.rules);
   const aiSettings = settings?.ai && typeof settings.ai === "object" ? (settings.ai as Record<string, unknown>) : {};
+  const onboardingSettings =
+    settings?.onboarding && typeof settings.onboarding === "object"
+      ? (settings.onboarding as Record<string, unknown>)
+      : {};
   const aiOperatingProfile = parseAiOperatingProfile(aiSettings.operatingProfile);
   const guardrails = parseGuardrails(aiSettings.guardrails);
   const storedValidation = parseGoLiveValidation(settings?.goLive);
+  const manualOnboardingAcks = parseOnboardingManualAcks(onboardingSettings.manualAcks);
 
   const [
     usersSnap,
@@ -340,6 +433,8 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     metricsSnap,
     notificationsSnap,
     leadsSnap,
+    campaignJobRunsSnap,
+    campaignJobLockSnap,
     workerHealth,
     monthlyAiUsage,
   ] = await Promise.all([
@@ -353,6 +448,8 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     adminDb.collection("metrics").where("tenantId", "==", tenantId).limit(120).get(),
     adminDb.collection("ai_internal_notifications").where("tenantId", "==", tenantId).limit(80).get(),
     adminDb.collection("leads").where("tenantId", "==", tenantId).limit(700).get(),
+    adminDb.collection("internal_job_runs").where("job", "==", "campaigns_sync").limit(80).get(),
+    adminDb.collection("internal_job_locks").doc("campaigns_sync").get(),
     readAiWorkerHealth(),
     getAiMonthlyUsageSnapshot(tenantId),
   ]);
@@ -373,6 +470,13 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     ...(doc.data() as Record<string, unknown>),
   })) as ReadinessDoc[];
   const leads = leadsSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
+  const campaignJobRuns: ReadinessDoc[] = campaignJobRunsSnap.docs.map((doc) => ({
+    id: doc.id,
+    ...(doc.data() as Record<string, unknown>),
+  })) as ReadinessDoc[];
+  const campaignJobLock = campaignJobLockSnap.exists
+    ? (campaignJobLockSnap.data() as Record<string, unknown>)
+    : {};
 
   const activeUsers = users.length;
   const onlineUsers = users.filter((item) => clean(item.availability, 40) === "online").length;
@@ -385,16 +489,8 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
   ).length;
   const managedTeams = inboxRules.teams.length;
   const activeChannels = channels.filter((item) => clean(item.status, 40) === "active").length;
-  const connectedChannels = channels.filter((item) => {
-    if (clean(item.status, 40) !== "active") return false;
-    return item.routingReady === true || item.syncReady === true || item.inboundReady === true || item.outboundReady === true;
-  }).length;
-  const operationalChannels = channels.filter((item) => {
-    const type = clean(item.type, 40);
-    if (!["whatsapp", "instagram", "messenger", "meta_ads"].includes(type)) return false;
-    if (clean(item.status, 40) !== "active") return false;
-    return item.routingReady === true || (type === "meta_ads" && item.syncReady === true);
-  }).length;
+  const connectedChannels = channels.filter(isChannelConnected).length;
+  const operationalChannels = channels.filter(isChannelOperational).length;
   const activeForms = forms.filter((item) => clean(item.status, 40) === "active").length;
   const activeBacklog = chats.filter((item) => {
     const status = clean(item.status, 40).toLowerCase();
@@ -450,11 +546,7 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     previousWindow.conversion - currentWindow.conversion >= 5;
   const channelOfflineAlerts = channels
     .filter((item) => clean(item.status, 40) === "active")
-    .filter((item) => {
-      const type = clean(item.type, 60);
-      if (!["whatsapp", "instagram", "messenger", "meta_ads"].includes(type)) return false;
-      return item.routingReady !== true && item.inboundReady !== true && item.outboundReady !== true;
-    })
+    .filter((item) => !isChannelOperational(item))
     .slice(0, 4)
     .map((item) => {
       const guidance = buildAiAlertGuidance({ type: "channel_offline" });
@@ -471,6 +563,120 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
         lastOccurredAt: toIso(item.updatedAt),
       };
     });
+  const nowIso = new Date().toISOString();
+  const quotaUsagePct =
+    aiOperatingProfile.monthlyBudgetUsd > 0
+      ? (monthlyAiUsage.estimatedCostUsd / aiOperatingProfile.monthlyBudgetUsd) * 100
+      : 0;
+  const runUsagePct =
+    aiOperatingProfile.monthlyUsageCap > 0
+      ? (monthlyAiUsage.conversationRuns / aiOperatingProfile.monthlyUsageCap) * 100
+      : 0;
+  const quotaAlert =
+    aiOperatingProfile.monthlyBudgetUsd > 0 || aiOperatingProfile.monthlyUsageCap > 0
+      ? (() => {
+          const budgetLimit = aiOperatingProfile.monthlyBudgetUsd > 0;
+          const runLimit = aiOperatingProfile.monthlyUsageCap > 0;
+          const budgetHigh = budgetLimit && quotaUsagePct >= 85;
+          const runHigh = runLimit && runUsagePct >= 85;
+          const budgetExceeded = budgetLimit && aiBudgetExceeded;
+          const runExceeded = runLimit && aiUsageCapExceeded;
+          if (!budgetHigh && !runHigh && !budgetExceeded && !runExceeded) return null;
+          const guidance = buildAiAlertGuidance({ type: "quota_exceeded" });
+          return {
+            id: "quota_guardrail",
+            type: guidance.type,
+            severity: budgetExceeded || runExceeded ? ("high" as AiOperationalSeverity) : ("warning" as AiOperationalSeverity),
+            title:
+              budgetExceeded || runExceeded
+                ? "Limite de uso da IA atingido"
+                : "Uso da IA proximo do limite mensal",
+            detail: `${monthlyAiUsage.conversationRuns}/${aiOperatingProfile.monthlyUsageCap || "sem cap"} execucoes • US$ ${monthlyAiUsage.estimatedCostUsd.toFixed(2)}/US$ ${aiOperatingProfile.monthlyBudgetUsd.toFixed(2)}.`,
+            probableCause: guidance.probableCause,
+            recommendedAction: guidance.recommendedAction,
+            href: guidance.href,
+            source: "ai_usage_monthly",
+            lastOccurredAt: nowIso,
+          };
+        })()
+      : null;
+  const backlogThreshold = Math.max(25, activeUsers > 0 ? activeUsers * 25 : 40);
+  const queueBacklog = Number(queueHealth?.backlog || 0);
+  const backlogAlert =
+    activeBacklog >= backlogThreshold || queueBacklog >= backlogThreshold
+      ? (() => {
+          const guidance = buildAiAlertGuidance({ type: "queue_degraded" });
+          return {
+            id: "backlog_anormal",
+            type: guidance.type,
+            severity:
+              activeBacklog >= backlogThreshold * 1.5 || queueBacklog >= backlogThreshold * 1.5
+                ? ("high" as AiOperationalSeverity)
+                : ("warning" as AiOperationalSeverity),
+            title: "Backlog operacional acima do esperado",
+            detail: `${activeBacklog} conversas ativas no inbox e ${queueBacklog} job(s) na fila de IA.`,
+            probableCause: guidance.probableCause,
+            recommendedAction: guidance.recommendedAction,
+            href: "/cliente/painel/inbox?queue=assigned_waiting",
+            source: "tenant_backlog",
+            lastOccurredAt: nowIso,
+          };
+        })()
+      : null;
+  const adsChannels = channels.filter((item) => {
+    if (clean(item.status, 40) !== "active") return false;
+    const type = clean(item.type, 40);
+    return type === "meta_ads" || type === "google_ads";
+  });
+  const staleAdsChannels = adsChannels.filter((item) => {
+    const lastSyncMs = toMillis(item.lastSyncAt);
+    if (!lastSyncMs) return true;
+    return Date.now() - lastSyncMs > 48 * 60 * 60 * 1000;
+  });
+  const adsSyncAlert =
+    staleAdsChannels.length > 0
+      ? {
+          id: "ads_sync_stale",
+          type: "queue_degraded",
+          severity: "high" as AiOperationalSeverity,
+          title: "Sync de Ads sem atualizacao recente",
+          detail: `${staleAdsChannels.length} canal(is) de Ads sem sync nas ultimas 48h.`,
+          probableCause: "Job de sync travado, credencial expirada ou erro recorrente no conector.",
+          recommendedAction: "Revisar credenciais de Ads, rodar sync manual e acompanhar logs de tentativas.",
+          href: "/cliente/painel/campanhas",
+          source: "campaign_sync_health",
+          lastOccurredAt: nowIso,
+        }
+      : null;
+  const campaignRunsForTenant = campaignJobRuns
+    .filter((item) => clean(item.tenantId, 140) === tenantId)
+    .sort((a, b) => toMillis(b.startedAt || b.updatedAt) - toMillis(a.startedAt || a.updatedAt));
+  const staleRunningJob = campaignRunsForTenant.find((item) => {
+    if (clean(item.status, 40) !== "running") return false;
+    const startedAtMs = toMillis(item.startedAt || item.updatedAt);
+    return startedAtMs > 0 && Date.now() - startedAtMs >= 20 * 60 * 1000;
+  });
+  const lockStale =
+    clean(campaignJobLock.status, 40) === "running" &&
+    Number(campaignJobLock.lockedUntilMs || 0) > 0 &&
+    Date.now() - Number(campaignJobLock.lockedUntilMs || 0) >= 5 * 60 * 1000;
+  const stuckJobAlert =
+    staleRunningJob || lockStale
+      ? {
+          id: "campaign_sync_job_stuck",
+          type: "queue_degraded",
+          severity: "high" as AiOperationalSeverity,
+          title: "Job de sync de campanhas pode estar travado",
+          detail: staleRunningJob
+            ? `Execucao ${clean(staleRunningJob.id, 120)} em running ha mais de 20 minutos.`
+            : "Lock de job permanece preso apos expiracao prevista.",
+          probableCause: "Processo de sync interrompido no meio da execucao ou lock nao liberado.",
+          recommendedAction: "Executar novo sync monitorado e validar locks/runs em internal_job_runs/internal_job_locks.",
+          href: "/cliente/painel/campanhas",
+          source: "campaign_sync_job",
+          lastOccurredAt: nowIso,
+        }
+      : null;
   const internalAlerts = notifications
     .filter((item) => clean(item.status, 40) !== "resolved")
     .slice(0, 12)
@@ -515,6 +721,10 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
   const operationalAlerts: TenantOperationalAlert[] = [
     ...internalAlerts,
     ...channelOfflineAlerts,
+    ...(quotaAlert ? [quotaAlert] : []),
+    ...(backlogAlert ? [backlogAlert] : []),
+    ...(adsSyncAlert ? [adsSyncAlert] : []),
+    ...(stuckJobAlert ? [stuckJobAlert] : []),
     ...(conversionAlert ? [conversionAlert] : []),
   ]
     .sort((a, b) => {
@@ -537,6 +747,7 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     hasHighSeverityAlert,
     hasWarningAlert,
   });
+  const disconnectedChannels = Math.max(0, activeChannels - connectedChannels);
 
   const checklist: TenantGoLiveCriterion[] = [
     buildCriterion({
@@ -978,6 +1189,164 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     },
   ];
 
+  const onboardingSteps: TenantOnboardingStep[] = [
+    {
+      id: "profile_setup",
+      title: "Perfil comercial configurado",
+      description: "Empresa, contato e modo de negocio definidos para o tenant.",
+      href: "/cliente/painel/configuracoes/empresa",
+      mode: "auto",
+      status: hasCompanyProfile && hasCompanyContact && hasBusinessMode ? "done" : hasCompanyProfile || hasCompanyContact ? "pending" : "blocked",
+      critical: true,
+      done: hasCompanyProfile && hasCompanyContact && hasBusinessMode,
+      blocking: !(hasCompanyProfile && hasCompanyContact && hasBusinessMode),
+      evidence:
+        hasCompanyProfile && hasCompanyContact && hasBusinessMode
+          ? "Perfil e contato comercial completos."
+          : "Faltam dados de empresa, contato ou modo operacional.",
+      doneAt: null,
+      doneByName: "",
+    },
+    {
+      id: "channel_ready",
+      title: "Canal operacional pronto",
+      description: "Pelo menos um canal ativo com roteamento/sync apto para operacao.",
+      href: "/cliente/painel/configuracoes/canais",
+      mode: "auto",
+      status: operationalChannels > 0 ? "done" : activeChannels > 0 ? "pending" : "blocked",
+      critical: true,
+      done: operationalChannels > 0,
+      blocking: operationalChannels === 0,
+      evidence:
+        operationalChannels > 0
+          ? `${operationalChannels} canal(is) operacional(is).`
+          : activeChannels > 0
+            ? "Canal ativo sem readiness operacional completo."
+            : "Nenhum canal ativo para atendimento.",
+      doneAt: null,
+      doneByName: "",
+    },
+    {
+      id: "ai_guardrails",
+      title: "IA com guardrails e limites",
+      description: "IA ligada, dono de handoff definido e limites de uso/custo em zona segura.",
+      href: "/cliente/painel/ia",
+      mode: "auto",
+      status:
+        aiEnabled && hasAiOwner && guardrails.length > 0 && !aiBudgetExceeded && !aiUsageCapExceeded
+          ? "done"
+          : aiEnabled && hasAiOwner
+            ? "pending"
+            : "blocked",
+      critical: true,
+      done: aiEnabled && hasAiOwner && guardrails.length > 0 && !aiBudgetExceeded && !aiUsageCapExceeded,
+      blocking: !(aiEnabled && hasAiOwner && guardrails.length > 0 && !aiBudgetExceeded && !aiUsageCapExceeded),
+      evidence:
+        aiEnabled && hasAiOwner && guardrails.length > 0 && !aiBudgetExceeded && !aiUsageCapExceeded
+          ? "IA com owner, guardrails e budget/cap sem estouro."
+          : "Falta owner/guardrails ou limite mensal foi ultrapassado.",
+      doneAt: null,
+      doneByName: "",
+    },
+    {
+      id: "crm_followup_ops",
+      title: "CRM e follow-up operacionais",
+      description: "Equipe ativa e SLA basico para operar fila comercial.",
+      href: "/cliente/painel/crm",
+      mode: "auto",
+      status: activeUsers > 0 && hasSla ? "done" : activeUsers > 0 ? "pending" : "blocked",
+      critical: true,
+      done: activeUsers > 0 && hasSla,
+      blocking: !(activeUsers > 0 && hasSla),
+      evidence:
+        activeUsers > 0 && hasSla
+          ? "Equipe ativa com SLA configurado."
+          : activeUsers > 0
+            ? "Equipe ativa sem SLA fechado."
+            : "Sem equipe ativa para operar CRM/follow-up.",
+      doneAt: null,
+      doneByName: "",
+    },
+    {
+      id: "ads_sync_health",
+      title: "Sync de Ads saudavel",
+      description: "Canais de Ads sem defasagem de sync relevante.",
+      href: "/cliente/painel/campanhas",
+      mode: "auto",
+      status: staleAdsChannels.length === 0 ? "done" : "pending",
+      critical: false,
+      done: staleAdsChannels.length === 0,
+      blocking: false,
+      evidence:
+        staleAdsChannels.length === 0
+          ? "Sync de Ads atualizado."
+          : `${staleAdsChannels.length} canal(is) de Ads sem sync nas ultimas 48h.`,
+      doneAt: null,
+      doneByName: "",
+    },
+    {
+      id: "team_enablement",
+      title: "Equipe treinada no playbook",
+      description: "Confirma que time comercial foi alinhado em roteiro, SLA e handoff.",
+      href: "/cliente/painel/go-live",
+      mode: "manual",
+      status: manualOnboardingAcks.get("team_enablement")?.done ? "done" : "pending",
+      critical: false,
+      done: Boolean(manualOnboardingAcks.get("team_enablement")?.done),
+      blocking: false,
+      evidence: manualOnboardingAcks.get("team_enablement")?.done
+        ? "Treinamento operacional confirmado."
+        : "Pendente de confirmacao manual.",
+      doneAt: manualOnboardingAcks.get("team_enablement")?.doneAt || null,
+      doneByName: manualOnboardingAcks.get("team_enablement")?.doneByName || "",
+    },
+    {
+      id: "incident_runbook_ack",
+      title: "Runbook de incidente validado",
+      description: "Confirma que o responsavel conhece o fluxo de resposta a canal/IA/job degradado.",
+      href: "/cliente/painel/go-live",
+      mode: "manual",
+      status: manualOnboardingAcks.get("incident_runbook_ack")?.done ? "done" : "pending",
+      critical: false,
+      done: Boolean(manualOnboardingAcks.get("incident_runbook_ack")?.done),
+      blocking: false,
+      evidence: manualOnboardingAcks.get("incident_runbook_ack")?.done
+        ? "Runbook confirmado com owner."
+        : "Pendente de confirmacao manual.",
+      doneAt: manualOnboardingAcks.get("incident_runbook_ack")?.doneAt || null,
+      doneByName: manualOnboardingAcks.get("incident_runbook_ack")?.doneByName || "",
+    },
+    {
+      id: "handoff_drill",
+      title: "Teste de handoff executado",
+      description: "Confirma um takeover real validando notificacao e continuidade do atendimento.",
+      href: "/cliente/painel/handoffs",
+      mode: "manual",
+      status: manualOnboardingAcks.get("handoff_drill")?.done ? "done" : "pending",
+      critical: false,
+      done: Boolean(manualOnboardingAcks.get("handoff_drill")?.done),
+      blocking: false,
+      evidence: manualOnboardingAcks.get("handoff_drill")?.done
+        ? "Handoff drill confirmado."
+        : "Pendente de confirmacao manual.",
+      doneAt: manualOnboardingAcks.get("handoff_drill")?.doneAt || null,
+      doneByName: manualOnboardingAcks.get("handoff_drill")?.doneByName || "",
+    },
+  ];
+  const onboardingCompleted = onboardingSteps.filter((item) => item.done).length;
+  const onboardingCriticalPending = onboardingSteps.filter((item) => item.critical && !item.done).length;
+  const onboardingManualPending = onboardingSteps.filter((item) => item.mode === "manual" && !item.done).length;
+  const onboardingAutoPending = onboardingSteps.filter((item) => item.mode === "auto" && !item.done).length;
+  const onboardingProgress: TenantOnboardingProgress = {
+    completed: onboardingCompleted,
+    total: onboardingSteps.length,
+    progressPct: onboardingSteps.length ? Math.round((onboardingCompleted / onboardingSteps.length) * 100) : 0,
+    pendingCritical: onboardingCriticalPending,
+    manualPending: onboardingManualPending,
+    autoPending: onboardingAutoPending,
+    steps: onboardingSteps,
+  };
+
   const nextBuildItems: TenantReadinessItem[] = [];
 
   return {
@@ -1000,8 +1369,16 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
       },
     },
     summary,
-    operationalHealth: operationalSnapshot,
+    operationalHealth: {
+      ...operationalSnapshot,
+      queueBacklog,
+      activeBacklog,
+      activeChannels,
+      disconnectedChannels,
+      stuckJobs: staleRunningJob || lockStale ? 1 : 0,
+    },
     operationalAlerts,
+    onboarding: onboardingProgress,
     checklist,
     activation,
     blockers: blockers.slice(0, 8),

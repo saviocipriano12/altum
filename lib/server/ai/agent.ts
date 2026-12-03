@@ -1,9 +1,18 @@
-﻿import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue } from "firebase-admin/firestore";
+import { qualificationEvidenceAllowsUpdate } from "@/lib/crm-qualification-policy";
+import { commercialFieldDefinitions, currentCommercialField, type CommercialField } from "@/lib/crm-current-facts";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { getChatStateDocId } from "@/lib/server/chat-state-identity";
+import { assertChatStateScope } from "@/lib/chat-state-scope";
+import { writeScopedChatState } from "@/lib/server/chat-state-store";
+import { completeHandlerEffects, prepareHandlerHandoffEffects, resumeHandlerEffects, HandlerContinuationReviewError, type HandlerEffect } from "@/lib/server/ai/handler-continuation";
+import { prepareAiExecutionAuthority } from "@/lib/server/ai/execution-authority";
+import { readConversationTurn } from "@/lib/server/ai/conversation-turn-store";
 import { normalizePhone } from "@/app/lib/server/phone";
 import { buildOutgoingChatOperationalPatch } from "@/lib/server/chat-operations";
 import {
   buildAiRuntimePolicy,
+  canAutonomouslyAdvanceCommercialWorkflow,
   normalizeTenantAiOperatingProfile,
   type AltumAiAutonomyMode,
   type AltumAiProvider,
@@ -12,54 +21,137 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
+import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
+import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
+import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
+import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
+import { handoffAcknowledgement, catalogSearchProposal } from "@/lib/shopify-conversation-catalog";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
-import { getAiMonthlyUsageSnapshot, logAiUsage } from "@/lib/server/ai/usage-ledger";
-import { trackAltumAgentLearning } from "@/lib/server/ai/learning-loop";
-import {
-  trackAppointmentOutcome,
-  trackLeadStageOutcome,
-  trackProposalOutcome,
-} from "@/lib/server/ai/learning-outcomes";
-import { enrichInboundMessageForAgent } from "@/lib/server/ai/multimodal";
+import { getAiMonthlyUsageSnapshot } from "@/lib/server/ai/usage-ledger";
+import { getTenantLearningHints, type AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
+import { deriveDeterministicConversationFields } from "@/lib/server/ai/deterministic-field-extraction";
+import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
+import { enrichInboundMessageForAgent, matchInboundImageToCatalog } from "@/lib/server/ai/multimodal";
 import { scoreAltumConversationQuality } from "@/lib/server/ai/quality-score";
-import { sendAltumVoiceReply } from "@/lib/server/ai/voice";
+import { deliverAiConversationVoice } from "@/lib/server/ai/voice-delivery";
+import { AiVoicePreparationError } from "@/lib/server/ai/voice-delivery-errors";
+import { deliverAiKnowledgeMedia } from "@/lib/server/ai/knowledge-media-delivery";
+import { AiKnowledgeMediaPreparationError } from "@/lib/server/ai/knowledge-media-outbox";
+import { deliverAiHandoffAlert, HandoffAlertPendingError, HandoffPauseConflictError } from "@/lib/server/ai/handoff-delivery";
 import {
   getConversationRuntimeState,
   getLeadMemory,
-  upsertConversationRuntimeState,
-  upsertLeadMemory,
   type AltumLeadMemory,
 } from "@/lib/server/ai/runtime-state";
+import {
+  buildRelationshipIdentityKey,
+  enforceRelationshipPrivacyBoundary,
+  removeAnsweredRelationshipQuestions,
+  relationshipFactsForPrompt,
+} from "@/lib/server/ai/relationship-state";
 import { deriveOperationalPlan } from "@/lib/server/ai/operational-plan";
+import {
+  specialistSupervisorInstruction,
+  superviseAiSpecialist,
+} from "@/lib/server/ai/specialist-supervisor";
+import {
+  compileAiSpecialistExecutionContract,
+  validateAiSpecialistOutput,
+} from "@/lib/server/ai/specialist-execution";
+import {
+  actionPlanAllows,
+  compileAiActionPlan,
+  type AiActionPlan,
+} from "@/lib/server/ai/action-plan";
+import {
+  claimAiActionExecution,
+  completeAiActionExecution,
+  failAiActionExecution,
+  skipAiActionExecution,
+} from "@/lib/server/ai/action-execution";
+import { ensureAiActionApprovals } from "@/lib/server/ai/action-approval";
+import {
+  composeAiResponse,
+  type AiResponseValidationReceipt,
+} from "@/lib/server/ai/response-composer";
 import {
   getMetaChannelForTenant,
   isMetaConversationChannelType,
-  sendMetaConversationText,
 } from "@/app/lib/server/meta-channel";
-import { getWhatsAppChannelForTenant, sendMetaTextMessage } from "@/app/lib/server/whatsapp-channel";
-import { getTenantSettings } from "@/lib/server/tenant";
+import {
+  getWhatsAppChannelForTenant,
+  isOfficialWhatsAppProvider,
+} from "@/app/lib/server/whatsapp-channel";
+import { getTenantSettings, isTenantBillingBlocked } from "@/lib/server/tenant";
 import {
   getBusinessProfile,
-  getBusinessProfilePlaybookPreset,
-  getBusinessProfilePipelineStages,
   normalizeBusinessProfileId,
   type BusinessProfileId,
   type BusinessProfilePlaybookOffer,
   type BusinessProfilePlaybookScript,
 } from "@/lib/business-profiles";
-import { runLeadAutomations } from "@/lib/server/automations";
 import { syncLeadCommercialState } from "@/lib/server/crm/operations";
+import { getUnambiguousConversationLead, matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
+import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/lib/server/crm/agent-commercial-task";
+import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
+import {createConversationCommercialDraft} from "@/lib/server/crm/agent-commercial-draft";
+import { loadTenantPipelineConfig } from "@/lib/server/crm/pipeline";
+import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
+import { prepareConversationProjectionEffects } from "@/lib/server/crm/conversation-projection-effects";
+import { conversationStageTransitionId, processConversationStageTransition } from "@/lib/server/crm/conversation-stage-transition";
 import type { AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
 import type { AltumConversationRuntimeState } from "@/lib/server/ai/runtime-state";
 import { buildAiTaskPreset, suggestPipelineStageForAiAction } from "@/lib/ai-next-actions";
+import { inferSalesMotion, type SalesMotion } from "@/lib/sales-journey";
+import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
+import {
+  shouldPlanAudioResponse,
+  shouldProactivelySendVoiceReply,
+} from "@/lib/ai-voice-policy";
+import {
+  normalizeCommercialOffer,
+  normalizeCommercialOfferUrl,
+  resolveCommercialCheckoutAction,
+  type CommercialOffer,
+  type CommercialOfferKind,
+} from "@/lib/commercial-offer";
+import {
+  commercialVisualMatchBoost,
+  decideCommercialVisualMatches,
+} from "@/lib/commercial-visual-match";
+import { recordCommercialAgentAction } from "@/lib/server/commercial-agent-actions";
+import {
+  classifyConversationTurn,
+  detectVerifiedCommercialFactRequest,
+  enforceConversationTurnPolicy,
+  knowledgeScoreThreshold,
+  type ConversationTurnPolicy,
+} from "@/lib/server/ai/conversation-policy";
+import {
+  assistantRoleAllowsProactiveClosing,
+  normalizeAltumAssistantRole,
+  type AltumAssistantRole,
+} from "@/lib/ai-assistant-role";
+import {
+  compileTenantAiContext,
+  deriveHandoffTopicsFromCommercialCriteria,
+  resolveConfiguredFollowUpDelayHours,
+} from "@/lib/server/ai/tenant-context";
+import {
+  decideAiConversationRollout,
+  normalizeAiConversationRollout,
+  isAiConversationInTestScope,
+  type AiConversationRollout,
+} from "@/lib/ai-conversation-rollout";
 
 const MAX_CONTEXT_MESSAGES = 24;
-const MAX_KB_DOCS = 50;
+const MAX_KB_DOCS = 200;
 
-const DEFAULT_GUARDRAILS = [
+export const DEFAULT_GUARDRAILS = [
   "Nao compartilhe dados sensiveis ou segredos internos.",
   "Nao confirme pagamentos, descontos ou prazos que nao estejam documentados.",
-  "Mantenha o foco em qualificar o lead e avancar para proximo passo.",
+  "Responda primeiro ao que a pessoa trouxe; conduza a proxima etapa somente quando fizer sentido para o papel e para o contexto.",
 ];
 
 type ChatStateDoc = {
@@ -86,14 +178,75 @@ type ChatStateDoc = {
   lastHandoffNotifyRecipients?: number | null;
   lastHandoffNotifySuccessCount?: number | null;
   lastHandoffNotifyFailureCount?: number | null;
+  responseFormatPreference?: "audio" | "text" | null;
+  responseFormatPreferenceUpdatedAt?: unknown;
+  responseFormatPreferenceAskedAt?: unknown;
+  responseFormatPreferenceAskCount?: number | null;
 };
 
-type KbDoc = {
+export type KbDoc = {
   id: string;
   type: "faq" | "catalog" | "policy";
   content: string;
+  retrievalContent?: string;
   tags: string[];
   score: number;
+  mediaUrl?: string | null;
+  mediaType?: "image" | "video" | "document" | null;
+  mediaTitle?: string | null;
+  mediaStoragePath?: string | null;
+  mediaMimeType?: string | null;
+  mediaSize?: number | null;
+  mediaItems?: Array<{
+    mediaUrl: string;
+    mediaType: "image" | "video" | "document";
+    mediaTitle?: string | null;
+    mediaStoragePath?: string | null;
+    mediaMimeType?: string | null;
+    mediaSize?: number | null;
+    usage?: "auto" | "suggest" | "blocked";
+  }>;
+  serviceKey?: string | null;
+  kind?: CommercialOfferKind;
+  sku?: string | null;
+  checkoutUrl?: string | null;
+  productName?: string | null;
+  productCategory?: string | null;
+  targetProfile?: string | null;
+  priceFrom?: number | null;
+  priceTo?: number | null;
+  currency?: string | null;
+  inventoryQuantity?: number | null;
+  backorderConfirmed?: boolean;
+  upsellKeys?: string[];
+  crossSellKeys?: string[];
+  upsellOfferIds?: string[];
+  crossSellOfferIds?: string[];
+  downsellOfferIds?: string[];
+  incompatibleOfferIds?: string[];
+  nextOfferId?: string | null;
+  priority?: number | null;
+  availability?: "active" | "seasonal" | "paused";
+  availabilityConfigured?: boolean;
+  useInAi?: boolean;
+  description?: string | null;
+  benefits?: string | null;
+  commonQuestions?: string | null;
+  objections?: string | null;
+  whenRecommend?: string | null;
+  whenNotRecommend?: string | null;
+  whenHuman?: string | null;
+  productSpecs?: string | null;
+  stockDelivery?: string | null;
+  warranty?: string | null;
+  serviceScope?: string | null;
+  duration?: string | null;
+  schedulingRules?: string | null;
+  deliverables?: string | null;
+  proofAndCases?: string | null;
+  demonstration?: string | null;
+  paymentConditions?: string | null;
+  supportAndSla?: string | null;
 };
 
 type ConversationMessage = {
@@ -102,6 +255,8 @@ type ConversationMessage = {
   sender: "agent" | "client" | "system";
   type?: string;
   mediaUrl?: string | null;
+  sourceMediaUrl?: string | null;
+  deliveryStatus?: string | null;
   mediaName?: string | null;
   mediaMimeType?: string | null;
   mediaDuration?: number | null;
@@ -113,27 +268,55 @@ type ConversationMessage = {
 
 type TenantAiConfig = {
   enabled: boolean;
+  responsePaused: boolean;
+  tenantContextConfigured: boolean;
   businessProfileId: BusinessProfileId;
   businessProfileLabel: string;
+  salesMotion: SalesMotion;
+  agentName: string;
+  assistantRole: AltumAssistantRole;
   toneOfVoice: string;
   businessSummary: string;
   objective: string;
+  commercialBrain: {
+    businessModel?: string;
+    idealCustomer?: string;
+    revenuePriorities?: string;
+    diagnosisStyle?: string;
+    customSolutionPolicy?: string;
+    handoffCriteria?: string;
+    proposalStyle?: string;
+    followUpStrategy?: string;
+    forbiddenSalesMoves?: string;
+  };
   responsiblePhone: string;
   handoffNotifyEnabled: boolean;
   handoffNotifyPhones: string[];
+  voiceReplyEnabled: boolean;
+  voiceReplyVoice: string;
+  voiceReplyMode: "audio_only" | "smart" | "always";
+  voiceReplyMaxChars: number;
+  whatsappTemplateFollowUpEnabled: boolean;
+  whatsappTemplateFollowUpName: string;
+  whatsappTemplateFollowUpLanguage: string;
+  whatsappTemplateFollowUpParams: string[];
   guardrails: string[];
   mandatoryQuestions: string[];
   escalationTopics: string[];
   playbookOffers: BusinessProfilePlaybookOffer[];
   playbookScripts: BusinessProfilePlaybookScript[];
+  learningHints?: AltumTenantLearningHints | null;
   tier: AltumAiTier;
   autonomyMode: AltumAiAutonomyMode;
   reasoningLevel: AltumAiReasoningLevel;
   responseStyle: AltumAiResponseStyle;
   allowPremiumModels: boolean;
   preferredProviders: AltumAiProvider[];
+  conversationModelOverride?: string;
+  extractionModelOverride?: string;
   monthlyBudgetUsd: number;
   monthlyUsageCap: number;
+  rollout: AiConversationRollout;
   runtimePolicy: ReturnType<typeof buildAiRuntimePolicy>;
 };
 
@@ -153,7 +336,7 @@ function classifyLeadTurn(value: string) {
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
 
-  const isGreeting = /^(oi|ola|olá|bom dia|boa tarde|boa noite)\b/.test(normalized);
+  const isGreeting = /^(oi|ola|olá|opa|e ai|eai|bom dia|boa tarde|boa noite)\b/.test(normalized);
   const isWellbeing =
     /\b(como voce esta|como voce ta|como c[eê] esta|como vai|tudo bem|tudo certo|como estao voces)\b/.test(
       normalized
@@ -168,8 +351,22 @@ function classifyLeadTurn(value: string) {
     );
   const isPureRelational = (isWellbeing || isThanks || isLightSmallTalk) && !hasBusinessTerms;
   const isDirectQuestion = normalized.includes("?");
+  const asksToTalkFirst =
+    /\b(conversar primeiro|podemos conversar|pode conversar|quero conversar|so conversar|só conversar)\b/.test(normalized);
+  const isCorrection =
+    /\b(nao pedi|não pedi|nao falei|não falei|nao perguntei|não perguntei|entendeu errado|nao foi isso|não foi isso|nada a ver|eu quis dizer)\b/.test(
+      normalized
+    );
 
-  return { isGreeting, isPureRelational, isDirectQuestion, hasBusinessTerms, isLightSmallTalk };
+  return {
+    isGreeting,
+    isPureRelational,
+    isDirectQuestion,
+    hasBusinessTerms,
+    isLightSmallTalk,
+    asksToTalkFirst,
+    isCorrection,
+  };
 }
 
 function chooseConversationalReply(input: {
@@ -286,6 +483,19 @@ function chooseConversationalReply(input: {
     input.inboundText || ""
   );
   const previousResponse = normalizeComparable(String(input.previousOutboundText || ""));
+  const previousQuestion = previousResponse.includes("?") ? previousResponse : "";
+  const questionLooksRepeated = (value: string) => {
+    const comparable = normalizeComparable(value);
+    if (!previousQuestion || !comparable.includes("?")) return false;
+    const important = previousQuestion
+      .replace(/\b(pra|para|voce|você|me|te|um|uma|com|que|qual|quais|hoje|agora|rapidinho)\b/g, " ")
+      .split(/\s+/)
+      .filter((item) => item.length >= 4)
+      .slice(0, 10);
+    if (important.length < 3) return false;
+    const hits = important.filter((word) => comparable.includes(word)).length;
+    return hits >= Math.min(4, important.length);
+  };
 
   const llmComparable = normalizeComparable(llmResponse);
   const fallbackComparable = normalizeComparable(fallbackResponse);
@@ -297,8 +507,10 @@ function chooseConversationalReply(input: {
     previousResponse.length >= 20 &&
     llmComparable === previousResponse;
 
-  if (llmResponse && !llmLooksRepeated) return llmResponse;
-  if (fallbackResponse && fallbackComparable !== previousResponse) return fallbackResponse;
+  if (llmResponse && !llmLooksRepeated && !questionLooksRepeated(llmResponse)) return llmResponse;
+  if (fallbackResponse && fallbackComparable !== previousResponse && !questionLooksRepeated(fallbackResponse)) {
+    return fallbackResponse;
+  }
   return llmResponse || fallbackResponse;
 }
 
@@ -321,7 +533,49 @@ function summarizeRuntimeStateForAgent(runtimeState: AltumConversationRuntimeSta
 
 function summarizeLeadMemoryForAgent(leadMemory: AltumLeadMemory | null) {
   if (!leadMemory) return "";
+  const relationshipEvidence = relationshipFactsForPrompt(leadMemory.relationshipState || null);
+  const campaignOfferName = cleanLeadFacingCampaignText(leadMemory.campaignOfferName, 180);
+  const campaignOfferSummary = cleanLeadFacingCampaignText(leadMemory.campaignOfferSummary, 500);
+  const campaignExampleUrl = cleanLeadFacingCampaignText(leadMemory.campaignExampleUrl, 700);
+  const campaignExampleLabel = cleanLeadFacingCampaignText(leadMemory.campaignExampleLabel, 120);
+  const campaignNextStep = cleanLeadFacingCampaignText(leadMemory.campaignNextStep, 260);
+  const campaignResponseTriggers = (leadMemory.campaignResponseTriggers || [])
+    .map((item) => cleanLeadFacingCampaignText(item, 80))
+    .filter(Boolean);
   return [
+    relationshipEvidence.confirmed.length
+      ? `fatos confirmados pelo relacionamento: ${relationshipEvidence.confirmed.join("; ")}`
+      : "",
+    relationshipEvidence.hypotheses.length
+      ? `hipoteses ainda nao confirmadas (nao trate como fato): ${relationshipEvidence.hypotheses.join("; ")}`
+      : "",
+    leadMemory.attributionSourceLabel || leadMemory.attributionSource || leadMemory.attributionChannel
+      ? `origem do lead: ${[
+          leadMemory.attributionSourceLabel,
+          leadMemory.attributionSource,
+          leadMemory.attributionChannel,
+        ].filter(Boolean).join(" / ")}`
+      : "",
+    leadMemory.attributionCampaign
+      ? `campanha de entrada: ${leadMemory.attributionCampaign}${leadMemory.attributionMedium ? ` (${leadMemory.attributionMedium})` : ""}`
+      : "",
+    leadMemory.lastOutboundCampaignName
+      ? `ultimo disparo enviado: ${leadMemory.lastOutboundCampaignName}${
+          leadMemory.lastOutboundTemplateName ? ` / template ${leadMemory.lastOutboundTemplateName}` : ""
+        }${leadMemory.lastOutboundChannel ? ` / canal ${leadMemory.lastOutboundChannel}` : ""}`
+      : "",
+    cleanLeadFacingCampaignText(leadMemory.lastOutboundMessage, 500)
+      ? `mensagem publica enviada no ultimo disparo: ${cleanLeadFacingCampaignText(leadMemory.lastOutboundMessage, 500)}`
+      : "",
+    campaignOfferName ? `contexto do disparo: oferta enviada ao lead foi ${campaignOfferName}` : "",
+    campaignOfferSummary ? `promessa publica da oferta: ${campaignOfferSummary}` : "",
+    campaignExampleUrl
+      ? `material publico para enviar quando o lead pedir exemplo: ${
+          campaignExampleLabel ? `${campaignExampleLabel} - ` : ""
+        }${campaignExampleUrl}`
+      : "",
+    campaignResponseTriggers.length ? `respostas que costumam indicar interesse: ${campaignResponseTriggers.join(", ")}` : "",
+    campaignNextStep ? `proximo passo comercial publico: ${campaignNextStep}` : "",
     leadMemory.preferredName ? `nome preferido: ${leadMemory.preferredName}` : "",
     leadMemory.leadTone ? `tom mais recorrente: ${leadMemory.leadTone}` : "",
     leadMemory.activeTopic ? `assunto principal recente: ${leadMemory.activeTopic}` : "",
@@ -331,11 +585,15 @@ function summarizeLeadMemoryForAgent(leadMemory: AltumLeadMemory | null) {
     leadMemory.primaryGoal ? `objetivo: ${leadMemory.primaryGoal}` : "",
     leadMemory.currentChannels ? `canais atuais: ${leadMemory.currentChannels}` : "",
     leadMemory.dominantObjection ? `objecao dominante: ${leadMemory.dominantObjection}` : "",
+    leadMemory.diagnosis ? `diagnostico percebido: ${leadMemory.diagnosis}` : "",
+    leadMemory.personalizedPlan ? `plano sugerido: ${leadMemory.personalizedPlan}` : "",
+    leadMemory.sellerNextMove ? `proximo passo recomendado: ${leadMemory.sellerNextMove}` : "",
+    leadMemory.materialToSend ? `material recomendado: ${leadMemory.materialToSend}` : "",
     leadMemory.memorySummary ? `memoria viva: ${leadMemory.memorySummary}` : "",
     leadMemory.summary ? `resumo: ${leadMemory.summary}` : "",
   ]
     .filter(Boolean)
-    .slice(0, 6)
+    .slice(0, 12)
     .join(" | ");
 }
 
@@ -439,6 +697,28 @@ function extractPhoneCandidates(record?: Record<string, unknown> | null) {
   ).slice(0, 4);
 }
 
+function extractHandoffOwnerPhoneCandidates(record?: Record<string, unknown> | null) {
+  if (!record) return [] as string[];
+  const rawCandidates = [
+    record.responsiblePhone,
+    record.responsible_phone,
+    record.ownerPhone,
+    record.owner_phone,
+    record.adminPhone,
+    record.admin_phone,
+    record.handoffPhone,
+    record.handoff_phone,
+  ];
+
+  return Array.from(
+    new Set(
+      rawCandidates
+        .map((value) => normalizePhone(String(value || "")))
+        .filter(Boolean)
+    )
+  ).slice(0, 4);
+}
+
 export type HandleIncomingMessageInput = {
   tenantId: string;
   chatId: string;
@@ -474,11 +754,14 @@ export type ChatState = {
   lastHandoffNotifyRecipients?: number | null;
   lastHandoffNotifySuccessCount?: number | null;
   lastHandoffNotifyFailureCount?: number | null;
+  responseFormatPreference?: "audio" | "text" | null;
+  responseFormatPreferenceUpdatedAt?: Date | null;
+  responseFormatPreferenceAskedAt?: Date | null;
+  responseFormatPreferenceAskCount?: number | null;
 };
 
-export function getChatStateDocId(tenantId: string, chatId: string) {
-  return `${tenantId.trim()}_${chatId.trim()}`;
-}
+// Preserve the legacy import path for consumers outside low-level delivery.
+export { getChatStateDocId };
 
 function toDate(value: unknown) {
   if (!value) return null;
@@ -510,6 +793,145 @@ function sanitizeText(value: unknown, max = 900) {
   return value.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+function hasLeadFacingInternalLeak(value: unknown) {
+  const normalized = normalizeResponsePreferenceText(sanitizeText(value, 2200));
+  if (!normalized) return false;
+  return [
+    /\bplaybook\b/,
+    /\bguardrail\b/,
+    /\bruntime\b/,
+    /\bhandoff\b/,
+    /\bclarify\b/,
+    /\bresponsegoal\b/,
+    /\bturngoal\b/,
+    /\bstateafter\b/,
+    /\boferta provavel\b/,
+    /\bproxima acao\b/,
+    /\bcampos capturados?\b/,
+    /\bvariaveis\b/,
+    /\btemplate enviado\b/,
+    /\bcampanha\s*:/,
+    /\bmidia\s*:/,
+    /\borigem\s*:/,
+    /\buse para responder\b/,
+    /\bnao deve despejar\b/,
+    /\blead sem clareza\b/,
+    /\blead chega confuso\b/,
+    /\bia nao deve\b/,
+    /\binstrucao interna\b/,
+    /\bcontrole interno\b/,
+    /\bdiagnostico interno\b/,
+    /\bcatalog[_\s-]*struct\b/,
+    /\b(?:produto|categoria|perfil|sku|estoque|preco|price|inventory)[_\s-]*(?:struct|field)\b/,
+  ].some((pattern) => pattern.test(normalized));
+}
+
+function cleanLeadFacingCampaignText(value: unknown, max = 520) {
+  const text = sanitizeText(value, max);
+  if (!text || hasLeadFacingInternalLeak(text)) return "";
+  return text
+    .replace(/^(mensagem|oferta|proximo passo|pr[oó]ximo passo|exemplo)\s*:\s*/i, "")
+    .trim()
+    .slice(0, max);
+}
+
+function inferCampaignPublicPromise(offerName: string, offerSummary?: string | null) {
+  const explicit = cleanLeadFacingCampaignText(offerSummary, 420);
+  if (explicit) return explicit;
+
+  const normalizedOffer = normalizeResponsePreferenceText(offerName);
+  if (/\b(lp|landing|pagina|site)\b/.test(normalizedOffer)) {
+    return "criar uma pagina focada em captar leads e levar a pessoa certa para uma conversa qualificada no WhatsApp";
+  }
+  if (/\b(ads|trafego|campanha|google|meta)\b/.test(normalizedOffer)) {
+    return "organizar uma captacao mais clara, medir as respostas e transformar interesse em conversa comercial";
+  }
+  return "entender o melhor caminho para gerar mais oportunidades e converter com mais clareza";
+}
+
+function buildSafeCampaignLeadReply(input: {
+  inboundText: string;
+  leadMemory: AltumLeadMemory | null;
+  fallbackText?: string | null;
+}) {
+  const offerName =
+    cleanLeadFacingCampaignText(input.leadMemory?.campaignOfferName, 160) ||
+    cleanLeadFacingCampaignText(input.leadMemory?.lastOutboundCampaignName, 160) ||
+    "a solucao que te enviei";
+  const promise = inferCampaignPublicPromise(offerName, input.leadMemory?.campaignOfferSummary);
+  const exampleUrl = cleanLeadFacingCampaignText(input.leadMemory?.campaignExampleUrl, 700);
+  const exampleLabel = cleanLeadFacingCampaignText(input.leadMemory?.campaignExampleLabel, 120) || "exemplo";
+  const normalizedInbound = normalizeResponsePreferenceText(input.inboundText);
+  const asksForExample = /\b(exemplo|modelo|mostra|manda|envia|ver|lp|landing|como fica|pode enviar|quero sim)\b/.test(
+    normalizedInbound
+  );
+
+  if (exampleUrl && asksForExample) {
+    return [
+      `Claro. Voce respondeu sobre ${offerName}.`,
+      `A ideia e ${promise}.`,
+      `Aqui esta o ${exampleLabel}: ${exampleUrl}`,
+      "Depois que olhar, eu posso te ajudar a entender se esse caminho faz sentido para o seu caso.",
+    ].join("\n\n");
+  }
+
+  const fallback = cleanLeadFacingCampaignText(input.fallbackText, 520);
+  if (fallback && !hasLeadFacingInternalLeak(fallback)) return fallback;
+
+  return [
+    `Entendi. Voce respondeu sobre ${offerName}.`,
+    `A ideia e ${promise}.`,
+    "Posso te mostrar um exemplo e te explicar o caminho em texto?",
+  ].join("\n\n");
+}
+
+function sanitizeLeadFacingAiText(input: {
+  text: string;
+  inboundText: string;
+  leadMemory: AltumLeadMemory | null;
+}) {
+  const text = sanitizeText(input.text, 1800);
+  if (!text) return "";
+  if (!hasLeadFacingInternalLeak(text)) return text;
+  return buildSafeCampaignLeadReply({
+    inboundText: input.inboundText,
+    leadMemory: input.leadMemory,
+  });
+}
+
+export function enforceCommercialOutboundRestrictions(input: {
+  text: string;
+  forbiddenSalesMoves?: string | null;
+}) {
+  const text = sanitizeText(input.text, 1800);
+  const policy = sanitizeText(input.forbiddenSalesMoves, 700)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  if (!text || !policy) return { text, blockedReasons: [] as string[] };
+
+  const restrictionLanguage = /\b(nao|nunca|sem|proibid|evit)/.test(policy);
+  const forbidsDiscount = restrictionLanguage && /desconto|abatimento|cortesia/.test(policy);
+  const forbidsGuarantee = restrictionLanguage && /garant|promet.*resultado|resultado.*promet/.test(policy);
+  const normalizedText = text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const blockedReasons: string[] = [];
+  if (forbidsDiscount && /\b(desconto|abatimento|cortesia|condicao especial)\b/.test(normalizedText)) {
+    blockedReasons.push("configured_discount_restriction");
+  }
+  if (forbidsGuarantee && /\b(garanto|garantimos|garantia de resultado|resultado garantido|100% garantido)\b/.test(normalizedText)) {
+    blockedReasons.push("configured_guarantee_restriction");
+  }
+  if (!blockedReasons.length) return { text, blockedReasons };
+
+  return {
+    text: "Quero te passar isso com responsabilidade. Vou pedir para a equipe confirmar as condicoes aplicaveis ao seu caso e seguir com voce.",
+    blockedReasons,
+  };
+}
+
 function normalizeWords(value: string) {
   return value
     .normalize("NFD")
@@ -518,6 +940,129 @@ function normalizeWords(value: string) {
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((word) => word.length > 2);
+}
+
+type ResponseFormatPreference = "audio" | "text";
+
+function normalizeResponsePreferenceText(value: string) {
+  return sanitizeText(value, 260)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function inferResponseFormatPreference(input: {
+  inboundText: string;
+  messageType?: string | null;
+  previousAskedAt?: Date | null;
+}) {
+  const normalizedType = sanitizeText(input.messageType, 40).toLowerCase();
+  const text = normalizeResponsePreferenceText(input.inboundText);
+  if (!text) {
+    if (normalizedType === "audio") {
+      return { preference: "audio" as ResponseFormatPreference, reason: "inbound_audio" };
+    }
+    return { preference: null as ResponseFormatPreference | null, reason: "empty_text" };
+  }
+
+  const asksText =
+    (/\b(texto|escrito|digitado|mensagem)\b/.test(text) &&
+      /\b(prefiro|preferi|prefere|quero|manda|mandar|envia|enviar|pode|poderia|responde|responder)\b/.test(text)) ||
+    /\b(nao consigo ouvir|nao consigo escutar|nao posso ouvir|nao posso escutar|sem audio|sem voz|manda em texto|envia em texto|pode mandar em texto|pode enviar em texto|me manda em texto|me envia em texto)\b/.test(
+      text
+    );
+  if (asksText) return { preference: "text" as ResponseFormatPreference, reason: "explicit_text_preference" };
+
+  const asksAudio =
+    /\b(audio|voz|falado|falar|locucao)\b/.test(text) &&
+    /\b(prefiro|preferi|prefere|quero|manda|mandar|envia|enviar|pode|poderia|responde|responder)\b/.test(text);
+
+  if (asksAudio) return { preference: "audio" as ResponseFormatPreference, reason: "explicit_audio_preference" };
+
+  if (normalizedType === "audio") {
+    return { preference: "audio" as ResponseFormatPreference, reason: "inbound_audio" };
+  }
+
+  const askedRecently =
+    Boolean(input.previousAskedAt) && Date.now() - (input.previousAskedAt?.getTime() || 0) <= 30 * 60 * 1000;
+  if (askedRecently) {
+    const shortFormatReply =
+      text.length <= 36 &&
+      !/\b(exemplo|modelo|landing|lp|pagina|site|oferta|campanha|diagnostico|reuniao|proposta|orcamento)\b/.test(text);
+    if (shortFormatReply && /^(sim|pode sim|pode ser|claro|fechado|ok|okay)(\s|$)/.test(text)) {
+      return { preference: "audio" as ResponseFormatPreference, reason: "reply_yes_after_audio_offer" };
+    }
+    if (shortFormatReply && /^(nao|melhor nao|prefiro texto|texto|em texto|melhor texto)(\s|$)/.test(text)) {
+      return { preference: "text" as ResponseFormatPreference, reason: "reply_no_after_audio_offer" };
+    }
+  }
+
+  return { preference: null as ResponseFormatPreference | null, reason: "no_preference_signal" };
+}
+
+function shouldOfferResponseFormatChoice(input: {
+  chatState: ChatState;
+  messageType?: string | null;
+  inboundText: string;
+  conversation: ConversationMessage[];
+}) {
+  if (input.chatState.responseFormatPreference) return false;
+  const normalizedType = sanitizeText(input.messageType, 40).toLowerCase();
+  if (!["text", "audio"].includes(normalizedType || "text")) return false;
+  // Do not interrupt the opening of every text conversation with an audio
+  // preference survey. Audio is inferred from an inbound audio or an explicit
+  // request; the conversation should come first.
+  if (normalizedType !== "audio") return false;
+  const recentlyAsked =
+    Boolean(input.chatState.responseFormatPreferenceAskedAt) &&
+    Date.now() - (input.chatState.responseFormatPreferenceAskedAt?.getTime() || 0) <= 12 * 60 * 60 * 1000;
+  if (recentlyAsked) return false;
+  if (/\b(audio|voz|texto|escrito)\b/i.test(input.inboundText)) return false;
+
+  const clientTurns = input.conversation.filter((item) => item.sender === "client").length;
+  return clientTurns <= 3;
+}
+
+function prepareOutboundTextForAudioDelivery(text: string, inboundText: string) {
+  let cleaned = sanitizeText(text, 1800);
+  const normalizedInbound = normalizeResponsePreferenceText(inboundText);
+  const askedForAudio =
+    /\b(audio|voz|falado|falar|locucao)\b/.test(normalizedInbound) &&
+    /\b(quero|manda|mandar|pode|poderia|responde|responder|prefiro)\b/.test(normalizedInbound);
+
+  const blockedPatterns = [
+    /\b(consigo|posso)\s+(sim\s+)?(te\s+)?(responder|enviar|mandar)[^.?!]{0,80}\baudio\b[^.?!]{0,140}\b(prefiro|melhor)\b[^.?!]*(\.|!|\?)/gi,
+    /\b(aqui no whatsapp|por aqui)\s+(eu\s+)?prefiro\s+(manter\s+)?(o\s+)?texto[^.?!]*(\.|!|\?)/gi,
+    /\bmas\s+(aqui no whatsapp|por aqui)[^.?!]{0,120}\btexto\b[^.?!]*(\.|!|\?)/gi,
+    /\bpara garantir clareza[^.?!]{0,160}\btexto\b[^.?!]*(\.|!|\?)/gi,
+    /\bnao\s+(consigo|posso)\s+(enviar|mandar|responder)\s+(por\s+)?audio[^.?!]*(\.|!|\?)/gi,
+  ];
+
+  for (const pattern of blockedPatterns) {
+    cleaned = cleaned.replace(pattern, " ");
+  }
+  cleaned = sanitizeText(cleaned, 1800);
+
+  if (!cleaned || /\b(prefiro|melhor)\b[^.?!]{0,100}\btexto\b/i.test(cleaned)) {
+    return askedForAudio
+      ? "Claro, vou te responder por audio. Me conta o principal ponto que voce quer resolver agora para eu seguir direto."
+      : "Perfeito, vou te responder por audio de forma curta e direta. Me conta o ponto principal para eu te orientar melhor.";
+  }
+
+  return cleaned;
+}
+
+function prepareOutboundTextForVoiceUnavailable(text: string, inboundText: string) {
+  const cleaned = prepareOutboundTextForAudioDelivery(text, inboundText)
+    .replace(/^claro,\s*vou\s+te\s+responder\s+por\s+audio\.?\s*/i, "")
+    .replace(/^perfeito,\s*vou\s+te\s+responder\s+por\s+audio[^.?!]*(\.|!|\?)\s*/i, "")
+    .trim();
+  return `O envio de audio nao ficou disponivel nesta conversa agora. Para nao te deixar esperando: ${
+    cleaned || "me conta o ponto principal que voce quer resolver e eu te ajudo por aqui."
+  }`;
 }
 
 function safeLogDocId(tenantId: string, chatId: string, messageId: string) {
@@ -541,6 +1086,23 @@ function normalizeMessageType(value: unknown) {
 function numericValue(value: unknown) {
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parseCatalogStringList(value: unknown, maxItems = 12) {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizeText(item, 120))
+      .filter(Boolean)
+      .slice(0, maxItems);
+  }
+  if (typeof value === "string") {
+    return value
+      .split(/,|\n|;|\|/)
+      .map((item) => sanitizeText(item, 120))
+      .filter(Boolean)
+      .slice(0, maxItems);
+  }
+  return [] as string[];
 }
 
 function summarizeMessageForAgent(data: Record<string, unknown>) {
@@ -630,37 +1192,184 @@ function parsePhoneLines(value: unknown, maxItems = 8) {
   ).slice(0, maxItems);
 }
 
-function parseAiConfig(settings: Awaited<ReturnType<typeof getTenantSettings>>): TenantAiConfig {
+function isWhatsAppServiceWindowClosed(value: unknown) {
+  const lastClientMessageAt = toDate(value);
+  if (!lastClientMessageAt) return true;
+  return Date.now() - lastClientMessageAt.getTime() > 23.5 * 60 * 60 * 1000;
+}
+
+async function isLatestCoordinatedConversationTurn(input: {
+  tenantId: string;
+  chatId: string;
+  messageId: string;
+}) {
+  await prepareAiExecutionAuthority(input.tenantId, input.chatId);
+  // A test/pause change also stops work that started before the setting changed.
+  const settings = await getTenantSettings(input.tenantId);
+  if (!settings) return false;
+  const config = parseAiConfig(settings);
+  if (!config.enabled || config.responsePaused || !isAiConversationInTestScope({
+    rollout: config.rollout, tenantId: input.tenantId, chatId: input.chatId,
+  })) return false;
+  const snap = await readConversationTurn(input.tenantId, input.chatId);
+  if (!snap.exists) return true;
+  const latestMessageId = sanitizeText(snap.data()?.latestMessageId, 220);
+  return !latestMessageId || latestMessageId === input.messageId;
+}
+
+function resolveFollowUpTemplateParams(
+  baseParams: string[],
+  context: { contactName?: unknown; contactPhone?: unknown; tenantName?: unknown }
+) {
+  const firstName =
+    sanitizeText(context.contactName, 120)
+      .split(/\s+/)
+      .filter(Boolean)[0] || "";
+  const phone = normalizePhone(String(context.contactPhone || "")) || "";
+  const tenantName = sanitizeText(context.tenantName, 120);
+
+  return baseParams
+    .map((item) =>
+      item
+        .replace(/\{\{\s*nome\s*\}\}/gi, firstName)
+        .replace(/\{\{\s*first_name\s*\}\}/gi, firstName)
+        .replace(/\{\{\s*telefone\s*\}\}/gi, phone)
+        .replace(/\{\{\s*empresa\s*\}\}/gi, tenantName)
+        .trim()
+    )
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+function normalizeCommercialBrain(value: unknown) {
+  const source = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return {
+    businessModel: sanitizeText(source.businessModel, 420),
+    idealCustomer: sanitizeText(source.idealCustomer, 420),
+    revenuePriorities: sanitizeText(source.revenuePriorities, 420),
+    diagnosisStyle: sanitizeText(source.diagnosisStyle, 420),
+    customSolutionPolicy: sanitizeText(source.customSolutionPolicy, 420),
+    handoffCriteria: sanitizeText(source.handoffCriteria, 420),
+    proposalStyle: sanitizeText(source.proposalStyle, 420),
+    followUpStrategy: sanitizeText(source.followUpStrategy, 420),
+    forbiddenSalesMoves: sanitizeText(source.forbiddenSalesMoves, 420),
+  };
+}
+
+function summarizeCommercialBrainForAgent(brain: TenantAiConfig["commercialBrain"]) {
+  const lines = [
+    brain.businessModel ? `Modelo de negocio: ${brain.businessModel}` : "",
+    brain.idealCustomer ? `Cliente ideal: ${brain.idealCustomer}` : "",
+    brain.revenuePriorities ? `Prioridades de receita: ${brain.revenuePriorities}` : "",
+    brain.diagnosisStyle ? `Como diagnosticar: ${brain.diagnosisStyle}` : "",
+    brain.customSolutionPolicy ? `Solucao personalizada: ${brain.customSolutionPolicy}` : "",
+    brain.handoffCriteria ? `Quando chamar humano: ${brain.handoffCriteria}` : "",
+    brain.proposalStyle ? `Como preparar proposta: ${brain.proposalStyle}` : "",
+    brain.followUpStrategy ? `Follow-up: ${brain.followUpStrategy}` : "",
+    brain.forbiddenSalesMoves ? `Nao fazer: ${brain.forbiddenSalesMoves}` : "",
+  ].filter(Boolean);
+
+  return lines.join("\n").slice(0, 1800);
+}
+
+function salesMotionInstruction(motion: SalesMotion) {
+  if (motion === "appointment") return "Quando houver intenção de compra, ofereça horários reais em vez de empurrar uma reunião comercial.";
+  if (motion === "store_visit") return "Quando houver intenção de compra, conduza para uma visita com dia e período definidos.";
+  if (motion === "direct_checkout") return "Quando a opção estiver clara, facilite a compra e o checkout sem criar reunião ou proposta desnecessária.";
+  if (motion === "digital_delivery") return "Quando a opção estiver clara, facilite pagamento e explique a entrega do acesso digital.";
+  if (motion === "assisted_purchase") return "Ajude a escolher a opção correta e conclua a compra na conversa quando possível.";
+  return "Conduza a venda consultiva para uma decisão clara, usando proposta ou reunião somente quando elas forem necessárias.";
+}
+
+export function parseAiConfig(settings: Awaited<ReturnType<typeof getTenantSettings>>): TenantAiConfig {
   const ai =
     settings && typeof settings.ai === "object" && settings.ai
       ? (settings.ai as Record<string, unknown>)
       : {};
   const businessProfileId = normalizeBusinessProfileId(settings?.businessProfileId);
   const businessProfile = getBusinessProfile(businessProfileId);
-  const playbookPreset = getBusinessProfilePlaybookPreset(businessProfileId);
   const operatingProfile = normalizeTenantAiOperatingProfile(ai.operatingProfile);
+  const rollout = normalizeAiConversationRollout(ai.rollout);
+  const commercialBrain = normalizeCommercialBrain(ai.commercialBrain);
+  const blueprintRoot = settings?.businessBlueprint && typeof settings.businessBlueprint === "object" ? settings.businessBlueprint as Record<string, unknown> : {};
+  const activeBlueprint = blueprintRoot.active && typeof blueprintRoot.active === "object" ? blueprintRoot.active as Record<string, unknown> : {};
+  const blueprintAiPolicy = activeBlueprint.aiPolicy && typeof activeBlueprint.aiPolicy === "object" ? activeBlueprint.aiPolicy as Record<string, unknown> : {};
+  const blueprintMotion = sanitizeText(activeBlueprint.salesMotion, 40);
+  const salesMotion = ["consultative", "appointment", "store_visit", "assisted_purchase", "direct_checkout", "digital_delivery"].includes(blueprintMotion)
+    ? blueprintMotion as SalesMotion
+    : inferSalesMotion({ lead: {}, settings: settings as Record<string, unknown> });
+  const explicitBusinessSummary = sanitizeText(ai.businessSummary, 2000);
+  const explicitBlueprintSummary = sanitizeText(activeBlueprint.description || activeBlueprint.summary, 2000);
+  const hasCommercialBrain = Object.values(commercialBrain).some((value) => sanitizeText(value, 240));
+  const tenantContextConfigured = Boolean(
+    explicitBusinessSummary ||
+    explicitBlueprintSummary ||
+    hasCommercialBrain ||
+    businessProfileId !== "generic"
+  );
 
   return {
     enabled: ai.enabled !== false,
+    responsePaused: ai.responsePaused === true,
+    tenantContextConfigured,
     businessProfileId,
     businessProfileLabel: businessProfile.label,
-    toneOfVoice: sanitizeText(ai.toneOfVoice, 120) || businessProfile.ai.toneOfVoice,
+    salesMotion,
+    agentName:
+      sanitizeText(ai.agentName, 80) ||
+      `Agente ${sanitizeText(settings?.name, 80) || businessProfile.label}`,
+    assistantRole: normalizeAltumAssistantRole(ai.assistantRole),
+    toneOfVoice: sanitizeText(ai.toneOfVoice, 120) || sanitizeText(blueprintAiPolicy.toneOfVoice, 120) || businessProfile.ai.toneOfVoice,
     businessSummary:
-      sanitizeText(ai.businessSummary, 360) ||
+      sanitizeText(ai.businessSummary, 2000) ||
+      explicitBlueprintSummary ||
       sanitizeText(settings?.name, 120) ||
       businessProfile.description,
-    objective: sanitizeText(ai.objective, 200) || businessProfile.ai.objective,
+    objective: sanitizeText(ai.objective, 800) || businessProfile.ai.objective,
+    commercialBrain,
     responsiblePhone: normalizePhone(
-      String(ai.responsiblePhone || settings?.contactPhone || settings?.ownerPhone || settings?.phone || "")
+      String(
+        ai.responsiblePhone ||
+          settings?.responsiblePhone ||
+          settings?.ownerPhone ||
+          settings?.adminPhone ||
+          ""
+      )
     ),
     handoffNotifyEnabled: ai.handoffNotifyEnabled !== false,
     handoffNotifyPhones: parsePhoneLines(ai.handoffNotifyPhones, 8),
-    guardrails: Array.from(new Set([...DEFAULT_GUARDRAILS, ...businessProfile.ai.guardrails, ...parseGuardrails(ai.guardrails)])).slice(0, 24),
-    mandatoryQuestions: Array.from(new Set([...businessProfile.ai.mandatoryQuestions, ...parseLines(ai.mandatoryQuestions, 12)])).slice(0, 12),
-    escalationTopics: Array.from(new Set([...businessProfile.ai.escalationTopics, ...parseLines(ai.escalationTopics, 12)])).slice(0, 12),
-    playbookOffers: playbookPreset.offers.slice(0, 6),
-    playbookScripts: playbookPreset.scripts.slice(0, 6),
+    voiceReplyEnabled: ai.voiceReplyEnabled === true,
+    voiceReplyVoice: sanitizeText(ai.voiceReplyVoice, 40) || "marin",
+    voiceReplyMode: ["audio_only", "smart", "always"].includes(sanitizeText(ai.voiceReplyMode, 40))
+      ? (sanitizeText(ai.voiceReplyMode, 40) as "audio_only" | "smart" | "always")
+      : "smart",
+    voiceReplyMaxChars: Math.max(260, Math.min(1400, Number(ai.voiceReplyMaxChars || 460) || 460)),
+    whatsappTemplateFollowUpEnabled: ai.whatsappTemplateFollowUpEnabled !== false,
+    whatsappTemplateFollowUpName: sanitizeText(ai.whatsappTemplateFollowUpName, 120) || "follow_up_geral",
+    whatsappTemplateFollowUpLanguage: sanitizeText(ai.whatsappTemplateFollowUpLanguage, 24) || "pt_BR",
+    whatsappTemplateFollowUpParams: parseLines(ai.whatsappTemplateFollowUpParams, 12),
+    guardrails: Array.from(new Set([
+      ...DEFAULT_GUARDRAILS,
+      ...parseGuardrails(blueprintAiPolicy.guardrails),
+      ...parseGuardrails(commercialBrain.forbiddenSalesMoves),
+      ...(parseGuardrails(ai.guardrails).length ? parseGuardrails(ai.guardrails) : businessProfile.ai.guardrails),
+    ])).slice(0, 40),
+    mandatoryQuestions: (parseLines(ai.mandatoryQuestions, 20).length
+      ? parseLines(ai.mandatoryQuestions, 20)
+      : businessProfile.ai.mandatoryQuestions).slice(0, 20),
+    escalationTopics: Array.from(new Set([
+      ...parseLines(blueprintAiPolicy.handoffWhen, 20),
+      ...deriveHandoffTopicsFromCommercialCriteria(commercialBrain.handoffCriteria),
+      ...(parseLines(ai.escalationTopics, 20).length
+        ? parseLines(ai.escalationTopics, 20)
+        : businessProfile.ai.escalationTopics),
+    ])).slice(0, 20),
+    // Presets de segmento servem para orientar a implantacao. Eles nao sao
+    // ofertas verificadas do tenant e nao podem chegar a uma conversa real.
+    playbookOffers: [],
+    playbookScripts: [],
     ...operatingProfile,
+    rollout,
     runtimePolicy: buildAiRuntimePolicy(operatingProfile),
   };
 }
@@ -693,7 +1402,7 @@ function shouldAskMore(text: string) {
   const words = normalizeWords(normalized);
   if (words.length <= 1) return true;
 
-  const genericOpeners = ["oi", "ola", "bom dia", "boa tarde", "boa noite"];
+  const genericOpeners = ["oi", "ola", "opa", "e ai", "bom dia", "boa tarde", "boa noite"];
   if (textHasAny(normalized, genericOpeners) && words.length < 5) {
     return true;
   }
@@ -706,7 +1415,7 @@ function isGreetingLike(text: string) {
   if (!normalized) return false;
   const words = normalizeWords(normalized);
   if (words.length > 4) return false;
-  return textHasAny(normalized, ["oi", "ola", "bom dia", "boa tarde", "boa noite", "tudo bem"]);
+  return textHasAny(normalized, ["oi", "ola", "opa", "e ai", "bom dia", "boa tarde", "boa noite", "tudo bem"]);
 }
 
 function isClarificationRequest(text: string) {
@@ -789,23 +1498,80 @@ function pickNextMandatoryQuestion(messages: ConversationMessage[], questions: s
     }
   }
 
-  return questions[0] || "";
+  // Every configured question was already answered in the conversation.
+  // Returning the first one here restarted qualification and made the agent
+  // feel like a form instead of a person who remembers the conversation.
+  return "";
 }
 
-function scoreKbDoc(messageWords: string[], doc: KbDoc) {
+const SEMANTIC_KEYWORD_GROUPS = [
+  ["preco", "valor", "orcamento", "budget", "investimento"],
+  ["reuniao", "call", "agenda", "agendar", "meeting"],
+  ["lead", "demanda", "captacao", "captar", "trafego"],
+  ["venda", "conversao", "converter", "fechamento", "fechar"],
+  ["atendimento", "whatsapp", "suporte", "inbox"],
+  ["crm", "pipeline", "processo", "operacao"],
+  ["urgencia", "prazo", "rapido", "prioridade"],
+];
+
+function expandSemanticWords(words: string[]) {
+  const expanded = new Set(words);
+  for (const group of SEMANTIC_KEYWORD_GROUPS) {
+    const touchesGroup = group.some((token) => expanded.has(token));
+    if (!touchesGroup) continue;
+    for (const token of group) expanded.add(token);
+  }
+  return expanded;
+}
+
+function scoreKbDoc(input: {
+  inboundText: string;
+  messageWords: string[];
+  retrievalMode: "keyword" | "hybrid" | "semantic";
+  doc: KbDoc;
+}) {
+  const { inboundText, messageWords, retrievalMode, doc } = input;
   if (messageWords.length === 0) return 0;
+
+  const retrievalContent = doc.retrievalContent || doc.content;
   const docWords = new Set<string>([
-    ...normalizeWords(doc.content),
+    ...normalizeWords(retrievalContent),
     ...doc.tags.flatMap((tag) => normalizeWords(tag)),
     ...normalizeWords(doc.type),
   ]);
+  const normalizedInbound = normalizeComparable(inboundText);
+  const normalizedDoc = normalizeComparable(retrievalContent);
 
-  let score = 0;
+  let lexicalHits = 0;
   for (const word of messageWords) {
-    if (docWords.has(word)) score += 1;
+    if (docWords.has(word)) lexicalHits += 1;
   }
 
-  return score;
+  let semanticHits = 0;
+  const expandedWords = expandSemanticWords(messageWords);
+  for (const word of expandedWords) {
+    if (docWords.has(word)) semanticHits += 1;
+  }
+
+  let phraseHits = 0;
+  for (const tag of doc.tags) {
+    const normalizedTag = normalizeComparable(tag);
+    if (!normalizedTag) continue;
+    if (normalizedInbound.includes(normalizedTag)) phraseHits += 1;
+  }
+  if (normalizedInbound && normalizedDoc.includes(normalizedInbound)) phraseHits += 2;
+
+  const typeBoost = doc.type === "catalog" ? 0.35 : doc.type === "faq" ? 0.2 : 0.1;
+
+  if (retrievalMode === "semantic") {
+    return Number((semanticHits * 1.25 + phraseHits * 1.6 + lexicalHits * 0.7 + typeBoost).toFixed(4));
+  }
+
+  if (retrievalMode === "hybrid") {
+    return Number((lexicalHits * 1.05 + semanticHits * 0.75 + phraseHits * 1.25 + typeBoost).toFixed(4));
+  }
+
+  return Number((lexicalHits * 1.2 + phraseHits * 0.9 + typeBoost).toFixed(4));
 }
 
 function makeLeadFacingReply(input: {
@@ -840,12 +1606,13 @@ function makeLeadFacingReply(input: {
     !knownFirstName && !hasAskedName && input.conversation.filter((item) => item.sender === "client").length >= 2;
   const nextMandatoryQuestion =
     pickNextMandatoryQuestion(input.conversation, input.tenantAi.mandatoryQuestions) ||
-    "Hoje o foco maior está em gerar demanda, organizar atendimento ou converter melhor?";
+    "O que seria mais importante resolver agora?";
   const leadFacingKbDocs = input.kbDocs.filter((doc) => doc.type !== "policy");
   const primaryKbDoc = leadFacingKbDocs[0] || input.kbDocs[0] || null;
   const primaryKbSnippet = primaryKbDoc
     ? sanitizeText(
         primaryKbDoc.content
+          .replace(/^catalog[_\s-]*struct\s*:\s*/i, "")
           .replace(/^faq:\s*/i, "")
           .replace(/^oferta:\s*/i, "")
           .replace(/^politica:\s*/i, "")
@@ -855,8 +1622,17 @@ function makeLeadFacingReply(input: {
       )
     : "";
 
+  if (turn.isCorrection) {
+    return "Você tem razão — eu me adiantei e entendi errado. Vamos recomeçar sem presumir nada: sobre o que você gostaria de conversar?";
+  }
+
+  if (turn.asksToTalkFirst) {
+    return "Claro. Podemos conversar primeiro, sem pressa e sem eu tentar te vender algo. O que você gostaria de me contar?";
+  }
+
   if (asksIdentity) {
-    return "Eu sou a assistente comercial da ALTUM. Se quiser, eu posso te ajudar a entender o melhor caminho para o seu caso.";
+    const agentName = sanitizeText(input.tenantAi.agentName, 80) || "assistente comercial";
+    return `Eu sou ${agentName}. Se quiser, eu posso te ajudar a entender o melhor caminho para o seu caso.`;
   }
 
   if (normalizedType === "audio" && multimodalNote) {
@@ -890,28 +1666,27 @@ function makeLeadFacingReply(input: {
   }
 
   if (asksWellbeing && !turn.hasBusinessTerms) {
-    return "Tudo certo por aqui. E por aí?";
+    return "Tudo certo por aqui 😊 E com você?";
   }
 
   if (thanks && !turn.hasBusinessTerms) {
-    return "Imagina. Tô por aqui.";
+    return "Imagina! Se precisar, estou por aqui.";
   }
 
   if (turn.isLightSmallTalk && !turn.hasBusinessTerms) {
-    return "Hahaha, tento ajudar rápido mesmo.";
+    return "Que bom 😊 Pode falar, estou te ouvindo.";
   }
 
   if (isGreetingLike(input.inboundText)) {
-    if (!knownFirstName && !hasAskedName) {
-      return "Oi! Tudo bem? Posso te chamar de como?";
-    }
     return knownFirstName
-      ? `Oi, ${knownFirstName}! Tudo bem? Como posso te ajudar hoje?`
-      : "Oi! Tudo bem? Como posso te ajudar hoje?";
+      ? `Oi, ${knownFirstName}! Tudo bem? Pode falar — como eu posso te ajudar?`
+      : "Oi! Tudo bem? Pode falar — como eu posso te ajudar?";
   }
 
   if (isClarificationRequest(input.inboundText)) {
-    return "Claro. A gente estrutura captacao, atendimento e conversao para vender com mais previsibilidade. Se quiser, te explico pelo seu caso real em 1 minuto.";
+    return primaryKbSnippet
+      ? `Claro. ${primaryKbSnippet}`
+      : "Claro. Você quer entender como funciona o atendimento ou algum produto ou serviço específico?";
   }
 
   if (input.decision === "ask_more") {
@@ -924,7 +1699,9 @@ function makeLeadFacingReply(input: {
     return base;
   }
 
-  if (primaryKbSnippet) {
+  // Knowledge supports the answer; it is not itself a customer-facing
+  // template. Broad statements require discovery before catalog content.
+  if (primaryKbSnippet && (turn.isDirectQuestion || inboundHasPriceSignal)) {
     const base = `Entendi. ${primaryKbSnippet}`;
     if (shouldAskNameLater && !base.includes("?")) {
       return `${base} Posso te chamar de como?`;
@@ -933,19 +1710,288 @@ function makeLeadFacingReply(input: {
   }
 
   if (inboundHasPriceSignal) {
-    const base =
-      "Entendi. Consigo te orientar nisso, sim. Se quiser, eu te explico o formato que tende a fazer mais sentido para o seu momento.";
+    const base = "Ainda não encontrei um valor confirmado para te passar com segurança. Posso pedir essa confirmação à equipe.";
     if (shouldAskNameLater && !base.includes("?")) {
       return `${base} Posso te chamar de como?`;
     }
     return base;
   }
 
-  const defaultReply = "Entendi. Me conta um pouco melhor o teu momento hoje.";
+  const defaultReply = "Entendi. Me conta um pouco mais sobre o que você precisa?";
   if (shouldAskNameLater && !defaultReply.includes("?")) {
     return `${defaultReply} Posso te chamar de como?`;
   }
   return defaultReply;
+}
+
+function buildOutboundCampaignContinuation(input: {
+  inboundText: string;
+  responseText: string;
+  leadMemory: AltumLeadMemory | null;
+}) {
+  const offerName = cleanLeadFacingCampaignText(input.leadMemory?.campaignOfferName, 180);
+  if (!offerName) return null;
+
+  const offerSummary = inferCampaignPublicPromise(offerName, input.leadMemory?.campaignOfferSummary);
+  const exampleUrl = cleanLeadFacingCampaignText(input.leadMemory?.campaignExampleUrl, 700);
+  const exampleLabel = cleanLeadFacingCampaignText(input.leadMemory?.campaignExampleLabel, 120) || "exemplo";
+  const nextStep = cleanLeadFacingCampaignText(input.leadMemory?.campaignNextStep, 260);
+  const responseText = sanitizeText(input.responseText, 900);
+  const normalizedResponse = normalizeComparable(responseText);
+  const normalizedOffer = normalizeComparable([offerName, offerSummary, exampleLabel].join(" "));
+  const mentionsCampaign =
+    normalizedOffer
+      .split(" ")
+      .filter((word) => word.length >= 5)
+      .slice(0, 8)
+      .some((word) => normalizedResponse.includes(word));
+  if (mentionsCampaign) return null;
+
+  const normalizedInbound = normalizeComparable(input.inboundText);
+  const turn = classifyLeadTurn(input.inboundText);
+  const asksForExample = /\b(exemplo|modelo|demonstracao|demonstração|mostra|manda|envia|ver|como fica|lp|landing)\b/.test(
+    normalizedInbound
+  );
+  const isAffirmative = /\b(sim|quero|pode|pode sim|claro|manda|envia|vamos|bora|tenho interesse)\b/.test(
+    normalizedInbound
+  );
+  const isGenericLeadTurn =
+    turn.isGreeting ||
+    turn.isPureRelational ||
+    normalizedInbound.length <= 80 ||
+    isAffirmative ||
+    asksForExample;
+  const genericAiResponse =
+    /\b(principal desafio comercial|dar andamento|informe seu nome|setor responsavel|atendimento|demanda)\b/.test(
+      normalizedResponse
+    );
+
+  if (!isGenericLeadTurn && !genericAiResponse) return null;
+
+  const intro = `Oi! Tudo bem. Vi que voce respondeu ao nosso contato sobre ${offerName}.`;
+  const promise = `A ideia e ${offerSummary}.`;
+  if (exampleUrl && (asksForExample || isAffirmative)) {
+    const close = nextStep
+      ? `Depois disso, ${nextStep}`
+      : "Depois me fala se faz sentido para eu te direcionar no proximo passo.";
+    return [intro, promise, `Aqui esta o ${exampleLabel}: ${exampleUrl}`, close].join("\n\n");
+  }
+
+  const close = nextStep
+    ? `${nextStep} Posso seguir por esse caminho?`
+    : `Posso te mostrar um exemplo rapido de como ficaria?`;
+  return [intro, promise, close].join("\n\n");
+}
+
+function hasActiveOutboundCampaignContext(leadMemory: AltumLeadMemory | null) {
+  return Boolean(
+    cleanLeadFacingCampaignText(leadMemory?.campaignOfferName, 180) ||
+      cleanLeadFacingCampaignText(leadMemory?.lastOutboundCampaignName, 180) ||
+      cleanLeadFacingCampaignText(leadMemory?.campaignOfferSummary, 260) ||
+      cleanLeadFacingCampaignText(leadMemory?.campaignExampleUrl, 700)
+  );
+}
+
+function shouldForceCampaignContextReply(input: {
+  inboundText: string;
+  responseText: string;
+  leadMemory: AltumLeadMemory | null;
+}) {
+  if (!hasActiveOutboundCampaignContext(input.leadMemory)) return false;
+
+  const inbound = normalizeComparable(input.inboundText);
+  const outbound = normalizeComparable(input.responseText);
+  const offerName = normalizeComparable(
+    [
+      cleanLeadFacingCampaignText(input.leadMemory?.campaignOfferName, 180),
+      cleanLeadFacingCampaignText(input.leadMemory?.lastOutboundCampaignName, 180),
+      cleanLeadFacingCampaignText(input.leadMemory?.campaignOfferSummary, 260),
+    ]
+      .filter(Boolean)
+      .join(" ")
+  );
+  const offerWords = offerName.split(" ").filter((word) => word.length >= 5).slice(0, 10);
+  const responseMentionsOffer = offerWords.length > 0 && offerWords.some((word) => outbound.includes(word));
+  const leadIsReferencingCampaign =
+    /\b(exemplo|modelo|mostra|manda|envia|ver|quero|pode|sim|isso|ofereceu|oferta|anuncio|campanha|lp|landing|pagina|site)\b/.test(
+      inbound
+    ) || inbound.length <= 90;
+  const responseLooksGeneric =
+    /\b(principal desafio comercial|dar andamento|informe seu nome|setor responsavel|atendimento|demanda|me conta|gargalo comercial|diagnostico inicial)\b/.test(
+      outbound
+    );
+
+  return leadIsReferencingCampaign && (!responseMentionsOffer || responseLooksGeneric);
+}
+
+function buildQualityRescueReply(input: {
+  inboundText: string;
+  finalOutboundText: string;
+  leadMemory: AltumLeadMemory | null;
+  businessType?: string | null;
+  primaryGoal?: string | null;
+  currentChannels?: string | null;
+  recommendedOffer?: string | null;
+  nextAction?: string | null;
+}) {
+  if (shouldForceCampaignContextReply({
+    inboundText: input.inboundText,
+    responseText: input.finalOutboundText,
+    leadMemory: input.leadMemory,
+  })) {
+    return buildSafeCampaignLeadReply({
+      inboundText: input.inboundText,
+      leadMemory: input.leadMemory,
+      fallbackText: "",
+    });
+  }
+
+  return buildDirectDiagnosticClose({
+    businessType: input.businessType || null,
+    primaryGoal: input.primaryGoal || null,
+    currentChannels: input.currentChannels || null,
+    recommendedOffer: input.recommendedOffer || null,
+    nextAction: input.nextAction || null,
+  });
+}
+
+function looksLikeRepeatedQuestion(currentText: string, previousText?: string | null) {
+  const current = normalizeComparable(currentText);
+  const previous = normalizeComparable(String(previousText || ""));
+  if (!current.includes("?") || !previous.includes("?")) return false;
+  const previousWords = previous
+    .replace(/\b(pra|para|voce|você|me|te|um|uma|com|que|qual|quais|hoje|agora|rapidinho|principal)\b/g, " ")
+    .split(/\s+/)
+    .filter((word) => word.length >= 4)
+    .slice(0, 12);
+  if (previousWords.length < 3) return false;
+  const hits = previousWords.filter((word) => current.includes(word)).length;
+  return hits >= Math.min(4, previousWords.length);
+}
+
+function comparableSignificantWords(value: string) {
+  return normalizeComparable(value)
+    .split(/\s+/)
+    .filter((word) => word.length >= 4)
+    .filter(
+      (word) =>
+        ![
+          "voce",
+          "para",
+          "como",
+          "essa",
+          "esse",
+          "isso",
+          "aqui",
+          "agora",
+          "posso",
+          "pode",
+          "quero",
+          "sobre",
+          "comercial",
+          "cliente",
+          "lead",
+        ].includes(word)
+    );
+}
+
+function isHighlySimilarOutbound(currentText: string, previousText?: string | null) {
+  const current = normalizeComparable(currentText);
+  const previous = normalizeComparable(String(previousText || ""));
+  if (!current || !previous) return false;
+  if (current === previous) return true;
+  if (current.includes(previous.slice(0, 80))) return true;
+
+  const currentWords = new Set(comparableSignificantWords(current));
+  const previousWords = new Set(comparableSignificantWords(previous));
+  if (currentWords.size < 5 || previousWords.size < 5) return false;
+  let hits = 0;
+  for (const word of currentWords) {
+    if (previousWords.has(word)) hits += 1;
+  }
+  return hits / Math.min(currentWords.size, previousWords.size) >= 0.72;
+}
+
+function buildDirectDiagnosticClose(input: {
+  businessType?: string | null;
+  primaryGoal?: string | null;
+  currentChannels?: string | null;
+  recommendedOffer?: string | null;
+  nextAction?: string | null;
+}) {
+  const businessType = sanitizeText(input.businessType, 120);
+  const primaryGoal = sanitizeText(input.primaryGoal, 160);
+  const currentChannels = sanitizeText(input.currentChannels, 160);
+  const recommendedOffer = sanitizeText(input.recommendedOffer, 160) || "diagnostico comercial rapido";
+  const context = [
+    businessType ? `tipo de negocio: ${businessType}` : "",
+    primaryGoal ? `objetivo: ${primaryGoal}` : "",
+    currentChannels ? `canais atuais: ${currentChannels}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const action = sanitizeText(input.nextAction, 160).toLowerCase();
+  const close =
+    /proposta/.test(action)
+      ? "Posso transformar isso em uma proposta objetiva para voce avaliar?"
+      : "Faz sentido eu encaminhar uma reuniao curta para validar isso no seu caso?";
+
+  return sanitizeText(
+    [
+      context ? `Pelo que voce trouxe (${context}), ja da para fechar uma leitura inicial.` : "Pelo que voce trouxe, ja da para fechar uma leitura inicial.",
+      `Diagnostico rapido: o gargalo parece estar em gerar oportunidade qualificada e conduzir melhor ate a decisao.`,
+      `O caminho mais indicado agora e ${recommendedOffer}, com foco em clareza comercial e conversao.`,
+      close,
+    ].join(" "),
+    900
+  );
+}
+
+function buildNonRepeatingProgressReply(input: {
+  inboundText: string;
+  leadMemory: AltumLeadMemory | null;
+  recommendedOffer?: string | null;
+  nextAction?: string | null;
+}) {
+  if (shouldForceCampaignContextReply({
+    inboundText: input.inboundText,
+    responseText: "",
+    leadMemory: input.leadMemory,
+  })) {
+    return buildSafeCampaignLeadReply({
+      inboundText: input.inboundText,
+      leadMemory: input.leadMemory,
+      fallbackText: "",
+    });
+  }
+
+  const offer =
+    cleanLeadFacingCampaignText(input.leadMemory?.campaignOfferName, 180) ||
+    cleanLeadFacingCampaignText(input.recommendedOffer, 180) ||
+    cleanLeadFacingCampaignText(input.leadMemory?.recommendedOffer, 180) ||
+    "um plano comercial mais direto";
+  const normalizedInbound = normalizeComparable(input.inboundText);
+  const askedForText = /\b(texto|escrito|ouvir|escutar|sem audio|sem voz)\b/.test(normalizedInbound);
+  const askedForExample = /\b(exemplo|modelo|mostra|manda|envia|ver|pode|quero|sim)\b/.test(normalizedInbound);
+
+  if (askedForExample) {
+    return sanitizeText(
+      `Sim. O exemplo que faz sentido para voce e ${offer}. Posso te mandar um material pratico e, em seguida, validar em uma conversa curta como adaptar isso ao seu caso?`,
+      520
+    );
+  }
+
+  if (askedForText) {
+    return sanitizeText(
+      `Claro, em texto: o caminho recomendado agora e ${offer}. Vou manter simples e direto. Faz sentido eu te mostrar um exemplo pratico antes de marcarmos uma conversa curta?`,
+      520
+    );
+  }
+
+  return sanitizeText(
+    `Entendi. Para avancar sem repetir: o ponto central agora e ${offer}. O melhor proximo passo e validar isso numa conversa curta e sair com uma acao clara. Faz sentido?`,
+    520
+  );
 }
 
 function summarizeForResponsible(messages: ConversationMessage[]) {
@@ -963,7 +2009,14 @@ function summarizeForResponsible(messages: ConversationMessage[]) {
   return bullets.slice(0, 5);
 }
 
-async function fetchKbDocs(tenantId: string, inboundText: string) {
+async function fetchKbDocs(
+  tenantId: string,
+  inboundText: string,
+  retrievalMode: "keyword" | "hybrid" | "semantic" = "keyword",
+  includeCatalogFallback = false,
+  turnPolicy?: ConversationTurnPolicy
+) {
+  if (turnPolicy && !turnPolicy.shouldRetrieveKnowledge) return [];
   const snap = await adminDb
     .collection("kb_docs")
     .where("tenantId", "==", tenantId)
@@ -982,32 +2035,201 @@ async function fetchKbDocs(tenantId: string, inboundText: string) {
             .map((tag) => sanitizeText(tag, 80))
             .filter(Boolean)
         : [];
+      const mediaItems = Array.isArray(data.mediaItems)
+        ? data.mediaItems
+            .map((item) => {
+              if (!item || typeof item !== "object") return null;
+              const media = item as Record<string, unknown>;
+              const mediaUrl = sanitizeText(media.mediaUrl, 1200);
+              const mediaType = sanitizeText(media.mediaType, 40);
+              if (!mediaUrl || !["image", "video", "document"].includes(mediaType)) return null;
+              const usage = sanitizeText(media.usage, 40);
+              return {
+                mediaUrl,
+                mediaType: mediaType as "image" | "video" | "document",
+                mediaTitle: sanitizeText(media.mediaTitle, 160) || null,
+                mediaStoragePath: sanitizeText(media.mediaStoragePath, 600) || null,
+                mediaMimeType: sanitizeText(media.mediaMimeType, 120) || null,
+                mediaSize: numericValue(media.mediaSize),
+                usage: ["auto", "suggest", "blocked"].includes(usage)
+                  ? (usage as "auto" | "suggest" | "blocked")
+                  : "suggest",
+              };
+            })
+            .filter((item): item is NonNullable<typeof item> => Boolean(item))
+            .slice(0, 12)
+        : [];
+      const commercial = normalizeCommercialOffer({ ...data, mediaItems });
+      const primaryMediaUrl = normalizeCommercialOfferUrl(data.mediaUrl);
+      const productName = commercial.productName;
+      const productCategory = commercial.productCategory;
+      const targetProfile = commercial.targetProfile;
+      const priceFrom = commercial.priceFrom;
+      const priceTo = commercial.priceTo;
+      const availability = commercial.availability;
+      const structuredCatalogHeader =
+        type === "catalog"
+          ? [
+              productName ? `produto ${productName}` : "",
+              productCategory ? `categoria ${productCategory}` : "",
+              targetProfile ? `perfil ${targetProfile}` : "",
+              priceFrom || priceTo
+                ? `faixa ${priceFrom ? `R$ ${Math.round(priceFrom)}` : "sob consulta"}${priceTo ? ` a R$ ${Math.round(priceTo)}` : ""}`
+                : "",
+              availability !== "active" ? `status ${availability}` : "",
+            ]
+              .filter(Boolean)
+              .join(" | ")
+          : "";
+      const contentBase = sanitizeText(data.content, 8000);
+      const content =
+        type === "catalog" && structuredCatalogHeader
+          ? sanitizeText(`catalog_struct: ${structuredCatalogHeader}. ${contentBase}`, 900)
+          : contentBase;
+      const retrievalContent =
+        type === "catalog"
+          ? sanitizeText(
+              [
+                structuredCatalogHeader,
+                contentBase,
+                data.description,
+                data.benefits,
+                data.commonQuestions,
+                data.objections,
+                data.whenRecommend,
+                data.whenNotRecommend,
+                data.whenHuman,
+                data.productSpecs,
+                data.stockDelivery,
+                data.warranty,
+                data.serviceScope,
+                data.duration,
+                data.schedulingRules,
+                data.deliverables,
+                data.proofAndCases,
+                data.demonstration,
+                data.paymentConditions,
+                data.supportAndSla,
+              ]
+                .filter(Boolean)
+                .join("\n"),
+              8000
+            )
+          : content;
 
       return {
         id: doc.id,
         type,
-        content: sanitizeText(data.content, 600),
+        content,
+        retrievalContent,
         tags,
+        mediaUrl: primaryMediaUrl,
+        mediaType: ["image", "video", "document"].includes(sanitizeText(data.mediaType, 40))
+          ? (sanitizeText(data.mediaType, 40) as KbDoc["mediaType"])
+          : null,
+        mediaTitle: sanitizeText(data.mediaTitle, 160) || null,
+        mediaStoragePath: sanitizeText(data.mediaStoragePath, 600) || null,
+        mediaMimeType: sanitizeText(data.mediaMimeType, 120) || null,
+        mediaSize: typeof data.mediaSize === "number" && Number.isFinite(data.mediaSize) ? data.mediaSize : null,
+        mediaItems: commercial.mediaItems,
+        serviceKey: sanitizeText(data.serviceKey, 120) || null,
+        kind: commercial.kind,
+        sku: commercial.sku,
+        checkoutUrl: commercial.checkoutUrl,
+        productName,
+        productCategory,
+        targetProfile,
+        priceFrom,
+        priceTo,
+        currency: commercial.currency,
+        inventoryQuantity: commercial.inventoryQuantity,
+        backorderConfirmed: commercial.backorderConfirmed,
+        upsellKeys: parseCatalogStringList(data.upsellKeys, 12),
+        crossSellKeys: parseCatalogStringList(data.crossSellKeys, 12),
+        upsellOfferIds: parseCatalogStringList(data.upsellOfferIds, 20),
+        crossSellOfferIds: parseCatalogStringList(data.crossSellOfferIds, 20),
+        downsellOfferIds: parseCatalogStringList(data.downsellOfferIds, 20),
+        incompatibleOfferIds: parseCatalogStringList(data.incompatibleOfferIds, 20),
+        nextOfferId: sanitizeText(data.nextOfferId, 180) || null,
+        priority: numericValue(data.priority),
+        availability,
+        availabilityConfigured: commercial.availabilityConfigured,
+        useInAi: data.useInAi !== false,
+        description: sanitizeText(data.description, 8000) || null,
+        benefits: sanitizeText(data.benefits, 8000) || null,
+        commonQuestions: sanitizeText(data.commonQuestions, 8000) || null,
+        objections: sanitizeText(data.objections, 8000) || null,
+        whenRecommend: sanitizeText(data.whenRecommend, 8000) || null,
+        whenNotRecommend: sanitizeText(data.whenNotRecommend, 8000) || null,
+        whenHuman: sanitizeText(data.whenHuman, 8000) || null,
+        productSpecs: sanitizeText(data.productSpecs, 8000) || null,
+        stockDelivery: sanitizeText(data.stockDelivery, 8000) || null,
+        warranty: sanitizeText(data.warranty, 8000) || null,
+        serviceScope: sanitizeText(data.serviceScope, 8000) || null,
+        duration: sanitizeText(data.duration, 2000) || null,
+        schedulingRules: sanitizeText(data.schedulingRules, 4000) || null,
+        deliverables: sanitizeText(data.deliverables, 8000) || null,
+        proofAndCases: sanitizeText(data.proofAndCases, 8000) || null,
+        demonstration: sanitizeText(data.demonstration, 4000) || null,
+        paymentConditions: sanitizeText(data.paymentConditions, 4000) || null,
+        supportAndSla: sanitizeText(data.supportAndSla, 4000) || null,
         score: 0,
       };
     })
-    .filter((item) => item.content);
+    .filter((item) => item.content || item.retrievalContent);
 
   const messageWords = normalizeWords(inboundText);
-  const scored = baseDocs
-    .map((doc) => ({ ...doc, score: scoreKbDoc(messageWords, doc) }))
+  const candidateDocs = baseDocs.filter(
+    (doc) => doc.useInAi !== false && doc.availability !== "paused" && !(doc.type === "catalog" && doc.inventoryQuantity === 0 && !doc.backorderConfirmed)
+  );
+
+  const scored = candidateDocs
+    .map((doc) => ({
+      ...doc,
+      score: scoreKbDoc({
+        inboundText,
+        messageWords,
+        retrievalMode,
+        doc,
+      }),
+    }))
     .sort((a, b) => b.score - a.score);
 
-  return scored.filter((doc) => doc.score > 0);
+  const minimumScore = knowledgeScoreThreshold(retrievalMode);
+  const matched = scored.filter(
+    (doc) => doc.score >= minimumScore && (doc.type !== "catalog" || turnPolicy?.allowCatalog === true)
+  );
+  if (!includeCatalogFallback) return matched.slice(0, 40);
+  const fallbackCatalog = scored.filter(
+    (doc) =>
+      doc.type === "catalog" &&
+      (Boolean(doc.mediaUrl && doc.mediaType === "image") ||
+        Boolean(doc.mediaItems?.some((item) => item.mediaType === "image" && item.usage !== "blocked")))
+  );
+  const merged = new Map<string, KbDoc>();
+  for (const doc of [...matched, ...fallbackCatalog]) merged.set(doc.id, doc);
+  return Array.from(merged.values()).slice(0, 60);
 }
 
 async function fetchConversation(chatId: string, tenantId: string) {
-  const snap = await adminDb
-    .collection("messages")
-    .where("chatId", "==", chatId)
-    .where("tenantId", "==", tenantId)
-    .limit(300)
-    .get();
+  const snap = await (async () => {
+    try {
+      return await adminDb
+        .collection("messages")
+        .where("chatId", "==", chatId)
+        .where("tenantId", "==", tenantId)
+        .orderBy("createdAt", "desc")
+        .limit(300)
+        .get();
+    } catch {
+      return await adminDb
+        .collection("messages")
+        .where("chatId", "==", chatId)
+        .where("tenantId", "==", tenantId)
+        .limit(300)
+        .get();
+    }
+  })();
 
   const messages: ConversationMessage[] = snap.docs
     .map((doc) => {
@@ -1022,6 +2244,8 @@ async function fetchConversation(chatId: string, tenantId: string) {
         sender,
         type: normalizeMessageType(data.type),
         mediaUrl: sanitizeText(data.mediaUrl, 800) || null,
+        sourceMediaUrl: sanitizeText(data.sourceMediaUrl, 1200) || null,
+        deliveryStatus: sanitizeText(data.deliveryStatus || data.status, 40) || null,
         mediaName: sanitizeText(data.mediaName, 160) || null,
         mediaMimeType: sanitizeText(data.mediaMimeType, 120) || null,
         mediaDuration: numericValue(data.mediaDuration),
@@ -1041,7 +2265,7 @@ async function fetchConversation(chatId: string, tenantId: string) {
   return messages;
 }
 
-export async function getChatState(tenantId: string, chatId: string): Promise<ChatState> {
+export async function getChatState(tenantId: string, chatId: string, allowAutoResume = true): Promise<ChatState> {
   const docId = getChatStateDocId(tenantId, chatId);
   const ref = adminDb.collection("chat_state").doc(docId);
   const snap = await ref.get();
@@ -1071,9 +2295,14 @@ export async function getChatState(tenantId: string, chatId: string): Promise<Ch
       lastHandoffNotifyRecipients: null,
       lastHandoffNotifySuccessCount: null,
       lastHandoffNotifyFailureCount: null,
+      responseFormatPreference: null,
+      responseFormatPreferenceUpdatedAt: null,
+      responseFormatPreferenceAskedAt: null,
+      responseFormatPreferenceAskCount: null,
     };
   }
 
+  assertChatStateScope(snap.data(), tenantId, chatId);
   const data = snap.data() as ChatStateDoc;
   const pausedUntil = toDate(data.pausedUntil);
   const hasHumanOwner =
@@ -1084,8 +2313,8 @@ export async function getChatState(tenantId: string, chatId: string): Promise<Ch
     Boolean(pausedUntil && pausedUntil.getTime() <= Date.now()) &&
     (data.aiEnabled === false || Boolean(hasHumanOwner) || Boolean(data.pauseReason));
 
-  if (shouldAutoResume) {
-    await ref.set(
+  if (shouldAutoResume && allowAutoResume) {
+    const resumed = await writeScopedChatState(tenantId, chatId,
       {
         tenantId,
         chatId,
@@ -1095,8 +2324,9 @@ export async function getChatState(tenantId: string, chatId: string): Promise<Ch
         pauseReason: null,
         updatedAt: FieldValue.serverTimestamp(),
       },
-      { merge: true }
+      { expectedVersion: snap.updateTime }
     );
+    if (!resumed) return getChatState(tenantId, chatId, false);
 
     return {
       tenantId,
@@ -1152,6 +2382,16 @@ export async function getChatState(tenantId: string, chatId: string): Promise<Ch
       lastHandoffNotifyFailureCount:
         typeof data.lastHandoffNotifyFailureCount === "number" && Number.isFinite(data.lastHandoffNotifyFailureCount)
           ? data.lastHandoffNotifyFailureCount
+          : null,
+      responseFormatPreference:
+        data.responseFormatPreference === "audio" || data.responseFormatPreference === "text"
+          ? data.responseFormatPreference
+          : null,
+      responseFormatPreferenceUpdatedAt: toDate(data.responseFormatPreferenceUpdatedAt),
+      responseFormatPreferenceAskedAt: toDate(data.responseFormatPreferenceAskedAt),
+      responseFormatPreferenceAskCount:
+        typeof data.responseFormatPreferenceAskCount === "number" && Number.isFinite(data.responseFormatPreferenceAskCount)
+          ? data.responseFormatPreferenceAskCount
           : null,
     };
   }
@@ -1214,10 +2454,20 @@ export async function getChatState(tenantId: string, chatId: string): Promise<Ch
       typeof data.lastHandoffNotifyFailureCount === "number" && Number.isFinite(data.lastHandoffNotifyFailureCount)
         ? data.lastHandoffNotifyFailureCount
         : null,
+    responseFormatPreference:
+      data.responseFormatPreference === "audio" || data.responseFormatPreference === "text"
+        ? data.responseFormatPreference
+        : null,
+    responseFormatPreferenceUpdatedAt: toDate(data.responseFormatPreferenceUpdatedAt),
+    responseFormatPreferenceAskedAt: toDate(data.responseFormatPreferenceAskedAt),
+    responseFormatPreferenceAskCount:
+      typeof data.responseFormatPreferenceAskCount === "number" && Number.isFinite(data.responseFormatPreferenceAskCount)
+        ? data.responseFormatPreferenceAskCount
+        : null,
   };
 }
 
-async function saveAiLog(input: {
+function buildAiLogData(input: {
   logDocId: string;
   tenantId: string;
   chatId: string;
@@ -1230,9 +2480,16 @@ async function saveAiLog(input: {
   toolCalls: string[];
   confidence?: number;
   matchedKbDocIds?: string[];
+  groundingSources?: Array<{
+    kind: "knowledge" | "catalog" | "campaign";
+    id: string;
+    label: string;
+    detail?: string | null;
+  }>;
   extractedFields?: Record<string, string> | null;
   nextAction?: string | null;
   latencyMs?: number;
+  inboundToStartLatencyMs?: number | null;
   provider?: AltumAiProvider;
   model?: string;
   tier?: AltumAiTier;
@@ -1251,9 +2508,53 @@ async function saveAiLog(input: {
   conversationLedBy?: string | null;
   qualityScore?: number | null;
   qualityNotes?: string[] | null;
+  qualityGateApplied?: boolean;
+  qualityGateReason?: string | null;
+  tenantContextFingerprint?: string | null;
+  tenantContextDiagnostics?: {
+    guardrailCount: number;
+    mandatoryQuestionCount: number;
+    escalationTopicCount: number;
+    configuredCommercialBrainFields: number;
+    role?: AltumAssistantRole;
+    roleContractVersion?: string;
+    roleReadiness?: "ready" | "restricted";
+    missingRoleSignals?: string[];
+  } | null;
+  relationshipTrace?: {
+    revision: number;
+    confirmedFactKeys: string[];
+    hypothesisFactKeys: string[];
+    ignoredUpdateReasons: string[];
+    identityBound: boolean;
+  } | null;
+  specialistTrace?: {
+    schemaVersion: string;
+    configuredRole: string;
+    selectedSpecialist: string | null;
+    mode: string;
+    reason: string;
+    confidence: number;
+    idempotencyKey: string;
+    previousSpecialist: string | null;
+    relationshipRevision: number | null;
+    executionVersion?: string;
+    taskKind?: string;
+    allowedTools?: string[];
+    outputStatus?: string;
+    blockedReasons?: string[];
+  } | null;
+  actionPlan?: AiActionPlan | null;
+  responseValidationTrace?: AiResponseValidationReceipt | null;
+  rollout?: {
+    mode: AiConversationRollout["mode"];
+    percent: number;
+    bucket: number;
+    agentVersion: string;
+    reason: string;
+  } | null;
 }) {
-  await adminDb.collection("ai_logs").doc(input.logDocId).set(
-    {
+  return {
       tenantId: input.tenantId,
       chatId: input.chatId,
       messageId: input.messageId,
@@ -1265,9 +2566,11 @@ async function saveAiLog(input: {
       reason: input.reason,
       confidence: input.confidence ?? null,
       matchedKbDocIds: input.matchedKbDocIds || [],
+      groundingSources: (input.groundingSources || []).slice(0, 8),
       extractedFields: input.extractedFields || null,
       nextAction: input.nextAction || null,
       latencyMs: input.latencyMs ?? null,
+      inboundToStartLatencyMs: input.inboundToStartLatencyMs ?? null,
       provider: input.provider || "altum_rules",
       model: input.model || "altum_rules_v1",
       tier: input.tier || null,
@@ -1286,10 +2589,25 @@ async function saveAiLog(input: {
       conversationLedBy: input.conversationLedBy || null,
       qualityScore: typeof input.qualityScore === "number" ? input.qualityScore : null,
       qualityNotes: input.qualityNotes || [],
-      createdAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
+      qualityGateApplied: input.qualityGateApplied === true,
+      qualityGateReason: input.qualityGateReason || null,
+      tenantContextFingerprint: input.tenantContextFingerprint || null,
+      tenantContextDiagnostics: input.tenantContextDiagnostics || null,
+      relationshipTrace: input.relationshipTrace || null,
+      specialistTrace: input.specialistTrace || null,
+      actionPlan: input.actionPlan || null,
+      responseValidationTrace: input.responseValidationTrace || null,
+      rollout: input.rollout || null,
+    };
+}
+
+async function saveAiLog(input: Parameters<typeof buildAiLogData>[0]) {
+  const ref = adminDb.collection("ai_logs").doc(input.logDocId);
+  await adminDb.runTransaction(async tx => {
+    const previous = await tx.get(ref);
+    if (previous.exists && (previous.data()?.tenantId !== input.tenantId || previous.data()?.chatId !== input.chatId || previous.data()?.messageId !== input.messageId)) throw new HandlerContinuationReviewError();
+    tx.set(ref, { ...buildAiLogData(input), handlerCompletionVersion: 1, createdAt: FieldValue.serverTimestamp() }, { merge: true });
+  });
 }
 
 function addHours(base: Date, hours: number) {
@@ -1424,22 +2742,8 @@ function buildAiTaskKey(reasonCode: string, scope: string) {
   return `${reason}:${normalizedScope || "default"}`.slice(0, 180);
 }
 
-async function listPendingLeadTasks(tenantId: string, leadId: string) {
-  const snap = await adminDb
-    .collection("lead_tasks")
-    .where("tenantId", "==", tenantId)
-    .where("leadId", "==", leadId)
-    .where("status", "==", "pending")
-    .limit(30)
-    .get();
-
-  return snap.docs.map<{ id: string; taskKey?: unknown; reasonCode?: unknown }>((doc) => ({
-    id: doc.id,
-    ...(doc.data() as Record<string, unknown>),
-  }));
-}
-
 async function ensureAiLeadTask(input: {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string;
   leadId: string;
   title: string;
@@ -1449,41 +2753,21 @@ async function ensureAiLeadTask(input: {
   reasonCode: string;
   taskKey: string;
 }) {
-  const existingTasks = await listPendingLeadTasks(input.tenantId, input.leadId);
   const normalizedReasonCode = normalizeReasonCode(input.reasonCode, "ai_task");
   const normalizedTaskKey = sanitizeText(input.taskKey, 180);
-  const alreadyExists = existingTasks.some((task) => {
-    const currentTaskKey = sanitizeText(task.taskKey, 180);
-    const currentReasonCode = normalizeReasonCode(sanitizeText(task.reasonCode, 120), "");
-    return (
-      (normalizedTaskKey && currentTaskKey === normalizedTaskKey) ||
-      (normalizedReasonCode && currentReasonCode === normalizedReasonCode)
-    );
-  });
-
-  if (alreadyExists) return null;
-
-  const ref = await adminDb.collection("lead_tasks").add({
-    tenantId: input.tenantId,
-    leadId: input.leadId,
+  return ensureConversationAgentTask({
+    ...input,
     title: sanitizeText(input.title, 220) || "Tarefa criada pela IA",
     type: sanitizeText(input.type, 40) || "follow_up",
     priority: sanitizeText(input.priority, 20) || "medium",
     dueAt: input.dueAt || null,
-    status: "pending",
-    source: "ai_sales_agent",
     reasonCode: normalizedReasonCode,
-    taskKey: normalizedTaskKey || null,
-    createdBy: "ai_sales_agent",
-    createdByName: "AI Sales Agent",
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
+    taskKey: normalizedTaskKey,
   });
-
-  return ref.id;
 }
 
 async function createAiProposalDraft(input: {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string;
   leadId: string;
   leadName?: string | null;
@@ -1492,76 +2776,24 @@ async function createAiProposalDraft(input: {
   summary?: string | null;
 }) {
   const titleBase = sanitizeText(input.recommendedOffer, 140) || "Proposta comercial ALTUM";
-  const ref = await adminDb.collection("orcamentos").add({
-    tenantId: input.tenantId,
-    clientId: input.tenantId,
-    clientName: "Cliente ALTUM",
-    leadId: input.leadId,
-    leadName: sanitizeText(input.leadName, 180) || "Lead",
-    leadCompany: sanitizeText(input.leadCompany, 180) || null,
-    titulo: titleBase,
-    tipo: "Proposta consultiva",
-    status: "Rascunho",
-    valorTotal: null,
-    validade: null,
-    resumo: sanitizeText(input.summary, 4000) || null,
-    ownerId: "ai_sales_agent",
-    owner: "AI Sales Agent",
-    createdBy: "ai_sales_agent",
-    createdByName: "AI Sales Agent",
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-    source: "altum_agent_v2",
-  });
-
-  await trackProposalOutcome({
-    tenantId: input.tenantId,
-    leadId: input.leadId,
-    budgetId: ref.id,
-    status: "Rascunho",
-  });
-
-  return ref.id;
+  return createConversationCommercialDraft({tenantId: input.tenantId, leadId: input.leadId,
+    conversationFence: input.conversationFence, kind: "proposal", title: titleBase,
+    summary: sanitizeText(input.summary, 4000) || null});
 }
 
 async function createAiAppointmentDraft(input: {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string;
   leadId: string;
   leadName?: string | null;
   leadCompany?: string | null;
   summary?: string | null;
+  ownerUserId?: string | null;
 }) {
-  const startAt = addHours(new Date(), 24).toISOString();
-  const ref = await adminDb.collection("appointments").add({
-    tenantId: input.tenantId,
-    leadId: input.leadId,
-    leadName: sanitizeText(input.leadName, 180) || "Lead",
-    leadCompany: sanitizeText(input.leadCompany, 180) || null,
-    title: `Diagnostico comercial com ${sanitizeText(input.leadName, 120) || "lead"}`,
-    type: "reuniao",
-    status: "scheduled",
-    startAt,
-    endAt: null,
-    location: null,
-    meetingUrl: null,
-    notes: sanitizeText(input.summary, 4000) || null,
-    ownerUserId: null,
-    ownerName: "AI Sales Agent",
-    createdBy: "ai_sales_agent",
-    createdByName: "AI Sales Agent",
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-    source: "altum_agent_v2",
-  });
-
-  await trackAppointmentOutcome({
-    tenantId: input.tenantId,
-    leadId: input.leadId,
-    appointmentId: ref.id,
-    status: "scheduled",
-  });
-
-  return ref.id;
+  return createConversationCommercialDraft({tenantId: input.tenantId, leadId: input.leadId,
+    conversationFence: input.conversationFence, kind: "appointment",
+    title: `Reunião com ${sanitizeText(input.leadName, 120) || "cliente"}`,
+    summary: sanitizeText(input.summary, 4000) || null});
 }
 
 function normalizeLeadTags(value: unknown) {
@@ -1615,27 +2847,96 @@ function hasMinimumClosingContext(input: {
   return confidenceOk && mappedCount >= 3;
 }
 
-async function executeAltumAgentActions(input: {
+type ExecuteAltumAgentActionsInput = {
+  conversationFence?: ConversationCommercialFence;
+  pipelineStageProposal?: unknown;
   tenantId: string;
   chatId: string;
   leadId?: string | null;
   plan: AltumPlannerDecision;
+  actionPlan: AiActionPlan;
   runtimeState: AltumConversationRuntimeState | null;
   extractedFields?: Record<string, string> | null;
+  conversation?: ConversationMessage[] | null;
   inboundText: string;
   businessProfileId: BusinessProfileId;
   leadName?: string | null;
   leadOwnerId?: string | null;
   leadOwnerName?: string | null;
-}) {
+  autonomyMode: AltumAiAutonomyMode;
+  followUpStrategy?: string | null;
+  proposalStyle?: string | null;
+};
+
+async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActionsInput) {
   const leadId = sanitizeText(input.leadId, 160);
   if (!leadId) return [] as string[];
+  const isCopilot = input.autonomyMode === "copilot";
+  const canWriteCrmContext = actionPlanAllows(input.actionPlan, "update_crm_context");
+  const canMovePipelineStage = actionPlanAllows(input.actionPlan, "move_pipeline_stage");
+  const canCreateFollowUp = actionPlanAllows(input.actionPlan, "create_follow_up");
+  const canPrepareProposal = actionPlanAllows(input.actionPlan, "prepare_proposal_draft");
+  const canCreateHandoff = actionPlanAllows(input.actionPlan, "create_handoff_task");
+  const canAdvanceCommercialWorkflow =
+    canAutonomouslyAdvanceCommercialWorkflow(input.autonomyMode) &&
+    (canMovePipelineStage || canCreateFollowUp || canPrepareProposal);
 
   const actions: string[] = [];
   const leadRef = adminDb.collection("leads").doc(leadId);
+  const now = new Date();
+  const recordSignal = (signal: Pick<ConversationAgentSignal, "event" | "note" | "notification" | "evidenceKind">) => commitConversationAgentSignal({
+    tenantId: input.tenantId, leadId, chatId: input.chatId, conversationFence: input.conversationFence, ...signal,
+  });
+
+  if (!input.actionPlan.steps.some((step) => step.authorization === "ready")) {
+    return input.actionPlan.executionMode === "approval_required"
+      ? ["action_plan_approval_required"]
+      : ["action_plan_no_executable_steps"];
+  }
+
+  // Copilot never updates commercial memory or advances the workflow. A handoff
+  // is the one safety exception: without a task, pausing the bot can leave the
+  // customer waiting with no accountable human owner.
+  if (isCopilot) {
+    if (input.plan.decision !== "handoff" || !canCreateHandoff) return ["copilot_actions_suppressed"];
+
+    const handoffTaskId = await ensureAiLeadTask({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      title: "Assumir handoff solicitado pela IA",
+      type: "handoff",
+      priority: "high",
+      dueAt: addHours(now, 1),
+      reasonCode: "ai_handoff_requested",
+      taskKey: buildAiTaskKey("ai_handoff_requested", input.chatId),
+    });
+
+    if (!handoffTaskId) return ["copilot_actions_suppressed", "handoff_task_already_pending"];
+
+    await recordSignal({
+      evidenceKind: "operational_event",
+      event: {
+        type: "ai_handoff_requested",
+        title: "IA solicitou handoff",
+        detail: sanitizeText(input.plan.reason, 220),
+      },
+      notification: {
+        type: "handoff",
+        severity: "high",
+        title: "IA pediu handoff humano",
+        detail: sanitizeText(input.plan.reason, 220),
+      },
+    });
+
+    return ["copilot_actions_suppressed", "handoff_to_human", "notify_internal_team"];
+  }
+
+  if (!canWriteCrmContext && !canCreateHandoff) return ["action_plan_no_executable_steps"];
+
   const leadSnap = await leadRef.get();
   const leadData = leadSnap.exists ? (leadSnap.data() as Record<string, unknown>) : {};
-  const now = new Date();
+  if (!leadSnap.exists || leadData.tenantId !== input.tenantId) return ["crm_lead_unavailable"];
   const plannerConfidence = Number.isFinite(input.plan.confidence) ? Math.max(0, Math.min(1, input.plan.confidence)) : 0;
   const canWriteIdentity = plannerConfidence >= 0.66;
   const canWriteCompany = plannerConfidence >= 0.7;
@@ -1683,7 +2984,40 @@ async function executeAltumAgentActions(input: {
       sanitizeText(input.extractedFields?.serviceInterest || input.extractedFields?.offer, 160) ||
       input.plan.recommendedOffer ||
       null,
+    diagnosis:
+      sanitizeText(input.extractedFields?.diagnosis || input.extractedFields?.diagnostico, 360) ||
+      null,
+    personalizedPlan:
+      sanitizeText(input.extractedFields?.personalizedPlan || input.extractedFields?.planoPersonalizado, 520) ||
+      null,
+    sellerNextMove:
+      sanitizeText(input.extractedFields?.sellerNextMove || input.extractedFields?.vendedorProximoPasso, 260) ||
+      null,
+    materialToSend:
+      sanitizeText(input.extractedFields?.materialToSend || input.extractedFields?.material || input.extractedFields?.exampleUrl, 260) ||
+      null,
+    proposalOutline:
+      sanitizeText(input.extractedFields?.proposalOutline || input.extractedFields?.propostaResumo, 520) ||
+      null,
   };
+  // This writer does not carry a verified message occurrence. A human review
+  // (including a released field awaiting a new message) governs its projections.
+  const fieldEvidence = leadData.aiFieldEvidence && typeof leadData.aiFieldEvidence === "object"
+    ? leadData.aiFieldEvidence as Record<string, unknown> : {};
+  let protectedFactConflict = false;
+  for (const key of Object.keys(commercialFieldDefinitions) as CommercialField[]) {
+    const proof = fieldEvidence[`custom.${commercialFieldDefinitions[key].custom}`];
+    if (key in aiMemory && !qualificationEvidenceAllowsUpdate(proof)) {
+      const current = currentCommercialField(leadData, key).value || null;
+      const memory = aiMemory as Record<string, string | null>;
+      if (memory[key] && memory[key] !== current) protectedFactConflict = true;
+      memory[key] = current;
+    }
+  }
+  if (protectedFactConflict) {
+    aiMemory.diagnosis = null; aiMemory.personalizedPlan = null;
+    aiMemory.sellerNextMove = null; aiMemory.materialToSend = null; aiMemory.proposalOutline = null;
+  }
   const aiLeadSummary = buildPersistentConversationSummary({
     preferredName: aiMemory.preferredName,
     leadTone: aiMemory.leadTone,
@@ -1748,6 +3082,8 @@ async function executeAltumAgentActions(input: {
           : "";
     if (!normalizedKey || !normalizedValue) return;
 
+    if (!qualificationEvidenceAllowsUpdate(existingAiFieldEvidence[normalizedKey])) return;
+
     existingAiFieldEvidence[normalizedKey] = {
       value: normalizedValue,
       source,
@@ -1764,6 +3100,10 @@ async function executeAltumAgentActions(input: {
     const normalizedKey = sanitizeText(key, 60);
     const normalizedValue = sanitizeText(value, 200);
     if (!normalizedKey || !normalizedValue) return;
+    const priorEvidence = existingAiFieldEvidence[`custom.${normalizedKey}`] as { source?: string } | undefined;
+    // This memory-based writer has no verified message occurrence. Released
+    // fields remain with the evidence-aware conversation observer.
+    if (!qualificationEvidenceAllowsUpdate(priorEvidence)) return;
     if (existingCustomFields[normalizedKey] !== normalizedValue) {
       existingCustomFields[normalizedKey] = normalizedValue;
       customFieldsChanged = true;
@@ -1783,6 +3123,10 @@ async function executeAltumAgentActions(input: {
   upsertCustomField("tom_lead", aiMemory.leadTone);
   upsertCustomField("topico_ativo", aiMemory.activeTopic);
   upsertCustomField("objecao_principal", aiMemory.dominantObjection);
+  upsertCustomField("diagnostico_ia", aiMemory.diagnosis);
+  upsertCustomField("plano_personalizado_ia", aiMemory.personalizedPlan);
+  upsertCustomField("proximo_passo_vendedor_ia", aiMemory.sellerNextMove);
+  upsertCustomField("material_recomendado_ia", aiMemory.materialToSend);
 
   const heatByTemperature: Record<string, "frio" | "morno" | "quente"> = {
     cold: "frio",
@@ -1836,7 +3180,13 @@ async function executeAltumAgentActions(input: {
     aiPreferredName: aiMemory.preferredName,
     aiLeadTone: aiMemory.leadTone,
     aiActiveTopic: aiMemory.activeTopic,
+    aiDiagnosis: aiMemory.diagnosis,
+    aiPersonalizedPlan: aiMemory.personalizedPlan,
+    aiSellerNextMove: aiMemory.sellerNextMove,
+    aiMaterialToSend: aiMemory.materialToSend,
+    aiProposalOutline: aiMemory.proposalOutline,
     aiLeadSummary,
+    aiCommercialAnalysisNeedsRefresh: protectedFactConflict || leadData.aiCommercialAnalysisNeedsRefresh === true && !canWriteCustomFields,
     aiLastInboundText: sanitizeText(input.inboundText, 500) || null,
     aiPlannerConfidence: plannerConfidence,
     aiCaptureChecklist: {
@@ -1915,7 +3265,7 @@ async function executeAltumAgentActions(input: {
     },
     score: qualificationScore,
     scoreSource: "ai",
-    tags: mergedTags,
+    ...(!isCrmFieldManuallyOwned(leadData, "tags") ? { tags: mergedTags } : {}),
     updatedAt: FieldValue.serverTimestamp(),
   };
 
@@ -1967,6 +3317,10 @@ async function executeAltumAgentActions(input: {
     setAiFieldEvidence("custom.tom_lead", aiMemory.leadTone, "derived");
     setAiFieldEvidence("custom.topico_ativo", aiMemory.activeTopic, "derived");
     setAiFieldEvidence("custom.objecao_principal", aiMemory.dominantObjection, "derived");
+    setAiFieldEvidence("custom.diagnostico_ia", aiMemory.diagnosis, "derived");
+    setAiFieldEvidence("custom.plano_personalizado_ia", aiMemory.personalizedPlan, "derived");
+    setAiFieldEvidence("custom.proximo_passo_vendedor_ia", aiMemory.sellerNextMove, "derived");
+    setAiFieldEvidence("custom.material_recomendado_ia", aiMemory.materialToSend, "derived");
     actions.push("enrich_custom_fields");
   }
   if (aiFieldEvidenceChanged) {
@@ -1974,11 +3328,14 @@ async function executeAltumAgentActions(input: {
     actions.push("track_field_evidence");
   }
 
-  const pipelineStages = getBusinessProfilePipelineStages(input.businessProfileId).map((stage) => stage.id);
-  const suggestedStage = suggestPipelineStageForAiAction(input.plan.nextAction, pipelineStages);
+  const pipelineDefinitions = (await loadTenantPipelineConfig(input.tenantId)).stages;
+  const pipelineStages = pipelineDefinitions.map(stage => stage.id);
+  const suggestedStage = resolveAiPipelineProposal(input.pipelineStageProposal, pipelineDefinitions, input.inboundText)
+    || suggestPipelineStageForAiAction(input.plan.nextAction, pipelineDefinitions);
   const previousStage = sanitizeText(leadData.pipelineStage || leadData.stage, 80) || null;
   let appliedStage = previousStage;
-  if (canAdvanceStage && suggestedStage && suggestedStage !== previousStage) {
+  let aiMovedStage = false;
+  if (!isCrmFieldManuallyOwned(leadData, "pipelineStage") && canMovePipelineStage && canAdvanceStage && suggestedStage && suggestedStage !== previousStage) {
     const previousIndex = previousStage ? pipelineStages.indexOf(previousStage) : -1;
     const suggestedIndex = pipelineStages.indexOf(suggestedStage);
     const shouldAdvance = suggestedIndex >= 0 && (previousIndex < 0 || suggestedIndex >= previousIndex);
@@ -1988,22 +3345,15 @@ async function executeAltumAgentActions(input: {
       leadPatch.stage = suggestedStage;
       leadPatch.stageUpdatedAt = FieldValue.serverTimestamp();
       appliedStage = suggestedStage;
-      if (previousStage) {
-        await trackLeadStageOutcome({
-          tenantId: input.tenantId,
-          leadId,
-          previousStage,
-          nextStage: suggestedStage,
-        });
-      }
+      aiMovedStage = true;
       actions.push("move_pipeline_stage");
     }
   }
   const qualificationPatch = leadPatch.qualification as Record<string, unknown>;
   qualificationPatch.recommendedStage = appliedStage || pipelineStages[0] || null;
 
-  if (canFlagHotLead && input.plan.stateAfter === "recommendation") {
-    leadPatch.priority = "high";
+  if (canAdvanceCommercialWorkflow && canFlagHotLead && input.plan.stateAfter === "recommendation") {
+    if (!isCrmFieldManuallyOwned(leadData, "priority")) leadPatch.priority = "high";
     leadPatch.heat = "quente";
     leadPatch.aiSignalStrength = "high";
     leadPatch.aiLastRecommendedAt = FieldValue.serverTimestamp();
@@ -2011,7 +3361,7 @@ async function executeAltumAgentActions(input: {
   }
 
   if (canSetReadyHandoff && (input.plan.stateAfter === "handoff" || input.plan.decision === "handoff")) {
-    leadPatch.priority = "high";
+    if (!isCrmFieldManuallyOwned(leadData, "priority")) leadPatch.priority = "high";
     leadPatch.handoff = {
       status: "ready",
       reasonCode: "ai_handoff_requested",
@@ -2022,8 +3372,21 @@ async function executeAltumAgentActions(input: {
     actions.push("mark_handoff_ready");
   }
 
-  await leadRef.set(leadPatch, { merge: true });
+  if (!(await commitAutomaticLeadPatch({ tenantId: input.tenantId, leadId,
+    expectedVersion: leadSnap.updateTime!, patch: leadPatch,
+    verifyContext: input.conversationFence ? tx => matchesConversationCommercialFence(tx, input.conversationFence!) : undefined,
+    prepareEffects: aiMovedStage && previousStage && appliedStage && input.conversationFence
+      ? (tx, current) => prepareConversationProjectionEffects(tx, current, {
+        fence: input.conversationFence!, stages: pipelineDefinitions, tasks: [],
+        actorId: "ai_sales_agent", actorName: "AI Sales Agent",
+        stageChange: { previous: previousStage, next: appliedStage! },
+      }) : undefined,
+  }))) return ["crm_update_skipped_snapshot_conflict"];
   actions.push("update_lead_memory");
+
+  if (aiMovedStage && previousStage && appliedStage && input.conversationFence) {
+    await processConversationStageTransition(conversationStageTransitionId(input.conversationFence), input.tenantId);
+  }
 
   const stageChanged = input.runtimeState?.stage !== input.plan.stateAfter;
   const nextActionChanged = input.runtimeState?.nextAction !== (input.plan.nextAction || null);
@@ -2039,44 +3402,48 @@ async function executeAltumAgentActions(input: {
     const note = [
       "IA identificou contexto suficiente para recomendacao comercial.",
       input.plan.recommendedOffer ? `Oferta sugerida: ${input.plan.recommendedOffer}.` : "",
+      aiMemory.diagnosis ? `Diagnostico: ${aiMemory.diagnosis}.` : "",
+      aiMemory.personalizedPlan ? `Plano sugerido: ${aiMemory.personalizedPlan}.` : "",
       input.plan.nextAction ? `Proximo passo sugerido: ${input.plan.nextAction}.` : "",
     ]
       .filter(Boolean)
       .join(" ");
 
-    await Promise.all([
-      adminDb.collection("lead_notes").add({
-        tenantId: input.tenantId,
-        leadId,
-        text: note,
-        authorId: "ai_sales_agent",
-        authorName: "AI Sales Agent",
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      }),
-      leadRef.collection("events").add({
+    await upsertLeadCommercialDossier({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      trigger: "qualification_ready",
+      sourceId: input.chatId,
+      chatId: input.chatId,
+      plan: input.plan,
+      lead: { ...leadData, ...leadPatch },
+      leadMemory: aiMemory,
+      conversation: input.conversation,
+      actorId: "ai_sales_agent",
+      actorName: "AI Sales Agent",
+    });
+
+    await recordSignal({
+      note,
+      event: {
         type: "ai_recommendation",
         title: "IA sinalizou recomendacao comercial",
         detail: note.slice(0, 240),
-        actorId: "ai_sales_agent",
-        actorName: "AI Sales Agent",
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-      createAiInternalNotification({
-        tenantId: input.tenantId,
-        chatId: input.chatId,
-        leadId,
-        type: "hot_lead",
-        severity: "high",
-        title: "Lead quente identificado pela IA",
+      },
+      notification: {
+        type: "commercial_recommendation",
+        severity: "info",
+        title: "Recomendação comercial disponível",
         detail: note.slice(0, 240),
-      }),
-    ]);
+      },
+    });
     actions.push("add_lead_note");
     actions.push("notify_internal_team");
   }
 
   if (
+    canCreateFollowUp &&
     nextActionChanged &&
     input.plan.nextAction &&
     (
@@ -2101,6 +3468,7 @@ async function executeAltumAgentActions(input: {
 
     if (isClosingStep && !hasClosingContext) {
       const contextGapTaskId = await ensureAiLeadTask({
+        conversationFence: input.conversationFence,
         tenantId: input.tenantId,
         leadId,
         title: "Coletar contexto minimo antes de proposta/reuniao",
@@ -2112,27 +3480,21 @@ async function executeAltumAgentActions(input: {
       });
 
       if (contextGapTaskId) {
-        await Promise.all([
-          leadRef.collection("events").add({
+        await recordSignal({
+          event: {
             type: "ai_closing_context_gap_task",
             title: "IA segurou fechamento por falta de contexto",
             detail:
               "Antes de proposta/reuniao, a IA abriu tarefa para coletar contexto comercial minimo com o lead.",
-            actorId: "ai_sales_agent",
-            actorName: "AI Sales Agent",
-            createdAt: FieldValue.serverTimestamp(),
-          }),
-          createAiInternalNotification({
-            tenantId: input.tenantId,
-            chatId: input.chatId,
-            leadId,
+          },
+          notification: {
             type: "closing_context_gap",
             severity: "warning",
             title: "IA segurou fechamento por falta de contexto",
             detail:
               "Faltou contexto minimo para proposta/reuniao. A IA abriu follow-up de qualificacao antes do fechamento.",
-          }),
-        ]);
+          },
+        });
         actions.push("create_context_gap_followup_task");
         actions.push("notify_internal_team");
       } else {
@@ -2141,37 +3503,52 @@ async function executeAltumAgentActions(input: {
     } else {
     const taskPreset = buildAiTaskPreset(input.plan.nextAction, input.leadName);
     const followupReasonCode = normalizeReasonCode(`ai_next_action_${input.plan.nextAction}`, "ai_next_action");
+    const defaultDueHours = getAiTaskDueHours(input.plan.nextAction, input.plan.commercialTemperature || null);
+    const dueHours = resolveConfiguredFollowUpDelayHours(input.followUpStrategy, defaultDueHours);
     const followupTaskId = await ensureAiLeadTask({
+      conversationFence: input.conversationFence,
       tenantId: input.tenantId,
       leadId,
       title: taskPreset.title,
       type: taskPreset.type,
       priority: taskPreset.priority,
-      dueAt: addHours(now, getAiTaskDueHours(input.plan.nextAction, input.plan.commercialTemperature || null)),
+      dueAt: addHours(now, dueHours),
       reasonCode: followupReasonCode,
       taskKey: buildAiTaskKey(followupReasonCode, input.plan.stateAfter || "conversation"),
     });
 
     if (followupTaskId) {
-      await Promise.all([
-        leadRef.collection("events").add({
+      await recordCommercialAgentAction({
+        conversationFence: input.conversationFence,
+        tenantId: input.tenantId,
+        leadId,
+        chatId: input.chatId,
+        type: "follow_up_task",
+        title: taskPreset.title,
+        detail: input.plan.nextAction,
+        referenceCollection: "lead_tasks",
+        referenceId: followupTaskId,
+        dedupeKey: buildAiTaskKey(followupReasonCode, input.plan.stateAfter || "conversation"),
+        payload: {
+          priority: taskPreset.priority,
+          dueHours,
+        },
+        executed: true,
+      });
+      await recordSignal({
+        evidenceKind: "operational_event",
+        event: {
           type: "ai_followup_task_created",
           title: "IA criou tarefa de follow-up",
           detail: input.plan.nextAction.slice(0, 240),
-          actorId: "ai_sales_agent",
-          actorName: "AI Sales Agent",
-          createdAt: FieldValue.serverTimestamp(),
-        }),
-        createAiInternalNotification({
-          tenantId: input.tenantId,
-          chatId: input.chatId,
-          leadId,
+        },
+        notification: {
           type: "followup_task",
           severity: input.plan.commercialTemperature === "hot" ? "high" : "info",
           title: "IA criou proximo passo operacional",
           detail: input.plan.nextAction.slice(0, 240),
-        }),
-      ]);
+        },
+      });
       actions.push("create_followup_task");
       actions.push("notify_internal_team");
     } else {
@@ -2180,72 +3557,128 @@ async function executeAltumAgentActions(input: {
     }
   }
 
-  if (nextActionChanged && input.plan.nextAction === "preparar_proposta_comercial" && shouldSeedDraft) {
+  if (canPrepareProposal && nextActionChanged && input.plan.nextAction === "preparar_proposta_comercial" && shouldSeedDraft) {
     const proposalId = await createAiProposalDraft({
+      conversationFence: input.conversationFence,
       tenantId: input.tenantId,
       leadId,
       leadName: input.leadName || sanitizeText(leadData.nome, 180) || null,
       leadCompany: sanitizeText(leadData.empresa, 180) || null,
       recommendedOffer: input.plan.recommendedOffer || aiMemory.serviceInterest,
-      summary: leadPatch.aiLeadSummary as string,
+      summary: [
+        leadPatch.aiLeadSummary as string,
+        sanitizeText(input.proposalStyle, 420) ? `Estrutura comercial configurada: ${sanitizeText(input.proposalStyle, 420)}` : "",
+      ].filter(Boolean).join("\n\n"),
     });
 
-    await Promise.all([
-      leadRef.collection("events").add({
+    await recordCommercialAgentAction({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      chatId: input.chatId,
+      type: "review_proposal",
+      title: "Revisar proposta preparada pela IA",
+      detail: input.plan.recommendedOffer || leadPatch.aiLeadSummary as string,
+      referenceCollection: "orcamentos",
+      referenceId: proposalId,
+      dedupeKey: `proposal:${proposalId}`,
+      payload: { recommendedOffer: input.plan.recommendedOffer || null },
+    });
+
+    await upsertLeadCommercialDossier({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      trigger: "proposal_draft",
+      sourceId: proposalId,
+      chatId: input.chatId,
+      plan: input.plan,
+      lead: { ...leadData, ...leadPatch },
+      leadMemory: aiMemory,
+      conversation: input.conversation,
+      actorId: "ai_sales_agent",
+      actorName: "AI Sales Agent",
+    });
+
+    await recordSignal({
+      evidenceKind: "operational_event",
+      event: {
         type: "ai_proposal_draft_created",
         title: "IA abriu rascunho de proposta",
         detail: `Rascunho ${proposalId} criado para acelerar o fechamento comercial.`,
-        actorId: "ai_sales_agent",
-        actorName: "AI Sales Agent",
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-      createAiInternalNotification({
-        tenantId: input.tenantId,
-        chatId: input.chatId,
-        leadId,
+      },
+      notification: {
         type: "proposal_draft",
         severity: "high",
         title: "IA abriu rascunho de proposta",
         detail: `Proposta em rascunho criada para ${sanitizeText(input.leadName, 120) || "lead"}.`,
-      }),
-    ]);
+      },
+    });
     actions.push("create_proposal_draft");
     actions.push("notify_internal_team");
   }
 
-  if (nextActionChanged && input.plan.nextAction === "agendar_proximo_passo" && shouldSeedDraft) {
+  if (canCreateFollowUp && nextActionChanged && input.plan.nextAction === "agendar_proximo_passo" && shouldSeedDraft) {
     const appointmentId = await createAiAppointmentDraft({
+      conversationFence: input.conversationFence,
       tenantId: input.tenantId,
       leadId,
       leadName: input.leadName || sanitizeText(leadData.nome, 180) || null,
       leadCompany: sanitizeText(leadData.empresa, 180) || null,
       summary: leadPatch.aiLeadSummary as string,
+      ownerUserId: input.leadOwnerId || sanitizeText(leadData.ownerId, 160) || null,
     });
 
-    await Promise.all([
-      leadRef.collection("events").add({
+    await recordCommercialAgentAction({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      chatId: input.chatId,
+      type: "review_appointment",
+      title: "Confirmar horario sugerido pela IA",
+      detail: "Revise o horario e confirme com o cliente antes de tratar o compromisso como definitivo.",
+      referenceCollection: "appointments",
+      referenceId: appointmentId,
+      dedupeKey: `appointment:${appointmentId}`,
+      payload: { requiresCustomerConfirmation: true },
+    });
+
+    await upsertLeadCommercialDossier({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      trigger: "appointment_draft",
+      sourceId: appointmentId,
+      appointmentId,
+      chatId: input.chatId,
+      plan: input.plan,
+      lead: { ...leadData, ...leadPatch },
+      leadMemory: aiMemory,
+      conversation: input.conversation,
+      actorId: "ai_sales_agent",
+      actorName: "AI Sales Agent",
+    });
+
+    await recordSignal({
+      evidenceKind: "operational_event",
+      event: {
         type: "ai_appointment_draft_created",
         title: "IA abriu rascunho de agendamento",
         detail: `Agendamento ${appointmentId} criado para acelerar o proximo passo comercial.`,
-        actorId: "ai_sales_agent",
-        actorName: "AI Sales Agent",
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-      createAiInternalNotification({
-        tenantId: input.tenantId,
-        chatId: input.chatId,
-        leadId,
+      },
+      notification: {
         type: "appointment_draft",
         severity: "high",
         title: "IA abriu rascunho de reuniao",
         detail: `Agendamento em rascunho criado para ${sanitizeText(input.leadName, 120) || "lead"}.`,
-      }),
-    ]);
+      },
+    });
     actions.push("create_appointment_draft");
     actions.push("notify_internal_team");
   }
 
   if (
+    (canPrepareProposal || canCreateFollowUp) &&
     nextActionChanged &&
     (input.plan.nextAction === "preparar_proposta_comercial" || input.plan.nextAction === "agendar_proximo_passo") &&
     !shouldSeedDraft
@@ -2259,64 +3692,45 @@ async function executeAltumAgentActions(input: {
         ? "O lead demonstrou interesse, mas ainda faltou contexto comercial suficiente para abrir uma proposta com seguranca."
         : "O lead demonstrou abertura para o proximo passo, mas ainda faltou contexto comercial suficiente para abrir um agendamento com seguranca.";
 
-    await Promise.all([
-      leadRef.collection("events").add({
+    await recordSignal({
+      event: {
         type: "ai_closing_step_pending_context",
         title: pendingTitle,
         detail: pendingDetail,
-        actorId: "ai_sales_agent",
-        actorName: "AI Sales Agent",
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-      createAiInternalNotification({
-        tenantId: input.tenantId,
-        chatId: input.chatId,
-        leadId,
+      },
+      notification: {
         type: "closing_pending_context",
         severity: "warning",
         title: pendingTitle,
         detail: pendingDetail,
-      }),
-    ]);
+      },
+    });
     actions.push("notify_internal_team");
   }
 
   if (input.plan.stateAfter === "objection_handling" && stageChanged) {
     const objection = sanitizeText(input.inboundText, 220);
-    await Promise.all([
-      adminDb.collection("lead_notes").add({
-        tenantId: input.tenantId,
-        leadId,
-        text: `IA registrou objecao/comentario do lead: ${objection}${input.plan.objectionType ? ` (tipo: ${input.plan.objectionType})` : ""}`,
-        authorId: "ai_sales_agent",
-        authorName: "AI Sales Agent",
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      }),
-      leadRef.collection("events").add({
+    await recordSignal({
+      note: `Interpretação da IA para revisão: ${objection}${input.plan.objectionType ? ` (tipo sugerido: ${input.plan.objectionType})` : ""}`,
+      event: {
         type: "ai_objection_detected",
-        title: "IA detectou objecao",
+        title: "IA sinalizou possível objeção",
         detail: `${input.plan.objectionType ? `[${input.plan.objectionType}] ` : ""}${objection}`,
-        actorId: "ai_sales_agent",
-        actorName: "AI Sales Agent",
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-      createAiInternalNotification({
-        tenantId: input.tenantId,
-        chatId: input.chatId,
-        leadId,
+      },
+      notification: {
         type: "objection",
         severity: "warning",
-        title: "IA detectou objecao comercial",
+        title: "Possível objeção para revisar",
         detail: `${input.plan.objectionType ? `[${input.plan.objectionType}] ` : ""}${objection}`.slice(0, 240),
-      }),
-    ]);
+      },
+    });
     actions.push("register_objection");
     actions.push("notify_internal_team");
   }
 
-  if (input.plan.decision === "handoff") {
+  if (input.plan.decision === "handoff" && canCreateHandoff) {
     const handoffTaskId = await ensureAiLeadTask({
+      conversationFence: input.conversationFence,
       tenantId: input.tenantId,
       leadId,
       title: "Assumir handoff solicitado pela IA",
@@ -2328,25 +3742,35 @@ async function executeAltumAgentActions(input: {
     });
 
     if (handoffTaskId) {
-      await Promise.all([
-        leadRef.collection("events").add({
+      await upsertLeadCommercialDossier({
+        conversationFence: input.conversationFence,
+        tenantId: input.tenantId,
+        leadId,
+        trigger: "handoff",
+        sourceId: handoffTaskId,
+        chatId: input.chatId,
+        plan: input.plan,
+        lead: { ...leadData, ...leadPatch },
+        leadMemory: aiMemory,
+        conversation: input.conversation,
+        actorId: "ai_sales_agent",
+        actorName: "AI Sales Agent",
+      });
+
+      await recordSignal({
+        evidenceKind: "operational_event",
+        event: {
           type: "ai_handoff_requested",
           title: "IA solicitou handoff",
           detail: sanitizeText(input.plan.reason, 220),
-          actorId: "ai_sales_agent",
-          actorName: "AI Sales Agent",
-          createdAt: FieldValue.serverTimestamp(),
-        }),
-        createAiInternalNotification({
-          tenantId: input.tenantId,
-          chatId: input.chatId,
-          leadId,
+        },
+        notification: {
           type: "handoff",
           severity: "high",
           title: "IA pediu handoff humano",
           detail: sanitizeText(input.plan.reason, 220),
-        }),
-      ]);
+        },
+      });
       actions.push("handoff_to_human");
       actions.push("notify_internal_team");
     } else {
@@ -2354,42 +3778,97 @@ async function executeAltumAgentActions(input: {
     }
   }
 
-  await syncLeadCommercialState({
-    tenantId: input.tenantId,
-    leadId,
-    actorId: "ai_sales_agent",
-    actorName: "AI Sales Agent",
-    allowStageAdvance: canAdvanceStage,
-    preserveManualScore: true,
-  });
-  actions.push("sync_crm_state");
+  if (canWriteCrmContext || canMovePipelineStage) {
+    const synced = await syncLeadCommercialState({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      actorId: "ai_sales_agent",
+      actorName: "AI Sales Agent",
+      // This message already owns its stage occurrence when the proposal moved
+      // the lead. The score sync must not commit a second transition for it.
+      allowStageAdvance: canMovePipelineStage && canAdvanceStage && !aiMovedStage,
+      preserveManualScore: true,
+    });
+    actions.push(synced ? "sync_crm_state" : "crm_sync_skipped_snapshot_conflict");
+  }
 
   return actions;
 }
 
-async function upsertChatState(input: {
-  tenantId: string;
-  chatId: string;
-  aiEnabled?: boolean;
-  pausedUntil?: Date | null;
-  humanOwnerUserId?: string | null;
-  updatedByName?: string | null;
-  pauseReason?: string | null;
-}) {
-  const docId = getChatStateDocId(input.tenantId, input.chatId);
-  await adminDb.collection("chat_state").doc(docId).set(
-    {
+export async function executeAltumAgentActions(input: ExecuteAltumAgentActionsInput) {
+  if (input.leadId) {
+    const fence = input.conversationFence;
+    if (!fence || fence.tenantId !== input.tenantId || fence.chatId !== input.chatId || fence.leadId !== input.leadId ||
+        !await adminDb.runTransaction(tx => matchesConversationCommercialFence(tx, fence), {readOnly: true})) {
+      return ["crm_actions_skipped_context_changed"];
+    }
+  }
+  const approvalKinds = await ensureAiActionApprovals(input.actionPlan);
+  const readySteps = input.actionPlan.steps.filter((step) => step.authorization === "ready");
+  if (!readySteps.length) {
+    const actions = await executeAltumAgentActionsUnchecked(input);
+    return [...actions, ...approvalKinds.map((kind) => `approval_requested:${kind}`)];
+  }
+
+  const claimed: Array<{ step: (typeof readySteps)[number]; token: string }> = [];
+  for (const step of readySteps) {
+    const claim = await claimAiActionExecution({
       tenantId: input.tenantId,
       chatId: input.chatId,
-      aiEnabled: input.aiEnabled,
-      pausedUntil: input.pausedUntil || null,
-      humanOwnerUserId: input.humanOwnerUserId || null,
-      updatedByName: input.updatedByName || null,
-      pauseReason: input.pauseReason || null,
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
+      messageId: input.actionPlan.messageId,
+      leadId: input.leadId,
+      planFingerprint: input.actionPlan.fingerprint,
+      step,
+    });
+    if (claim.status === "claimed") claimed.push({ step, token: claim.token });
+  }
+  if (!claimed.length) return ["action_plan_already_claimed_or_completed"];
+
+  const claimedKeys = new Set(claimed.map((item) => item.step.idempotencyKey));
+  const executablePlan: AiActionPlan = {
+    ...input.actionPlan,
+    steps: input.actionPlan.steps.map((step) =>
+      step.authorization === "ready" && !claimedKeys.has(step.idempotencyKey)
+        ? { ...step, authorization: "blocked", authorizationReason: "execution_claim_not_acquired" }
+        : step
+    ),
+  };
+  try {
+    const actions = await executeAltumAgentActionsUnchecked({ ...input, actionPlan: executablePlan });
+    const evidenceByKind: Record<AiActionPlan["steps"][number]["kind"], string[]> = {
+      update_crm_context: ["update_lead_memory", "sync_crm_state"],
+      move_pipeline_stage: ["move_pipeline_stage"],
+      create_follow_up: ["create_followup_task", "followup_task_already_pending", "create_appointment_draft", "create_context_gap_followup_task", "context_gap_followup_task_already_pending"],
+      prepare_proposal_draft: ["create_proposal_draft"],
+      prepare_checkout: ["prepare_checkout"],
+      create_handoff_task: ["handoff_to_human", "handoff_task_already_pending"],
+    };
+    await Promise.all(claimed.map((item) => {
+      const evidence = evidenceByKind[item.step.kind];
+      const satisfied = evidence.some((value) => actions.includes(value));
+      return satisfied
+        ? completeAiActionExecution({ tenantId: input.tenantId, idempotencyKey: item.step.idempotencyKey, token: item.token, evidence: actions })
+        : skipAiActionExecution({ tenantId: input.tenantId, idempotencyKey: item.step.idempotencyKey, token: item.token, reason: "runtime_precondition_not_met", evidence: actions });
+    }));
+    return [...actions, ...approvalKinds.map((kind) => `approval_requested:${kind}`)];
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "action_execution_failed";
+    if (error instanceof AgentCommercialContextChanged) {
+      await Promise.all(claimed.map(item => skipAiActionExecution({ tenantId: input.tenantId,
+        idempotencyKey: item.step.idempotencyKey, token: item.token, reason: "commercial_context_changed", evidence: [] })));
+      return ["crm_actions_skipped_context_changed"];
+    }
+    await Promise.all(claimed.map((item) => failAiActionExecution({
+      tenantId: input.tenantId,
+      idempotencyKey: item.step.idempotencyKey,
+      token: item.token,
+      error: message,
+      retryable: true,
+      compensationStatus: "pending",
+    })));
+    throw error;
+  }
 }
 
 async function addMessage(input: {
@@ -2397,7 +3876,7 @@ async function addMessage(input: {
   tenantId: string;
   text: string;
   sender: "agent" | "system";
-  type?: "text" | "audio";
+  type?: "text" | "audio" | "image" | "video" | "document" | "template";
   channelPhoneNumberId?: string;
   channel?: string;
   senderId?: string;
@@ -2405,17 +3884,28 @@ async function addMessage(input: {
   mediaUrl?: string | null;
   mediaName?: string | null;
   mediaMimeType?: string | null;
+  mediaSize?: number | null;
   metaMessageId?: string | null;
+  templateName?: string | null;
+  templateLanguage?: string | null;
+  templateParams?: string[] | null;
+  voiceReply?: boolean;
+  voiceReplyVoice?: string | null;
+  voiceReplyTranscript?: string | null;
 }) {
-  const cleanText = sanitizeText(input.text, 1800);
-  if (!cleanText && input.type !== "audio") return;
+  // This is the delivery record, not prompt context or a compact preview.
+  // Keep the actual sent text, including Shopify menus, links and line breaks.
+  const cleanText = typeof input.text === "string" ? input.text : "";
+  if (!cleanText.trim() && !["audio", "image", "video", "document"].includes(String(input.type || ""))) return;
+  const messageRef = adminDb.collection("messages").doc();
 
   await Promise.all([
-    adminDb.collection("messages").add({
+    messageRef.set({
       chatId: input.chatId,
       tenantId: input.tenantId,
       text: cleanText,
       sender: input.sender,
+      aiGenerated: input.sender === "agent",
       senderId: input.senderId || null,
       senderName: input.senderName || (input.sender === "agent" ? "AI Sales Agent" : null),
       type: input.type || "text",
@@ -2425,7 +3915,14 @@ async function addMessage(input: {
       mediaUrl: input.mediaUrl || null,
       mediaName: input.mediaName || null,
       mediaMimeType: input.mediaMimeType || null,
+      mediaSize: typeof input.mediaSize === "number" && Number.isFinite(input.mediaSize) ? input.mediaSize : null,
       metaMessageId: input.metaMessageId || null,
+      templateName: input.templateName || null,
+      templateLanguage: input.templateLanguage || null,
+      templateParams: Array.isArray(input.templateParams) ? input.templateParams.slice(0, 20) : null,
+      voiceReply: input.voiceReply === true,
+      voiceReplyVoice: input.voiceReplyVoice || null,
+      voiceReplyTranscript: input.voiceReplyTranscript || null,
       createdAt: FieldValue.serverTimestamp(),
     }),
     adminDb.collection("chats").doc(input.chatId).set(
@@ -2442,7 +3939,24 @@ async function addMessage(input: {
       { merge: true }
     ),
   ]);
+  if (input.sender === "agent") {
+    const crmQueue = await import("@/lib/server/crm/conversation-observation-queue");
+    const queued = await crmQueue.enqueueConversationCommercialObservation({
+      tenantId: input.tenantId,
+      chatId: input.chatId,
+      messageId: messageRef.id,
+      actorId: input.senderId || "altum_ai",
+      actorName: input.senderName || "Assistente Altum",
+      source: "ai_outbound",
+    });
+    await crmQueue.processConversationCommercialObservationJobs({ jobId: queued.jobId, limit: 1 }).catch((error) => {
+      console.error("Falha ao processar observacao da resposta da IA para CRM:", error);
+    });
+  }
+  return messageRef.id;
 }
+
+export { addMessage as recordAiConversationMessage };
 
 function decide(input: {
   inboundText: string;
@@ -2502,6 +4016,221 @@ function decide(input: {
     confidence: Math.min(0.97, 0.58 + Math.min(input.kbDocs[0]?.score || 0, 6) * 0.06),
     nextAction: "aprofundar_oportunidade",
   };
+}
+
+export type CommercialFactSource = Pick<
+  KbDoc,
+  | "type"
+  | "content"
+  | "kind"
+  | "priceFrom"
+  | "priceTo"
+  | "inventoryQuantity"
+  | "availability"
+  | "availabilityConfigured"
+  | "checkoutUrl"
+  | "paymentConditions"
+  | "stockDelivery"
+  | "warranty"
+>;
+
+export function hasVerifiedCommercialFactSource(
+  factKind: ReturnType<typeof detectVerifiedCommercialFactRequest>,
+  kbDocs: CommercialFactSource[]
+) {
+  if (!factKind) return true;
+  if (kbDocs.length === 0) return false;
+  const sourceText = (doc: CommercialFactSource) =>
+    doc.content.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+  if (factKind === "price") {
+    return kbDocs.some(
+      (doc) =>
+        (doc.type === "catalog" && (typeof doc.priceFrom === "number" || typeof doc.priceTo === "number")) ||
+        /(?:r\$|brl)\s*\d/.test(sourceText(doc))
+    );
+  }
+  if (factKind === "inventory") {
+    return kbDocs.some(
+      (doc) =>
+        doc.type === "catalog" &&
+        (["servico", "plano"].includes(doc.kind || "")
+          ? doc.availabilityConfigured === true && doc.availability !== "paused"
+          : typeof doc.inventoryQuantity === "number" && doc.inventoryQuantity > 0)
+    );
+  }
+  if (factKind === "payment") {
+    return kbDocs.some((doc) => Boolean(doc.checkoutUrl || sanitizeText(doc.paymentConditions, 500)));
+  }
+  if (factKind === "delivery") {
+    return kbDocs.some((doc) => Boolean(sanitizeText(doc.stockDelivery, 600)));
+  }
+  return kbDocs.some(
+    (doc) =>
+      Boolean(sanitizeText(doc.warranty, 600)) ||
+      (doc.type === "policy" && /\b(garantia|troca|devolucao|cancelamento|reembolso|politica)\b/.test(sourceText(doc)))
+  );
+}
+
+type CommercialOfferReferenceSource = Pick<KbDoc, "productName" | "serviceKey" | "mediaTitle">;
+
+export function hasSpecificCommercialOfferReference(input: {
+  inboundText: string;
+  kbDocs: CommercialOfferReferenceSource[];
+  contextOffers?: Array<string | null | undefined>;
+}) {
+  const inbound = normalizeComparable(sanitizeText(input.inboundText, 1200));
+  if (!inbound) return false;
+  const inboundWords = new Set(normalizeWords(inbound));
+  const contextOffers = (input.contextOffers || [])
+    .map((value) => sanitizeText(value, 180))
+    .filter(Boolean);
+  // Uma oferta de campanha ou recomendacao guardada na memoria e o contexto
+  // ativo da conversa; nesse caso "e o prazo?" pode ser respondido sem o
+  // cliente repetir o nome a cada turno.
+  if (contextOffers.length) return true;
+  const namedOffers = input.kbDocs
+    .flatMap((doc) => [doc.productName, doc.serviceKey, doc.mediaTitle])
+    .map((value) => sanitizeText(value, 180))
+    .filter(Boolean);
+
+  return namedOffers.some((offer) => {
+    const normalizedOffer = normalizeComparable(offer);
+    if (!normalizedOffer) return false;
+    if (normalizedOffer.length >= 4 && inbound.includes(normalizedOffer)) return true;
+    // Permite "quanto custa o Premium?" para uma oferta chamada "Plano
+    // Premium", mas ignora termos genericos como produto, plano e servico.
+    return normalizeWords(normalizedOffer).some(
+      (word) => word.length >= 4 && !["produto", "produtos", "servico", "servicos", "plano", "pacote", "oferta"].includes(word) && inboundWords.has(word)
+    );
+  });
+}
+
+export function selectMediaDocForLead(input: {
+  inboundText: string;
+  kbDocs: KbDoc[];
+  conversation: ConversationMessage[];
+  recommendedOffer?: string | null;
+  commercialTemperature?: string | null;
+}) {
+  const asksForMedia = textHasAny(input.inboundText, [
+    "foto",
+    "fotos",
+    "imagem",
+    "imagens",
+    "video",
+    "videos",
+    "resultado",
+    "resultados",
+    "antes e depois",
+    "catalogo",
+    "portfolio",
+    "prova",
+    "exemplo",
+    "modelo",
+    "demonstracao",
+    "demonstração",
+    "material",
+    "link",
+    "mostra",
+    "mostrar",
+    "manda",
+    "envia",
+    "cade",
+    "cadê",
+    "lp",
+    "landing",
+    "pagina",
+    "página",
+    "site",
+  ]);
+  const normalizedOffer = normalizeComparable(sanitizeText(input.recommendedOffer, 160));
+  // "Lead quente" sozinho nunca e motivo para disparar material. Sem uma
+  // oferta especifica, isso costuma transformar uma conversa normal em spam
+  // (e pode mandar o catalogo errado).
+  const proactiveCommercialSend = Boolean(normalizedOffer);
+  if (!asksForMedia && !proactiveCommercialSend) return null;
+  const wantsVideo = textHasAny(input.inboundText, ["video", "videos", "vídeo", "vídeos"]);
+  const wantsImage = textHasAny(input.inboundText, ["foto", "fotos", "imagem", "imagens", "modelo", "mostra"]);
+  const wantsDocument = textHasAny(input.inboundText, ["pdf", "documento", "arquivo", "catalogo", "catálogo"]);
+
+  const alreadySent = new Set(
+    input.conversation
+      .filter((item) => item.sender === "agent" && item.deliveryStatus !== "failed")
+      .flatMap((item) => [sanitizeText(item.mediaUrl, 1200), sanitizeText(item.sourceMediaUrl, 1200)])
+      .filter(Boolean)
+  );
+  const inboundWords = new Set(normalizeWords(input.inboundText));
+
+  const mediaCandidates = input.kbDocs.flatMap((doc) => {
+    const explicit = doc.mediaUrl && doc.mediaType
+      ? [{
+          mediaUrl: doc.mediaUrl,
+          mediaType: doc.mediaType,
+          mediaTitle: doc.mediaTitle,
+          mediaStoragePath: doc.mediaStoragePath,
+          mediaMimeType: doc.mediaMimeType,
+          mediaSize: doc.mediaSize,
+          usage: "auto" as const,
+        }]
+      : [];
+    const items = (doc.mediaItems || []).filter((item) => item.usage !== "blocked");
+    return [...explicit, ...items].map((media) => ({ ...doc, ...media }));
+  });
+
+  return (
+    mediaCandidates
+      .filter((doc) => {
+        if (!doc.mediaUrl || !doc.mediaType || alreadySent.has(doc.mediaUrl)) return false;
+        if (doc.usage === "suggest" && !asksForMedia) return false;
+        return doc.availability !== "paused" && (doc.inventoryQuantity !== 0 || doc.backorderConfirmed === true);
+      })
+      .map((doc) => {
+        const productWords = normalizeWords(
+          [doc.productName, doc.productCategory, doc.serviceKey, ...(doc.tags || [])].filter(Boolean).join(" ")
+        );
+        const mediaWords = [
+          ...normalizeWords(doc.serviceKey || ""),
+          ...normalizeWords(doc.mediaTitle || ""),
+          ...doc.tags.flatMap((tag) => normalizeWords(tag)),
+          ...normalizeWords(doc.content),
+        ];
+        const overlap = mediaWords.filter((word) => inboundWords.has(word)).length;
+        const offerMatch = normalizedOffer
+          ? [doc.productName, doc.serviceKey, doc.content]
+              .filter(Boolean)
+              .map((item) => normalizeComparable(String(item || "")))
+              .some((item) => item.includes(normalizedOffer) || normalizedOffer.includes(item))
+          : false;
+        const productOverlap = productWords.filter((word) => inboundWords.has(word)).length;
+        const catalogPriority = typeof doc.priority === "number" ? Math.max(0, Math.min(10, doc.priority)) : 0;
+        const catalogBoost = asksForMedia ? 0 : proactiveCommercialSend ? 1.25 : 0;
+        return {
+          doc,
+          offerMatch,
+          productOverlap,
+          score:
+            doc.score +
+            overlap * 0.4 +
+            productOverlap * 0.5 +
+            (offerMatch ? 2 : 0) +
+            (wantsVideo && doc.mediaType === "video" ? 3 : 0) +
+            (wantsImage && doc.mediaType === "image" ? 3 : 0) +
+            (wantsDocument && doc.mediaType === "document" ? 3 : 0) +
+            catalogPriority * 0.08 +
+            catalogBoost,
+        };
+      })
+      .filter(({ offerMatch, productOverlap }) => {
+        // Em pedido generico ("me manda um video"), primeiro a IA precisa
+        // descobrir de qual oferta o cliente esta falando. Nunca escolhemos
+        // um item arbitrario apenas porque ele tem uma midia cadastrada.
+        if (asksForMedia) return offerMatch || productOverlap > 0;
+        // Envios proativos exigem a oferta ja confirmada no contexto atual.
+        return Boolean(normalizedOffer && offerMatch);
+      })
+      .sort((a, b) => b.score - a.score)[0]?.doc || null
+  );
 }
 
 function scorePlaybookText(inboundText: string, parts: string[]) {
@@ -2611,17 +4340,47 @@ export function normalizeExtractedFieldsForCrm(extracted?: Record<string, string
     company: "company",
     businessname: "company",
     empresa: "company",
+    diagnosis: "diagnosis",
+    diagnostico: "diagnosis",
+    personalizedplan: "personalizedPlan",
+    personalized_plan: "personalizedPlan",
+    planopersonalizado: "personalizedPlan",
+    plano_personalizado: "personalizedPlan",
+    sellernextmove: "sellerNextMove",
+    seller_next_move: "sellerNextMove",
+    vendedorproximopasso: "sellerNextMove",
+    vendedor_proximo_passo: "sellerNextMove",
+    materialtosend: "materialToSend",
+    material_to_send: "materialToSend",
+    material: "materialToSend",
+    exampleurl: "materialToSend",
+    example_url: "materialToSend",
+    proposaloutline: "proposalOutline",
+    proposal_outline: "proposalOutline",
+    propostaresumo: "proposalOutline",
+    proposta_resumo: "proposalOutline",
   };
 
   const normalized = Object.entries(extracted).reduce<Record<string, string>>((acc, [key, value]) => {
     const normalizedKey = aliasMap[normalizeFieldKey(key)] || normalizeFieldKey(key);
-    const cleanValue = sanitizeText(value, 180);
+    const longField = ["diagnosis", "personalizedPlan", "sellerNextMove", "materialToSend", "proposalOutline"].includes(normalizedKey);
+    const cleanValue = sanitizeText(value, longField ? 520 : 180);
     if (!normalizedKey || !cleanValue) return acc;
     if (!acc[normalizedKey]) acc[normalizedKey] = cleanValue;
     return acc;
   }, {});
 
   return Object.keys(normalized).length ? normalized : null;
+}
+
+export function mergeExtractedFieldsForCrm(
+  heuristic?: Record<string, string> | null,
+  model?: Record<string, string> | null
+) {
+  const deterministic = normalizeExtractedFieldsForCrm(heuristic) || {};
+  const inferred = normalizeExtractedFieldsForCrm(model) || {};
+  const merged = { ...deterministic, ...inferred };
+  return Object.keys(merged).length ? merged : null;
 }
 
 function normalizeComparable(value: string) {
@@ -2645,13 +4404,7 @@ export function groundRecommendedOffer(input: {
   );
 
   if (!allowedOffers.length) {
-    return sanitizeText(
-      input.recommendedOffer ||
-        input.extractedFields?.serviceInterest ||
-        input.extractedFields?.offer ||
-        input.leadMemory?.recommendedOffer,
-      160
-    );
+    return null;
   }
 
   const candidates = [
@@ -2672,6 +4425,183 @@ export function groundRecommendedOffer(input: {
   return allowedOffers[0] || "diagnostico comercial e marketing";
 }
 
+type CommercialOfferBundle = {
+  primaryOffer: string | null;
+  upsellOffer: string | null;
+  crossSellOffer: string | null;
+  primaryDocId: string | null;
+  primaryOfferData: CommercialOffer | null;
+  rationale: string[];
+};
+
+function parseBudgetMaxSignal(value: string) {
+  const normalized = sanitizeText(value, 200).toLowerCase();
+  if (!normalized) return null;
+  const matches = Array.from(normalized.matchAll(/(\d[\d\.,]*)\s*(k|mil)?/g));
+  if (!matches.length) return null;
+
+  let maxValue = 0;
+  for (const match of matches) {
+    const raw = String(match[1] || "").replace(/\./g, "").replace(",", ".");
+    const base = Number(raw);
+    if (!Number.isFinite(base) || base <= 0) continue;
+    const suffix = String(match[2] || "").trim();
+    const multiplier = suffix === "k" || suffix === "mil" ? 1000 : 1;
+    const amount = base * multiplier;
+    if (amount > maxValue) maxValue = amount;
+  }
+
+  return maxValue > 0 ? maxValue : null;
+}
+
+export function recommendCommercialOffers(input: {
+  kbDocs: KbDoc[];
+  inboundText: string;
+  extractedFields?: Record<string, string> | null;
+  leadMemory: AltumLeadMemory | null;
+  plannerRecommendedOffer?: string | null;
+  commercialTemperature?: string | null;
+  stageAfter?: string | null;
+}) {
+  const campaignOffer = sanitizeText(input.leadMemory?.campaignOfferName, 180);
+  if (campaignOffer) {
+    return {
+      primaryOffer: campaignOffer,
+      upsellOffer: null,
+      crossSellOffer: null,
+      primaryDocId: null,
+      primaryOfferData: null,
+      rationale: ["outbound_campaign_offer_locked"],
+    } satisfies CommercialOfferBundle;
+  }
+
+  const catalogDocs = input.kbDocs.filter((doc) => doc.type === "catalog" && doc.availability !== "paused");
+  if (!catalogDocs.length) {
+    return {
+      primaryOffer: null,
+      upsellOffer: null,
+      crossSellOffer: null,
+      primaryDocId: null,
+      primaryOfferData: null,
+      rationale: ["no_catalog_docs"],
+    } satisfies CommercialOfferBundle;
+  }
+
+  const preferenceSignal = sanitizeText(
+    input.leadMemory?.campaignOfferName ||
+      input.plannerRecommendedOffer ||
+      input.extractedFields?.serviceInterest ||
+      input.extractedFields?.offer ||
+      input.leadMemory?.recommendedOffer,
+    180
+  );
+  const businessSignal = sanitizeText(
+    input.extractedFields?.businessType || input.extractedFields?.niche || input.leadMemory?.businessType,
+    140
+  );
+  const goalSignal = sanitizeText(input.extractedFields?.primaryGoal || input.leadMemory?.primaryGoal, 180);
+  const inboundSignal = sanitizeText(input.inboundText, 300);
+  const stageSignal = sanitizeText(input.stageAfter, 60).toLowerCase();
+  const budgetSignal = sanitizeText(input.extractedFields?.budgetBand || input.leadMemory?.budgetBand, 120);
+  const budgetMax = parseBudgetMaxSignal(budgetSignal);
+  const isHot = sanitizeText(input.commercialTemperature, 40).toLowerCase() === "hot";
+
+  const hasMatch = (left: string, right: string) => {
+    const a = normalizeComparable(left);
+    const b = normalizeComparable(right);
+    if (!a || !b) return false;
+    return a.includes(b) || b.includes(a);
+  };
+
+  const describeDoc = (doc: KbDoc) =>
+    sanitizeText(doc.productName || doc.serviceKey || doc.mediaTitle || doc.content, 160) || "oferta";
+
+  const ranked = catalogDocs
+    .map((doc) => {
+      const corpus = [
+        doc.productName,
+        doc.productCategory,
+        doc.targetProfile,
+        doc.serviceKey,
+        doc.content,
+        ...(doc.tags || []),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      let score = doc.score;
+      score += (typeof doc.priority === "number" ? Math.max(0, Math.min(10, doc.priority)) : 0) * 0.12;
+      if (doc.availability === "seasonal") score -= 0.2;
+
+      if (preferenceSignal && hasMatch(corpus, preferenceSignal)) score += 2.2;
+      if (businessSignal && hasMatch(doc.targetProfile || corpus, businessSignal)) score += 1.1;
+      if (goalSignal && hasMatch(corpus, goalSignal)) score += 0.9;
+      if (inboundSignal && hasMatch(corpus, inboundSignal)) score += 0.7;
+      if (isHot) score += 0.45;
+      if (stageSignal === "recommendation" || stageSignal === "objection_handling") score += 0.35;
+
+      if (budgetMax && typeof doc.priceFrom === "number" && doc.priceFrom > 0) {
+        if (doc.priceFrom <= budgetMax * 1.2) score += 0.8;
+        else if (doc.priceFrom > budgetMax * 1.8) score -= 0.8;
+      }
+
+      return { doc, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const primary = ranked[0]?.doc || null;
+  if (!primary) {
+    return {
+      primaryOffer: null,
+      upsellOffer: null,
+      crossSellOffer: null,
+      primaryDocId: null,
+      primaryOfferData: null,
+      rationale: ["catalog_rank_empty"],
+    } satisfies CommercialOfferBundle;
+  }
+
+  const docsByKey = new Map<string, KbDoc>();
+  for (const doc of catalogDocs) {
+    const keys = [doc.id, doc.serviceKey, doc.productName, doc.mediaTitle]
+      .map((value) => normalizeComparable(String(value || "")))
+      .filter(Boolean);
+    for (const key of keys) {
+      if (!docsByKey.has(key)) docsByKey.set(key, doc);
+    }
+  }
+  const resolveByKeys = (keys: string[] | undefined) => {
+    if (!Array.isArray(keys) || !keys.length) return null;
+    for (const raw of keys) {
+      const key = normalizeComparable(raw);
+      if (!key) continue;
+      const direct = docsByKey.get(key);
+      if (direct) return direct;
+    }
+    return null;
+  };
+
+  // Related offers are commercial policy. Never infer an upsell from price,
+  // category or retrieval proximity: that turns unrelated catalog entries into
+  // a sales recommendation. Legacy text keys remain exact-match only.
+  const upsellDoc =
+    resolveByKeys(primary.upsellOfferIds) || resolveByKeys(primary.upsellKeys) || resolveByKeys(primary.nextOfferId ? [primary.nextOfferId] : []) || null;
+  const crossSellDoc =
+    resolveByKeys(primary.crossSellOfferIds) || resolveByKeys(primary.crossSellKeys) || null;
+
+  return {
+    primaryOffer: describeDoc(primary),
+    upsellOffer: upsellDoc ? describeDoc(upsellDoc) : null,
+    crossSellOffer: crossSellDoc ? describeDoc(crossSellDoc) : null,
+    primaryDocId: primary.id,
+    primaryOfferData: normalizeCommercialOffer(primary),
+    rationale: [
+      preferenceSignal ? "matched_preference_signal" : "no_preference_signal",
+      isHot ? "hot_lead_boost" : "default_temperature",
+      budgetMax ? `budget_signal_${Math.round(budgetMax)}` : "no_budget_signal",
+    ],
+  } satisfies CommercialOfferBundle;
+}
+
 export function hardenPlannerDecision(input: {
   plannerDecision: AltumPlannerDecision;
   extractedFields?: Record<string, string> | null;
@@ -2682,9 +4612,22 @@ export function hardenPlannerDecision(input: {
   llmTurnGoal?: string | null;
 }) {
   const extractedFields = input.extractedFields || null;
+  const businessTypeSignal = sanitizeText(extractedFields?.businessType || input.leadMemory?.businessType, 120);
+  const primaryGoalSignal = sanitizeText(extractedFields?.primaryGoal || input.leadMemory?.primaryGoal, 180);
+  const commercialSignals = [
+    businessTypeSignal,
+    primaryGoalSignal,
+    sanitizeText(extractedFields?.serviceInterest || input.leadMemory?.recommendedOffer, 180),
+    sanitizeText(extractedFields?.currentChannels || input.leadMemory?.currentChannels, 180),
+    sanitizeText(extractedFields?.budgetBand || input.leadMemory?.budgetBand, 120),
+    sanitizeText(extractedFields?.urgency || input.leadMemory?.urgency, 120),
+    sanitizeText(extractedFields?.digitalMaturity || input.leadMemory?.digitalMaturity, 120),
+    sanitizeText(input.leadMemory?.activeTopic, 120),
+  ].filter(Boolean);
   const hasCommercialContext = Boolean(
-    sanitizeText(extractedFields?.businessType || input.leadMemory?.businessType, 120) &&
-      sanitizeText(extractedFields?.primaryGoal || input.leadMemory?.primaryGoal, 180)
+    (businessTypeSignal && primaryGoalSignal) ||
+      commercialSignals.length >= 2 ||
+      ["recommendation", "advance"].includes(sanitizeText(input.leadMemory?.conversationMaturity, 80).toLowerCase())
   );
 
   const groundedOffer = groundRecommendedOffer({
@@ -2698,6 +4641,12 @@ export function hardenPlannerDecision(input: {
     input.plannerDecision.responseGoal === "recommend" ||
     input.plannerDecision.responseGoal === "move_to_next_step" ||
     /proposta|reuniao|diagnostico|agendar/i.test(String(input.plannerDecision.nextAction || ""));
+  const isProactiveClosing =
+    input.plannerDecision.responseGoal === "move_to_next_step" ||
+    /proposta|reuniao|agendar/i.test(String(input.plannerDecision.nextAction || ""));
+  const explicitClosingRequest = ["proposal_interest", "scheduling_interest"].includes(
+    String(input.plannerDecision.intent || "")
+  );
   const shouldKeepConversationalFreedom = [
     "greeting",
     "ask_agent_identity",
@@ -2714,10 +4663,27 @@ export function hardenPlannerDecision(input: {
   ].includes(String(input.plannerDecision.intent || ""));
 
   if (
-    !hasCommercialContext &&
-    isClosingPush &&
-    !shouldKeepConversationalFreedom
+    !assistantRoleAllowsProactiveClosing(input.tenantAi.assistantRole) &&
+    isProactiveClosing &&
+    !explicitClosingRequest
   ) {
+    return {
+      ...input.plannerDecision,
+      decision: "respond" as const,
+      reason: "assistant_role_blocks_proactive_closing",
+      stateAfter:
+        input.plannerDecision.stateBefore === "greeting"
+          ? ("discovery" as const)
+          : input.plannerDecision.stateBefore,
+      responseGoal: "clarify" as const,
+      nextAction: "responder_necessidade_atual",
+      nextQuestion: null,
+      recommendedOffer: groundedOffer || null,
+      confidence: Math.min(input.plannerDecision.confidence, 0.82),
+    };
+  }
+
+  if (!hasCommercialContext && isClosingPush && !shouldKeepConversationalFreedom) {
     return {
       ...input.plannerDecision,
       decision: "ask_more" as const,
@@ -2854,32 +4820,8 @@ export function extractBusinessFields(inboundText: string, tenantAi: TenantAiCon
   const normalizedText = sanitizeText(inboundText, 1000);
   if (!normalizedText) return undefined;
 
-  const extracted: Record<string, string> = {};
+  const extracted: Record<string, string> = deriveDeterministicConversationFields(normalizedText);
   const lowerText = normalizedText.toLowerCase();
-  const normalizedCorpus = normalizeWords(normalizedText).join(" ");
-  const nichePatterns = [
-    "imobiliaria",
-    "clinica",
-    "clinica odontologica",
-    "clinica medica",
-    "agencia",
-    "advocacia",
-    "consultoria",
-    "construtora",
-    "ecommerce",
-    "loja",
-    "escola",
-    "restaurante",
-    "hotel",
-    "industria",
-  ];
-  const primaryGoals = [
-    { terms: ["vender mais", "mais vendas", "aumentar vendas", "converter mais"], value: "aumentar vendas" },
-    { terms: ["captar mais", "gerar mais leads", "mais leads", "mais demanda"], value: "gerar mais leads qualificados" },
-    { terms: ["organizar atendimento", "organizar comercial", "crm", "pipeline"], value: "organizar a operacao comercial" },
-    { terms: ["responder mais rapido", "atendimento mais rapido", "whatsapp"], value: "ganhar velocidade no atendimento" },
-  ];
-  const channelTerms = ["whatsapp", "instagram", "facebook", "google", "meta", "site", "landing page", "crm"];
 
   for (const field of tenantAi.playbookOffers.length ? tenantAi.playbookOffers : []) {
     if (textHasAny(normalizedText, [field.category, field.title])) {
@@ -2888,19 +4830,6 @@ export function extractBusinessFields(inboundText: string, tenantAi: TenantAiCon
     }
   }
 
-  for (const niche of nichePatterns) {
-    if (normalizedCorpus.includes(normalizeWords(niche).join(" "))) {
-      extracted.businessType = niche;
-      break;
-    }
-  }
-
-  for (const goal of primaryGoals) {
-    if (textHasAny(normalizedText, goal.terms)) {
-      extracted.primaryGoal = goal.value;
-      break;
-    }
-  }
 
   if (/\b\d{3,}\s?(k|mil)?\b/i.test(normalizedText) || textHasAny(normalizedText, ["orcamento", "budget", "valor", "preco"])) {
     const budgetMatch = normalizedText.match(/(\d[\d\.\,]*\s?(?:k|mil)?)/i);
@@ -2932,10 +4861,6 @@ export function extractBusinessFields(inboundText: string, tenantAi: TenantAiCon
     extracted.digitalMaturity = "operacao comercial em fase mais madura";
   }
 
-  const channels = channelTerms.filter((term) => textHasAny(normalizedText, [term]));
-  if (channels.length) {
-    extracted.currentChannels = Array.from(new Set(channels)).join(", ");
-  }
 
   const emailMatch = normalizedText.match(/\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i);
   if (emailMatch?.[1]) {
@@ -2991,6 +4916,7 @@ async function resolveHandoffNotifyRecipients(input: {
   chatData: Record<string, unknown>;
   tenantSettings: Awaited<ReturnType<typeof getTenantSettings>>;
   leadId?: string | null;
+  preferConfiguredOnly?: boolean;
 }) {
   if (!input.aiConfig.handoffNotifyEnabled) {
     return [] as Array<{ phone: string; source: string }>;
@@ -3009,20 +4935,21 @@ async function resolveHandoffNotifyRecipients(input: {
   for (const phone of input.aiConfig.handoffNotifyPhones) {
     addRecipient(phone, "ai_handoff_notify_phone");
   }
+  if (input.preferConfiguredOnly && recipients.size) return Array.from(recipients.entries()).slice(0, 6).map(([phone, source]) => ({ phone, source }));
 
   const tenantSettingsRecord =
     input.tenantSettings && typeof input.tenantSettings === "object"
       ? (input.tenantSettings as Record<string, unknown>)
       : null;
 
-  for (const phone of extractPhoneCandidates(tenantSettingsRecord)) {
+  for (const phone of extractHandoffOwnerPhoneCandidates(tenantSettingsRecord)) {
     addRecipient(phone, "tenant_settings");
   }
 
   const ownerIds = new Set<string>();
   const chatOwnerId = sanitizeText(input.chatData.ownerId || input.chatData.assignedUserId, 160);
   if (chatOwnerId) ownerIds.add(chatOwnerId);
-  for (const phone of extractPhoneCandidates(input.chatData)) {
+  for (const phone of extractHandoffOwnerPhoneCandidates(input.chatData)) {
     addRecipient(phone, "chat_owner");
   }
 
@@ -3031,7 +4958,7 @@ async function resolveHandoffNotifyRecipients(input: {
     if (leadSnap.exists) {
       const leadData = leadSnap.data() as Record<string, unknown>;
       if (String(leadData.tenantId || "") === input.tenantId) {
-        for (const phone of extractPhoneCandidates(leadData)) {
+        for (const phone of extractHandoffOwnerPhoneCandidates(leadData)) {
           addRecipient(phone, "lead_owner");
         }
         const leadOwnerId = sanitizeText(
@@ -3091,17 +5018,24 @@ export async function handleIncomingMessage(
     return { decision: "skip", reason: "invalid_payload" };
   }
 
+  if (await isTenantBillingBlocked(tenantId)) {
+    return { decision: "skip", reason: "tenant_billing_blocked" };
+  }
+
+  const resumed = await resumeHandlerEffects({ tenantId, chatId, messageId });
+  if (resumed) return resumed;
   const logDocId = safeLogDocId(tenantId, chatId, messageId);
   const existingLog = await adminDb.collection("ai_logs").doc(logDocId).get();
   if (existingLog.exists) {
+    const recorded = existingLog.data();
+    if (recorded?.tenantId !== tenantId || recorded.chatId !== chatId || recorded.messageId !== messageId || recorded.handlerCompletionVersion !== 1) throw new HandlerContinuationReviewError();
     return { decision: "skip", reason: "already_processed" };
   }
 
-  const [chatSnap, messageSnap, tenantSettings, chatState] = await Promise.all([
+  const [chatSnap, messageSnap, tenantSettings] = await Promise.all([
     adminDb.collection("chats").doc(chatId).get(),
     adminDb.collection("messages").doc(messageId).get(),
     getTenantSettings(tenantId),
-    getChatState(tenantId, chatId),
   ]);
 
   if (!chatSnap.exists || !messageSnap.exists) {
@@ -3113,7 +5047,47 @@ export async function handleIncomingMessage(
     return { decision: "skip", reason: "chat_tenant_mismatch" };
   }
 
+  // Validate the source record before state restoration, enrichment, retrieval or
+  // model calls. A later send/turn fence cannot undo a cross-tenant disclosure.
   const incomingMessage = messageSnap.data() as Record<string, unknown>;
+  if (incomingMessage.tenantId !== tenantId) {
+    return { decision: "skip", reason: "message_tenant_mismatch" };
+  }
+  if (incomingMessage.chatId !== chatId) {
+    return { decision: "skip", reason: "message_chat_mismatch" };
+  }
+
+  if (chatData.isGroup === true || /@g\.us$/i.test(String(chatData.groupJid || chatData.contactPhone || ""))) {
+    return { decision: "skip", reason: "whatsapp_group_ai_disabled" };
+  }
+
+  let conversationFence: ConversationCommercialFence | undefined;
+  if (sanitizeText(chatData.leadId, 180)) {
+    const target = await getUnambiguousConversationLead({ tenantId, chatId });
+    if (!target.ok) return { decision: "skip", reason: target.reason };
+    // Do not restore another purchase's chat memory or spend on an answer until
+    // the answering agent has a selection-scoped memory contract.
+    if (target.selectionId) return { decision: "skip", reason: "selected_commercial_context_agent_pending" };
+    if (target.leadId !== chatData.leadId || (incomingMessage.leadId && incomingMessage.leadId !== target.leadId)) {
+      return { decision: "skip", reason: "conversation_commercial_context_changed" };
+    }
+    conversationFence = { tenantId, chatId, leadId: target.leadId, leadGeneration: target.generation,
+      chatGeneration: target.chatGeneration, contactId: target.contactId, contactGeneration: target.contactGeneration,
+      messageId, messageVersion: messageSnap.updateTime! };
+  }
+
+  if (!tenantSettings) return { decision: "skip", reason: "tenant_ai_settings_unavailable" };
+  const aiConfig = parseAiConfig(tenantSettings);
+  // Restrict before state restoration, transcription, catalog/model calls or CRM actions.
+  if (!isAiConversationInTestScope({ rollout: aiConfig.rollout, tenantId, chatId })) {
+    return { decision: "skip", reason: "conversation_rollout_outside_test_scope" };
+  }
+  const chatState = await getChatState(tenantId, chatId);
+
+  const inboundReceivedAt = toDate(incomingMessage.createdAt || incomingMessage.receivedAt || incomingMessage.timestamp);
+  const inboundToStartLatencyMs = inboundReceivedAt
+    ? Math.max(0, startedAt - inboundReceivedAt.getTime())
+    : null;
   const incomingSender = String(incomingMessage.sender || "").toLowerCase();
   const leadId = sanitizeText(chatData.leadId, 160) || undefined;
 
@@ -3126,17 +5100,42 @@ export async function handleIncomingMessage(
     chatId,
     messageId,
     message: incomingMessage,
+    conversationFence,
   });
-  const inboundText = sanitizeText(multimodal.normalizedText || summarizeMessageForAgent(incomingMessage), 1400);
+  if (conversationFence) {
+    if (!multimodal.conversationFence) return { decision: "skip", reason: "conversation_commercial_context_changed" };
+    conversationFence = multimodal.conversationFence;
+    if (!await adminDb.runTransaction(tx => matchesConversationCommercialFence(tx, conversationFence!), { readOnly: true })) return { decision: "skip", reason: "conversation_commercial_context_changed" };
+  }
   const messageType = sanitizeText(incomingMessage.type, 40);
+  const explicitInboundText = sanitizeText(
+    incomingMessage.text || incomingMessage.message || incomingMessage.body || incomingMessage.content || incomingMessage.caption,
+    1400
+  );
+  const normalizedInboundText = sanitizeText(multimodal.normalizedText, 1400);
+  const supportedNonTextMessage = ["audio", "image", "video", "document", "sticker", "location"].includes(
+    messageType.toLowerCase()
+  );
+  if (!explicitInboundText && !normalizedInboundText && !supportedNonTextMessage) {
+    return { decision: "skip", reason: "empty_inbound_message" };
+  }
+  const inboundText = sanitizeText(normalizedInboundText || summarizeMessageForAgent(incomingMessage), 1400);
 
-  const aiConfig = parseAiConfig(tenantSettings);
+  const agentDisplayName = sanitizeText(aiConfig.agentName, 80) || "Agente IA";
   const runtimeProvider = aiConfig.runtimePolicy.primaryProvider;
   const runtimeModel = aiConfig.runtimePolicy.conversationModel;
-  const monthlyUsage = await getAiMonthlyUsageSnapshot(tenantId);
+  const [monthlyUsage, tenantEntitlements] = await Promise.all([
+    getAiMonthlyUsageSnapshot(tenantId),
+    getTenantEntitlements(tenantId),
+  ]);
+  const configuredUsageCaps = [
+    Number(aiConfig.monthlyUsageCap || 0),
+    Number(tenantEntitlements.limits.aiRunsPerMonth || 0),
+  ].filter((value) => Number.isFinite(value) && value > 0);
+  const effectiveUsageCap = configuredUsageCaps.length ? Math.min(...configuredUsageCaps) : 0;
   const usageCapExceeded =
-    Number(aiConfig.monthlyUsageCap || 0) > 0 &&
-    Number(monthlyUsage.conversationRuns || 0) >= Number(aiConfig.monthlyUsageCap || 0);
+    effectiveUsageCap > 0 &&
+    Number(monthlyUsage.conversationRuns || 0) >= effectiveUsageCap;
   const budgetCapExceeded =
     Number(aiConfig.monthlyBudgetUsd || 0) > 0 &&
     Number(monthlyUsage.estimatedCostUsd || 0) >= Number(aiConfig.monthlyBudgetUsd || 0);
@@ -3144,6 +5143,21 @@ export async function handleIncomingMessage(
   const shouldUseProviderLlm = runtimeProvider !== "altum_rules" && !usageGuardTriggered;
   const chatChannel = String(chatData.channel || "whatsapp").trim().toLowerCase() || "whatsapp";
   const isMetaConversation = isMetaConversationChannelType(chatChannel);
+  const relationshipIdentityKey = (() => {
+    const phone = normalizePhone(String(chatData.contactPhone || chatData.phone || ""));
+    if (phone) return buildRelationshipIdentityKey({ tenantId, kind: "phone", value: phone });
+    const email = normalizeEmail(chatData.contactEmail || chatData.email);
+    if (email) return buildRelationshipIdentityKey({ tenantId, kind: "email", value: email });
+    const providerIdentity = sanitizeText(
+      chatData.senderId || chatData.contactId || chatData.externalContactId || chatData.remoteJid,
+      220
+    );
+    const providerAccount = sanitizeText(chatData.channelId || chatData.pageId || chatData.phoneNumberId, 180);
+    return providerIdentity
+      ? buildRelationshipIdentityKey({ tenantId, kind: "provider", value: `${chatChannel}:${providerAccount}:${providerIdentity}` })
+      : null;
+  })();
+  const relationshipOccurredAtMs = inboundReceivedAt?.getTime() || startedAt;
 
   if (usageGuardTriggered && leadId) {
     await createAiInternalNotificationOnce({
@@ -3154,7 +5168,7 @@ export async function handleIncomingMessage(
       severity: "high",
       title: usageCapExceeded ? "Limite mensal de execucoes da IA atingido" : "Budget mensal da IA atingido",
       detail: usageCapExceeded
-        ? `A IA entrou em contingencia. Execucoes no mes: ${monthlyUsage.conversationRuns}/${aiConfig.monthlyUsageCap}.`
+        ? `A IA entrou em contingencia. Execucoes no mes: ${monthlyUsage.conversationRuns}/${effectiveUsageCap}.`
         : `A IA entrou em contingencia. Custo estimado no mes: US$ ${Number(monthlyUsage.estimatedCostUsd || 0).toFixed(2)} / US$ ${Number(aiConfig.monthlyBudgetUsd || 0).toFixed(2)}.`,
       dedupeWindowMinutes: 360,
     });
@@ -3181,6 +5195,41 @@ export async function handleIncomingMessage(
       latencyMs: Date.now() - startedAt,
     });
     return { decision: "skip", reason: "tenant_ai_disabled" };
+  }
+
+  const rolloutDecision = decideAiConversationRollout({
+    rollout: aiConfig.rollout,
+    tenantId,
+    chatId,
+  });
+  if (!rolloutDecision.shouldRespond && rolloutDecision.reason !== "shadow_only") {
+    await saveAiLog({
+      logDocId,
+      tenantId,
+      chatId,
+      messageId,
+      leadId,
+      decision: "skip",
+      reason: `conversation_rollout_${rolloutDecision.reason}`,
+      inboundText,
+      outboundText: "",
+      toolCalls: ["tenant_settings.ai.rollout"],
+      provider: runtimeProvider,
+      model: runtimeModel,
+      tier: aiConfig.tier,
+      autonomyMode: aiConfig.autonomyMode,
+      reasoningLevel: aiConfig.reasoningLevel,
+      responseStyle: aiConfig.responseStyle,
+      rollout: {
+        mode: aiConfig.rollout.mode,
+        percent: aiConfig.rollout.rolloutPercent,
+        bucket: rolloutDecision.bucket,
+        agentVersion: rolloutDecision.assignedVersion,
+        reason: rolloutDecision.reason,
+      },
+      latencyMs: Date.now() - startedAt,
+    });
+    return { decision: "skip", reason: `conversation_rollout_${rolloutDecision.reason}` };
   }
 
   if (chatState.aiEnabled === false) {
@@ -3252,51 +5301,198 @@ export async function handleIncomingMessage(
     return { decision: "skip", reason: "human_takeover_active" };
   }
 
-  const [conversation, kbDocs, runtimeState, leadMemory] = await Promise.all([
+  const turnPolicy = classifyConversationTurn(inboundText, messageType);
+  const [conversation, kbDocs, runtimeState, leadMemory, learningHints] = await Promise.all([
     fetchConversation(chatId, tenantId),
-    fetchKbDocs(tenantId, inboundText),
-    getConversationRuntimeState(tenantId, chatId),
-    leadId ? getLeadMemory(tenantId, leadId) : Promise.resolve(null),
+    fetchKbDocs(
+      tenantId,
+      inboundText,
+      aiConfig.runtimePolicy.retrievalMode,
+      messageType.toLowerCase() === "image",
+      turnPolicy
+    ),
+    getConversationRuntimeState(tenantId, chatId, conversationFence),
+    leadId ? getLeadMemory(tenantId, leadId, relationshipIdentityKey) : Promise.resolve(null),
+    getTenantLearningHints(tenantId),
   ]);
+  let visualCatalogDecision = decideCommercialVisualMatches([], []);
+  if (messageType.toLowerCase() === "image" && kbDocs.some((doc) => doc.type === "catalog")) {
+    try {
+      const rawVisualMatches = await matchInboundImageToCatalog({
+        tenantId,
+        message: incomingMessage,
+        candidates: kbDocs
+          .filter((doc) => doc.type === "catalog")
+          .map((doc) => ({
+            id: doc.id,
+            name: doc.productName,
+            category: doc.productCategory,
+            description: doc.content,
+            imageUrl:
+              doc.mediaType === "image"
+                ? doc.mediaUrl
+                : doc.mediaItems?.find((item) => item.mediaType === "image" && item.usage !== "blocked")?.mediaUrl,
+          })),
+      });
+      visualCatalogDecision = decideCommercialVisualMatches(
+        rawVisualMatches,
+        kbDocs.filter((doc) => doc.type === "catalog").map((doc) => doc.id)
+      );
+      const visualScores = new Map(visualCatalogDecision.matches.map((item) => [item.id, item.confidence]));
+      for (const doc of kbDocs) doc.score += commercialVisualMatchBoost(visualScores.get(doc.id) || 0);
+      kbDocs.sort((a, b) => b.score - a.score);
+    } catch (error) {
+      console.warn(
+        "Comparacao visual do catalogo indisponivel; seguindo com atributos visuais:",
+        error instanceof Error ? error.message : "visual_catalog_match_failed"
+      );
+    }
+  }
+  const tenantContextConfigured = aiConfig.tenantContextConfigured || kbDocs.length > 0;
+  const multimodalSummaryForAgent = [
+    multimodal.summary,
+    messageType.toLowerCase() === "image" ? visualCatalogDecision.customerGuidance : "",
+  ].filter(Boolean).join(" ");
+  const tenantAiWithLearning: TenantAiConfig = {
+    ...aiConfig,
+    learningHints,
+  };
 
-  const runtimeStateSummary = summarizeRuntimeStateForAgent(runtimeState);
-  const leadMemorySummary = summarizeLeadMemoryForAgent(leadMemory);
+  const effectiveLeadMemory = turnPolicy.resetCommercialTopic ? null : leadMemory;
+  const relationshipTrace = effectiveLeadMemory?.relationshipState
+    ? {
+        revision: effectiveLeadMemory.relationshipState.revision,
+        confirmedFactKeys: Object.values(effectiveLeadMemory.relationshipState.facts)
+          .filter((fact) => fact.status === "confirmed")
+          .map((fact) => fact.key)
+          .slice(0, 20),
+        hypothesisFactKeys: Object.values(effectiveLeadMemory.relationshipState.facts)
+          .filter((fact) => fact.status === "hypothesis")
+          .map((fact) => fact.key)
+          .slice(0, 12),
+        ignoredUpdateReasons: effectiveLeadMemory.relationshipState.ignoredUpdates
+          .map((item) => item.reason)
+          .slice(-8),
+        identityBound: effectiveLeadMemory.relationshipState.identityKeys.length > 0,
+      }
+    : null;
+  const runtimeStateSummary = turnPolicy.resetCommercialTopic ? "" : summarizeRuntimeStateForAgent(runtimeState);
+  const leadMemorySummary = summarizeLeadMemoryForAgent(effectiveLeadMemory);
+  const commercialBrainSummary = summarizeCommercialBrainForAgent(aiConfig.commercialBrain);
+  const specialistDecision = superviseAiSpecialist({
+    tenantId,
+    chatId,
+    messageId,
+    configuredRole: aiConfig.assistantRole,
+    inboundText,
+    runtimeState,
+    leadMemory: effectiveLeadMemory,
+    extractedFields: extractBusinessFields(inboundText, aiConfig) || null,
+  });
+  const effectiveAssistantRole = specialistDecision.selectedSpecialist || aiConfig.assistantRole;
+  const specialistRoutingTrace = {
+    schemaVersion: specialistDecision.schemaVersion,
+    configuredRole: specialistDecision.configuredRole,
+    selectedSpecialist: specialistDecision.selectedSpecialist,
+    mode: specialistDecision.mode,
+    reason: specialistDecision.reason,
+    confidence: specialistDecision.confidence,
+    idempotencyKey: specialistDecision.idempotencyKey,
+    previousSpecialist: specialistDecision.continuity.previousSpecialist,
+    relationshipRevision: specialistDecision.continuity.relationshipRevision,
+  };
+  const tenantContext = compileTenantAiContext({
+    pipelineStages: (await loadTenantPipelineConfig(tenantId)).stages,
+    tenantId,
+    agentName: aiConfig.agentName,
+    assistantRole: effectiveAssistantRole,
+    businessSummary: aiConfig.businessSummary,
+    objective: aiConfig.objective,
+    toneOfVoice: aiConfig.toneOfVoice,
+    commercialBrain: aiConfig.commercialBrain,
+    guardrails: aiConfig.guardrails,
+    mandatoryQuestions: aiConfig.mandatoryQuestions,
+    escalationTopics: aiConfig.escalationTopics,
+    salesMotionInstruction: salesMotionInstruction(aiConfig.salesMotion),
+    hasVerifiedOffers: kbDocs.some((doc) => doc.type === "catalog"),
+  });
+  const specialistExecution = compileAiSpecialistExecutionContract({
+    supervisor: specialistDecision,
+    roleContract: tenantContext.roleContract,
+    autonomyMode: aiConfig.autonomyMode,
+    tenantContextConfigured,
+  });
   const preferredContactName =
     sanitizeText(leadMemory?.preferredName, 80) ||
     sanitizeText(runtimeState?.preferredName, 80) ||
     (looksLikeHumanName(chatData.contactName) ? sanitizeText(chatData.contactName, 120) : "") ||
     undefined;
+  const catalogCommercialSelectionId = chatData.commercialContext && typeof chatData.commercialContext === "object"
+    && "id" in chatData.commercialContext && typeof chatData.commercialContext.id === "string"
+    ? chatData.commercialContext.id : undefined;
+  let liveCatalogTurn = await lookupConversationCatalog({
+    tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
+    inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
+    hasReplied: conversation.some((item) => item.sender === "agent"),
+    allowSemanticRetry: shouldUseProviderLlm,
+    campaignOffer: effectiveLeadMemory?.campaignOfferName,
+    resetTopic: turnPolicy.resetCommercialTopic,
+    allowedTools: specialistExecution.taskKind === "human_handoff" ? [] : specialistExecution.allowedTools,
+  });
+  const plannedResponsePreference = inferResponseFormatPreference({
+    inboundText,
+    messageType,
+    previousAskedAt: chatState.responseFormatPreferenceAskedAt || null,
+  }).preference;
+  const plannedAudioResponse = shouldPlanAudioResponse({
+    preference: plannedResponsePreference || chatState.responseFormatPreference || null,
+    voiceReplyEnabled: aiConfig.voiceReplyEnabled === true,
+    voiceReplyMode: aiConfig.voiceReplyMode,
+    inboundMessageType: incomingMessage.type as string | null,
+  });
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
-  if (shouldUseProviderLlm) {
+  if (shouldUseProviderLlm && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
       llmRun = await runConversationAgent(
         {
           tenantId,
           chatId,
           inboundText,
-          multimodalSummary: multimodal.summary || undefined,
+          inboundMessageId: messageId,
+          multimodalSummary: multimodalSummaryForAgent || undefined,
           messageType,
           channel: chatChannel,
+          agentName: aiConfig.agentName,
+          assistantRole: effectiveAssistantRole,
+          supervisorInstruction: [
+            specialistSupervisorInstruction(specialistDecision),
+            specialistExecution.prompt,
+          ].join("\n"),
+          tenantContext,
           contactName: preferredContactName,
           runtimeStateSummary: runtimeStateSummary || undefined,
           leadMemorySummary: leadMemorySummary || undefined,
+          commercialBrainSummary: commercialBrainSummary || undefined,
           toneOfVoice: aiConfig.toneOfVoice,
           businessSummary: aiConfig.businessSummary,
           objective: aiConfig.objective,
-          guardrails: aiConfig.guardrails,
+          guardrails: [...aiConfig.guardrails, salesMotionInstruction(aiConfig.salesMotion)],
           mandatoryQuestions: aiConfig.mandatoryQuestions,
           escalationTopics: aiConfig.escalationTopics,
           playbookOffers: aiConfig.playbookOffers,
           playbookScripts: aiConfig.playbookScripts,
+          learningHints: tenantAiWithLearning.learningHints,
           tier: aiConfig.tier,
           autonomyMode: aiConfig.autonomyMode,
           reasoningLevel: aiConfig.reasoningLevel,
           responseStyle: aiConfig.responseStyle,
+          plannedResponseFormat: plannedAudioResponse ? "audio" : "text",
           conversation,
           kbDocs,
           preferredProviders: aiConfig.preferredProviders,
+          tenantContextConfigured,
         },
         aiConfig.runtimePolicy
       );
@@ -3305,41 +5501,164 @@ export async function handleIncomingMessage(
         error instanceof Error ? sanitizeText(error.message, 280) : "conversation_router_unexpected_error";
     }
   }
-  const llmResult = llmRun?.result || null;
-  const providerChainError = llmRun?.providerChainError || unexpectedProviderError || null;
-  const providerFallbackTriggered = Boolean(llmRun?.providerFallbackTriggered || llmResult?.fallbackUsed);
-  const fallbackChoice = decide({ inboundText, kbDocs, tenantAi: aiConfig });
-  const choice = resolveConversationalChoice({
-    fallbackChoice,
-    llmDecision: llmResult?.decision,
-    llmReason: llmResult?.reason || null,
-    llmConfidence: llmResult?.confidence ?? null,
-    llmNextAction: llmResult?.nextAction || null,
-    llmResponseText: llmResult?.responseText || null,
-    llmTurnGoal: llmResult?.turnGoal || null,
-    inboundText,
+  const rawLlmResult = llmRun?.result || null;
+  const specialistOutputValidation = validateAiSpecialistOutput({
+    contract: specialistExecution,
+    result: rawLlmResult,
   });
+  const llmResult = specialistOutputValidation.accepted ? rawLlmResult : null;
+  const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
+  if ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation) {
+    liveCatalogTurn = await lookupConversationCatalog({
+      tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
+      inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
+      hasReplied: conversation.some((item) => item.sender === "agent"),
+      resetTopic: turnPolicy.resetCommercialTopic, interpretation: proposedCatalogSearch, finalAttempt: true,
+      allowedTools: specialistExecution.taskKind === "human_handoff" ? [] : specialistExecution.allowedTools,
+    }) || liveCatalogTurn;
+  }
+  const specialistTrace = {
+    ...specialistRoutingTrace,
+    executionVersion: specialistExecution.schemaVersion,
+    taskKind: specialistExecution.taskKind,
+    allowedTools: specialistExecution.allowedTools,
+    outputStatus: specialistOutputValidation.status,
+    blockedReasons: specialistOutputValidation.blockedReasons,
+  };
+  const providerChainError = llmRun?.providerChainError || unexpectedProviderError || null;
+  const providerFallbackTriggered = Boolean(llmRun?.providerFallbackTriggered || rawLlmResult?.fallbackUsed);
+  const fallbackChoice = tenantContextConfigured
+    ? decide({ inboundText, kbDocs, tenantAi: aiConfig })
+    : {
+        decision: "respond" as const,
+        reason: "tenant_context_not_configured",
+        confidence: 0.98,
+        nextAction: "configurar_contexto_da_empresa",
+        ledBy: "fallback" as const,
+        responseText:
+          "Olá! Ainda estou conhecendo esta empresa e não tenho informações confiáveis sobre produtos, serviços ou atendimento. Antes de orientar um cliente, configure a descrição do negócio e a base de conhecimento da empresa.",
+      };
+  const conversationalChoice = tenantContextConfigured
+    ? resolveConversationalChoice({
+        fallbackChoice,
+        llmDecision: llmResult?.decision || specialistOutputValidation.decision,
+        llmReason: llmResult?.reason || null,
+        llmConfidence: llmResult?.confidence ?? null,
+        llmNextAction: llmResult?.nextAction || null,
+        llmResponseText: llmResult?.responseText || null,
+        llmTurnGoal: llmResult?.turnGoal || null,
+        inboundText,
+      })
+    : {
+        ...fallbackChoice,
+        ledBy: "fallback" as const,
+        nextAction: fallbackChoice.nextAction || "aprofundar_oportunidade",
+        responseText: fallbackChoice.responseText || null,
+  };
+  const verifiedFactKind = detectVerifiedCommercialFactRequest(inboundText);
+  const needsOfferSelection =
+    Boolean(verifiedFactKind) &&
+    ["price", "inventory", "payment", "delivery"].includes(verifiedFactKind || "") &&
+    !hasSpecificCommercialOfferReference({
+      inboundText,
+      kbDocs,
+      contextOffers: [
+        effectiveLeadMemory?.campaignOfferName,
+        effectiveLeadMemory?.lastOutboundCampaignName,
+        effectiveLeadMemory?.recommendedOffer,
+      ],
+    });
+  const missingVerifiedCommercialFact =
+    Boolean(verifiedFactKind) && !hasVerifiedCommercialFactSource(verifiedFactKind, kbDocs);
+  const safeTestFallback = exclusiveTestNeedsHumanFallback({
+    rollout: aiConfig.rollout, tenantId, chatId, inboundText,
+    hasModelResponse: Boolean(llmResult?.responseText?.trim()), hasCatalogResponse: Boolean(liveCatalogTurn),
+  });
+  const choice = liveCatalogTurn || (safeTestFallback ? {
+    decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
+    nextAction: "confirmar_pedido_com_vendedor", ledBy: "fallback" as const, responseText: null,
+  } : needsOfferSelection
+    ? {
+        decision: "ask_more" as const,
+        reason: `offer_selection_required_${verifiedFactKind}`,
+        confidence: 0.99,
+        nextAction: "identificar_oferta_consultada",
+        ledBy: "fallback" as const,
+        responseText: "Claro. De qual produto ou serviço você quer saber?",
+      }
+    : missingVerifiedCommercialFact
+    ? {
+        decision: "handoff" as const,
+        reason: `missing_verified_${verifiedFactKind}`,
+        confidence: 0.99,
+        nextAction: "confirmar_informacao_com_equipe",
+        ledBy: "fallback" as const,
+        responseText: null,
+      }
+    : conversationalChoice);
   const heuristicExtractedFields = extractBusinessFields(inboundText, aiConfig) || null;
-  const extractedFields = normalizeExtractedFieldsForCrm(llmResult?.extractedFields || heuristicExtractedFields) || null;
+  const extractedFields = mergeExtractedFieldsForCrm(heuristicExtractedFields, liveCatalogTurn ? undefined : llmResult?.extractedFields) || null;
   const plannerDecision = deriveOperationalPlan({
     inboundText,
     messageType: sanitizeText(incomingMessage.type, 40) || null,
     choice,
-    llmDecision: choice.decision === "handoff" ? "handoff" : llmResult?.decision,
+    llmDecision: liveCatalogTurn ? liveCatalogTurn.decision : choice.decision === "handoff"
+      ? "handoff"
+      : llmResult?.decision || specialistOutputValidation.decision,
     llmReason: choice.reason || llmResult?.reason || null,
     llmConfidence: choice.confidence ?? llmResult?.confidence ?? null,
     llmTurnGoal: llmResult?.turnGoal || null,
     runtimeState,
-    leadMemory,
+    leadMemory: effectiveLeadMemory,
     extractedFields,
     conversation,
     kbDocs,
     tenantAi: {
       escalationTopics: aiConfig.escalationTopics,
       playbookOffers: aiConfig.playbookOffers,
+      learningHints: tenantAiWithLearning.learningHints,
+      salesMotion: aiConfig.salesMotion,
+      assistantRole: effectiveAssistantRole,
+      roleContract: tenantContext.roleContract,
     },
   });
-  const nextAction = plannerDecision.nextAction || choice.nextAction;
+  const commercialOfferBundle = recommendCommercialOffers({
+    kbDocs,
+    inboundText,
+    extractedFields,
+    leadMemory: effectiveLeadMemory,
+    plannerRecommendedOffer: plannerDecision.recommendedOffer || null,
+    commercialTemperature: plannerDecision.commercialTemperature || null,
+    stageAfter: plannerDecision.stateAfter || null,
+  });
+  const recommendedOfferResolved = liveCatalogTurn ? liveCatalogTurn.context?.productName || null : turnPolicy.resetCommercialTopic
+    ? null
+    : commercialOfferBundle.primaryOffer;
+  const checkoutAction = resolveCommercialCheckoutAction({
+    offer: liveCatalogTurn ? null : commercialOfferBundle.primaryOfferData,
+    inboundText,
+  });
+  const actionPlan = compileAiActionPlan({
+    tenantId,
+    chatId,
+    messageId,
+    leadId,
+    autonomyMode: aiConfig.autonomyMode,
+    specialist: specialistExecution,
+    planner: plannerDecision,
+    tenantContextConfigured,
+    shadowMode: rolloutDecision.reason === "shadow_only",
+    extractedFieldKeys: Object.keys(extractedFields || {}),
+    confirmedFactKeys: relationshipTrace?.confirmedFactKeys || [],
+    verifiedOffer: Boolean(commercialOfferBundle.primaryOfferData),
+    explicitPurchaseIntent:
+      plannerDecision.intent === "purchase_interest" ||
+      /\b(quero\s+(comprar|fechar|contratar)|pode\s+(fechar|gerar|mandar)|vou\s+fechar|finalizar\s+(a\s+)?compra)\b/i.test(inboundText),
+    sensitiveDataDetected:
+      /\b(senha|cvv|codigo\s+de\s+seguranca|numero\s+completo\s+do\s+cartao|cartao\s+completo)\b/i.test(inboundText),
+  });
+  const checkoutActionAuthorized = actionPlanAllows(actionPlan, "prepare_checkout");
+  const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
   const effectiveProvider = llmResult?.provider || runtimeProvider;
   const effectiveModel = llmResult?.model || runtimeModel;
   const decisionReasonForQueue =
@@ -3348,10 +5667,143 @@ export async function handleIncomingMessage(
       : providerChainError && choice.reason
       ? `provider_fallback_contingency:${sanitizeText(choice.reason, 140)}`
       : choice.reason;
+  const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText : choice.reason.startsWith("offer_selection_required_")
+    ? choice.responseText || ""
+    : "";
   const providerFallbackToolCalls = [
     ...(usageGuardTriggered ? ["usage_cap_contingency"] : []),
     ...(providerChainError ? ["provider_fallback_contingency"] : []),
   ];
+
+  // Shadow mode is deliberately evaluated after retrieval and model routing, but
+  // before every notification, channel lookup, CRM write, automation or outbound
+  // message. It gives managers a real candidate response without touching a lead.
+  if (rolloutDecision.reason === "shadow_only") {
+    const shadowDraftText =
+      sanitizeLeadFacingAiText({
+        text: controlledReply || llmResult?.responseText || choice.responseText || "",
+        inboundText,
+        leadMemory,
+      }) || "Sem resposta candidata gerada para este turno.";
+    const shadowComposition = composeAiResponse({
+      inboundText,
+      draftText: shadowDraftText,
+      channel: chatChannel,
+      messageType,
+      decision: choice.decision,
+      responseGoal: plannerDecision.responseGoal,
+      relationshipState: effectiveLeadMemory?.relationshipState || null,
+      previousOutboundText: runtimeState?.lastOutboundText || null,
+      allowUrls: checkoutActionAuthorized,
+      verifiedUrls: liveCatalogTurn?.verifiedUrls,
+      preserveLineBreaks: Boolean(liveCatalogTurn),
+      verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
+      verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
+      verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
+      verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),
+    });
+    const shadowOutboundText = shadowComposition.text;
+    const shadowQuality = scoreAltumConversationQuality({
+      inboundText,
+      outboundText: shadowOutboundText,
+      plan: plannerDecision,
+      runtimeState,
+    });
+const handlerEffects: HandlerEffect[] = [];
+        handlerEffects.push({ kind: "log", input: { logDocId, data: buildAiLogData({
+      logDocId,
+      tenantId,
+      chatId,
+      messageId,
+      leadId,
+      decision: "skip",
+      reason: "conversation_rollout_shadow_only",
+      inboundText,
+      outboundText: shadowOutboundText,
+      toolCalls: ["kb_docs", "offer_engine", "tenant_settings.ai.rollout_shadow", ...providerFallbackToolCalls],
+      confidence: choice.confidence,
+      matchedKbDocIds: kbDocs.slice(0, 5).map((doc) => doc.id),
+      extractedFields,
+      nextAction,
+      latencyMs: Date.now() - startedAt,
+      inboundToStartLatencyMs,
+      provider: effectiveProvider,
+      model: effectiveModel,
+      tier: aiConfig.tier,
+      autonomyMode: aiConfig.autonomyMode,
+      reasoningLevel: aiConfig.reasoningLevel,
+      responseStyle: aiConfig.responseStyle,
+      plannerIntent: plannerDecision.intent,
+      stateBefore: plannerDecision.stateBefore,
+      stateAfter: plannerDecision.stateAfter,
+      responseGoal: plannerDecision.responseGoal,
+      recommendedOffer: recommendedOfferResolved,
+      objectionType: plannerDecision.objectionType || null,
+      commercialTemperature: plannerDecision.commercialTemperature || null,
+      llmTurnGoal: llmResult?.turnGoal || null,
+      llmMemorySummary: llmResult?.memorySummary || null,
+      conversationLedBy: choice.ledBy,
+      qualityScore: shadowQuality.score,
+      qualityNotes: ["Modo sombra: resposta calculada, sem envio ou acao externa.", ...shadowQuality.notes],
+      tenantContextFingerprint: tenantContext.fingerprint,
+      tenantContextDiagnostics: tenantContext.diagnostics,
+      relationshipTrace,
+      specialistTrace,
+      actionPlan,
+      responseValidationTrace: shadowComposition.receipt,
+      rollout: {
+        mode: aiConfig.rollout.mode,
+        percent: aiConfig.rollout.rolloutPercent,
+        bucket: rolloutDecision.bucket,
+        agentVersion: rolloutDecision.assignedVersion,
+        reason: rolloutDecision.reason,
+      },
+    }) } });
+    handlerEffects.push({ kind: "usage", input: {
+      tenantId,
+      scope: "conversation",
+      provider: effectiveProvider,
+      model: effectiveModel,
+      agentId: "sales_autopilot_v1",
+      chatId,
+      leadId,
+      messageId,
+      aiLogId: logDocId,
+      decision: "skip",
+      confidence: choice.confidence,
+      latencyMs: Date.now() - startedAt,
+      inputTokens: llmResult?.inputTokens ?? 0,
+      outputTokens: llmResult?.outputTokens ?? 0,
+      estimatedCostUsd: llmResult?.estimatedCostUsd ?? 0,
+      tier: aiConfig.tier,
+      autonomyMode: aiConfig.autonomyMode,
+      reasoningLevel: aiConfig.reasoningLevel,
+      responseStyle: aiConfig.responseStyle,
+      status: "success",
+      metadata: {
+        reason: "conversation_rollout_shadow_only",
+        shadowMode: true,
+        runtimePolicy: aiConfig.runtimePolicy,
+        fallbackUsed: providerFallbackTriggered,
+        providerChainError,
+        matchedKbDocIds: kbDocs.slice(0, 5).map((doc) => doc.id),
+        qualityScore: shadowQuality.score,
+        qualityNotes: shadowQuality.notes,
+        tenantContextFingerprint: tenantContext.fingerprint,
+        tenantContextDiagnostics: tenantContext.diagnostics,
+        relationshipTrace,
+        specialistTrace,
+        rollout: {
+          mode: aiConfig.rollout.mode,
+          percent: aiConfig.rollout.rolloutPercent,
+          bucket: rolloutDecision.bucket,
+          agentVersion: rolloutDecision.assignedVersion,
+        },
+      },
+    } });
+await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: "skip", reason: "conversation_rollout_shadow_only" }, effects: handlerEffects });
+        return { decision: "skip", reason: "conversation_rollout_shadow_only" };
+  }
 
   if (providerChainError && leadId) {
     await createAiInternalNotificationOnce({
@@ -3369,6 +5821,8 @@ export async function handleIncomingMessage(
   const shouldUseWhatsApp = chatChannel === "whatsapp";
   const whatsappChannel = await getWhatsAppChannelForTenant(tenantId, {
     allowAgencyFallback: tenantId === "ALTUM_AGENCY",
+    channelId: String(chatData.channelId || "").trim() || null,
+    phoneNumberId: String(chatData.channelPhoneNumberId || "").trim() || null,
   });
   const metaChannel = isMetaConversation
     ? await getMetaChannelForTenant(tenantId, chatChannel, {
@@ -3395,6 +5849,7 @@ export async function handleIncomingMessage(
       extractedFields,
       nextAction,
       latencyMs: Date.now() - startedAt,
+      inboundToStartLatencyMs,
       provider: effectiveProvider,
       model: effectiveModel,
       tier: aiConfig.tier,
@@ -3405,7 +5860,7 @@ export async function handleIncomingMessage(
       stateBefore: plannerDecision.stateBefore,
       stateAfter: plannerDecision.stateAfter,
       responseGoal: plannerDecision.responseGoal,
-      recommendedOffer: plannerDecision.recommendedOffer || null,
+      recommendedOffer: recommendedOfferResolved,
       objectionType: plannerDecision.objectionType || null,
       commercialTemperature: plannerDecision.commercialTemperature || null,
     });
@@ -3426,6 +5881,7 @@ export async function handleIncomingMessage(
       confidence: choice.confidence,
       matchedKbDocIds: kbDocs.slice(0, 5).map((doc) => doc.id),
       latencyMs: Date.now() - startedAt,
+      inboundToStartLatencyMs,
       provider: effectiveProvider,
       model: effectiveModel,
       tier: aiConfig.tier,
@@ -3489,53 +5945,214 @@ export async function handleIncomingMessage(
     return { decision: "skip", reason: "lead_external_id_missing" };
   }
 
-  if (choice.decision === "handoff" || plannerDecision.decision === "handoff") {
-    const conversationLink = buildConversationLink(tenantId, chatId);
-    const summaryBullets = summarizeForResponsible(conversation);
+  const inferredResponsePreference = inferResponseFormatPreference({
+    inboundText,
+    messageType,
+    previousAskedAt: chatState.responseFormatPreferenceAskedAt || null,
+  });
+  const resolvedResponsePreference: ResponseFormatPreference | null =
+    inferredResponsePreference.preference || chatState.responseFormatPreference || null;
+  if (
+    inferredResponsePreference.preference &&
+    inferredResponsePreference.preference !== chatState.responseFormatPreference
+  ) {
+    await writeScopedChatState(tenantId, chatId,
+        {
+          tenantId,
+          chatId,
+          responseFormatPreference: inferredResponsePreference.preference,
+          responseFormatPreferenceUpdatedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { expectedChatGeneration: chatSnap.createTime }
+      );
+  }
 
-    const leadAck =
-      "Perfeito, vou acionar um especialista humano agora e priorizar seu atendimento.";
+  if (aiConfig.responsePaused) {
+    const suppressedOutboundText = sanitizeText(choice.responseText, 1200);
     const quality = scoreAltumConversationQuality({
       inboundText,
-      outboundText: leadAck,
+      outboundText: suppressedOutboundText,
       plan: plannerDecision,
       runtimeState,
     });
-
-    if (shouldUseWhatsApp && whatsappChannel && leadPhone) {
-      await sendMetaTextMessage({
-        channel: whatsappChannel,
-        to: leadPhone,
-        text: leadAck,
-      });
-    } else if (isMetaConversation && metaChannel && metaRecipientId) {
-      await sendMetaConversationText({
-        channel: metaChannel,
-        recipientId: metaRecipientId,
-        text: leadAck,
-      });
-    }
-
-    await addMessage({
-      chatId,
-      tenantId,
-      text: leadAck,
-      sender: "agent",
-      channel: chatChannel,
-      channelPhoneNumberId: whatsappChannel?.phoneNumberId,
-      senderName: "AI Sales Agent",
+    const executedActions = ["response_paused_actions_suppressed"];
+    const pausedSummary = buildPersistentConversationSummary({
+      llmMemorySummary: llmResult?.memorySummary || null,
+      preferredName: preferredContactName || null,
+      leadTone: extractedFields?.leadTone || runtimeState?.leadTone || leadMemory?.leadTone || null,
+      activeTopic: extractedFields?.activeTopic || runtimeState?.activeTopic || leadMemory?.activeTopic || null,
+      conversationMaturity: plannerDecision.stateAfter,
+      businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
+      primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
+      currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
+      dominantObjection: plannerDecision.objectionType || leadMemory?.dominantObjection || null,
+      openQuestion: "",
+      recommendedOffer: recommendedOfferResolved,
+      nextAction,
     });
 
-    const systemEventText =
-      "IA solicitou handoff para humano. Conversa sinalizada para atendimento prioritario.";
-
-    await addMessage({
-      chatId,
+const handlerEffects: HandlerEffect[] = [];
+        handlerEffects.push({ kind: "log", input: { logDocId, data: buildAiLogData({
+      logDocId,
       tenantId,
-      text: systemEventText,
-      sender: "system",
-      channel: chatChannel,
-      channelPhoneNumberId: whatsappChannel?.phoneNumberId,
+      chatId,
+      messageId,
+      leadId,
+      decision: "skip",
+      reason: "tenant_ai_response_paused",
+      inboundText,
+      outboundText: suppressedOutboundText,
+      toolCalls: [
+        "kb_docs",
+        "offer_engine",
+        "chat_state",
+        "tenant_settings.ai.responsePaused",
+        ...providerFallbackToolCalls,
+      ],
+      confidence: choice.confidence,
+      matchedKbDocIds: kbDocs.slice(0, 5).map((doc) => doc.id),
+      extractedFields,
+      nextAction,
+      latencyMs: Date.now() - startedAt,
+      provider: effectiveProvider,
+      model: effectiveModel,
+      tier: aiConfig.tier,
+      autonomyMode: aiConfig.autonomyMode,
+      reasoningLevel: aiConfig.reasoningLevel,
+      responseStyle: aiConfig.responseStyle,
+      plannerIntent: plannerDecision.intent,
+      stateBefore: plannerDecision.stateBefore,
+      stateAfter: plannerDecision.stateAfter,
+      responseGoal: plannerDecision.responseGoal,
+      recommendedOffer: recommendedOfferResolved,
+      objectionType: plannerDecision.objectionType || null,
+      commercialTemperature: plannerDecision.commercialTemperature || null,
+      llmTurnGoal: llmResult?.turnGoal || null,
+      llmMemorySummary: llmResult?.memorySummary || null,
+      conversationLedBy: choice.ledBy,
+      qualityScore: quality.score,
+      qualityNotes: ["Resposta automatica pausada no tenant.", ...quality.notes],
+    }) } });
+    handlerEffects.push({ kind: "usage", input: {
+      tenantId,
+      scope: "conversation",
+      provider: effectiveProvider,
+      model: effectiveModel,
+      agentId: "sales_autopilot_v1",
+      chatId,
+      leadId,
+      messageId,
+      aiLogId: logDocId,
+      decision: "skip",
+      confidence: choice.confidence,
+      latencyMs: Date.now() - startedAt,
+      inputTokens: llmResult?.inputTokens ?? 0,
+      outputTokens: llmResult?.outputTokens ?? 0,
+      estimatedCostUsd: llmResult?.estimatedCostUsd ?? 0,
+      tier: aiConfig.tier,
+      autonomyMode: aiConfig.autonomyMode,
+      reasoningLevel: aiConfig.reasoningLevel,
+      responseStyle: aiConfig.responseStyle,
+      status: "success",
+      metadata: {
+        reason: "tenant_ai_response_paused",
+        runtimePolicy: aiConfig.runtimePolicy,
+        fallbackUsed: providerFallbackTriggered,
+        providerChainError,
+        usageGuardTriggered,
+        matchedKbDocIds: kbDocs.slice(0, 5).map((doc) => doc.id),
+        extractedFields,
+        nextAction,
+        plannerIntent: plannerDecision.intent,
+        stateBefore: plannerDecision.stateBefore,
+        stateAfter: plannerDecision.stateAfter,
+        responseGoal: plannerDecision.responseGoal,
+        recommendedOffer: recommendedOfferResolved,
+        executedActions,
+      },
+    } });
+    handlerEffects.push({ kind: "learning", input: {
+      tenantId,
+      chatId,
+      leadId,
+      aiLogId: logDocId,
+      decision: "skip",
+      intent: plannerDecision.intent,
+      responseGoal: plannerDecision.responseGoal,
+      stateAfter: plannerDecision.stateAfter,
+      recommendedOffer: recommendedOfferResolved,
+      objectionType: plannerDecision.objectionType || null,
+      nextAction,
+      confidence: choice.confidence,
+      commercialTemperature: plannerDecision.commercialTemperature || null,
+      qualityScore: quality.score,
+    } });
+    handlerEffects.push({ kind: "runtime", input: {
+      conversationFence,
+      tenantId,
+      chatId,
+      leadId,
+      inboundText,
+      outboundText: "",
+      decision: "skip",
+      reason: "tenant_ai_response_paused",
+      confidence: choice.confidence,
+      nextAction,
+      stage: plannerDecision.stateAfter,
+      intent: plannerDecision.intent,
+      responseGoal: plannerDecision.responseGoal,
+      recommendedOffer: recommendedOfferResolved,
+      objectionType: plannerDecision.objectionType || null,
+      turnGoal: llmResult?.turnGoal || null,
+      memorySummary: llmResult?.memorySummary || null,
+      summary: pausedSummary,
+      extractedFields,
+      sourceOccurredAtMs: relationshipOccurredAtMs,
+      sourceMessageId: messageId,
+      activeSpecialist: specialistDecision.selectedSpecialist,
+      specialistSupervisorVersion: specialistDecision.schemaVersion,
+      specialistTransferReason: specialistDecision.reason,
+      specialistDecisionKey: specialistDecision.idempotencyKey,
+    } });
+
+    if (leadId) {
+      handlerEffects.push({ kind: "memory", input: {
+        tenantId,
+        leadId,
+        conversationFence,
+        extractedFields,
+        nextAction,
+        recommendedOffer: recommendedOfferResolved,
+        dominantIntent: plannerDecision.intent,
+        dominantObjection: plannerDecision.objectionType || null,
+        preferredName: preferredContactName || null,
+        leadTone: extractedFields?.leadTone || runtimeState?.leadTone || null,
+        activeTopic: extractedFields?.activeTopic || runtimeState?.activeTopic || null,
+        openQuestion: "",
+        conversationMaturity: plannerDecision.stateAfter,
+        memorySummary: llmResult?.memorySummary || null,
+        summary: pausedSummary,
+        inboundText,
+        sourceOccurredAtMs: relationshipOccurredAtMs,
+        sourceMessageId: messageId,
+        identityKey: relationshipIdentityKey,
+      } });
+    }
+
+await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: "skip", reason: "tenant_ai_response_paused" }, effects: handlerEffects });
+        return { decision: "skip", reason: "tenant_ai_response_paused" };
+  }
+
+  if (choice.decision === "handoff" || plannerDecision.decision === "handoff") {
+    if (!(await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId }))) {
+      return { decision: "skip", reason: "superseded_before_handoff" };
+    }
+    const conversationLink = buildConversationLink(tenantId, chatId);
+    const summaryBullets = summarizeForResponsible(conversation);
+
+    if (liveCatalogTurn) await saveConversationCatalogInterest({ tenantId, chatId, leadId, messageId, turn: liveCatalogTurn,
+      allowCrmWrite: specialistExecution.allowedTools.includes("crm_write") && actionPlanAllows(actionPlan, "update_crm_context"),
     });
 
     const handoffRecipients = whatsappChannel
@@ -3545,6 +6162,7 @@ export async function handleIncomingMessage(
           chatData,
           tenantSettings,
           leadId,
+          preferConfiguredOnly: Boolean(liveCatalogTurn),
         })
       : [];
 
@@ -3559,10 +6177,12 @@ export async function handleIncomingMessage(
         "skipped_no_channel",
         "skipped_no_recipients",
         "skipped_disabled",
+        "skipped_duplicate",
       ].includes(previousHandoffNotifyStatus);
 
     let handoffNotifySuccessCount = 0;
     let handoffNotifyFailureCount = 0;
+    let handoffNotifyPendingCount = 0;
     let handoffNotifyStatus = "pending";
     if (handoffNotifyAlreadyHandled) {
       handoffNotifyStatus = "skipped_duplicate";
@@ -3588,15 +6208,18 @@ export async function handleIncomingMessage(
       const nextActionLabel = sanitizeText(nextAction, 160) || "nao definido";
 
       const notification = [
-        `Handoff solicitado para tenant ${tenantId}.`,
+        liveCatalogTurn ? "Cliente precisa de ajuda para encontrar um produto." : `Handoff solicitado para tenant ${tenantId}.`,
         `Conversa: ${chatId}`,
         `Lead: ${leadName} (${leadPhoneLabel})`,
         `Motivo: ${sanitizeText(plannerDecision.reason || choice.reason, 180) || "avaliacao da IA"}`,
         `Temperatura: ${temperature}`,
         `Proximo passo: ${nextActionLabel}`,
-        `Negocio: ${businessType}`,
-        `Objetivo: ${primaryGoal}`,
-        `Orcamento: ${budgetBand}`,
+        ...(liveCatalogTurn ? [
+          `Pedido original: ${inboundText}`,
+          `Busca na loja: ${liveCatalogTurn.recoveryQuery || liveCatalogTurn.context?.productName || "a confirmar"}`,
+          `Verificacao: ${liveCatalogTurn.status === "lookup_unavailable" ? "a consulta a loja falhou; nao significa produto ausente" : liveCatalogTurn.status === "out_of_stock" ? "variante consultada sem estoque online" : "a consulta nao confirmou uma opcao adequada"}`,
+          "Confira opcoes compativeis com o cliente. Nao prometer reposicao ou prazo sem confirmar.",
+        ] : [`Negocio: ${businessType}`, `Objetivo: ${primaryGoal}`, `Orcamento: ${budgetBand}`]),
         `Inbox: ${conversationLink}`,
         "Resumo:",
         ...summaryBullets,
@@ -3604,18 +6227,16 @@ export async function handleIncomingMessage(
 
       const notifyResults = await Promise.allSettled(
         handoffRecipients.map((recipient) =>
-          sendMetaTextMessage({
-            channel: whatsappChannel,
-            to: recipient.phone,
-            text: notification,
-          })
+          deliverAiHandoffAlert({ tenantId, chatId, sourceMessageId: messageId, channelId: whatsappChannel.id,
+            phoneNumberId: whatsappChannel.phoneNumberId, recipientPhone: recipient.phone, text: notification })
         )
       );
 
       handoffNotifySuccessCount = notifyResults.filter((result) => result.status === "fulfilled").length;
-      handoffNotifyFailureCount = Math.max(0, notifyResults.length - handoffNotifySuccessCount);
+      handoffNotifyPendingCount = notifyResults.filter(result => result.status === "rejected" && result.reason instanceof HandoffAlertPendingError).length;
+      handoffNotifyFailureCount = Math.max(0, notifyResults.length - handoffNotifySuccessCount - handoffNotifyPendingCount);
       handoffNotifyStatus =
-        handoffNotifyFailureCount === 0
+        handoffNotifyPendingCount > 0 ? "pending_confirmation" : handoffNotifyFailureCount === 0
           ? "success"
           : handoffNotifySuccessCount > 0
             ? "partial_failure"
@@ -3676,10 +6297,7 @@ export async function handleIncomingMessage(
       });
     }
 
-    await adminDb
-      .collection("chat_state")
-      .doc(getChatStateDocId(tenantId, chatId))
-      .set(
+    await writeScopedChatState(tenantId, chatId,
         {
           tenantId,
           chatId,
@@ -3689,36 +6307,55 @@ export async function handleIncomingMessage(
           lastHandoffNotifyRecipients: handoffRecipients.length,
           lastHandoffNotifySuccessCount: handoffNotifySuccessCount,
           lastHandoffNotifyFailureCount: handoffNotifyFailureCount,
+          lastHandoffNotifyPendingCount: handoffNotifyPendingCount,
           updatedAt: FieldValue.serverTimestamp(),
         },
-        { merge: true }
+        { expectedChatGeneration: chatSnap.createTime }
       );
 
-    await upsertChatState({
-      tenantId,
-      chatId,
-      aiEnabled: false,
-      pausedUntil: new Date(Date.now() + 30 * 60 * 1000),
-      humanOwnerUserId: String(chatData.ownerId || "") || null,
-      updatedByName: "AI Sales Agent",
-      pauseReason: "handoff_requested",
-    });
-
     const executedActions = await executeAltumAgentActions({
+      conversationFence,
+      pipelineStageProposal: llmResult?.pipelineStage,
       tenantId,
       chatId,
       leadId,
-      plan: plannerDecision,
+      plan: {
+        ...plannerDecision,
+        decision: "handoff",
+        stateAfter: "handoff",
+        reason: plannerDecision.reason || choice.reason,
+      },
+      actionPlan,
       runtimeState,
       extractedFields,
+      conversation,
       inboundText,
       businessProfileId: aiConfig.businessProfileId,
       leadName: sanitizeText(chatData.contactName, 120) || null,
       leadOwnerId: sanitizeText(chatData.ownerId || chatData.assignedUserId, 160) || null,
       leadOwnerName: sanitizeText(chatData.ownerName || chatData.assignedUserName, 120) || null,
+      autonomyMode: aiConfig.autonomyMode,
+      followUpStrategy: aiConfig.commercialBrain.followUpStrategy,
+      proposalStyle: aiConfig.commercialBrain.proposalStyle,
     });
 
-    await saveAiLog({
+    const handoffTaskRecorded = executedActions.some((action) => ["handoff_to_human", "handoff_task_already_pending"].includes(action));
+    // Do not silence the assistant when neither an alert nor an internal task
+    // exists. Otherwise a failed escalation would strand the conversation.
+    if (!(await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId }))) return { decision: "skip", reason: "superseded_after_handoff_execution" };
+    const handoffComposition = composeAiResponse({
+      inboundText,
+      draftText: handoffAcknowledgement({ recovery: Boolean(liveCatalogTurn), notified: handoffNotifySuccessCount > 0,
+        taskRecorded: handoffTaskRecorded }),
+      channel: chatChannel, messageType, decision: "handoff", responseGoal: "handoff",
+      relationshipState: effectiveLeadMemory?.relationshipState || null,
+      previousOutboundText: runtimeState?.lastOutboundText || null, verifiedExecution: handoffNotifySuccessCount > 0,
+    });
+    const leadAck = handoffComposition.text;
+    const quality = scoreAltumConversationQuality({ inboundText, outboundText: leadAck, plan: plannerDecision, runtimeState });
+
+const handlerEffects: HandlerEffect[] = [];
+        handlerEffects.push({ kind: "log", input: { logDocId, data: buildAiLogData({
       logDocId,
       tenantId,
       chatId,
@@ -3730,6 +6367,7 @@ export async function handleIncomingMessage(
       outboundText: leadAck,
       toolCalls: [
         "kb_docs",
+        "offer_engine",
         "chat_state",
         "tenant_settings.ai",
         shouldUseWhatsApp ? "whatsapp_send" : isMetaConversation ? "meta_send" : "site_chat_reply",
@@ -3751,7 +6389,7 @@ export async function handleIncomingMessage(
       stateBefore: plannerDecision.stateBefore,
       stateAfter: plannerDecision.stateAfter,
       responseGoal: plannerDecision.responseGoal,
-      recommendedOffer: plannerDecision.recommendedOffer || null,
+      recommendedOffer: recommendedOfferResolved,
       objectionType: plannerDecision.objectionType || null,
       commercialTemperature: plannerDecision.commercialTemperature || null,
       llmTurnGoal: llmResult?.turnGoal || null,
@@ -3759,8 +6397,10 @@ export async function handleIncomingMessage(
       conversationLedBy: choice.ledBy,
       qualityScore: quality.score,
       qualityNotes: quality.notes,
-    });
-    await logAiUsage({
+      actionPlan,
+      responseValidationTrace: handoffComposition.receipt,
+    }) } });
+    handlerEffects.push({ kind: "usage", input: {
       tenantId,
       scope: "conversation",
       provider: effectiveProvider,
@@ -3799,7 +6439,12 @@ export async function handleIncomingMessage(
         stateBefore: plannerDecision.stateBefore,
         stateAfter: plannerDecision.stateAfter,
         responseGoal: plannerDecision.responseGoal,
-        recommendedOffer: plannerDecision.recommendedOffer || null,
+        recommendedOffer: recommendedOfferResolved,
+        offerBundlePrimary: commercialOfferBundle.primaryOffer,
+        offerBundleUpsell: commercialOfferBundle.upsellOffer,
+        offerBundleCrossSell: commercialOfferBundle.crossSellOffer,
+        offerBundlePrimaryDocId: commercialOfferBundle.primaryDocId,
+        offerBundleRationale: commercialOfferBundle.rationale,
         objectionType: plannerDecision.objectionType || null,
         commercialTemperature: plannerDecision.commercialTemperature || null,
         conversationLedBy: choice.ledBy,
@@ -3812,9 +6457,9 @@ export async function handleIncomingMessage(
         handoffNotifyFailureCount,
         executedActions,
       },
-    });
+    } });
 
-    await trackAltumAgentLearning({
+    handlerEffects.push({ kind: "learning", input: {
       tenantId,
       chatId,
       leadId,
@@ -3823,18 +6468,19 @@ export async function handleIncomingMessage(
       intent: plannerDecision.intent,
       responseGoal: plannerDecision.responseGoal,
       stateAfter: plannerDecision.stateAfter,
-      recommendedOffer: plannerDecision.recommendedOffer || null,
+      recommendedOffer: recommendedOfferResolved,
       objectionType: plannerDecision.objectionType || null,
       nextAction,
       confidence: Math.max(choice.confidence, plannerDecision.confidence || 0),
       commercialTemperature: plannerDecision.commercialTemperature || null,
       qualityScore: quality.score,
-    });
+    } });
 
     if (leadId && nextAction) {
-      await runLeadAutomations({
+      handlerEffects.push({ kind: "automation", input: {
         tenantId,
         trigger: "ai_next_action",
+        sourceMessageId: messageId,
         leadId,
         actorId: "ai_sales_agent",
         actorName: "AI Sales Agent",
@@ -3842,7 +6488,7 @@ export async function handleIncomingMessage(
         channel: chatChannel,
         messageText: inboundText,
         aiNextAction: nextAction,
-      });
+      } });
     }
     const handoffSummary = buildPersistentConversationSummary({
       llmMemorySummary: llmResult?.memorySummary || null,
@@ -3855,11 +6501,12 @@ export async function handleIncomingMessage(
       currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
       dominantObjection: plannerDecision.objectionType || leadMemory?.dominantObjection || null,
       openQuestion: leadAck,
-      recommendedOffer: plannerDecision.recommendedOffer || null,
+      recommendedOffer: recommendedOfferResolved,
       nextAction,
     });
 
-    await upsertConversationRuntimeState({
+    handlerEffects.push({ kind: "runtime", input: {
+      conversationFence,
       tenantId,
       chatId,
       leadId,
@@ -3872,21 +6519,28 @@ export async function handleIncomingMessage(
       stage: plannerDecision.stateAfter,
       intent: plannerDecision.intent,
       responseGoal: plannerDecision.responseGoal,
-      recommendedOffer: plannerDecision.recommendedOffer || null,
+      recommendedOffer: recommendedOfferResolved,
       objectionType: plannerDecision.objectionType || null,
       turnGoal: llmResult?.turnGoal || null,
       memorySummary: llmResult?.memorySummary || null,
       summary: handoffSummary,
       extractedFields,
-    });
+      sourceOccurredAtMs: relationshipOccurredAtMs,
+      sourceMessageId: messageId,
+      activeSpecialist: specialistDecision.selectedSpecialist,
+      specialistSupervisorVersion: specialistDecision.schemaVersion,
+      specialistTransferReason: specialistDecision.reason,
+      specialistDecisionKey: specialistDecision.idempotencyKey,
+    } });
 
     if (leadId) {
-      await upsertLeadMemory({
+      handlerEffects.push({ kind: "memory", input: {
         tenantId,
         leadId,
+        conversationFence,
         extractedFields,
         nextAction,
-        recommendedOffer: plannerDecision.recommendedOffer || null,
+        recommendedOffer: recommendedOfferResolved,
         dominantIntent: plannerDecision.intent,
         dominantObjection: plannerDecision.objectionType || null,
         preferredName: preferredContactName || null,
@@ -3896,15 +6550,27 @@ export async function handleIncomingMessage(
         conversationMaturity: plannerDecision.stateAfter,
         memorySummary: llmResult?.memorySummary || null,
         summary: handoffSummary,
-      });
+        inboundText,
+        sourceOccurredAtMs: relationshipOccurredAtMs,
+        sourceMessageId: messageId,
+        identityKey: relationshipIdentityKey,
+      } });
     }
 
-    return { decision: "handoff", reason: decisionReasonForQueue };
+    await prepareHandlerHandoffEffects({ tenantId, chatId, messageId, result: { decision: "handoff", reason: decisionReasonForQueue }, effects: handlerEffects,
+      delivery: { tenantId, chatId, sourceMessageId: messageId, agentName: agentDisplayName,
+        text: leadAck, authorizePause: handoffNotifySuccessCount > 0 || handoffTaskRecorded } });
+    try {
+      return (await resumeHandlerEffects({ tenantId, chatId, messageId }))!;
+    } catch (error) {
+      if (error instanceof HandoffPauseConflictError) return { decision: "skip", reason: "handoff_pause_owned_elsewhere_or_superseded" };
+      throw error;
+    }
   }
 
-  const responseText =
+  let responseText =
     chooseConversationalReply({
-      llmResponseText: llmResult?.responseText || choice.responseText || "",
+      llmResponseText: controlledReply || llmResult?.responseText || choice.responseText || "",
       previousOutboundText: runtimeState?.lastOutboundText || null,
       fallbackWriterText: makeLeadFacingReply({
         tenantAi: aiConfig,
@@ -3917,103 +6583,537 @@ export async function handleIncomingMessage(
         contactName: preferredContactName || null,
       }),
     }) || "Perfeito. Me conta so mais um ponto rapido para eu te orientar melhor.";
+  const outboundCampaignContinuation = buildOutboundCampaignContinuation({
+    inboundText,
+    responseText,
+    leadMemory,
+  });
+  const forcedCampaignContextReply = shouldForceCampaignContextReply({
+    inboundText,
+    responseText,
+    leadMemory,
+  });
+  if (forcedCampaignContextReply) {
+    responseText = buildSafeCampaignLeadReply({
+      inboundText,
+      leadMemory,
+      fallbackText: outboundCampaignContinuation || responseText,
+    });
+  } else if (outboundCampaignContinuation) {
+    responseText = outboundCampaignContinuation;
+  }
+  responseText =
+    sanitizeLeadFacingAiText({
+      text: responseText,
+      inboundText,
+      leadMemory,
+    }) || "Entendi. Me conta em uma frase o que voce quer resolver agora que eu te direciono melhor.";
+  // Nunca acrescentar uma segunda pergunta de qualificação de forma automática.
+  // Mensagens adicionais continuam restritas a situações operacionais explícitas
+  // (por exemplo, checkout ou formato de resposta), tratadas mais abaixo.
+  let secondaryResponseText: string | null = null;
+  const whatsappServiceWindowClosed = shouldUseWhatsApp && whatsappChannel && isOfficialWhatsAppProvider(whatsappChannel.provider)
+    ? isWhatsAppServiceWindowClosed(chatData.lastClientMessageAt)
+    : false;
+  const voiceReplyDecision = shouldProactivelySendVoiceReply({
+    preference: resolvedResponsePreference,
+    voiceReplyEnabled: aiConfig.voiceReplyEnabled === true,
+    voiceReplyMode: aiConfig.voiceReplyMode,
+    shouldUseWhatsApp,
+    serviceWindowClosed: whatsappServiceWindowClosed,
+    hasChannel: Boolean(whatsappChannel),
+    hasLeadPhone: Boolean(leadPhone),
+    inboundMessageType: incomingMessage.type as string | null,
+  });
+  const inboundMessageType = sanitizeText(incomingMessage.type, 40).toLowerCase();
+  const leadPrefersText = resolvedResponsePreference === "text";
+  const voiceRequestedThisTurn = !leadPrefersText && (resolvedResponsePreference === "audio" || inboundMessageType === "audio");
+  const voiceAvailableThisTurn =
+    aiConfig.voiceReplyEnabled === true &&
+    shouldUseWhatsApp &&
+    !whatsappServiceWindowClosed &&
+    Boolean(whatsappChannel) &&
+    Boolean(leadPhone);
+  const shouldSendVoiceReply =
+    !leadPrefersText && (voiceReplyDecision.shouldSend || (voiceRequestedThisTurn && voiceAvailableThisTurn));
+  const voiceReplyDecisionReason = voiceReplyDecision.shouldSend
+    ? voiceReplyDecision.reason
+    : shouldSendVoiceReply
+      ? "explicit_voice_request"
+      : voiceReplyDecision.reason;
+  const shouldAskResponseFormatNow =
+    !["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind) &&
+    !(checkoutAction.shouldSend && checkoutActionAuthorized) && !shouldSendVoiceReply && shouldOfferResponseFormatChoice({
+    chatState,
+    messageType,
+    inboundText,
+    conversation,
+  });
+  const responseFormatPrompt = shouldAskResponseFormatNow
+    ? String(messageType || "").toLowerCase() === "audio"
+      ? "Se voce preferir, eu posso te responder em audio ou em texto. Qual formato voce prefere?"
+      : "Se preferir, eu tambem posso te explicar em um audio curto. Voce prefere resposta em audio ou em texto?"
+    : "";
+  const responseFormatPromptSent = Boolean(responseFormatPrompt);
+  if (responseFormatPrompt) {
+    secondaryResponseText = secondaryResponseText
+      ? `${secondaryResponseText}\n${responseFormatPrompt}`
+      : responseFormatPrompt;
+  }
+  let finalOutboundText = secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : responseText;
+  if (looksLikeRepeatedQuestion(finalOutboundText, runtimeState?.lastOutboundText || null)) {
+    const diagnosticClose = buildDirectDiagnosticClose({
+      businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
+      primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
+      currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
+      recommendedOffer: recommendedOfferResolved,
+      nextAction,
+    });
+    if (diagnosticClose) {
+      finalOutboundText = diagnosticClose;
+      secondaryResponseText = "";
+    }
+  }
+  finalOutboundText =
+    sanitizeLeadFacingAiText({
+      text: finalOutboundText,
+      inboundText,
+      leadMemory,
+    }) || responseText;
+  if (shouldSendVoiceReply) {
+    finalOutboundText = prepareOutboundTextForAudioDelivery(finalOutboundText, inboundText);
+    secondaryResponseText = "";
+  } else if (voiceRequestedThisTurn) {
+    finalOutboundText = prepareOutboundTextForVoiceUnavailable(finalOutboundText, inboundText);
+    secondaryResponseText = "";
+  }
+  let qualityGateApplied = false;
+  let qualityGateReason = "";
+  let quality = scoreAltumConversationQuality({
+    inboundText,
+    outboundText: finalOutboundText,
+    plan: plannerDecision,
+    runtimeState,
+  });
+  const previousOutboundSimilar = isHighlySimilarOutbound(finalOutboundText, runtimeState?.lastOutboundText || null);
+  const qualityNeedsRescue =
+    quality.score < 0.58 ||
+    quality.notes.includes("vazou_jargao_interno") ||
+    quality.notes.includes("resposta_repetida") ||
+    quality.notes.includes("muito_parecida_com_a_anterior") ||
+    previousOutboundSimilar ||
+    shouldForceCampaignContextReply({
+      inboundText,
+      responseText: finalOutboundText,
+      leadMemory,
+    });
+  if (qualityNeedsRescue) {
+    const rawRescueReply = previousOutboundSimilar
+      ? buildNonRepeatingProgressReply({
+          inboundText,
+          leadMemory,
+          recommendedOffer: recommendedOfferResolved,
+          nextAction,
+        })
+      : buildQualityRescueReply({
+          inboundText,
+          finalOutboundText,
+          leadMemory,
+          businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
+          primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
+          currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
+          recommendedOffer: recommendedOfferResolved,
+          nextAction,
+        });
+    let rescueReply =
+      sanitizeLeadFacingAiText({
+        text: rawRescueReply,
+        inboundText,
+        leadMemory,
+      }) || "";
+    if (rescueReply && isHighlySimilarOutbound(rescueReply, runtimeState?.lastOutboundText || null)) {
+      const nonRepeatingOffer =
+        cleanLeadFacingCampaignText(leadMemory?.campaignOfferName, 180) ||
+        cleanLeadFacingCampaignText(recommendedOfferResolved, 180) ||
+        "essa solucao";
+      rescueReply =
+        sanitizeLeadFacingAiText({
+          text: `Vou seguir em texto e direto: o assunto aqui e ${nonRepeatingOffer}. Para eu te ajudar agora, posso mandar o exemplo pratico ou ja deixar uma conversa curta marcada para adaptar isso ao seu caso?`,
+          inboundText,
+          leadMemory,
+        }) || rescueReply;
+    }
+    if (rescueReply && normalizeComparable(rescueReply) !== normalizeComparable(finalOutboundText)) {
+      finalOutboundText = rescueReply;
+      secondaryResponseText = "";
+      qualityGateApplied = true;
+      qualityGateReason =
+        [previousOutboundSimilar ? "previous_outbound_similarity" : "", ...quality.notes]
+          .filter(Boolean)
+          .join(",") || "low_quality_or_campaign_context";
+      quality = scoreAltumConversationQuality({
+        inboundText,
+        outboundText: finalOutboundText,
+        plan: plannerDecision,
+        runtimeState,
+      });
+    }
+  }
+  const configuredRestriction = enforceCommercialOutboundRestrictions({
+    text: finalOutboundText,
+    forbiddenSalesMoves: aiConfig.commercialBrain.forbiddenSalesMoves,
+  });
+  if (configuredRestriction.blockedReasons.length) {
+    finalOutboundText = configuredRestriction.text;
+    secondaryResponseText = "";
+    qualityGateApplied = true;
+    qualityGateReason = [qualityGateReason, ...configuredRestriction.blockedReasons].filter(Boolean).join(",");
+  }
+  const openQuestionForMemory = finalOutboundText.includes("?") ? finalOutboundText : "";
   const conversationSummary = buildPersistentConversationSummary({
     llmMemorySummary: llmResult?.memorySummary || null,
     preferredName: preferredContactName || null,
     leadTone: extractedFields?.leadTone || runtimeState?.leadTone || leadMemory?.leadTone || null,
-    activeTopic: extractedFields?.activeTopic || runtimeState?.activeTopic || leadMemory?.activeTopic || null,
+    activeTopic: turnPolicy.resetCommercialTopic
+      ? null
+      : extractedFields?.activeTopic || runtimeState?.activeTopic || leadMemory?.activeTopic || null,
     conversationMaturity: plannerDecision.stateAfter,
     businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
     primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
     currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
     dominantObjection: plannerDecision.objectionType || leadMemory?.dominantObjection || null,
-    openQuestion: responseText,
-    recommendedOffer: plannerDecision.recommendedOffer || null,
+    openQuestion: openQuestionForMemory,
+    recommendedOffer: recommendedOfferResolved,
     nextAction,
   });
-  const quality = scoreAltumConversationQuality({
+  const checkoutFollowUpText = checkoutAction.shouldSend && checkoutActionAuthorized && checkoutAction.url
+    ? `Para concluir com seguranca, use o link oficial desta oferta: ${checkoutAction.url}`
+    : "";
+  let checkoutStandaloneText = "";
+  if (checkoutFollowUpText) {
+    if (shouldSendVoiceReply) checkoutStandaloneText = checkoutFollowUpText;
+    else {
+      secondaryResponseText = secondaryResponseText
+        ? `${secondaryResponseText}\n${checkoutFollowUpText}`
+        : checkoutFollowUpText;
+    }
+  }
+  const beforeTurnPolicyText = finalOutboundText;
+  finalOutboundText = enforceConversationTurnPolicy({
     inboundText,
-    outboundText: responseText,
+    outboundText: finalOutboundText,
+    messageType,
+  });
+  const relationshipPrivacyGuard = enforceRelationshipPrivacyBoundary({
+    inboundText,
+    responseText: finalOutboundText,
+  });
+  finalOutboundText = relationshipPrivacyGuard.text;
+  if (relationshipPrivacyGuard.applied) {
+    qualityGateApplied = true;
+    qualityGateReason = [qualityGateReason, `relationship_privacy:${relationshipPrivacyGuard.reason}`]
+      .filter(Boolean)
+      .join(",");
+  }
+  const answeredQuestionGuard = removeAnsweredRelationshipQuestions(
+    finalOutboundText,
+    effectiveLeadMemory?.relationshipState || null
+  );
+  finalOutboundText = answeredQuestionGuard.text;
+  if (answeredQuestionGuard.removedFactKeys.length) {
+    qualityGateApplied = true;
+    qualityGateReason = [
+      qualityGateReason,
+      `relationship_question_already_answered:${answeredQuestionGuard.removedFactKeys.join("+")}`,
+    ].filter(Boolean).join(",");
+  }
+  if (["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind)) {
+    secondaryResponseText = "";
+  }
+  if (secondaryResponseText) {
+    responseText = finalOutboundText;
+    secondaryResponseText = checkoutFollowUpText || "";
+  }
+  if (normalizeComparable(beforeTurnPolicyText) !== normalizeComparable(finalOutboundText)) {
+    qualityGateApplied = true;
+    qualityGateReason = [qualityGateReason, `turn_policy:${turnPolicy.kind}`].filter(Boolean).join(",");
+  }
+  if (liveCatalogTurn?.checkedAt && Date.now() - Date.parse(liveCatalogTurn.checkedAt) > 30_000) {
+    liveCatalogTurn = { ...liveCatalogTurn, verifiedPrice: false, verifiedInventory: false,
+      responseText: "Preciso verificar o estoque novamente antes de confirmar a disponibilidade. Posso pedir à equipe para conferir?" };
+  }
+  const responseComposition = composeAiResponse({
+    inboundText,
+    draftText: liveCatalogTurn ? liveCatalogTurn.responseText : secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : finalOutboundText,
+    channel: chatChannel,
+    messageType,
+    decision: choice.decision,
+    responseGoal: plannerDecision.responseGoal,
+    relationshipState: effectiveLeadMemory?.relationshipState || null,
+    previousOutboundText: runtimeState?.lastOutboundText || null,
+    allowUrls: checkoutActionAuthorized,
+    verifiedUrls: liveCatalogTurn?.verifiedUrls,
+    preserveLineBreaks: Boolean(liveCatalogTurn),
+    verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
+    verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
+    verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
+    verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),
+    audioDelivery: shouldSendVoiceReply,
+  });
+  finalOutboundText = responseComposition.text;
+  responseText = responseComposition.messages[0] || finalOutboundText;
+  secondaryResponseText = responseComposition.messages[1] || null;
+  if (responseComposition.receipt.status !== "accepted") {
+    qualityGateApplied = true;
+    qualityGateReason = [qualityGateReason, ...responseComposition.receipt.blockedReasons, ...responseComposition.receipt.transformations]
+      .filter(Boolean)
+      .join(",");
+  }
+  quality = scoreAltumConversationQuality({
+    inboundText,
+    outboundText: finalOutboundText,
     plan: plannerDecision,
     runtimeState,
   });
-
-  if (shouldUseWhatsApp && whatsappChannel && leadPhone) {
-    await sendMetaTextMessage({
-      channel: whatsappChannel,
-      to: leadPhone,
-      text: responseText,
-    });
-  } else if (isMetaConversation && metaChannel && metaRecipientId) {
-    await sendMetaConversationText({
-      channel: metaChannel,
-      recipientId: metaRecipientId,
-      text: responseText,
+  if (!(await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId }))) {
+    return { decision: "skip", reason: "superseded_before_send" };
+  }
+  const primaryTextToSend = secondaryResponseText ? responseText : finalOutboundText;
+  const catalogDeliveryFreshUntil = liveCatalogTurn?.checkedAt && (liveCatalogTurn.verifiedPrice || liveCatalogTurn.verifiedInventory)
+    ? new Date(Date.parse(liveCatalogTurn.checkedAt) + 30_000) : undefined;
+  if (liveCatalogTurn) {
+    await saveConversationCatalogInterest({ tenantId, chatId, leadId, messageId, turn: liveCatalogTurn,
+      allowCrmWrite: specialistExecution.allowedTools.includes("crm_write") && actionPlanAllows(actionPlan, "update_crm_context"),
     });
   }
 
-  await addMessage({
-    chatId,
-    tenantId,
-    text: responseText,
-    sender: "agent",
-    channel: chatChannel,
-    channelPhoneNumberId: whatsappChannel?.phoneNumberId,
-    senderName: "AI Sales Agent",
-  });
-
+  let sentAsTemplate = false;
+  let sentTemplateName: string | null = null;
+  let sentTemplateLanguage: string | null = null;
+  let sentTemplateParams: string[] = [];
+  let sentTemplateMetaMessageId: string | null = null;
+  let sentOutboundMessageId: string | null = null;
+  let queuedPrimaryTextMessageId: string | null = null;
   let voiceReplySent = false;
-  const shouldSendVoiceReply =
-    shouldUseWhatsApp &&
-    Boolean(whatsappChannel) &&
-    Boolean(leadPhone) &&
-    String(incomingMessage.type || "").toLowerCase() === "audio";
+  let voiceReplyError: string | null = null;
+  let voiceReplyDurationMs: number | null = null;
+  let voiceReplyDurationSource: "measured_wav" | "estimated_text" | null = null;
 
-  if (shouldSendVoiceReply && whatsappChannel && leadPhone) {
+  if (shouldUseWhatsApp && whatsappChannel && leadPhone) {
+    if (whatsappServiceWindowClosed) {
+      if (!aiConfig.whatsappTemplateFollowUpEnabled) {
+        throw new Error(
+          "Janela de 24h encerrada e follow-up automatico por template esta desativado na configuracao de IA."
+        );
+      }
+      if (!aiConfig.whatsappTemplateFollowUpName) {
+        throw new Error(
+          "Janela de 24h encerrada e nenhum template padrao foi configurado para follow-up automatico da IA."
+        );
+      }
+
+      sentTemplateName = aiConfig.whatsappTemplateFollowUpName;
+      sentTemplateLanguage = aiConfig.whatsappTemplateFollowUpLanguage || "pt_BR";
+      sentTemplateParams = resolveFollowUpTemplateParams(aiConfig.whatsappTemplateFollowUpParams, {
+        contactName: chatData.contactName,
+        contactPhone: chatData.contactPhone,
+        tenantName: tenantSettings?.name,
+      });
+      let templateMessageId: string | null = null;
+      try {
+        const templatePayload = await deliverAiConversationTemplate({
+          tenantId, chatId, sourceMessageId: messageId, agentName: agentDisplayName,
+          templateName: sentTemplateName,
+          languageCode: sentTemplateLanguage,
+          bodyParams: sentTemplateParams,
+        });
+        templateMessageId = templatePayload.externalMessageId;
+        queuedPrimaryTextMessageId = templatePayload.messageId;
+      } catch (error) {
+        if (leadId) {
+          await createAiInternalNotificationOnce({
+            tenantId,
+            chatId,
+            leadId,
+            type: "followup_template_send_failed",
+            severity: "high",
+            title: "Falha no follow-up automatico por template",
+            detail: `A IA tentou enviar o template ${sentTemplateName} (${sentTemplateLanguage}) e falhou: ${
+              error instanceof Error ? error.message : "erro desconhecido"
+            }`,
+            dedupeWindowMinutes: 240,
+          });
+        }
+        throw error;
+      }
+      sentTemplateMetaMessageId = templateMessageId;
+      sentOutboundMessageId = templateMessageId;
+      sentAsTemplate = true;
+      finalOutboundText = sentTemplateParams.length
+        ? `Template enviado: ${sentTemplateName}\nVariaveis: ${sentTemplateParams.join(" | ")}`
+        : `Template enviado: ${sentTemplateName}`;
+    } else {
+      if (shouldSendVoiceReply) {
+        try {
+          const voiceSent = await deliverAiConversationVoice({
+            text: finalOutboundText,
+            tenantId,
+            chatId,
+            voice: aiConfig.voiceReplyVoice,
+            maxChars: aiConfig.voiceReplyMaxChars,
+            sourceMessageId: messageId, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil,
+          });
+          sentOutboundMessageId = voiceSent.externalMessageId;
+          voiceReplySent = true;
+          voiceReplyDurationMs = voiceSent.durationMs;
+          voiceReplyDurationSource = voiceSent.durationSource;
+        } catch (error) {
+          // Outbox owns pending/uncertain delivery. Only verified preparation
+          // failure before any provider attempt may produce a text fallback.
+          if (!(error instanceof AiVoicePreparationError)) throw error;
+          voiceReplyError =
+            error instanceof Error ? sanitizeText(error.message, 220) : "voice_reply_send_failed";
+          finalOutboundText = `Nao consegui preparar o audio agora. Vou continuar por texto: ${prepareOutboundTextForAudioDelivery(finalOutboundText, inboundText)}`;
+          console.error("Falha ao enviar resposta em voz da IA:", error);
+          if (leadId) {
+            await createAiInternalNotificationOnce({
+              tenantId,
+              chatId,
+              leadId,
+              type: "voice_reply_send_failed",
+              severity: "high",
+              title: "Falha ao preparar resposta em audio",
+              detail: `A IA nao conseguiu preparar o audio; nenhum envio de voz foi iniciado. Motivo: ${voiceReplyError}.`,
+              dedupeWindowMinutes: 180,
+            });
+          }
+        }
+      }
+
+      if (!voiceReplySent) {
+        const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+          slot: "primary", text: shouldSendVoiceReply || voiceRequestedThisTurn ? finalOutboundText : primaryTextToSend,
+          agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
+        queuedPrimaryTextMessageId = sent.messageId;
+        sentOutboundMessageId = sent.externalMessageId;
+      }
+    }
+  } else if ((isMetaConversation && metaChannel && metaRecipientId) || chatChannel === "site_chat") {
+    const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+      slot: "primary", text: voiceRequestedThisTurn ? finalOutboundText : primaryTextToSend,
+      agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
+    queuedPrimaryTextMessageId = sent.messageId;
+    sentOutboundMessageId = sent.externalMessageId;
+  }
+
+  if ((sentAsTemplate || !voiceReplySent) && !queuedPrimaryTextMessageId) {
+    await addMessage({
+      chatId,
+      tenantId,
+      text: sentAsTemplate ? finalOutboundText : shouldSendVoiceReply || voiceRequestedThisTurn ? finalOutboundText : primaryTextToSend,
+      sender: "agent",
+      type: sentAsTemplate ? "template" : "text",
+      channel: chatChannel,
+      channelPhoneNumberId: whatsappChannel?.phoneNumberId,
+      senderName: agentDisplayName,
+      metaMessageId: sentOutboundMessageId || sentTemplateMetaMessageId,
+      templateName: sentTemplateName,
+      templateLanguage: sentTemplateLanguage,
+      templateParams: sentTemplateParams,
+    });
+  }
+
+  if (secondaryResponseText && !sentAsTemplate && !voiceReplySent) {
+    await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+      slot: "secondary", text: secondaryResponseText, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
+  }
+
+  if (checkoutStandaloneText && !sentAsTemplate && !whatsappServiceWindowClosed) {
+    await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+      slot: "checkout", text: checkoutStandaloneText, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
+  }
+
+  const mediaDoc = liveCatalogTurn ? null : selectMediaDocForLead({
+    inboundText,
+    kbDocs,
+    conversation,
+    recommendedOffer: recommendedOfferResolved,
+    commercialTemperature: plannerDecision.commercialTemperature || null,
+  });
+  let mediaAssetSent = false;
+  let mediaAssetError: string | null = null;
+  if (mediaDoc?.mediaUrl && mediaDoc.mediaType && !whatsappServiceWindowClosed) {
+    const mediaCaption =
+      sanitizeText(mediaDoc.mediaTitle, 180) ||
+      sanitizeText(mediaDoc.content, 180) ||
+      "Material relacionado ao que voce pediu.";
     try {
-      const voiceSent = await sendAltumVoiceReply({
-        channel: whatsappChannel,
-        to: leadPhone,
-        text: responseText,
-        tenantId,
-        chatId,
-      });
-
-      await addMessage({
-        chatId,
-        tenantId,
-        text: "[Resposta em audio enviada]",
-        sender: "agent",
-        type: "audio",
-        channel: chatChannel,
-        channelPhoneNumberId: whatsappChannel.phoneNumberId,
-        senderName: "AI Sales Agent",
-        mediaUrl: voiceSent.signedUrl,
-        mediaName: "Resposta em audio ALTUM",
-        mediaMimeType: voiceSent.contentType,
-        metaMessageId: voiceSent.metaMessageId,
-      });
-      voiceReplySent = true;
+      await deliverAiKnowledgeMedia({ tenantId, chatId, sourceMessageId: messageId, agentName: agentDisplayName,
+        kbDocId: mediaDoc.id, mediaUrl: mediaDoc.mediaUrl, mediaStoragePath: mediaDoc.mediaStoragePath || "",
+        mediaType: mediaDoc.mediaType, caption: mediaCaption, filename: mediaDoc.mediaTitle || mediaDoc.serviceKey || "Material enviado pela IA" });
+      mediaAssetSent = true;
     } catch (error) {
-      console.error("Falha ao enviar resposta em voz da IA:", error);
+      if (!(error instanceof AiKnowledgeMediaPreparationError)) throw error;
+      mediaAssetError = error instanceof Error ? sanitizeText(error.message, 220) : "media_send_failed";
+      console.error("Falha ao enviar midia da base pela IA:", error);
+      const mediaFailureText = "Nao consegui carregar esse material agora. Posso pedir ajuda da equipe para conferir?";
+      try {
+        await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+          slot: "asset_failure", text: mediaFailureText, agentName: agentDisplayName });
+      } catch (fallbackError) {
+        console.error("Falha ao avisar o cliente sobre a midia indisponivel:", fallbackError);
+      }
+      if (leadId) {
+        await createAiInternalNotificationOnce({
+          tenantId,
+          chatId,
+          leadId,
+          type: "ai_catalog_media_send_failed",
+          severity: "high",
+          title: "Material solicitado nao foi enviado",
+          detail: `A IA tentou enviar ${mediaDoc.mediaTitle || mediaDoc.productName || "um material do catalogo"} e falhou: ${mediaAssetError}.`,
+          dedupeWindowMinutes: 180,
+        });
+      }
     }
   }
 
+  if (responseFormatPromptSent) {
+    await writeScopedChatState(tenantId, chatId,
+        {
+          tenantId,
+          chatId,
+          responseFormatPreferenceAskedAt: FieldValue.serverTimestamp(),
+          responseFormatPreferenceAskCount: FieldValue.increment(1),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { expectedChatGeneration: chatSnap.createTime }
+      );
+  }
+
   const executedActions = await executeAltumAgentActions({
+    conversationFence,
+    pipelineStageProposal: llmResult?.pipelineStage,
     tenantId,
     chatId,
     leadId,
     plan: plannerDecision,
+    actionPlan,
     runtimeState,
     extractedFields,
+    conversation,
     inboundText,
     businessProfileId: aiConfig.businessProfileId,
     leadName: sanitizeText(chatData.contactName, 120) || null,
     leadOwnerId: sanitizeText(chatData.ownerId || chatData.assignedUserId, 160) || null,
     leadOwnerName: sanitizeText(chatData.ownerName || chatData.assignedUserName, 120) || null,
+    autonomyMode: aiConfig.autonomyMode,
+    followUpStrategy: aiConfig.commercialBrain.followUpStrategy,
+    proposalStyle: aiConfig.commercialBrain.proposalStyle,
   });
 
-  await saveAiLog({
+const handlerEffects: HandlerEffect[] = [];
+      handlerEffects.push({ kind: "log", input: { logDocId, data: buildAiLogData({
     logDocId,
       tenantId,
       chatId,
@@ -4022,19 +7122,43 @@ export async function handleIncomingMessage(
       decision: choice.decision,
     reason: choice.reason,
     inboundText,
-    outboundText: responseText,
+    outboundText: finalOutboundText,
     toolCalls: [
       "kb_docs",
+      "offer_engine",
       "chat_state",
       "tenant_settings.ai",
       shouldUseWhatsApp ? "whatsapp_send" : isMetaConversation ? "meta_send" : "site_chat_reply",
+      ...(checkoutAction.shouldSend && checkoutActionAuthorized ? ["catalog_checkout"] : []),
+      ...(checkoutAction.shouldSend && !checkoutActionAuthorized ? ["catalog_checkout_approval_required"] : []),
+      ...(messageType.toLowerCase() === "image" ? ["catalog_visual_match"] : []),
       ...providerFallbackToolCalls,
     ],
     confidence: choice.confidence,
     matchedKbDocIds: kbDocs.slice(0, 5).map((doc) => doc.id),
+    groundingSources: [
+      ...kbDocs.slice(0, 5).map((doc) => ({
+        kind: doc.type === "catalog" ? ("catalog" as const) : ("knowledge" as const),
+        id: doc.id,
+        label:
+          sanitizeText(doc.productName || doc.mediaTitle, 100) ||
+          sanitizeText(doc.content, 100) ||
+          (doc.type === "catalog" ? "Item do catalogo" : "Documento da base"),
+        detail: `${doc.type} · relevancia ${Number(doc.score || 0).toFixed(2)}`,
+      })),
+      ...(cleanLeadFacingCampaignText(leadMemory?.campaignOfferName, 160)
+        ? [{
+            kind: "campaign" as const,
+            id: sanitizeText(leadMemory?.attributionCampaignId || leadMemory?.lastOutboundCampaignId, 160) || "campaign_context",
+            label: cleanLeadFacingCampaignText(leadMemory?.campaignOfferName, 160),
+            detail: "Contexto da campanha que originou a conversa",
+          }]
+        : []),
+    ],
     extractedFields,
     nextAction,
     latencyMs: Date.now() - startedAt,
+    inboundToStartLatencyMs,
     provider: effectiveProvider,
     model: effectiveModel,
     tier: aiConfig.tier,
@@ -4045,7 +7169,7 @@ export async function handleIncomingMessage(
     stateBefore: plannerDecision.stateBefore,
     stateAfter: plannerDecision.stateAfter,
     responseGoal: plannerDecision.responseGoal,
-    recommendedOffer: plannerDecision.recommendedOffer || null,
+    recommendedOffer: recommendedOfferResolved,
     objectionType: plannerDecision.objectionType || null,
     commercialTemperature: plannerDecision.commercialTemperature || null,
     llmTurnGoal: llmResult?.turnGoal || null,
@@ -4053,8 +7177,23 @@ export async function handleIncomingMessage(
     conversationLedBy: choice.ledBy,
     qualityScore: quality.score,
     qualityNotes: quality.notes,
-  });
-  await logAiUsage({
+    qualityGateApplied,
+    qualityGateReason,
+    tenantContextFingerprint: tenantContext.fingerprint,
+    tenantContextDiagnostics: tenantContext.diagnostics,
+    relationshipTrace,
+    specialistTrace,
+    actionPlan,
+    responseValidationTrace: responseComposition.receipt,
+    rollout: {
+      mode: aiConfig.rollout.mode,
+      percent: aiConfig.rollout.rolloutPercent,
+      bucket: rolloutDecision.bucket,
+      agentVersion: rolloutDecision.assignedVersion,
+      reason: rolloutDecision.reason,
+    },
+  }) } });
+  handlerEffects.push({ kind: "usage", input: {
     tenantId,
     scope: "conversation",
     provider: effectiveProvider,
@@ -4093,18 +7232,57 @@ export async function handleIncomingMessage(
       stateBefore: plannerDecision.stateBefore,
       stateAfter: plannerDecision.stateAfter,
       responseGoal: plannerDecision.responseGoal,
-      recommendedOffer: plannerDecision.recommendedOffer || null,
+      recommendedOffer: recommendedOfferResolved,
+      offerBundlePrimary: commercialOfferBundle.primaryOffer,
+      offerBundleUpsell: commercialOfferBundle.upsellOffer,
+      offerBundleCrossSell: commercialOfferBundle.crossSellOffer,
+      offerBundlePrimaryDocId: commercialOfferBundle.primaryDocId,
+      offerBundleRationale: commercialOfferBundle.rationale,
+      checkoutActionReason: checkoutAction.reason,
+      checkoutLinkSent: checkoutAction.shouldSend && checkoutActionAuthorized,
+      checkoutApprovalRequired: checkoutAction.shouldSend && !checkoutActionAuthorized,
+      visualCatalogMatchStatus: visualCatalogDecision.status,
+      visualCatalogTopConfidence: visualCatalogDecision.topConfidence,
+      visualCatalogMatchIds: visualCatalogDecision.matches.map((item) => item.id),
       objectionType: plannerDecision.objectionType || null,
       commercialTemperature: plannerDecision.commercialTemperature || null,
       conversationLedBy: choice.ledBy,
       qualityScore: quality.score,
       qualityNotes: quality.notes,
+      qualityGateApplied,
+      qualityGateReason,
+      tenantContextFingerprint: tenantContext.fingerprint,
+      tenantContextDiagnostics: tenantContext.diagnostics,
+      relationshipTrace,
+      specialistTrace,
+      rollout: {
+        mode: aiConfig.rollout.mode,
+        percent: aiConfig.rollout.rolloutPercent,
+        bucket: rolloutDecision.bucket,
+        agentVersion: rolloutDecision.assignedVersion,
+        reason: rolloutDecision.reason,
+      },
+      secondaryResponseSent: Boolean(secondaryResponseText),
+      secondaryResponseText: secondaryResponseText || null,
       executedActions,
+      mediaAssetSent,
+      mediaAssetError,
       voiceReplySent,
+      voiceReplyError,
+      voiceReplyDecisionReason,
+      voiceRequestedThisTurn,
+      voiceAvailableThisTurn,
+      voiceReplyMode: aiConfig.voiceReplyMode,
+      voiceReplyMaxChars: aiConfig.voiceReplyMaxChars,
+      voiceReplyDurationMs,
+      voiceReplyDurationSource,
+      responseFormatPreference: resolvedResponsePreference || null,
+      inferredResponsePreferenceReason: inferredResponsePreference.reason,
+      responseFormatPromptSent,
     },
-  });
+  } });
 
-  await trackAltumAgentLearning({
+  handlerEffects.push({ kind: "learning", input: {
     tenantId,
     chatId,
     leadId,
@@ -4113,18 +7291,19 @@ export async function handleIncomingMessage(
     intent: plannerDecision.intent,
     responseGoal: plannerDecision.responseGoal,
     stateAfter: plannerDecision.stateAfter,
-    recommendedOffer: plannerDecision.recommendedOffer || null,
+    recommendedOffer: recommendedOfferResolved,
     objectionType: plannerDecision.objectionType || null,
     nextAction,
     confidence: choice.confidence,
     commercialTemperature: plannerDecision.commercialTemperature || null,
     qualityScore: quality.score,
-  });
+  } });
 
   if (leadId && nextAction) {
-    await runLeadAutomations({
+    handlerEffects.push({ kind: "automation", input: {
       tenantId,
       trigger: "ai_next_action",
+      sourceMessageId: messageId,
       leadId,
       actorId: "ai_sales_agent",
       actorName: "AI Sales Agent",
@@ -4132,15 +7311,16 @@ export async function handleIncomingMessage(
       channel: chatChannel,
       messageText: inboundText,
       aiNextAction: nextAction,
-    });
+    } });
   }
 
-  await upsertConversationRuntimeState({
+  handlerEffects.push({ kind: "runtime", input: {
+    conversationFence,
     tenantId,
     chatId,
     leadId,
     inboundText,
-    outboundText: responseText,
+    outboundText: finalOutboundText,
     decision: choice.decision,
     reason: choice.reason,
     confidence: choice.confidence,
@@ -4148,34 +7328,46 @@ export async function handleIncomingMessage(
     stage: plannerDecision.stateAfter,
     intent: plannerDecision.intent,
     responseGoal: plannerDecision.responseGoal,
-    recommendedOffer: plannerDecision.recommendedOffer || null,
+    recommendedOffer: recommendedOfferResolved,
     objectionType: plannerDecision.objectionType || null,
     turnGoal: llmResult?.turnGoal || null,
     memorySummary: llmResult?.memorySummary || null,
     summary: conversationSummary,
     extractedFields,
-  });
+    sourceOccurredAtMs: relationshipOccurredAtMs,
+    sourceMessageId: messageId,
+    activeSpecialist: specialistDecision.selectedSpecialist,
+    specialistSupervisorVersion: specialistDecision.schemaVersion,
+    specialistTransferReason: specialistDecision.reason,
+    specialistDecisionKey: specialistDecision.idempotencyKey,
+  } });
 
   if (leadId) {
-    await upsertLeadMemory({
+    handlerEffects.push({ kind: "memory", input: {
       tenantId,
       leadId,
+      conversationFence,
       extractedFields,
       nextAction,
-      recommendedOffer: plannerDecision.recommendedOffer || null,
+      recommendedOffer: recommendedOfferResolved,
       dominantIntent: plannerDecision.intent,
       dominantObjection: plannerDecision.objectionType || null,
       preferredName: preferredContactName || null,
       leadTone: extractedFields?.leadTone || runtimeState?.leadTone || null,
       activeTopic: extractedFields?.activeTopic || runtimeState?.activeTopic || null,
-      openQuestion: responseText,
+      openQuestion: openQuestionForMemory,
       conversationMaturity: plannerDecision.stateAfter,
       memorySummary: llmResult?.memorySummary || null,
       summary: conversationSummary,
-    });
+      inboundText,
+      sourceOccurredAtMs: relationshipOccurredAtMs,
+      sourceMessageId: messageId,
+      identityKey: relationshipIdentityKey,
+    } });
   }
 
-  return {
+await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: choice.decision, reason: decisionReasonForQueue }, effects: handlerEffects });
+      return {
     decision: choice.decision,
     reason: decisionReasonForQueue,
   };

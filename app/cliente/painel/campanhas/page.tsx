@@ -1,38 +1,35 @@
-﻿"use client";
+"use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, Megaphone, Play, Plus, Save, Send, Trash2 } from "lucide-react";
+import {
+  FileInput,
+  Instagram,
+  Loader2,
+  MessageCircle,
+  Plug,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
-  CardTitle,
+  ClientActionButton,
   EmptyState,
-  MetricCard,
+  PageHeader,
   PanelCard,
   SectionHeader,
+  StatStrip,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
-import {
-  getBusinessProfile,
-  getBusinessProfilePipelineStages,
-  getBusinessProfilePlaybookPreset,
-  type BusinessProfileId,
-} from "@/lib/business-profiles";
+
+type CampaignStatus = "draft" | "active" | "paused";
 
 type Campaign = {
   id: string;
   name: string;
-  status: "draft" | "active" | "paused";
+  status: CampaignStatus;
   channel: "whatsapp";
-  messageTemplate: string;
-  maxRecipients: number;
-  filters: {
-    stageIds: string[];
-    ownerIds: string[];
-    sources: string[];
-    tags: string[];
-    heat: string[];
-  };
   lastRunAt?: string | null;
   lastRunSummary?: {
     sent: number;
@@ -41,8 +38,6 @@ type Campaign = {
     totalMatched: number;
   } | null;
 };
-
-type CampaignEditorState = Omit<Campaign, "channel" | "lastRunAt" | "lastRunSummary">;
 
 type RunItem = {
   id: string;
@@ -57,97 +52,113 @@ type RunItem = {
   };
 };
 
-type TenantSettingsResponse = {
-  settings?: {
-    businessProfileId?: BusinessProfileId | string;
+type PaidCampaign = {
+  key: string;
+  label: string;
+  source?: string | null;
+  lastTouchLeads: number;
+  qualifiedLeads: number;
+  wonLeads: number;
+  meetings: number;
+  spend: number;
+  cpl: number;
+  costPerSale: number;
+};
+
+type MetricsSummary = {
+  traffic?: {
+    spend: number;
+    leads: number;
+    cpl: number;
+  };
+  commercialAttribution?: {
+    byCampaign?: PaidCampaign[];
   };
 };
 
-function emptyCampaign(): CampaignEditorState {
-  return {
-    id: "",
-    name: "",
-    status: "draft",
-    messageTemplate:
-      "Oi {nome}, aqui Ã© da ALTUM. Vi que vocÃª demonstrou interesse e queria entender se ainda faz sentido conversar por aqui.",
-    maxRecipients: 50,
-    filters: {
-      stageIds: [] as string[],
-      ownerIds: [] as string[],
-      sources: [] as string[],
-      tags: [] as string[],
-      heat: [] as string[],
-    },
+type ConversionHealthResponse = {
+  summary?: {
+    total: number;
+    ready: number;
+    failedRecent: number;
+    processedRecent: number;
   };
+};
+
+type CaptureFormsPayload = {
+  forms?: Array<{
+    id: string;
+    name: string;
+    status?: string;
+    submissionsCount?: number;
+  }>;
+};
+
+function money(value?: number | null) {
+  return Number(value || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
 function formatDate(value?: string | null) {
-  if (!value) return "--";
-  return new Date(value).toLocaleString("pt-BR");
-}
-
-function listValue(value: string[]) {
-  return value.join(", ");
-}
-
-function parseList(value: string) {
-  return Array.from(new Set(value.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean)));
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 export default function ClienteCampanhasPage() {
   const { tenant, hasCapability } = useClienteTenant();
   const canManage = hasCapability("manage_automations");
+  const canSyncCampaigns = hasCapability("manage_channels") || hasCapability("manage_automations");
+
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [dispatching, setDispatching] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [syncingCampaigns, setSyncingCampaigns] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [items, setItems] = useState<Campaign[]>([]);
   const [runs, setRuns] = useState<RunItem[]>([]);
-  const [users, setUsers] = useState<Array<{ userId?: string; name?: string }>>([]);
-  const [businessProfileId, setBusinessProfileId] = useState<BusinessProfileId>("generic");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [state, setState] = useState<CampaignEditorState>(emptyCampaign());
-  const businessProfile = useMemo(() => getBusinessProfile(businessProfileId), [businessProfileId]);
-  const playbookPreset = useMemo(() => getBusinessProfilePlaybookPreset(businessProfileId), [businessProfileId]);
-  const pipelineStages = useMemo(() => getBusinessProfilePipelineStages(businessProfileId), [businessProfileId]);
+  const [metrics, setMetrics] = useState<MetricsSummary | null>(null);
+  const [conversionHealth, setConversionHealth] = useState<ConversionHealthResponse | null>(null);
+  const [formsPayload, setFormsPayload] = useState<CaptureFormsPayload | null>(null);
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
     setLoading(true);
     setError(null);
     try {
-      const [campaignsRes, usersRes, settingsRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/outbound-campaigns`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/users`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
-      ]);
+      const campaignsRes = await authedFetch(`/api/tenant/${tenant.tenantId}/outbound-campaigns`);
       const campaignsPayload = (await campaignsRes.json()) as {
         items?: Campaign[];
         runs?: RunItem[];
         error?: string;
       };
-      const usersPayload = (await usersRes.json()) as {
-        items?: Array<{ userId?: string; name?: string }>;
-      };
-      const settingsPayload = (await settingsRes.json()) as TenantSettingsResponse;
-
       if (!campaignsRes.ok) {
-        setError(campaignsPayload.error || "Falha ao carregar campanhas outbound.");
+        setError(campaignsPayload.error || "Falha ao carregar campanhas.");
         setItems([]);
         setRuns([]);
         return;
       }
-
-      const nextItems = campaignsPayload.items || [];
-      setItems(nextItems);
+      setItems(campaignsPayload.items || []);
       setRuns(campaignsPayload.runs || []);
-      setUsers((usersPayload.items || []).filter((item) => item.userId));
-      setBusinessProfileId((settingsPayload.settings?.businessProfileId as BusinessProfileId) || "generic");
-      setSelectedId((current) => (current && nextItems.some((item) => item.id === current) ? current : nextItems[0]?.id || null));
+
+      void Promise.all([
+        authedFetch(`/api/tenant/${tenant.tenantId}/metrics-summary?rangeDays=30`),
+        authedFetch(`/api/tenant/${tenant.tenantId}/capture/forms`),
+        authedFetch(`/api/tenant/${tenant.tenantId}/campaigns/conversions/health`),
+      ])
+        .then(async ([metricsRes, formsRes, healthRes]) => {
+          const [metricsData, formsData, healthData] = await Promise.all([
+            metricsRes.json().catch(() => null) as Promise<MetricsSummary | null>,
+            formsRes.json().catch(() => null) as Promise<CaptureFormsPayload | null>,
+            healthRes.json().catch(() => null) as Promise<ConversionHealthResponse | null>,
+          ]);
+          if (metricsRes.ok) setMetrics(metricsData);
+          if (formsRes.ok) setFormsPayload(formsData);
+          if (healthRes.ok) setConversionHealth(healthData);
+        })
+        .catch(() => undefined);
     } catch {
-      setError("Falha ao carregar campanhas outbound.");
+      setError("Falha ao carregar campanhas.");
     } finally {
       setLoading(false);
     }
@@ -157,495 +168,332 @@ export default function ClienteCampanhasPage() {
     void loadData();
   }, [loadData]);
 
-  const selected = useMemo(() => items.find((item) => item.id === selectedId) || null, [items, selectedId]);
+  const paidCampaigns = useMemo(
+    () => metrics?.commercialAttribution?.byCampaign || [],
+    [metrics?.commercialAttribution?.byCampaign]
+  );
+  const paidSales = useMemo(
+    () => paidCampaigns.reduce((sum, item) => sum + Number(item.wonLeads || 0), 0),
+    [paidCampaigns]
+  );
+  const sentMessages = useMemo(
+    () => items.reduce((sum, item) => sum + Number(item.lastRunSummary?.sent || 0), 0),
+    [items]
+  );
+  const activeForms = useMemo(
+    () => formsPayload?.forms?.filter((f) => f.status === "active").length || 0,
+    [formsPayload?.forms]
+  );
+  const formSubmissions = useMemo(
+    () => formsPayload?.forms?.reduce((sum, f) => sum + Number(f.submissionsCount || 0), 0) || 0,
+    [formsPayload?.forms]
+  );
 
-  useEffect(() => {
-    if (!selected) {
-      setState(emptyCampaign());
-      return;
-    }
-    setState({
-      id: selected.id,
-      name: selected.name,
-      status: selected.status,
-      messageTemplate: selected.messageTemplate,
-      maxRecipients: selected.maxRecipients,
-      filters: selected.filters,
-    });
-  }, [selected]);
-
-  const summary = useMemo(() => {
-    const sent = items.reduce((sum, item) => sum + Number(item.lastRunSummary?.sent || 0), 0);
-    const active = items.filter((item) => item.status === "active").length;
-    return {
-      total: items.length,
-      active,
-      sent,
-      runs: runs.length,
-    };
-  }, [items, runs]);
-
-  function handleCreate() {
-    if (!canManage) return;
-    setSelectedId(null);
-    setState({
-      ...emptyCampaign(),
-      name: `Campanha ${items.length + 1}`,
-      filters: {
-        stageIds: pipelineStages.slice(0, 2).map((item) => item.id),
-        ownerIds: [],
-        sources: [],
-        tags: [],
-        heat: [],
-      },
-    });
-    setNotice(null);
-    setError(null);
-  }
-
-  function applyBusinessCampaignPreset() {
-    const conversation = playbookPreset.scripts[0];
-    const offer = playbookPreset.offers[0];
-
-    setState((current) => ({
-      ...current,
-      name: current.name || `Outbound ${businessProfile.label}`,
-      messageTemplate:
-        conversation?.script ||
-        current.messageTemplate,
-      filters: {
-        ...current.filters,
-        stageIds: current.filters.stageIds.length > 0 ? current.filters.stageIds : pipelineStages.slice(0, 2).map((item) => item.id),
-        tags: current.filters.tags.length > 0 ? current.filters.tags : businessProfile.crm.suggestedTags.slice(0, 2).map((item) => item.toLowerCase()),
-      },
-    }));
-    setNotice(`Preset outbound do modo ${businessProfile.label} aplicado.${offer ? ` Oferta foco: ${offer.title}.` : ""}`);
-    setError(null);
-  }
-
-  async function handleSave() {
-    if (!tenant?.tenantId || !canManage) return;
-    setSaving(true);
+  async function handleSyncPaidCampaigns() {
+    if (!tenant?.tenantId || !canSyncCampaigns) return;
+    setSyncingCampaigns(true);
     setError(null);
     setNotice(null);
     try {
-      const body = {
-        name: state.name,
-        status: state.status,
-        messageTemplate: state.messageTemplate,
-        maxRecipients: state.maxRecipients,
-        filters: state.filters,
-      };
-      const isEditing = Boolean(state.id);
-      const path = isEditing
-        ? `/api/tenant/${tenant.tenantId}/outbound-campaigns/${state.id}`
-        : `/api/tenant/${tenant.tenantId}/outbound-campaigns`;
-      const method = isEditing ? "PATCH" : "POST";
-      const res = await authedFetch(path, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const payload = (await res.json()) as { error?: string; campaignId?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao salvar campanha.");
-        return;
-      }
-      await loadData();
-      if (!isEditing && payload.campaignId) setSelectedId(payload.campaignId);
-      setNotice(isEditing ? "Campanha atualizada." : "Campanha criada.");
-    } catch {
-      setError("Falha ao salvar campanha.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleDispatch() {
-    if (!tenant?.tenantId || !state.id || !canManage) return;
-    setDispatching(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/outbound-campaigns/${state.id}/dispatch`, {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/campaigns/sync`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days: 30 }),
       });
-      const payload = (await res.json()) as {
-        error?: string;
-        summary?: { sent: number; skipped: number; failed: number; totalMatched: number };
-      };
+      const payload = (await res.json().catch(() => ({}))) as { error?: string; synced?: number };
       if (!res.ok) {
-        setError(payload.error || "Falha ao disparar campanha.");
+        setError(payload.error || "Falha ao sincronizar anúncios.");
         return;
       }
       await loadData();
-      setNotice(
-        `Campanha enviada: ${payload.summary?.sent || 0} disparos, ${payload.summary?.skipped || 0} pulados, ${payload.summary?.failed || 0} falhas.`
-      );
+      setNotice(`Anúncios sincronizados (${payload.synced || 0} fonte(s) revisadas).`);
     } catch {
-      setError("Falha ao disparar campanha.");
+      setError("Falha ao sincronizar anúncios.");
     } finally {
-      setDispatching(false);
+      setSyncingCampaigns(false);
     }
   }
 
-  async function handleDelete() {
-    if (!tenant?.tenantId || !state.id || !canManage) return;
-    setDeleting(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/outbound-campaigns/${state.id}`, {
-        method: "DELETE",
-      });
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao remover campanha.");
-        return;
-      }
-      await loadData();
-      setSelectedId(null);
-      setState(emptyCampaign());
-      setNotice("Campanha removida.");
-    } catch {
-      setError("Falha ao remover campanha.");
-    } finally {
-      setDeleting(false);
-    }
-  }
-
-  if (loading) {
-    return (
-      <div className="flex min-h-[45vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-accent)]" />
-      </div>
-    );
-  }
+  const pixelReady = (conversionHealth?.summary?.ready || 0) > 0;
 
   return (
     <div className="space-y-4">
-      <SectionHeader
-        title="Campanhas outbound"
-        subtitle="Disparos segmentados por tenant para reativacao, follow-up comercial e outreach no WhatsApp."
-        action={<StateBadge label="WhatsApp outbound" tone="info" />}
-      />
-
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard label="Campanhas" value={String(summary.total)} icon={Megaphone} trend="playbooks salvos" />
-        <MetricCard label="Ativas" value={String(summary.active)} icon={Play} trend="prontas para disparo" />
-        <MetricCard label="Envios" value={String(summary.sent)} icon={Send} trend="ultimo acumulado registrado" />
-        <MetricCard label="Runs" value={String(summary.runs)} icon={Save} trend="historico operacional" />
-      </section>
-
-      <section className="grid gap-4 xl:grid-cols-[0.95fr_1.05fr]">
-        <PanelCard className="p-5">
-          <div className="flex items-start justify-between gap-3">
-            <CardTitle title={`Modo do negocio: ${businessProfile.label}`} subtitle="Contexto vertical usado para segmentaÃ§Ã£o e copy de outbound." />
-            <StateBadge label={businessProfile.id} tone="info" />
-          </div>
-          <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-            <p className="text-sm text-[var(--cliente-card-text-muted)]">{businessProfile.description}</p>
-            <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Movimento comercial: {businessProfile.commercialMotion}</p>
-            <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">Stages naturais: {pipelineStages.map((item) => item.id).join(", ")}</p>
-          </div>
-        </PanelCard>
-
-        <PanelCard className="p-5">
-          <CardTitle title="Preset outbound do modo" subtitle="Base rÃ¡pida de copy e segmentaÃ§Ã£o para campanhas mais coerentes." />
-          <div className="mt-4 grid gap-3 md:grid-cols-2">
-            <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-              <p className="text-sm font-semibold text-white">CenÃ¡rio sugerido</p>
-              <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{playbookPreset.scripts[0]?.situation || "Sem cena sugerida."}</p>
-              <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">{playbookPreset.scripts[0]?.goal || ""}</p>
-            </div>
-            <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-              <p className="text-sm font-semibold text-white">Oferta em foco</p>
-              <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{playbookPreset.offers[0]?.title || "Sem oferta sugerida."}</p>
-              <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">{playbookPreset.offers[0]?.targetProfile || ""}</p>
-            </div>
-          </div>
-          {canManage ? (
-            <div className="mt-4">
-              <button
+      <PageHeader
+        eyebrow="Campanhas"
+        title="Aquisição, anúncios e disparos"
+        subtitle="Acompanhe anúncios pagos, páginas de captura e disparos ativos de WhatsApp em uma única mesa."
+        badge={
+          <StateBadge
+            label={pixelReady ? "Conversões conectadas" : "Sem pixel ativo"}
+            tone={pixelReady ? "success" : "neutral"}
+          />
+        }
+        actions={
+          <>
+            {canSyncCampaigns ? (
+              <ClientActionButton
                 type="button"
-                onClick={applyBusinessCampaignPreset}
-                className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-accent)] transition hover:brightness-95"
+                variant="secondary"
+                disabled={syncingCampaigns}
+                onClick={() => void handleSyncPaidCampaigns()}
               >
-                <Megaphone className="h-3.5 w-3.5" />
-                Aplicar preset do modo
-              </button>
-            </div>
-          ) : null}
-        </PanelCard>
-      </section>
+                <RefreshCw className={syncingCampaigns ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
+                Sincronizar anúncios
+              </ClientActionButton>
+            ) : null}
 
-      <section className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
-        <PanelCard className="p-4">
-          <div className="flex items-center justify-between gap-3">
-            <CardTitle title="Campanhas" subtitle={`${items.length} registradas`} />
             {canManage ? (
-              <button
-                type="button"
-                onClick={handleCreate}
-                className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
+              <Link
+                href="/cliente/painel/disparos"
+                data-v4-solid=""
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--cliente-primary)] px-3 text-[12.5px] font-medium text-white transition hover:brightness-95"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Nova
-              </button>
+                Novo disparo WhatsApp
+              </Link>
             ) : null}
+          </>
+        }
+      />
+
+      <StatStrip
+        items={[
+          {
+            label: "Investimento (30d)",
+            value: money(metrics?.traffic?.spend || 0),
+            detail: metrics?.traffic?.cpl ? `CPL ${money(metrics.traffic.cpl)}` : undefined,
+            tone: "info",
+          },
+          {
+            label: "Leads de anúncios",
+            value: String(metrics?.traffic?.leads || 0),
+            tone: "success",
+          },
+          {
+            label: "Vendas das campanhas",
+            value: String(paidSales),
+            tone: paidSales > 0 ? "success" : "neutral",
+          },
+          {
+            label: "Envios WhatsApp",
+            value: String(sentMessages),
+            detail: `${items.length} campanha(s)`,
+          },
+          {
+            label: "Formulários ativos",
+            value: String(activeForms),
+            detail: `${formSubmissions} entradas`,
+          },
+        ]}
+      />
+
+      {error ? (
+        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+          {error}
+        </div>
+      ) : null}
+
+      {notice ? (
+        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-success)_28%,var(--cliente-border))] bg-[var(--cliente-success-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+          {notice}
+        </div>
+      ) : null}
+
+      {/* Frentes rápidas de operação de aquisição */}
+      <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+        <Link
+          href="/cliente/painel/disparos"
+          className="flex items-center justify-between rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5 transition hover:border-[var(--cliente-border-strong)]"
+        >
+          <div className="flex items-center gap-2.5">
+            <MessageCircle className="h-4 w-4 text-[var(--cliente-success)]" />
+            <div>
+              <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Disparos WhatsApp</p>
+              <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Reativar base e ofertas</p>
+            </div>
           </div>
-          <div className="mt-4 space-y-2">
-            {items.length === 0 ? (
-              <EmptyState title="Nenhuma campanha criada" description="Monte playbooks de outreach, reativacao e follow-up comercial." />
-            ) : (
-              items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSelectedId(item.id)}
-                  className={`w-full rounded-2xl border px-3 py-3 text-left transition ${
-                    selectedId === item.id
-                      ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)]"
-                      : "border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] hover:bg-[var(--cliente-surface-muted)]"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">{item.name}</p>
-                      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{item.maxRecipients} destinatarios maximos</p>
-                    </div>
-                    <StateBadge label={item.status} tone={item.status === "active" ? "success" : item.status === "paused" ? "warning" : "neutral"} />
-                  </div>
-                  <p className="mt-3 text-xs text-[var(--cliente-card-text-soft)]">{formatDate(item.lastRunAt)}</p>
-                </button>
-              ))
-            )}
+          <StateBadge label={String(items.length)} tone="success" />
+        </Link>
+
+        <Link
+          href="/cliente/painel/captacao"
+          className="flex items-center justify-between rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5 transition hover:border-[var(--cliente-border-strong)]"
+        >
+          <div className="flex items-center gap-2.5">
+            <FileInput className="h-4 w-4 text-[var(--cliente-primary)]" />
+            <div>
+              <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Formulários & Links</p>
+              <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Páginas de captura de leads</p>
+            </div>
           </div>
+          <StateBadge label={String(activeForms)} tone="info" />
+        </Link>
+
+        <Link
+          href="/cliente/painel/automacao-instagram"
+          className="flex items-center justify-between rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5 transition hover:border-[var(--cliente-border-strong)]"
+        >
+          <div className="flex items-center gap-2.5">
+            <Instagram className="h-4 w-4 text-[var(--cliente-ai)]" />
+            <div>
+              <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Automação Instagram</p>
+              <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Comentários e DMs automáticas</p>
+            </div>
+          </div>
+          <StateBadge label="Social" tone="ai" />
+        </Link>
+
+        <Link
+          href="/cliente/painel/configuracoes/integracoes"
+          className="flex items-center justify-between rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5 transition hover:border-[var(--cliente-border-strong)]"
+        >
+          <div className="flex items-center gap-2.5">
+            <Plug className="h-4 w-4 text-[var(--cliente-card-text-muted)]" />
+            <div>
+              <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Meta & Google Ads</p>
+              <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Conectar contas de anúncio</p>
+            </div>
+          </div>
+          <StateBadge label={pixelReady ? "Ativo" : "Conectar"} tone={pixelReady ? "success" : "warning"} />
+        </Link>
+      </div>
+
+      {loading ? (
+        <PanelCard className="flex items-center justify-center py-12">
+          <Loader2 className="h-5 w-5 animate-spin text-[var(--cliente-primary)]" />
         </PanelCard>
-
-        <div className="space-y-4">
-          <PanelCard className="p-5">
-            <div className="flex items-start justify-between gap-3">
-              <CardTitle title={state.id ? "Editor de campanha" : "Nova campanha"} subtitle="Segmentacao, mensagem e disparo por tenant." />
-              <StateBadge label={canManage ? "editavel" : "somente leitura"} tone={canManage ? "info" : "neutral"} />
+      ) : (
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          {/* Tabela de Campanhas Pagas e UTMs */}
+          <PanelCard className="overflow-hidden p-0">
+            <div className="border-b border-[var(--cliente-border)] p-4">
+              <SectionHeader
+                eyebrow="Mídia paga & UTMs"
+                title="Retorno por campanha (30 dias)"
+                subtitle="Investimento cruzado com leads qualificados e vendas fechadas no CRM."
+              />
             </div>
 
-            <div className="mt-4 grid gap-3 md:grid-cols-2">
-              <Field label="Nome" value={state.name} onChange={(value) => setState((current) => ({ ...current, name: value }))} placeholder="Reativacao leads quentes" disabled={!canManage} />
-              <Field
-                label="Maximo de destinatarios"
-                value={String(state.maxRecipients)}
-                onChange={(value) => setState((current) => ({ ...current, maxRecipients: Math.max(1, Math.min(500, Number(value || 1) || 1)) }))}
-                placeholder="50"
-                disabled={!canManage}
-              />
-              <SelectField
-                label="Status"
-                value={state.status}
-                options={[
-                  { value: "draft", label: "draft" },
-                  { value: "active", label: "active" },
-                  { value: "paused", label: "paused" },
-                ]}
-                onChange={(value) => setState((current) => ({ ...current, status: value as Campaign["status"] }))}
-                disabled={!canManage}
-              />
-              <SelectField
-                label="Heat"
-                value={state.filters.heat[0] || ""}
-                options={[
-                  { value: "", label: "qualquer temperatura" },
-                  { value: "cold", label: "cold" },
-                  { value: "warm", label: "warm" },
-                  { value: "hot", label: "hot" },
-                ]}
-                onChange={(value) =>
-                  setState((current) => ({
-                    ...current,
-                    filters: { ...current.filters, heat: value ? [value] : [] },
-                  }))
-                }
-                disabled={!canManage}
-              />
-              <Field
-                label="Stages alvo"
-                value={listValue(state.filters.stageIds)}
-                onChange={(value) => setState((current) => ({ ...current, filters: { ...current.filters, stageIds: parseList(value) } }))}
-                placeholder={pipelineStages.map((item) => item.id).slice(0, 3).join(", ")}
-                disabled={!canManage}
-              />
-              <Field
-                label="Origens"
-                value={listValue(state.filters.sources)}
-                onChange={(value) => setState((current) => ({ ...current, filters: { ...current.filters, sources: parseList(value) } }))}
-                placeholder="meta_ads, google_ads, lp_clinica"
-                disabled={!canManage}
-              />
-              <Field
-                label="Tags"
-                value={listValue(state.filters.tags)}
-                onChange={(value) => setState((current) => ({ ...current, filters: { ...current.filters, tags: parseList(value) } }))}
-                placeholder="reativacao, vip, proposta"
-                disabled={!canManage}
-              />
-              <label className="block space-y-1">
-                <span className="text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">Owners alvo</span>
-                <select
-                  multiple
-                  value={state.filters.ownerIds}
-                  onChange={(event) =>
-                    setState((current) => ({
-                      ...current,
-                      filters: {
-                        ...current.filters,
-                        ownerIds: Array.from(event.target.selectedOptions).map((option) => option.value),
-                      },
-                    }))
+            {paidCampaigns.length === 0 ? (
+              <div className="p-8">
+                <EmptyState
+                  title="Nenhuma campanha paga rastreada ainda"
+                  description="Conecte Meta Ads ou Google Ads ou use links com UTM nos seus anúncios para ver o retorno aqui."
+                  action={
+                    <Link
+                      href="/cliente/painel/configuracoes/integracoes"
+                      className="inline-flex h-8 items-center rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-[12.5px] font-medium text-[var(--cliente-card-text)]"
+                    >
+                      Conectar contas de anúncio
+                    </Link>
                   }
-                  disabled={!canManage}
-                  className="min-h-[112px] w-full rounded-xl border client-input px-3 py-2.5 text-sm"
-                >
-                  {users.map((user) => (
-                    <option key={user.userId} value={user.userId}>
-                      {user.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <label className="mt-4 block space-y-1">
-              <span className="text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">Mensagem</span>
-              <textarea
-                value={state.messageTemplate}
-                onChange={(event) => setState((current) => ({ ...current, messageTemplate: event.target.value }))}
-                disabled={!canManage}
-                placeholder="Oi {nome}, aqui e da ALTUM..."
-                className="client-input min-h-[180px] w-full rounded-2xl px-3 py-3 text-sm"
-              />
-              <p className="text-xs text-[var(--cliente-card-text-soft)]">Variaveis: {"{nome}"}, {"{empresa}"}, {"{telefone}"}, {"{email}"}, {"{stage}"}, {"{origem}"}.</p>
-            </label>
-
-            <div className="mt-4 flex flex-wrap gap-2">
-              {canManage ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void handleSave()}
-                    disabled={saving || !state.name.trim() || !state.messageTemplate.trim()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2.5 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-55"
-                  >
-                    {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                    Salvar campanha
-                  </button>
-                  {state.id ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleDispatch()}
-                      disabled={dispatching || state.status === "paused"}
-                      className="inline-flex items-center gap-2 rounded-xl border border-emerald-300/25 bg-emerald-500/10 px-4 py-2.5 text-sm font-semibold text-emerald-100 transition hover:bg-emerald-500/16 disabled:opacity-55"
-                    >
-                      {dispatching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                      Disparar agora
-                    </button>
-                  ) : null}
-                  {state.id ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete()}
-                      disabled={deleting}
-                      className="inline-flex items-center gap-2 rounded-xl border border-rose-300/25 bg-rose-500/10 px-4 py-2.5 text-sm font-semibold text-rose-100 transition hover:bg-rose-500/16 disabled:opacity-55"
-                    >
-                      {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                      Remover
-                    </button>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
+                />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[12.5px]">
+                  <thead>
+                    <tr className="border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cliente-card-text-soft)]">
+                      <th className="px-4 py-2.5">Campanha</th>
+                      <th className="px-3 py-2.5 text-right">Gasto</th>
+                      <th className="px-3 py-2.5 text-right">Leads</th>
+                      <th className="px-3 py-2.5 text-right">Qualif.</th>
+                      <th className="px-3 py-2.5 text-right">Vendas</th>
+                      <th className="px-4 py-2.5 text-right">CPL</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--cliente-border)]">
+                    {paidCampaigns.slice(0, 12).map((campaign) => (
+                      <tr key={campaign.key} className="hover:bg-[var(--cliente-surface-muted)]">
+                        <td className="max-w-[240px] px-4 py-2.5">
+                          <p className="truncate font-semibold text-[var(--cliente-card-text)]">{campaign.label}</p>
+                          <p className="text-[11px] text-[var(--cliente-card-text-soft)]">
+                            {campaign.source || "UTM"}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-[var(--cliente-card-text-muted)]">
+                          {campaign.spend > 0 ? money(campaign.spend) : "—"}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-[var(--cliente-card-text)]">
+                          {campaign.lastTouchLeads}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-[var(--cliente-card-text-muted)]">
+                          {campaign.qualifiedLeads}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[var(--cliente-success)]">
+                          {campaign.wonLeads}
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums text-[var(--cliente-card-text-muted)]">
+                          {campaign.cpl > 0 ? money(campaign.cpl) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </PanelCard>
 
-          <PanelCard className="p-5">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle title="Historico de runs" subtitle="Ultimos disparos e volume processado pelo tenant" />
-              <StateBadge label={`${runs.length} run(s)`} tone="info" />
+          {/* Disparos recentes de WhatsApp */}
+          <PanelCard className="overflow-hidden p-0">
+            <div className="border-b border-[var(--cliente-border)] p-4">
+              <SectionHeader
+                eyebrow="WhatsApp"
+                title="Últimas rodadas de disparo"
+                subtitle="Campanhas ativas para base de clientes."
+                action={
+                  <Link
+                    href="/cliente/painel/disparos"
+                    className="text-[12px] font-medium text-[var(--cliente-primary)] hover:underline"
+                  >
+                    Central de disparos
+                  </Link>
+                }
+              />
             </div>
-            <div className="mt-4 space-y-2">
-              {runs.length === 0 ? (
-                <p className="text-sm text-[var(--cliente-card-text-soft)]">Ainda nao houve disparos registrados.</p>
-              ) : (
-                runs.map((run) => (
-                  <div key={run.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-medium text-white">{run.campaignName}</p>
-                        <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{formatDate(run.createdAt)}</p>
-                      </div>
-                      <StateBadge label={`${run.summary.sent} enviados`} tone="success" />
+
+            {runs.length === 0 ? (
+              <div className="p-8">
+                <EmptyState
+                  title="Nenhum disparo realizado"
+                  description="Crie uma lista segmentada para reativar clientes ou divulgar novidades pelo WhatsApp."
+                  action={
+                    canManage ? (
+                      <Link
+                        href="/cliente/painel/disparos"
+                        data-v4-solid=""
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--cliente-primary)] px-3 text-[12.5px] font-medium text-white"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Criar disparo
+                      </Link>
+                    ) : null
+                  }
+                />
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--cliente-border)]">
+                {runs.slice(0, 8).map((run) => (
+                  <div
+                    key={run.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-[var(--cliente-surface-muted)]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-[13px] font-semibold text-[var(--cliente-card-text)]">
+                        {run.campaignName}
+                      </p>
+                      <p className="text-[11.5px] text-[var(--cliente-card-text-soft)]">
+                        {formatDate(run.createdAt)} · {run.summary.totalMatched} elegíveis
+                      </p>
                     </div>
-                    <div className="mt-3 flex flex-wrap gap-2 text-xs text-[var(--cliente-card-text-muted)]">
-                      <span>Match: {run.summary.totalMatched}</span>
-                      <span>Pulados: {run.summary.skipped}</span>
-                      <span>Falhas: {run.summary.failed}</span>
-                    </div>
+                    <StateBadge label={`${run.summary.sent} enviados`} tone="success" />
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </PanelCard>
         </div>
-      </section>
-
-      {error ? <div className="rounded-2xl border border-rose-300/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">{error}</div> : null}
-      {notice ? <div className="rounded-2xl border border-emerald-300/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100">{notice}</div> : null}
+      )}
     </div>
   );
 }
-
-function Field(props: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <label className="block space-y-1">
-      <span className="text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">{props.label}</span>
-      <input
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
-        placeholder={props.placeholder}
-        disabled={props.disabled}
-        className="client-input w-full rounded-xl px-3 py-2.5 text-sm"
-      />
-    </label>
-  );
-}
-
-function SelectField(props: {
-  label: string;
-  value: string;
-  options: Array<{ value: string; label: string }>;
-  onChange: (value: string) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <label className="block space-y-1">
-      <span className="text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">{props.label}</span>
-      <select
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
-        disabled={props.disabled}
-        className="w-full rounded-xl border client-input px-3 py-2.5 text-sm"
-      >
-        {props.options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-

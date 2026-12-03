@@ -1,5 +1,7 @@
 "use client";
 
+import { readClientPreference, writeClientPreference, removeClientPreference } from "@/lib/client-storage";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -18,6 +20,9 @@ type AutomationSummaryPayload = {
     commercial?: {
       overdueFollowUps?: number;
     };
+    finance?: {
+      dueSoonCount?: number;
+    };
   };
 };
 
@@ -26,11 +31,14 @@ type CriticalSnapshot = {
   deadLetter: number;
   overdueFollowUps: number;
   waitingReplyBacklog: number;
+  financeDueSoon: number;
   aiRiskLevel: "stable" | "warning" | "high";
 };
 
 const DISMISS_PROMPT_KEY = "altum-client-notify-prompt-dismissed";
 const SNAPSHOT_KEY_PREFIX = "altum-client-notify-snapshot";
+const TEST_SENT_KEY_PREFIX = "altum-client-push-test-sent";
+const ENDPOINT_KEY_PREFIX = "altum-client-push-endpoint";
 const MIN_NOTIFY_INTERVAL_MS = 10 * 60 * 1000;
 
 function snapshotStorageKey(tenantId: string) {
@@ -41,10 +49,29 @@ function notifyCooldownKey(tenantId: string, tag: string) {
   return `${SNAPSHOT_KEY_PREFIX}:${tenantId}:cooldown:${tag}`;
 }
 
+function pushTestStorageKey(tenantId: string) {
+  return `${TEST_SENT_KEY_PREFIX}:${tenantId}`;
+}
+
+function endpointStorageKey(tenantId: string) {
+  return `${ENDPOINT_KEY_PREFIX}:${tenantId}`;
+}
+
+function urlBase64ToUint8Array(base64String: string) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 function readStoredSnapshot(tenantId: string): CriticalSnapshot | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(snapshotStorageKey(tenantId));
+    const raw = readClientPreference(snapshotStorageKey(tenantId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CriticalSnapshot>;
     if (!parsed) return null;
@@ -53,6 +80,7 @@ function readStoredSnapshot(tenantId: string): CriticalSnapshot | null {
       deadLetter: Number(parsed.deadLetter || 0),
       overdueFollowUps: Number(parsed.overdueFollowUps || 0),
       waitingReplyBacklog: Number(parsed.waitingReplyBacklog || 0),
+      financeDueSoon: Number(parsed.financeDueSoon || 0),
       aiRiskLevel:
         parsed.aiRiskLevel === "high" || parsed.aiRiskLevel === "warning" ? parsed.aiRiskLevel : "stable",
     };
@@ -63,16 +91,16 @@ function readStoredSnapshot(tenantId: string): CriticalSnapshot | null {
 
 function saveSnapshot(tenantId: string, snapshot: CriticalSnapshot) {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(snapshotStorageKey(tenantId), JSON.stringify(snapshot));
+  writeClientPreference(snapshotStorageKey(tenantId), JSON.stringify(snapshot));
 }
 
 function canNotifyNow(tenantId: string, tag: string) {
   if (typeof window === "undefined") return false;
   const key = notifyCooldownKey(tenantId, tag);
-  const last = Number(window.localStorage.getItem(key) || 0);
+  const last = Number(readClientPreference(key) || 0);
   const now = Date.now();
   if (now - last < MIN_NOTIFY_INTERVAL_MS) return false;
-  window.localStorage.setItem(key, String(now));
+  writeClientPreference(key, String(now));
   return true;
 }
 
@@ -121,6 +149,7 @@ function toSnapshot(payload: AutomationSummaryPayload): CriticalSnapshot {
     deadLetter: Number(summary.queue?.deadLetter || 0),
     overdueFollowUps: Number(summary.commercial?.overdueFollowUps || 0),
     waitingReplyBacklog: Number(summary.waitingReplyBacklog || 0),
+    financeDueSoon: Number(summary.finance?.dueSoonCount || 0),
     aiRiskLevel: summary.aiHealth?.riskLevel === "high" || summary.aiHealth?.riskLevel === "warning"
       ? summary.aiHealth.riskLevel
       : "stable",
@@ -133,7 +162,11 @@ export function ClienteCriticalNotifications() {
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
   const [promptDismissed, setPromptDismissed] = useState(true);
   const [requesting, setRequesting] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushPublicKey, setPushPublicKey] = useState<string | null>(null);
+  const [hasOwnServerSubscription, setHasOwnServerSubscription] = useState(false);
   const baselineRef = useRef<CriticalSnapshot | null>(null);
+  const endpointRef = useRef<string>("");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -144,7 +177,7 @@ export function ClienteCriticalNotifications() {
     }
 
     setPermission(Notification.permission);
-    setPromptDismissed(window.localStorage.getItem(DISMISS_PROMPT_KEY) === "true");
+    setPromptDismissed(readClientPreference(DISMISS_PROMPT_KEY) === "true");
   }, []);
 
   useEffect(() => {
@@ -154,6 +187,145 @@ export function ClienteCriticalNotifications() {
     }
     baselineRef.current = readStoredSnapshot(tenantId);
   }, [tenantId]);
+
+  const loadPushStatus = useCallback(async () => {
+    if (!tenantId) {
+      setPushEnabled(false);
+      setPushPublicKey(null);
+      setHasOwnServerSubscription(false);
+      endpointRef.current = "";
+      return;
+    }
+
+    try {
+      const res = await authedFetch("/api/client-portal/push/subscription");
+      const payload = (await res.json()) as {
+        enabled?: boolean;
+        publicKey?: string | null;
+        hasOwnSubscription?: boolean;
+      };
+      setPushEnabled(payload.enabled === true);
+      setPushPublicKey(typeof payload.publicKey === "string" ? payload.publicKey : null);
+      setHasOwnServerSubscription(payload.hasOwnSubscription === true);
+    } catch {
+      setPushEnabled(false);
+      setPushPublicKey(null);
+      setHasOwnServerSubscription(false);
+    }
+  }, [tenantId]);
+
+  useEffect(() => {
+    void loadPushStatus();
+  }, [loadPushStatus]);
+
+  const syncPushSubscription = useCallback(async () => {
+    if (!tenantId) return;
+    if (permission !== "granted") return;
+    if (!pushEnabled || !pushPublicKey) return;
+    if (typeof window === "undefined") return;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      if (!registration.pushManager) return;
+
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(pushPublicKey),
+        });
+      }
+
+      const endpoint = String(subscription.endpoint || "");
+      if (!endpoint) return;
+      const endpointKey = endpointStorageKey(tenantId);
+      const previousEndpoint = readClientPreference(endpointKey) || "";
+
+      const shouldSync = endpointRef.current !== endpoint || !hasOwnServerSubscription;
+      endpointRef.current = endpoint;
+
+      if (shouldSync) {
+        const saveRes = await authedFetch("/api/client-portal/push/subscription", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subscription: subscription.toJSON() }),
+        });
+        if (saveRes.ok) setHasOwnServerSubscription(true);
+      }
+
+      if (previousEndpoint && previousEndpoint !== endpoint) {
+        await authedFetch("/api/client-portal/push/subscription", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint: previousEndpoint }),
+        });
+      }
+
+      writeClientPreference(endpointKey, endpoint);
+
+      const testKey = pushTestStorageKey(tenantId);
+      if (readClientPreference(testKey) !== endpoint) {
+        await authedFetch("/api/client-portal/push/test", {
+          method: "POST",
+        });
+        writeClientPreference(testKey, endpoint);
+      }
+    } catch (error) {
+      console.warn("Falha ao sincronizar push do portal cliente:", error);
+    }
+  }, [hasOwnServerSubscription, permission, pushEnabled, pushPublicKey, tenantId]);
+
+  const clearPushSubscription = useCallback(async () => {
+    if (!tenantId) return;
+    if (typeof window === "undefined") return;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      if (!registration.pushManager) return;
+
+      const subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        await authedFetch("/api/client-portal/push/subscription", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        endpointRef.current = "";
+        setHasOwnServerSubscription(false);
+        return;
+      }
+
+      const endpoint = String(subscription.endpoint || "");
+      await subscription.unsubscribe();
+
+      if (endpoint) {
+        await authedFetch("/api/client-portal/push/subscription", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint }),
+        });
+      }
+
+      removeClientPreference(endpointStorageKey(tenantId));
+      endpointRef.current = "";
+      setHasOwnServerSubscription(false);
+    } catch (error) {
+      console.warn("Falha ao limpar subscription push do portal cliente:", error);
+    }
+  }, [tenantId]);
+
+  useEffect(() => {
+    void syncPushSubscription();
+  }, [syncPushSubscription]);
+
+  useEffect(() => {
+    if (permission !== "denied") return;
+    void clearPushSubscription();
+  }, [clearPushSubscription, permission]);
+
+  const useLocalFallback = permission === "granted" && (!pushEnabled || !hasOwnServerSubscription);
 
   const refreshSignals = useCallback(async () => {
     if (!tenantId) return;
@@ -169,8 +341,8 @@ export function ClienteCriticalNotifications() {
 
       if (current.slaBreached > previous.slaBreached) {
         notifications.push({
-          title: "SLA em risco no inbox",
-          body: `${current.slaBreached} conversa(s) com SLA estourado. Priorize atendimento agora.`,
+          title: "Atendimento atrasado",
+          body: `${current.slaBreached} conversa(s) passaram do prazo combinado. Priorize atendimento agora.`,
           tag: "sla_breached",
           url: "/cliente/painel/inbox?queue=sla_breached",
         });
@@ -178,8 +350,8 @@ export function ClienteCriticalNotifications() {
 
       if (current.deadLetter > previous.deadLetter) {
         notifications.push({
-          title: "Fila da IA com falhas",
-          body: `${current.deadLetter} job(s) em dead-letter. Revisar automacoes agora.`,
+          title: "Assistente precisa de revisão",
+          body: `${current.deadLetter} conversa(s) precisam de revisão antes de voltar ao fluxo normal.`,
           tag: "ai_dead_letter",
           url: "/cliente/painel/automacoes",
         });
@@ -194,16 +366,25 @@ export function ClienteCriticalNotifications() {
         });
       }
 
+      if (current.financeDueSoon > previous.financeDueSoon) {
+        notifications.push({
+          title: "Faturas proximas do vencimento",
+          body: `${current.financeDueSoon} cobranca(s) vencem nos proximos 5 dias.`,
+          tag: "finance_due_soon",
+          url: "/cliente/painel/comercial?financeStatus=pendente",
+        });
+      }
+
       if (current.aiRiskLevel === "high" && previous.aiRiskLevel !== "high") {
         notifications.push({
-          title: "Risco alto no motor de IA",
-          body: "Foram detectados sinais de risco alto na fila da IA.",
+          title: "Assistente em atenção",
+          body: "Foram detectados sinais de risco alto no atendimento automatizado.",
           tag: "ai_risk_high",
           url: "/cliente/painel/ia",
         });
       }
 
-      if (permission === "granted") {
+      if (useLocalFallback) {
         for (const item of notifications) {
           if (!canNotifyNow(tenantId, item.tag)) continue;
           await showPortalNotification(item);
@@ -213,14 +394,15 @@ export function ClienteCriticalNotifications() {
 
     baselineRef.current = current;
     saveSnapshot(tenantId, current);
-  }, [permission, tenantId]);
+  }, [tenantId, useLocalFallback]);
 
   useAdaptivePolling({
-    enabled: Boolean(tenantId) && permission === "granted",
+    enabled: Boolean(tenantId) && useLocalFallback,
     onTick: refreshSignals,
-    fastIntervalMs: 45000,
-    slowIntervalMs: 180000,
-    runOnMount: true,
+    fastIntervalMs: 180000,
+    slowIntervalMs: 600000,
+    runOnMount: false,
+    source: "critical-notifications",
   });
 
   const showPrompt = useMemo(() => {
@@ -233,7 +415,7 @@ export function ClienteCriticalNotifications() {
 
   function dismissPrompt() {
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(DISMISS_PROMPT_KEY, "true");
+      writeClientPreference(DISMISS_PROMPT_KEY, "true");
     }
     setPromptDismissed(true);
   }
@@ -249,6 +431,9 @@ export function ClienteCriticalNotifications() {
       if (result !== "default") {
         dismissPrompt();
       }
+      if (result === "granted") {
+        await syncPushSubscription();
+      }
     } finally {
       setRequesting(false);
     }
@@ -260,7 +445,7 @@ export function ClienteCriticalNotifications() {
     <div className="fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+10.7rem)] z-[65] rounded-2xl border border-[var(--cliente-border-strong)] bg-[var(--cliente-panel-solid)] p-3 shadow-[var(--cliente-shadow-hard)] md:inset-x-auto md:bottom-5 md:right-[410px] md:w-[360px]">
       <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Ative alertas criticos</p>
       <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-        Receba avisos quando SLA estourar, follow-ups vencerem ou a fila da IA entrar em risco alto.
+        Receba avisos quando o atendimento atrasar, follow-ups vencerem ou o assistente precisar de revisão.
       </p>
       <div className="mt-3 flex items-center gap-2">
         <button

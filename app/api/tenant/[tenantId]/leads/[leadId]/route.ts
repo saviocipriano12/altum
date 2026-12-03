@@ -1,13 +1,26 @@
 import { NextResponse } from "next/server";
+import { commercialRecordIdentity, commercialPotentialValue, parseCommercialPotentialValue } from "@/lib/crm-commercial-record";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { normalizePipelineStageId } from "@/lib/pipeline";
-import { runLeadAutomations } from "@/lib/server/automations";
+import { processManualStageTransition } from "@/lib/server/crm/manual-stage-transition";
+import { InvalidPipelineStageError, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 import { trackLeadStageOutcome } from "@/lib/server/ai/learning-outcomes";
 import { analyzeLeadCommercialState, syncLeadCommercialState } from "@/lib/server/crm/operations";
 import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
+import { mapPipelineStageToConversionStep, recordLeadConversionStep } from "@/lib/server/conversion-trail";
+import { deleteTenantLead, recordDeletionAudit, TenantDeletionConflict } from "@/lib/server/tenant-data-deletion";
+import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
+import { normalizePhoneBR } from "@/app/lib/server/phone";
+import { upsertContactProfile } from "@/lib/server/contact-profile";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
+import { isCrmFieldManuallyOwned, ownedCrmFields } from "@/lib/server/crm/field-ownership";
+import { commitManualLeadPatch, ManualLeadUpdateConflict } from "@/lib/server/crm/manual-update";
+import { commercialCrmGeneration, readCommercialCrmFields } from "@/lib/server/commercial-os/crm-fields";
+import { presentCommercialOrder } from "@/lib/server/commerce/shopify-delivery-confirmation";
 
 type LeadDoc = Record<string, unknown> & {
   tenantId?: string;
@@ -127,7 +140,7 @@ async function getLeadRef(tenantId: string, leadId: string) {
     throw new RouteAuthError(403, "forbidden_tenant", "Lead fora do tenant informado.");
   }
 
-  return { leadRef, lead };
+  return { leadRef, lead, version: leadSnap.updateTime!, generation: commercialCrmGeneration(leadSnap) };
 }
 
 async function listNotes(tenantId: string, leadId: string) {
@@ -186,6 +199,22 @@ async function listTimeline(leadId: string) {
   }));
 }
 
+async function listLeadDocuments(leadId: string) {
+  const snap = await adminDb
+    .collection("leads")
+    .doc(leadId)
+    .collection("documents")
+    .limit(30)
+    .get();
+
+  return snap.docs
+    .map((doc): Record<string, unknown> & { id: string; updatedAt?: unknown; createdAt?: unknown } => ({
+      id: doc.id,
+      ...(doc.data() as Record<string, unknown>),
+    }))
+    .sort((a, b) => toSeconds(b.updatedAt || b.createdAt) - toSeconds(a.updatedAt || a.createdAt));
+}
+
 async function listRelatedChats(tenantId: string, leadId: string, phone: string) {
   const normalizedPhone = normalizePhone(phone);
 
@@ -223,6 +252,7 @@ async function listRelatedChats(tenantId: string, leadId: string, phone: string)
       id: item.id,
       contactName: cleanString(item.contactName, 180) || "Contato",
       contactPhone: cleanString(item.contactPhone, 40),
+      contactPhotoUrl: cleanString(item.contactPhotoUrl, 1000),
       channel: cleanString(item.channel, 40) || "whatsapp",
       status: cleanString(item.status, 40) || "open",
       priority: cleanString(item.priority, 20) || "medium",
@@ -238,6 +268,7 @@ async function listAppointments(tenantId: string, leadId: string) {
   const snap = await adminDb
     .collection("appointments")
     .where("tenantId", "==", tenantId)
+    .where("leadId", "==", leadId)
     .limit(60)
     .get();
 
@@ -246,8 +277,42 @@ async function listAppointments(tenantId: string, leadId: string) {
       id: doc.id,
       ...(doc.data() as Record<string, unknown>),
     }))
-    .filter((item) => cleanString(item.leadId, 140) === leadId)
     .sort((a, b) => toSeconds(a.startAt) - toSeconds(b.startAt));
+}
+
+async function listEcommerceOrders(tenantId: string, leadId: string, lead: Record<string, unknown>, leadGeneration: string | null) {
+  const phone = cleanString(lead.telefone, 60);
+  const email = cleanString(lead.email, 180).toLowerCase();
+  const queries = [
+    adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).where("leadId", "==", leadId).limit(20).get(),
+    ...(phone
+      ? [adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).where("customerPhone", "==", phone).limit(20).get()]
+      : []),
+    ...(email
+      ? [adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).where("customerEmail", "==", email).limit(20).get()]
+      : []),
+  ];
+  const snapshots = await Promise.all(queries);
+  const unique = new Map<string, Record<string, unknown> & { id: string }>();
+  for (const snapshot of snapshots) {
+    for (const doc of snapshot.docs) unique.set(doc.id, { id: doc.id, ...(doc.data() as Record<string, unknown>) });
+  }
+  return Array.from(unique.values())
+    .sort((a, b) => toSeconds(b.orderedAt || b.updatedAt || b.createdAt) - toSeconds(a.orderedAt || a.updatedAt || a.createdAt))
+    .slice(0, 20)
+    .map((order) => presentCommercialOrder(order, { tenantId, leadId, leadGeneration }));
+}
+
+async function listEcommerceActions(tenantId: string, leadId: string) {
+  const snap = await adminDb
+    .collection("ecommerce_commercial_actions")
+    .where("tenantId", "==", tenantId)
+    .where("leadId", "==", leadId)
+    .limit(30)
+    .get();
+  return snap.docs
+    .map((doc): Record<string, unknown> & { id: string } => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }))
+    .sort((a, b) => toSeconds(b.updatedAt || b.createdAt) - toSeconds(a.updatedAt || a.createdAt));
 }
 
 function buildConversationSummary(chats: Array<Record<string, unknown>>) {
@@ -279,20 +344,26 @@ export async function GET(
     const user = await requireRequestUser(req);
     const { tenantId, leadId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "crm");
     assertTenantRole(membership, "client_viewer");
 
-    const { lead } = await getLeadRef(tenantId, leadId);
-    const [notes, tasks, timeline, relatedChats, appointments, commercial] = await Promise.all([
+    const { lead, generation } = await getLeadRef(tenantId, leadId);
+    assertAssignedCommercialRecordAccess(membership, user.uid, lead);
+    const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields] = await Promise.all([
       listNotes(tenantId, leadId),
       listTasks(tenantId, leadId),
       listTimeline(leadId),
+      listLeadDocuments(leadId),
       listRelatedChats(tenantId, leadId, lead.telefone || ""),
       listAppointments(tenantId, leadId),
+      listEcommerceOrders(tenantId, leadId, lead, generation),
+      listEcommerceActions(tenantId, leadId),
       analyzeLeadCommercialState({
         tenantId,
         leadId,
         lead,
       }),
+      readCommercialCrmFields(tenantId, leadId, generation),
     ]);
 
     return NextResponse.json({
@@ -301,12 +372,13 @@ export async function GET(
       lead: {
         id: leadId,
         ...lead,
-        potentialValue:
-          typeof lead.potentialValue === "number"
-            ? lead.potentialValue
-            : typeof lead.valorPotencial === "number"
-              ? lead.valorPotencial
-              : null,
+        ...commercialRecordIdentity(lead),
+        photoUrl: cleanString(lead.photoUrl, 1000),
+        profilePhotoUrl: cleanString(lead.profilePhotoUrl, 1000),
+        contactPhotoUrl:
+          cleanString(lead.contactPhotoUrl, 1000) ||
+          cleanString(relatedChats[0]?.contactPhotoUrl, 1000),
+        potentialValue: commercialPotentialValue(lead),
         tags: parseTags(lead.tags),
         customFields:
           lead.customFields && typeof lead.customFields === "object"
@@ -316,13 +388,18 @@ export async function GET(
       notes,
       tasks,
       appointments,
+      orders,
+      ecommerceActions,
       timeline,
+      documents,
+      commercialCaseFields,
       relatedChats,
       conversationSummary: buildConversationSummary(relatedChats),
       qualification: commercial.qualification,
       stagePolicy: commercial.stagePolicy,
       handoff: commercial.handoff,
       schedulingAdapter: commercial.schedulingAdapter,
+      salesJourney: commercial.salesJourney,
     });
   } catch (error) {
     if (error instanceof RouteAuthError) {
@@ -344,9 +421,11 @@ export async function PATCH(
     const user = await requireRequestUser(req);
     const { tenantId, leadId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "crm");
     assertTenantCapability(membership, "edit_leads");
 
-    const { leadRef, lead } = await getLeadRef(tenantId, leadId);
+    const { lead, version } = await getLeadRef(tenantId, leadId);
+    assertAssignedCommercialRecordAccess(membership, user.uid, lead);
     const body = (await req.json()) as Body;
     const previousStage = normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado");
 
@@ -361,13 +440,13 @@ export async function PATCH(
       changes.push(`nome: ${nome || "sem nome"}`);
     }
 
-    const email = cleanString(body.email, 180);
+    const email = cleanString(body.email, 180).toLowerCase();
     if (body.email !== undefined && email !== cleanString(lead.email, 180)) {
       patch.email = email;
       changes.push(`email atualizado`);
     }
 
-    const telefone = cleanString(body.telefone, 40);
+    const telefone = normalizePhoneBR(cleanString(body.telefone, 40));
     if (body.telefone !== undefined && telefone !== cleanString(lead.telefone, 40)) {
       patch.telefone = telefone;
       changes.push(`telefone atualizado`);
@@ -397,12 +476,12 @@ export async function PATCH(
       changes.push(`status: ${status || "novo"}`);
     }
 
-    const pipelineStage = normalizePipelineStageId(body.pipelineStage || "");
-    if (body.pipelineStage !== undefined && pipelineStage !== previousStage) {
+    const pipelineStage = normalizePipelineStageId(body.pipelineStage, "");
+    if (body.pipelineStage !== undefined) {
       patch.pipelineStage = pipelineStage;
       patch.stage = pipelineStage;
-      patch.stageUpdatedAt = FieldValue.serverTimestamp();
-      changes.push(`stage: ${pipelineStage || "captado"}`);
+      if (pipelineStage !== previousStage) patch.stageUpdatedAt = FieldValue.serverTimestamp();
+      changes.push(`stage: ${pipelineStage || "nao informada"}`);
     }
 
     const score = cleanNumber(body.score);
@@ -424,16 +503,13 @@ export async function PATCH(
       changes.push(`prioridade: ${priority || "low"}`);
     }
 
-    const potentialValue = cleanNumber(body.potentialValue);
-    const currentPotentialValue =
-      typeof lead.potentialValue === "number"
-        ? lead.potentialValue
-        : typeof lead.valorPotencial === "number"
-          ? lead.valorPotencial
-          : null;
+    const parsedPotential = parseCommercialPotentialValue(body.potentialValue);
+    if (!parsedPotential.ok) return NextResponse.json({ error: "Informe um valor previsto válido ou deixe vazio." }, { status: 400 });
+    const potentialValue = parsedPotential.value;
+    const currentPotentialValue = commercialPotentialValue(lead);
     if (body.potentialValue !== undefined && potentialValue !== currentPotentialValue) {
       patch.potentialValue = potentialValue;
-      changes.push(`potencial: ${potentialValue ?? 0}`);
+      changes.push(`potencial: ${potentialValue === null ? "não informado" : potentialValue}`);
     }
 
     const notes = cleanString(body.notes, 4000);
@@ -448,32 +524,44 @@ export async function PATCH(
       changes.push(`tags: ${tags.length ? tags.join(", ") : "sem tags"}`);
     }
 
+    const manualFields = ownedCrmFields.filter(field => body[field] !== undefined);
+    if (manualFields.some(field => !isCrmFieldManuallyOwned(lead, field))) changes.push("campos definidos sob controle manual");
     if (changes.length === 0) {
       return NextResponse.json({ ok: true, tenantId, leadId, unchanged: true });
     }
 
-    await Promise.all([
-      leadRef.set(patch, { merge: true }),
-      leadRef.collection("events").add({
-        type: "lead_profile_update",
-        title: "Lead atualizado",
-        detail: changes.join(" | "),
-        actorId: user.uid,
-        actorName: user.name,
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-    ]);
+    if (body.email !== undefined || body.telefone !== undefined) {
+      const tenantLeads = await adminDb.collection("leads").where("tenantId", "==", tenantId).get();
+      const duplicate = tenantLeads.docs.find((doc) => {
+        if (doc.id === leadId) return false;
+        const data = doc.data() as Record<string, unknown>;
+        return Boolean(
+          (email && cleanString(data.email, 180).toLowerCase() === email) ||
+          (telefone && normalizePhoneBR(cleanString(data.telefone, 40)) === telefone)
+        );
+      });
+      if (duplicate) {
+        return NextResponse.json(
+          { error: "Telefone ou e-mail ja pertence a outro cliente.", leadId: duplicate.id },
+          { status: 409 }
+        );
+      }
+    }
+
+    const mutation = await commitManualLeadPatch({ tenantId, leadId, expectedVersion: version, patch, fields: manualFields,
+      actorId: user.uid, actorName: user.name, detail: changes.join(" | ") });
+    await upsertContactProfile({
+        tenantId,
+        phone: body.telefone !== undefined ? telefone : cleanString(lead.telefone, 40),
+        email: body.email !== undefined ? email : cleanString(lead.email, 180),
+        leadId,
+        channel: body.channel !== undefined ? channel : cleanString(lead.channel, 80),
+        name: body.nome !== undefined ? nome : cleanString(lead.nome, 180),
+        company: body.empresa !== undefined ? empresa : cleanString(lead.empresa, 180),
+      });
 
     if (body.pipelineStage !== undefined && pipelineStage !== previousStage) {
-      await runLeadAutomations({
-        tenantId,
-        trigger: "lead_stage_changed",
-        leadId,
-        actorId: user.uid,
-        actorName: user.name,
-        previousStage,
-        nextStage: pipelineStage,
-      });
+      if (mutation.stageTransitionId) await processManualStageTransition(mutation.stageTransitionId, tenantId);
 
       await trackLeadStageOutcome({
         tenantId,
@@ -500,6 +588,44 @@ export async function PATCH(
         }).catch((error) => {
           console.error("Falha ao disparar conversao de venda:", error);
         });
+
+        await upsertLeadCommercialDossier({
+          tenantId,
+          leadId,
+          trigger: "sale_won",
+          sourceId: "lead_patch_ganho",
+          lead: { ...lead, ...patch },
+          actorId: user.uid,
+          actorName: user.name,
+        });
+      }
+
+      const conversionStep = mapPipelineStageToConversionStep(pipelineStage);
+      if (conversionStep) {
+        await recordLeadConversionStep({
+          tenantId,
+          leadId,
+          step: conversionStep,
+          source: "lead_patch",
+          actorId: user.uid,
+          actorName: user.name,
+          detail:
+            conversionStep === "qualificado"
+              ? "Lead qualificado por atualizacao manual."
+              : conversionStep === "proposta"
+                ? "Lead movido para proposta por atualizacao manual."
+                : conversionStep === "fechamento"
+                  ? "Lead movido para fechamento por atualizacao manual."
+                  : conversionStep === "ganho"
+                    ? "Lead marcado como ganho por atualizacao manual."
+                    : `Lead entrou na etapa ${conversionStep}.`,
+          metadata: {
+            previousStage,
+            nextStage: pipelineStage,
+          },
+        }).catch((error) => {
+          console.error("Falha ao registrar trilha de conversao (lead patch):", error);
+        });
       }
     }
 
@@ -520,7 +646,40 @@ export async function PATCH(
     if (error instanceof TenantAccessError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
     }
+    if (error instanceof InvalidPipelineStageError) return NextResponse.json({ error: error.message, code: "invalid_pipeline_stage" }, { status: 400 });
+    if (error instanceof TenantPipelineConfigurationError) return NextResponse.json({ error: error.message, code: "pipeline_configuration_invalid" }, { status: 409 });
+    if (error instanceof ManualLeadUpdateConflict) return NextResponse.json({ error: error.message, code: "lead_update_conflict" }, { status: 409 });
     console.error("Erro ao atualizar lead do tenant:", error);
     return NextResponse.json({ error: "Falha ao atualizar lead." }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ tenantId: string; leadId: string }> }
+) {
+  try {
+    const user = await requireRequestUser(req);
+    const { tenantId, leadId } = await context.params;
+    const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "crm");
+    assertTenantCapability(membership, "edit_leads");
+    const { lead } = await getLeadRef(tenantId, leadId);
+    assertAssignedCommercialRecordAccess(membership, user.uid, lead);
+    const result = await deleteTenantLead({ tenantId, leadId, authority: { userId: user.uid, capability: "edit_leads" }, authorize: current => assertAssignedCommercialRecordAccess(membership, user.uid, current) });
+    await recordDeletionAudit({
+      tenantId,
+      actorId: user.uid,
+      actorName: user.name,
+      entity: "lead",
+      ids: [leadId],
+    });
+    return NextResponse.json({ ok: true, tenantId, leadId, ...result });
+  } catch (error) {
+    if (error instanceof RouteAuthError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    if (error instanceof TenantAccessError) return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+    if (error instanceof TenantDeletionConflict) return NextResponse.json({ error: error.message, code: "deletion_conflict" }, { status: 409 });
+    console.error("Erro ao apagar lead:", error);
+    return NextResponse.json({ error: "Falha ao apagar lead." }, { status: 500 });
   }
 }

@@ -1,59 +1,84 @@
 import type { MetadataRoute } from "next";
-import { cityPages } from "@/data/city-pages";
 import { segmentPages } from "@/data/segment-pages";
 import { getAllBlogPosts } from "@/lib/blog";
-import { verticals } from "@/lib/verticals";
+import { publicSolutions } from "@/lib/public-solutions";
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://altumia.com.br")
+  .trim()
+  .replace(/\/+$/, "");
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const now = new Date();
+  const configuredDate = process.env.NEXT_PUBLIC_SITE_UPDATED_AT;
+  const siteUpdatedAt =
+    configuredDate && Number.isFinite(Date.parse(configuredDate))
+      ? new Date(configuredDate)
+      : undefined;
   const posts = await getAllBlogPosts();
   const staticRoutes = [
     "",
     "/blog",
-    "/rss.xml",
+    "/contato",
+    "/diagnostico",
+    "/implantacao",
+    "/plataforma",
+    "/precos",
+    "/sobre",
+    "/integracoes",
+    "/politica-de-privacidade",
+    "/termos",
+    "/agencia",
+    "/portfolio",
+    "/estrutura-digital",
+    "/exclusao-de-dados",
     "/solucoes",
     "/segmentos",
+    "/crm",
+    "/crm-para-whatsapp",
+    "/inbox",
+    "/pipeline",
+    "/follow-up",
+    "/ia-para-vendas",
+    "/qualificacao-de-leads-com-ia",
+    "/automacoes",
     "/automacao-com-ia",
+    "/automacao-instagram",
     "/ia-no-whatsapp",
-    "/chatbot-para-empresas",
+    "/chatbot-whatsapp",
   ];
 
   const staticEntries: MetadataRoute.Sitemap = staticRoutes.map((route) => ({
     url: `${SITE_URL}${route}`,
-    lastModified: now,
-    changeFrequency: "weekly",
+    lastModified: siteUpdatedAt,
+    changeFrequency: route === "" ? "weekly" : "monthly",
     priority: route === "" ? 1 : 0.9,
   }));
 
   const blogEntries: MetadataRoute.Sitemap = posts.map((post) => ({
     url: `${SITE_URL}/blog/${post.slug}`,
-    lastModified: new Date(post.date),
+    lastModified: new Date(post.updatedAt || post.date),
     changeFrequency: "monthly",
     priority: 0.8,
   }));
 
-  const verticalEntries: MetadataRoute.Sitemap = verticals.map((vertical) => ({
-    url: `${SITE_URL}/solucoes/${vertical.slug}`,
-    lastModified: now,
-    changeFrequency: "weekly",
-    priority: 0.78,
-  }));
-
   const segmentEntries: MetadataRoute.Sitemap = segmentPages.map((segment) => ({
     url: `${SITE_URL}/segmentos/${segment.slug}`,
-    lastModified: now,
-    changeFrequency: "weekly",
+    lastModified: siteUpdatedAt,
+    changeFrequency: "monthly",
     priority: 0.72,
   }));
 
-  const cityEntries: MetadataRoute.Sitemap = cityPages.map((city) => ({
-    url: `${SITE_URL}/cidades/${city.slug}`,
-    lastModified: now,
-    changeFrequency: "weekly",
-    priority: 0.7,
-  }));
-
-  return [...staticEntries, ...blogEntries, ...verticalEntries, ...segmentEntries, ...cityEntries];
+  const solutionEntries: MetadataRoute.Sitemap = publicSolutions.map(
+    (solution) => ({
+      url: `${SITE_URL}/solucoes/${solution.slug}`,
+      lastModified: siteUpdatedAt,
+      changeFrequency: "monthly",
+      priority: 0.9,
+    }),
+  );
+  return [
+    ...staticEntries,
+    ...blogEntries,
+    ...segmentEntries,
+    ...solutionEntries,
+  ];
 }

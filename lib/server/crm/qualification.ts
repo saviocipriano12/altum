@@ -1,5 +1,6 @@
 import { suggestPipelineStageForAiAction } from "@/lib/ai-next-actions";
 import { normalizePipelineStageId, type PipelineStageDefinition } from "@/lib/pipeline";
+import { currentCommercialField } from "@/lib/crm-current-facts";
 
 export type LeadQualificationReason = {
   code: string;
@@ -34,6 +35,10 @@ function cleanText(value: unknown, max = 240) {
 function cleanNumber(value: unknown) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function asRecord(value: unknown) {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
 function createReason(input: LeadQualificationReason) {
@@ -88,12 +93,20 @@ export function evaluateLeadQualification(input: {
   const email = cleanText(input.lead.email, 180);
   const telefone = cleanText(input.lead.telefone, 40);
   const empresa = cleanText(input.lead.empresa, 180);
-  const notes = cleanText(input.lead.notes, 2000);
+  const customFields = asRecord(input.lead.customFields);
+  const aiMemory = asRecord(input.lead.aiMemory);
+  const notes = cleanText(input.lead.notes || input.lead.aiLeadSummary, 2000);
   const source = cleanText(input.lead.origem || input.lead.channel, 120);
+  const businessType = currentCommercialField(input.lead, "businessType").value;
+  const primaryGoal = currentCommercialField(input.lead, "primaryGoal").value;
+  const budgetBand = currentCommercialField(input.lead, "budgetBand").value;
+  const urgency = currentCommercialField(input.lead, "urgency").value;
+  const decisionMaker = currentCommercialField(input.lead, "decisionMaker").value;
+  const recommendedOffer = currentCommercialField(input.lead, "serviceInterest", [input.lead.aiRecommendedOffer, aiMemory.recommendedOffer]).value;
   const potentialValue =
     cleanNumber(input.lead.potentialValue) ??
     cleanNumber(input.lead.valorPotencial) ??
-    cleanNumber(input.lead.customFields && (input.lead.customFields as Record<string, unknown>).budget) ??
+    cleanNumber(customFields.budget) ??
     null;
   const relatedChats = input.relatedChats || [];
 
@@ -187,6 +200,82 @@ export function evaluateLeadQualification(input: {
     }));
   }
 
+  if (businessType) {
+    score += 8;
+    reasons.push(createReason({
+      code: "business_type_mapped",
+      label: "Negocio compreendido",
+      detail: `A IA identificou o contexto como ${businessType}.`,
+      direction: "positive",
+      impact: 8,
+    }));
+  } else {
+    missingFields.push("tipo_empresa");
+  }
+
+  if (primaryGoal) {
+    score += 12;
+    reasons.push(createReason({
+      code: "primary_goal_mapped",
+      label: "Objetivo comercial identificado",
+      detail: primaryGoal,
+      direction: "positive",
+      impact: 12,
+    }));
+  } else {
+    missingFields.push("objetivo");
+  }
+
+  if (budgetBand || potentialValue) {
+    if (budgetBand) {
+      score += 10;
+      reasons.push(createReason({
+        code: "budget_band_mapped",
+        label: "Investimento compreendido",
+        detail: budgetBand,
+        direction: "positive",
+        impact: 10,
+      }));
+    }
+  } else {
+    missingFields.push("orcamento");
+  }
+
+  if (urgency) {
+    score += 6;
+    reasons.push(createReason({
+      code: "urgency_mapped",
+      label: "Prazo ou urgencia identificado",
+      detail: urgency,
+      direction: "positive",
+      impact: 6,
+    }));
+  } else {
+    missingFields.push("urgencia");
+  }
+
+  if (decisionMaker) {
+    score += 6;
+    reasons.push(createReason({
+      code: "decision_maker_mapped",
+      label: "Decisor identificado",
+      detail: decisionMaker,
+      direction: "positive",
+      impact: 6,
+    }));
+  }
+
+  if (recommendedOffer) {
+    score += 8;
+    reasons.push(createReason({
+      code: "recommended_offer_mapped",
+      label: "Oferta conectada a necessidade",
+      detail: recommendedOffer,
+      direction: "positive",
+      impact: 8,
+    }));
+  }
+
   if (relatedChats.length > 0) {
     score += 10;
     reasons.push(createReason({
@@ -251,25 +340,27 @@ export function evaluateLeadQualification(input: {
     score -= 6;
   }
 
-  if (!empresa && !potentialValue) {
+  if (!empresa && !potentialValue && !budgetBand) {
     missingFields.push("empresa_ou_budget");
   }
 
   score = Math.max(0, Math.min(100, score));
 
   const band = inferBand(score, aiNextAction);
-  const recommendedStage =
-    suggestPipelineStageForAiAction(
-      aiNextAction,
-      input.stages.map((stage) => stage.id)
-    ) ||
-    (score >= 80
+  const scoreStage = score >= 80
       ? "proposta"
       : score >= 55
         ? "qualificacao"
         : score >= 30
           ? "contato"
-          : "captado");
+          : "captado";
+  const currentStage = normalizePipelineStageId(input.lead.pipelineStage || input.lead.stage || "captado");
+  // Preserve configured labels/descriptions and terminal flags. Never invent a
+  // default column or map an unknown custom stage merely by its position.
+  const recommendedStage = suggestPipelineStageForAiAction(aiNextAction, input.stages) ||
+    input.stages.find(stage => stage.id === scoreStage && !stage.isTerminal)?.id ||
+    input.stages.find(stage => stage.id === currentStage)?.id ||
+    input.stages.find(stage => !stage.isTerminal)?.id || currentStage;
 
   return {
     score,

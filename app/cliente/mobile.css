@@ -1,0 +1,128 @@
+/* Client-only rules: public pages and the admin retain their own styling. */
+.client-portal[data-client-style="v4"][data-client-area="inbox"] .inbox-refined .inbox-message-out[data-message-type="audio"],
+.client-portal[data-client-style="v4"] [data-client-area="inbox"] .inbox-refined .inbox-message-out[data-message-type="audio"] {
+  background: #d9fdd3 !important;
+  color: #111b21 !important;
+}
+.client-portal[data-client-area="inbox"] [data-message-type="audio"] {
+  padding: 7px 10px 5px;
+}
+.client-portal {
+  min-height: 100dvh;
+  background: var(--cliente-bg, #f4f6f9);
+  color: var(--cliente-text, #0f172a);
+}
+.client-install-prompt {
+  background: #ffffff;
+  color: #0f172a;
+  isolation: isolate;
+}
+@media (display-mode: standalone) {
+  .client-install-prompt,
+  [data-client-install-prompt] { display: none !important; }
+}
+.client-mobile-login {
+  min-height: 100dvh;
+  background: #f4f6f9;
+  color: #0f172a;
+  padding-top: max(1.5rem, env(safe-area-inset-top));
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+}
+@media (max-width: 1023px) {
+  .client-portal { overflow-x: clip; }
+  .client-portal #client-main {
+    min-width: 0;
+    overflow-x: clip;
+    scroll-padding-top: calc(76px + env(safe-area-inset-top));
+    scroll-padding-bottom: calc(6.75rem + env(safe-area-inset-bottom));
+  }
+  .client-portal .client-route-stage,
+  .client-portal .client-route-stage > * {
+    min-width: 0;
+  }
+  .client-portal .client-topbar {
+    padding-top: env(safe-area-inset-top);
+    background: var(--cliente-panel-solid, #ffffff);
+    backdrop-filter: none;
+  }
+  .client-portal [data-client-area="daily"] #client-main,
+  .client-portal [data-client-area="assistant"] #client-main {
+    padding-top: calc(76px + env(safe-area-inset-top));
+  }
+  .client-portal .client-bottom-nav {
+    background: var(--cliente-panel-solid, #ffffff);
+    backdrop-filter: none;
+  }
+  .client-portal :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    font-size: max(16px, 1em);
+  }
+  .client-portal .client-route-stage,
+  .client-portal .client-route-stage .client-panel-card {
+    animation: none !important;
+    transform: none;
+  }
+  .client-portal .inbox-thread-shell { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .client-portal[data-client-area="inbox"] .inbox-thread-wall {
+    scroll-padding-block: 0.75rem calc(0.75rem + env(safe-area-inset-bottom));
+  }
+  /* iOS may retain an old paint-containment cache after the app resumes.
+     Conversation rows must always participate in normal layout. */
+  .client-portal[data-client-area="inbox"] .inbox-conversation-row {
+    display: block;
+    contain: none !important;
+    content-visibility: visible !important;
+    contain-intrinsic-size: auto !important;
+    min-height: 0;
+  }
+}
+@media (max-width: 639px) {
+  .client-portal[data-client-area="inbox"] .inbox-compose-row {
+    display: grid;
+    grid-template-columns: 44px 44px minmax(0, 1fr) 48px;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+  }
+  .client-portal[data-client-area="inbox"] .inbox-send-button {
+    width: 48px;
+    min-width: 48px;
+    height: 48px;
+    padding: 0;
+  }
+  /* The wrapper already constrains the bubble; a second percentage narrowed
+     native media controls and pushed the message actions out of the viewport. */
+  .client-portal[data-client-style="v4"] [data-client-area="inbox"] .inbox-refined :is(.inbox-message-in, .inbox-message-out) {
+    max-width: 100% !important;
+  }
+  .client-portal[data-client-area="inbox"] :is(.inbox-thread-action, .inbox-toolbar-button) {
+    min-height: 44px;
+  }
+  .client-portal[data-client-area="inbox"] .inbox-thread-composer button {
+    min-height: 44px;
+  }
+  .client-portal[data-client-area="inbox"] :is(.inbox-thread-back-button, .inbox-thread-details-button) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .client-portal[data-client-area="inbox"] .inbox-thread-takeover {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .client-portal *, .client-install-prompt * { scroll-behavior: auto !important; }
+  .client-portal .animate-pulse { animation: none !important; }
+  .client-portal .client-customer-drawer,
+  .client-portal .client-drawer-backdrop { transition: none !important; }
+}
+@media (max-width: 1279px) {
+  .client-portal[data-client-area="inbox"] .inbox-thread-shell {
+    position: fixed;
+    inset: 0;
+    top: var(--inbox-viewport-top, 0px);
+    bottom: auto;
+    z-index: 60;
+    height: var(--inbox-viewport-height, 100dvh);
+    max-height: var(--inbox-viewport-height, 100dvh);
+    min-height: 0;
+  }
+}

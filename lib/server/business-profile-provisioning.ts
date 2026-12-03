@@ -67,7 +67,8 @@ function toAutomationWriteShape(
 }
 
 export async function applyBusinessProfileStarterKit(
-  input: ApplyBusinessProfileStarterKitInput
+  input: ApplyBusinessProfileStarterKitInput,
+  transaction?: FirebaseFirestore.Transaction
 ): Promise<StarterKitApplyResult> {
   const tenantId = cleanText(input.tenantId, 160);
   if (!tenantId) {
@@ -84,18 +85,22 @@ export async function applyBusinessProfileStarterKit(
   );
 
   const [pipelineDirectSnap, pipelineQuerySnap, ...automationSnaps] = await Promise.all([
-    pipelineDirectRef.get(),
-    adminDb.collection("pipeline").where("tenantId", "==", tenantId).limit(1).get(),
-    ...automationRefs.map((ref) => ref.get()),
+    transaction ? transaction.get(pipelineDirectRef) : pipelineDirectRef.get(),
+    transaction ? transaction.get(adminDb.collection("pipeline").where("tenantId", "==", tenantId).limit(1)) : adminDb.collection("pipeline").where("tenantId", "==", tenantId).limit(1).get(),
+    ...automationRefs.map((ref) => transaction ? transaction.get(ref) : ref.get()),
   ]);
 
   const batch = adminDb.batch();
+  const write = (ref: FirebaseFirestore.DocumentReference, data: FirebaseFirestore.DocumentData, options: FirebaseFirestore.SetOptions) => {
+    if (transaction) transaction.set(ref, data, options);
+    else batch.set(ref, data, options);
+  };
   let pipelineApplied = false;
   let automationsCreated = 0;
   let automationsUpdated = 0;
 
   if (overwriteExisting || (!pipelineDirectSnap.exists && pipelineQuerySnap.empty)) {
-    batch.set(
+    write(
       pipelineDirectRef,
       {
         tenantId,
@@ -119,7 +124,7 @@ export async function applyBusinessProfileStarterKit(
     }
 
     const writeShape = toAutomationWriteShape(tenantId, automation, ref.id);
-    batch.set(
+    write(
       ref,
       {
         ...writeShape,
@@ -145,7 +150,7 @@ export async function applyBusinessProfileStarterKit(
     }
   });
 
-  batch.set(
+  write(
     adminDb.collection("tenant_settings").doc(tenantId),
     {
       tenantId,
@@ -161,7 +166,7 @@ export async function applyBusinessProfileStarterKit(
     { merge: true }
   );
 
-  batch.set(
+  write(
     adminDb.collection("tenants").doc(tenantId),
     {
       businessProfileId: profileId,
@@ -173,7 +178,7 @@ export async function applyBusinessProfileStarterKit(
     { merge: true }
   );
 
-  await batch.commit();
+  if (!transaction) await batch.commit();
 
   return {
     profileId,

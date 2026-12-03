@@ -1,3 +1,4 @@
+import {commitAppointmentChange, AppointmentChangeError, appointmentDateIso as parseIso} from "@/lib/server/crm/appointment-mutation";
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -9,8 +10,13 @@ import {
 } from "@/lib/server/tenant";
 import { trackAppointmentOutcome } from "@/lib/server/ai/learning-outcomes";
 import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
+import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 
 type Body = {
+  expectedVersion?: number;
+  expectedRevision?: string;
   title?: string;
   type?: string;
   status?: string;
@@ -22,18 +28,15 @@ type Body = {
   ownerUserId?: string | null;
 };
 
-const VALID_STATUSES = new Set(["scheduled", "confirmed", "completed", "canceled", "no_show"]);
+const VALID_STATUSES = new Set(["draft", "scheduled", "confirmed", "completed", "canceled", "no_show"]);
 
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, max);
 }
 
-function parseIso(value: unknown) {
-  const text = clean(value, 80);
-  if (!text) return null;
-  const date = new Date(text);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+function addMinutes(iso: string, minutes: number) {
+  return new Date(new Date(iso).getTime() + minutes * 60 * 1000).toISOString();
 }
 
 export async function PATCH(
@@ -44,6 +47,7 @@ export async function PATCH(
     const user = await requireRequestUser(req);
     const { tenantId, appointmentId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "crm");
     assertTenantCapability(membership, "edit_leads");
 
     const ref = adminDb.collection("appointments").doc(appointmentId);
@@ -56,6 +60,7 @@ export async function PATCH(
     if (String(current.tenantId || "") !== tenantId) {
       return NextResponse.json({ error: "Agendamento fora do tenant informado." }, { status: 403 });
     }
+    assertAssignedCommercialRecordAccess(membership, user.uid, current);
 
     const body = (await req.json()) as Body;
     const patch: Record<string, unknown> = {
@@ -84,12 +89,18 @@ export async function PATCH(
     }
 
     const startAt = parseIso(body.startAt);
+    if (body.startAt !== undefined && !startAt) {
+      return NextResponse.json({ error: "Informe uma data de início válida.", code: "invalid_appointment_range" }, { status: 400 });
+    }
     if (body.startAt !== undefined && startAt !== String(current.startAt || "")) {
       patch.startAt = startAt;
       changes.push("inicio atualizado");
     }
 
     const endAt = parseIso(body.endAt);
+    if (body.endAt && !endAt) {
+      return NextResponse.json({ error: "Informe uma data de fim válida.", code: "invalid_appointment_range" }, { status: 400 });
+    }
     if (body.endAt !== undefined && endAt !== String(current.endAt || "")) {
       patch.endAt = endAt;
       changes.push("fim atualizado");
@@ -115,6 +126,12 @@ export async function PATCH(
 
     const ownerUserId = clean(body.ownerUserId, 140);
     if (body.ownerUserId !== undefined && ownerUserId !== clean(current.ownerUserId, 140)) {
+      if (!hasTeamWideCommercialAccess(membership)) {
+        throw new TenantAccessError(
+          "appointment_transfer_denied",
+          "Somente gestores podem transferir um compromisso para outro vendedor."
+        );
+      }
       patch.ownerUserId = ownerUserId || null;
       if (ownerUserId) {
         const membershipSnap = await adminDb.collection("tenant_users").doc(`${tenantId}_${ownerUserId}`).get();
@@ -131,22 +148,21 @@ export async function PATCH(
       return NextResponse.json({ ok: true, tenantId, appointmentId, unchanged: true });
     }
 
-    await ref.set(patch, { merge: true });
-
+    const nextStatus =
+      body.status !== undefined && VALID_STATUSES.has(status) ? status : clean(current.status, 40) || "scheduled";
+    const nextStartAt = String(patch.startAt || current.startAt || "");
+    const nextEndAt = String(patch.endAt || current.endAt || "") || (nextStartAt ? addMinutes(nextStartAt, 60) : "");
     const leadId = clean(current.leadId, 140);
-    if (leadId) {
-      await adminDb.collection("leads").doc(leadId).collection("events").add({
-        type: "appointment_updated",
-        title: "Agendamento atualizado",
-        detail: changes.join(" | "),
-        appointmentId,
-        actorId: user.uid,
-        actorName: user.name,
-        createdAt: FieldValue.serverTimestamp(),
-      });
 
-      const nextStatus =
-        body.status !== undefined && VALID_STATUSES.has(status) ? status : clean(current.status, 40) || "scheduled";
+    if ((body.startAt !== undefined || body.endAt !== undefined) &&
+      (!nextStartAt || !nextEndAt || new Date(nextEndAt).getTime() <= new Date(nextStartAt).getTime())) {
+      return NextResponse.json({ error: "O fim do compromisso deve ser posterior ao início.", code: "invalid_appointment_range" }, { status: 400 });
+    }
+
+    const mutation = await commitAppointmentChange({tenantId, appointmentId, userId: user.uid, userName: user.name,
+      expected: snap, patch, expectedVersion: body.expectedVersion, expectedRevision: body.expectedRevision, detail: changes.join(" | ")});
+
+    if (leadId) {
       await trackAppointmentOutcome({
         tenantId,
         leadId,
@@ -174,11 +190,32 @@ export async function PATCH(
         }).catch((error) => {
           console.error("Falha ao disparar conversao de reuniao concluida:", error);
         });
+
+        const leadSnap = await adminDb.collection("leads").doc(leadId).get();
+        if (leadSnap.exists) {
+          await upsertLeadCommercialDossier({
+            tenantId,
+            leadId,
+            trigger: "appointment_completed",
+            appointmentId,
+            sourceId: appointmentId,
+            lead: leadSnap.data() as Record<string, unknown>,
+            appointment: {
+              ...current,
+              ...patch,
+              id: appointmentId,
+              status: nextStatus,
+            },
+            actorId: user.uid,
+            actorName: user.name,
+          });
+        }
       }
     }
 
-    return NextResponse.json({ ok: true, tenantId, appointmentId });
+    return NextResponse.json({ ok: true, tenantId, appointmentId, version: mutation.version });
   } catch (error) {
+    if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code}, {status: error.status});
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

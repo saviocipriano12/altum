@@ -1,9 +1,13 @@
-﻿import { NextResponse } from "next/server";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
+import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
-import { runLeadAutomations } from "@/lib/server/automations";
+import { commitManualFinanceMutation, FinanceMutationConflict, processFinancePaidOccurrence } from "@/lib/server/crm/finance-paid-occurrence";
+import { processFinanceStageTransition } from "@/lib/server/crm/finance-stage-transition";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { assertAssignedCommercialRecordAccess, assertLeadCommercialAccess } from "@/lib/server/commercial-access";
 
 type Body = {
   status?: string;
@@ -26,6 +30,7 @@ export async function PATCH(
     const user = await requireRequestUser(req);
     const { tenantId, financeId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "crm");
     assertTenantCapability(membership, "manage_commercial");
 
     const ref = adminDb.collection("financeiro").doc(financeId);
@@ -38,6 +43,12 @@ export async function PATCH(
     if (String(current.tenantId || "") !== tenantId) {
       return NextResponse.json({ error: "Lancamento fora do tenant informado." }, { status: 403 });
     }
+    if (current.leadId != null && typeof current.leadId !== "string") {
+      throw new TenantAccessError("finance_lead_invalid", "Vinculo comercial do lancamento invalido.");
+    }
+    const accessLeadId = clean(current.leadId, 160);
+    if (accessLeadId) await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId: accessLeadId });
+    else assertAssignedCommercialRecordAccess(membership, user.uid, { assignedTo: resolveCommercialAssigneeId(current) });
 
     const body = (await req.json()) as Body;
     const patch: Record<string, unknown> = {
@@ -84,33 +95,14 @@ export async function PATCH(
       return NextResponse.json({ ok: true, tenantId, financeId, unchanged: true });
     }
 
-    await ref.set(patch, { merge: true });
-
-    const leadId = clean(current.leadId, 140);
-    if (leadId) {
-      await adminDb.collection("leads").doc(leadId).collection("events").add({
-        type: "finance_updated",
-        title: "Financeiro atualizado",
-        detail: changes.join(" | "),
-        financeId,
-        actorId: user.uid,
-        actorName: user.name,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    }
-
-    if (leadId && patch.status === "pago") {
-      await runLeadAutomations({
-        tenantId,
-        trigger: "finance_paid",
-        leadId,
-        actorId: user.uid,
-        actorName: user.name,
-      });
-    }
+    const mutation = await commitManualFinanceMutation({ tenantId, financeId, expectedVersion: snap.updateTime!, patch, changes,
+      actorId: user.uid, actorName: user.name });
+    if (mutation.financeStageTransitionId) await processFinanceStageTransition(mutation.financeStageTransitionId, tenantId);
+    if (mutation.financePaidOccurrenceId) await processFinancePaidOccurrence(mutation.financePaidOccurrenceId, tenantId);
 
     return NextResponse.json({ ok: true, tenantId, financeId });
   } catch (error) {
+    if (error instanceof FinanceMutationConflict) return NextResponse.json({ error: error.message, code: "FINANCE_MUTATION_CONFLICT" }, { status: 409 });
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

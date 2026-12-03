@@ -1,41 +1,122 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
+import { OpportunityConversationFields } from "./opportunity-conversation-fields";
+import { commercialValueCoverage, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
+import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
+import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
+import { CommercialQualificationReview } from "@/components/client/commercial-qualification-review";
+import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
+import { CommercialReadReview } from "@/components/client/commercial-read-review";
+import { CrmDetailRequests, crmDetailScope, reconcileCrmStageDraft } from "@/lib/crm-detail-refresh";
+import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
+import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  ArrowRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
-  Flame,
+  Copy,
+  DollarSign,
+  Bot,
+  FileText,
+  GripVertical,
   Loader2,
   MessageSquareText,
-  PhoneCall,
+  Pencil,
+  Plus,
+  RefreshCw,
   Save,
   Search,
-  Sparkles,
-  UserRound,
+  Shuffle,
+  Trash2,
+  Upload,
+  UsersRound,
+  X,
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
+import { CommercialActivities } from "@/app/cliente/painel/components/commercial-activities";
+import type { CommercialActivity } from "@/lib/crm-activity";
 import {
-  CardTitle,
-  EmptyState,
-  MetricCard,
-  PanelCard,
-  SectionHeader,
-  StateBadge,
-} from "@/app/cliente/painel/components/ui";
-import { getBusinessProfile, type BusinessProfileId } from "@/lib/business-profiles";
-import { buildAiTaskPreset, humanizeAiNextAction, suggestPipelineStageForAiAction } from "@/lib/ai-next-actions";
-import { getPipelineStageLabel, normalizePipelineStageId, type PipelineStageDefinition } from "@/lib/pipeline";
+  CrmAvatar,
+  CrmBadge,
+  CrmButton,
+  CrmEmpty,
+  CrmHero,
+  CrmInput,
+  CrmLinkButton,
+  CrmMetric,
+  CrmNotice,
+  CrmPanel,
+  CrmSectionTitle,
+  CrmSelect,
+  CrmTextarea,
+  CrmWorkspace,
+  formatCrmDate,
+  formatCrmMoney,
+  toCrmDate,
+} from "@/app/cliente/painel/components/crm-workspace";
+import { getPipelineStageLabel as resolvePipelineStageLabel, normalizePipelineStageId, type PipelineStageDefinition } from "@/lib/pipeline";
+import { BrandIcon } from "@/app/cliente/painel/components/ui";
+import { CrmStageEditor } from "./crm-stage-editor";
+import { crmPipelineStageOptions } from "@/lib/crm-pipeline-view";
+import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
+import { deriveEcommerceOrderJourney, type EcommerceOrderJourneyState } from "@/lib/ecommerce-journey";
+import { inferClientAccessProfile } from "@/lib/client-access-profiles";
 
-type TimelineEvent = {
+const ECOMMERCE_JOURNEY_LABELS: Record<EcommerceOrderJourneyState, string> = {
+  order_created: "Aguardando pagamento",
+  payment_confirmed: "Pagamento confirmado",
+  fulfillment_pending: "Preparando envio",
+  shipped: "Pedido enviado",
+  delivered: "Pedido entregue",
+  partially_refunded: "Reembolso parcial",
+  cancelled: "Pedido cancelado",
+  refunded: "Pedido estornado",
+};
+
+const ECOMMERCE_ACTION_LABELS: Record<string, string> = {
+  purchase_confirmation: "Confirmar compra",
+  tracking_available: "Enviar rastreio",
+  abandoned_cart_recovery: "Recuperar carrinho",
+  post_purchase_upsell: "Pos-venda e recompra",
+};
+
+function ecommerceActionLabel(value: unknown) {
+  const key = String(value || "");
+  return ECOMMERCE_ACTION_LABELS[key] || "Acao de ecommerce";
+}
+
+function ecommerceJourneyState(value: unknown, paymentStatus?: unknown, fulfillmentStatus?: unknown) {
+  const saved = String(value || "") as EcommerceOrderJourneyState;
+  return ECOMMERCE_JOURNEY_LABELS[saved]
+    ? saved
+    : deriveEcommerceOrderJourney({ paymentStatus, fulfillmentStatus }).state;
+}
+
+function ecommerceJourneyLabel(value: unknown, paymentStatus?: unknown, fulfillmentStatus?: unknown) {
+  const state = ecommerceJourneyState(value, paymentStatus, fulfillmentStatus);
+  return ECOMMERCE_JOURNEY_LABELS[state] || "Pedido em andamento";
+}
+
+function ecommerceJourneyTone(value: unknown, paymentStatus?: unknown, fulfillmentStatus?: unknown): "red" | "green" | "orange" {
+  const state = ecommerceJourneyState(value, paymentStatus, fulfillmentStatus);
+  if (state === "cancelled" || state === "refunded") return "red";
+  if (state === "delivered" || state === "payment_confirmed") return "green";
+  return "orange";
+}
+
+type LeadTask = {
   id: string;
   title?: string;
-  detail?: string;
   type?: string;
-  createdAt?: unknown;
+  status?: string;
+  priority?: string;
+  dueAt?: unknown;
 };
 
 type LeadNote = {
@@ -45,83 +126,102 @@ type LeadNote = {
   createdAt?: unknown;
 };
 
-type LeadTask = {
+type RelatedChat = {
   id: string;
-  title?: string;
-  type?: string;
+  contactName?: string;
+  contactPhone?: string;
+  channel?: string;
   status?: string;
   priority?: string;
-  dueAt?: unknown;
-  createdAt?: unknown;
-};
-
-type AppointmentItem = {
-  id: string;
-  title?: string;
-  status?: string;
-  startAt?: unknown;
-  ownerName?: string | null;
-};
-
-type QualificationReason = {
-  code: string;
-  label: string;
-  detail: string;
-  direction: "positive" | "negative";
+  ownerName?: string;
+  lastMessage?: string;
+  lastMessageTime?: unknown;
+  unreadCount?: number;
 };
 
 type LeadQualification = {
   score?: number;
-  band?: "cold" | "warming" | "sales_ready" | "handoff";
   label?: string;
   recommendedStage?: string;
   nextAction?: string;
-  missingFields?: string[];
-  reasons?: QualificationReason[];
 };
 
-type LeadStagePolicy = {
-  stageLabel?: string;
-  slaHours?: number | null;
-  followUpHours?: number | null;
-  ownerName?: string | null;
-  slaDueAt?: string | null;
-  slaBreached?: boolean;
-};
-
-type LeadHandoff = {
-  status?: "monitoring" | "ready";
-  reasonCode?: string;
-  reasonLabel?: string;
+type LeadCommercialDossier = {
+  id?: string;
+  title?: string;
+  status?: string;
+  trigger?: string;
+  triggerLabel?: string;
+  leadName?: string | null;
+  company?: string | null;
+  source?: string | null;
+  score?: number | null;
+  temperature?: string | null;
+  objective?: string | null;
+  recommendedOffer?: string | null;
+  nextAction?: string | null;
+  diagnosis?: string | null;
+  personalizedPlan?: string | null;
+  sellerNextMove?: string | null;
+  materialToSend?: string | null;
+  proposalOutline?: string | null;
   summary?: string;
-  recommendedOwnerName?: string | null;
-  transcript?: Array<{
-    id: string;
-    text?: string;
-    author?: string;
-    sentAt?: unknown;
-  }>;
+  sellerBrief?: string;
+  painPoints?: string[];
+  objections?: string[];
+  talkingPoints?: string[];
+  questionsToAsk?: string[];
+  recentConversation?: string[];
+  markdown?: string;
+  sourceChatId?: string | null;
+  appointmentId?: string | null;
+  updatedByName?: string | null;
+  updatedAt?: unknown;
 };
 
-type LeadSchedulingAdapter = {
-  provider?: "google_calendar";
-  status?: "not_configured" | "ready";
-  syncReady?: boolean;
-  suggestedEvent?: {
-    title?: string;
-    startAt?: string;
-    description?: string;
-  };
+type LeadDocument = {
+  id: string;
+  type?: string;
+  title?: string;
+  status?: string;
+  triggerLabel?: string;
+  appointmentId?: string | null;
+  sourceChatId?: string | null;
+  summary?: string | Record<string, unknown>;
+  sellerBrief?: string;
+  markdown?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 };
 
-type LeadItem = {
+type LeadItem = Partial<CommercialRecordIdentity> & {
   id: string;
   nome?: string;
   email?: string;
   telefone?: string;
+  photoUrl?: string;
+  profilePhotoUrl?: string;
+  contactPhotoUrl?: string;
   empresa?: string;
   origem?: string;
   channel?: string;
+  sourceLabel?: string;
+  sourceType?: string;
+  campaignName?: string;
+  campaignId?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmTerm?: string;
+  utmContent?: string;
+  gclid?: string;
+  fbclid?: string;
+  first_touch?: Record<string, unknown>;
+  last_touch?: Record<string, unknown>;
+  attribution?: Record<string, unknown>;
+  customFields?: Record<string, string | number | boolean | null>;
+  aiLatestMediaInsight?: unknown;
+  aiCommercialReadState?: unknown;
   status?: string;
   pipelineStage?: string;
   stage?: string;
@@ -132,7 +232,8 @@ type LeadItem = {
   priority?: string;
   potentialValue?: number | null;
   tags?: string[];
-  customFields?: Record<string, string | number | boolean | null>;
+  notes?: string;
+  qualification?: LeadQualification;
   aiFieldEvidence?: Record<
     string,
     {
@@ -158,45 +259,54 @@ type LeadItem = {
     servicoInteresse?: boolean;
     updatedAt?: unknown;
   };
-  notes?: string;
-  qualification?: LeadQualification;
-  handoff?: LeadHandoff;
+  aiConversationStage?: string;
+  aiNextAction?: string;
+  aiRecommendedOffer?: string;
+  aiResponseGoal?: string;
+  aiCommercialTemperature?: string;
+  aiLeadSummary?: string;
+  aiPlannerConfidence?: number | null;
+  commercialState?: {
+    ecommerceCustomerId?: string | null;
+    ecommerceCustomerOrders?: number | null;
+    ecommerceCustomerLifetimeValue?: number | null;
+    ecommerceCustomerRecentProducts?: string[];
+    ecommerceRecommendedOfferId?: string | null;
+    ecommerceRecommendedOfferName?: string | null;
+    ecommerceRecommendedOfferCheckoutUrl?: string | null;
+    ecommerceRecommendationRelation?: "cross_sell" | "upsell" | "next_offer" | null;
+  };
+  commercialDossier?: LeadCommercialDossier | null;
+  commercialDossierUpdatedAt?: unknown;
+  salesJourney?: SalesJourneyRecommendation | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
   chatSummary?: {
     total?: number;
     open?: number;
     pending?: number;
+    resolved?: number;
     unresolved?: number;
     highPriority?: number;
+    unassigned?: number;
     lastInteractionAt?: unknown;
-  };
-  timeline?: TimelineEvent[];
-};
-
-type RelatedChat = {
-  id: string;
-  contactName?: string;
-  contactPhone?: string;
-  channel?: string;
-  status?: string;
-  priority?: string;
-  queueStatus?: string;
-  ownerName?: string;
-  lastMessage?: string;
-  lastMessageTime?: unknown;
-  unreadCount?: number;
+  } | null;
 };
 
 type LeadDetailPayload = {
   lead: LeadItem;
+  commercialCaseFields?: CommercialCrmFieldGroup[];
   notes?: LeadNote[];
   tasks?: LeadTask[];
-  appointments?: AppointmentItem[];
-  timeline?: TimelineEvent[];
+  documents?: LeadDocument[];
   relatedChats?: RelatedChat[];
-  qualification?: LeadQualification;
-  stagePolicy?: LeadStagePolicy;
-  handoff?: LeadHandoff;
-  schedulingAdapter?: LeadSchedulingAdapter;
+  timeline?: Array<{
+    id: string;
+    title?: string;
+    detail?: string;
+    type?: string;
+    createdAt?: unknown;
+  }>;
   conversationSummary?: {
     total?: number;
     open?: number;
@@ -206,1539 +316,2605 @@ type LeadDetailPayload = {
     unassigned?: number;
     lastInteractionAt?: unknown;
   };
+  appointments?: Array<{
+    id: string;
+    title?: string;
+    status?: string;
+    startAt?: unknown;
+    createdAt?: unknown;
+  }>;
+  orders?: Array<{
+    id: string;
+    provider?: string;
+    orderNumber?: string;
+    totalPrice?: number | null;
+    currency?: string;
+    status?: string;
+    paymentStatus?: string;
+    fulfillmentStatus?: string;
+    journeyState?: EcommerceOrderJourneyState;
+    trackingCode?: string;
+    trackingUrl?: string;
+    checkoutUrl?: string;
+    purchasedProductNames?: string[];
+    orderedAt?: unknown;
+    updatedAt?: unknown;
+    createdAt?: unknown;
+  }>;
+  ecommerceActions?: Array<{
+    id: string;
+    type?: "purchase_confirmation" | "tracking_available" | "abandoned_cart_recovery" | "post_purchase_upsell";
+    title?: string;
+    detail?: string;
+    status?: "pending" | "sent" | "done" | "dismissed" | string;
+    customerName?: string;
+    updatedAt?: unknown;
+    createdAt?: unknown;
+  }>;
+  qualification?: LeadQualification;
+  stagePolicy?: {
+    stageLabel?: string;
+    ownerName?: string | null;
+    slaBreached?: boolean;
+  };
+  salesJourney?: SalesJourneyRecommendation | null;
   error?: string;
 };
 
-type SettingsPayload = {
-  settings?: {
-    businessProfileId?: BusinessProfileId | string;
+type LeadImportPayload = {
+  ok?: boolean;
+  summary?: {
+    created?: number;
+    updated?: number;
+    skipped?: number;
+    errors?: number;
+  };
+  error?: string;
+};
+
+type MetricsSummaryPayload = {
+  operations?: {
+    teamPerformance?: Array<{
+      ownerId?: string;
+      ownerName?: string;
+      activeChats?: number;
+      overdueChats?: number;
+      pendingChats?: number;
+      totalLeads?: number;
+      wonLeads?: number;
+      winRate?: number;
+      avgFirstResponseMinutes?: number;
+      responseSamples?: number;
+    }>;
   };
 };
 
-type PipelinePayload = {
-  stages?: PipelineStageDefinition[];
+type TenantUserOption = {
+  userId?: string;
+  name?: string;
+  email?: string;
+  role?: string;
+  status?: string;
+  accessProfile?: string;
+  capabilities?: string[];
+  presenceState?: string;
+  lastSeenAt?: unknown;
 };
 
-type AiSignalLog = {
-  id: string;
-  leadId?: string;
-  chatId?: string;
-  decision?: "respond" | "ask_more" | "handoff" | "skip";
-  confidence?: number | null;
-  nextAction?: string | null;
-  extractedFields?: Record<string, string> | null;
-  createdAt?: unknown;
+type SellerPresence = "online" | "away" | "offline";
+
+function sellerPresence(item: TenantUserOption): SellerPresence {
+  const lastSeenAt = toCrmDate(item.lastSeenAt)?.getTime() || 0;
+  const age = Date.now() - lastSeenAt;
+  if (item.presenceState === "online" && age <= 90_000) return "online";
+  if (age <= 5 * 60_000 && item.presenceState !== "offline") return "away";
+  return "offline";
+}
+
+function presenceLabel(value: SellerPresence) {
+  if (value === "online") return "online agora";
+  if (value === "away") return "ausente";
+  return "offline";
+}
+
+type ViewKey = "list" | "pipeline" | "analytics";
+const CRM_PAGE_SIZE = 80;
+type FocusFilter = "all" | "today" | "needs_response" | "proposal" | "no_owner" | "hot";
+
+const EMPTY_LEAD_FORM = {
+  nome: "",
+  email: "",
+  telefone: "",
+  empresa: "",
+  origem: "manual",
+  channel: "manual",
+  priority: "medium",
+  heat: "morno",
+  potentialValue: "",
+  notes: "",
 };
 
-const PRIORITY_OPTIONS = ["low", "medium", "high"];
-const HEAT_OPTIONS = ["frio", "morno", "quente"];
+const heatOptions = ["frio", "morno", "quente"];
+const priorityOptions = ["low", "medium", "high"];
+const wonStageIds = new Set(["ganho", "won", "closed_won"]);
 
-function toDate(value: unknown) {
-  if (!value) return null;
-  if (typeof value === "number") return new Date(value);
-  if (typeof value === "string") {
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
+function heatTone(value?: string) {
+  const normalized = String(value || "").toLowerCase();
+  if (normalized === "quente") return "red" as const;
+  if (normalized === "morno") return "orange" as const;
+  if (normalized === "frio") return "neutral" as const;
+  return "blue" as const;
+}
+
+function normalizeStage(lead: LeadItem) {
+  return normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado");
+}
+
+function ownerKey(lead: LeadItem) {
+  return String(lead.ownerId || lead.owner || "").trim();
+}
+
+function ownerName(lead: LeadItem) {
+  return cleanCrmText(lead.owner, 80) || "Sem responsavel";
+}
+
+function leadChannel(lead: LeadItem) {
+  return (
+    cleanCrmText(lead.channel, 60) ||
+    cleanCrmText(lead.sourceType, 60) ||
+    cleanCrmText(lead.utmSource, 60) ||
+    cleanCrmText(lead.origem, 60) ||
+    "nao_registrado"
+  ).toLowerCase();
+}
+
+function formatChannel(value: string) {
+  const labels: Record<string, string> = {
+    whatsapp: "WhatsApp",
+    instagram: "Instagram",
+    messenger: "Messenger",
+    facebook: "Facebook",
+    meta: "Meta",
+    google: "Google",
+    site_chat: "Chat do site",
+    site_form: "Formulario",
+    nao_registrado: "Sem origem",
+  };
+  return labels[value] || value.replaceAll("_", " ");
+}
+
+function formatResponseTime(minutes?: number, samples?: number) {
+  if (!samples || !Number.isFinite(minutes) || !minutes) return "sem amostra";
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  return `${(minutes / 60).toFixed(1)} h`;
+}
+
+function isToday(value: unknown) {
+  const date = toCrmDate(value);
+  if (!date) return false;
+  const now = new Date();
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  );
+}
+
+function leadNeedsResponse(lead: LeadItem) {
+  return Number(lead.chatSummary?.pending || lead.chatSummary?.unresolved || 0) > 0 || Number(lead.chatSummary?.highPriority || 0) > 0;
+}
+
+function leadPhotoUrl(lead?: LeadItem | null) {
+  if (!lead) return null;
+  const customFields = readCrmRecord(lead.customFields);
+  return (
+    cleanCrmText(lead.photoUrl, 1000) ||
+    cleanCrmText(lead.profilePhotoUrl, 1000) ||
+    cleanCrmText(lead.contactPhotoUrl, 1000) ||
+    cleanCrmText(customFields.photoUrl, 1000) ||
+    cleanCrmText(customFields.profilePhotoUrl, 1000) ||
+    cleanCrmText(customFields.contactPhotoUrl, 1000) ||
+    null
+  );
+}
+
+function cleanCrmText(value: unknown, max = 180) {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value).slice(0, max);
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, max);
+}
+
+function readCrmRecord(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function resolveLeadAttribution(lead?: LeadItem | null) {
+  const attribution = readCrmRecord(lead?.attribution);
+  const firstTouch = readCrmRecord(lead?.first_touch || attribution.firstTouch);
+  const lastTouch = readCrmRecord(lead?.last_touch || attribution.lastTouch);
+  const customFields = readCrmRecord(lead?.customFields);
+  const source =
+    cleanCrmText(lead?.sourceLabel) ||
+    cleanCrmText(lead?.origem) ||
+    cleanCrmText(lead?.utmSource || attribution.source || lastTouch.source || firstTouch.source) ||
+    cleanCrmText(lead?.channel);
+  const medium = cleanCrmText(lead?.utmMedium || attribution.medium || lastTouch.medium || firstTouch.medium);
+  const campaign =
+    cleanCrmText(lead?.campaignName) ||
+    cleanCrmText(lead?.utmCampaign || attribution.campaign || lastTouch.campaign || firstTouch.campaign) ||
+    cleanCrmText(customFields.campaign || customFields.utm_campaign);
+  const content = cleanCrmText(lead?.utmContent || attribution.content || lastTouch.content || firstTouch.content);
+  const clickId =
+    cleanCrmText(lead?.gclid || attribution.gclid || lastTouch.gclid || firstTouch.gclid) ||
+    cleanCrmText(lead?.fbclid || attribution.fbclid || lastTouch.fbclid || firstTouch.fbclid);
+
+  return {
+    source: source || "Nao registrado",
+    medium: medium || "Nao registrado",
+    campaign: campaign || "Sem campanha",
+    content: content || "Sem criativo",
+    clickId: clickId ? "Registrado" : "Nao registrado",
+    firstTouchLabel:
+      cleanCrmText(firstTouch.campaign || firstTouch.source || firstTouch.sourceLabel) || "Nao registrado",
+    lastTouchLabel:
+      cleanCrmText(lastTouch.campaign || lastTouch.source || lastTouch.sourceLabel) || "Nao registrado",
+  };
+}
+
+function resolveLeadAiEvidence(lead?: LeadItem | null) {
+  return commercialEvidenceFacts(lead);
+}
+
+function formatAiAction(value?: string | null) {
+  const clean = cleanCrmText(value, 120);
+  if (!clean) return "Definir proxima acao comercial";
+  const labels: Record<string, string> = {
+    assumir_handoff_humano: "Humano deve assumir",
+    qualificar_contexto_minimo: "Qualificar melhor",
+    aprofundar_oportunidade: "Aprofundar oportunidade",
+    tratar_objecao_suave: "Tratar objecao",
+    preparar_proposta_comercial: "Preparar proposta",
+    agendar_proximo_passo: "Agendar proximo passo",
+    conduzir_para_proximo_passo: "Conduzir proximo passo",
+  };
+  return labels[clean] || clean.replaceAll("_", " ");
+}
+
+function getTemperatureTone(value?: string | null) {
+  const normalized = cleanCrmText(value, 40).toLowerCase();
+  if (normalized === "hot") return "red" as const;
+  if (normalized === "warm") return "orange" as const;
+  if (normalized === "cold") return "neutral" as const;
+  return "blue" as const;
+}
+
+function formatTemperature(value?: string | null) {
+  const normalized = cleanCrmText(value, 40).toLowerCase();
+  if (normalized === "hot") return "quente";
+  if (normalized === "warm") return "morno";
+  if (normalized === "cold") return "frio";
+  return "em leitura";
+}
+
+function formatLeadDocumentType(value?: string) {
+  const normalized = cleanCrmText(value, 80).toLowerCase();
+  const labels: Record<string, string> = {
+    commercial_dossier: "Dossie comercial",
+    assisted_meeting: "Reuniao assistida",
+    meeting_summary: "Resumo de reuniao",
+    lead_summary: "Resumo do lead",
+  };
+  return labels[normalized] || cleanCrmText(value, 80) || "Documento IA";
+}
+
+function getLeadDocumentTitle(document: LeadDocument) {
+  return (
+    cleanCrmText(document.title, 120) ||
+    formatLeadDocumentType(document.type || document.id) ||
+    "Documento gerado pela IA"
+  );
+}
+
+function getLeadDocumentSummary(document: LeadDocument) {
+  if (typeof document.summary === "string") return cleanCrmText(document.summary, 260);
+  if (document.summary && typeof document.summary === "object") {
+    const summary = document.summary as Record<string, unknown>;
+    return (
+      cleanCrmText(summary.executiveSummary, 260) ||
+      cleanCrmText(summary.summary, 260) ||
+      cleanCrmText(summary.nextStep, 260) ||
+      cleanCrmText(summary.recommendedStage, 260)
+    );
   }
-  if (
-    typeof value === "object" &&
-    value &&
-    "toDate" in value &&
-    typeof (value as { toDate?: () => Date }).toDate === "function"
-  ) {
-    return (value as { toDate: () => Date }).toDate();
-  }
-  if (
-    typeof value === "object" &&
-    value &&
-    "_seconds" in value &&
-    typeof (value as { _seconds?: number })._seconds === "number"
-  ) {
-    return new Date((value as { _seconds: number })._seconds * 1000);
-  }
-  return null;
+  return (
+    cleanCrmText(document.sellerBrief, 260) ||
+    cleanCrmText(String(document.markdown || "").replace(/[#*_`>|-]/g, " "), 260) ||
+    "Documento salvo pela IA para orientar o atendimento comercial."
+  );
 }
 
-function formatDateTime(value: unknown) {
-  const date = toDate(value);
-  if (!date) return "Sem data";
-  return date.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatMoney(value: number | null | undefined) {
-  if (typeof value !== "number") return "--";
-  return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-}
-
-function formatRelative(value: unknown) {
-  const date = toDate(value);
-  if (!date) return "sem atividade";
-  const diffMinutes = Math.max(1, Math.round((Date.now() - date.getTime()) / 60000));
-  if (diffMinutes < 60) return `${diffMinutes}m`;
-  if (diffMinutes < 1440) return `${Math.round(diffMinutes / 60)}h`;
-  return `${Math.round(diffMinutes / 1440)}d`;
-}
-
-function formatChannelLabel(channel?: string) {
-  if (channel === "site_chat") return "Site chat";
-  if (channel === "site_form") return "Site form";
-  if (channel === "meta_ads") return "Meta Ads";
-  if (channel === "google_ads") return "Google Ads";
-  if (!channel) return "WhatsApp";
-  return channel.replaceAll("_", " ");
-}
-
-function parseTags(value: string) {
-  return Array.from(
-    new Set(
-      value
-        .split(",")
-        .map((item) => item.trim().toLowerCase())
-        .filter(Boolean)
-    )
-  ).slice(0, 10);
-}
-
-function getPriorityTone(priority?: string) {
-  if (priority === "high") return "danger" as const;
-  if (priority === "medium") return "warning" as const;
-  return "neutral" as const;
-}
-
-function getHeatTone(heat?: string) {
-  if (heat === "quente") return "danger" as const;
-  if (heat === "morno") return "warning" as const;
-  if (heat === "frio") return "info" as const;
-  return "neutral" as const;
-}
-
-function getQualificationTone(band?: string) {
-  if (band === "handoff") return "danger" as const;
-  if (band === "sales_ready") return "success" as const;
-  if (band === "warming") return "warning" as const;
-  return "neutral" as const;
-}
-
-function formatCustomFieldValue(value: string | number | boolean | null | undefined) {
-  if (typeof value === "boolean") return value ? "Sim" : "Nao";
-  if (typeof value === "number") return String(value);
-  if (typeof value === "string") return value.trim() || "--";
-  return "--";
-}
-
-function humanizeEvidenceSource(value?: string | null) {
-  const normalized = String(value || "").trim().toLowerCase();
-  if (normalized === "agent_extracted") return "extraido da conversa";
-  if (normalized === "conversation_context") return "contexto da conversa";
-  if (normalized === "derived") return "derivado por regra";
-  return normalized || "origem desconhecida";
-}
-
-function getEvidenceConfidenceTone(confidence?: number | null) {
-  if (typeof confidence !== "number" || !Number.isFinite(confidence)) return "neutral" as const;
-  if (confidence >= 0.82) return "success" as const;
-  if (confidence >= 0.66) return "info" as const;
-  return "warning" as const;
-}
-
-function nextLocalDateTime(daysAhead = 1) {
-  const date = new Date();
-  date.setDate(date.getDate() + daysAhead);
-  date.setHours(10, 0, 0, 0);
-  const offset = date.getTimezoneOffset();
-  const local = new Date(date.getTime() - offset * 60000);
-  return local.toISOString().slice(0, 16);
+function getLeadDocumentBody(document: LeadDocument) {
+  const summary = getLeadDocumentSummary(document);
+  return cleanCrmText(document.markdown, 5000) || summary;
 }
 
 export default function ClienteCrmPage() {
-  const { tenant, hasCapability } = useClienteTenant();
   const router = useRouter();
   const searchParams = useSearchParams();
   const leadFromQuery = searchParams.get("leadId");
-  const stageFromQuery = searchParams.get("stage");
-  const heatFromQuery = searchParams.get("heat");
-  const priorityFromQuery = searchParams.get("priority");
-  const sourceFromQuery = searchParams.get("source");
-  const channelFromQuery = searchParams.get("channel");
+  const viewFromQuery = searchParams.get("view");
+  const view: ViewKey = viewFromQuery === "list" || viewFromQuery === "analytics" ? viewFromQuery : "pipeline";
+  const { tenant, hasCapability } = useClienteTenant();
   const canOperate = hasCapability("edit_leads");
+  const canManagePipeline = hasCapability("manage_pipeline");
+  const canMoveStage = canOperate || canManagePipeline;
+  const canManageAssignments = canOperate && (hasCapability("view_team_records") || hasCapability("manage_users") || hasCapability("manage_settings"));
 
-  const [loading, setLoading] = useState(true);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [savingStage, setSavingStage] = useState(false);
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [savingNote, setSavingNote] = useState(false);
-  const [savingTask, setSavingTask] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [leads, setLeads] = useState<LeadItem[]>([]);
-  const [aiLogs, setAiLogs] = useState<AiSignalLog[]>([]);
-  const [pipelineStages, setPipelineStages] = useState<PipelineStageDefinition[]>([]);
-  const [businessProfileId, setBusinessProfileId] = useState<BusinessProfileId>("generic");
-  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<LeadDetailPayload | null>(null);
-  const [nextStage, setNextStage] = useState<string>("captado");
+  const [totalLeadCount, setTotalLeadCount] = useState(0);
+  const [nextLeadOffset, setNextLeadOffset] = useState<number | null>(null);
+  const [stages, setStages] = useState<PipelineStageDefinition[]>([]);
+  const activePipelineTenant = useRef(tenant?.tenantId);
+  activePipelineTenant.current = tenant?.tenantId;
+  const getPipelineStageLabel = useCallback((id: string) => resolvePipelineStageLabel(id, stages), [stages]);
+  const [metricsSummary, setMetricsSummary] = useState<MetricsSummaryPayload>({});
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(leadFromQuery);
+  const [detailRecord, setDetail] = useState<(LeadDetailPayload & { requestScope: string }) | null>(null);
+  const [stageEditorTenant, setStageEditorTenant] = useState<string | null>(null);
+  const [pipelineCoverage, setPipelineCoverage] = useState<{
+    tenantId: string;
+    occupied: Set<string>;
+    overdue: Set<string>;
+    hasMore: boolean;
+  } | null>(null);
+  const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
+  const [dropStage, setDropStage] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [stageFilter, setStageFilter] = useState("all");
   const [heatFilter, setHeatFilter] = useState("all");
-  const [priorityFilter, setPriorityFilter] = useState("all");
-  const [sourceFilter, setSourceFilter] = useState("all");
+  const [ownerFilter, setOwnerFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
-  const [profileForm, setProfileForm] = useState({
-    nome: "",
-    email: "",
-    telefone: "",
-    empresa: "",
-    origem: "",
-    channel: "",
-    priority: "medium",
-    heat: "morno",
-    score: "",
-    potentialValue: "",
-    notes: "",
-    tagsInput: "",
-  });
+  const [focusFilter, setFocusFilter] = useState<FocusFilter>("all");
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [savingStage, setSavingStage] = useState(false);
+  const [nextRegisteredActivity, setNextRegisteredActivity] = useState<CommercialActivity | null>(null);
+  const [savingNote, setSavingNote] = useState(false);
+  const [savingLead, setSavingLead] = useState(false);
+  const [savingQuickFollowUp, setSavingQuickFollowUp] = useState(false);
+  const quickFollowUpPending = useRef(false);
+  const [savingNewLead, setSavingNewLead] = useState(false);
+  const [updatingEcommerceActionId, setUpdatingEcommerceActionId] = useState<string | null>(null);
+  const [deletingLeads, setDeletingLeads] = useState(false);
+  const [distributingLeads, setDistributingLeads] = useState(false);
+  const [sellerOptions, setSellerOptions] = useState<Array<{ id: string; name: string; presence: SellerPresence; lastSeenAt?: unknown }>>([]);
+  const [assignmentSellerId, setAssignmentSellerId] = useState("");
+  const [showLeadDrawer, setShowLeadDrawer] = useState(false);
+  const [isDesktopCrmViewport, setIsDesktopCrmViewport] = useState(false);
+  const [showDesktopDetails, setShowDesktopDetails] = useState(Boolean(leadFromQuery));
+  const boardRef = useRef<HTMLDivElement>(null);
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [lastAssignmentAuditId, setLastAssignmentAuditId] = useState<string | null>(null);
+  const assignmentRequest = useRef<{signature: string; key: string} | null>(null);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [nextStage, setNextStage] = useState("captado");
   const [noteText, setNoteText] = useState("");
-  const [taskForm, setTaskForm] = useState({
-    title: "",
-    dueAt: "",
-    type: "follow_up",
-    priority: "medium",
-  });
+  const [editing, setEditing] = useState(false);
+  const [reviewingQualification, setReviewingQualification] = useState(false);
+  const [creatingLead, setCreatingLead] = useState(false);
+  const [leadForm, setLeadForm] = useState({ ...EMPTY_LEAD_FORM });
+  const [newLeadForm, setNewLeadForm] = useState({ ...EMPTY_LEAD_FORM, pipelineStage: "captado" });
+  const detailRequests = useRef(new CrmDetailRequests());
+  const detailScope = crmDetailScope(tenant?.tenantId, tenant?.userId, selectedLeadId);
+  const detail = detailRecord?.requestScope === detailScope ? detailRecord : null;
+  const currentDetailScope = useRef(detailScope);
+  currentDetailScope.current = detailScope;
+  const pauseDetailRefresh = useRef(false);
+  pauseDetailRefresh.current = editing || reviewingQualification || savingLead || savingStage || savingNote || deletingLeads || distributingLeads || importing || Boolean(updatingEcommerceActionId);
+  const previousStageRecord = useRef<{ id: string; stage: string } | null>(null);
+  const [detailSync, setDetailSync] = useState<{ scope: string; checkedAt: number; failed: boolean } | null>(null);
 
-  const loadLeads = useCallback(async () => {
-    if (!tenant?.tenantId) return [] as LeadItem[];
-
+  const load = useCallback(async () => {
+    if (!tenant?.tenantId) return;
     setLoading(true);
+    setError(null);
     try {
-      const [res, settingsRes, aiLogsRes, pipelineRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/leads`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/ai-logs`),
+      const [leadsRes, pipelineRes] = await Promise.all([
+        authedFetch(`/api/tenant/${tenant.tenantId}/leads?limit=${CRM_PAGE_SIZE}&view=compact`),
         authedFetch(`/api/tenant/${tenant.tenantId}/pipeline`),
       ]);
-      const payload = (await res.json()) as { items?: LeadItem[]; error?: string };
-      const settingsPayload = (await settingsRes.json().catch(() => ({}))) as SettingsPayload;
-      const aiLogsPayload = (await aiLogsRes.json().catch(() => ({}))) as { items?: AiSignalLog[] };
-      const pipelinePayload = (await pipelineRes.json().catch(() => ({}))) as PipelinePayload;
-
-      if (!res.ok) {
-        setError(payload.error || "Falha ao carregar leads.");
-        setLeads([]);
-        setAiLogs([]);
-        return [];
-      }
-
-      const nextLeads = payload.items || [];
-      setBusinessProfileId((settingsPayload.settings?.businessProfileId as BusinessProfileId) || "generic");
+      const leadsPayload = (await leadsRes.json()) as {
+        items?: LeadItem[];
+        error?: string;
+        pagination?: { total?: number; nextOffset?: number | null; hasMore?: boolean };
+      };
+      const pipelinePayload = (await pipelineRes.json().catch(() => ({}))) as {
+        stages?: PipelineStageDefinition[];
+        columns?: { stage: PipelineStageDefinition; count: number; items: { id: string; slaBreached?: boolean }[] }[];
+        coverage?: { hasMore?: boolean };
+        error?: string;
+      };
+      if (!leadsRes.ok || leadsPayload.error) throw new Error(leadsPayload.error || "Falha ao carregar CRM.");
+      if (!pipelineRes.ok || pipelinePayload.error || !Array.isArray(pipelinePayload.stages)) throw new Error(pipelinePayload.error || "Nao foi possivel carregar as etapas do funil.");
+      if (activePipelineTenant.current !== tenant.tenantId) return;
+      const nextLeads = leadsPayload.items || [];
       setLeads(nextLeads);
-      setAiLogs(aiLogsRes.ok ? aiLogsPayload.items || [] : []);
-      setPipelineStages(pipelineRes.ok ? pipelinePayload.stages || [] : []);
-      setSelectedLeadId((current) => {
-        if (current && nextLeads.some((lead) => lead.id === current)) return current;
-        if (leadFromQuery && nextLeads.some((lead) => lead.id === leadFromQuery)) return leadFromQuery;
-        return nextLeads[0]?.id || null;
-      });
-      return nextLeads;
-    } catch {
-      setError("Falha ao carregar CRM do tenant.");
-      setLeads([]);
-      setAiLogs([]);
-      return [];
+      setTotalLeadCount(Number(leadsPayload.pagination?.total ?? nextLeads.length));
+      setNextLeadOffset(leadsPayload.pagination?.hasMore ? Number(leadsPayload.pagination.nextOffset || nextLeads.length) : null);
+      setStages(pipelinePayload.stages);
+      const columns = pipelinePayload.columns;
+      setPipelineCoverage(columns ? {
+        tenantId: tenant.tenantId,
+        occupied: new Set(columns.filter((column) => column.count > 0).map((column) => column.stage.id)),
+        overdue: new Set(columns.flatMap((column) => column.items.filter((item) => item.slaBreached).map((item) => item.id))),
+        hasMore: pipelinePayload.coverage?.hasMore !== false,
+      } : null);
+      setSelectedLeadId((current) => current || nextLeads[0]?.id || null);
+      // Metricas sao importantes para decisao, mas nao devem atrasar a lista
+      // e o funil. Carregam assim que a operacao ja esta visivel.
+      void authedFetch(`/api/tenant/${tenant.tenantId}/metrics-summary`)
+        .then(async (metricsRes) => {
+          if (!metricsRes.ok) return;
+          const metricsPayload = (await metricsRes.json().catch(() => ({}))) as MetricsSummaryPayload;
+          setMetricsSummary(metricsPayload || {});
+        })
+        .catch(() => undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao carregar CRM.");
     } finally {
       setLoading(false);
     }
-  }, [tenant?.tenantId, leadFromQuery]);
+  }, [tenant?.tenantId]);
 
-  const loadLeadDetail = useCallback(
-    async (leadId: string) => {
-      if (!tenant?.tenantId) return;
-
-      setLoadingDetail(true);
-      try {
-        const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${leadId}`);
-        const payload = (await res.json()) as LeadDetailPayload;
-
-        if (!res.ok) {
-          setError(payload.error || "Falha ao carregar detalhe do lead.");
-          setDetail(null);
-          return;
-        }
-
-        setDetail(payload);
-        setNextStage(normalizePipelineStageId(payload.lead.pipelineStage || payload.lead.stage || "captado"));
-        setProfileForm({
-          nome: payload.lead.nome || "",
-          email: payload.lead.email || "",
-          telefone: payload.lead.telefone || "",
-          empresa: payload.lead.empresa || "",
-          origem: payload.lead.origem || "",
-          channel: payload.lead.channel || "",
-          priority: payload.lead.priority || "medium",
-          heat: payload.lead.heat || "morno",
-          score:
-            typeof payload.lead.score === "number"
-              ? String(payload.lead.score)
-              : typeof payload.qualification?.score === "number"
-                ? String(payload.qualification.score)
-                : "",
-          potentialValue:
-            typeof payload.lead.potentialValue === "number" ? String(payload.lead.potentialValue) : "",
-          notes: payload.lead.notes || "",
-          tagsInput: (payload.lead.tags || []).join(", "),
-        });
-      } catch {
-        setError("Falha ao carregar detalhe do lead.");
-      } finally {
-        setLoadingDetail(false);
-      }
-    },
-    [tenant?.tenantId]
-  );
-
-  useEffect(() => {
-    setStageFilter(stageFromQuery || "all");
-    setHeatFilter(heatFromQuery || "all");
-    setPriorityFilter(priorityFromQuery || "all");
-    setSourceFilter(sourceFromQuery || "all");
-    setChannelFilter(channelFromQuery || "all");
-  }, [stageFromQuery, heatFromQuery, priorityFromQuery, sourceFromQuery, channelFromQuery]);
-
-  useEffect(() => {
-    const next = new URLSearchParams();
-    if (selectedLeadId) next.set("leadId", selectedLeadId);
-    if (stageFilter !== "all") next.set("stage", stageFilter);
-    if (heatFilter !== "all") next.set("heat", heatFilter);
-    if (priorityFilter !== "all") next.set("priority", priorityFilter);
-    if (sourceFilter !== "all") next.set("source", sourceFilter);
-    if (channelFilter !== "all") next.set("channel", channelFilter);
-    const nextQuery = next.toString();
-    const currentQuery = searchParams.toString();
-    if (nextQuery === currentQuery) return;
-    router.replace(nextQuery ? `/cliente/painel/crm?${nextQuery}` : "/cliente/painel/crm");
-  }, [
-    channelFilter,
-    heatFilter,
-    priorityFilter,
-    router,
-    searchParams,
-    selectedLeadId,
-    sourceFilter,
-    stageFilter,
-  ]);
-
-  useEffect(() => {
-    void loadLeads();
-  }, [loadLeads]);
-
-  useEffect(() => {
-    if (!selectedLeadId) {
-      setDetail(null);
+  const loadSellerOptions = useCallback(async () => {
+    if (!tenant?.tenantId || !canManageAssignments) {
+      setSellerOptions([]);
       return;
     }
+    try {
+      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/users`);
+      const payload = await response.json().catch(() => ({})) as { items?: TenantUserOption[] };
+      if (!response.ok) return;
+      const sellers = (payload.items || [])
+        .filter((item) => item.status !== "blocked" && inferClientAccessProfile(item).id === "seller")
+        .map((item) => ({
+          id: String(item.userId || "").trim(),
+          name: String(item.name || item.email || "Vendedor").trim(),
+          presence: sellerPresence(item),
+          lastSeenAt: item.lastSeenAt,
+        }))
+        .filter((item) => item.id)
+        .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+      setSellerOptions(sellers);
+      setAssignmentSellerId((current) => current && sellers.some((seller) => seller.id === current) ? current : sellers[0]?.id || "");
+    } catch {
+      setSellerOptions([]);
+    }
+  }, [canManageAssignments, tenant?.tenantId]);
 
-    void loadLeadDetail(selectedLeadId);
-  }, [selectedLeadId, loadLeadDetail]);
+  const loadMoreLeads = useCallback(async () => {
+    if (!tenant?.tenantId || nextLeadOffset === null || loadingMore) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const res = await authedFetch(
+        `/api/tenant/${tenant.tenantId}/leads?limit=${CRM_PAGE_SIZE}&view=compact&offset=${encodeURIComponent(String(nextLeadOffset))}`
+      );
+      const payload = (await res.json()) as {
+        items?: LeadItem[];
+        error?: string;
+        pagination?: { total?: number; nextOffset?: number | null; hasMore?: boolean };
+      };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao carregar mais clientes.");
+      const incoming = payload.items || [];
+      setLeads((current) => {
+        const byId = new Map(current.map((lead) => [lead.id, lead]));
+        incoming.forEach((lead) => byId.set(lead.id, lead));
+        return Array.from(byId.values()).sort(
+          (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
+        );
+      });
+      setTotalLeadCount(Number(payload.pagination?.total ?? totalLeadCount));
+      setNextLeadOffset(payload.pagination?.hasMore ? Number(payload.pagination.nextOffset || nextLeadOffset + incoming.length) : null);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar mais clientes.");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, nextLeadOffset, tenant?.tenantId, totalLeadCount]);
 
-  const selectedLead = useMemo(
-    () => leads.find((item) => item.id === selectedLeadId) || detail?.lead || null,
-    [leads, selectedLeadId, detail]
-  );
-  const businessProfile = useMemo(() => getBusinessProfile(businessProfileId), [businessProfileId]);
-  const stageOptions = useMemo(
-    () =>
-      (pipelineStages.length ? pipelineStages.map((stage) => stage.id) : businessProfile.pipeline.stages).map((stage) =>
-        normalizePipelineStageId(stage)
-      ),
-    [businessProfile, pipelineStages]
-  );
-  const selectedLeadAiLogs = useMemo(() => {
-    if (!selectedLead) return [] as AiSignalLog[];
-    return aiLogs
-      .filter((item) => item.leadId === selectedLead.id && (item.nextAction || item.extractedFields))
-      .slice(0, 3);
-  }, [aiLogs, selectedLead]);
+  const loadDetail = useCallback(async (leadId: string | null, options?: { silent?: boolean }) => {
+    if (!tenant?.tenantId || !leadId) {
+      setDetail(null);
+      setDetailLoading(false);
+      return;
+    }
+    const silent = options?.silent === true;
+    if (silent && pauseDetailRefresh.current) return;
+    const scope = crmDetailScope(tenant.tenantId, tenant.userId, leadId);
+    const ticket = detailRequests.current.begin(scope, silent);
+    if (!ticket) return;
+    const isCurrent = () => detailRequests.current.accepts(ticket, currentDetailScope.current);
+    if (!silent) setDetailLoading(true);
+    const timeout = window.setTimeout(() => {
+      if (!isCurrent()) return;
+      setDetailSync(current => ({ scope, checkedAt: current?.scope === scope ? current.checkedAt : 0, failed: true }));
+      setDetailLoading(false);
+      if (!silent) setError("A ficha demorou para responder. Tentaremos atualizar novamente.");
+      detailRequests.current.cancelScope(scope);
+    }, 15_000);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${leadId}`, { signal: ticket.controller.signal });
+      const payload = (await res.json()) as LeadDetailPayload;
+      if (!isCurrent()) return;
+      if (res.status === 403 || res.status === 404) {
+        setError(payload.error || "Este cliente não está mais disponível para você.");
+        setDetail(null);
+        setLeads(current => current.filter(lead => lead.id !== leadId));
+        setSelectedLeadId(null);
+        setEditing(false);
+        throw new Error(payload.error || "Este cliente não está mais disponível para você.");
+      }
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao carregar ficha.");
+      if (payload.lead?.id !== leadId) throw new Error("Não foi possível conferir o cliente desta ficha.");
+      if (silent && pauseDetailRefresh.current) return;
+      setDetail({ ...payload, requestScope: scope });
+      setLeads(current => current.map(lead => lead.id === leadId ? { ...lead, ...payload.lead } : lead));
+      setDetailSync({ scope, checkedAt: Date.now(), failed: false });
+    } catch (err) {
+      if (!isCurrent()) return;
+      setDetailSync(current => ({ scope, checkedAt: current?.scope === scope ? current.checkedAt : 0, failed: true }));
+      if (!silent) setError(err instanceof Error ? err.message : "Falha ao carregar ficha.");
+    } finally {
+      window.clearTimeout(timeout);
+      if (isCurrent()) setDetailLoading(false);
+      detailRequests.current.finish(ticket);
+    }
+  }, [tenant?.tenantId, tenant?.userId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    const tenantId = tenant?.tenantId;
+    if (!tenantId) return;
+    let active = true;
+    let controller: AbortController | undefined;
+    const refresh = async () => {
+      if (document.visibilityState !== "visible") return;
+      controller?.abort();
+      const requestController = new AbortController();
+      controller = requestController;
+      try {
+        const response = await authedFetch(`/api/tenant/${tenantId}/pipeline`, { signal: requestController.signal });
+        const payload = await response.json() as { stages?: PipelineStageDefinition[]; error?: string };
+        if (!active || requestController.signal.aborted || activePipelineTenant.current !== tenantId) return;
+        if (!response.ok || payload.error || !Array.isArray(payload.stages)) throw new Error(payload.error || "Nao foi possivel atualizar as etapas do funil.");
+        setStages(payload.stages);
+      } catch (error) {
+        if (active && activePipelineTenant.current === tenantId && !(error instanceof Error && error.name === "AbortError")) {
+          setError(error instanceof Error ? error.message : "Nao foi possivel atualizar as etapas do funil.");
+        }
+      }
+    };
+    const onRefresh = () => { void refresh(); };
+    const onSaved = (event: Event) => {
+      if ((event as CustomEvent<{ tenantId: string }>).detail?.tenantId === tenantId) void refresh();
+    };
+    window.addEventListener("focus", onRefresh);
+    document.addEventListener("visibilitychange", onRefresh);
+    window.addEventListener("altum:pipeline-updated", onSaved);
+    return () => {
+      active = false; controller?.abort();
+      window.removeEventListener("focus", onRefresh);
+      document.removeEventListener("visibilitychange", onRefresh);
+      window.removeEventListener("altum:pipeline-updated", onSaved);
+    };
+  }, [tenant?.tenantId]);
+
+  useEffect(() => {
+    void loadSellerOptions();
+    if (!canManageAssignments) return;
+    const refreshPresence = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadSellerOptions();
+    }, 45_000);
+    return () => window.clearInterval(refreshPresence);
+  }, [canManageAssignments, loadSellerOptions]);
+
+  useEffect(() => {
+    if (!leadFromQuery) {
+      setShowLeadDrawer(false);
+      setShowDesktopDetails(false);
+      return;
+    }
+    setSelectedLeadId(leadFromQuery);
+    const showDrawer = window.matchMedia("(max-width: 1279px)").matches;
+    setShowLeadDrawer(showDrawer);
+    setShowDesktopDetails(!showDrawer);
+  }, [leadFromQuery]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 1280px)");
+    const sync = () => setIsDesktopCrmViewport(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedLeadId) setShowLeadDrawer(false);
+  }, [selectedLeadId]);
+
+  useEffect(() => {
+    loadDetail(selectedLeadId);
+  }, [loadDetail, selectedLeadId]);
+
+  useEffect(() => {
+    if (!tenant?.tenantId || !selectedLeadId) return;
+    const scope = detailScope;
+    const requests = detailRequests.current;
+    const refresh = () => {
+      if (document.visibilityState === "visible" && !pauseDetailRefresh.current) void loadDetail(selectedLeadId, { silent: true });
+    };
+    const timer = window.setInterval(refresh, 20_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      requests.cancelScope(scope);
+    };
+  }, [detailScope, loadDetail, selectedLeadId, tenant?.tenantId]);
+
+  const selectedLead = useMemo(() => detail?.lead?.id === selectedLeadId ? detail.lead : leads.find((lead) => lead.id === selectedLeadId) || null, [detail?.lead, leads, selectedLeadId]);
+  const detailSyncMessage = editing || reviewingQualification ? "Atualizações pausadas durante a edição" : detailSync?.scope === detailScope && detailSync.failed
+    ? "Não foi possível atualizar a ficha. Tentaremos novamente."
+    : detailSync?.scope === detailScope && detailSync.checkedAt
+      ? `Conferido às ${new Date(detailSync.checkedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "Carregando ficha…";
+
+  useEffect(() => {
+    if (!selectedLead) return;
+    const stage = normalizeStage(selectedLead);
+    const prior = previousStageRecord.current;
+    const incoming = { id: selectedLead.id, stage };
+    setNextStage(current => reconcileCrmStageDraft(current, prior, incoming));
+    previousStageRecord.current = incoming;
+    if (editing) {
+      if (prior && prior.id !== incoming.id) setEditing(false);
+      return;
+    }
+    setLeadForm({
+      nome: selectedLead.nome || "",
+      email: selectedLead.email || "",
+      telefone: selectedLead.telefone || "",
+      empresa: selectedLead.empresa || "",
+      origem: selectedLead.origem || "",
+      channel: selectedLead.channel || "",
+      priority: selectedLead.priority || "medium",
+      heat: selectedLead.heat || "morno",
+      potentialValue: typeof selectedLead.potentialValue === "number" ? String(selectedLead.potentialValue) : "",
+      notes: selectedLead.notes || "",
+    });
+  }, [selectedLead, editing]);
+
+  const stageOptions = useMemo(() => {
+    return crmPipelineStageOptions(stages, leads.map(normalizeStage));
+  }, [leads, stages]);
 
   const filteredLeads = useMemo(() => {
+    const term = deferredSearch.trim().toLowerCase();
     return leads.filter((lead) => {
-      if (
-        stageFilter !== "all" &&
-        normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado") !== stageFilter
-      ) {
-        return false;
-      }
-
-      if (heatFilter !== "all" && (lead.heat || "morno") !== heatFilter) return false;
-      if (priorityFilter !== "all" && (lead.priority || "medium") !== priorityFilter) return false;
-      if (sourceFilter !== "all" && (lead.origem || "").toLowerCase() !== sourceFilter.toLowerCase()) return false;
-      if (channelFilter !== "all" && (lead.channel || "").toLowerCase() !== channelFilter.toLowerCase()) return false;
-
-      if (!search.trim()) return true;
-      const term = search.trim().toLowerCase();
-      return [
-        lead.nome,
-        lead.email,
-        lead.telefone,
-        lead.empresa,
-        lead.origem,
-        lead.channel,
-        lead.owner,
-        ...(lead.tags || []),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(term);
+      const stage = normalizeStage(lead);
+      if (stageFilter !== "all" && stage !== stageFilter) return false;
+      if (heatFilter !== "all" && String(lead.heat || "").toLowerCase() !== heatFilter) return false;
+      if (ownerFilter !== "all" && ownerKey(lead) !== ownerFilter) return false;
+      if (channelFilter !== "all" && leadChannel(lead) !== channelFilter) return false;
+      if (focusFilter === "today" && !isToday(lead.createdAt)) return false;
+      if (focusFilter === "needs_response" && !leadNeedsResponse(lead)) return false;
+      if (focusFilter === "proposal" && !normalizeStage(lead).includes("proposta")) return false;
+      if (focusFilter === "no_owner" && ownerKey(lead)) return false;
+      if (focusFilter === "hot" && String(lead.heat || "").toLowerCase() !== "quente" && lead.aiCommercialTemperature !== "hot") return false;
+      if (!term) return true;
+      return `${lead.nome || ""} ${lead.opportunityTitle || ""} ${lead.empresa || ""} ${lead.email || ""} ${lead.telefone || ""} ${lead.owner || ""} ${lead.origem || ""} ${lead.sourceLabel || ""} ${lead.campaignName || ""}`.toLowerCase().includes(term);
     });
-  }, [channelFilter, heatFilter, leads, priorityFilter, search, sourceFilter, stageFilter]);
+  }, [channelFilter, deferredSearch, focusFilter, heatFilter, leads, ownerFilter, stageFilter]);
 
-  const sourceOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          leads
-            .map((lead) => String(lead.origem || "").trim())
-            .filter(Boolean)
-        )
-      ).sort((a, b) => a.localeCompare(b, "pt-BR")),
-    [leads]
-  );
-
-  const channelOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          leads
-            .map((lead) => String(lead.channel || "").trim().toLowerCase())
-            .filter(Boolean)
-        )
-      ).sort((a, b) => a.localeCompare(b, "pt-BR")),
-    [leads]
-  );
-
-  const crmStats = useMemo(() => {
-    const hot = leads.filter((lead) => lead.heat === "quente").length;
-    const withScore = leads.filter((lead) => typeof lead.score === "number");
-    const avgScore = withScore.length
-      ? Math.round(withScore.reduce((acc, lead) => acc + Number(lead.score || 0), 0) / withScore.length)
-      : 0;
-    const openValue = leads.reduce((acc, lead) => acc + Number(lead.potentialValue || 0), 0);
-    const active = leads.filter(
-      (lead) => normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado") !== "perdido"
-    ).length;
-    return { hot, avgScore, openValue, active };
+  const availableOwners = useMemo(() => {
+    const owners = new Map<string, string>();
+    for (const lead of leads) {
+      const key = ownerKey(lead);
+      if (key) owners.set(key, ownerName(lead));
+    }
+    return Array.from(owners.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
   }, [leads]);
 
-  const focusSignals = useMemo(() => {
-    const hotLeads = leads.filter((lead) => lead.heat === "quente");
-    const proposalLeads = leads.filter(
-      (lead) => normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado") === "proposta"
+  const availableChannels = useMemo(() => {
+    return Array.from(new Set(leads.map(leadChannel)))
+      .filter(Boolean)
+      .sort((a, b) => formatChannel(a).localeCompare(formatChannel(b), "pt-BR"));
+  }, [leads]);
+
+  const performanceByOwner = useMemo(() => {
+    return new Map(
+      (metricsSummary.operations?.teamPerformance || [])
+        .filter((item) => item.ownerId)
+        .map((item) => [String(item.ownerId), item])
     );
-    const highPriorityLeads = leads.filter((lead) => lead.priority === "high");
-    const neglectedHotLeads = hotLeads.filter((lead) => !lead.chatSummary?.lastInteractionAt);
+  }, [metricsSummary.operations?.teamPerformance]);
 
-    return [
-      hotLeads.length
-        ? {
-            id: "hot",
-            title: "Leads quentes pedindo ataque",
-            detail: `${hotLeads.length} lead(s) com alta temperatura exigem cadencia curta no CRM.`,
-            href: "/cliente/painel/crm?heat=quente",
-            tone: "danger" as const,
-            badge: "quente",
-          }
-        : null,
-      proposalLeads.length
-        ? {
-            id: "proposal",
-            title: "Leads em proposta",
-            detail: `${proposalLeads.length} lead(s) estao na etapa de proposta e merecem follow-up comercial.`,
-            href: "/cliente/painel/crm?stage=proposta",
-            tone: "warning" as const,
-            badge: "proposta",
-          }
-        : null,
-      highPriorityLeads.length
-        ? {
-            id: "priority",
-            title: "Prioridade alta no pipeline",
-            detail: `${highPriorityLeads.length} lead(s) estao marcados como prioridade alta.`,
-            href: "/cliente/painel/crm?priority=high",
-            tone: "info" as const,
-            badge: "prioridade",
-          }
-        : null,
-      neglectedHotLeads.length
-        ? {
-            id: "neglected",
-            title: "Leads quentes sem historico recente",
-            detail: `${neglectedHotLeads.length} lead(s) quentes ainda nao mostram interacao recente consolidada.`,
-            href: "/cliente/painel/crm?heat=quente",
-            tone: "warning" as const,
-            badge: "retomar",
-          }
-        : null,
-    ].filter(Boolean) as Array<{
-      id: string;
-      title: string;
-      detail: string;
-      href: string;
-      tone: "neutral" | "success" | "warning" | "danger" | "info";
-      badge: string;
-    }>;
-  }, [leads]);
+  const sellerRanking = useMemo(() => {
+    const ranking = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        leads: number;
+        won: number;
+        hot: number;
+        pending: number | null;
+        value: number;
+        scoreSum: number;
+        activeChats: number;
+        overdueChats: number;
+        avgFirstResponseMinutes: number;
+        responseSamples: number;
+      }
+    >();
 
-  const selectedConversationSummary = useMemo(
-    () =>
-      detail?.conversationSummary || {
-        total: selectedLead?.chatSummary?.total || 0,
-        open: selectedLead?.chatSummary?.open || 0,
-        pending: selectedLead?.chatSummary?.pending || 0,
-        highPriority: selectedLead?.chatSummary?.highPriority || 0,
-        unassigned: 0,
-        lastInteractionAt: selectedLead?.chatSummary?.lastInteractionAt || null,
-      },
-    [detail?.conversationSummary, selectedLead]
-  );
-  const customFieldEntries = useMemo(
-    () =>
-      Object.entries(detail?.lead?.customFields || {}).filter(([, value]) => {
-        if (typeof value === "boolean") return true;
-        return String(value ?? "").trim().length > 0;
-      }),
-    [detail?.lead?.customFields]
-  );
-  const aiFieldEvidenceEntries = useMemo(() => {
-    const source = detail?.lead?.aiFieldEvidence || selectedLead?.aiFieldEvidence || {};
-    return Object.entries(source)
-      .map(([field, raw]) => {
-        const evidence =
-          raw && typeof raw === "object"
-            ? (raw as {
-                value?: unknown;
-                source?: unknown;
-                confidence?: unknown;
-                intent?: unknown;
-                stateAfter?: unknown;
-                nextAction?: unknown;
-                capturedAt?: unknown;
-              })
-            : null;
-        const value = typeof evidence?.value === "string" ? evidence.value.trim() : "";
-        const sourceLabel = typeof evidence?.source === "string" ? evidence.source : "";
-        const confidence =
-          typeof evidence?.confidence === "number" && Number.isFinite(evidence.confidence)
-            ? evidence.confidence
-            : null;
-        const intent = typeof evidence?.intent === "string" ? evidence.intent.trim() : "";
-        const stateAfter = typeof evidence?.stateAfter === "string" ? evidence.stateAfter.trim() : "";
-        const nextAction = typeof evidence?.nextAction === "string" ? evidence.nextAction.trim() : "";
-        const capturedAt = evidence?.capturedAt;
+    for (const lead of leads) {
+      const key = ownerKey(lead) || "unassigned";
+      const current =
+        ranking.get(key) ||
+        {
+          id: key,
+          name: key === "unassigned" ? "Sem responsavel" : ownerName(lead),
+          leads: 0,
+          won: 0,
+          hot: 0,
+          pending: 0,
+          value: 0,
+          scoreSum: 0,
+          activeChats: 0,
+          overdueChats: 0,
+          avgFirstResponseMinutes: 0,
+          responseSamples: 0,
+        };
 
+      current.leads += 1;
+      current.value += lead.potentialValue || 0;
+      current.scoreSum += Number(lead.score || lead.qualification?.score || 0);
+      if (wonStageIds.has(normalizeStage(lead))) current.won += 1;
+      if (String(lead.heat || "").toLowerCase() === "quente" || lead.aiCommercialTemperature === "hot") current.hot += 1;
+      if (lead.chatSummary === null) current.pending = null;
+      else if (current.pending !== null) current.pending += Number(lead.chatSummary?.pending || lead.chatSummary?.unresolved || 0);
+      ranking.set(key, current);
+    }
+
+    return Array.from(ranking.values())
+      .map((item) => {
+        const performance = performanceByOwner.get(item.id);
         return {
-          field,
-          value: value || "--",
-          source: sourceLabel,
-          confidence,
-          intent,
-          stateAfter,
-          nextAction,
-          capturedAt,
+          ...item,
+          name: performance?.ownerName || item.name,
+          pending: performance?.pendingChats ?? item.pending,
+          activeChats: Number(performance?.activeChats || 0),
+          overdueChats: Number(performance?.overdueChats || 0),
+          avgFirstResponseMinutes: Number(performance?.avgFirstResponseMinutes || 0),
+          responseSamples: Number(performance?.responseSamples || 0),
+          conversion: item.leads ? item.won / item.leads : 0,
+          avgScore: item.leads ? item.scoreSum / item.leads : 0,
         };
       })
-      .sort((a, b) => {
-        const confidenceA = typeof a.confidence === "number" ? a.confidence : -1;
-        const confidenceB = typeof b.confidence === "number" ? b.confidence : -1;
-        return confidenceB - confidenceA;
-      });
-  }, [detail?.lead?.aiFieldEvidence, selectedLead?.aiFieldEvidence]);
-  const aiCaptureChecklistEntries = useMemo(() => {
-    const checklist = detail?.lead?.aiCaptureChecklist || selectedLead?.aiCaptureChecklist;
-    if (!checklist || typeof checklist !== "object") return [] as Array<{ key: string; done: boolean }>;
-    const orderedKeys = [
-      "nome",
-      "tipoEmpresa",
-      "objetivo",
-      "orcamento",
-      "urgencia",
-      "decisor",
-      "canaisAtuais",
-      "cidade",
-      "tamanhoTime",
-      "servicoInteresse",
-    ] as const;
-    return orderedKeys.map((key) => ({ key, done: Boolean(checklist[key]) }));
-  }, [detail?.lead?.aiCaptureChecklist, selectedLead?.aiCaptureChecklist]);
-  const leadQualification = detail?.qualification || detail?.lead?.qualification || selectedLead?.qualification || null;
-  const leadStagePolicy = detail?.stagePolicy || null;
-  const leadHandoff = detail?.handoff || detail?.lead?.handoff || selectedLead?.handoff || null;
-  const schedulingAdapter = detail?.schedulingAdapter || null;
-  const nextAppointment = useMemo(
-    () =>
-      [...(detail?.appointments || [])]
-        .sort((a, b) => new Date(String(a.startAt || 0)).getTime() - new Date(String(b.startAt || 0)).getTime())[0] || null,
-    [detail?.appointments]
+      .sort((a, b) => b.won - a.won || b.value - a.value || a.avgFirstResponseMinutes - b.avgFirstResponseMinutes || b.hot - a.hot)
+      .slice(0, 6);
+  }, [leads, performanceByOwner]);
+
+  const summary = useMemo(() => {
+    const valueCoverage = commercialValueCoverage(filteredLeads);
+    const hot = filteredLeads.filter((lead) => String(lead.heat || "").toLowerCase() === "quente").length;
+    const noOwner = filteredLeads.filter((lead) => !lead.owner && !lead.ownerId).length;
+    const proposal = filteredLeads.filter((lead) => normalizeStage(lead).includes("proposta")).length;
+    return { total: filteredLeads.length, ...valueCoverage, hot, noOwner, proposal };
+  }, [filteredLeads]);
+
+  const priorityLead = useMemo(() => {
+    if (pipelineCoverage?.tenantId !== tenant?.tenantId) return null;
+    return filteredLeads.find((lead) => pipelineCoverage?.overdue.has(lead.id)) || null;
+  }, [filteredLeads, pipelineCoverage, tenant?.tenantId]);
+
+  const prioritySummary = useMemo(() => {
+    const today = leads.filter((lead) => isToday(lead.createdAt)).length;
+    const needsResponse = leads.some((lead) => lead.chatSummary === null)
+      ? null
+      : leads.filter(leadNeedsResponse).length;
+    const proposal = leads.filter((lead) => normalizeStage(lead).includes("proposta")).length;
+    const noOwner = leads.filter((lead) => !ownerKey(lead)).length;
+    const hot = leads.filter((lead) => String(lead.heat || "").toLowerCase() === "quente" || lead.aiCommercialTemperature === "hot").length;
+    return { today, needsResponse, proposal, noOwner, hot };
+  }, [leads]);
+
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+    stageFilter !== "all" ||
+    heatFilter !== "all" ||
+    ownerFilter !== "all" ||
+    channelFilter !== "all" ||
+    focusFilter !== "all"
   );
 
-  async function refreshCurrent() {
-    const currentId = selectedLeadId;
-    await loadLeads();
-    if (currentId) {
-      await loadLeadDetail(currentId);
-    }
+  const leadsByStage = useMemo(() => {
+    return stageOptions.map((stage) => {
+      const items = filteredLeads.filter((lead) => normalizeStage(lead) === stage);
+      return { stage, items, ...commercialValueCoverage(items) };
+    });
+  }, [filteredLeads, stageOptions]);
+
+  const visibleUnassignedLeadIds = useMemo(
+    () =>
+      filteredLeads
+        .filter((lead) => !ownerKey(lead))
+        .map((lead) => lead.id),
+    [filteredLeads]
+  );
+  const assignmentLeadIds = selectedLeadIds.length ? selectedLeadIds : visibleUnassignedLeadIds;
+  const assignmentOverLimit = assignmentLeadIds.length > MAX_LEAD_ASSIGNMENT_BATCH;
+  const assignmentLimitMessage = `Selecione até ${MAX_LEAD_ASSIGNMENT_BATCH} oportunidades por vez para distribuir.`;
+
+  function replaceLeadQuery(leadId: string | null) {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("leadId") === leadId) return;
+    if (leadId) url.searchParams.set("leadId", leadId);
+    else url.searchParams.delete("leadId");
+    window.history.replaceState(null, "", url);
   }
 
-  async function updateStage() {
-    if (!tenant?.tenantId || !selectedLead || !nextStage || !canOperate) return;
+  function selectLead(leadId: string) {
+    setSelectedLeadId(leadId);
+    const showDrawer = window.matchMedia("(max-width: 1279px)").matches;
+    setShowLeadDrawer(showDrawer);
+    setShowDesktopDetails(!showDrawer);
+    replaceLeadQuery(leadId);
+  }
 
+  function closeLeadDetails() {
+    setShowLeadDrawer(false);
+    setShowDesktopDetails(false);
+    replaceLeadQuery(null);
+  }
+
+  function clearFilters() {
+    setSearch("");
+    setStageFilter("all");
+    setHeatFilter("all");
+    setOwnerFilter("all");
+    setChannelFilter("all");
+    setFocusFilter("all");
+  }
+
+  async function updateStage(leadId = selectedLeadId, stage = nextStage) {
+    if (!tenant?.tenantId || !leadId || !stage || !canMoveStage || savingStage) return;
     setSavingStage(true);
     setError(null);
-
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${selectedLead.id}/stage`, {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${leadId}/stage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage: nextStage }),
+        body: JSON.stringify({ stage }),
       });
-
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao atualizar stage.");
-        return;
-      }
-
-      await refreshCurrent();
-    } catch {
-      setError("Falha ao atualizar stage do lead.");
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar etapa.");
+      setNotice("Etapa atualizada.");
+      await load();
+      if (leadId === selectedLeadId) await loadDetail(leadId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao atualizar etapa.");
     } finally {
       setSavingStage(false);
     }
   }
 
-  async function saveProfile(event: FormEvent) {
+  async function saveLead(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !selectedLeadId || !canOperate) return;
-
-    setSavingProfile(true);
+    setSavingLead(true);
     setError(null);
-
     try {
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${selectedLeadId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...profileForm,
-          score: profileForm.score ? Number(profileForm.score) : null,
-          potentialValue: profileForm.potentialValue ? Number(profileForm.potentialValue) : null,
-          tags: parseTags(profileForm.tagsInput),
-        }),
+        body: JSON.stringify({ ...leadForm, potentialValue: leadForm.potentialValue.trim() ? Number(leadForm.potentialValue) : null }),
       });
-
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao salvar lead.");
-        return;
-      }
-
-      await refreshCurrent();
-    } catch {
-      setError("Falha ao atualizar perfil do lead.");
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao salvar contato.");
+      setNotice("Contato atualizado.");
+      setEditing(false);
+      await load();
+      await loadDetail(selectedLeadId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao salvar contato.");
     } finally {
-      setSavingProfile(false);
+      setSavingLead(false);
+    }
+  }
+
+  async function scheduleQuickFollowUp(lead: LeadItem, daysAhead: 0 | 1 | 3) {
+    const tenantId = tenant?.tenantId;
+    if (!tenantId || !canOperate || quickFollowUpPending.current) return;
+    const scope = currentDetailScope.current;
+    quickFollowUpPending.current = true;
+    setSavingQuickFollowUp(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const due = new Date();
+      if (daysAhead === 0) {
+        due.setTime(due.getTime() + 3 * 60 * 60 * 1000);
+      } else {
+        due.setDate(due.getDate() + daysAhead);
+        due.setHours(10, 0, 0, 0);
+      }
+      const response = await authedFetch(
+        `/api/tenant/${encodeURIComponent(tenantId)}/leads/${encodeURIComponent(lead.id)}/tasks`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: `Retornar com ${lead.nome || "cliente"}`,
+            dueAt: due.toISOString(),
+            priority: "medium",
+            type: "follow_up",
+          }),
+        },
+      );
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(payload?.error || "Não foi possível agendar o retorno.");
+      }
+      if (scope === currentDetailScope.current) {
+        setNotice("Retorno agendado.");
+        await loadDetail(lead.id);
+      }
+    } catch (error) {
+      if (scope === currentDetailScope.current) {
+        setError(error instanceof Error ? error.message : "Não foi possível agendar o retorno.");
+      }
+    } finally {
+      quickFollowUpPending.current = false;
+      setSavingQuickFollowUp(false);
     }
   }
 
   async function createNote(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !selectedLeadId || !noteText.trim() || !canOperate) return;
-
     setSavingNote(true);
     setError(null);
-
     try {
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${selectedLeadId}/notes`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: noteText.trim() }),
       });
-
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao criar nota.");
-        return;
-      }
-
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao salvar nota.");
       setNoteText("");
-      await loadLeadDetail(selectedLeadId);
-    } catch {
-      setError("Falha ao registrar nota do lead.");
+      setNotice("Nota salva.");
+      await loadDetail(selectedLeadId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao salvar nota.");
     } finally {
       setSavingNote(false);
     }
   }
 
-  async function createTask(event: FormEvent) {
-    event.preventDefault();
-    if (!tenant?.tenantId || !selectedLeadId || !taskForm.title.trim() || !canOperate) return;
-
-    setSavingTask(true);
+  async function updateEcommerceAction(actionId: string, status: "done" | "dismissed") {
+    if (!tenant?.tenantId || !selectedLeadId || !canOperate) return;
+    setUpdatingEcommerceActionId(actionId);
     setError(null);
-
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${selectedLeadId}/tasks`, {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/ecommerce/actions/${actionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar a acao de ecommerce.");
+      setNotice(status === "done" ? "Acao de ecommerce concluida." : "Acao de ecommerce ignorada.");
+      await loadDetail(selectedLeadId);
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "Falha ao atualizar a acao de ecommerce.");
+    } finally {
+      setUpdatingEcommerceActionId(null);
+    }
+  }
+
+  async function importLeadBase(event: FormEvent) {
+    event.preventDefault();
+    if (!tenant?.tenantId || !importFile || !canOperate) return;
+    setImporting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const csvContent = await importFile.text();
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(taskForm),
+        body: JSON.stringify({ csvContent }),
       });
-
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao criar tarefa.");
-        return;
-      }
-
-      setTaskForm({ title: "", dueAt: "", type: "follow_up", priority: "medium" });
-      await loadLeadDetail(selectedLeadId);
-    } catch {
-      setError("Falha ao criar tarefa do lead.");
+      const payload = (await res.json().catch(() => ({}))) as LeadImportPayload;
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao importar base.");
+      const created = payload.summary?.created ?? 0;
+      const updated = payload.summary?.updated ?? 0;
+      setNotice(`Importacao concluida: ${created} criados e ${updated} atualizados.`);
+      setImportFile(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao importar base.");
     } finally {
-      setSavingTask(false);
+      setImporting(false);
     }
   }
 
-  function applyAiTaskSuggestion(log: AiSignalLog) {
-    if (!selectedLead) return;
-    const preset = buildAiTaskPreset(log.nextAction, selectedLead.nome);
-    setTaskForm((current) => ({
-      ...current,
-      title: preset.title,
-      type: preset.type,
-      priority: preset.priority,
-      dueAt: current.dueAt || nextLocalDateTime(1),
-    }));
-    setError(null);
-  }
-
-  function applyAiStageSuggestion(log: AiSignalLog) {
-    const suggested = suggestPipelineStageForAiAction(log.nextAction, stageOptions);
-    if (!suggested) return;
-    setNextStage(suggested);
-    setError(null);
-  }
-
-  async function toggleTask(taskId: string, nextStatus: "pending" | "done") {
-    if (!tenant?.tenantId || !selectedLeadId || !canOperate) return;
-
-    setError(null);
-    try {
-      const res = await authedFetch(
-        `/api/tenant/${tenant.tenantId}/leads/${selectedLeadId}/tasks/${taskId}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: nextStatus }),
-        }
-      );
-
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao atualizar tarefa.");
-        return;
-      }
-
-      await loadLeadDetail(selectedLeadId);
-    } catch {
-      setError("Falha ao atualizar tarefa.");
-    }
-  }
-
-  if (!loading && leads.length === 0) {
-    return (
-      <div className="space-y-4">
-        <SectionHeader title="CRM" subtitle="Gestao comercial, follow-ups e profundidade real de lead." />
-        <EmptyState title="Nenhum lead encontrado" description="Quando novos leads entrarem no tenant, o CRM operacional aparecera aqui." />
-      </div>
+  function toggleLeadSelection(leadId: string) {
+    setSelectedLeadIds((current) =>
+      current.includes(leadId) ? current.filter((id) => id !== leadId) : [...current, leadId]
     );
   }
 
-  return (
-    <div className="space-y-4">
-      <SectionHeader
-        title="CRM"
-        subtitle="Perfil 360 do lead, pipeline, tarefas e notas internas em um unico workspace."
-        action={loadingDetail ? <StateBadge label="sincronizando lead" tone="info" /> : undefined}
-      />
+  function toggleAllVisibleLeads() {
+    const visibleIds = filteredLeads.map((lead) => lead.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedLeadIds.includes(id));
+    setSelectedLeadIds(allSelected ? [] : visibleIds);
+  }
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard label="Leads ativos" value={crmStats.active.toLocaleString("pt-BR")} icon={UserRound} trend="fora do perdido" />
-        <MetricCard label="Leads quentes" value={crmStats.hot.toLocaleString("pt-BR")} icon={Flame} trend="heat alto em operacao" />
-        <MetricCard label="Score medio" value={crmStats.avgScore.toLocaleString("pt-BR")} icon={Sparkles} trend="qualidade media da base" />
-        <MetricCard label="Potencial aberto" value={formatMoney(crmStats.openValue)} icon={ClipboardList} trend="valor estimado em pipeline" />
-      </section>
+  async function deleteSelectedLeads() {
+    if (!tenant?.tenantId || !selectedLeadIds.length || !canOperate) return;
+    if (!window.confirm(`Mover ${selectedLeadIds.length} registro(s) para a lixeira? Conversas vinculadas também podem ser incluídas.`)) return;
+    setDeletingLeads(true);
+    setError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/bulk-delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: selectedLeadIds }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { deleted?: number; error?: string };
+      if (!res.ok) throw new Error(payload.error || "Falha ao apagar contatos.");
+      setNotice(`${payload.deleted || 0} registro(s) movido(s) para a lixeira.`);
+      setSelectedLeadIds([]);
+      setSelectedLeadId(null);
+      setDetail(null);
+      await load();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "Falha ao apagar contatos.");
+    } finally {
+      setDeletingLeads(false);
+    }
+  }
 
-      <section className="grid gap-4 xl:grid-cols-3">
-        <PanelCard className="p-5">
-          <CardTitle title="Foco comercial" subtitle="Recortes rapidos para atacar o pipeline agora" />
-          <div className="mt-4 space-y-3">
-            {focusSignals.length === 0 ? (
-              <EmptyState
-                title="Sem gargalos comerciais evidentes"
-                description="A base atual nao mostra concentracao anormal de leads quentes, propostas ou prioridades altas."
-              />
-            ) : (
-              focusSignals.map((item) => (
-                <Link
-                  key={item.id}
-                  href={item.href}
-                  className="block rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-3 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">{item.title}</p>
-                      <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{item.detail}</p>
-                    </div>
-                    <StateBadge label={item.badge} tone={item.tone} />
-                  </div>
-                </Link>
-              ))
-            )}
-          </div>
-        </PanelCard>
+  const selectedJourney = detail?.salesJourney || selectedLead?.salesJourney || null;
+  const registeredActivity = nextRegisteredActivity?.leadId === selectedLead?.id ? nextRegisteredActivity : null;
+  const selectedNextAction =
+    registeredActivity?.title || selectedJourney?.actionLabel || (cleanCrmText(selectedLead?.aiNextAction)
+      ? formatAiAction(selectedLead?.aiNextAction)
+      : detail?.qualification?.nextAction ||
+        selectedLead?.qualification?.nextAction ||
+        (detail?.stagePolicy?.slaBreached ? "Retomar contato agora: este cliente esta sem retorno." : "Definir proxima acao comercial."));
+  const selectedOrigin = [selectedLead?.origem, selectedLead?.channel].filter(Boolean).join(" / ") || "Origem nao registrada";
+  const selectedAttribution = useMemo(() => resolveLeadAttribution(selectedLead), [selectedLead]);
+  const selectedAiEvidence = useMemo(() => resolveLeadAiEvidence(selectedLead), [selectedLead]);
+  const selectedCommercialDossier = detail?.lead?.commercialDossier || selectedLead?.commercialDossier || null;
+  const selectedConversationSummary = detail?.conversationSummary ?? selectedLead?.chatSummary;
+  const selectedConversationCount = selectedConversationSummary?.total ?? detail?.relatedChats?.length;
+  const selectedTimeline = detail?.timeline || [];
+  const selectedAppointments = detail?.appointments || [];
+  const quickFollowUp = selectedLead && canOperate ? (
+    <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Agendar retorno">
+      {([["Em 3 horas", 0], ["Amanhã às 10h", 1], ["Em 3 dias às 10h", 3]] as const).map(([label, daysAhead]) => (
+        <CrmButton key={daysAhead} type="button" disabled={savingQuickFollowUp}
+          onClick={() => void scheduleQuickFollowUp(selectedLead, daysAhead)}>
+          {label}
+        </CrmButton>
+      ))}
+      {savingQuickFollowUp ? <span role="status" className="self-center text-xs">Agendando retorno…</span> : null}
+    </div>
+  ) : null;
+  const selectedDocuments = detail?.documents || [];
+  const selectedOrders = detail?.orders || [];
+  const selectedEcommerceActions = detail?.ecommerceActions || [];
+  const selectedRevenue = selectedOrders.reduce((total, order) => total + Number(order.totalPrice || 0), 0);
+  const selectedEcommerceState = selectedLead?.commercialState || {};
+  const selectedCustomerOrders = Math.max(selectedOrders.length, Number(selectedEcommerceState.ecommerceCustomerOrders || 0));
+  const selectedCustomerLtv = Number(selectedEcommerceState.ecommerceCustomerLifetimeValue || selectedRevenue || 0);
+  const selectedRecommendedOffer = cleanCrmText(selectedEcommerceState.ecommerceRecommendedOfferName);
+  const selectedRecommendedOfferUrl = cleanCrmText(selectedEcommerceState.ecommerceRecommendedOfferCheckoutUrl);
+  const selectedRecommendationRelation = selectedEcommerceState.ecommerceRecommendationRelation === "cross_sell"
+    ? "complemento configurado"
+    : selectedEcommerceState.ecommerceRecommendationRelation === "upsell"
+      ? "evolucao configurada"
+      : selectedEcommerceState.ecommerceRecommendationRelation === "next_offer"
+        ? "proxima oferta configurada"
+        : "oferta configurada";
 
-        <PanelCard className="p-5">
-          <CardTitle title="Compartilhar contexto" subtitle="Seu recorte atual fica refletido na URL do CRM." />
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <QuickContext title="Lead selecionado" value={selectedLead?.nome || "Nenhum"} detail="mantido no link atual" />
-            <QuickContext title="Stage" value={stageFilter === "all" ? "Todos" : getPipelineStageLabel(stageFilter)} detail="filtro de pipeline" />
-            <QuickContext title="Temperatura" value={heatFilter === "all" ? "Todas" : heatFilter} detail="heat operacional" />
-            <QuickContext title="Prioridade" value={priorityFilter === "all" ? "Todas" : priorityFilter} detail="foco do desk" />
-          </div>
-        </PanelCard>
+  async function copyLeadDocument(document: LeadDocument) {
+    try {
+      await navigator.clipboard.writeText(getLeadDocumentBody(document));
+      setNotice("Documento da IA copiado.");
+    } catch {
+      setError("Nao foi possivel copiar o documento.");
+    }
+  }
 
-        <PanelCard className="p-5">
-          <CardTitle title={`Modo do negocio: ${businessProfile.label}`} subtitle="Campos e tags sugeridos pelo perfil ativo do tenant." />
-          <p className="mt-4 text-sm text-[var(--cliente-card-text-muted)]">{businessProfile.description}</p>
-          <div className="mt-4">
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--cliente-card-text-soft)]">Campos que merecem foco</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {businessProfile.crm.leadFields.map((field) => (
-                <StateBadge key={field} label={field.replaceAll("_", " ")} tone="info" />
-              ))}
-            </div>
-          </div>
-          <div className="mt-4">
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--cliente-card-text-soft)]">Tags sugeridas</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {businessProfile.crm.suggestedTags.map((tag) => (
-                <StateBadge key={tag} label={tag} tone="neutral" />
-              ))}
-            </div>
-          </div>
-        </PanelCard>
-      </section>
+  async function createLead(event: FormEvent) {
+    event.preventDefault();
+    if (!tenant?.tenantId || !canOperate || savingNewLead) return;
+    if (!newLeadForm.nome.trim() && !newLeadForm.telefone.trim() && !newLeadForm.email.trim()) {
+      setError("Informe ao menos nome, telefone ou e-mail.");
+      return;
+    }
 
-      <section className="grid min-h-[74vh] grid-cols-1 gap-4 xl:grid-cols-[320px_minmax(0,1fr)_360px]">
-        <PanelCard className="flex min-h-0 flex-col overflow-hidden">
-          <div className="border-b border-[var(--cliente-border)] p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle title="Base de leads" subtitle={`${filteredLeads.length} visiveis`} />
-              <StateBadge label={`${leads.length} no tenant`} tone="info" />
-            </div>
-            <label className="mt-4 flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm text-[var(--cliente-card-text-muted)]">
-              <Search className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
-              <input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Buscar nome, origem, empresa..."
-                className="w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
-              />
-            </label>
+    setSavingNewLead(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...newLeadForm,
+          potentialValue: newLeadForm.potentialValue.trim() ? Number(newLeadForm.potentialValue) : null,
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { leadId?: string; error?: string };
+      if (res.status === 409 && payload.leadId) {
+        setCreatingLead(false);
+        setSelectedLeadId(payload.leadId);
+        setNotice("Este contato ja estava no CRM. Abrimos a ficha existente.");
+        router.replace(`/cliente/painel/crm?leadId=${encodeURIComponent(payload.leadId)}`);
+        await load();
+        setSelectedLeadId(payload.leadId);
+        await loadDetail(payload.leadId);
+        return;
+      }
+      if (!res.ok || !payload.leadId) throw new Error(payload.error || "Falha ao criar contato.");
 
-            <div className="mt-3 grid gap-2 sm:grid-cols-5">
-              <select
-                value={stageFilter}
-                onChange={(event) => setStageFilter(event.target.value)}
-                className="rounded-xl border client-input px-3 py-2 text-sm"
-              >
-                <option value="all">Todos os stages</option>
-                {stageOptions.map((option) => (
-                  <option key={option} value={option}>
-                    {getPipelineStageLabel(option)}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={heatFilter}
-                onChange={(event) => setHeatFilter(event.target.value)}
-                className="rounded-xl border client-input px-3 py-2 text-sm"
-              >
-                <option value="all">Todas as temperaturas</option>
-                {HEAT_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={priorityFilter}
-                onChange={(event) => setPriorityFilter(event.target.value)}
-                className="rounded-xl border client-input px-3 py-2 text-sm"
-              >
-                <option value="all">Todas as prioridades</option>
-                {PRIORITY_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={sourceFilter}
-                onChange={(event) => setSourceFilter(event.target.value)}
-                className="rounded-xl border client-input px-3 py-2 text-sm"
-              >
-                <option value="all">Todas as origens</option>
-                {sourceOptions.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={channelFilter}
-                onChange={(event) => setChannelFilter(event.target.value)}
-                className="rounded-xl border client-input px-3 py-2 text-sm"
-              >
-                <option value="all">Todos os canais</option>
-                {channelOptions.map((option) => (
-                  <option key={option} value={option}>
-                    {formatChannelLabel(option)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+      setCreatingLead(false);
+      setNewLeadForm({ ...EMPTY_LEAD_FORM, pipelineStage: stageOptions[0] || "captado" });
+      setSelectedLeadId(payload.leadId);
+      setNotice("Contato criado. A ficha comercial ja esta pronta para a proxima acao.");
+      router.replace(`/cliente/painel/crm?leadId=${encodeURIComponent(payload.leadId)}`);
+      await load();
+      setSelectedLeadId(payload.leadId);
+      await loadDetail(payload.leadId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao criar contato.");
+    } finally {
+      setSavingNewLead(false);
+    }
+  }
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {loading ? (
-              <div className="p-6 text-center text-[var(--cliente-card-text-muted)]">
-                <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-              </div>
-            ) : (
-              filteredLeads.map((lead) => {
-                const stage = normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado");
-                return (
+  async function distributeLeads(mode: "balanced" | "random" | "specific" | "unassign" = "balanced", explicitLeadIds?: string[], assigneeIdOverride?: string) {
+    if (!tenant?.tenantId || !canManageAssignments) return;
+    const targetIds = explicitLeadIds?.length ? explicitLeadIds : assignmentLeadIds;
+    if (!targetIds.length) {
+      setNotice("Nao ha oportunidades visiveis sem responsavel para distribuir.");
+      return;
+    }
+    if (targetIds.length > MAX_LEAD_ASSIGNMENT_BATCH) {
+      setError(assignmentLimitMessage);
+      return;
+    }
+    const targetSellerId = assigneeIdOverride || assignmentSellerId;
+    if (mode === "specific" && !targetSellerId) {
+      setError("Escolha o vendedor que recebera as oportunidades.");
+      return;
+    }
+
+    setDistributingLeads(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const body = {
+        leadIds: targetIds.slice().sort(),
+        onlyUnassigned: !explicitLeadIds?.length && selectedLeadIds.length === 0,
+        mode,
+        assigneeUserId: mode === "specific" ? targetSellerId : undefined,
+      };
+      const signature = JSON.stringify([tenant.tenantId, body]);
+      if (assignmentRequest.current?.signature !== signature) assignmentRequest.current = {signature, key: crypto.randomUUID()};
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/distribute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({...body, requestId: assignmentRequest.current.key}),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { assigned?: number; error?: string; message?: string; auditId?: string; undoAvailable?: boolean };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao distribuir oportunidades.");
+      assignmentRequest.current = null;
+      setSelectedLeadIds([]);
+      setLastAssignmentAuditId(payload.undoAvailable && payload.auditId ? payload.auditId : null);
+      setNotice(
+        payload.assigned
+          ? mode === "unassign"
+            ? `${payload.assigned} oportunidade(s) ficaram sem responsavel.`
+            : mode === "specific"
+              ? `${payload.assigned} oportunidade(s) atribuida(s) ao vendedor selecionado.`
+              : mode === "random"
+                ? `${payload.assigned} oportunidade(s) distribuidas aleatoriamente entre vendedores elegiveis.`
+                : `${payload.assigned} oportunidade(s) distribuidas igualmente entre vendedores.`
+          : payload.message || "Nenhuma oportunidade elegivel para distribuicao."
+      );
+      await load();
+      if (explicitLeadIds?.length === 1) await loadDetail(explicitLeadIds[0]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao distribuir oportunidades.");
+    } finally {
+      setDistributingLeads(false);
+    }
+  }
+
+  async function undoLastDistribution() {
+    if (!tenant?.tenantId || !lastAssignmentAuditId || !canManageAssignments) return;
+    setDistributingLeads(true);
+    setError(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/distribute/${lastAssignmentAuditId}/undo`, {
+        method: "POST",
+      });
+      const payload = (await res.json().catch(() => ({}))) as { restored?: number; skipped?: number; error?: string };
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao desfazer distribuicao.");
+      setLastAssignmentAuditId(null);
+      setNotice(`${payload.restored || 0} oportunidade(s) voltaram ao responsável anterior.${payload.skipped ? ` ${payload.skipped} foram preservadas porque receberam alterações depois da distribuição.` : ""}`);
+      await load();
+      if (selectedLeadId) await loadDetail(selectedLeadId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao desfazer distribuicao.");
+    } finally {
+      setDistributingLeads(false);
+    }
+  }
+
+  const assignmentTools = canManageAssignments && selectedLeadIds.length ? (
+    <div className="flex flex-wrap items-center gap-2">
+                  <CrmSelect aria-label="Vendedor para atribuição" value={assignmentSellerId} onChange={(event) => setAssignmentSellerId(event.target.value)} className="min-w-[190px]">
+                    <option value="">Escolha um vendedor</option>
+                    {sellerOptions.map((seller) => <option key={seller.id} value={seller.id}>{seller.name} • {presenceLabel(seller.presence)}</option>)}
+                  </CrmSelect>
                   <button
-                    key={lead.id}
                     type="button"
-                    onClick={() => setSelectedLeadId(lead.id)}
-                    className={`w-full border-b border-[var(--cliente-border)] px-4 py-4 text-left transition ${
-                      selectedLeadId === lead.id ? "bg-[var(--cliente-accent-soft)]" : "hover:bg-[var(--cliente-surface-muted)]"
-                    }`}
+                    onClick={() => void distributeLeads("specific")}
+                    disabled={distributingLeads || assignmentOverLimit || !assignmentSellerId}
+                    className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--cliente-primary)] px-3 py-2 text-xs font-black text-white transition hover:brightness-95 disabled:opacity-55"
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[var(--cliente-card-text)]">{lead.nome || "Lead"}</p>
-                        <p className="mt-1 truncate text-xs text-[var(--cliente-card-text-soft)]">
-                          {lead.empresa || lead.email || lead.telefone || "Sem contato"}
-                        </p>
-                      </div>
-                      {lead.heat ? <StateBadge label={lead.heat} tone={getHeatTone(lead.heat)} /> : null}
-                    </div>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <StateBadge label={getPipelineStageLabel(stage)} tone="info" />
-                      {lead.priority ? <StateBadge label={lead.priority} tone={getPriorityTone(lead.priority)} /> : null}
-                      {typeof lead.score === "number" ? <StateBadge label={`score ${lead.score}`} tone="neutral" /> : null}
-                    </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-[var(--cliente-card-text-soft)]">
-                      <span>{lead.chatSummary?.unresolved || 0} conversas ativas</span>
-                      <span>{lead.chatSummary?.highPriority || 0} prioritarias</span>
-                      <span>{formatRelative(lead.chatSummary?.lastInteractionAt)}</span>
-                    </div>
+                    {distributingLeads ? <Loader2 className="h-4 w-4 animate-spin" /> : <UsersRound className="h-4 w-4" />}
+                    Atribuir {selectedLeadIds.length}
                   </button>
-                );
-              })
-            )}
-          </div>
-        </PanelCard>
-
-        <div className="space-y-4">
-          <PanelCard className="p-4">
-            {selectedLead ? (
-              <>
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-xl font-semibold text-white">{selectedLead.nome || "Lead"}</h3>
-                    <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">
-                      {selectedLead.email || selectedLead.telefone || "Sem contato principal"}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {selectedLead.heat ? <StateBadge label={selectedLead.heat} tone={getHeatTone(selectedLead.heat)} /> : null}
-                    {selectedLead.priority ? <StateBadge label={selectedLead.priority} tone={getPriorityTone(selectedLead.priority)} /> : null}
-                    {typeof selectedLead.score === "number" ? <StateBadge label={`score ${selectedLead.score}`} tone="info" /> : null}
-                    {selectedLead.origem ? <StateBadge label={selectedLead.origem} tone="neutral" /> : null}
-                    {selectedLead.channel ? <StateBadge label={formatChannelLabel(selectedLead.channel)} tone="neutral" /> : null}
-                  </div>
-                </div>
-
-                <div className="mt-4 grid gap-2 md:grid-cols-3">
-                  <Link
-                    href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`}
-                    className="inline-flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3 text-sm text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
+                  <button
+                    type="button"
+                    onClick={() => void distributeLeads("unassign")}
+                    disabled={distributingLeads || assignmentOverLimit}
+                    className="inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
                   >
-                    <span className="inline-flex items-center gap-2">
-                      <MessageSquareText className="h-4 w-4 text-[var(--cliente-accent)]" />
-                      Abrir no inbox
-                    </span>
-                    <ArrowRight className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
-                  </Link>
-                  <Link
-                    href={`/cliente/painel/pipeline?leadId=${encodeURIComponent(selectedLead.id)}`}
-                    className="inline-flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3 text-sm text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Sparkles className="h-4 w-4 text-[var(--cliente-accent)]" />
-                      Ver no pipeline
-                    </span>
-                    <ArrowRight className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
-                  </Link>
-                  <Link
-                    href={`/cliente/painel/comercial?leadId=${encodeURIComponent(selectedLead.id)}`}
-                    className="inline-flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3 text-sm text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)]"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <ClipboardList className="h-4 w-4 text-[var(--cliente-accent)]" />
-                      Gerar proposta
-                    </span>
-                    <ArrowRight className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
-                  </Link>
-                </div>
+                    Deixar sem responsavel
+                  </button>
+    </div>
+              ) : null;
 
-                <div className="mt-4 grid gap-3 md:grid-cols-4">
-                  <div className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3">
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Conversas</p>
-                    <p className="mt-2 text-lg font-semibold text-white">{selectedConversationSummary.total || 0}</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{selectedConversationSummary.open || 0} abertas</p>
-                  </div>
-                  <div className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3">
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Pendencias</p>
-                    <p className="mt-2 text-lg font-semibold text-white">{selectedConversationSummary.pending || 0}</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{selectedConversationSummary.unassigned || 0} sem responsavel</p>
-                  </div>
-                  <div className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3">
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Prioridade</p>
-                    <p className="mt-2 text-lg font-semibold text-white">{selectedConversationSummary.highPriority || 0}</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">conversas quentes</p>
-                  </div>
-                  <div className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-3">
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Ultimo toque</p>
-                    <p className="mt-2 text-lg font-semibold text-white">{formatRelative(selectedConversationSummary.lastInteractionAt)}</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{formatDateTime(selectedConversationSummary.lastInteractionAt)}</p>
-                  </div>
-                </div>
-
-                {leadQualification || leadStagePolicy || leadHandoff ? (
-                  <div className="mt-4 grid gap-3 xl:grid-cols-3">
-                    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <CardTitle title="Qualificacao IA" subtitle="Score operacional com motivo explicito." />
-                        {leadQualification?.band ? (
-                          <StateBadge label={leadQualification.label || leadQualification.band} tone={getQualificationTone(leadQualification.band)} />
-                        ) : null}
-                      </div>
-                      <p className="mt-4 text-3xl font-semibold text-white">{leadQualification?.score ?? selectedLead.score ?? "--"}</p>
-                      <p className="mt-2 text-sm text-[var(--cliente-card-text-soft)]">
-                        Proximo passo: {leadQualification?.nextAction ? humanizeAiNextAction(leadQualification.nextAction) : "Sem recomendacao"}
-                      </p>
-                      {leadQualification?.recommendedStage ? (
-                        <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">
-                          Stage sugerido: {getPipelineStageLabel(leadQualification.recommendedStage, pipelineStages.length ? pipelineStages : undefined)}
-                        </p>
-                      ) : null}
-                      <div className="mt-3 space-y-2">
-                        {(leadQualification?.reasons || []).slice(0, 3).map((reason) => (
-                          <div key={reason.code} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2">
-                            <p className="text-xs font-medium text-white">{reason.label}</p>
-                            <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{reason.detail}</p>
-                          </div>
-                        ))}
-                        {leadQualification?.missingFields?.length ? (
-                          <p className="text-[11px] text-amber-100">
-                            Faltando: {leadQualification.missingFields.join(", ").replaceAll("_", " ")}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <CardTitle title="Governanca da etapa" subtitle="SLA, follow-up e ownership do stage atual." />
-                        {leadStagePolicy?.slaBreached ? <StateBadge label="SLA vencido" tone="danger" /> : <StateBadge label="em janela" tone="info" />}
-                      </div>
-                      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                        <QuickContext
-                          title="Etapa"
-                          value={leadStagePolicy?.stageLabel || getPipelineStageLabel(selectedLead.pipelineStage || selectedLead.stage || "captado", pipelineStages.length ? pipelineStages : undefined)}
-                          detail={leadStagePolicy?.ownerName ? `Responsavel: ${leadStagePolicy.ownerName}` : "Sem responsavel fixo"}
-                        />
-                        <QuickContext
-                          title="Follow-up"
-                          value={leadStagePolicy?.followUpHours ? `${leadStagePolicy.followUpHours}h` : "--"}
-                          detail={leadStagePolicy?.slaHours ? `SLA da etapa: ${leadStagePolicy.slaHours}h` : "Sem SLA configurado"}
-                        />
-                      </div>
-                      <p className="mt-3 text-xs text-[var(--cliente-card-text-soft)]">
-                        Vencimento do SLA: {leadStagePolicy?.slaDueAt ? formatDateTime(leadStagePolicy.slaDueAt) : "Nao configurado"}
-                      </p>
-                    </div>
-
-                    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <CardTitle title="Handoff humano" subtitle="Contexto pronto para assumirmos sem perder historico." />
-                        <StateBadge label={leadHandoff?.status === "ready" ? "pronto" : "monitorando"} tone={leadHandoff?.status === "ready" ? "danger" : "info"} />
-                      </div>
-                      <p className="mt-4 text-sm text-[var(--cliente-card-text)]">{leadHandoff?.reasonLabel || "Aguardando gatilho de handoff."}</p>
-                      <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{leadHandoff?.summary || "Sem resumo de handoff ainda."}</p>
-                      {leadHandoff?.recommendedOwnerName ? (
-                        <p className="mt-2 text-xs text-[var(--cliente-card-text-muted)]">Responsavel sugerido: {leadHandoff.recommendedOwnerName}</p>
-                      ) : null}
-                      <div className="mt-3 space-y-2">
-                        {(leadHandoff?.transcript || []).slice(-2).map((item) => (
-                          <div key={item.id} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2">
-                            <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">{item.author || "Contato"}</p>
-                            <p className="mt-1 text-sm text-white">{item.text || "--"}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                ) : null}
-
-                {customFieldEntries.length ? (
-                  <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <CardTitle
-                        title="Dados capturados"
-                        subtitle="Informacoes que vieram da landing, formulario ou qualificacao automatica."
-                      />
-                      <StateBadge label={`${customFieldEntries.length} campos`} tone="info" />
-                    </div>
-                    <div className="mt-4 grid gap-3 md:grid-cols-2">
-                      {customFieldEntries.map(([key, value]) => (
-                        <div key={key} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3">
-                          <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                            {key.replaceAll("_", " ")}
-                          </p>
-                          <p className="mt-2 text-sm text-white">{formatCustomFieldValue(value)}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-
-                {aiCaptureChecklistEntries.length || aiFieldEvidenceEntries.length ? (
-                  <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <CardTitle
-                        title="Rastreabilidade IA"
-                        subtitle="Origem e confianca de cada dado comercial preenchido automaticamente."
-                      />
-                      <StateBadge label={`${aiFieldEvidenceEntries.length} evidencias`} tone="info" />
-                    </div>
-
-                    {aiCaptureChecklistEntries.length ? (
-                      <div className="mt-4">
-                        <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                          Checklist de captura
-                        </p>
-                        <div className="mt-3 grid gap-2 md:grid-cols-2">
-                          {aiCaptureChecklistEntries.map((item) => (
-                            <div
-                              key={item.key}
-                              className="flex items-center justify-between rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2"
-                            >
-                              <p className="text-xs text-white">{item.key.replace(/([A-Z])/g, " $1").toLowerCase()}</p>
-                              <StateBadge label={item.done ? "ok" : "pendente"} tone={item.done ? "success" : "warning"} />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {aiFieldEvidenceEntries.length ? (
-                      <div className="mt-4">
-                        <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                          Evidencias por campo
-                        </p>
-                        <div className="mt-3 grid gap-3 md:grid-cols-2">
-                          {aiFieldEvidenceEntries.map((item) => (
-                            <div
-                              key={item.field}
-                              className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                                  {item.field.replaceAll("_", " ").replaceAll(".", " / ")}
-                                </p>
-                                <StateBadge
-                                  label={
-                                    typeof item.confidence === "number"
-                                      ? `conf ${Math.round(item.confidence * 100)}%`
-                                      : "conf --"
-                                  }
-                                  tone={getEvidenceConfidenceTone(item.confidence)}
-                                />
-                              </div>
-                              <p className="mt-2 text-sm text-white">{item.value}</p>
-                              <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-                                Fonte: {humanizeEvidenceSource(item.source)}
-                              </p>
-                              <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-                                Intent: {item.intent || "--"} · Stage: {item.stateAfter || "--"}
-                              </p>
-                              <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-                                Next action: {item.nextAction ? humanizeAiNextAction(item.nextAction) : "--"}
-                              </p>
-                              <p className="mt-1 text-[10px] text-[var(--cliente-card-text-soft)]">
-                                Capturado em: {formatDateTime(item.capturedAt)}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {selectedLeadAiLogs.length ? (
-                  <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <CardTitle
-                        title="Pulso operacional da IA"
-                        subtitle="Ultimos proximos passos e campos estruturados para este lead."
-                      />
-                      <StateBadge label={`${selectedLeadAiLogs.length} sinais`} tone="info" />
-                    </div>
-                    <div className="mt-4 space-y-3">
-                      {selectedLeadAiLogs.map((log) => (
-                        <div key={log.id} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-sm font-medium text-white">{humanizeAiNextAction(log.nextAction)}</p>
-                            <p className="text-xs text-[var(--cliente-card-text-soft)]">{formatDateTime(log.createdAt)}</p>
-                          </div>
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            {Object.entries(log.extractedFields || {}).slice(0, 5).map(([field, value]) => (
-                              <span
-                                key={`${log.id}_${field}`}
-                                className="rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-2.5 py-1 text-xs text-[var(--cliente-card-text-muted)]"
-                              >
-                                {field}: {value}
-                              </span>
-                            ))}
-                          </div>
-                          <div className="mt-3 flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => applyAiTaskSuggestion(log)}
-                              disabled={!canOperate}
-                              className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-medium text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
-                            >
-                              Aplicar no follow-up
-                            </button>
-                            {suggestPipelineStageForAiAction(log.nextAction, stageOptions) ? (
-                              <button
-                                type="button"
-                                onClick={() => applyAiStageSuggestion(log)}
-                                disabled={!canOperate}
-                                className="rounded-xl border border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] px-3 py-2 text-xs font-medium text-[var(--cliente-accent)] transition hover:brightness-95 disabled:opacity-50"
-                              >
-                                Preparar stage
-                              </button>
-                            ) : null}
-                            {log.nextAction === "assumir_handoff_humano" ? (
-                              <Link
-                                href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`}
-                                className="rounded-xl border border-amber-300/20 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-100 transition hover:bg-amber-500/15"
-                              >
-                                Ir para inbox
-                              </Link>
-                            ) : null}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="mt-4 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-                  <p className="mb-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">Mover stage</p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={nextStage}
-                      onChange={(event) => setNextStage(event.target.value)}
-                      disabled={!canOperate}
-                      className="rounded-xl border client-input px-3 py-2 text-sm"
-                    >
-                      {stageOptions.map((stage) => (
-                        <option key={stage} value={stage}>
-                          {getPipelineStageLabel(stage)}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      onClick={() => void updateStage()}
-                      disabled={savingStage || !canOperate}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-3 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-60"
-                    >
-                      {savingStage ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                      Salvar stage
-                    </button>
-                  </div>
-                </div>
-
-                {schedulingAdapter ? (
-                  <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <CardTitle title="Agenda comercial" subtitle="Adapter inicial pronto para Google Calendar." />
-                      <StateBadge
-                        label={schedulingAdapter.syncReady ? "google pronto" : "nao configurado"}
-                        tone={schedulingAdapter.syncReady ? "success" : "warning"}
-                      />
-                    </div>
-                    <div className="mt-4 grid gap-3 md:grid-cols-2">
-                      <QuickContext
-                        title="Sugestao"
-                        value={schedulingAdapter.suggestedEvent?.title || "Reuniao comercial"}
-                        detail={schedulingAdapter.suggestedEvent?.startAt ? formatDateTime(schedulingAdapter.suggestedEvent.startAt) : "Sem horario sugerido"}
-                      />
-                      <QuickContext
-                        title="Proximo agendamento"
-                        value={nextAppointment?.title || "Nenhum"}
-                        detail={nextAppointment?.startAt ? formatDateTime(nextAppointment.startAt) : "Criar na agenda"}
-                      />
-                    </div>
-                    <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
-                      {schedulingAdapter.suggestedEvent?.description || "Sem payload sugerido."}
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <Link
-                        href={`/cliente/painel/agenda?leadId=${encodeURIComponent(selectedLead.id)}`}
-                        className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-medium text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
-                      >
-                        Abrir agenda
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Link>
-                    </div>
-                  </div>
-                ) : null}
-
-                <form onSubmit={saveProfile} className="mt-4 space-y-4">
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <input value={profileForm.nome} onChange={(event) => setProfileForm((current) => ({ ...current, nome: event.target.value }))} disabled={!canOperate} placeholder="Nome do lead" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                    <input value={profileForm.empresa} onChange={(event) => setProfileForm((current) => ({ ...current, empresa: event.target.value }))} disabled={!canOperate} placeholder="Empresa" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                    <input value={profileForm.email} onChange={(event) => setProfileForm((current) => ({ ...current, email: event.target.value }))} disabled={!canOperate} placeholder="E-mail" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                    <input value={profileForm.telefone} onChange={(event) => setProfileForm((current) => ({ ...current, telefone: event.target.value }))} disabled={!canOperate} placeholder="Telefone" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                    <input value={profileForm.origem} onChange={(event) => setProfileForm((current) => ({ ...current, origem: event.target.value }))} disabled={!canOperate} placeholder="Origem" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                    <input value={profileForm.channel} onChange={(event) => setProfileForm((current) => ({ ...current, channel: event.target.value }))} disabled={!canOperate} placeholder="Canal" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                    <select value={profileForm.priority} onChange={(event) => setProfileForm((current) => ({ ...current, priority: event.target.value }))} disabled={!canOperate} className="rounded-xl border client-input px-3 py-2 text-sm">
-                      {PRIORITY_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
-                    </select>
-                    <select value={profileForm.heat} onChange={(event) => setProfileForm((current) => ({ ...current, heat: event.target.value }))} disabled={!canOperate} className="rounded-xl border client-input px-3 py-2 text-sm">
-                      {HEAT_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
-                    </select>
-                    <input value={profileForm.score} onChange={(event) => setProfileForm((current) => ({ ...current, score: event.target.value }))} disabled={!canOperate} placeholder="Score" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                    <input value={profileForm.potentialValue} onChange={(event) => setProfileForm((current) => ({ ...current, potentialValue: event.target.value }))} disabled={!canOperate} placeholder="Valor potencial" className="rounded-xl border client-input px-3 py-2 text-sm" />
-                  </div>
-                  <input value={profileForm.tagsInput} onChange={(event) => setProfileForm((current) => ({ ...current, tagsInput: event.target.value }))} disabled={!canOperate} placeholder="Tags separadas por virgula" className="w-full rounded-xl border client-input px-3 py-2 text-sm" />
-
-                  <textarea value={profileForm.notes} onChange={(event) => setProfileForm((current) => ({ ...current, notes: event.target.value }))} disabled={!canOperate} placeholder="Resumo comercial, contexto e observacoes" className="min-h-[120px] w-full rounded-xl border client-input px-3 py-3 text-sm" />
-
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="text-sm text-[var(--cliente-card-text-muted)]">
-                      Potencial atual: <span className="font-semibold text-white">{formatMoney(selectedLead.potentialValue)}</span>
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={savingProfile || !canOperate}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-60"
-                    >
-                      {savingProfile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                      Salvar perfil
-                    </button>
-                  </div>
-                </form>
-
-                <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                  <CardTitle title="Conversas relacionadas" subtitle="Contexto de atendimento conectado ao lead" />
-                  <div className="mt-4 space-y-2">
-                    {(detail?.relatedChats || []).length === 0 ? (
-                      <p className="text-sm text-[var(--cliente-card-text-soft)]">Ainda nao existe conversa vinculada a este lead.</p>
-                    ) : (
-                      (detail?.relatedChats || []).map((chat) => (
-                        <Link
-                          key={chat.id}
-                          href={`/cliente/painel/inbox?chatId=${encodeURIComponent(chat.id)}&leadId=${encodeURIComponent(selectedLead.id)}`}
-                          className="block rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 transition hover:bg-[var(--cliente-panel-soft)]"
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <p className="truncate text-sm font-medium text-[var(--cliente-card-text)]">{chat.contactName || selectedLead.nome || "Contato"}</p>
-                                <StateBadge label={formatChannelLabel(chat.channel)} tone="neutral" />
-                              </div>
-                              <p className="mt-1 truncate text-xs text-[var(--cliente-card-text-soft)]">
-                                {chat.lastMessage || chat.contactPhone || "Sem mensagem recente"}
-                              </p>
-                            </div>
-                            <div className="text-right">
-                              <p className="text-xs text-[var(--cliente-card-text-soft)]">{formatRelative(chat.lastMessageTime)}</p>
-                              {typeof chat.unreadCount === "number" && chat.unreadCount > 0 ? (
-                                <p className="mt-1 text-[11px] text-amber-100">{chat.unreadCount} sem resposta</p>
-                              ) : null}
-                            </div>
-                          </div>
-                          <div className="mt-3 flex flex-wrap items-center gap-2">
-                            <StateBadge label={chat.status || "open"} tone={chat.status === "resolved" ? "success" : chat.status === "pending" ? "warning" : "info"} />
-                            {chat.priority ? <StateBadge label={chat.priority} tone={getPriorityTone(chat.priority)} /> : null}
-                            {chat.ownerName ? <StateBadge label={chat.ownerName} tone="neutral" /> : null}
-                            {chat.contactPhone ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--cliente-card-text-soft)]">
-                                <PhoneCall className="h-3.5 w-3.5" />
-                                {chat.contactPhone}
-                              </span>
-                            ) : null}
-                          </div>
-                        </Link>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </>
-            ) : (
-              <p className="text-sm text-[var(--cliente-card-text-soft)]">Selecione um lead para abrir o detalhe.</p>
-            )}
-          </PanelCard>
-
-          <PanelCard className="p-4">
-            <CardTitle title="Timeline do lead" subtitle="Eventos, movimentacoes e historico recente" />
-            <div className="mt-4 max-h-[36vh] space-y-2 overflow-y-auto">
-              {(detail?.timeline || selectedLead?.timeline || []).length === 0 ? (
-                <p className="text-sm text-[var(--cliente-card-text-soft)]">Sem eventos ainda.</p>
-              ) : (
-                (detail?.timeline || selectedLead?.timeline || []).map((event) => (
-                  <div key={event.id} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2">
-                    <p className="text-sm text-[var(--cliente-card-text)]">{event.title || event.type || "Evento"}</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">{event.detail || "Sem detalhe"}</p>
-                    <p className="mt-1 text-[10px] text-[var(--cliente-card-text-soft)]">{formatDateTime(event.createdAt)}</p>
-                  </div>
-                ))
-              )}
-            </div>
-          </PanelCard>
+  return (
+    <>
+      <CrmWorkspace>
+      <CrmHero
+        compact
+        active={view === "pipeline" ? "Funil" : "Lista"}
+        title="Clientes & Oportunidades"
+        description="Lista, funil e resposta comercial em uma rotina simples para usar no celular."
+        assistantTitle="Prioridade comercial"
+        assistantSubtitle="quem merece atencao agora"
+        assistantText="A Altum ajuda a puxar quem entrou hoje, quem precisa de resposta, o que esta em proposta e o que ficou sem responsavel."
+        action={
+          <>
+            <CrmButton type="button" onClick={load} className="min-w-max">
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              Atualizar
+            </CrmButton>
+            <CrmLinkButton href="/cliente/painel/inbox?status=pending" tone="green" className="hidden min-w-max sm:inline-flex">
+              Precisa resposta
+            </CrmLinkButton>
+            {view === "pipeline" && canManagePipeline && stages.length > 0 && pipelineCoverage?.tenantId === tenant?.tenantId && stageEditorTenant !== tenant?.tenantId ? (
+              <CrmButton type="button" disabled={loading} onClick={() => setStageEditorTenant(tenant?.tenantId ?? null)}>
+                <Pencil className="h-4 w-4" />
+                Editar etapas
+              </CrmButton>
+            ) : null}
+          </>
+        }
+      >
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <CrmMetric label="Clientes e oportunidades" value={String(summary.total)} detail={`${totalLeadCount} registros na base`} icon={UsersRound} tone="blue" />
+          <CrmMetric label="Valor nesta visão" value={summary.knownValueCount ? formatCrmMoney(summary.totalValue) : "Não informado"} detail={`${summary.knownValueCount} com valor · ${summary.unknownValueCount} sem valor`} icon={DollarSign} tone="green" />
+          <CrmMetric label="Precisam resposta" value={String(prioritySummary.needsResponse ?? "Indisponível")} detail={prioritySummary.needsResponse === null ? "atualize para conferir" : "filtre e responda"} icon={MessageSquareText} tone={prioritySummary.needsResponse ? "purple" : "neutral"} />
+          <CrmMetric label="Sem responsavel" value={String(prioritySummary.noOwner)} detail="distribuir hoje" icon={ClipboardList} tone={prioritySummary.noOwner ? "orange" : "neutral"} />
         </div>
-
-        <div className="space-y-4">
-          <PanelCard className="p-4">
-            <CardTitle title="Follow-ups e tarefas" subtitle="Acompanhe o proximo passo comercial" />
-
-            <form onSubmit={createTask} className="mt-4 space-y-3">
-              <input value={taskForm.title} onChange={(event) => setTaskForm((current) => ({ ...current, title: event.target.value }))} disabled={!canOperate} placeholder="Ex: Retornar proposta ou ligar amanha" className="w-full rounded-xl border client-input px-3 py-2 text-sm" />
-              <div className="grid gap-3 sm:grid-cols-3">
-                <input type="datetime-local" value={taskForm.dueAt} onChange={(event) => setTaskForm((current) => ({ ...current, dueAt: event.target.value }))} disabled={!canOperate} className="rounded-xl border client-input px-3 py-2 text-sm" />
-                <select value={taskForm.type} onChange={(event) => setTaskForm((current) => ({ ...current, type: event.target.value }))} disabled={!canOperate} className="rounded-xl border client-input px-3 py-2 text-sm">
-                  <option value="follow_up">follow_up</option>
-                  <option value="ligacao">ligacao</option>
-                  <option value="reuniao">reuniao</option>
-                  <option value="pendencia">pendencia</option>
-                </select>
-                <select value={taskForm.priority} onChange={(event) => setTaskForm((current) => ({ ...current, priority: event.target.value }))} disabled={!canOperate} className="rounded-xl border client-input px-3 py-2 text-sm">
-                  {PRIORITY_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
-                </select>
+        {canManageAssignments ? (
+          <section className="mt-3 border-t border-[var(--cliente-border)] pt-3">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <p className="text-xs font-black uppercase tracking-wide text-[var(--cliente-card-text-soft)]">Equipe agora</p>
+                <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
+                  {sellerOptions.filter((seller) => seller.presence === "online").length} online de {sellerOptions.length} vendedor(es)
+                </p>
               </div>
-              <button type="submit" disabled={!taskForm.title.trim() || savingTask || !canOperate} className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50">
-                {savingTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardList className="h-4 w-4" />}
-                Criar tarefa
-              </button>
-            </form>
+              <div className="flex flex-wrap gap-2">
+                {sellerOptions.length ? sellerOptions.map((seller) => (
+                  <button
+                    key={seller.id}
+                    type="button"
+                    onClick={() => setOwnerFilter(seller.id)}
+                    title={`Filtrar carteira de ${seller.name}`}
+                    className="inline-flex items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-primary)]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-2.5 w-2.5 rounded-full ${seller.presence === "online" ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.14)]" : seller.presence === "away" ? "bg-amber-400" : "bg-slate-300"}`}
+                    />
+                    {seller.name}
+                    <span className="font-medium text-[var(--cliente-card-text-muted)]">{presenceLabel(seller.presence)}</span>
+                  </button>
+                )) : <span className="text-xs text-[var(--cliente-card-text-muted)]">Nenhum vendedor ativo cadastrado.</span>}
+              </div>
+            </div>
+          </section>
+        ) : null}
+      </CrmHero>
 
-            <div className="mt-4 space-y-2">
-              {(detail?.tasks || []).length === 0 ? (
-                <p className="text-sm text-[var(--cliente-card-text-soft)]">Nenhum follow-up criado para este lead.</p>
-              ) : (
-                (detail?.tasks || []).map((task) => (
-                  <button key={task.id} type="button" onClick={() => void toggleTask(task.id, task.status === "done" ? "pending" : "done")} disabled={!canOperate} className="w-full rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-left transition hover:bg-[var(--cliente-panel-soft)] disabled:cursor-default">
+      {view === "pipeline" && tenant?.tenantId && canManagePipeline && stageEditorTenant === tenant.tenantId ? (
+        <CrmStageEditor
+          key={tenant.tenantId}
+          tenantId={tenant.tenantId}
+          stages={stages}
+          canRemoveStage={(id) => !stages.some((stage) => stage.id === id) || (
+            !leads.some((lead) => normalizeStage(lead) === id) &&
+            (nextLeadOffset === null || Boolean(
+              pipelineCoverage?.tenantId === tenant.tenantId &&
+              !pipelineCoverage.hasMore &&
+              !pipelineCoverage.occupied.has(id)
+            ))
+          )}
+          onClose={() => setStageEditorTenant(null)}
+          onSaved={(savedStages) => {
+            if (activePipelineTenant.current !== tenant.tenantId) return;
+            setStages(savedStages);
+            setStageEditorTenant(null);
+            if (stageFilter !== "all" && !savedStages.some((stage) => stage.id === stageFilter)) setStageFilter("all");
+          }}
+        />
+      ) : null}
+
+      {error ? <CrmNotice tone="red">{error}</CrmNotice> : null}
+      {notice ? (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="min-w-0 flex-1"><CrmNotice tone="green">{notice}</CrmNotice></div>
+          {lastAssignmentAuditId ? (
+            <button
+              type="button"
+              onClick={() => void undoLastDistribution()}
+              disabled={distributingLeads}
+              className="shrink-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text)] disabled:opacity-55"
+            >
+              Desfazer distribuicao
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <section className={`grid gap-4 ${isDesktopCrmViewport && (showDesktopDetails || view === "analytics") ? "xl:grid-cols-[minmax(0,1fr)_360px]" : "grid-cols-1"}`}>
+        <CrmPanel padded={false} className="@container overflow-hidden">
+          <div className="border-b border-[var(--cliente-border)] p-3 sm:p-4">
+            <CrmSectionTitle
+              title={view === "pipeline" ? "Etapas do funil" : "Lista de clientes e oportunidades"}
+              description={nextLeadOffset !== null ? `Filtros e contagens sobre ${leads.length} de ${totalLeadCount} registros carregados.` : undefined}
+              action={canOperate ? (
+                <CrmButton type="button" tone="primary" onClick={() => { setNewLeadForm((current) => ({ ...current, pipelineStage: stageOptions[0] || "captado" })); setCreatingLead(true); }}>
+                  <Plus className="h-4 w-4" />
+                  Novo cliente
+                </CrmButton>
+              ) : <CrmBadge tone="orange">somente leitura</CrmBadge>}
+            />
+            <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Filtros rápidos" role="group">
+              {([
+                ["today", "Entraram hoje", prioritySummary.today],
+                ["needs_response", "Precisam resposta", prioritySummary.needsResponse],
+                ["hot", "Quentes", prioritySummary.hot],
+                ["proposal", "Em proposta", prioritySummary.proposal],
+                ["no_owner", "Sem responsável", prioritySummary.noOwner],
+              ] as const).map(([id, label, count]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={focusFilter === id}
+                  onClick={() => setFocusFilter((current) => current === id ? "all" : id)}
+                  className={`inline-flex min-h-9 items-center gap-2 rounded-full border px-3 text-xs font-semibold ${focusFilter === id ? "border-[var(--cliente-primary)] bg-[var(--cliente-primary-soft)] text-[var(--cliente-primary)]" : "border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-panel-soft)]"}`}
+                >
+                  {label}{count !== null ? <span className="tabular-nums">{count}</span> : null}
+                </button>
+              ))}
+            </div>
+            {focusFilter === "needs_response" && prioritySummary.needsResponse === null ? (
+              <p role="status" className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">
+                Algumas conversas estão indisponíveis neste filtro. Atualize o CRM para tentar carregar o resumo.
+              </p>
+            ) : null}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <div className="relative min-w-[min(100%,16rem)] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cliente-card-text-muted)]" />
+                <CrmInput value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Buscar clientes" placeholder="Buscar contato, empresa ou telefone" className="w-full pl-9" />
+              </div>
+              <CrmSelect aria-label="Etapa" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={stageFilter} onChange={(event) => setStageFilter(event.target.value)}>
+                <option value="all">Todas etapas</option>
+                {stageOptions.map((stage) => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+              </CrmSelect>
+              <CrmSelect aria-label="Temperatura" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={heatFilter} onChange={(event) => setHeatFilter(event.target.value)}>
+                <option value="all">Temperatura</option>
+                {heatOptions.map((heat) => <option key={heat} value={heat}>{heat}</option>)}
+              </CrmSelect>
+              <CrmSelect aria-label="Responsável" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}>
+                <option value="all">Todos vendedores</option>
+                {availableOwners.map((owner) => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
+              </CrmSelect>
+              <CrmSelect aria-label="Canal de origem" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={channelFilter} onChange={(event) => setChannelFilter(event.target.value)}>
+                <option value="all">Todas origens</option>
+                {availableChannels.map((channel) => <option key={channel} value={channel}>{formatChannel(channel)}</option>)}
+              </CrmSelect>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)]"
+                >
+                  Limpar filtros
+                </button>
+              ) : null}
+              {assignmentTools}
+              {canOperate && selectedLeadIds.length ? (
+                <button
+                  type="button"
+                  onClick={() => void deleteSelectedLeads()}
+                  disabled={deletingLeads}
+                  className="inline-flex items-center gap-2 rounded-[14px] bg-rose-600 px-3 py-2 text-xs font-black text-white transition hover:bg-rose-700 disabled:opacity-60 sm:ml-auto"
+                >
+                  {deletingLeads ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                  Mover para lixeira ({selectedLeadIds.length})
+                </button>
+              ) : null}
+              {canManageAssignments ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void distributeLeads("balanced")}
+                    disabled={distributingLeads || assignmentOverLimit || !assignmentLeadIds.length}
+                    className={`${selectedLeadIds.length ? "" : "sm:ml-auto"} inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55`}
+                  >
+                    {distributingLeads ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shuffle className="h-4 w-4" />}
+                    {selectedLeadIds.length ? `Equilibrar ${selectedLeadIds.length}` : `Distribuir igualmente ${visibleUnassignedLeadIds.length} sem responsavel`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void distributeLeads("random")}
+                    disabled={distributingLeads || assignmentOverLimit || !assignmentLeadIds.length}
+                    className="inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
+                    title="Distribui aleatoriamente apenas entre vendedores disponiveis e com capacidade"
+                  >
+                    <Shuffle className="h-4 w-4" />
+                    Aleatorio
+                  </button>
+                  {assignmentOverLimit ? <p role="status" className="basis-full text-xs text-[var(--cliente-card-text-soft)]">{assignmentLimitMessage}</p> : null}
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          {view === "list" ? (
+            <div>
+              <div className="hidden border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-5 py-3 text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)] @4xl:grid @4xl:grid-cols-[24px_minmax(0,2fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)]">
+                <input
+                  type="checkbox"
+                  aria-label="Selecionar contatos visiveis"
+                  checked={filteredLeads.length > 0 && filteredLeads.every((lead) => selectedLeadIds.includes(lead.id))}
+                  onChange={toggleAllVisibleLeads}
+                  className="h-4 w-4 accent-[var(--cliente-primary)]"
+                />
+                <span>Contato</span>
+                <span>Etapa</span>
+                <span>Temperatura</span>
+                <span>Origem</span>
+                <span>Valor</span>
+                <span>Responsavel</span>
+              </div>
+              <div className="divide-y divide-[var(--cliente-border)]">
+              {loading ? <div className="p-5"><CrmEmpty title="Carregando clientes" /></div> : null}
+              {!loading && filteredLeads.length === 0 ? <div className="p-5"><CrmEmpty title={nextLeadOffset !== null ? "Nenhum contato entre os clientes carregados" : "Nenhum contato encontrado"} description={nextLeadOffset !== null ? "Use Carregar mais clientes abaixo para ampliar a busca." : undefined} /></div> : null}
+              {filteredLeads.map((lead) => {
+                const stage = normalizeStage(lead);
+                return (
+                  <div
+                    key={lead.id}
+                    onClick={() => selectLead(lead.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                        event.preventDefault();
+                        selectLead(lead.id);
+                      }
+                    }}
+                    className={`flex w-full cursor-pointer items-start gap-3 px-5 py-4 text-left transition hover:bg-[var(--cliente-surface-muted)] focus-visible:relative focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--cliente-primary)] @4xl:grid @4xl:grid-cols-[24px_minmax(0,2fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)] @4xl:items-center @4xl:gap-4 ${(showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id ? "bg-[var(--cliente-primary-soft)] shadow-[inset_4px_0_0_var(--cliente-primary)]" : ""}`}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`Selecionar ${lead.nome || "contato"}${lead.opportunityTitle ? ` · ${lead.opportunityTitle}` : ""}`}
+                      checked={selectedLeadIds.includes(lead.id)}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={() => toggleLeadSelection(lead.id)}
+                      className="mt-2 h-4 w-4 shrink-0 accent-[var(--cliente-primary)] @4xl:mt-0"
+                    />
+                    <div className="min-w-0 flex-1 @4xl:contents">
+                      <div className="min-w-0">
+                        <CrmAvatar
+                          name={lead.nome}
+                          subtitle={[lead.opportunityTitle, lead.empresa || lead.telefone || lead.email || "Sem empresa"].filter(Boolean).join(" · ")}
+                          photoUrl={leadPhotoUrl(lead)}
+                        />
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {leadNeedsResponse(lead) ? <CrmBadge tone="orange">precisa resposta</CrmBadge> : null}
+                          {!ownerKey(lead) ? <CrmBadge tone="neutral">sem responsavel</CrmBadge> : null}
+                          {isToday(lead.createdAt) ? <CrmBadge tone="green">entrou hoje</CrmBadge> : null}
+                        </div>
+                        <p className="mt-2 line-clamp-1 text-xs text-[var(--cliente-card-text-soft)]">
+                          {lead.salesJourney?.actionLabel || formatAiAction(lead.aiNextAction || lead.qualification?.nextAction)}
+                        </p>
+                      </div>
+                      <div className="mt-2 @4xl:mt-0"><CrmBadge tone="blue">{getPipelineStageLabel(stage)}</CrmBadge></div>
+                      <div className="mt-2 @4xl:mt-0"><CrmBadge tone={heatTone(lead.heat)}>{lead.heat || "sem temp."}</CrmBadge></div>
+                      <p className="mt-2 truncate text-xs font-bold text-[var(--cliente-card-text-soft)] @4xl:mt-0">{formatChannel(leadChannel(lead))}</p>
+                      <p className="mt-2 text-sm font-black text-[var(--cliente-card-text)] @4xl:mt-0">{formatCrmMoney(lead.potentialValue)}</p>
+                      <p className="mt-1 truncate text-xs font-bold text-[var(--cliente-card-text-soft)] @4xl:mt-0">{lead.owner || "Sem responsavel"}</p>
+                    </div>
+                    <ChevronRight className="mt-3 h-5 w-5 shrink-0 text-[var(--cliente-card-text-soft)] @4xl:hidden" aria-hidden="true" />
+                  </div>
+                );
+              })}
+              </div>
+            </div>
+          ) : null}
+
+          {view === "pipeline" ? (
+            <>
+              {priorityLead ? (
+                <div className="border-b border-[var(--cliente-border)] px-4 py-2">
+                  <CrmButton type="button" onClick={() => selectLead(priorityLead.id)}>
+                    Prazo vencido · {priorityLead.nome || "Abrir oportunidade"}
+                  </CrmButton>
+                </div>
+              ) : null}
+              {loading ? <p role="status" className="px-4 pt-3 text-sm text-[var(--cliente-card-text-soft)]">Carregando oportunidades…</p> : null}
+              <div className="hidden items-center justify-end gap-1 px-4 pt-2 lg:flex">
+                <CrmButton type="button" aria-label="Etapas anteriores" onClick={() => boardRef.current?.scrollBy({ left: -288, behavior: "smooth" })} className="!min-h-8 !px-2 !py-1">
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                </CrmButton>
+                <CrmButton type="button" aria-label="Próximas etapas" onClick={() => boardRef.current?.scrollBy({ left: 288, behavior: "smooth" })} className="!min-h-8 !px-2 !py-1">
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </CrmButton>
+              </div>
+              <div ref={boardRef} role="region" aria-label="Colunas do funil" tabIndex={0} className="client-scrollbar overflow-x-auto overflow-y-hidden p-3 sm:p-4 lg:pt-2">
+                <div className="flex min-w-max items-start gap-3 pb-2">
+                  {leadsByStage.map((column) => {
+                    const definition = stages.find((stage) => stage.id === column.stage);
+                    return (
+                      <section
+                        key={column.stage}
+                        onDragOver={(event) => {
+                          if (!canMoveStage || savingStage || !definition || !draggedLeadId) return;
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "move";
+                          setDropStage(column.stage);
+                        }}
+                        onDragLeave={(event) => {
+                          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+                            setDropStage((current) => current === column.stage ? null : current);
+                          }
+                        }}
+                        onDrop={(event) => {
+                          if (!draggedLeadId || !canMoveStage || !definition) return;
+                          event.preventDefault();
+                          setDraggedLeadId(null);
+                          setDropStage(null);
+                          const lead = leads.find((item) => item.id === draggedLeadId);
+                          if (lead && normalizeStage(lead) !== column.stage) void updateStage(lead.id, column.stage);
+                        }}
+                        style={{ borderTopColor: definition?.color, borderTopWidth: 3 }}
+                        className={`flex max-h-[min(70dvh,42rem)] w-[min(276px,78vw)] shrink-0 flex-col rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] ${dropStage === column.stage ? "ring-2 ring-inset ring-[var(--cliente-primary)]" : ""}`}
+                      >
+                        <div className="border-b border-[var(--cliente-border)] px-3 py-2.5">
+                          <h3 className="text-sm font-black text-[var(--cliente-card-text)]">{getPipelineStageLabel(column.stage)}</h3>
+                          {definition?.description ? <p title={definition.description} className="mt-1 line-clamp-2 text-xs text-[var(--cliente-card-text-soft)]">{definition.description}</p> : null}
+                          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{column.items.length} {column.items.length === 1 ? "oportunidade" : "oportunidades"}{column.knownValueCount ? ` · ${formatCrmMoney(column.totalValue)}` : ""}{column.unknownValueCount && column.knownValueCount ? ` · ${column.unknownValueCount} sem valor` : ""}</p>
+                        </div>
+                        <div className="client-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
+                          {column.items.length === 0 ? <CrmEmpty title="Sem itens" /> : null}
+                          {column.items.map((lead) => (
+                            <div
+                              key={lead.id}
+                              className={`relative rounded-[12px] border bg-[var(--cliente-card)] p-2.5 shadow-[0_14px_28px_-24px_rgba(15,23,42,0.18)] transition hover:border-[var(--cliente-border-strong)] hover:shadow-[0_20px_40px_-28px_rgba(15,23,42,0.24)] ${(showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id ? "border-[var(--cliente-primary)]" : "border-[var(--cliente-border)]"}`}
+                            >
+                              {canMoveStage ? (
+                                <span
+                                  draggable={!savingStage}
+                                  onDragStart={(event) => {
+                                    event.dataTransfer.effectAllowed = "move";
+                                    event.dataTransfer.setData("text/plain", lead.id);
+                                    setDraggedLeadId(lead.id);
+                                  }}
+                                  onDragEnd={() => { setDraggedLeadId(null); setDropStage(null); }}
+                                  title="Arrastar para outra etapa"
+                                  className="absolute right-1.5 top-1.5 inline-flex cursor-grab p-1 text-[var(--cliente-card-text-muted)] active:cursor-grabbing"
+                                >
+                                  <GripVertical className="h-4 w-4" aria-hidden="true" />
+                                </span>
+                              ) : null}
+                              <button type="button" onClick={() => selectLead(lead.id)} className={`w-full text-left ${canMoveStage ? "pr-5" : ""}`}>
+                                <CrmAvatar
+                                  name={lead.nome}
+                                  subtitle={[lead.opportunityTitle, lead.empresa || lead.telefone || lead.email || "Sem empresa"].filter(Boolean).join(" · ")}
+                                  photoUrl={leadPhotoUrl(lead)}
+                                  size="sm"
+                                />
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                  {leadChannel(lead) !== "nao_registrado" ? (
+                                    <span className="inline-flex items-center gap-1 text-xs text-[var(--cliente-card-text-soft)]">
+                                      <BrandIcon id={leadChannel(lead)} size="sm" className="!h-5 !w-5 !rounded-full" />
+                                      {formatChannel(leadChannel(lead))}
+                                    </span>
+                                  ) : null}
+                                  {typeof lead.potentialValue === "number" ? <CrmBadge>{formatCrmMoney(lead.potentialValue)}</CrmBadge> : null}
+                                  {lead.heat ? <CrmBadge tone={heatTone(lead.heat)}>{lead.heat}</CrmBadge> : null}
+                                  {leadNeedsResponse(lead) ? <CrmBadge tone="orange">responder</CrmBadge> : null}
+                                  {pipelineCoverage?.tenantId === tenant?.tenantId && pipelineCoverage?.overdue.has(lead.id) ? <CrmBadge tone="orange">prazo vencido</CrmBadge> : null}
+                                  {!ownerKey(lead) ? <CrmBadge tone="neutral">sem dono</CrmBadge> : null}
+                                </div>
+                                {lead.salesJourney?.actionLabel || lead.aiNextAction || lead.qualification?.nextAction ? (
+                                  <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                                    {lead.salesJourney?.actionLabel || formatAiAction(lead.aiNextAction || lead.qualification?.nextAction)}
+                                  </p>
+                                ) : null}
+                              </button>
+                              <CrmSelect
+                                value={column.stage}
+                                onChange={(event) => updateStage(lead.id, event.target.value)}
+                                disabled={!canMoveStage || savingStage}
+                                aria-label={`Etapa de ${lead.nome || "contato"}`}
+                                className="mt-2 h-10 w-full text-xs"
+                              >
+                                {stageOptions.map((stage) => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+                              </CrmSelect>
+                              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                                <Link
+                                  href={`/cliente/painel/inbox?leadId=${encodeURIComponent(lead.id)}`}
+                                  className="inline-flex min-h-9 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
+                                >
+                                  Conversa
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => selectLead(lead.id)}
+                                  className="inline-flex min-h-9 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
+                                >
+                                  Detalhes
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          ) : null}
+
+          {view === "analytics" ? (
+            <div className="grid gap-4 p-5 md:grid-cols-2">
+              {leadsByStage.map((column) => (
+                <CrmPanel key={column.stage} className="p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-black text-[var(--cliente-card-text)]">{getPipelineStageLabel(column.stage)}</p>
+                      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{column.knownValueCount ? formatCrmMoney(column.totalValue) : "Valor não informado"}{column.unknownValueCount ? ` · ${column.unknownValueCount} sem valor` : ""}</p>
+                    </div>
+                    <CrmBadge tone="blue">{column.items.length}</CrmBadge>
+                  </div>
+                  <div className="mt-4 h-2 rounded-full bg-[var(--cliente-border)]">
+                    <div className="h-full rounded-full bg-[var(--cliente-primary)]" style={{ width: `${Math.min(100, Math.max(4, (column.items.length / Math.max(1, filteredLeads.length)) * 100))}%` }} />
+                  </div>
+                </CrmPanel>
+              ))}
+            </div>
+          ) : null}
+
+          {nextLeadOffset !== null ? (
+            <div className="border-t border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-5 py-4 text-center">
+              <CrmButton type="button" tone="secondary" onClick={() => void loadMoreLeads()} disabled={loadingMore}>
+                {loadingMore ? <Loader2 className="h-4 w-4 animate-spin" /> : <UsersRound className="h-4 w-4" />}
+                Carregar mais clientes ({leads.length} de {totalLeadCount})
+              </CrmButton>
+            </div>
+          ) : null}
+        </CrmPanel>
+
+        {isDesktopCrmViewport && (showDesktopDetails || view === "analytics") ? <aside className="space-y-4 xl:sticky xl:top-[132px] xl:self-start">
+          {view === "analytics" ? (
+            <CrmPanel>
+              <CrmSectionTitle eyebrow="Gestao" title="Ranking de vendedores" description="Vendas, carteira, pendencias e tempo de primeira resposta por responsavel." />
+              <div className="mt-4 space-y-2">
+                {sellerRanking.length ? (
+                  sellerRanking.map((seller, index) => (
+                    <button
+                      key={seller.id}
+                      type="button"
+                      onClick={() => setOwnerFilter(seller.id === "unassigned" ? "all" : seller.id)}
+                      className="w-full rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 text-left transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-black text-[var(--cliente-card-text)]">{index + 1}. {seller.name}</p>
+                          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{seller.leads} lead(s) | {seller.won} ganho(s) | {Math.round(seller.conversion * 100)}% conversao</p>
+                        </div>
+                        <CrmBadge tone={seller.pending === null ? "neutral" : seller.pending ? "orange" : "green"}>{seller.pending === null ? "Pendências indisponíveis" : seller.pending ? `${seller.pending} pend.` : "em dia"}</CrmBadge>
+                      </div>
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <SalesFact label="Valor" value={formatCrmMoney(seller.value)} />
+                        <SalesFact label="Quentes" value={String(seller.hot)} />
+                        <SalesFact label="Resp. media" value={formatResponseTime(seller.avgFirstResponseMinutes, seller.responseSamples)} />
+                        <SalesFact label="Em atendimento" value={String(seller.activeChats)} />
+                      </div>
+                    </button>
+                  ))
+                ) : (
+                  <CrmEmpty title="Sem vendedores atribuidos" description="Quando os leads tiverem responsavel, o ranking aparece aqui." />
+                )}
+              </div>
+            </CrmPanel>
+          ) : null}
+
+          <CrmPanel>
+            <CrmSectionTitle
+              title="Ficha do cliente"
+              action={view !== "analytics" ? (
+                <CrmButton type="button" aria-label="Fechar ficha do cliente" onClick={closeLeadDetails} className="!min-h-9 !px-2.5">
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </CrmButton>
+              ) : null}
+            />
+            {selectedLead ? <p role="status" className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">
+              {detailSyncMessage}
+            </p> : null}
+            {selectedLead ? (
+              <div className="mt-5 space-y-4">
+                {tenant?.tenantId ? <OpportunityConversationFields key={detailScope} groups={detail?.commercialCaseFields}
+                  tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} onRefresh={() => loadDetail(selectedLead.id)} /> : null}
+                <div className="rounded-[20px] border border-[var(--cliente-border)] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--cliente-primary)_8%,var(--cliente-card)),var(--cliente-card))] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <CrmAvatar
+                      name={selectedLead.nome}
+                      subtitle={[selectedLead.opportunityTitle, selectedLead.empresa || selectedLead.email || selectedLead.telefone].filter(Boolean).join(" · ")}
+                      size="lg"
+                      photoUrl={leadPhotoUrl(selectedLead)}
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <CrmBadge tone="blue">{getPipelineStageLabel(normalizeStage(selectedLead))}</CrmBadge>
+                      {selectedLead.heat ? <CrmBadge tone={heatTone(selectedLead.heat)}>{selectedLead.heat}</CrmBadge> : null}
+                      {detail?.stagePolicy?.slaBreached ? <CrmBadge tone="orange">sem retorno</CrmBadge> : null}
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <SalesFact label="Valor" value={formatCrmMoney(selectedLead.potentialValue)} />
+                    <SalesFact label="Score" value={String(selectedLead.score ?? detail?.qualification?.score ?? "--")} />
+                    <SalesFact label="Responsavel" value={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsavel"} />
+                    <SalesFact label="Origem" value={selectedOrigin} />
+                  </div>
+
+                  {canManageAssignments ? (
+                    <div className="mt-4 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                      <label className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]" htmlFor="lead-owner-select">
+                        Trocar responsável
+                      </label>
+                      <div className="mt-2 flex gap-2">
+                        <CrmSelect
+                          id="lead-owner-select"
+                          value={sellerOptions.some((seller) => seller.id === selectedLead.ownerId) ? selectedLead.ownerId : ""}
+                          onChange={(event) => {
+                            const sellerId = event.target.value;
+                            if (sellerId) void distributeLeads("specific", [selectedLead.id], sellerId);
+                          }}
+                          disabled={distributingLeads || !sellerOptions.length}
+                        >
+                          <option value="">{sellerOptions.length ? "Selecione o vendedor" : "Nenhum vendedor ativo"}</option>
+                          {sellerOptions.map((seller) => <option key={seller.id} value={seller.id}>{seller.name} • {presenceLabel(seller.presence)}</option>)}
+                        </CrmSelect>
+                        {selectedLead.ownerId || selectedLead.owner ? (
+                          <button
+                            type="button"
+                            onClick={() => void distributeLeads("unassign", [selectedLead.id])}
+                            disabled={distributingLeads}
+                            className="shrink-0 rounded-[12px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
+                          >
+                            Remover
+                          </button>
+                        ) : null}
+                        {distributingLeads ? <Loader2 className="mt-3 h-4 w-4 shrink-0 animate-spin text-[var(--cliente-primary)]" /> : null}
+                      </div>
+                      <p className="mt-2 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">
+                        Apenas vendedores ativos aparecem aqui. A conversa vinculada acompanha a alteração.
+                      </p>
+                    </div>
+                  ) : null}
+
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                    <Link href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                      Conversa
+                    </Link>
+                    <Link href={`/cliente/painel/comercial?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                      Proposta
+                    </Link>
+                    <Link href={`/cliente/painel/agenda?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                      Agenda
+                    </Link>
+                    <CrmButton type="button" onClick={() => setEditing(true)} disabled={!canOperate}>Editar</CrmButton>
+                  </div>
+
+                  {selectedLead.telefone ? (
+                    <Link href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`} className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95">
+                      <MessageSquareText className="h-4 w-4" />
+                      Atender na Altum
+                    </Link>
+                  ) : null}
+                </div>
+
+                {selectedOrders.length || selectedCustomerOrders ? (
+                  <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-success)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-success)_8%,var(--cliente-card)),var(--cliente-card))] p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-sm font-medium text-[var(--cliente-card-text)]">{task.title || "Tarefa"}</p>
-                        <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{task.type || "follow_up"} {task.dueAt ? `· ${formatDateTime(task.dueAt)}` : ""}</p>
+                        <p className="text-xs font-black uppercase text-[var(--cliente-success)]">Compras e receita</p>
+                        <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">
+                          {selectedCustomerOrders} pedido(s) no historico deste cliente
+                        </p>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        <StateBadge label={task.status || "pending"} tone={task.status === "done" ? "success" : "warning"} />
-                        {task.priority ? <StateBadge label={task.priority} tone={getPriorityTone(task.priority)} /> : null}
-                      </div>
+                      <CrmBadge tone="green">LTV {formatCrmMoney(selectedCustomerLtv)}</CrmBadge>
                     </div>
-                  </button>
-                ))
-              )}
-            </div>
-          </PanelCard>
-
-          <PanelCard className="p-4">
-            <CardTitle title="Notas do lead" subtitle="Contexto comercial e memoria operacional" />
-
-            <form onSubmit={createNote} className="mt-4 space-y-3">
-              <textarea value={noteText} onChange={(event) => setNoteText(event.target.value)} disabled={!canOperate} placeholder="Registrar objeccoes, contexto, proximos passos..." className="min-h-[96px] w-full rounded-xl border client-input px-3 py-3 text-sm" />
-              <button type="submit" disabled={!noteText.trim() || savingNote || !canOperate} className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50">
-                {savingNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                Adicionar nota
-              </button>
-            </form>
-
-            <div className="mt-4 space-y-2">
-              {(detail?.notes || []).length === 0 ? (
-                <p className="text-sm text-[var(--cliente-card-text-soft)]">Nenhuma nota interna para este lead.</p>
-              ) : (
-                (detail?.notes || []).map((note) => (
-                  <div key={note.id} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="inline-flex items-center gap-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                        <UserRound className="h-3.5 w-3.5" />
-                        {note.authorName || "Equipe"}
-                      </div>
-                      <span className="text-[10px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">{formatDateTime(note.createdAt)}</span>
+                    <p className="mt-2 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">
+                      Receita confirmada na loja. Pedidos pendentes e estornos integrais nao entram no LTV.
+                    </p>
+                    <div className="mt-4 space-y-2">
+                      {selectedOrders.slice(0, 3).map((order) => (
+                        <div key={order.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">
+                                Pedido {order.orderNumber || order.id.slice(-8)}
+                              </p>
+                              <p className="mt-1 truncate text-[11px] text-[var(--cliente-card-text-soft)]">
+                                {(order.purchasedProductNames || []).join(", ") || order.provider || "E-commerce"}
+                              </p>
+                            </div>
+                            <span className="shrink-0 text-xs font-black text-[var(--cliente-card-text)]">{formatCrmMoney(order.totalPrice)}</span>
+                          </div>
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <CrmBadge tone={ecommerceJourneyTone(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}>
+                              {ecommerceJourneyLabel(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}
+                            </CrmBadge>
+                            {order.trackingCode ? <CrmBadge tone="blue">rastreio {order.trackingCode}</CrmBadge> : null}
+                            <span className="text-[11px] text-[var(--cliente-card-text-muted)]">
+                              {formatCrmDate(order.orderedAt || order.updatedAt || order.createdAt, "sem data")}
+                            </span>
+                          </div>
+                          {order.trackingUrl?.startsWith("https://") ? (
+                            <a
+                              href={order.trackingUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-3 inline-flex text-xs font-black text-[var(--cliente-primary)] hover:underline"
+                            >
+                              Acompanhar entrega
+                            </a>
+                          ) : null}
+                          {ecommerceJourneyState(order.journeyState, order.paymentStatus, order.fulfillmentStatus) === "order_created" && order.checkoutUrl?.startsWith("https://") ? (
+                            <a
+                              href={order.checkoutUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-3 inline-flex text-xs font-black text-[var(--cliente-primary)] hover:underline"
+                            >
+                              Abrir checkout do pedido
+                            </a>
+                          ) : null}
+                        </div>
+                      ))}
                     </div>
-                    <p className="mt-2 text-sm leading-6 text-[var(--cliente-card-text)]">{note.text || "-"}</p>
+                    {selectedRecommendedOffer ? (
+                      <div className="mt-3 rounded-[14px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_26%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="text-[11px] font-black uppercase tracking-wide text-[var(--cliente-ai)]">Proxima oferta</p>
+                            <p className="mt-1 text-sm font-black text-[var(--cliente-card-text)]">{selectedRecommendedOffer}</p>
+                            <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{selectedRecommendationRelation}. A IA e o vendedor recebem esta sugestao apenas apos a entrega.</p>
+                          </div>
+                          <CrmBadge tone="purple">catalogo</CrmBadge>
+                        </div>
+                        {selectedRecommendedOfferUrl.startsWith("https://") ? (
+                          <a
+                            href={selectedRecommendedOfferUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-3 inline-flex text-xs font-black text-[var(--cliente-ai)] hover:underline"
+                          >
+                            Abrir oferta recomendada
+                          </a>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
-                ))
-              )}
-            </div>
-          </PanelCard>
-        </div>
+                ) : null}
+
+                {selectedEcommerceActions.some((action) => action.status === "pending" || action.status === "sent") ? (
+                  <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_7%,var(--cliente-card)),var(--cliente-card))] p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-black uppercase text-[var(--cliente-primary)]">Fila de pos-venda</p>
+                        <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">Acoes prontas para esta relacao</p>
+                      </div>
+                      <CrmBadge tone="blue">{selectedEcommerceActions.filter((action) => action.status === "pending" || action.status === "sent").length} pendente(s)</CrmBadge>
+                    </div>
+                    <div className="mt-4 space-y-2">
+                      {selectedEcommerceActions
+                        .filter((action) => action.status === "pending" || action.status === "sent")
+                        .slice(0, 4)
+                        .map((action) => (
+                          <div key={action.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="text-xs font-black text-[var(--cliente-card-text)]">{action.title || ecommerceActionLabel(action.type)}</p>
+                                <p className="mt-1 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">{action.detail || "Revise o contexto antes de concluir a acao."}</p>
+                              </div>
+                              <CrmBadge tone={action.status === "sent" ? "green" : "orange"}>{action.status === "sent" ? "enviado" : "aguardando"}</CrmBadge>
+                            </div>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <Link
+                                href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`}
+                                className="inline-flex items-center rounded-lg border border-[var(--cliente-border)] px-2.5 py-1.5 text-[11px] font-black text-[var(--cliente-card-text)] hover:bg-[var(--cliente-panel-soft)]"
+                              >
+                                Abrir conversa
+                              </Link>
+                              <button
+                                type="button"
+                                disabled={!canOperate || updatingEcommerceActionId === action.id}
+                                onClick={() => void updateEcommerceAction(action.id, "done")}
+                                className="inline-flex items-center rounded-lg bg-[var(--cliente-success)] px-2.5 py-1.5 text-[11px] font-black text-white disabled:opacity-55"
+                              >
+                                {updatingEcommerceActionId === action.id ? "Salvando..." : "Concluir"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canOperate || updatingEcommerceActionId === action.id}
+                                onClick={() => void updateEcommerceAction(action.id, "dismissed")}
+                                className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
+                              >
+                                Ignorar
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">{registeredActivity ? "Retorno registrado" : "Sugestão da Altum"}</p>
+                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedNextAction}</p>
+                      {registeredActivity ? <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{formatCrmDate(registeredActivity.dueAt, "Sem prazo definido")} · {registeredActivity.ownerName || "Responsável não informado"}</p> : null}
+                    </div>
+                    <CrmBadge tone={registeredActivity ? "blue" : detail?.stagePolicy?.slaBreached ? "orange" : "purple"}>{registeredActivity ? "Registrado na Agenda" : detail?.stagePolicy?.slaBreached ? "agir hoje" : "sugestão"}</CrmBadge>
+                  </div>
+                  {quickFollowUp}
+                  {selectedJourney ? (
+                    <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CrmBadge tone="purple">{selectedJourney.lifecycleLabel}</CrmBadge>
+                        <CrmBadge tone="blue">{selectedJourney.motionLabel}</CrmBadge>
+                        <CrmBadge tone={selectedJourney.urgency === "now" || selectedJourney.urgency === "today" ? "orange" : "neutral"}>
+                          {selectedJourney.urgency === "now" ? "agora" : selectedJourney.urgency === "today" ? "hoje" : selectedJourney.urgency === "waiting" ? "aguardando" : "programar"}
+                        </CrmBadge>
+                      </div>
+                      <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.reason}</p>
+                      <p className="mt-3 text-xs font-black text-[var(--cliente-ai)]">Como abordar</p>
+                      <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedJourney.messageBrief}</p>
+                      <div className="mt-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                        <p className="text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.suggestedMessage}</p>
+                        <CrmButton
+                          type="button"
+                          tone="secondary"
+                          className="mt-2"
+                          onClick={() => navigator.clipboard.writeText(selectedJourney.suggestedMessage).then(() => setNotice("Mensagem sugerida copiada."))}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          Copiar sugestao
+                        </CrmButton>
+                      </div>
+                      {selectedJourney.requiresTemplate ? (
+                        <p className="mt-2 text-xs font-bold text-orange-700">WhatsApp fora da janela de atendimento: use um template aprovado.</p>
+                      ) : selectedJourney.dueAt && selectedJourney.urgency !== "now" ? (
+                        <p className="mt-2 text-[11px] text-[var(--cliente-card-text-muted)]">Momento recomendado: {formatCrmDate(selectedJourney.dueAt)}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">
+                    <CrmSelect value={nextStage} onChange={(event) => setNextStage(event.target.value)} disabled={!canOperate}>
+                      {stageOptions.map((stage) => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+                    </CrmSelect>
+                    <CrmButton type="button" tone="primary" disabled={!canMoveStage || savingStage} onClick={() => updateStage()}>
+                      {savingStage ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                      Salvar etapa
+                    </CrmButton>
+                  </div>
+                  {!selectedJourney && (detail?.qualification?.nextAction || detail?.qualification?.label || selectedLead.qualification?.nextAction) ? (
+                    <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] p-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-xs font-black uppercase text-[var(--cliente-ai)]">Sugestao da Altum</p>
+                        {detail?.qualification?.label ? <CrmBadge tone="purple">{detail.qualification.label}</CrmBadge> : null}
+                      </div>
+                      <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">
+                        {detail?.qualification?.nextAction || selectedLead.qualification?.nextAction || "Revise o contexto e defina o proximo passo comercial."}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+
+                <details key={`attribution-${selectedLead.id}`} className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-card)] p-4">
+                  <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-card-text)]">Origem e campanha</summary>
+                  <div className="mt-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-black uppercase text-[var(--cliente-primary)]">Origem e campanha</p>
+                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedAttribution.campaign}</p>
+                    </div>
+                    <CrmBadge tone={selectedAttribution.clickId === "Registrado" ? "green" : "orange"}>
+                      {selectedAttribution.clickId === "Registrado" ? "click rastreado" : "sem click id"}
+                    </CrmBadge>
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <SalesFact label="Fonte" value={selectedAttribution.source} />
+                    <SalesFact label="Meio" value={selectedAttribution.medium} />
+                    <SalesFact label="Primeiro toque" value={selectedAttribution.firstTouchLabel} />
+                    <SalesFact label="Ultimo toque" value={selectedAttribution.lastTouchLabel} />
+                  </div>
+                  <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                    Criativo/conteudo: {selectedAttribution.content}. Essa leitura alimenta campanhas e relatorios quando UTMs, gclid ou fbclid chegam corretamente.
+                  </p>
+                  </div>
+                </details>
+
+                <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_22%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_10%,var(--cliente-card)),var(--cliente-card))] p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 text-xs font-black uppercase text-[var(--cliente-primary)]">
+                        <FileText className="h-3.5 w-3.5" />
+                        Resumo comercial
+                      </p>
+                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">
+                        {selectedCommercialDossier?.title || selectedLead.aiRecommendedOffer || "Contexto da negociação"}
+                      </p>
+                      <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                        {selectedCommercialDossier?.sellerBrief || selectedCommercialDossier?.summary || selectedLead.aiLeadSummary || "Sem resumo comercial consolidado ainda."}
+                      </p>
+                    </div>
+                    <CrmBadge>{selectedCommercialDossier?.triggerLabel || (selectedCommercialDossier?.sellerBrief || selectedCommercialDossier?.summary || selectedLead.aiLeadSummary ? "Resumo registrado" : "Sem resumo")}</CrmBadge>
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <SalesFact label="Objetivo" value={selectedCommercialDossier?.objective || "Não identificado"} />
+                    <SalesFact label="Oferta" value={selectedCommercialDossier?.recommendedOffer || selectedLead.aiRecommendedOffer || "Não identificada"} />
+                    <SalesFact label="Proximo passo" value={formatAiAction(selectedCommercialDossier?.nextAction || selectedLead.aiNextAction)} />
+                    <SalesFact label="Atualizado" value={formatCrmDate(selectedCommercialDossier?.updatedAt, "Sem data registrada")} />
+                  </div>
+                  {(selectedCommercialDossier?.diagnosis || selectedCommercialDossier?.personalizedPlan || selectedCommercialDossier?.sellerNextMove) ? (
+                    <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">
+                      <p className="text-[10px] font-black uppercase text-[var(--cliente-ai)]">Plano da IA</p>
+                      {selectedCommercialDossier?.diagnosis ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Diagnostico:</span> {selectedCommercialDossier.diagnosis}</p> : null}
+                      {selectedCommercialDossier?.personalizedPlan ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Plano:</span> {selectedCommercialDossier.personalizedPlan}</p> : null}
+                      {selectedCommercialDossier?.sellerNextMove ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Vendedor:</span> {selectedCommercialDossier.sellerNextMove}</p> : null}
+                    </div>
+                  ) : null}
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Dores</p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {(selectedCommercialDossier?.painPoints || []).slice(0, 4).map((item) => (
+                          <CrmBadge key={item} tone="orange">{item}</CrmBadge>
+                        ))}
+                        {!(selectedCommercialDossier?.painPoints || []).length ? <CrmBadge>Não identificadas</CrmBadge> : null}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Perguntas pendentes</p>
+                      <div className="mt-2 space-y-1">
+                        {(selectedCommercialDossier?.questionsToAsk || []).slice(0, 3).map((item) => (
+                          <p key={item} className="text-xs leading-5 text-[var(--cliente-card-text-soft)]">- {item}</p>
+                        ))}
+                        {!(selectedCommercialDossier?.questionsToAsk || []).length ? <p className="text-xs text-[var(--cliente-card-text-soft)]">Nenhuma pergunta critica pendente.</p> : null}
+                      </div>
+                    </div>
+                  </div>
+                  {(selectedCommercialDossier?.talkingPoints || []).length ? (
+                    <div className="mt-4 space-y-2">
+                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Roteiro recomendado</p>
+                      {(selectedCommercialDossier?.talkingPoints || []).slice(0, 4).map((item) => (
+                        <p key={item} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs leading-5 text-[var(--cliente-card-text)]">
+                          {item}
+                        </p>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                <details key={`ai-evidence-${selectedLead.id}`} className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
+                  <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-ai)]">Análise e evidências da Altum</summary>
+                  <div className="mt-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 text-xs font-black uppercase text-[var(--cliente-ai)]">
+                        <Bot className="h-3.5 w-3.5" />
+                        IA aplicada
+                      </p>
+                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{formatAiAction(selectedLead.aiNextAction)}</p>
+                    </div>
+                    <CrmBadge tone={getTemperatureTone(selectedLead.aiCommercialTemperature)}>{formatTemperature(selectedLead.aiCommercialTemperature)}</CrmBadge>
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <SalesFact label="Oferta" value={selectedLead.aiRecommendedOffer || "Nao definida"} />
+                    <SalesFact label="Objetivo IA" value={selectedLead.aiResponseGoal || "Nao definido"} />
+                    <SalesFact label="Confianca" value={typeof selectedLead.aiPlannerConfidence === "number" ? `${Math.round(selectedLead.aiPlannerConfidence * 100)}%` : "--"} />
+                    <SalesFact label="Captura" value={selectedLead.aiCaptureChecklist ? "Em andamento" : "Sem checklist"} />
+                  </div>
+                  {selectedAiEvidence.length ? (
+                    <div className="mt-4 grid grid-cols-2 gap-2">
+                      {selectedAiEvidence.slice(0, 4).map((item) => (
+                        <CommercialEvidenceFact key={item.label} fact={item} />
+                      ))}
+                    </div>
+                  ) : null}
+                  <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} />
+                  <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
+                  {tenant?.tenantId && canOperate && isDesktopCrmViewport ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}
+                  {tenant?.tenantId && isDesktopCrmViewport ? <CommercialQualificationReview key={`${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
+                    onSaved={() => { void loadDetail(selectedLead.id); }} onEditingChange={setReviewingQualification} /> : null}
+                  {selectedLead.aiLeadSummary ? <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedLead.aiLeadSummary}</p> : null}
+                  </div>
+                </details>
+
+                <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">Atendimento e agenda</p>
+                    <CrmBadge tone="blue">{selectedConversationCount === undefined ? "Resumo indisponível" : `${selectedConversationCount} conversa(s)`}</CrmBadge>
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <SalesFact label="Pendentes" value={String(selectedConversationSummary?.pending ?? "—")} />
+                    <SalesFact label="Resolvidas" value={String(selectedConversationSummary?.resolved ?? "—")} />
+                    <SalesFact label="Alta prioridade" value={String(selectedConversationSummary?.highPriority ?? "—")} />
+                    <SalesFact label="Ultima interacao" value={formatCrmDate(selectedConversationSummary?.lastInteractionAt, "sem data")} />
+                  </div>
+                  {selectedAppointments.length ? (
+                    <div className="mt-3 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Proxima reuniao</p>
+                      <p className="mt-1 text-xs font-bold text-[var(--cliente-card-text)]">{formatCrmDate(selectedAppointments[0]?.startAt || selectedAppointments[0]?.createdAt, "sem data")}</p>
+                    </div>
+                  ) : null}
+                  {detail?.relatedChats?.length ? (
+                    <div className="mt-3 space-y-2">
+                      {detail.relatedChats.slice(0, 3).map((chat) => (
+                        <Link
+                          key={chat.id}
+                          href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}&chatId=${encodeURIComponent(chat.id)}`}
+                          className="block rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 transition hover:bg-[var(--cliente-panel-soft)]"
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{chat.contactName || chat.contactPhone || "Conversa"}</p>
+                            {chat.unreadCount ? <CrmBadge tone="green">{chat.unreadCount} novas</CrmBadge> : null}
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{chat.lastMessage || chat.channel || "Abrir historico"}</p>
+                          <p className="mt-1 text-[11px] text-[var(--cliente-card-text-muted)]">{formatCrmDate(chat.lastMessageTime, "sem data")}</p>
+                        </Link>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                {(selectedDocuments.length || selectedTimeline.length) ? (
+                  <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">Documentos e historico</p>
+                      <CrmBadge tone="neutral">{selectedDocuments.length + selectedTimeline.length}</CrmBadge>
+                    </div>
+                    {selectedDocuments.length ? (
+                      <div className="mt-4 space-y-2">
+                        {selectedDocuments.slice(0, 3).map((document) => (
+                          <div key={document.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{getLeadDocumentTitle(document)}</p>
+                                <p className="mt-1 text-[11px] font-bold text-[var(--cliente-card-text-muted)]">
+                                  {formatLeadDocumentType(document.type)} | {formatCrmDate(document.updatedAt || document.createdAt, "sem data")}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => copyLeadDocument(document)}
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] hover:text-[var(--cliente-card-text)]"
+                                aria-label="Copiar documento da IA"
+                                title="Copiar documento"
+                              >
+                                <Copy className="h-4 w-4" />
+                              </button>
+                            </div>
+                            <p className="mt-2 line-clamp-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{getLeadDocumentSummary(document)}</p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    {selectedTimeline.length ? (
+                      <div className="mt-4 space-y-2">
+                        {selectedTimeline.slice(0, 5).map((event) => (
+                          <div key={event.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-xs font-black text-[var(--cliente-card-text)]">{event.title || event.type || "Evento"}</p>
+                              <span className="shrink-0 text-[10px] font-bold text-[var(--cliente-card-text-muted)]">{formatCrmDate(event.createdAt, "--")}</span>
+                            </div>
+                            {event.detail ? <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{event.detail}</p> : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="mt-5"><CrmEmpty title="Selecione um cliente" /></div>
+            )}
+          </CrmPanel>
+
+          <CrmPanel>
+            <CrmSectionTitle eyebrow="Rotina" title="Atividades e pendencias" description="Registre proxima acao, acompanhe tarefas abertas e deixe observacoes da negociacao." />
+            {detailLoading ? <div className="mt-4"><CrmEmpty title="Carregando ficha" /></div> : null}
+            {selectedLead ? (
+              <div className="mt-4 space-y-4">
+                {!showLeadDrawer ? <CommercialActivities key={selectedLead.id} leadId={selectedLead.id} leads={[selectedLead]} onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={setNextRegisteredActivity} /> : null}
+                <form onSubmit={createNote} className="space-y-2">
+                  <CrmTextarea value={noteText} onChange={(event) => setNoteText(event.target.value)} disabled={!canOperate} placeholder="Adicionar nota interna" rows={3} className="w-full" />
+                  <CrmButton type="submit" disabled={!canOperate || savingNote || !noteText.trim()} className="w-full">
+                    {savingNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                    Salvar nota
+                  </CrmButton>
+                </form>
+                <div className="space-y-2">
+                  {(detail?.notes || []).slice(0, 3).map((note) => (
+                    <div key={note.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                      <p className="text-xs text-[var(--cliente-card-text)]">{note.text || "-"}</p>
+                      <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{formatCrmDate(note.createdAt)}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+          ) : null}
+
+        </CrmPanel>
+
+          <CrmPanel>
+            <CrmSectionTitle eyebrow="Base" title="Importar contatos" />
+            <form onSubmit={importLeadBase} className="mt-4 space-y-3">
+              <input type="file" accept=".csv,text/csv" disabled={!canOperate} onChange={(event) => setImportFile(event.target.files?.[0] || null)} className="block w-full rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm text-[var(--cliente-card-text)]" />
+              <CrmButton type="submit" tone="primary" disabled={!canOperate || importing || !importFile} className="w-full">
+                {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                Importar base
+              </CrmButton>
+            </form>
+          </CrmPanel>
+        </aside> : null}
       </section>
 
-      {error ? <div className="rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">{error}</div> : null}
-    </div>
+      <CustomerProfileDrawer
+        open={creatingLead}
+        onClose={() => setCreatingLead(false)}
+        title="Novo cliente ou oportunidade"
+        subtitle="Cadastre o essencial agora e complete a ficha durante a venda."
+        status={getPipelineStageLabel(newLeadForm.pipelineStage)}
+        footer={
+          <CrmButton form="lead-create-form" type="submit" tone="primary" disabled={!canOperate || savingNewLead} className="w-full">
+            {savingNewLead ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+            Criar cliente
+          </CrmButton>
+        }
+      >
+        <form id="lead-create-form" onSubmit={createLead} className="space-y-5">
+          <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-sm leading-6 text-[var(--cliente-card-text-soft)]">
+            Nome, telefone ou e-mail já são suficientes. A oportunidade entra no funil e fica atribuída a você.
+          </div>
+          <div className="space-y-3">
+            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Dados principais</p>
+            <CrmInput autoFocus value={newLeadForm.nome} onChange={(event) => setNewLeadForm((current) => ({ ...current, nome: event.target.value }))} disabled={!canOperate} placeholder="Nome do cliente" className="w-full" />
+            <CrmInput value={newLeadForm.empresa} onChange={(event) => setNewLeadForm((current) => ({ ...current, empresa: event.target.value }))} disabled={!canOperate} placeholder="Empresa (opcional)" className="w-full" />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <CrmInput value={newLeadForm.telefone} onChange={(event) => setNewLeadForm((current) => ({ ...current, telefone: event.target.value }))} disabled={!canOperate} placeholder="WhatsApp ou telefone" className="w-full" />
+              <CrmInput type="email" value={newLeadForm.email} onChange={(event) => setNewLeadForm((current) => ({ ...current, email: event.target.value }))} disabled={!canOperate} placeholder="E-mail" className="w-full" />
+            </div>
+          </div>
+          <div className="space-y-3">
+            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Oportunidade</p>
+            <CrmSelect value={newLeadForm.pipelineStage} onChange={(event) => setNewLeadForm((current) => ({ ...current, pipelineStage: event.target.value }))} disabled={!canOperate} className="w-full">
+              {(stageOptions.length ? stageOptions : ["captado"]).map((stage) => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+            </CrmSelect>
+            <CrmInput type="number" min="0" step="0.01" value={newLeadForm.potentialValue} onChange={(event) => setNewLeadForm((current) => ({ ...current, potentialValue: event.target.value }))} disabled={!canOperate} placeholder="Valor potencial (opcional)" className="w-full" />
+            <CrmTextarea value={newLeadForm.notes} onChange={(event) => setNewLeadForm((current) => ({ ...current, notes: event.target.value }))} disabled={!canOperate} placeholder="Contexto, necessidade ou próximo passo" rows={5} className="w-full" />
+          </div>
+        </form>
+      </CustomerProfileDrawer>
+
+      <CustomerProfileDrawer
+        open={editing && Boolean(selectedLead)}
+        onClose={() => setEditing(false)}
+        title={selectedLead?.nome || "Contato"}
+        subtitle={[selectedLead?.opportunityTitle, selectedLead?.empresa || selectedLead?.telefone || selectedLead?.email].filter(Boolean).join(" · ")}
+        photoUrl={leadPhotoUrl(selectedLead)}
+        status={selectedLead ? getPipelineStageLabel(normalizeStage(selectedLead)) : undefined}
+        meta={
+          selectedLead ? (
+            <div className="grid grid-cols-2 gap-2">
+              <SalesFact label="Responsavel" value={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsavel"} />
+              <SalesFact label="Valor" value={formatCrmMoney(selectedLead.potentialValue)} />
+              <SalesFact label="Temperatura" value={selectedLead.heat || "sem leitura"} />
+              <SalesFact label="Origem" value={selectedOrigin} />
+            </div>
+          ) : null
+        }
+        footer={
+          <CrmButton form="lead-edit-form" type="submit" tone="primary" disabled={!canOperate || savingLead} className="w-full">
+            {savingLead ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            Salvar contato
+          </CrmButton>
+        }
+      >
+        <form id="lead-edit-form" onSubmit={saveLead} className="space-y-5">
+          <div className="space-y-3">
+            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Dados principais</p>
+            <CrmInput value={leadForm.nome} onChange={(event) => setLeadForm((current) => ({ ...current, nome: event.target.value }))} disabled={!canOperate} placeholder="Nome" className="w-full" />
+            <CrmInput value={leadForm.empresa} onChange={(event) => setLeadForm((current) => ({ ...current, empresa: event.target.value }))} disabled={!canOperate} placeholder="Empresa" className="w-full" />
+            <div className="grid grid-cols-2 gap-3">
+              <CrmInput value={leadForm.telefone} onChange={(event) => setLeadForm((current) => ({ ...current, telefone: event.target.value }))} disabled={!canOperate} placeholder="Telefone" className="w-full" />
+              <CrmInput value={leadForm.email} onChange={(event) => setLeadForm((current) => ({ ...current, email: event.target.value }))} disabled={!canOperate} placeholder="E-mail" className="w-full" />
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Leitura comercial</p>
+            <div className="grid grid-cols-2 gap-3">
+              <CrmSelect value={leadForm.priority} onChange={(event) => setLeadForm((current) => ({ ...current, priority: event.target.value }))} disabled={!canOperate}>
+                {priorityOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+              </CrmSelect>
+              <CrmSelect value={leadForm.heat} onChange={(event) => setLeadForm((current) => ({ ...current, heat: event.target.value }))} disabled={!canOperate}>
+                {heatOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+              </CrmSelect>
+            </div>
+            <CrmInput type="number" value={leadForm.potentialValue} onChange={(event) => setLeadForm((current) => ({ ...current, potentialValue: event.target.value }))} disabled={!canOperate} placeholder="Valor potencial" className="w-full" />
+          </div>
+
+          <div className="space-y-3">
+            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Observacoes</p>
+            <CrmTextarea value={leadForm.notes} onChange={(event) => setLeadForm((current) => ({ ...current, notes: event.target.value }))} disabled={!canOperate} placeholder="Resumo comercial, contexto e acordos" rows={6} className="w-full" />
+          </div>
+        </form>
+      </CustomerProfileDrawer>
+
+      <CustomerProfileDrawer
+        open={showLeadDrawer && Boolean(selectedLead)}
+        onClose={closeLeadDetails}
+        title={selectedLead?.nome || "Contato"}
+        subtitle={[selectedLead?.opportunityTitle, selectedLead?.empresa || selectedLead?.telefone || selectedLead?.email].filter(Boolean).join(" · ")}
+        photoUrl={leadPhotoUrl(selectedLead)}
+        status={selectedLead ? getPipelineStageLabel(normalizeStage(selectedLead)) : undefined}
+        meta={
+          selectedLead ? (
+            <div className="grid grid-cols-2 gap-2">
+              <SalesFact label="Valor" value={formatCrmMoney(selectedLead.potentialValue)} />
+              <SalesFact label="Origem" value={selectedOrigin} />
+              <SalesFact label="Responsavel" value={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsavel"} />
+              <SalesFact label="Score" value={String(selectedLead.score ?? detail?.qualification?.score ?? "--")} />
+            </div>
+          ) : null
+        }
+      >
+        {showLeadDrawer && selectedLead ? (
+          <div className="space-y-4">
+            <p role="status" className="text-xs text-[var(--cliente-card-text-soft)]">{detailSyncMessage}</p>
+            {tenant?.tenantId ? <OpportunityConversationFields key={detailScope} groups={detail?.commercialCaseFields}
+              tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} onRefresh={() => loadDetail(selectedLead.id)} /> : null}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Link href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                Conversa
+              </Link>
+              <Link href={`/cliente/painel/comercial?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                Proposta
+              </Link>
+              <Link href={`/cliente/painel/agenda?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                Agenda
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLeadDrawer(false);
+                  setEditing(true);
+                }}
+                className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
+              >
+                Editar ficha
+              </button>
+            </div>
+
+            {selectedLead.telefone ? (
+              <Link
+                href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95"
+              >
+                <MessageSquareText className="h-4 w-4" />
+                Atender na Altum
+              </Link>
+            ) : null}
+
+            <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+              <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Proxima acao</p>
+              <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedNextAction}</p>
+              {selectedLead.aiLeadSummary ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedLead.aiLeadSummary}</p> : null}
+            </div>
+
+            <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-card)] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-black uppercase text-[var(--cliente-primary)]">Origem e campanha</p>
+                  <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">{selectedAttribution.campaign}</p>
+                  <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{selectedAttribution.source}</p>
+                </div>
+                <CrmBadge tone={selectedAttribution.clickId === "Registrado" ? "green" : "orange"}>
+                  {selectedAttribution.clickId === "Registrado" ? "click rastreado" : "sem click id"}
+                </CrmBadge>
+              </div>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <SalesFact label="Meio" value={selectedAttribution.medium} />
+                <SalesFact label="Criativo" value={selectedAttribution.content} />
+                <SalesFact label="Primeiro toque" value={selectedAttribution.firstTouchLabel} />
+                <SalesFact label="Ultimo toque" value={selectedAttribution.lastTouchLabel} />
+              </div>
+            </div>
+
+            <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[10px] font-black uppercase text-[var(--cliente-ai)]">IA aplicada</p>
+                <CrmBadge tone={getTemperatureTone(selectedLead.aiCommercialTemperature)}>{formatTemperature(selectedLead.aiCommercialTemperature)}</CrmBadge>
+              </div>
+              <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{formatAiAction(selectedLead.aiNextAction)}</p>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <SalesFact label="Oferta" value={selectedLead.aiRecommendedOffer || "Nao definida"} />
+                <SalesFact label="Objetivo" value={selectedLead.aiResponseGoal || "Nao definido"} />
+                <SalesFact label="Confianca" value={typeof selectedLead.aiPlannerConfidence === "number" ? `${Math.round(selectedLead.aiPlannerConfidence * 100)}%` : "--"} />
+                <SalesFact label="Captura" value={selectedLead.aiCaptureChecklist ? "Em andamento" : "Sem checklist"} />
+              </div>
+              {selectedAiEvidence.length ? (
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  {selectedAiEvidence.slice(0, 4).map((item) => (
+                    <CommercialEvidenceFact key={item.label} fact={item} />
+                  ))}
+                </div>
+              ) : null}
+              <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} />
+              <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
+              {tenant?.tenantId && canOperate && !isDesktopCrmViewport ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}
+              {tenant?.tenantId && !isDesktopCrmViewport ? <CommercialQualificationReview key={`${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
+                onSaved={() => { void loadDetail(selectedLead.id); }} onEditingChange={setReviewingQualification} /> : null}
+            </div>
+
+            <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Atendimento e agenda</p>
+                <CrmBadge tone="blue">{selectedConversationCount === undefined ? "Resumo indisponível" : `${selectedConversationCount} conversa(s)`}</CrmBadge>
+              </div>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <SalesFact label="Pendentes" value={String(selectedConversationSummary?.pending ?? "—")} />
+                <SalesFact label="Resolvidas" value={String(selectedConversationSummary?.resolved ?? "—")} />
+                <SalesFact label="Alta prioridade" value={String(selectedConversationSummary?.highPriority ?? "—")} />
+                <SalesFact label="Ultima interacao" value={formatCrmDate(selectedConversationSummary?.lastInteractionAt, "sem data")} />
+              </div>
+              {quickFollowUp}
+              {selectedAppointments.length ? (
+                <div className="mt-4 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                  <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Proxima reuniao</p>
+                  <p className="mt-1 text-xs font-bold text-[var(--cliente-card-text)]">{formatCrmDate(selectedAppointments[0]?.startAt || selectedAppointments[0]?.createdAt, "sem data")}</p>
+                </div>
+              ) : null}
+            </div>
+
+            {(selectedCommercialDossier?.painPoints?.length || selectedCommercialDossier?.questionsToAsk?.length || selectedDocuments.length || selectedTimeline.length) ? (
+              <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+                <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Contexto de venda</p>
+                {selectedCommercialDossier?.painPoints?.length ? (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {selectedCommercialDossier.painPoints.slice(0, 4).map((item) => (
+                      <CrmBadge key={item} tone="orange">{item}</CrmBadge>
+                    ))}
+                  </div>
+                ) : null}
+                {selectedCommercialDossier?.questionsToAsk?.length ? (
+                  <div className="mt-3 space-y-1">
+                    {selectedCommercialDossier.questionsToAsk.slice(0, 3).map((item) => (
+                      <p key={item} className="text-xs leading-5 text-[var(--cliente-card-text-soft)]">- {item}</p>
+                    ))}
+                  </div>
+                ) : null}
+                {selectedDocuments.length ? (
+                  <div className="mt-4 space-y-2">
+                    {selectedDocuments.slice(0, 2).map((document) => (
+                      <div key={document.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{getLeadDocumentTitle(document)}</p>
+                            <p className="mt-1 text-[11px] text-[var(--cliente-card-text-muted)]">{formatLeadDocumentType(document.type)}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyLeadDocument(document)}
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] hover:text-[var(--cliente-card-text)]"
+                            aria-label="Copiar documento da IA"
+                          >
+                            <Copy className="h-4 w-4" />
+                          </button>
+                        </div>
+                        <p className="mt-2 line-clamp-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{getLeadDocumentSummary(document)}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            <CommercialActivities key={selectedLead.id} leadId={selectedLead.id} leads={[selectedLead]} onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={setNextRegisteredActivity} />
+          </div>
+        ) : null}
+      </CustomerProfileDrawer>
+      </CrmWorkspace>
+    </>
   );
 }
 
-function QuickContext({
-  title,
-  value,
-  detail,
-}: {
-  title: string;
-  value: string;
-  detail: string;
-}) {
+function SalesFact({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-      <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">{title}</p>
-      <p className="mt-2 text-sm font-semibold text-white">{value}</p>
-      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{detail}</p>
+    <div className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2">
+      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">{label}</p>
+      <p className="mt-1 truncate text-xs font-bold text-[var(--cliente-card-text)]">{value}</p>
     </div>
   );
 }
-
-

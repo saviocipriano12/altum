@@ -1,0 +1,312 @@
+/* ==========================================================================
+   ALTUM CLIENT PORTAL — DESIGN SYSTEM v4 (Linear / Attio High-Density SaaS)
+   Scoped strictly to .client-portal[data-client-style="v4"]
+   Public marketing pages and /admin are 100% untouched.
+   ========================================================================== */
+
+.client-portal[data-client-style="v4"] {
+  --cliente-font-family: var(--font-altum), "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+
+  /* Light Mode (Default — Crisp Neutral Canvas + Recessed Rail + White Surfaces) */
+  --cliente-bg: #f9fafb;
+  --cliente-bg-elevated: #f3f4f6;
+  --cliente-panel: #ffffff;
+  --cliente-panel-solid: #ffffff;
+  --cliente-panel-soft: #f4f5f7;
+  --cliente-surface: #ffffff;
+  --cliente-card: #ffffff;
+  --cliente-sidebar: #f3f4f6;
+  --cliente-sidebar-card: #ffffff;
+  --cliente-topbar: rgba(255, 255, 255, 0.9);
+
+  /* Borders — Crisp 1px hairlines */
+  --cliente-border: #e5e7eb;
+  --cliente-border-subtle: #eef0f3;
+  --cliente-border-strong: #cbd5e1;
+
+  /* Typography hierarchy */
+  --cliente-text: #0f172a;
+  --cliente-text-muted: #334155;
+  --cliente-text-soft: #64748b;
+  --cliente-card-text: #0f172a;
+  --cliente-card-text-muted: #334155;
+  --cliente-card-text-soft: #64748b;
+
+  /* Semantic accents — Restrained & purposeful */
+  --cliente-primary: #2563eb;
+  --cliente-primary-hover: #1d4ed8;
+  --cliente-primary-soft: rgba(37, 99, 235, 0.08);
+  --cliente-primary-glow: rgba(37, 99, 235, 0.14);
+
+  --cliente-success: #16a34a;
+  --cliente-success-soft: rgba(22, 163, 74, 0.09);
+
+  --cliente-ai: #7c3aed;
+  --cliente-ai-soft: rgba(124, 58, 237, 0.08);
+  --cliente-ai-glow: rgba(124, 58, 237, 0.12);
+
+  --cliente-warning: #d97706;
+  --cliente-warning-soft: rgba(217, 119, 6, 0.1);
+
+  --cliente-danger: #dc2626;
+  --cliente-danger-soft: rgba(220, 38, 38, 0.09);
+
+  /* Context channels */
+  --cliente-whatsapp: #16a34a;
+  --cliente-whatsapp-soft: rgba(22, 163, 74, 0.09);
+  --cliente-meta: #0866ff;
+  --cliente-meta-soft: rgba(8, 102, 255, 0.09);
+  --cliente-google: #4285f4;
+  --cliente-google-soft: rgba(66, 133, 244, 0.09);
+  --cliente-instagram-soft: rgba(225, 48, 108, 0.09);
+  --cliente-commerce: #059669;
+  --cliente-commerce-soft: rgba(5, 150, 105, 0.09);
+
+  /* Legacy alias tokens preserved for compatibility */
+  --cliente-accent: var(--cliente-primary);
+  --cliente-accent-strong: var(--cliente-primary-hover);
+  --cliente-accent-soft: var(--cliente-primary-soft);
+  --cliente-accent-alt: var(--cliente-ai);
+  --cliente-accent-alt-soft: var(--cliente-ai-soft);
+  --cliente-accent-glow: var(--cliente-primary-glow);
+  --cliente-accent-secondary-glow: var(--cliente-ai-glow);
+
+  --cliente-input-bg: #ffffff;
+  --cliente-surface-muted: #f3f4f6;
+  --cliente-surface-hover: #f1f5f9;
+  --cliente-stripe: rgba(15, 23, 42, 0.03);
+
+  /* Elevation — Flat & crisp like Linear / Attio */
+  --cliente-shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --cliente-shadow-hard: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+
+  /* Radii scale */
+  --cliente-radius-sm: 6px;
+  --cliente-radius-md: 8px;
+  --cliente-radius-lg: 10px;
+  --cliente-radius-xl: 12px;
+
+  font-family: var(--cliente-font-family);
+  color: var(--cliente-text);
+  background: var(--cliente-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* True Neutral Graphite Dark Mode — Zero muddy navy, zero !important hacks */
+.client-portal[data-client-style="v4"][data-client-theme="dark"] {
+  --cliente-bg: #0b0d10;
+  --cliente-bg-elevated: #111419;
+  --cliente-panel: #12151b;
+  --cliente-panel-solid: #12151b;
+  --cliente-panel-soft: #171b22;
+  --cliente-surface: #12151b;
+  --cliente-card: #13171e;
+  --cliente-sidebar: #0e1116;
+  --cliente-sidebar-card: #151921;
+  --cliente-topbar: rgba(14, 17, 22, 0.88);
+
+  --cliente-border: rgba(255, 255, 255, 0.08);
+  --cliente-border-subtle: rgba(255, 255, 255, 0.05);
+  --cliente-border-strong: rgba(255, 255, 255, 0.16);
+
+  --cliente-text: #f1f5f9;
+  --cliente-text-muted: #cbd5e1;
+  --cliente-text-soft: #8b95a5;
+  --cliente-card-text: #f1f5f9;
+  --cliente-card-text-muted: #cbd5e1;
+  --cliente-card-text-soft: #8b95a5;
+
+  --cliente-primary: #3b82f6;
+  --cliente-primary-hover: #2563eb;
+  --cliente-primary-soft: rgba(59, 130, 246, 0.15);
+  --cliente-primary-glow: rgba(59, 130, 246, 0.2);
+
+  --cliente-success: #22c55e;
+  --cliente-success-soft: rgba(34, 197, 94, 0.14);
+
+  --cliente-ai: #a78bfa;
+  --cliente-ai-soft: rgba(167, 139, 250, 0.14);
+  --cliente-ai-glow: rgba(167, 139, 250, 0.16);
+
+  --cliente-warning: #f59e0b;
+  --cliente-warning-soft: rgba(245, 158, 11, 0.14);
+
+  --cliente-danger: #f87171;
+  --cliente-danger-soft: rgba(248, 113, 113, 0.14);
+
+  --cliente-whatsapp: #22c55e;
+  --cliente-whatsapp-soft: rgba(34, 197, 94, 0.14);
+
+  --cliente-input-bg: #161a22;
+  --cliente-surface-muted: #171b22;
+  --cliente-surface-hover: #1d222b;
+  --cliente-stripe: rgba(255, 255, 255, 0.03);
+
+  --cliente-shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --cliente-shadow-hard: 0 18px 44px -10px rgba(0, 0, 0, 0.68), 0 2px 8px rgba(0, 0, 0, 0.36);
+}
+
+/* Neutralize globals.css universal 220ms transition lag inside v4 */
+.client-portal[data-client-style="v4"] * {
+  transition-duration: 0ms;
+}
+
+/* Fast, surgical transitions only on interactive controls */
+.client-portal[data-client-style="v4"] :is(a, button, input, select, textarea, summary) {
+  transition-property: background-color, border-color, color, box-shadow, opacity;
+  transition-duration: 120ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Rescue solid fills in Light Mode from globals.css text-white !important override */
+.client-portal[data-client-style="v4"][data-client-theme="light"]
+  :is(
+    [data-v4-solid],
+    [data-v4-solid] *,
+    [class*="bg-[var(--cliente-primary)]"],
+    [class*="bg-[var(--cliente-success)]"],
+    [class*="bg-[var(--cliente-ai)]"],
+    [class*="bg-[var(--cliente-danger)]"],
+    [class*="bg-[var(--cliente-warning)]"],
+    [class*="bg-slate-900"],
+    [class*="bg-zinc-900"]
+  ) {
+  color: #ffffff !important;
+}
+
+/* Tabular numbers for operational scannability */
+.client-portal[data-client-style="v4"] :is(.tabular-nums, .client-metric-value, table td, time) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Reset legacy oversized card/topbar/sidebar shadows & radii inside v4 */
+.client-portal[data-client-style="v4"] .client-glass {
+  backdrop-filter: none;
+}
+
+.client-portal[data-client-style="v4"] .client-topbar.client-glass {
+  backdrop-filter: blur(10px);
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"] [data-client-nav="sidebar"] {
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"] .client-panel-card {
+  border-radius: var(--cliente-radius-lg);
+  box-shadow: var(--cliente-shadow-soft);
+}
+
+.client-portal[data-client-style="v4"] .client-section-header {
+  margin-bottom: 0.75rem;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.client-portal[data-client-style="v4"] .client-section-title {
+  font-size: 1rem;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.client-portal[data-client-style="v4"] .client-card-title-text {
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--cliente-card-text);
+}
+
+.client-portal[data-client-style="v4"] .client-metric-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.client-portal[data-client-style="v4"] .client-metric-value {
+  font-size: 1.375rem;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.client-portal[data-client-style="v4"] .client-state-badge {
+  border-radius: var(--cliente-radius-sm);
+  letter-spacing: 0;
+}
+
+/* Clean Scrollbars */
+@media (max-width: 1023px) {
+  .client-portal[data-client-style="v4"] [data-client-area="daily"] #client-main,
+  .client-portal[data-client-style="v4"] [data-client-area="assistant"] #client-main {
+    padding-top: 0.875rem;
+  }
+}
+.client-portal[data-client-style="v4"] .client-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--cliente-border-strong) transparent;
+}
+
+.client-portal[data-client-style="v4"] .client-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.client-portal[data-client-style="v4"] .client-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--cliente-border-strong);
+  border-radius: 999px;
+}
+
+/* Inbox v4 baseline harmony (ahead of full Wave 3 Inbox workspace polish) */
+.client-portal[data-client-style="v4"] .inbox-refined .client-panel-card {
+  background: var(--cliente-card);
+  border: 1px solid var(--cliente-border);
+  border-radius: var(--cliente-radius-lg);
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"] .inbox-refined .inbox-thread-wall {
+  background: var(--cliente-bg-elevated);
+  background-image: none;
+}
+
+.client-portal[data-client-style="v4"] .inbox-refined .inbox-message-in {
+  background: var(--cliente-card);
+  color: var(--cliente-card-text);
+  border: 1px solid var(--cliente-border);
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"][data-client-theme="light"] .inbox-refined .inbox-message-out {
+  background: #eff6ff;
+  color: #0f172a;
+  border: 1px solid #dbeafe;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"][data-client-theme="dark"] .inbox-refined .inbox-message-out {
+  background: rgba(37, 99, 235, 0.22);
+  color: #f8fafc;
+  border: 1px solid rgba(59, 130, 246, 0.32);
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"] .inbox-refined .inbox-conversation-card {
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--cliente-border-subtle);
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"] .inbox-refined .inbox-whatsapp-row-active {
+  background: var(--cliente-primary-soft);
+  box-shadow: inset 2px 0 var(--cliente-primary);
+}

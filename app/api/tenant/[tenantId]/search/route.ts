@@ -1,30 +1,40 @@
+import { readQueryPages } from "@/lib/server/query-pages";
 import { NextResponse } from "next/server";
+import { commercialRecordIdentity, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
-import { assertTenantAccess, TenantAccessError } from "@/lib/server/tenant";
+import { assertTenantAccess, hasTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { normalizePipelineStageId } from "@/lib/pipeline";
+import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
+import type { TenantModuleId } from "@/lib/tenant-entitlements";
+import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
 
-const MODULES = [
-  { id: "dashboard", label: "Dashboard", path: "/cliente/painel", description: "Visao executiva e KPIs" },
-  { id: "inbox", label: "Inbox", path: "/cliente/painel/inbox", description: "Conversas e takeover" },
-  { id: "crm", label: "CRM", path: "/cliente/painel/crm", description: "Leads e pipeline" },
-  { id: "followups", label: "Follow-ups", path: "/cliente/painel/follow-ups", description: "Desk de tarefas e proximos passos" },
-  { id: "agenda", label: "Agenda", path: "/cliente/painel/agenda", description: "Reunioes, agendamentos e slots operacionais" },
-  { id: "pipeline", label: "Pipeline", path: "/cliente/painel/pipeline", description: "Kanban e gargalos comerciais" },
-  { id: "comercial", label: "Comercial", path: "/cliente/painel/comercial", description: "Propostas e financeiro comercial" },
-  { id: "captacao", label: "Captacao", path: "/cliente/painel/captacao", description: "Formularios e entrada de leads" },
-  { id: "campanhas", label: "Campanhas", path: "/cliente/painel/campanhas", description: "Outreach, reativacao e disparos segmentados" },
-  { id: "ia", label: "IA", path: "/cliente/painel/ia", description: "Agente e base de conhecimento" },
-  { id: "conhecimento", label: "Conhecimento", path: "/cliente/painel/conhecimento", description: "Base de conhecimento e playbooks do agente" },
-  { id: "handoffs", label: "Handoffs", path: "/cliente/painel/handoffs", description: "Escaladas humanas e fila de takeover" },
-  { id: "automacoes", label: "Automacoes", path: "/cliente/painel/automacoes", description: "Fluxos e gatilhos" },
-  { id: "metricas", label: "Metricas", path: "/cliente/painel/metricas", description: "Performance consolidada" },
-  { id: "go_live", label: "Go-live", path: "/cliente/painel/go-live", description: "Prontidao do tenant, checklist e piloto real" },
-  { id: "logs", label: "Logs", path: "/cliente/painel/logs", description: "IA, automacoes e fila operacional" },
-  { id: "configuracoes", label: "Configuracoes", path: "/cliente/painel/configuracoes", description: "Canais e governanca" },
+const MODULES: Array<{ id: string; label: string; path: string; description: string; module?: TenantModuleId }> = [
+  { id: "inicio", label: "Inicio", path: "/cliente/painel", description: "Prioridades, numeros e acoes do dia" },
+  { id: "conversas", label: "Conversas", path: "/cliente/painel/inbox", description: "Atendimento, WhatsApp e contexto comercial", module: "inbox" },
+  { id: "clientes", label: "Clientes & Oportunidades", path: "/cliente/painel/crm", description: "Lista, funil e relacionamento comercial", module: "crm" },
+  { id: "followups", label: "Agenda - Tarefas", path: "/cliente/painel/follow-ups", description: "Tarefas e proximos passos", module: "automation" },
+  { id: "agenda", label: "Agenda", path: "/cliente/painel/agenda", description: "Compromissos e reunioes", module: "crm" },
+  { id: "pipeline", label: "Clientes & Oportunidades - Kanban", path: "/cliente/painel/pipeline", description: "Funil e gargalos comerciais", module: "crm" },
+  { id: "comercial", label: "Clientes & Oportunidades - Propostas", path: "/cliente/painel/comercial", description: "Propostas e financeiro comercial", module: "crm" },
+  { id: "produtos_servicos", label: "Produtos & Servicos", path: "/cliente/painel/produtos-servicos", description: "Ofertas, argumentos, duvidas e upsell", module: "commerce" },
+  { id: "captacao", label: "Campanhas - Captacao", path: "/cliente/painel/captacao", description: "Formularios e entrada de leads", module: "marketing" },
+  { id: "campanhas", label: "Campanhas", path: "/cliente/painel/campanhas", description: "Outreach, reativacao e disparos segmentados", module: "marketing" },
+  { id: "perguntar_altum", label: "Perguntar a Altum", path: "/cliente/painel/perguntar-altum", description: "Chat com dados da operacao e proximas acoes", module: "ai" },
+  { id: "ia", label: "Assistente Altum", path: "/cliente/painel/ia", description: "Como a IA responde, aprende e chama uma pessoa", module: "ai" },
+  { id: "conhecimento", label: "Base de conhecimento", path: "/cliente/painel/conhecimento", description: "Politicas, perguntas e processos do negocio", module: "ai" },
+  { id: "handoffs", label: "Escaladas para humano", path: "/cliente/painel/handoffs", description: "Casos em que a IA pediu apoio humano", module: "ai" },
+  { id: "automacoes", label: "Fluxos comerciais", path: "/cliente/painel/automacoes", description: "Regras de acao, retomada e pos-venda", module: "automation" },
+  { id: "metricas", label: "Relatorios", path: "/cliente/painel/metricas", description: "Performance consolidada", module: "reports" },
+  { id: "onboarding", label: "Implantacao guiada", path: "/cliente/painel/onboarding", description: "Prepare empresa, canais, ofertas e operacao comercial" },
+  { id: "go_live", label: "Validacao final", path: "/cliente/painel/go-live", description: "Prontidao e checklist da conta" },
+  { id: "logs", label: "Configuracoes - Avancado", path: "/cliente/painel/logs", description: "Diagnosticos para suporte" },
+  { id: "integracoes", label: "Integracoes", path: "/cliente/painel/configuracoes/integracoes", description: "Ecommerce, conectores comerciais e canais externos" },
+  { id: "configuracoes", label: "Configuracoes", path: "/cliente/painel/configuracoes", description: "Empresa, equipe, canais e integracoes" },
 ];
 
-type SearchLead = {
+type SearchLead = CommercialRecordIdentity & {
   id: string;
   name: string;
   email: string;
@@ -56,6 +66,25 @@ type SearchFinance = {
   type: string;
 };
 
+type SearchTask = {
+  id: string;
+  title: string;
+  leadId: string;
+  leadName: string;
+  status: string;
+  dueAt: string | null;
+};
+
+type SearchOrder = {
+  id: string;
+  orderNumber: string;
+  customerName: string;
+  leadId: string;
+  status: string;
+  totalPrice: number | null;
+  currency: string;
+};
+
 function normalizeText(value: unknown) {
   if (typeof value !== "string") return "";
   return value.trim().toLowerCase();
@@ -66,6 +95,16 @@ function includesAny(haystack: string, query: string) {
   return haystack.includes(query);
 }
 
+function toIso(value: unknown) {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "object" && value && "toDate" in value && typeof (value as { toDate?: unknown }).toDate === "function") {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  const parsed = new Date(String(value));
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 export async function GET(
   req: Request,
   context: { params: Promise<{ tenantId: string }> }
@@ -73,49 +112,70 @@ export async function GET(
   try {
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
-    await assertTenantAccess(user.uid, tenantId);
+    const membership = await assertTenantAccess(user.uid, tenantId);
+    const entitlements = await getTenantEntitlements(tenantId);
 
     const url = new URL(req.url);
     const query = normalizeText(url.searchParams.get("q") || "").slice(0, 120);
 
     const modules = MODULES.filter((item) => {
+      if (item.module && !entitlements.modules[item.module]) return false;
       if (!query) return true;
       return includesAny(normalizeText(item.label), query) || includesAny(normalizeText(item.description), query);
     }).slice(0, 7);
 
     if (query.length < 2) {
-      return NextResponse.json({ ok: true, tenantId, query, modules, leads: [], chats: [], budgets: [], finance: [] });
+      return NextResponse.json({ ok: true, tenantId, query, modules, leads: [], chats: [], budgets: [], finance: [], tasks: [], orders: [] });
     }
 
-    const [leadsSnap, chatsSnap, budgetsSnap, financeSnap] = await Promise.all([
-      adminDb.collection("leads").where("tenantId", "==", tenantId).limit(180).get(),
-      adminDb.collection("chats").where("tenantId", "==", tenantId).limit(180).get(),
-      adminDb.collection("orcamentos").where("tenantId", "==", tenantId).limit(180).get(),
-      adminDb.collection("financeiro").where("tenantId", "==", tenantId).limit(180).get(),
+    const [leadsSnap, chatsSnap, budgetsSnap, financeSnap, tasksSnap, ordersSnap] = await Promise.all([
+      entitlements.modules.crm ? readQueryPages(adminDb.collection("leads").where("tenantId", "==", tenantId), 400, req.signal) : null,
+      entitlements.modules.inbox ? readQueryPages(adminDb.collection("chats").where("tenantId", "==", tenantId), 400, req.signal) : null,
+      entitlements.modules.crm && hasTenantCapability(membership, "manage_commercial") ? readQueryPages(adminDb.collection("orcamentos").where("tenantId", "==", tenantId), 400, req.signal) : null,
+      entitlements.modules.crm ? readQueryPages(adminDb.collection("financeiro").where("tenantId", "==", tenantId), 400, req.signal) : null,
+      entitlements.modules.automation ? readQueryPages(adminDb.collection("lead_tasks").where("tenantId", "==", tenantId), 400, req.signal) : null,
+      entitlements.modules.commerce ? readQueryPages(adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId), 400, req.signal) : null,
     ]);
 
-    const leads: SearchLead[] = leadsSnap.docs
+    const teamWideAccess = hasTeamWideCommercialAccess(membership);
+    const visibleLeadDocs = (leadsSnap?.docs || []).filter((doc) =>
+      canAccessAssignedCommercialRecord(membership, user.uid, doc.data() as Record<string, unknown>)
+    );
+    const visibleLeadIds = new Set(visibleLeadDocs.map((doc) => doc.id));
+    const canSeeRelatedLead = (leadId: unknown) =>
+      teamWideAccess || (typeof leadId === "string" && visibleLeadIds.has(leadId));
+
+    const leadNames = new Map(
+      visibleLeadDocs.map((doc) => {
+        const data = doc.data() as Record<string, unknown>;
+        return [doc.id, typeof data.nome === "string" ? data.nome : "Cliente"] as const;
+      })
+    );
+
+    const leads: SearchLead[] = visibleLeadDocs
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
         return {
           id: doc.id,
           name: typeof data.nome === "string" ? data.nome : "Lead",
+          ...commercialRecordIdentity(data),
           email: typeof data.email === "string" ? data.email : "",
           phone: typeof data.telefone === "string" ? data.telefone : "",
           stage: normalizePipelineStageId(data.pipelineStage || data.stage || "captado"),
         };
       })
       .filter((item) => {
-        const haystack = normalizeText(`${item.name} ${item.email} ${item.phone} ${item.stage}`);
+        const haystack = normalizeText(`${item.name} ${item.opportunityTitle} ${item.email} ${item.phone} ${item.stage}`);
         return includesAny(haystack, query);
       })
       .slice(0, 8);
 
-    const chats: SearchChat[] = chatsSnap.docs
-      .map((doc) => {
-        const data = doc.data() as Record<string, unknown>;
+    const currentChats = await resolveCurrentChatRecords<Record<string, unknown> & { id: string }>(tenantId, (chatsSnap?.docs || []).map(doc => ({ ...doc.data(), id: doc.id })));
+    const chats: SearchChat[] = currentChats
+      .filter((data) => canAccessAssignedCommercialRecord(membership, user.uid, data))
+      .map((data) => {
         return {
-          id: doc.id,
+          id: data.id,
           contactName: typeof data.contactName === "string" ? data.contactName : "Conversa",
           contactPhone: typeof data.contactPhone === "string" ? data.contactPhone : "",
           preview: typeof data.lastMessage === "string" ? data.lastMessage : "",
@@ -127,7 +187,8 @@ export async function GET(
       })
       .slice(0, 8);
 
-    const budgets: SearchBudget[] = budgetsSnap.docs
+    const budgets: SearchBudget[] = (budgetsSnap?.docs || [])
+      .filter((doc) => canSeeRelatedLead(doc.data().leadId))
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
         return {
@@ -144,7 +205,8 @@ export async function GET(
       })
       .slice(0, 8);
 
-    const finance: SearchFinance[] = financeSnap.docs
+    const finance: SearchFinance[] = (financeSnap?.docs || [])
+      .filter((doc) => canSeeRelatedLead(doc.data().leadId))
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
         return {
@@ -162,7 +224,53 @@ export async function GET(
       })
       .slice(0, 8);
 
-    return NextResponse.json({ ok: true, tenantId, query, modules, leads, chats, budgets, finance });
+    const tasks: SearchTask[] = (tasksSnap?.docs || [])
+      .filter((doc) => canSeeRelatedLead(doc.data().leadId))
+      .map((doc) => {
+        const data = doc.data() as Record<string, unknown>;
+        const leadId = typeof data.leadId === "string" ? data.leadId : "";
+        return {
+          id: doc.id,
+          title: typeof data.title === "string" ? data.title : "Proximo passo",
+          leadId,
+          leadName: leadNames.get(leadId) || "",
+          status: typeof data.status === "string" ? data.status : "pending",
+          dueAt: toIso(data.dueAt),
+        };
+      })
+      .filter((item) => includesAny(normalizeText(`${item.title} ${item.leadName} ${item.status}`), query))
+      .slice(0, 8);
+
+    const orders: SearchOrder[] = (ordersSnap?.docs || [])
+      .filter((doc) => canSeeRelatedLead(doc.data().leadId))
+      .map((doc) => {
+        const data = doc.data() as Record<string, unknown>;
+        return {
+          id: doc.id,
+          orderNumber:
+            typeof data.orderNumber === "string"
+              ? data.orderNumber
+              : typeof data.externalOrderId === "string"
+                ? data.externalOrderId
+                : "Pedido",
+          customerName: typeof data.customerName === "string" ? data.customerName : "Cliente",
+          leadId: typeof data.leadId === "string" ? data.leadId : "",
+          status:
+            typeof data.fulfillmentStatus === "string"
+              ? data.fulfillmentStatus
+              : typeof data.paymentStatus === "string"
+                ? data.paymentStatus
+                : typeof data.status === "string"
+                  ? data.status
+                  : "recebido",
+          totalPrice: typeof data.totalPrice === "number" ? data.totalPrice : null,
+          currency: typeof data.currency === "string" ? data.currency : "BRL",
+        };
+      })
+      .filter((item) => includesAny(normalizeText(`${item.orderNumber} ${item.customerName} ${item.status}`), query))
+      .slice(0, 8);
+
+    return NextResponse.json({ ok: true, tenantId, query, modules, leads, chats, budgets, finance, tasks, orders });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

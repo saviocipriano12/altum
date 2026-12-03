@@ -1,0 +1,10 @@
+query AltumExactVariantMedia($id: ID!) {
+  productVariant(id: $id) {
+    id
+    product { id }
+    media(first: 10) {
+      pageInfo { hasNextPage }
+      nodes { ... on MediaImage { id image { url } } }
+    }
+  }
+}

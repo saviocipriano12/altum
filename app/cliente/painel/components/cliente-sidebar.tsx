@@ -1,113 +1,81 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { signOut } from "firebase/auth";
 import {
-  BookOpen,
-  Bot,
-  Cable,
-  CalendarDays,
-  ChevronLeft,
-  ChevronRight,
-  Crown,
-  DollarSign,
-  FileText,
-  Funnel,
-  GitBranchPlus,
-  LayoutGrid,
-  ListTodo,
-  Megaphone,
-  MessageSquare,
+  ChevronsUpDown,
+  LogOut,
+  MessageCircle,
+  MoonStar,
+  PanelLeftClose,
+  PanelLeftOpen,
   Rocket,
-  Settings,
-  Shield,
-  Sparkles,
-  Target,
-  Users,
+  Search,
+  SlidersHorizontal,
+  SunMedium,
   X,
 } from "lucide-react";
+import { auth } from "@/firebaseConfig";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import { useTenantReadiness } from "@/app/cliente/painel/hooks/use-tenant-readiness";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
-import { StateBadge } from "@/app/cliente/painel/components/ui";
+import {
+  CLIENTE_NAV_GROUPS,
+  CLIENTE_PRIMARY_NAV,
+  CLIENTE_SETTINGS_NAV,
+  isNavItemActive,
+} from "@/app/cliente/painel/components/cliente-navigation";
 
 type Props = {
   isOpen: boolean;
   onClose: () => void;
 };
 
-type NavItem = {
-  href: string;
-  label: string;
-  icon: typeof LayoutGrid;
-  capability?: string;
-  badge?: string;
-};
-
-type NavGroup = {
-  title: string;
-  items: NavItem[];
-};
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    title: "Operacao",
-    items: [{ href: "/cliente/painel", label: "Visao geral", icon: LayoutGrid }],
-  },
-  {
-    title: "Atendimento e vendas",
-    items: [
-      { href: "/cliente/painel/inbox", label: "Inbox", icon: MessageSquare },
-      { href: "/cliente/painel/crm", label: "CRM", icon: Users },
-      { href: "/cliente/painel/follow-ups", label: "Follow-ups", icon: ListTodo },
-      { href: "/cliente/painel/agenda", label: "Agenda", icon: CalendarDays },
-      { href: "/cliente/painel/pipeline", label: "Pipeline", icon: Funnel },
-      { href: "/cliente/painel/comercial", label: "Comercial", icon: DollarSign, capability: "manage_commercial" },
-    ],
-  },
-  {
-    title: "Crescimento",
-    items: [
-      { href: "/cliente/painel/captacao", label: "Captacao", icon: Megaphone },
-      { href: "/cliente/painel/campanhas", label: "Campanhas", icon: Sparkles, capability: "manage_automations", badge: "novo" },
-    ],
-  },
-  {
-    title: "Inteligencia",
-    items: [
-      { href: "/cliente/painel/ia", label: "IA", icon: Bot, capability: "manage_ai" },
-      { href: "/cliente/painel/conhecimento", label: "Conhecimento", icon: BookOpen, capability: "manage_ai" },
-      { href: "/cliente/painel/handoffs", label: "Handoffs", icon: GitBranchPlus },
-      { href: "/cliente/painel/automacoes", label: "Automacoes", icon: Cable, capability: "manage_automations" },
-      { href: "/cliente/painel/metricas", label: "Metricas", icon: Target },
-    ],
-  },
-  {
-    title: "Governanca",
-    items: [
-      { href: "/cliente/painel/go-live", label: "Go-live", icon: Rocket },
-      { href: "/cliente/painel/logs", label: "Logs", icon: FileText },
-      { href: "/cliente/painel/configuracoes", label: "Configuracoes", icon: Settings, capability: "manage_settings" },
-    ],
-  },
-];
-
-function isActive(pathname: string, href: string) {
-  if (href === "/cliente/painel") return pathname === href;
-  return pathname === href || pathname.startsWith(`${href}/`);
-}
+const ALTUM_SUPPORT_WHATSAPP_URL =
+  "https://wa.me/5531972545430?text=Oi%2C%20preciso%20de%20ajuda%20com%20a%20plataforma%20Altum.";
 
 export function ClienteSidebar({ isOpen, onClose }: Props) {
-  const pathname = usePathname();
-  const { tenant, hasCapability } = useClienteTenant();
-  const { pilotReady, readinessScore, blockerCount } = useTenantReadiness(tenant?.tenantId);
-  const { sidebarCollapsed, setSidebarCollapsed } = useClienteShell();
-  const [isDesktop, setIsDesktop] = useState(false);
+  const pathname = usePathname() || "/cliente/painel";
+  const router = useRouter();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const {
+    theme,
+    toggleTheme,
+    density,
+    toggleDensity,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+  } = useClienteShell();
 
-  const roleLabel = tenant?.tenantRole?.replace(/_/g, " ") || "cliente";
-  const navStateLabel = pilotReady ? "pronto" : blockerCount > 0 ? `${blockerCount} pend.` : "operando";
+  const [isDesktop, setIsDesktop] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef<HTMLDivElement | null>(null);
+
   const compactMode = isDesktop && sidebarCollapsed;
+  const canManageSettings = hasCapability("manage_settings");
+  const workspaceName = tenant?.tenantName || tenant?.clientName || "Operação";
+  const operatorName = tenant?.userName || "Operador";
+  const operatorInitials = operatorName
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || "")
+    .join("") || "OP";
+
+  useEffect(() => {
+    if (!isOpen || isDesktop) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [isOpen, isDesktop, onClose]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1024px)");
@@ -117,171 +85,384 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
     return () => media.removeEventListener("change", sync);
   }, []);
 
+  useEffect(() => {
+    if (!accountOpen) return;
+    const closeOutside = (event: MouseEvent) => {
+      if (!accountRef.current?.contains(event.target as Node)) {
+        setAccountOpen(false);
+      }
+    };
+    const closeEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAccountOpen(false);
+    };
+    document.addEventListener("mousedown", closeOutside);
+    document.addEventListener("keydown", closeEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOutside);
+      document.removeEventListener("keydown", closeEscape);
+    };
+  }, [accountOpen]);
+
+  const visibleNav = useMemo(
+    () =>
+      CLIENTE_PRIMARY_NAV.filter((item) => {
+        if (item.sellerPersonalOnly && canManageSettings) return false;
+        if (item.capability && !hasCapability(item.capability)) return false;
+        if (item.module && !hasModule(item.module)) return false;
+        return true;
+      }),
+    [canManageSettings, hasCapability, hasModule]
+  );
+
+  const groupedNav = useMemo(
+    () =>
+      CLIENTE_NAV_GROUPS.map((group) => ({
+        ...group,
+        items: visibleNav.filter((item) => item.group === group.id),
+      })).filter((group) => group.items.length > 0),
+    [visibleNav]
+  );
+
+  async function handleSignOut() {
+    setAccountOpen(false);
+    try {
+      await signOut(auth);
+    } catch (error) {
+      console.error("Falha ao encerrar sessao do cliente:", error);
+    }
+    router.push("/cliente/login");
+  }
+
+  const settingsActive = isNavItemActive(pathname, CLIENTE_SETTINGS_NAV);
+
   return (
     <>
       <div
-        className={`fixed inset-0 z-40 bg-black/45 backdrop-blur-sm transition-opacity lg:hidden ${
+        aria-hidden={!isOpen && !isDesktop}
+        className={`fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-[2px] transition-opacity lg:hidden ${
           isOpen ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
         onClick={onClose}
       />
 
       <aside
-        className={`client-glass fixed inset-y-0 left-0 z-50 flex h-screen flex-col border-r border-[var(--cliente-border)] bg-[var(--cliente-sidebar)] shadow-[var(--cliente-shadow-hard)] transition-[width,transform] duration-300 lg:translate-x-0 ${
-          compactMode ? "w-[304px] lg:w-[92px]" : "w-[304px]"
+        data-client-nav="sidebar"
+        aria-hidden={!isOpen && !isDesktop}
+        inert={!isOpen && !isDesktop ? true : undefined}
+        className={`fixed inset-y-0 left-0 z-50 flex h-[100dvh] flex-col border-r border-[var(--cliente-border)] bg-[var(--cliente-sidebar)] max-lg:pb-[env(safe-area-inset-bottom)] max-lg:pt-[env(safe-area-inset-top)] lg:translate-x-0 ${
+          compactMode ? "w-[264px] lg:w-[56px]" : "w-[264px] lg:w-[232px]"
         } ${isOpen ? "translate-x-0" : "-translate-x-full"}`}
       >
-        <div className="pointer-events-none absolute inset-x-4 top-0 h-24 rounded-b-[32px] bg-[linear-gradient(180deg,var(--cliente-accent-soft),transparent)]" />
-
-        <div className="relative flex h-20 items-center gap-3 border-b border-[var(--cliente-border)] px-4">
-          <div className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] text-[var(--cliente-accent)] shadow-[0_12px_30px_rgba(59,130,246,0.16)]">
-            <Crown className="h-5 w-5" />
-          </div>
-
-          {!compactMode ? (
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[12px] font-black uppercase tracking-[0.28em] text-[var(--cliente-text)]">ALTUM</p>
-              <p className="truncate text-[10px] uppercase tracking-[0.22em] text-[var(--cliente-text-soft)]">Portal do cliente</p>
-            </div>
-          ) : null}
-
-          <div className="ml-auto flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-              className="hidden rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-2 text-[var(--cliente-text-muted)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)] lg:inline-flex"
-              title={compactMode ? "Expandir menu" : "Recolher menu"}
-            >
-              {compactMode ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-            </button>
-
-            <button
-              onClick={onClose}
-              className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-2 text-[var(--cliente-text-muted)] hover:text-[var(--cliente-text)] lg:hidden"
-              aria-label="Fechar menu"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="px-4 pt-4">
-          <div
-            className={`client-glass overflow-hidden rounded-[26px] border border-[var(--cliente-border)] bg-[var(--cliente-sidebar-card)] shadow-[var(--cliente-shadow-soft)] ${
-              compactMode ? "px-2 py-3" : "px-4 py-4"
+        {/* Workspace Header */}
+        <div
+          className={`flex h-12 shrink-0 items-center border-b border-[var(--cliente-border)] ${
+            compactMode ? "justify-center px-1.5" : "justify-between gap-2 px-3"
+          }`}
+        >
+          <Link
+            href="/cliente/painel"
+            onClick={onClose}
+            className={`flex min-w-0 items-center gap-2.5 rounded-[7px] py-1 transition hover:opacity-90 ${
+              compactMode ? "justify-center" : ""
             }`}
+            title={compactMode ? workspaceName : undefined}
           >
-            <div className={`flex items-start ${compactMode ? "justify-center" : "justify-between gap-3"}`}>
-              <div className={compactMode ? "hidden" : "min-w-0"}>
-                <p className="text-[10px] uppercase tracking-[0.22em] text-[var(--cliente-text-soft)]">Workspace</p>
-                <p className="mt-2 truncate text-base font-semibold text-[var(--cliente-text)]">
-                  {tenant?.tenantName || tenant?.clientName || "Cliente"}
-                </p>
-                <p className="mt-1 text-xs text-[var(--cliente-text-soft)]">Operacao centralizada da conta</p>
-              </div>
-              <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] text-[var(--cliente-accent)]">
-                <Shield className="h-4 w-4" />
-              </div>
-            </div>
-
+            <span
+              data-v4-solid
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] bg-[var(--cliente-primary)] text-[11px] font-bold text-white shadow-[0_1px_2px_rgba(15,23,42,0.16)]"
+            >
+              {workspaceName.slice(0, 1).toUpperCase()}
+            </span>
             {!compactMode ? (
-              <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-[10px] uppercase tracking-[0.18em] text-[var(--cliente-text-soft)]">Prontidao</p>
-                    <p className="mt-1 text-sm font-medium text-[var(--cliente-text)]">
-                      {pilotReady ? "Operacao pronta" : "Estrutura em implantacao"}
-                    </p>
-                  </div>
-                  <StateBadge label={pilotReady ? `${readinessScore}%` : navStateLabel} tone={pilotReady ? "success" : blockerCount > 0 ? "warning" : "info"} />
-                </div>
+              <div className="min-w-0">
+                <p className="truncate text-[13px] font-semibold leading-tight text-[var(--cliente-text)]">
+                  {workspaceName}
+                </p>
+                <p className="truncate text-[11px] leading-tight text-[var(--cliente-text-soft)]">
+                  Altum Workspace
+                </p>
               </div>
             ) : null}
-          </div>
+          </Link>
+
+          {!compactMode ? (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)] lg:inline-flex"
+              aria-label="Recolher barra lateral"
+              title="Recolher menu"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[7px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)] lg:hidden"
+            aria-label="Fechar menu"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
-        <nav className="client-scrollbar mt-4 flex-1 space-y-5 overflow-y-auto px-3 pb-4">
-          {NAV_GROUPS.map((group) => {
-            const visibleItems = group.items.filter((item) => !("capability" in item) || !item.capability || hasCapability(item.capability));
-            if (visibleItems.length === 0) return null;
+        {/* Command / Search Trigger + Expand button in collapsed mode */}
+        <div className={`px-2.5 pt-2.5 ${compactMode ? "flex flex-col items-center gap-1.5 px-1.5" : ""}`}>
+          {compactMode ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                className="hidden h-8 w-8 items-center justify-center rounded-[7px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)] lg:inline-flex"
+                aria-label="Expandir barra lateral"
+                title="Expandir menu"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  window.dispatchEvent(new Event("altum:cliente-command-open"));
+                }}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-text-soft)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)]"
+                aria-label="Abrir busca rápida"
+                title="Buscar (⌘K)"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                window.dispatchEvent(new Event("altum:cliente-command-open"));
+              }}
+              className="flex h-8 w-full items-center justify-between gap-2 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12.5px] text-[var(--cliente-text-soft)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)]"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--cliente-text-soft)]" />
+                <span className="truncate">Ir para ou buscar...</span>
+              </span>
+              <kbd className="rounded-[4px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--cliente-text-soft)]">
+                ⌘K
+              </kbd>
+            </button>
+          )}
+        </div>
 
-            return (
-              <div key={group.title}>
+        {/* Navigation Groups */}
+        <nav className="client-scrollbar mt-3 flex-1 overflow-y-auto px-2 pb-3" aria-label="Navegação principal">
+          <div className="space-y-4">
+            {groupedNav.map((group) => (
+              <div key={group.id} className="space-y-0.5">
                 {!compactMode ? (
-                  <p className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-[0.22em] text-[var(--cliente-text-soft)]">{group.title}</p>
+                  <p className="px-2 pb-1 text-[11px] font-medium text-[var(--cliente-text-soft)]">
+                    {group.label}
+                  </p>
                 ) : null}
 
-                <div className="space-y-1.5">
-                  {visibleItems.map((item) => {
-                    const active = isActive(pathname, item.href);
-                    const Icon = item.icon;
+                {group.items.map((item) => {
+                  const active = isNavItemActive(pathname, item);
+                  const Icon = item.icon;
+                  const iconColor = active
+                    ? item.accent === "whatsapp"
+                      ? "text-[var(--cliente-whatsapp)]"
+                      : item.accent === "ai"
+                        ? "text-[var(--cliente-ai)]"
+                        : "text-[var(--cliente-primary)]"
+                    : "text-[var(--cliente-text-soft)] group-hover:text-[var(--cliente-text-muted)]";
 
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        onClick={onClose}
-                        className={`group relative flex items-center rounded-2xl border px-3 py-3 text-sm font-medium transition ${
-                          active
-                            ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] text-[var(--cliente-text)] shadow-[0_12px_30px_rgba(59,130,246,0.14)]"
-                            : "border-transparent text-[var(--cliente-text-muted)] hover:border-[var(--cliente-border)] hover:bg-[var(--cliente-panel-soft)] hover:text-[var(--cliente-text)]"
-                        } ${compactMode ? "justify-center px-2" : "justify-between gap-3"}`}
-                        title={compactMode ? item.label : undefined}
-                      >
-                        <span className={`inline-flex items-center ${compactMode ? "justify-center" : "gap-3"} min-w-0`}>
-                          <span
-                            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border ${
-                              active
-                                ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-panel-solid)] text-[var(--cliente-accent)]"
-                                : "border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] text-[var(--cliente-text-soft)] group-hover:text-[var(--cliente-text)]"
-                            }`}
-                          >
-                            <Icon className="h-4 w-4" />
-                          </span>
-                          {!compactMode ? <span className="truncate">{item.label}</span> : null}
+                  return (
+                    <Link
+                      key={item.id}
+                      href={item.href}
+                      prefetch
+                      onClick={onClose}
+                      aria-current={active ? "page" : undefined}
+                      title={compactMode ? item.label : undefined}
+                      data-tour-key={item.tourKey}
+                      className={`group relative flex items-center rounded-[7px] text-[13px] ${
+                        compactMode
+                          ? "mx-auto h-9 w-9 justify-center"
+                          : "min-h-[34px] max-lg:min-h-[42px] gap-2.5 px-2.5 py-1.5"
+                      } ${
+                        active
+                          ? "border border-[var(--cliente-border)] bg-[var(--cliente-card)] font-semibold text-[var(--cliente-text)] shadow-[var(--cliente-shadow-soft)]"
+                          : "border border-transparent font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+                      }`}
+                    >
+                      <Icon className={`h-4 w-4 shrink-0 ${iconColor}`} />
+                      {!compactMode ? <span className="truncate">{item.label}</span> : null}
+
+                      {compactMode ? (
+                        <span className="pointer-events-none absolute left-[calc(100%+8px)] top-1/2 z-50 hidden -translate-y-1/2 whitespace-nowrap rounded-[6px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 py-1 text-xs font-medium text-[var(--cliente-text)] shadow-[var(--cliente-shadow-hard)] group-hover:block">
+                          {item.label}
                         </span>
-
-                        {!compactMode ? (
-                          <span className="ml-auto inline-flex items-center gap-2">
-                            {typeof item.badge === "string" && item.badge ? <StateBadge label={item.badge} tone="info" /> : null}
-                            {active ? (
-                              <span className="h-2 w-2 rounded-full bg-[var(--cliente-accent)] shadow-[0_0_14px_var(--cliente-accent)]" />
-                            ) : (
-                              <ChevronRight className="h-4 w-4 opacity-0 group-hover:opacity-75" />
-                            )}
-                          </span>
-                        ) : (
-                          <span className="pointer-events-none absolute left-[calc(100%+12px)] top-1/2 z-50 hidden -translate-y-1/2 whitespace-nowrap rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-solid)] px-3 py-2 text-xs text-[var(--cliente-text)] shadow-[var(--cliente-shadow-soft)] group-hover:block lg:group-hover:block">
-                            {item.label}
-                          </span>
-                        )}
-                      </Link>
-                    );
-                  })}
-                </div>
+                      ) : null}
+                    </Link>
+                  );
+                })}
               </div>
-            );
-          })}
+            ))}
+          </div>
         </nav>
 
-        <div className="border-t border-[var(--cliente-border)] px-4 py-4">
-          <div
-            className={`rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] ${
-              compactMode ? "flex justify-center px-2 py-3" : "px-4 py-4"
+        {/* Footer: Settings + Operator Account Menu */}
+        <div ref={accountRef} className="relative border-t border-[var(--cliente-border)] p-2 space-y-1">
+          {canManageSettings ? (
+            <Link
+              href={CLIENTE_SETTINGS_NAV.href}
+              prefetch
+              onClick={onClose}
+              aria-current={settingsActive ? "page" : undefined}
+              title={compactMode ? CLIENTE_SETTINGS_NAV.label : undefined}
+              data-tour-key={CLIENTE_SETTINGS_NAV.tourKey}
+              className={`group flex items-center rounded-[7px] text-[13px] ${
+                compactMode
+                  ? "mx-auto h-9 w-9 justify-center"
+                  : "min-h-[34px] max-lg:min-h-[42px] gap-2.5 px-2.5 py-1.5"
+              } ${
+                settingsActive
+                  ? "border border-[var(--cliente-border)] bg-[var(--cliente-card)] font-semibold text-[var(--cliente-text)] shadow-[var(--cliente-shadow-soft)]"
+                  : "border border-transparent font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+              }`}
+            >
+              <CLIENTE_SETTINGS_NAV.icon
+                className={`h-4 w-4 shrink-0 ${
+                  settingsActive ? "text-[var(--cliente-primary)]" : "text-[var(--cliente-text-soft)]"
+                }`}
+              />
+              {!compactMode ? <span className="truncate">{CLIENTE_SETTINGS_NAV.label}</span> : null}
+            </Link>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => setAccountOpen((prev) => !prev)}
+            aria-expanded={accountOpen}
+            aria-haspopup="menu"
+            title={compactMode ? `${operatorName} · Conta e preferências` : undefined}
+            className={`flex w-full items-center rounded-[7px] border border-transparent text-left hover:bg-[var(--cliente-surface-hover)] ${
+              compactMode ? "mx-auto h-9 w-9 justify-center" : "min-h-[38px] gap-2.5 px-2 py-1.5"
             }`}
           >
-            {compactMode ? (
-              <Shield className="h-5 w-5 text-[var(--cliente-accent)]" />
-            ) : (
-              <div>
-                <p className="text-sm font-semibold text-[var(--cliente-text)]">Workspace governado</p>
-                <p className="mt-1 text-[11px] uppercase tracking-[0.18em] text-[var(--cliente-text-soft)]">{roleLabel}</p>
-                <p className="mt-2 text-sm text-[var(--cliente-text-muted)]">
-                  Conta isolada, canais dedicados, modulos conectados e operacao centralizada.
-                </p>
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[10px] font-bold text-[var(--cliente-text)]">
+              {operatorInitials}
+            </span>
+            {!compactMode ? (
+              <>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12.5px] font-semibold leading-tight text-[var(--cliente-text)]">
+                    {operatorName}
+                  </span>
+                  <span className="block truncate text-[11px] leading-tight text-[var(--cliente-text-soft)]">
+                    Preferências e suporte
+                  </span>
+                </span>
+                <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--cliente-text-soft)]" />
+              </>
+            ) : null}
+          </button>
+
+          {accountOpen ? (
+            <div
+              role="menu"
+              aria-label="Menu da conta"
+              className={`absolute bottom-[calc(100%+6px)] z-50 w-[236px] rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-1.5 shadow-[var(--cliente-shadow-hard)] ${
+                compactMode ? "left-2" : "left-2 right-2 w-auto"
+              }`}
+            >
+              <div className="border-b border-[var(--cliente-border-subtle)] px-2.5 py-2">
+                <p className="truncate text-xs font-semibold text-[var(--cliente-text)]">{operatorName}</p>
+                <p className="truncate text-[11px] text-[var(--cliente-text-soft)]">{workspaceName}</p>
               </div>
-            )}
-          </div>
+
+              <div className="py-1 space-y-0.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountOpen(false);
+                    onClose();
+                    window.dispatchEvent(new Event("altum:cliente-activation-open"));
+                  }}
+                  data-tour-key="activation-control"
+                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+                >
+                  <span className="flex items-center gap-2">
+                    <Rocket className="h-3.5 w-3.5 text-[var(--cliente-primary)]" />
+                    Implantação da conta
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => toggleTheme()}
+                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+                >
+                  <span className="flex items-center gap-2">
+                    {theme === "dark" ? (
+                      <SunMedium className="h-3.5 w-3.5 text-[var(--cliente-warning)]" />
+                    ) : (
+                      <MoonStar className="h-3.5 w-3.5 text-[var(--cliente-text-soft)]" />
+                    )}
+                    Tema {theme === "dark" ? "claro" : "escuro"}
+                  </span>
+                  <span className="text-[11px] text-[var(--cliente-text-soft)]">
+                    {theme === "dark" ? "Escuro" : "Claro"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => toggleDensity()}
+                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+                >
+                  <span className="flex items-center gap-2">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--cliente-text-soft)]" />
+                    Densidade
+                  </span>
+                  <span className="text-[11px] text-[var(--cliente-text-soft)]">
+                    {density === "compact" ? "Compacta" : "Padrão"}
+                  </span>
+                </button>
+
+                <a
+                  href={ALTUM_SUPPORT_WHATSAPP_URL}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountOpen(false);
+                    onClose();
+                  }}
+                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+                >
+                  <span className="flex items-center gap-2">
+                    <MessageCircle className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" />
+                    Suporte no WhatsApp
+                  </span>
+                </a>
+              </div>
+
+              <div className="border-t border-[var(--cliente-border-subtle)] pt-1">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleSignOut()}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-danger)] hover:bg-[var(--cliente-danger-soft)]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sair da conta
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </aside>
     </>

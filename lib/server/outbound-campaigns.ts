@@ -1,14 +1,65 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhone } from "@/app/lib/server/phone";
-import { sendTenantChatText, type ChatDispatchActor } from "@/lib/server/chat-dispatch";
+import type { ChatDispatchActor } from "@/lib/server/chat-dispatch";
+import type { WhatsAppTemplateHeaderMedia } from "@/app/lib/server/whatsapp-channel";
+import { evaluateWhatsAppBulkCompliance, hasWhatsAppOptOut, readTimestampMs } from "@/lib/server/whatsapp-compliance";
+import { buildOutboundJobSchedule } from "@/lib/server/outbound-scheduling";
+import { matchesGrowthSegmentCondition, normalizeGrowthSegmentConditions, type GrowthSegmentCondition } from "@/lib/server/growth/segment-engine";
+import { admitCampaignRun, campaignBatchMatchesPlan, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
+import { deliverCampaignRecipient } from "@/lib/server/campaign-recipient-delivery";
+import { campaignDeliveryId, CampaignRecipientBlockedError, CampaignRecipientPendingError, type CampaignPayload } from "@/lib/server/campaign-recipient-contract";
+import { createChatOutboundFingerprint } from "@/lib/server/chat-outbound-idempotency";
+import { normalizeOutboundTemplate } from "@/lib/server/chat-outbound-template";
+
+export type OutboundAudienceBehavior = "all" | "no_response" | "inactive" | "proposal_stalled" | "new_inbound";
 
 export type OutboundCampaignFilters = {
+  growthSegmentId?: string;
   stageIds: string[];
   ownerIds: string[];
   sources: string[];
   tags: string[];
   heat: string[];
+  behavior: OutboundAudienceBehavior;
+  behaviorWindowDays: number;
+};
+
+export type OutboundCampaignAiFollowup = {
+  offerName: string;
+  offerSummary: string;
+  exampleUrl: string;
+  exampleLabel: string;
+  responseTriggers: string[];
+  nextStep: string;
+  handoffRule: string;
+  notes: string;
+};
+
+export type OutboundCampaignAutomationFlowNode = {
+  id: string;
+  type: "send" | "condition" | "ai" | "media" | "meeting" | "human" | "end";
+  label: string;
+  description: string;
+  x: number;
+  y: number;
+  message?: string;
+  condition?: string;
+  nextAction?: string;
+};
+
+export type OutboundCampaignAutomationFlowEdge = {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+};
+
+export type OutboundCampaignAutomationFlow = {
+  enabled: boolean;
+  objective: string;
+  nodes: OutboundCampaignAutomationFlowNode[];
+  edges: OutboundCampaignAutomationFlowEdge[];
 };
 
 export type OutboundCampaignRecord = {
@@ -17,8 +68,20 @@ export type OutboundCampaignRecord = {
   name: string;
   status: "draft" | "active" | "paused";
   channel: "whatsapp";
+  channelId: string;
+  deliveryMode: "text" | "template";
   messageTemplate: string;
+  templateName: string;
+  languageCode: string;
+  bodyParams: string[];
+  headerMedia: WhatsAppTemplateHeaderMedia | null;
   maxRecipients: number;
+  scheduledAt: string | null;
+  sendRatePerMinute: number;
+  aiFollowup: OutboundCampaignAiFollowup;
+  automationFlow: OutboundCampaignAutomationFlow;
+  executionStatus: "idle" | "scheduled" | "queued" | "running" | "paused" | "completed" | "failed";
+  activeRunId: string | null;
   filters: OutboundCampaignFilters;
   lastRunAt: string | null;
   lastRunSummary: {
@@ -31,9 +94,35 @@ export type OutboundCampaignRecord = {
   updatedAt: string | null;
 };
 
+type OutboundLeadRow = {
+  id: string;
+  data: Record<string, unknown>;
+};
+
+type OutboundAudienceSummary = {
+  totalLeads: number;
+  matchedFilters: number;
+  selectedByLimit: number;
+  maxRecipients: number;
+  estimatedSend: number;
+  blockedByConsent: number;
+  blockedByFrequency: number;
+  missingPhone: number;
+  truncatedByLimit: boolean;
+};
+
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, max);
+}
+
+function normalizeComparableToken(value: string) {
+  return clean(value, 240)
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 }
 
 function cleanList(value: unknown, maxItem = 80, max = 20) {
@@ -45,6 +134,139 @@ function cleanList(value: unknown, maxItem = 80, max = 20) {
         .filter(Boolean)
     )
   ).slice(0, max);
+}
+
+function normalizeDeliveryMode(value: unknown) {
+  return clean(value, 40).toLowerCase() === "template" ? "template" : "text";
+}
+
+function normalizeTemplateName(value: unknown) {
+  return clean(value, 512)
+    .replace(/\s+/g, "_")
+    .toLowerCase();
+}
+
+function normalizeLanguageCode(value: unknown) {
+  return clean(value, 24) || "pt_BR";
+}
+
+function normalizeBodyParams(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => clean(item, 500))
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+function normalizeHeaderMedia(value: unknown): WhatsAppTemplateHeaderMedia | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const type = clean(raw.type, 40).toLowerCase();
+  if (type !== "image" && type !== "video" && type !== "document") return null;
+  const link = clean(raw.link, 1000);
+  const id = clean(raw.id, 180);
+  if (!link && !id) return null;
+  return {
+    type,
+    ...(link ? { link } : {}),
+    ...(id ? { id } : {}),
+    ...(clean(raw.filename, 180) ? { filename: clean(raw.filename, 180) } : {}),
+  };
+}
+
+function normalizeAiFollowup(value: unknown): OutboundCampaignAiFollowup {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  return {
+    offerName: clean(source.offerName, 160),
+    offerSummary: clean(source.offerSummary, 700),
+    exampleUrl: clean(source.exampleUrl, 1000),
+    exampleLabel: clean(source.exampleLabel, 120),
+    responseTriggers: cleanList(source.responseTriggers, 80, 20),
+    nextStep: clean(source.nextStep, 260),
+    handoffRule: clean(source.handoffRule, 360),
+    notes: clean(source.notes, 900),
+  };
+}
+
+function normalizeAutomationFlowNodeType(value: unknown): OutboundCampaignAutomationFlowNode["type"] {
+  const type = clean(value, 40).toLowerCase();
+  if (["send", "condition", "ai", "media", "meeting", "human", "end"].includes(type)) {
+    return type as OutboundCampaignAutomationFlowNode["type"];
+  }
+  return "ai";
+}
+
+function normalizeAutomationFlow(value: unknown): OutboundCampaignAutomationFlow {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const rawNodes = Array.isArray(source.nodes) ? source.nodes : [];
+  const nodes = rawNodes
+    .map((item, index) => {
+      const raw = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
+      const id = clean(raw.id, 100) || `node_${index + 1}`;
+      return {
+        id,
+        type: normalizeAutomationFlowNodeType(raw.type),
+        label: clean(raw.label, 120) || "Etapa",
+        description: clean(raw.description, 700),
+        x: Math.max(0, Math.min(1200, Number(raw.x || 0))),
+        y: Math.max(0, Math.min(700, Number(raw.y || 0))),
+        ...(clean(raw.message, 1000) ? { message: clean(raw.message, 1000) } : {}),
+        ...(clean(raw.condition, 700) ? { condition: clean(raw.condition, 700) } : {}),
+        ...(clean(raw.nextAction, 900) ? { nextAction: clean(raw.nextAction, 900) } : {}),
+      };
+    })
+    .slice(0, 30);
+  const validNodeIds = new Set(nodes.map((node) => node.id));
+  const rawEdges = Array.isArray(source.edges) ? source.edges : [];
+  const edges = rawEdges
+    .map((item, index) => {
+      const raw = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
+      return {
+        id: clean(raw.id, 120) || `edge_${index + 1}`,
+        from: clean(raw.from, 100),
+        to: clean(raw.to, 100),
+        ...(clean(raw.label, 120) ? { label: clean(raw.label, 120) } : {}),
+      };
+    })
+    .filter((edge) => edge.from && edge.to && validNodeIds.has(edge.from) && validNodeIds.has(edge.to))
+    .slice(0, 60);
+
+  return {
+    enabled: Boolean(source.enabled && nodes.length),
+    objective: clean(source.objective, 700),
+    nodes,
+    edges,
+  };
+}
+
+function summarizeAutomationFlow(flow: OutboundCampaignAutomationFlow) {
+  if (!flow.enabled || !flow.nodes.length) return "";
+  const edgesByFrom = new Map<string, OutboundCampaignAutomationFlowEdge[]>();
+  for (const edge of flow.edges) {
+    edgesByFrom.set(edge.from, [...(edgesByFrom.get(edge.from) || []), edge]);
+  }
+  const nodeById = new Map(flow.nodes.map((node) => [node.id, node]));
+  const nodeLines = flow.nodes.slice(0, 12).map((node) => {
+    const nextLabels = (edgesByFrom.get(node.id) || [])
+      .map((edge) => {
+        const target = nodeById.get(edge.to);
+        return target ? `${edge.label ? `${edge.label}: ` : ""}${target.label}` : "";
+      })
+      .filter(Boolean)
+      .join("; ");
+    const instruction = node.condition || node.nextAction || node.message || node.description;
+    return `${node.label} (${node.type})${instruction ? ` - ${instruction}` : ""}${nextLabels ? ` -> ${nextLabels}` : ""}`;
+  });
+  return [`Objetivo do fluxo: ${flow.objective || "conduzir ate conversao ou reuniao"}`, ...nodeLines].join("\n").slice(0, 2200);
+}
+
+function enrichAiFollowupWithFlow(aiFollowup: OutboundCampaignAiFollowup, flow: OutboundCampaignAutomationFlow) {
+  const flowSummary = summarizeAutomationFlow(flow);
+  if (!flowSummary) return aiFollowup;
+  return {
+    ...aiFollowup,
+    notes: [aiFollowup.notes, `Fluxo visual da campanha:\n${flowSummary}`].filter(Boolean).join("\n\n").slice(0, 3000),
+  };
 }
 
 function toIso(value: unknown) {
@@ -71,25 +293,50 @@ function toIso(value: unknown) {
 
 export function normalizeOutboundCampaignFilters(value: unknown): OutboundCampaignFilters {
   const filters = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const behavior = clean(filters.behavior, 40).toLowerCase();
+  const normalizedBehavior = (["no_response", "inactive", "proposal_stalled", "new_inbound"].includes(behavior)
+    ? behavior
+    : "all") as OutboundAudienceBehavior;
   return {
+    growthSegmentId: clean(filters.growthSegmentId, 180),
     stageIds: cleanList(filters.stageIds, 80, 20),
     ownerIds: cleanList(filters.ownerIds, 140, 20),
     sources: cleanList(filters.sources, 80, 20),
     tags: cleanList(filters.tags, 40, 30),
     heat: cleanList(filters.heat, 40, 10),
+    behavior: normalizedBehavior,
+    behaviorWindowDays: Math.max(
+      normalizedBehavior === "no_response" ? 3 : 1,
+      Math.min(365, Number(filters.behaviorWindowDays || 3))
+    ),
   };
 }
 
 export function normalizeOutboundCampaign(input: { id: string; data: Record<string, unknown> }): OutboundCampaignRecord {
   const status = clean(input.data.status, 20);
+  const deliveryMode = normalizeDeliveryMode(input.data.deliveryMode);
   return {
     id: input.id,
     tenantId: clean(input.data.tenantId, 140),
     name: clean(input.data.name, 160) || "Campanha outbound",
     status: status === "active" || status === "paused" ? status : "draft",
     channel: "whatsapp",
+    channelId: clean(input.data.channelId, 180),
+    deliveryMode,
     messageTemplate: clean(input.data.messageTemplate, 4000),
+    templateName: normalizeTemplateName(input.data.templateName),
+    languageCode: normalizeLanguageCode(input.data.languageCode),
+    bodyParams: normalizeBodyParams(input.data.bodyParams),
+    headerMedia: normalizeHeaderMedia(input.data.headerMedia),
     maxRecipients: Math.max(1, Math.min(500, Number(input.data.maxRecipients || 50))),
+    scheduledAt: toIso(input.data.scheduledAt),
+    sendRatePerMinute: Math.max(1, Math.min(120, Number(input.data.sendRatePerMinute || 20))),
+    aiFollowup: normalizeAiFollowup(input.data.aiFollowup),
+    automationFlow: normalizeAutomationFlow(input.data.automationFlow),
+    executionStatus: (["scheduled", "queued", "running", "paused", "completed", "failed"].includes(clean(input.data.executionStatus, 20))
+      ? clean(input.data.executionStatus, 20)
+      : "idle") as OutboundCampaignRecord["executionStatus"],
+    activeRunId: clean(input.data.activeRunId, 180) || null,
     filters: normalizeOutboundCampaignFilters(input.data.filters),
     lastRunAt: toIso(input.data.lastRunAt),
     lastRunSummary:
@@ -110,19 +357,48 @@ export function buildOutboundCampaignPatch(input: {
   tenantId: string;
   name?: unknown;
   status?: unknown;
+  channelId?: unknown;
+  deliveryMode?: unknown;
   messageTemplate?: unknown;
+  templateName?: unknown;
+  languageCode?: unknown;
+  bodyParams?: unknown;
+  headerMedia?: unknown;
   maxRecipients?: unknown;
+  scheduledAt?: unknown;
+  sendRatePerMinute?: unknown;
+  aiFollowup?: unknown;
+  automationFlow?: unknown;
   filters?: unknown;
   actor: { id: string; name: string };
 }) {
   const status = clean(input.status, 20);
+  const deliveryMode = normalizeDeliveryMode(input.deliveryMode);
+  const requestedSchedule =
+    typeof input.scheduledAt === "string" && input.scheduledAt.trim()
+      ? new Date(input.scheduledAt)
+      : null;
+  const scheduledAt =
+    requestedSchedule && !Number.isNaN(requestedSchedule.getTime())
+      ? requestedSchedule
+      : null;
   return {
     tenantId: clean(input.tenantId, 140),
     name: clean(input.name, 160) || "Campanha outbound",
     status: status === "active" || status === "paused" ? status : "draft",
     channel: "whatsapp",
+    channelId: clean(input.channelId, 180),
+    deliveryMode,
     messageTemplate: clean(input.messageTemplate, 4000),
+    templateName: normalizeTemplateName(input.templateName),
+    languageCode: normalizeLanguageCode(input.languageCode),
+    bodyParams: normalizeBodyParams(input.bodyParams),
+    headerMedia: normalizeHeaderMedia(input.headerMedia),
     maxRecipients: Math.max(1, Math.min(500, Number(input.maxRecipients || 50))),
+    scheduledAt,
+    sendRatePerMinute: Math.max(1, Math.min(120, Number(input.sendRatePerMinute || 20))),
+    aiFollowup: normalizeAiFollowup(input.aiFollowup),
+    automationFlow: normalizeAutomationFlow(input.automationFlow),
     filters: normalizeOutboundCampaignFilters(input.filters),
     updatedAt: FieldValue.serverTimestamp(),
     updatedBy: input.actor.id,
@@ -131,76 +407,192 @@ export function buildOutboundCampaignPatch(input: {
 }
 
 function interpolateTemplate(template: string, lead: Record<string, unknown>) {
+  const stage = clean(lead.pipelineStage, 80) || clean(lead.stage, 80);
+  const origin =
+    clean(lead.origem, 120) ||
+    clean(lead.sourceLabel, 120) ||
+    clean(lead.source, 80) ||
+    clean(lead.utmSource, 120);
+
   const replacements: Record<string, string> = {
     nome: clean(lead.nome, 160) || "Contato",
     empresa: clean(lead.empresa, 160),
     telefone: clean(lead.telefone, 40),
     email: clean(lead.email, 180),
-    stage: clean(lead.stage, 80),
-    origem: clean(lead.source, 80),
+    stage,
+    origem: origin,
   };
 
   return template.replace(/\{(\w+)\}/g, (_, key: string) => replacements[key] || "");
 }
 
-function matchLeadFilters(lead: Record<string, unknown>, filters: OutboundCampaignFilters) {
-  const stage = clean(lead.stage, 80).toLowerCase();
-  const ownerId = clean(lead.ownerId, 140).toLowerCase();
-  const source = clean(lead.source, 80).toLowerCase();
-  const heat = clean(lead.heat, 40).toLowerCase();
-  const tags = cleanList(lead.tags, 40, 50);
+function buildTemplateDisplayText(input: {
+  campaignName?: string;
+  templateName: string;
+  languageCode: string;
+  bodyParams: string[];
+  headerMedia: WhatsAppTemplateHeaderMedia | null;
+  aiFollowup?: OutboundCampaignAiFollowup;
+}) {
+  const offerName = clean(input.aiFollowup?.offerName, 180);
+  const offerSummary = clean(input.aiFollowup?.offerSummary, 900);
+  const nextStep = clean(input.aiFollowup?.nextStep, 260);
+  const exampleUrl = clean(input.aiFollowup?.exampleUrl, 500);
+  const exampleLabel = clean(input.aiFollowup?.exampleLabel, 120);
 
-  if (filters.stageIds.length > 0 && !filters.stageIds.includes(stage)) return false;
-  if (filters.ownerIds.length > 0 && !filters.ownerIds.includes(ownerId)) return false;
-  if (filters.sources.length > 0 && !filters.sources.includes(source)) return false;
-  if (filters.heat.length > 0 && !filters.heat.includes(heat)) return false;
-  if (filters.tags.length > 0 && !filters.tags.some((tag) => tags.includes(tag))) return false;
+  return [
+    `Template enviado: ${input.templateName}`,
+    input.campaignName ? `Campanha: ${input.campaignName}` : "",
+    offerName ? `Oferta: ${offerName}` : "",
+    offerSummary ? `Mensagem: ${offerSummary}` : "",
+    nextStep ? `Proximo passo: ${nextStep}` : "",
+    exampleUrl ? `Exemplo: ${exampleLabel ? `${exampleLabel} - ` : ""}${exampleUrl}` : "",
+    input.bodyParams.length ? `Variaveis: ${input.bodyParams.join(" | ")}` : "",
+    input.headerMedia ? `Midia: ${input.headerMedia.type}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function interpolateBodyParams(params: string[], lead: Record<string, unknown>) {
+  return params.map((param) => interpolateTemplate(param, lead));
+}
+
+function normalizeHeatToken(value: string) {
+  const token = clean(value, 40).toLowerCase();
+  if (!token) return "";
+  if (token === "quente" || token === "hot") return "quente";
+  if (token === "morno" || token === "warm") return "morno";
+  if (token === "frio" || token === "cold") return "frio";
+  return token;
+}
+
+function readLeadSource(lead: Record<string, unknown>) {
+  return (
+    clean(lead.origem, 120) ||
+    clean(lead.sourceLabel, 120) ||
+    clean(lead.source, 80) ||
+    clean(lead.utmSource, 120)
+  )
+    .toLowerCase()
+    .trim();
+}
+
+function readObject(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function leadTagTokens(lead: Record<string, unknown>) {
+  const customFields = readObject(lead.customFields);
+  return Array.from(
+    new Set(
+      [
+        ...cleanList(lead.tags, 40, 50),
+        clean(customFields.import_batch_tag, 80),
+        clean(customFields.import_batch_id, 80),
+      ]
+        .map((tag) => normalizeComparableToken(tag))
+        .filter(Boolean)
+    )
+  );
+}
+
+function latestTimestampMs(...values: unknown[]) {
+  return Math.max(0, ...values.map((value) => readTimestampMs(value) || 0));
+}
+
+function readLeadInboundMs(lead: Record<string, unknown>) {
+  const chat = readObject(lead.__outboundChat);
+  return latestTimestampMs(
+    lead.lastInboundAt,
+    lead.lastClientMessageAt,
+    lead.lastCustomerMessageAt,
+    lead.lastMessageInboundAt,
+    readObject(lead.lastInteraction).inboundAt,
+    chat.lastInboundAt,
+    chat.lastClientMessageAt,
+    chat.lastCustomerMessageAt
+  );
+}
+
+function readLeadOutboundMs(lead: Record<string, unknown>) {
+  const chat = readObject(lead.__outboundChat);
+  return latestTimestampMs(
+    lead.lastOutboundAt,
+    lead.lastAgentMessageAt,
+    lead.lastMessageOutboundAt,
+    lead.lastOutboundCampaignAt,
+    readObject(lead.lastInteraction).outboundAt,
+    chat.lastOutboundAt,
+    chat.lastAgentMessageAt,
+    chat.lastOutboundCampaignAt
+  );
+}
+
+function readLeadActivityMs(lead: Record<string, unknown>) {
+  const chat = readObject(lead.__outboundChat);
+  return latestTimestampMs(
+    readLeadInboundMs(lead),
+    readLeadOutboundMs(lead),
+    lead.lastMessageTime,
+    lead.updatedAt,
+    lead.createdAt,
+    chat.lastMessageTime,
+    chat.updatedAt,
+    chat.createdAt
+  );
+}
+
+function isProposalStage(value: string) {
+  const stage = normalizeComparableToken(value);
+  return ["proposta", "orcamento", "negociacao", "proposal", "quote"].some((token) => stage.includes(token));
+}
+
+export function matchesOutboundAudienceBehavior(
+  lead: Record<string, unknown>,
+  filters: OutboundCampaignFilters,
+  nowMs = Date.now()
+) {
+  const windowMs = filters.behaviorWindowDays * 24 * 60 * 60 * 1000;
+  const inboundMs = readLeadInboundMs(lead);
+  const outboundMs = readLeadOutboundMs(lead);
+  const activityMs = readLeadActivityMs(lead);
+  const stage = clean(lead.pipelineStage, 80) || clean(lead.stage, 80);
+
+  if (filters.behavior === "new_inbound") return inboundMs > 0 && nowMs - inboundMs <= windowMs;
+  if (filters.behavior === "no_response") {
+    return outboundMs > 0 && nowMs - outboundMs >= windowMs && (!inboundMs || inboundMs < outboundMs);
+  }
+  if (filters.behavior === "inactive") return activityMs > 0 && nowMs - activityMs >= windowMs;
+  if (filters.behavior === "proposal_stalled") {
+    return isProposalStage(stage) && activityMs > 0 && nowMs - activityMs >= windowMs;
+  }
   return true;
 }
 
-async function findOrCreateLeadChat(input: {
-  tenantId: string;
-  leadId: string;
-  lead: Record<string, unknown>;
-  actor: ChatDispatchActor;
-}) {
-  const phone = normalizePhone(clean(input.lead.telefone, 40));
-  if (!phone) return null;
+function matchLeadFilters(lead: Record<string, unknown>, filters: OutboundCampaignFilters, nowMs = Date.now()) {
+  const stage = normalizeComparableToken(clean(lead.pipelineStage, 80) || clean(lead.stage, 80));
+  const ownerId = normalizeComparableToken(clean(lead.ownerId, 140));
+  const source = normalizeComparableToken(readLeadSource(lead));
+  const heat = normalizeComparableToken(normalizeHeatToken(clean(lead.heat, 40)));
+  const filterStages = filters.stageIds.map((item) => normalizeComparableToken(item)).filter(Boolean);
+  const filterOwnerIds = filters.ownerIds.map((item) => normalizeComparableToken(item)).filter(Boolean);
+  const filterSources = filters.sources.map((item) => normalizeComparableToken(item)).filter(Boolean);
+  const filterHeats = filters.heat.map((item) => normalizeComparableToken(normalizeHeatToken(item))).filter(Boolean);
+  const tags = leadTagTokens(lead);
+  const filterTags = filters.tags.map((item) => normalizeComparableToken(item)).filter(Boolean);
 
-  const existing = await adminDb
-    .collection("chats")
-    .where("tenantId", "==", input.tenantId)
-    .where("leadId", "==", input.leadId)
-    .limit(1)
-    .get();
-
-  if (!existing.empty) return existing.docs[0].id;
-
-  const chatRef = await adminDb.collection("chats").add({
-    tenantId: input.tenantId,
-    leadId: input.leadId,
-    contactName: clean(input.lead.nome, 160) || phone,
-    contactPhone: phone,
-    contactPhoneNormalized: phone,
-    status: "open",
-    ownerId: clean(input.lead.ownerId, 140) || input.actor.id,
-    ownerName: clean(input.lead.ownerName, 160) || input.actor.name,
-    channel: "whatsapp",
-    source: "outbound_campaign",
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-    lastMessageTime: FieldValue.serverTimestamp(),
-    lastMessage: "",
-  });
-
-  return chatRef.id;
+  if (filterStages.length > 0 && !filterStages.includes(stage)) return false;
+  if (filterOwnerIds.length > 0 && !filterOwnerIds.includes(ownerId)) return false;
+  if (filterSources.length > 0 && !filterSources.includes(source)) return false;
+  if (filterHeats.length > 0 && !filterHeats.includes(heat)) return false;
+  if (filterTags.length > 0 && !filterTags.some((tag) => tags.includes(tag))) return false;
+  return matchesOutboundAudienceBehavior(lead, filters, nowMs);
 }
 
-export async function dispatchOutboundCampaign(input: {
-  tenantId: string;
-  campaignId: string;
-  actor: ChatDispatchActor;
-}) {
+async function loadCampaignContext(input: { tenantId: string; campaignId: string }) {
   const campaignRef = adminDb.collection("outbound_campaigns").doc(input.campaignId);
   const campaignSnap = await campaignRef.get();
   if (!campaignSnap.exists) {
@@ -215,103 +607,600 @@ export async function dispatchOutboundCampaign(input: {
   if (campaign.tenantId !== input.tenantId) {
     throw new Error("Campanha fora do tenant informado.");
   }
-  if (!campaign.messageTemplate.trim()) {
+
+  return { campaignRef, campaign, campaignVersion: campaignSnap.updateTime! };
+}
+
+async function loadOutboundAudienceLeads(tenantId: string): Promise<OutboundLeadRow[]> {
+  const [leadsSnap, chatsSnap] = await Promise.all([
+    // Campanhas podem importar vários lotes consecutivos. O limite anterior de 600
+    // fazia com que uma lista válida fosse parcialmente invisível para a simulação
+    // e para a fila quando o tenant já tinha uma base maior. A interface ainda
+    // limita cada campanha a 500 destinatários; aqui precisamos apenas enxergar
+    // toda a base relevante para que os filtros de lote sejam exatos.
+    adminDb.collection("leads").where("tenantId", "==", tenantId).limit(5000).get(),
+    adminDb.collection("chats").where("tenantId", "==", tenantId).limit(1200).get(),
+  ]);
+  const latestChatByLead = new Map<string, Record<string, unknown>>();
+
+  for (const chatDoc of chatsSnap.docs) {
+    const chat = chatDoc.data() as Record<string, unknown>;
+    const leadId = clean(chat.leadId, 180);
+    if (!leadId) continue;
+    const previous = latestChatByLead.get(leadId);
+    if (!previous || readLeadActivityMs(chat) >= readLeadActivityMs(previous)) {
+      latestChatByLead.set(leadId, chat);
+    }
+  }
+
+  return leadsSnap.docs.map((doc) => {
+    const lead = doc.data() as Record<string, unknown>;
+    const chat = latestChatByLead.get(doc.id);
+    return {
+      id: doc.id,
+      data: chat ? { ...lead, __outboundChat: chat } : lead,
+    };
+  });
+}
+
+function buildAudienceSelection(input: {
+  leads: OutboundLeadRow[];
+  filters: OutboundCampaignFilters;
+  maxRecipients: number;
+  growthSegment?: { match: "all" | "any"; conditions: GrowthSegmentCondition[] } | null;
+}) {
+  const nowMs = Date.now();
+  const filtered = input.leads.filter((item) => {
+    if (!matchLeadFilters(item.data, input.filters, nowMs)) return false;
+    if (!input.growthSegment) return true;
+    const lead = { id: item.id, ...item.data };
+    const results = input.growthSegment.conditions.map((condition) => matchesGrowthSegmentCondition(lead, condition));
+    return input.growthSegment.match === "any" ? results.some(Boolean) : results.every(Boolean);
+  });
+  return {
+    filtered,
+    selected: filtered.slice(0, input.maxRecipients),
+  };
+}
+
+async function loadGrowthSegmentForCampaign(tenantId: string, segmentId?: string) {
+  const id = clean(segmentId, 180);
+  if (!id) return null;
+  const snap = await adminDb.collection("growth_segments").doc(id).get();
+  if (!snap.exists) throw new Error("Segmento comercial nao encontrado.");
+  const data = snap.data() as Record<string, unknown>;
+  if (clean(data.tenantId, 180) !== tenantId || clean(data.status, 30) !== "active") throw new Error("Segmento comercial indisponivel para esta empresa.");
+  const definition = data.definition && typeof data.definition === "object" ? data.definition as Record<string, unknown> : {};
+  const match = clean(definition.match, 10);
+  if (match !== "all" && match !== "any") throw new Error("Definicao do segmento comercial invalida.");
+  return { match: match as "all" | "any", conditions: normalizeGrowthSegmentConditions(definition.conditions) };
+}
+
+function summarizeAudience(input: {
+  totalLeads: number;
+  matchedFilters: number;
+  maxRecipients: number;
+  selected: OutboundLeadRow[];
+}) {
+  let estimatedSend = 0;
+  let blockedByConsent = 0;
+  let blockedByFrequency = 0;
+  let missingPhone = 0;
+
+  for (const lead of input.selected) {
+    const compliance = evaluateWhatsAppBulkCompliance(lead.data);
+    if (!compliance.allowed && compliance.code === "opt_out") {
+      blockedByConsent += 1;
+      continue;
+    }
+
+    const phone = normalizePhone(clean(lead.data.telefone, 40));
+    if (!phone) {
+      missingPhone += 1;
+      continue;
+    }
+
+    if (!compliance.allowed) {
+      blockedByFrequency += 1;
+      continue;
+    }
+
+    estimatedSend += 1;
+  }
+
+  const summary: OutboundAudienceSummary = {
+    totalLeads: input.totalLeads,
+    matchedFilters: input.matchedFilters,
+    selectedByLimit: input.selected.length,
+    maxRecipients: input.maxRecipients,
+    estimatedSend,
+    blockedByConsent,
+    blockedByFrequency,
+    missingPhone,
+    truncatedByLimit: input.matchedFilters > input.selected.length,
+  };
+
+  return summary;
+}
+
+export async function previewOutboundCampaign(input: { tenantId: string; campaignId: string }) {
+  const { campaign } = await loadCampaignContext(input);
+
+  const [leads, growthSegment] = await Promise.all([
+    loadOutboundAudienceLeads(input.tenantId),
+    loadGrowthSegmentForCampaign(input.tenantId, campaign.filters.growthSegmentId),
+  ]);
+  const audience = buildAudienceSelection({
+    leads,
+    filters: campaign.filters,
+    maxRecipients: campaign.maxRecipients,
+    growthSegment,
+  });
+  const summary = summarizeAudience({
+    totalLeads: leads.length,
+    matchedFilters: audience.filtered.length,
+    maxRecipients: campaign.maxRecipients,
+    selected: audience.selected,
+  });
+
+  const sample = audience.selected.slice(0, 12).map((item) => ({
+    leadId: item.id,
+    nome: clean(item.data.nome, 160) || "Lead",
+    telefone: normalizePhone(clean(item.data.telefone, 40)),
+    stage: clean(item.data.pipelineStage, 80) || clean(item.data.stage, 80),
+    origem: readLeadSource(item.data),
+    blockedByConsent: hasWhatsAppOptOut(item.data),
+    blockedByFrequency: evaluateWhatsAppBulkCompliance(item.data).code === "frequency_cap",
+  }));
+
+  return {
+    campaign,
+    summary,
+    sample,
+  };
+}
+
+export async function dispatchOutboundCampaign(input: {
+  tenantId: string;
+  campaignId: string;
+  actor: ChatDispatchActor;
+  leadIds?: string[];
+  runId?: string;
+  accumulate?: boolean;
+  batchJobId?: string;
+}) {
+  if (!input.runId || !input.batchJobId || !Array.isArray(input.leadIds) || !input.leadIds.length || input.leadIds.length > 120) throw new Error("Use uma execucao e lote persistentes para enviar a campanha.");
+  const { campaignRef } = await loadCampaignContext(input);
+  const runRef = adminDb.collection("outbound_campaign_runs").doc(input.runId), run = await runRef.get();
+  const plan = run.data()?.admissionPlan as CampaignRunPlan | undefined;
+  if (run.data()?.tenantId !== input.tenantId || run.data()?.campaignId !== input.campaignId || run.data()?.admissionProtocol !== 1 || !plan ||
+    run.data()?.admissionPlanHash !== createChatOutboundFingerprint([plan])) throw new Error("Execucao de campanha antiga ou sem manifesto exige revisao antes de enviar.");
+  const campaign = plan.campaign;
+  if (campaign.deliveryMode === "template" && !campaign.templateName.trim()) {
+    throw new Error("A campanha precisa de um template Meta aprovado para ser enviada.");
+  }
+
+  if (campaign.deliveryMode === "text" && !campaign.messageTemplate.trim()) {
     throw new Error("A campanha precisa de uma mensagem para ser enviada.");
   }
 
-  const leadsSnap = await adminDb.collection("leads").where("tenantId", "==", input.tenantId).limit(600).get();
-  const matchedLeads = leadsSnap.docs
-    .map((doc) => ({ id: doc.id, data: doc.data() as Record<string, unknown> }))
-    .filter((item) => matchLeadFilters(item.data, campaign.filters))
-    .slice(0, campaign.maxRecipients);
+  const allowed = new Set(plan.jobs.flatMap(job => job.leadIds));
+  if (input.leadIds.some(id => typeof id !== "string" || !allowed.has(id)) || new Set(input.leadIds).size !== input.leadIds.length) throw new Error("Lote contem destinatarios fora do manifesto aceito.");
+  const snapshots = await Promise.all(input.leadIds.map(id => adminDb.collection("leads").doc(id).get()));
+  const matchedLeads = snapshots.map(doc => ({ id: doc.id, data: doc.data()?.tenantId === input.tenantId ? doc.data()! : null }));
 
   let sent = 0;
   let skipped = 0;
   let failed = 0;
+  let pending = 0;
+  const pendingLeadIds: string[] = [];
   const errors: Array<{ leadId: string; leadName: string; message: string }> = [];
 
   for (const item of matchedLeads) {
     try {
+      await deliverCampaignRecipient({ tenantId: input.tenantId, campaignId: input.campaignId, runId: input.runId, leadId: item.id, actor: input.actor, prepare: async () => {
+      if (!item.data) throw new CampaignRecipientBlockedError("Contato removido ou fora da empresa.", "recipient_unavailable");
       const phone = normalizePhone(clean(item.data.telefone, 40));
-      if (!phone) {
-        skipped += 1;
-        continue;
-      }
-
-      const chatId = await findOrCreateLeadChat({
-        tenantId: input.tenantId,
-        leadId: item.id,
-        lead: item.data,
-        actor: input.actor,
-      });
-
-      if (!chatId) {
-        skipped += 1;
-        continue;
-      }
-
-      await sendTenantChatText({
-        tenantId: input.tenantId,
-        chatId,
-        text: interpolateTemplate(campaign.messageTemplate, item.data),
-        actor: input.actor,
-        pauseAi: true,
-        pauseMinutes: 180,
-      });
-
-      await adminDb.collection("lead_events").add({
-        tenantId: input.tenantId,
-        leadId: item.id,
-        type: "outbound_campaign_sent",
-        title: `Campanha outbound: ${campaign.name}`,
-        detail: "Mensagem enviada em lote via WhatsApp.",
-        createdAt: FieldValue.serverTimestamp(),
-        actorId: input.actor.id,
-        actorName: input.actor.name,
-      });
-
+      if (!phone) throw new CampaignRecipientBlockedError("Contato sem telefone valido.", "recipient_unavailable");
+      const renderedBodyParams = interpolateBodyParams(campaign.bodyParams, item.data);
+      const renderedMessage =
+        campaign.deliveryMode === "template"
+          ? buildTemplateDisplayText({
+              campaignName: campaign.name,
+              templateName: campaign.templateName,
+              languageCode: campaign.languageCode,
+              bodyParams: renderedBodyParams,
+              headerMedia: campaign.headerMedia,
+              aiFollowup: campaign.aiFollowup,
+            })
+          : interpolateTemplate(campaign.messageTemplate, item.data);
+      const payload: CampaignPayload = campaign.deliveryMode === "template"
+        ? { kind: "template", text: renderedMessage, template: normalizeOutboundTemplate({ templateName: campaign.templateName, languageCode: campaign.languageCode, bodyParams: renderedBodyParams, headerMedia: campaign.headerMedia }) }
+        : campaign.headerMedia?.link ? { kind: "media", text: renderedMessage, source: { url: campaign.headerMedia.link, type: campaign.headerMedia.type, filename: campaign.headerMedia.filename || "Material" } }
+          : { kind: "text", text: renderedMessage };
+      return { campaignId: input.campaignId, runId: input.runId!, leadId: item.id, channelId: campaign.channelId, phone, payload,
+        leadName: clean(item.data.nome, 160) || "Lead", leadSource: readLeadSource(item.data),
+        context: { campaignName: campaign.name, channel: "whatsapp", outboundType: campaign.deliveryMode,
+          templateName: campaign.deliveryMode === "template" ? campaign.templateName : null,
+          templateLanguage: campaign.deliveryMode === "template" ? campaign.languageCode : null,
+          templateParams: campaign.deliveryMode === "template" ? renderedBodyParams : [],
+          templateHeaderMedia: campaign.deliveryMode === "template" ? campaign.headerMedia : null,
+          aiFollowup: enrichAiFollowupWithFlow(campaign.aiFollowup, campaign.automationFlow), automationFlow: campaign.automationFlow } };
+      } });
       sent += 1;
     } catch (error) {
-      failed += 1;
+      if (error instanceof CampaignRecipientPendingError) {
+        pending += 1;
+        pendingLeadIds.push(item.id);
+      }
+      else if (error instanceof CampaignRecipientBlockedError && ["compliance", "recipient_unavailable"].includes(error.reasonCode)) skipped += 1;
+      else failed += 1;
       errors.push({
         leadId: item.id,
-        leadName: clean(item.data.nome, 160) || "Lead",
+        leadName: clean(item.data?.nome, 160) || "Lead",
         message: error instanceof Error ? error.message : "Falha ao enviar campanha.",
       });
     }
   }
 
-  const runRef = adminDb.collection("outbound_campaign_runs").doc();
   const summary = {
     sent,
     skipped,
     failed,
-    totalMatched: matchedLeads.length,
+    pending,
+    totalMatched: plan.summary.totalMatched,
+    selectedByLimit: matchedLeads.length,
   };
 
-  await Promise.all([
-    runRef.set({
-      tenantId: input.tenantId,
-      campaignId: input.campaignId,
-      campaignName: campaign.name,
-      channel: "whatsapp",
-      summary,
-      errors: errors.slice(0, 50),
-      createdAt: FieldValue.serverTimestamp(),
-      createdBy: input.actor.id,
-      createdByName: input.actor.name,
-    }),
-    campaignRef.set(
-      {
-        lastRunAt: FieldValue.serverTimestamp(),
-        lastRunSummary: summary,
-        updatedAt: FieldValue.serverTimestamp(),
-        updatedBy: input.actor.id,
-        updatedByName: input.actor.name,
-      },
-      { merge: true }
-    ),
-  ]);
+  const batchRef = adminDb.collection("outbound_campaign_jobs").doc(input.batchJobId);
+  await adminDb.runTransaction(async tx => {
+    const [batch, currentRun, currentCampaign] = await Promise.all([tx.get(batchRef), tx.get(runRef), tx.get(campaignRef)]);
+    if (batch.data()?.tenantId !== input.tenantId || batch.data()?.runId !== input.runId || batch.data()?.campaignId !== input.campaignId ||
+      createChatOutboundFingerprint([batch.data()?.leadIds]) !== createChatOutboundFingerprint([input.leadIds]) ||
+      currentRun.data()?.tenantId !== input.tenantId || currentCampaign.data()?.tenantId !== input.tenantId) throw new Error("Resumo de campanha fora do lote original.");
+    if (["completed", "failed"].includes(String(currentRun.data()?.status))) return;
+    const previous = batch.data()?.dispatchSummary || {}, runPatch: Record<string, unknown> = { status: currentRun.data()?.status === "paused" ? "paused" : "running", updatedAt: FieldValue.serverTimestamp() };
+    const campaignPatch: Record<string, unknown> = { executionStatus: currentCampaign.data()?.status === "paused" ? "paused" : "running", lastRunAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
+    for (const key of ["sent", "skipped", "failed", "pending"] as const) {
+      const delta = summary[key] - Number(previous[key] || 0);
+      runPatch[`summary.${key}`] = FieldValue.increment(delta); campaignPatch[`lastRunSummary.${key}`] = FieldValue.increment(delta);
+    }
+    if (errors.length) runPatch.errors = FieldValue.arrayUnion(...errors.slice(0, 20));
+    tx.update(batchRef, { dispatchSummary: summary, pendingLeadIds, updatedAt: FieldValue.serverTimestamp() });
+    tx.update(runRef, runPatch);
+    if (currentCampaign.data()?.activeRunId === input.runId) tx.update(campaignRef, campaignPatch);
+  });
 
   return { campaign, summary, runId: runRef.id, errors };
+}
+
+async function planOutboundCampaign(input: {
+  tenantId: string;
+  campaignId: string;
+  scheduledAt?: Date | null;
+}) {
+  const { campaign, campaignVersion } = await loadCampaignContext(input);
+  if (!campaign.channelId) throw new Error("Escolha o numero remetente antes de agendar.");
+  if (campaign.deliveryMode === "template" && !campaign.templateName.trim()) {
+    throw new Error("Escolha um template Meta aprovado.");
+  }
+  if (campaign.deliveryMode === "text" && !campaign.messageTemplate.trim()) {
+    throw new Error("Escreva a mensagem do disparo.");
+  }
+
+  const [leads, growthSegment] = await Promise.all([
+    loadOutboundAudienceLeads(input.tenantId),
+    loadGrowthSegmentForCampaign(input.tenantId, campaign.filters.growthSegmentId),
+  ]);
+  const audience = buildAudienceSelection({
+    leads,
+    filters: campaign.filters,
+    maxRecipients: campaign.maxRecipients,
+    growthSegment,
+  });
+  const eligible = audience.selected.filter((item) => {
+    const compliance = evaluateWhatsAppBulkCompliance(item.data);
+    return compliance.allowed && Boolean(normalizePhone(clean(item.data.telefone, 40)));
+  });
+  if (!eligible.length) throw new Error("Nenhum contato apto para receber este disparo.");
+
+  const baseDate =
+    input.scheduledAt ||
+    (campaign.scheduledAt ? new Date(campaign.scheduledAt) : null) ||
+    new Date();
+  const safeBaseDate = Number.isNaN(baseDate.getTime()) ? new Date() : baseDate;
+  const jobs = buildOutboundJobSchedule({
+    leadIds: eligible.map((item) => item.id),
+    sendRatePerMinute: campaign.sendRatePerMinute,
+    startsAt: safeBaseDate,
+  });
+
+  return {
+    campaign,
+    campaignVersion,
+    queued: eligible.length,
+    jobs: jobs.map(job => ({ leadIds: job.leadIds, dueAt: job.dueAt.toISOString() })),
+    scheduledAt: safeBaseDate.toISOString(),
+    summary: {
+      sent: 0,
+      skipped: audience.selected.length - eligible.length,
+      failed: 0,
+      totalMatched: audience.filtered.length,
+      selectedByLimit: audience.selected.length,
+    },
+  };
+}
+
+export async function enqueueOutboundCampaign(input: {
+  tenantId: string; campaignId: string; actor: ChatDispatchActor;
+  scheduledAt?: Date | null; clientRequestId?: string | null;
+}) {
+  return admitCampaignRun({ ...input, plan: () => planOutboundCampaign(input) });
+}
+
+/** Reconcile persisted receipts only. Never route this work through dispatch. */
+async function reconcileOutboundCampaignBatch(ref: FirebaseFirestore.DocumentReference) {
+  return adminDb.runTransaction(async tx => {
+    const batch = (await tx.get(ref)).data();
+    if (!batch || batch.status !== "delivery_pending" || Number(readTimestampMs(batch.dueAt) || 0) > Date.now()) return null;
+    const { tenantId, campaignId, runId, leadIds } = batch;
+    if ([tenantId, campaignId, runId].some(id => typeof id !== "string" || !id || id.includes("/"))
+      || !Array.isArray(leadIds) || !leadIds.length || leadIds.length > 120) return null;
+    const runRef = adminDb.collection("outbound_campaign_runs").doc(runId);
+    const campaignRef = adminDb.collection("outbound_campaigns").doc(campaignId);
+    const [runSnap, campaignSnap] = await Promise.all([tx.get(runRef), tx.get(campaignRef)]);
+    const run = runSnap.data(), campaign = campaignSnap.data();
+    if (!run || !campaign || run.tenantId !== tenantId || run.campaignId !== campaignId
+      || campaign.tenantId !== tenantId || campaign.activeRunId !== runId || run.admissionProtocol !== 1
+      || ["completed", "failed"].includes(String(run.status)) || !campaignBatchMatchesPlan(ref.id, batch, run)) return null;
+
+    const previous = batch.dispatchSummary;
+    const defer = () => tx.update(ref, { dueAt: new Date(Date.now() + 30_000), updatedAt: FieldValue.serverTimestamp() });
+    if (!previous || !Number.isInteger(previous.pending) || previous.pending < 1
+      || ![previous.sent, previous.failed, previous.skipped].every(count => Number.isInteger(count) && count >= 0)
+      || previous.sent + previous.failed + previous.skipped + previous.pending !== leadIds.length) {
+      defer();
+      return null;
+    }
+    const tracked = Array.isArray(batch.pendingLeadIds) ? batch.pendingLeadIds : null;
+    if (tracked ? tracked.length !== previous.pending || new Set(tracked).size !== tracked.length || tracked.some(id => !leadIds.includes(id))
+      : previous.failed !== 0 || previous.skipped !== 0) {
+      defer();
+      return null;
+    }
+    const receipts = await tx.getAll(...(tracked || leadIds).map(leadId =>
+      adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, runId, leadId))));
+    const candidates = receipts.flatMap((snap, index) => {
+      const receipt = snap.data(), leadId = (tracked || leadIds)[index];
+      if (!receipt || receipt.tenantId !== tenantId || receipt.campaignId !== campaignId || receipt.runId !== runId
+        || receipt.leadId !== leadId || typeof receipt.outboundJobId !== "string" || !receipt.outboundJobId || receipt.outboundJobId.includes("/")
+        || typeof receipt.metaMessageId !== "string" || !receipt.metaMessageId.trim() || !receipt.sentAt) return [];
+      return [{ receipt, leadId }];
+    });
+    const confirmed = new Set<string>();
+    if (candidates.length) {
+      const jobs = await tx.getAll(...candidates.map(({ receipt }) => adminDb.collection("chat_outbound_jobs").doc(receipt.outboundJobId)));
+      jobs.forEach((snap, index) => {
+        const job = snap.data(), { receipt, leadId } = candidates[index];
+        if (job?.status === "completed" && job.kind === "campaign_delivery" && job.tenantId === tenantId
+          && job.chatId === receipt.chatId && job.messageId === receipt.localMessageId
+          && job.externalMessageId === receipt.metaMessageId && job.campaignDeliveryId === campaignDeliveryId(tenantId, runId, leadId)) confirmed.add(leadId);
+      });
+    }
+    const recovered = tracked ? confirmed.size : Math.max(0, confirmed.size - previous.sent);
+    if (!recovered) {
+      defer();
+      return null;
+    }
+    const pending = previous.pending - recovered, sent = previous.sent + recovered;
+    if (pending < 0 || Number(run.summary?.pending || 0) < recovered || Number(campaign.lastRunSummary?.pending || 0) < recovered) {
+      defer();
+      return null;
+    }
+    const status = pending ? "delivery_pending" : previous.failed ? "completed_with_failures" : "completed";
+    const completed = pending === 0 && batch.completionCounted !== true;
+    const runJobs = completed ? await tx.get(adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).limit(501)) : null;
+    const finish = runJobs !== null && runJobs.size === run.totalJobs && Number(run.summary?.pending || 0) === recovered
+      && runJobs.docs.every(row => row.data().tenantId === tenantId && row.data().campaignId === campaignId
+        && (row.id === ref.id || ["completed", "completed_with_failures", "failed"].includes(String(row.data().status))));
+    tx.update(ref, { status, dispatchSummary: { ...previous, sent, pending },
+      ...(tracked ? { pendingLeadIds: tracked.filter(id => !confirmed.has(id)) } : {}),
+      ...(pending ? { dueAt: new Date(Date.now() + 30_000) } : {
+        completedAt: FieldValue.serverTimestamp(), completionCounted: true, ...(previous.failed ? {} : { error: FieldValue.delete() }),
+      }), updatedAt: FieldValue.serverTimestamp() });
+    tx.update(runRef, { "summary.sent": FieldValue.increment(recovered), "summary.pending": FieldValue.increment(-recovered),
+      ...(completed ? { completedJobs: FieldValue.increment(1) } : {}),
+      ...(finish ? { status: "completed", completedAt: FieldValue.serverTimestamp() } : {}), updatedAt: FieldValue.serverTimestamp() });
+    tx.update(campaignRef, { "lastRunSummary.sent": FieldValue.increment(recovered), "lastRunSummary.pending": FieldValue.increment(-recovered),
+      ...(finish ? { executionStatus: "completed", activeRunId: null, lastRunAt: FieldValue.serverTimestamp() } : {}), updatedAt: FieldValue.serverTimestamp() });
+    return status;
+  });
+}
+
+export async function processOutboundCampaignJobs(input?: { limit?: number; tenantId?: string; runId?: string }) {
+  const limit = Math.max(1, Math.min(100, Number(input?.limit || 40)));
+  const snap = await adminDb
+    .collection("outbound_campaign_jobs")
+    .where("status", "==", "ready")
+    .orderBy("dueAt", "asc")
+    .limit(1000)
+    .get();
+  const now = Date.now();
+  const dueJobs = snap.docs
+    .filter((doc) => !input?.tenantId || clean(doc.data().tenantId, 180) === input.tenantId)
+    .filter((doc) => !input?.runId || doc.data().runId === input.runId)
+    .filter((doc) => {
+      const dueAt = toIso(doc.data().dueAt);
+      return !dueAt || new Date(dueAt).getTime() <= now;
+    })
+    .slice(0, limit);
+  const results: Array<{ jobId: string; status: string; error?: string }> = [];
+
+  const pending = await adminDb.collection("outbound_campaign_jobs").where("status", "==", "delivery_pending")
+    .orderBy("dueAt", "asc").limit(1000).get().catch(error => {
+      console.error("Não foi possível consultar os lotes pendentes:", error);
+      return null;
+    });
+  const reconciliationBatches = (pending?.docs || []).filter(doc => (!input?.tenantId || doc.get("tenantId") === input.tenantId)
+    && (!input?.runId || doc.get("runId") === input.runId) && Number(readTimestampMs(doc.get("dueAt")) || 0) <= now)
+    .slice(0, dueJobs.length ? Math.floor(limit / 2) : limit);
+  for (const batch of reconciliationBatches) {
+    try {
+      const status = await reconcileOutboundCampaignBatch(batch.ref);
+      if (status) results.push({ jobId: batch.id, status });
+    } catch (error) {
+      console.error("Não foi possível reconciliar o lote da campanha:", error);
+    }
+  }
+
+  async function finalizeRunIfDone(runId: string, campaignId: string, tenantId: string) {
+    const runRef = adminDb.collection("outbound_campaign_runs").doc(runId);
+    const campaignRef = adminDb.collection("outbound_campaigns").doc(campaignId);
+    await adminDb.runTransaction(async tx => {
+      const [run, campaign, jobs] = await Promise.all([tx.get(runRef), tx.get(campaignRef),
+        tx.get(adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).limit(1000))]);
+      if (run.data()?.tenantId !== tenantId || run.data()?.campaignId !== campaignId || campaign.data()?.tenantId !== tenantId ||
+        jobs.docs.some(job => job.data().tenantId !== tenantId || job.data().campaignId !== campaignId)) throw new Error("Finalizacao de campanha fora do tenant.");
+      if (jobs.docs.some(job => ["staging", "ready", "processing", "paused", "delivery_pending"].includes(String(job.data().status))) ||
+        (run.data()?.admissionProtocol === 1 && jobs.size !== run.data()?.totalJobs)) return;
+      const summary = (run.data()?.summary || {}) as Record<string, unknown>;
+      const finalStatus = Number(summary.failed || 0) > 0 && Number(summary.sent || 0) === 0 ? "failed" : "completed";
+      tx.update(runRef, { status: finalStatus, completedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+      if (campaign.data()?.activeRunId === runId) tx.update(campaignRef,
+        { executionStatus: finalStatus, lastRunAt: FieldValue.serverTimestamp(), activeRunId: null, updatedAt: FieldValue.serverTimestamp() });
+    });
+  }
+
+  for (const jobDoc of dueJobs.slice(0, limit - reconciliationBatches.length)) {
+    const claimed = await adminDb.runTransaction(async (transaction) => {
+      const fresh = await transaction.get(jobDoc.ref);
+      if (!fresh.exists || String(fresh.data()?.status || "") !== "ready") return null;
+      transaction.set(
+        jobDoc.ref,
+        {
+          status: "processing",
+          attempts: FieldValue.increment(1),
+          startedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return fresh.data() as Record<string, unknown>;
+    });
+    if (!claimed) continue;
+
+    const tenantId = clean(claimed.tenantId, 180);
+    const campaignId = clean(claimed.campaignId, 180);
+    const runId = clean(claimed.runId, 180);
+    if (!Array.isArray(claimed.leadIds) || !claimed.leadIds.length || claimed.leadIds.length > 120 ||
+      claimed.leadIds.some(id => typeof id !== "string" || !id || id.length > 180 || id.trim() !== id || id.includes("/"))) {
+      await jobDoc.ref.update({ status: "failed", error: "invalid_campaign_recipients", updatedAt: FieldValue.serverTimestamp() });
+      results.push({ jobId: jobDoc.id, status: "failed", error: "invalid_campaign_recipients" });
+      continue;
+    }
+    if (!tenantId || !campaignId || !runId || claimed.tenantId !== tenantId || claimed.campaignId !== campaignId || claimed.runId !== runId ||
+      [tenantId, campaignId, runId].some(id => id.includes("/"))) {
+      await jobDoc.ref.update({ status: "failed", error: "invalid_campaign_job_scope", updatedAt: FieldValue.serverTimestamp() });
+      results.push({ jobId: jobDoc.id, status: "failed", error: "invalid_campaign_job_scope" }); continue;
+    }
+    const [campaignSnap, runSnap] = await Promise.all([adminDb.collection("outbound_campaigns").doc(campaignId).get(), adminDb.collection("outbound_campaign_runs").doc(runId).get()]);
+    const campaignData = campaignSnap.data() as Record<string, unknown> | undefined;
+    if (!campaignSnap.exists || clean(campaignData?.tenantId, 180) !== tenantId) {
+      await jobDoc.ref.set({ status: "failed", error: "campaign_not_found", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      results.push({ jobId: jobDoc.id, status: "failed", error: "campaign_not_found" });
+      continue;
+    }
+    if (!runSnap.exists || runSnap.data()?.tenantId !== tenantId || runSnap.data()?.campaignId !== campaignId || campaignData?.activeRunId !== runId ||
+      ["completed", "failed"].includes(String(runSnap.data()?.status))) {
+      await jobDoc.ref.update({ status: "failed", error: "campaign_run_scope_or_activity_changed", updatedAt: FieldValue.serverTimestamp() });
+      results.push({ jobId: jobDoc.id, status: "failed", error: "campaign_run_scope_or_activity_changed" }); continue;
+    }
+    if (!campaignBatchMatchesPlan(jobDoc.id, claimed, runSnap.data()!)) {
+      await jobDoc.ref.update({ status: "failed", error: "campaign_manifest_mismatch", updatedAt: FieldValue.serverTimestamp() });
+      results.push({ jobId: jobDoc.id, status: "failed", error: "campaign_manifest_mismatch" }); continue;
+    }
+    if (clean(campaignData?.status, 20) === "paused") {
+      await jobDoc.ref.set({ status: "paused", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      results.push({ jobId: jobDoc.id, status: "paused" });
+      continue;
+    }
+
+    try {
+      const dispatch = await dispatchOutboundCampaign({
+        tenantId,
+        campaignId,
+        runId,
+        batchJobId: jobDoc.id,
+        leadIds: Array.isArray(claimed.leadIds) ? claimed.leadIds.map((item) => clean(item, 180)).filter(Boolean) : [],
+        actor: {
+          id: clean(claimed.createdBy, 180) || "outbound_worker",
+          name: clean(claimed.createdByName, 180) || "Motor de disparos",
+        },
+        accumulate: true,
+      });
+      const dispatchFailed = Number(dispatch.summary.failed || 0);
+      const dispatchPending = Number(dispatch.summary.pending || 0);
+      const dispatchError = dispatch.errors[0]?.message || "Falha ao enviar uma ou mais mensagens deste lote.";
+      const batchStatus = dispatchPending ? "delivery_pending" : dispatchFailed ? (dispatch.summary.sent > 0 ? "completed_with_failures" : "failed") : "completed";
+      await adminDb.runTransaction(async tx => {
+        const runRef = adminDb.collection("outbound_campaign_runs").doc(runId);
+        const [batch, currentRun] = await Promise.all([tx.get(jobDoc.ref), tx.get(runRef)]);
+        if (batch.data()?.tenantId !== tenantId || batch.data()?.runId !== runId || currentRun.data()?.tenantId !== tenantId) throw new Error("Finalizacao do lote fora do tenant.");
+        tx.update(jobDoc.ref, { status: batchStatus, ...(dispatchFailed || dispatchPending ? { error: dispatchError } : {}),
+          ...(!dispatchPending ? { completedAt: FieldValue.serverTimestamp(), completionCounted: true } : {}), updatedAt: FieldValue.serverTimestamp() });
+        if (!dispatchPending && batch.data()?.completionCounted !== true) tx.update(runRef, { completedJobs: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
+      });
+
+      await finalizeRunIfDone(runId, campaignId, tenantId);
+      results.push({
+        jobId: jobDoc.id,
+        status: batchStatus,
+        ...(dispatchFailed ? { error: dispatchError } : {}),
+      });
+    } catch (error) {
+      const latest = await jobDoc.ref.get();
+      const acceptedDeliveries = runSnap.data()?.admissionProtocol === 1
+        ? await adminDb.collection("outbound_campaign_deliveries").where("tenantId", "==", tenantId).where("runId", "==", runId).limit(501).get() : null;
+      const selected = new Set(Array.isArray(claimed.leadIds) ? claimed.leadIds : []);
+      if (latest.data()?.completionCounted === true || latest.data()?.status === "delivery_pending" || acceptedDeliveries?.docs.some(row => selected.has(row.data().leadId))) {
+        await jobDoc.ref.update({ ...(latest.data()?.completionCounted === true ? {} : { status: "delivery_pending" }),
+          error: error instanceof Error ? error.message : "batch_summary_requires_reconciliation", updatedAt: FieldValue.serverTimestamp() });
+        results.push({ jobId: jobDoc.id, status: latest.data()?.completionCounted === true ? String(latest.data()?.status) : "delivery_pending" }); continue;
+      }
+      const attempts = Number(claimed.attempts || 0) + 1;
+      const terminal = attempts >= 3;
+      await jobDoc.ref.set(
+        {
+          status: terminal ? "failed" : "ready",
+          error: error instanceof Error ? error.message : "outbound_job_failed",
+          dueAt: terminal ? claimed.dueAt || new Date() : new Date(Date.now() + attempts * 60_000),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      if (terminal) {
+        await adminDb.collection("outbound_campaign_runs").doc(runId).update({
+          completedJobs: FieldValue.increment(1),
+          "summary.failed": FieldValue.increment(
+            Array.isArray(claimed.leadIds) ? claimed.leadIds.length : 1
+          ),
+          errors: FieldValue.arrayUnion({
+            jobId: jobDoc.id,
+            message: error instanceof Error ? error.message : "outbound_job_failed",
+          }),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        await adminDb.collection("outbound_campaigns").doc(campaignId).update({
+          "lastRunSummary.failed": FieldValue.increment(
+            Array.isArray(claimed.leadIds) ? claimed.leadIds.length : 1
+          ),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        await finalizeRunIfDone(runId, campaignId, tenantId);
+      }
+      results.push({ jobId: jobDoc.id, status: terminal ? "failed" : "retry", error: error instanceof Error ? error.message : "outbound_job_failed" });
+    }
+  }
+
+  return { processed: results.length, results };
 }

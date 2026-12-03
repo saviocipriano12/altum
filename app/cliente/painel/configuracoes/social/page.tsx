@@ -17,6 +17,9 @@ type SocialAutomationConfig = {
   dmPrompt: string;
   commentPrompt: string;
   optOutKeywords: string[];
+  commentIntentPricingKeywords: string[];
+  commentIntentPurchaseKeywords: string[];
+  commentIntentSchedulingKeywords: string[];
   activeHours: {
     timezone: string;
     start: string;
@@ -49,6 +52,15 @@ type SocialAutomationPayload = {
     newFollowerMessageEnabled?: boolean;
     enabled?: boolean;
   };
+  channels?: Array<{
+    id: string;
+    type: string;
+    status: string;
+    displayName?: string;
+    externalAccountId?: string;
+    pageId?: string;
+    updatedAt?: unknown;
+  }>;
   logs?: SocialAutomationLog[];
   error?: string;
 };
@@ -111,6 +123,7 @@ export default function ClienteSocialAutomationsPage() {
   const [config, setConfig] = useState<SocialAutomationConfig | null>(null);
   const [logs, setLogs] = useState<SocialAutomationLog[]>([]);
   const [summary, setSummary] = useState<SocialAutomationPayload["summary"] | null>(null);
+  const [channels, setChannels] = useState<SocialAutomationPayload["channels"]>([]);
   const canManage = hasCapability("manage_channels") || hasCapability("manage_automations");
 
   useEffect(() => {
@@ -132,6 +145,7 @@ export default function ClienteSocialAutomationsPage() {
         setConfig(payload.config);
         setLogs(payload.logs || []);
         setSummary(payload.summary || null);
+        setChannels(payload.channels || []);
       } catch {
         if (mounted) {
           setError("Falha ao carregar automacoes sociais.");
@@ -219,8 +233,8 @@ export default function ClienteSocialAutomationsPage() {
   return (
     <div className="space-y-4">
       <SectionHeader
-        title="Automacoes Sociais"
-        subtitle="Gerencie DMs, comentarios e mensagens de novo seguidor por tenant, com janela ativa e opt-out."
+        title="Respostas sociais"
+        subtitle="Controle como a Altum responde DMs, comentarios e novos seguidores sem perder contexto comercial."
         action={<StateBadge label={config.enabled ? "social ativo" : "social pausado"} tone={config.enabled ? "success" : "warning"} />}
       />
 
@@ -246,7 +260,7 @@ export default function ClienteSocialAutomationsPage() {
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <ToggleCard
               label="Automacoes sociais"
-              description="Liga ou desliga a camada social automatica por tenant."
+              description="Liga ou desliga respostas automaticas nas redes sociais conectadas."
               checked={config.enabled}
               onChange={(checked) => setConfig((current) => (current ? { ...current, enabled: checked } : current))}
               disabled={!canManage}
@@ -270,7 +284,7 @@ export default function ClienteSocialAutomationsPage() {
             />
             <ToggleCard
               label="Novo seguidor"
-              description="Tenta enviar mensagem automatica de boas-vindas para novos seguidores."
+              description="Envia mensagem de boas-vindas quando o canal permitir."
               checked={config.newFollowerMessageEnabled}
               onChange={(checked) =>
                 setConfig((current) => (current ? { ...current, newFollowerMessageEnabled: checked } : current))
@@ -282,7 +296,7 @@ export default function ClienteSocialAutomationsPage() {
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <Field
-              label="Timezone"
+              label="Fuso horario"
               value={config.activeHours.timezone}
               onChange={(value) =>
                 setConfig((current) =>
@@ -357,7 +371,7 @@ export default function ClienteSocialAutomationsPage() {
 
           <div className="mt-4 grid gap-3">
             <TextAreaField
-              label="Keywords de opt-out"
+              label="Palavras para parar resposta"
               value={config.optOutKeywords.join(", ")}
               onChange={(value) =>
                 setConfig((current) =>
@@ -375,13 +389,67 @@ export default function ClienteSocialAutomationsPage() {
               disabled={!canManage}
             />
             <TextAreaField
-              label="Prompt para DM"
+              label="Palavras de interesse: preco"
+              value={config.commentIntentPricingKeywords.join(", ")}
+              onChange={(value) =>
+                setConfig((current) =>
+                  current
+                    ? {
+                        ...current,
+                        commentIntentPricingKeywords: value
+                          .split(",")
+                          .map((item) => item.trim())
+                          .filter(Boolean),
+                      }
+                    : current
+                )
+              }
+              disabled={!canManage}
+            />
+            <TextAreaField
+              label="Palavras de interesse: compra"
+              value={config.commentIntentPurchaseKeywords.join(", ")}
+              onChange={(value) =>
+                setConfig((current) =>
+                  current
+                    ? {
+                        ...current,
+                        commentIntentPurchaseKeywords: value
+                          .split(",")
+                          .map((item) => item.trim())
+                          .filter(Boolean),
+                      }
+                    : current
+                )
+              }
+              disabled={!canManage}
+            />
+            <TextAreaField
+              label="Palavras de interesse: agendamento"
+              value={config.commentIntentSchedulingKeywords.join(", ")}
+              onChange={(value) =>
+                setConfig((current) =>
+                  current
+                    ? {
+                        ...current,
+                        commentIntentSchedulingKeywords: value
+                          .split(",")
+                          .map((item) => item.trim())
+                          .filter(Boolean),
+                      }
+                    : current
+                )
+              }
+              disabled={!canManage}
+            />
+            <TextAreaField
+              label="Instrucao para DMs"
               value={config.dmPrompt}
               onChange={(value) => setConfig((current) => (current ? { ...current, dmPrompt: value } : current))}
               disabled={!canManage}
             />
             <TextAreaField
-              label="Prompt para comentarios"
+              label="Instrucao para comentarios"
               value={config.commentPrompt}
               onChange={(value) => setConfig((current) => (current ? { ...current, commentPrompt: value } : current))}
               disabled={!canManage}
@@ -431,11 +499,52 @@ export default function ClienteSocialAutomationsPage() {
         </PanelCard>
 
         <PanelCard className="p-5">
-          <CardTitle title="Logs recentes" subtitle="Ultimos eventos sociais processados por tenant." />
+          <CardTitle title="Canais conectados" subtitle="Instagram e Messenger ativos para automacao social." />
+          <div className="mt-4 space-y-3">
+            {channels && channels.length > 0 ? (
+              channels.map((channel) => (
+                <div key={channel.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[var(--cliente-card-text)]">
+                        {channel.displayName || (channel.type === "instagram" ? "Instagram" : "Messenger")}
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+                        {channel.type} | {channel.externalAccountId || channel.pageId || "conta ainda nao mapeada"}
+                      </p>
+                    </div>
+                    <StateBadge
+                      label={channel.status === "active" ? "ativo" : channel.status || "pendente"}
+                      tone={channel.status === "active" ? "success" : "warning"}
+                    />
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-card-text-soft)]">
+                Nenhum canal social ativo. Conecte Instagram ou Messenger em Canais para habilitar respostas automaticas.
+              </div>
+            )}
+          </div>
+
+          <div className="mt-4">
+            <Link
+              href="/cliente/painel/configuracoes/canais"
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-2.5 text-sm text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
+            >
+              Revisar canais Meta
+            </Link>
+          </div>
+        </PanelCard>
+      </section>
+
+      <section className="grid gap-4 xl:grid-cols-[1.05fr_0.95fr]">
+        <PanelCard className="p-5">
+              <CardTitle title="Historico recente" subtitle="Ultimas interacoes sociais processadas pela Altum." />
           <div className="mt-4 space-y-3">
             {logs.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-card-text-soft)]">
-                Nenhum evento social registrado ainda para este tenant.
+                Nenhuma interacao social registrada ainda.
               </div>
             ) : (
               logs.map((log) => (

@@ -7,6 +7,8 @@ import {
   normalizeCaptureFieldValue,
 } from "@/lib/capture-form";
 import { recordInboundLead } from "@/lib/server/lead-intake";
+import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
+import { recordNativeGrowthEvent } from "@/lib/server/growth/record-event";
 
 type Body = {
   nome?: string;
@@ -39,6 +41,7 @@ export async function POST(
 ) {
   try {
     const { formId } = await context.params;
+    await assertPublicRateLimit(req, { scope: "capture_form_submit", subject: formId, limit: 8, windowMs: 10 * 60 * 1000 });
     const body = (await req.json()) as Body;
 
     const formSnap = await adminDb.collection("capture_forms").doc(formId).get();
@@ -158,6 +161,16 @@ export async function POST(
       { merge: true }
     );
 
+    await recordNativeGrowthEvent({
+      tenantId,
+      eventId: `capture-form:${formId}:${lead.leadId}:${Date.now()}`,
+      name: "form_submitted",
+      externalId: lead.leadId,
+      url: landingPage,
+      properties: { formId, formName: clean(form.name, 140) || "Formulario" },
+      attribution: { source: utmSource, medium: utmMedium || "form", campaign: utmCampaign, content: utmContent, term: utmTerm, gclid, fbclid },
+    }).catch((error) => console.error("Falha ao registrar evento nativo do formulario:", error));
+
     return NextResponse.json({
       ok: true,
       formId,
@@ -165,6 +178,9 @@ export async function POST(
       message: clean(form.successMessage, 220) || "Lead recebido com sucesso.",
     });
   } catch (error) {
+    if (error instanceof PublicRateLimitError) {
+      return NextResponse.json({ error: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });
+    }
     console.error("Erro ao processar formulario publico:", error);
     return NextResponse.json({ error: "Falha ao enviar formulario." }, { status: 500 });
   }

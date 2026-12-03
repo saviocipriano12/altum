@@ -19,12 +19,6 @@ import React, {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  collection, doc, getDoc, getDocs, limit, onSnapshot,
-  orderBy, query, where, updateDoc, arrayUnion,
-  arrayRemove, serverTimestamp,
-  writeBatch, increment,
-} from "firebase/firestore";
-import {
   getStorage, ref as storageRef, uploadBytesResumable, getDownloadURL,
 } from "firebase/storage";
 
@@ -45,9 +39,10 @@ import {
   Zap, ZapOff, X, XCircle, Image as ImageIcon, Volume2, VolumeX,
 } from "lucide-react";
 
-import { db } from "@/firebaseConfig";
 import { useAuth } from "@/context/AuthContext";
+import {createLegacyWhatsAppRequests,legacyWhatsAppHeaders} from "@/lib/legacy-whatsapp-request";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { canReceiveDistributedLeads } from "@/lib/agency-roles";
 
 import {
   ChatDoc, ChatStatus, ChatPriority, MessageDoc, MessageType,
@@ -518,6 +513,7 @@ function AudioRecorder({ chatId, onClose }: { chatId: string; onClose: () => voi
   const [duration, setDuration] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [peaks, setPeaks] = useState<number[]>(Array(40).fill(0.1));
+  const uploadRequestId = useRef<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<number | null>(null);
@@ -579,17 +575,20 @@ function AudioRecorder({ chatId, onClose }: { chatId: string; onClose: () => voi
     setUploading(true);
     try {
       const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-      const path = `chats/${chatId}/voice_${Date.now()}.webm`;
+      if (!uploadRequestId.current) uploadRequestId.current = crypto.randomUUID();
+      const requestId = uploadRequestId.current;
+      const path = `chats/${chatId}/voice_${requestId}.webm`;
       const ref = storageRef(getStorage(), path);
       await new Promise<void>((resolve, reject) => {
         const task = uploadBytesResumable(ref, blob);
         task.on("state_changed", undefined, reject, resolve);
       });
-      await authedFetch("/api/whatsapp/send", {
+      const response = await authedFetch("/api/whatsapp/send", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: legacyWhatsAppHeaders({id: requestId}),
         body: JSON.stringify({ chatId, type: "audio", mediaUrl: path, mediaDuration: duration }),
       });
+      if (!response.ok) throw new Error("Envio de audio sem confirmacao.");
       showToast("ok", "Áudio enviado");
     } catch { showToast("err", "Falha ao enviar áudio"); }
     finally { setUploading(false); onClose(); }
@@ -647,7 +646,7 @@ type BubbleAction = { icon: React.ElementType; label: string; onClick: () => voi
 
 function MessageBubble({
   message, isAgent, replied, meUid, showAvatar, avatarSrc, avatarName,
-  onReply, onCopy, onDelete, onPin, onStar, onOpenMedia, onReact, onEdit,
+  onReply, onCopy, onDelete, onPin, onStar, onOpenMedia, onReact, onEdit, onRetry,
 }: {
   message: MessageDoc;
   isAgent: boolean;
@@ -664,6 +663,7 @@ function MessageBubble({
   onOpenMedia?: (url: string, type?: string) => void;
   onReact?: (emoji: string) => void;
   onEdit?: () => void;
+  onRetry?: () => void;
 }) {
   const [emojiPicker, setEmojiPicker] = useState(false);
 
@@ -901,7 +901,7 @@ function MessageBubble({
         {/* Failed state */}
         {message._failed && (
           <div className="flex items-center gap-1.5 mt-1 text-red-400 text-[11px]">
-            <AlertCircle className="h-3 w-3" /> Falha ao enviar · <button className="underline">Tentar novamente</button>
+            <AlertCircle className="h-3 w-3" /> Falha ao enviar · <button type="button" className="underline disabled:opacity-50" onClick={onRetry} disabled={!onRetry}>Tentar novamente</button>
           </div>
         )}
       </div>
@@ -1184,6 +1184,9 @@ function RightPanelTab({ icon: Icon, label, active, count, onClick }: {
 // ============================================================
 
 export default function ChatPage() {
+  const whatsappRequests = useRef<ReturnType<typeof createLegacyWhatsAppRequests> | null>(null);
+  if (!whatsappRequests.current) whatsappRequests.current = createLegacyWhatsAppRequests();
+
   const { user, profile, loading: authLoading } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -1282,34 +1285,49 @@ export default function ChatPage() {
   // ── Chats subscription ───────────────────────────────────────
   useEffect(() => {
     if (authLoading || !profile) return;
+    let cancelled = false;
+    async function loadChats() {
+      try {
+        const response = await authedFetch("/api/admin/chats");
+        const payload = (await response.json()) as { items?: ChatDoc[]; error?: string };
+        if (!response.ok) throw new Error(payload.error || "Falha ao carregar conversas.");
+        if (!cancelled) {
+          setAllChats((payload.items || []).map((data) => ({
+            ...data,
+            priority: getSafePriority(data.priority),
+          })));
+        }
+      } catch (error) {
+        console.error("Erro ao carregar conversas administrativas:", error);
+      } finally {
+        if (!cancelled) setLoadingChats(false);
+      }
+    }
     setLoadingChats(true);
-    const ref = collection(db, "chats");
-    const q = isAdmin
-      ? query(ref, orderBy("lastMessageTime", "desc"), limit(300))
-      : query(ref, where("ownerId", "==", profile.uid), orderBy("lastMessageTime", "desc"), limit(200));
-   return onSnapshot(q, (snap) => {
-  setAllChats(
-    snap.docs.map((d) => {
-      const data = d.data() as Omit<ChatDoc, "id"> & { id?: string };
-
-      return {
-        ...data,
-        id: d.id,
-        priority: getSafePriority(data.priority),
-      } as ChatDoc;
-    })
-  );
-  setLoadingChats(false);
-}, () => setLoadingChats(false));
+    void loadChats();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadChats();
+    }, 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
   }, [authLoading, profile, isAdmin]);
 
   // ── Team users ────────────────────────────────────────────────
   useEffect(() => {
     if (!isAdmin) return;
-    return onSnapshot(
-      query(collection(db, "users"), where("status", "==", "active")),
-      (snap) => setTeamUsers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as TeamUser)))
-    );
+    let cancelled = false;
+    void authedFetch("/api/admin/users")
+      .then(async (response) => {
+        const payload = (await response.json()) as { items?: TeamUser[]; error?: string };
+        if (!response.ok) throw new Error(payload.error || "Falha ao carregar equipe.");
+        if (!cancelled) setTeamUsers((payload.items || []).filter((member) => canReceiveDistributedLeads(member.role)));
+      })
+      .catch((error) => console.error("Erro ao carregar equipe administrativa:", error));
+    return () => {
+      cancelled = true;
+    };
   }, [isAdmin]);
 
   // ── Auto-select ───────────────────────────────────────────────
@@ -1348,6 +1366,7 @@ export default function ChatPage() {
   }, [messages.length]);
 
   // ── Lead ─────────────────────────────────────────────────────
+  /*
   useEffect(() => {
     if (!selectedChat?.leadId) { setLeadContext(null); return; }
     setLoadingLead(true);
@@ -1434,6 +1453,58 @@ export default function ChatPage() {
       setAuditLog(sortByCreatedAtDesc(nextItems).slice(0, 30));
     });
   }, [selectedChatId]);
+  */
+
+  useEffect(() => {
+    if (!selectedChatId) {
+      setLeadContext(null);
+      setContactProfile(null);
+      setPresence(null);
+      setAuditLog([]);
+      return;
+    }
+    let cancelled = false;
+    async function loadChatContext() {
+      try {
+        const response = await authedFetch(`/api/admin/chats/${encodeURIComponent(selectedChatId || "")}/context`);
+        const payload = (await response.json()) as {
+          lead?: LeadContext | null;
+          contact?: ContactDoc | null;
+          presence?: { online?: boolean; lastSeen?: unknown; typingInChatId?: string } | null;
+          auditLog?: AuditEvent[];
+        };
+        if (!response.ok) throw new Error("Falha ao carregar contexto da conversa.");
+        if (cancelled) return;
+        setLeadContext(payload.lead || null);
+        setContactProfile(payload.contact || null);
+        setPresence(payload.presence ? {
+          online: payload.presence.online,
+          lastSeen: payload.presence.lastSeen,
+          typing: payload.presence.typingInChatId === selectedChatId,
+        } : null);
+        setAuditLog(sortByCreatedAtDesc(payload.auditLog || []).slice(0, 30));
+      } catch (error) {
+        console.error("Erro ao carregar contexto administrativo do chat:", error);
+        if (!cancelled) {
+          setLeadContext(null);
+          setContactProfile(null);
+          setPresence(null);
+          setAuditLog([]);
+        }
+      } finally {
+        if (!cancelled) setLoadingLead(false);
+      }
+    }
+    setLoadingLead(true);
+    void loadChatContext();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadChatContext();
+    }, 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [selectedChatId]);
 
   // ── Call timer ────────────────────────────────────────────────
   useEffect(() => {
@@ -1447,56 +1518,86 @@ export default function ChatPage() {
   }, [callActive]);
 
   // ── Send message ──────────────────────────────────────────────
-  async function handleSend(text: string, type: MessageType = "text", replyToId?: string | null) {
-    if (!selectedChatId || !profile) return;
-    const tmpId = `tmp-${Date.now()}-${Math.random()}`;
-    const optimistic: MessageDoc = {
-      id: tmpId, chatId: selectedChatId, text, sender: "agent",
-      agentId: profile.uid, agentName: profile.name,
-      createdAt: Date.now(), type, status: "sending",
-      replyToId: replyToId || null, _temp: true,
-    };
-    setMessages((p) => [...p, optimistic]);
+  async function handleSend(text: string, type: MessageType = "text", replyToId?: string | null, retry?: MessageDoc) {
+    const chatId = retry?.chatId || selectedChatId;
+    if (!chatId || !profile) return;
+    const payload = {chatId, text, type, replyToId: replyToId || null};
+    const requestId = retry?.clientRequestId || crypto.randomUUID();
+    const operation = whatsappRequests.current!.begin({payload, actionId: requestId}, requestId);
+    const tmpId = retry?.id || `tmp-${operation.id}`;
+    const optimistic: MessageDoc = {id: tmpId, chatId, text, sender: "agent", agentId: profile.uid, agentName: profile.name,
+      createdAt: Date.now(), type, status: "sending", replyToId: replyToId || null, clientRequestId: operation.id, _temp: true, _failed: false};
+    setMessages(current => retry ? current.map(message => message.id === tmpId ? optimistic : message) : [...current, optimistic]);
     try {
-      const res = await authedFetch("/api/whatsapp/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chatId: selectedChatId, text, type, replyToId }),
+      const response = await authedFetch("/api/whatsapp/send", {method: "POST", headers: legacyWhatsAppHeaders(operation), body: JSON.stringify(payload)});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result?.error || "Envio sem confirmacao.");
+      whatsappRequests.current!.complete(operation);
+      if (typeof result.messageId === "string") setMessages(current => {
+        const remaining = current.filter(message => message.id !== tmpId);
+        return remaining.some(message => message.id === result.messageId) ? remaining :
+          [...remaining, {...optimistic, id: result.messageId, status: "sent", _temp: false, _failed: false}];
       });
-      if (!res.ok) throw new Error((await res.json())?.error || "Erro");
-    } catch (err: any) {
-      setMessages((p) => p.map((m) => m.id === tmpId ? { ...m, _failed: true, status: "failed" } : m));
-      showToast("err", err?.message || "Falha ao enviar");
+    } catch (error) {
+      setMessages(current => current.map(message => message.id === tmpId ? {...message, _failed: true, status: "failed"} : message));
+      showToast("err", error instanceof Error ? error.message : "Envio sem confirmacao.");
     }
   }
 
   // ── Actions ───────────────────────────────────────────────────
+  async function runChatAction(payload: {
+    action: "reaction" | "pin" | "star" | "delete_message" | "status" | "priority";
+    messageId?: string;
+    emoji?: string;
+    value?: boolean | string;
+  }) {
+    if (!selectedChatId) throw new Error("Conversa nao selecionada.");
+    const response = await authedFetch(`/api/admin/chats/${encodeURIComponent(selectedChatId)}/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || "Falha ao atualizar conversa.");
+    }
+  }
+
   async function toggleReaction(msgId: string, emoji: string) {
     if (!profile) return;
     const msg = messages.find((m) => m.id === msgId);
     const currentUsers = normalizeReactionUsers(msg?.reactions?.[emoji]);
     const has = currentUsers.includes(profile.uid);
-    await updateDoc(doc(db, "messages", msgId), {
-      [`reactions.${emoji}`]: has ? arrayRemove(profile.uid) : arrayUnion(profile.uid),
-    });
+    try {
+      await runChatAction({ action: "reaction", messageId: msgId, emoji });
+      setMessages((items) => items.map((item) => item.id === msgId ? {
+        ...item,
+        reactions: { ...item.reactions, [emoji]: has ? currentUsers.filter((id) => id !== profile.uid) : [...currentUsers, profile.uid] },
+      } : item));
+    } catch (error) {
+      showToast("err", error instanceof Error ? error.message : "Erro ao reagir a mensagem.");
+    }
   }
 
   async function pinMessage(id: string) {
     const msg = messages.find((m) => m.id === id);
     const pin = !msg?.pinned;
-    await updateDoc(doc(db, "messages", id), { pinned: pin });
+    await runChatAction({ action: "pin", messageId: id, value: pin });
     showToast("ok", pin ? "Mensagem fixada" : "Desfixada");
+    setMessages((items) => items.map((item) => item.id === id ? { ...item, pinned: pin } : item));
     setPinnedMessages(sortByCreatedAtDesc(messages.filter((message) => (message.id === id ? pin : message.pinned))));
   }
 
   async function starMessage(id: string) {
     const msg = messages.find((m) => m.id === id);
-    await updateDoc(doc(db, "messages", id), { starred: !msg?.starred });
+    await runChatAction({ action: "star", messageId: id, value: !msg?.starred });
+    setMessages((items) => items.map((item) => item.id === id ? { ...item, starred: !msg?.starred } : item));
   }
 
   async function deleteMessage(id: string) {
     try {
-      await updateDoc(doc(db, "messages", id), { deleted: true, deletedAt: serverTimestamp() });
+      await runChatAction({ action: "delete_message", messageId: id });
+      setMessages((items) => items.map((item) => item.id === id ? { ...item, deleted: true } : item));
       showToast("ok", "Mensagem apagada");
     } catch { showToast("err", "Erro ao apagar mensagem"); }
   }
@@ -1504,18 +1605,21 @@ export default function ChatPage() {
   async function handleChangeStatus(status: ChatStatus) {
     if (!selectedChatId) return;
     try {
-      await updateDoc(doc(db, "chats", selectedChatId), {
-        status,
-        ...(status === "resolved" ? { resolvedAt: serverTimestamp() } : {}),
-      });
+      await runChatAction({ action: "status", value: status });
+      setAllChats((items) => items.map((item) => item.id === selectedChatId ? { ...item, status } : item));
       showToast("ok", `Conversa ${getStatusConfigSafe(status).label.toLowerCase()}`);
     } catch { showToast("err", "Erro ao atualizar status"); }
   }
 
   async function handleChangePriority(priority: ChatPriority) {
     if (!selectedChatId) return;
-    await updateDoc(doc(db, "chats", selectedChatId), { priority });
-    showToast("ok", `Prioridade: ${getPriorityConfigSafe(priority).label}`);
+    try {
+      await runChatAction({ action: "priority", value: priority });
+      setAllChats((items) => items.map((item) => item.id === selectedChatId ? { ...item, priority } : item));
+      showToast("ok", `Prioridade: ${getPriorityConfigSafe(priority).label}`);
+    } catch (error) {
+      showToast("err", error instanceof Error ? error.message : "Erro ao atualizar prioridade.");
+    }
   }
 
   async function handleTransfer() {
@@ -1538,14 +1642,14 @@ export default function ChatPage() {
   async function handleSaveNote() {
     if (!selectedChatId || !notes.trim()) return;
     setSavingNote(true);
+    const payload = {chatId: selectedChatId, type: "internal_note", text: notes, internal: true};
+    const operation = whatsappRequests.current!.begin(payload);
     try {
-      await authedFetch("/api/whatsapp/send", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chatId: selectedChatId, type: "internal_note", text: notes, internal: true }),
-      });
-      setNotes("");
-      showToast("ok", "Nota salva");
-    } catch { showToast("err", "Erro ao salvar nota"); }
+      const response = await authedFetch("/api/whatsapp/send", {method: "POST", headers: legacyWhatsAppHeaders(operation), body: JSON.stringify(payload)});
+      if (!response.ok) throw new Error("Nota sem confirmacao.");
+      whatsappRequests.current!.complete(operation);
+      setNotes("");showToast("ok", "Nota salva");
+    } catch { showToast("err", "Falha ao salvar nota"); }
     finally { setSavingNote(false); }
   }
 
@@ -2016,6 +2120,7 @@ export default function ChatPage() {
                               avatarSrc={contactAvatarSrc}
                               avatarName={contactDisplayName}
                               onReply={() => { setReplyTo(msg); }}
+                              onRetry={msg._failed && msg.clientRequestId ? () => void handleSend(msg.text || "", msg.type || "text", msg.replyToId, msg) : undefined}
                               onCopy={() => { copyToClipboard(msg.text || ""); showToast("ok", "Texto copiado"); }}
                               onDelete={() => deleteMessage(msg.id)}
                               onPin={() => pinMessage(msg.id)}
@@ -2172,7 +2277,7 @@ export default function ChatPage() {
                             <ProgressBar value={leadContext.score} max={100} color="emerald" />
                           </div>
                         )}
-                        <button onClick={() => router.push(`/admin/leads/${leadContext.id}`)} className="flex items-center gap-1.5 text-[11px] text-sky-400 hover:text-sky-300 transition-colors">
+                        <button onClick={() => router.push(`/admin/prospeccao/${leadContext.id}`)} className="flex items-center gap-1.5 text-[11px] text-sky-400 hover:text-sky-300 transition-colors">
                           <ExternalLink className="h-3 w-3" /> Ver lead completo
                         </button>
                       </div>

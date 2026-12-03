@@ -12,6 +12,8 @@
 
 # testing
 /coverage
+/.qa-artifacts/
+/_benchmark/
 
 # next.js
 /.next/
@@ -29,17 +31,24 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+*.log
+.tmp-*
+.altum-agent-sources/
+.altum-openclaw/
+/.altum-evaluation/
+
+# local export artifacts
+*.zip
 
 # env files (can opt-in for committing if needed)
 
 .env
 .env.local
 .env.*
+!.env.example
 # vercel
 .vercel
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-
-.vercel

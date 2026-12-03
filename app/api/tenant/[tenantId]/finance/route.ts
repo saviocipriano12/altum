@@ -1,3 +1,4 @@
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 ﻿import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -9,6 +10,8 @@ import {
   TenantAccessError,
   getTenantSettings,
 } from "@/lib/server/tenant";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { assertLeadCommercialAccess, canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 type FinanceItem = {
   id: string;
   updatedAt?: unknown;
@@ -69,6 +72,7 @@ export async function GET(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "crm");
     assertTenantRole(membership, "client_viewer");
 
     const snap = await adminDb
@@ -77,12 +81,25 @@ export async function GET(
       .limit(240)
       .get();
 
-    const items: FinanceItem[] = snap.docs
+    const allItems: FinanceItem[] = snap.docs
       .map((doc): FinanceItem => ({
         id: doc.id,
         ...(doc.data() as Record<string, unknown>),
       }))
       .sort((a, b) => toTime(b.updatedAt || b.createdAt) - toTime(a.updatedAt || a.createdAt));
+    let items = allItems;
+    if (!hasTeamWideCommercialAccess(membership)) {
+      const leadsSnap = await adminDb.collection("leads").where("tenantId", "==", tenantId).limit(1000).get();
+      const visibleLeadIds = new Set(leadsSnap.docs.filter((doc) => canAccessAssignedCommercialRecord(membership, user.uid, doc.data() as Record<string, unknown>)).map((doc) => doc.id));
+      items = allItems.filter((item) => {
+        const leadId = clean(item.leadId, 160);
+        if (leadId) return visibleLeadIds.has(leadId);
+        // Missing/null/empty lead references use the finance record's own
+        // canonical assignee. Malformed references do not become owner access.
+        if (item.leadId != null && typeof item.leadId !== "string") return false;
+        return canAccessAssignedCommercialRecord(membership, user.uid, { assignedTo: resolveCommercialAssigneeId(item) });
+      });
+    }
 
     return NextResponse.json({ ok: true, tenantId, items });
   } catch (error) {
@@ -105,6 +122,7 @@ export async function POST(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "crm");
     assertTenantCapability(membership, "manage_commercial");
 
     const body = (await req.json()) as Body;
@@ -115,6 +133,7 @@ export async function POST(
     }
 
     const leadId = clean(body.leadId, 160);
+    if (leadId) await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
     let lead: Record<string, unknown> | null = null;
     if (leadId) {
       const leadSnap = await adminDb.collection("leads").doc(leadId).get();

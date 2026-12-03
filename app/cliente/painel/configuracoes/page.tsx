@@ -2,10 +2,33 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bot, Building2, Loader2, MessageSquare, Shuffle, Users2, UsersRound } from "lucide-react";
+import {
+  Bell,
+  Building2,
+  ChevronRight,
+  CreditCard,
+  Instagram,
+  Loader2,
+  MessageSquare,
+  Plug,
+  PlugZap,
+  Rocket,
+  Send,
+  ShieldCheck,
+  Shuffle,
+  Terminal,
+  UsersRound,
+} from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import { CardTitle, PanelCard, SectionHeader, StateBadge } from "@/app/cliente/painel/components/ui";
+import {
+  ClientActionButton,
+  PageHeader,
+  PanelCard,
+  SectionHeader,
+  StatStrip,
+  StateBadge,
+} from "@/app/cliente/painel/components/ui";
 
 type SettingsPayload = {
   settings?: {
@@ -14,12 +37,13 @@ type SettingsPayload = {
     businessProfileId?: string;
     phone?: string;
     website?: string;
-    inboxRules?: {
-      defaultResponseSlaMinutes?: number;
-      mode?: string;
-      businessHoursOnly?: boolean;
-      defaultTeam?: string;
-      teams?: Array<{ id?: string; name?: string }>;
+    rules?: {
+      inbox?: {
+        firstResponseSlaMinutes?: number;
+        assignmentMode?: string;
+        businessHoursOnly?: boolean;
+        teams?: Array<{ id?: string; name?: string }>;
+      };
     };
   };
   error?: string;
@@ -27,12 +51,7 @@ type SettingsPayload = {
 
 type UsersPayload = {
   items?: Array<{
-    role?: string;
     status?: string;
-    availability?: string;
-    team?: string;
-    allowedChannels?: string[];
-    maxOpenChats?: number;
   }>;
   error?: string;
 };
@@ -41,24 +60,7 @@ type ChannelsPayload = {
   items?: Array<{
     status?: string;
     type?: string;
-    chatCount?: number;
-    openChatCount?: number;
-    lastActivityAt?: string | null;
   }>;
-  error?: string;
-};
-
-type AiPayload = {
-  ai?: {
-    enabled?: boolean;
-    responsiblePhone?: string;
-    guardrails?: string[];
-  };
-  error?: string;
-};
-
-type CaptureFormsPayload = {
-  forms?: Array<{ id?: string; status?: string }>;
   error?: string;
 };
 
@@ -67,721 +69,460 @@ type ReadinessPayload = {
     pilotReady?: boolean;
     readinessScore?: number;
     criticalBlockers?: number;
-    knowledgeDocs?: number;
-    knowledgeDocsMinimum?: number;
-    aiMonthlyCostUsd?: number;
-    aiMonthlyRuns?: number;
-    aiMonthlyBudgetUsd?: number;
-    aiMonthlyUsageCap?: number;
   };
-  checklist?: Array<{
-    id: string;
-    href: string;
-    title: string;
-    description: string;
-    status: "ready" | "warning" | "pending" | "blocked";
-    badge: string;
-    tone: "neutral" | "success" | "warning" | "danger" | "info";
-    blocking: boolean;
-    critical: boolean;
-    weight: number;
-    evidence: string;
-    target: string;
-  }>;
+  onboarding?: {
+    progressPct?: number;
+  };
   activation?: {
-    gateStatus?: "open" | "blocked";
     status?: "approved" | "ready_to_activate" | "blocked";
-    title?: string;
-    description?: string;
-    readyForSale?: boolean;
-    blockingItems?: string[];
-    validation?: {
-      status?: "approved" | "blocked" | "not_checked";
-      checkedAt?: string | null;
-      checkedByName?: string;
-      approvedAt?: string | null;
-      approvedByName?: string;
-    };
   };
-  blockers?: ActionItem[];
-  modules?: Array<{
-    id: string;
-    href: string;
-    title: string;
-    description: string;
-    status: "ready" | "partial" | "pending";
-    badge: string;
-    tone: "neutral" | "success" | "warning" | "danger" | "info";
-  }>;
-  insights?: Array<{
-    id: string;
-    title: string;
-    description: string;
-  }>;
-  nextBuildItems?: ActionItem[];
+  message?: string;
   error?: string;
 };
 
-type SettingsLink = {
-  href: string;
-  title: string;
-  description: string;
-  icon: typeof Building2;
-  badge: string;
-  tone: "neutral" | "success" | "warning" | "danger" | "info";
-  featured?: boolean;
-};
-
-type ActionItem = {
-  id: string;
-  href: string;
-  title: string;
-  description: string;
-  badge: string;
-  tone: "neutral" | "success" | "warning" | "danger" | "info";
+type PushSubscriptionPayload = {
+  enabled?: boolean;
+  hasOwnSubscription?: boolean;
+  error?: string;
 };
 
 export default function ClienteConfiguracoesPage() {
   const { tenant, hasCapability } = useClienteTenant();
+  const canManageUsers = hasCapability("manage_users") || hasCapability("manage_settings");
+  const canManageSettings = hasCapability("manage_settings");
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<SettingsPayload["settings"] | null>(null);
   const [users, setUsers] = useState<UsersPayload["items"]>([]);
   const [channels, setChannels] = useState<ChannelsPayload["items"]>([]);
-  const [ai, setAi] = useState<AiPayload["ai"] | null>(null);
-  const [forms, setForms] = useState<CaptureFormsPayload["forms"]>([]);
   const [readiness, setReadiness] = useState<ReadinessPayload | null>(null);
+
+  const [pushStatus, setPushStatus] = useState<PushSubscriptionPayload>({});
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">(
+    "unsupported"
+  );
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNotice, setPushNotice] = useState<string | null>(null);
+  const [goLiveBusy, setGoLiveBusy] = useState(false);
+  const [goLiveNotice, setGoLiveNotice] = useState<string | null>(null);
+
+  const loadPushStatus = useCallback(async () => {
+    try {
+      const res = await authedFetch("/api/client-portal/push/subscription");
+      const payload = (await res.json()) as PushSubscriptionPayload;
+      if (res.ok) setPushStatus(payload);
+    } catch {
+      // Silencioso
+    }
+  }, []);
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
-
     try {
       setLoading(true);
       setError(null);
-
-      const [settingsRes, usersRes, channelsRes, aiRes, formsRes, readinessRes] = await Promise.all([
+      const [settingsRes, usersRes, channelsRes] = await Promise.all([
         authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
         authedFetch(`/api/tenant/${tenant.tenantId}/users`),
         authedFetch(`/api/tenant/${tenant.tenantId}/channels`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings/ai`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/capture/forms`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/readiness`),
       ]);
-
       const settingsPayload = (await settingsRes.json()) as SettingsPayload;
       const usersPayload = (await usersRes.json()) as UsersPayload;
       const channelsPayload = (await channelsRes.json()) as ChannelsPayload;
-      const aiPayload = (await aiRes.json()) as AiPayload;
-      const formsPayload = (await formsRes.json()) as CaptureFormsPayload;
-      const readinessPayload = (await readinessRes.json()) as ReadinessPayload;
 
-      if (!settingsRes.ok || !usersRes.ok || !channelsRes.ok || !aiRes.ok || !formsRes.ok || !readinessRes.ok) {
-        setError(
-          settingsPayload.error ||
-            usersPayload.error ||
-            channelsPayload.error ||
-            aiPayload.error ||
-            formsPayload.error ||
-            readinessPayload.error ||
-            "Falha ao carregar configuracoes."
-        );
+      if (!settingsRes.ok) {
+        setError(settingsPayload.error || "Falha ao carregar configurações.");
       }
-
       setSettings(settingsPayload.settings || null);
       setUsers(usersPayload.items || []);
       setChannels(channelsPayload.items || []);
-      setAi(aiPayload.ai || null);
-      setForms(formsPayload.forms || []);
-      setReadiness(readinessPayload || null);
+
+      void authedFetch(`/api/tenant/${tenant.tenantId}/readiness`)
+        .then(async (res) => {
+          if (res.ok) setReadiness((await res.json()) as ReadinessPayload);
+        })
+        .catch(() => undefined);
+
+      await loadPushStatus();
     } catch {
-      setError("Falha ao carregar configuracoes.");
+      setError("Falha ao carregar configurações.");
     } finally {
       setLoading(false);
     }
-  }, [tenant?.tenantId]);
+  }, [loadPushStatus, tenant?.tenantId]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
-  const summary = useMemo(() => {
-    const activeUsers = (users || []).filter((item) => item.status !== "blocked").length;
-    const onlineUsers = (users || []).filter(
-      (item) => item.status !== "blocked" && String(item.availability || "online") === "online"
-    ).length;
-    const teamsConfigured = Array.from(
-      new Set(
-        (users || [])
-          .map((item) => String(item.team || "").trim())
-          .filter(Boolean)
-      )
-    ).length;
-    const managedTeams = Array.isArray(settings?.inboxRules?.teams) ? settings.inboxRules.teams.length : 0;
-    const activeChannels = (channels || []).filter((item) => item.status === "active").length;
-    const operationalChannels = (channels || []).filter((item) =>
-      ["whatsapp", "instagram", "messenger"].includes(String(item.type || ""))
-    ).length;
-    const activeForms = (forms || []).filter((item) => item.status === "active").length;
-    const activeBacklog = (channels || []).reduce((sum, item) => sum + Number(item.openChatCount || 0), 0);
-    const companySignals = [
-      Boolean(settings?.name),
-      Boolean(settings?.niche),
-      Boolean(settings?.phone),
-      Boolean(settings?.website),
-    ];
-    const operationalSignals = [
-      activeUsers > 0,
-      activeChannels > 0,
-      operationalChannels > 0,
-      activeForms > 0,
-      Boolean(settings?.inboxRules?.defaultResponseSlaMinutes),
-      Boolean(settings?.inboxRules?.defaultTeam),
-      Boolean(ai?.responsiblePhone),
-      Array.isArray(ai?.guardrails) && ai.guardrails.length > 0,
-    ];
-    const pilotReady =
-      Boolean(settings?.name && settings?.niche) &&
-      Boolean(settings?.phone || settings?.website) &&
-      activeUsers > 0 &&
-      (operationalChannels > 0 || activeForms > 0) &&
-      Boolean(settings?.inboxRules?.defaultResponseSlaMinutes) &&
-      Boolean(settings?.inboxRules?.defaultTeam) &&
-      ai?.enabled !== false &&
-      Boolean(ai?.responsiblePhone) &&
-      (Array.isArray(ai?.guardrails) ? ai.guardrails.length > 0 : false);
-    const readinessScore = Math.round(
-      ((companySignals.filter(Boolean).length + operationalSignals.filter(Boolean).length) /
-        (companySignals.length + operationalSignals.length)) *
-        100
+  useEffect(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setNotificationPermission("unsupported");
+      return;
+    }
+    setNotificationPermission(Notification.permission);
+  }, []);
+
+  async function handleEnableNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    setPushBusy(true);
+    setPushNotice(null);
+    try {
+      const result = await Notification.requestPermission();
+      setNotificationPermission(result);
+      setPushNotice(
+        result === "granted"
+          ? "Notificações ativadas neste navegador."
+          : "Permissão não concedida no navegador."
+      );
+      await loadPushStatus();
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleSendPushTest() {
+    setPushBusy(true);
+    setPushNotice(null);
+    try {
+      const res = await authedFetch("/api/client-portal/push/test", { method: "POST" });
+      const payload = (await res.json()) as { error?: string; result?: { sent?: number } };
+      if (!res.ok) {
+        setPushNotice(payload.error || "Falha ao testar notificação.");
+        return;
+      }
+      setPushNotice(
+        (payload.result?.sent || 0) > 0
+          ? "Notificação de teste enviada para este dispositivo!"
+          : "Ative as notificações primeiro neste navegador."
+      );
+    } catch {
+      setPushNotice("Falha ao testar notificação.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleValidateGoLive() {
+    if (!tenant?.tenantId) return;
+    setGoLiveBusy(true);
+    setGoLiveNotice(null);
+    try {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/readiness`, { method: "POST" });
+      const payload = (await res.json()) as ReadinessPayload;
+      setReadiness(payload);
+      setGoLiveNotice(
+        payload.message ||
+          payload.error ||
+          (res.ok ? "Operação validada com sucesso!" : "Revise os itens pendentes da implantação.")
+      );
+    } catch {
+      setGoLiveNotice("Não foi possível validar agora.");
+    } finally {
+      setGoLiveBusy(false);
+    }
+  }
+
+  const activeUsers = useMemo(
+    () => (users || []).filter((item) => item.status !== "blocked").length,
+    [users]
+  );
+  const activeChannels = useMemo(
+    () => (channels || []).filter((item) => item.status === "active").length,
+    [channels]
+  );
+  const onboardingPct = readiness?.onboarding?.progressPct ?? readiness?.summary?.readinessScore ?? 0;
+
+  if (loading) {
+    return (
+      <div className="flex min-h-[40vh] items-center justify-center">
+        <Loader2 className="h-6 w-6 animate-spin text-[var(--cliente-primary)]" />
+      </div>
     );
+  }
 
-    return {
-      activeUsers,
-      onlineUsers,
-      teamsConfigured,
-      managedTeams,
-      activeChannels,
-      operationalChannels,
-      activeForms,
-      activeBacklog,
-      hasCompanyProfile: Boolean(settings?.name && settings?.niche),
-      hasCompanyContact: Boolean(settings?.phone || settings?.website),
-      hasBusinessMode: Boolean(settings?.businessProfileId),
-      hasAiOwner: Boolean(ai?.responsiblePhone),
-      aiEnabled: ai?.enabled !== false,
-      guardrails: Array.isArray(ai?.guardrails) ? ai?.guardrails.length : 0,
-      hasSla: Boolean(settings?.inboxRules?.defaultResponseSlaMinutes),
-      hasDefaultTeam: Boolean(settings?.inboxRules?.defaultTeam),
-      businessHoursOnly: Boolean(settings?.inboxRules?.businessHoursOnly),
-      pilotReady,
-      readinessScore,
-    };
-  }, [
-    ai?.enabled,
-    ai?.guardrails,
-    ai?.responsiblePhone,
-    channels,
-    forms,
-    settings?.inboxRules?.businessHoursOnly,
-    settings?.inboxRules?.defaultResponseSlaMinutes,
-    settings?.inboxRules?.defaultTeam,
-    settings?.inboxRules?.teams,
-    settings?.businessProfileId,
-    settings?.name,
-    settings?.niche,
-    settings?.phone,
-    settings?.website,
-    users,
-  ]);
-
-  const actionItems = useMemo<ActionItem[]>(() => {
-    const items: ActionItem[] = [];
-
-    if (!summary.hasCompanyProfile || !summary.hasCompanyContact) {
-      items.push({
-        id: "company",
-        href: "/cliente/painel/configuracoes/empresa",
-        title: "Completar perfil da empresa",
-        description: "Preencha dados de marca, nicho e contato para handoff, widgets e operacao comercial.",
-        badge: "perfil",
-        tone: "warning",
-      });
-    }
-
-    if (summary.activeUsers === 0) {
-      items.push({
-        id: "users",
-        href: "/cliente/painel/configuracoes/usuarios",
-        title: "Adicionar equipe ao tenant",
-        description: "Sem usuarios ativos, o inbox e a distribuicao nao conseguem operar com ownership real.",
-        badge: "equipe",
-        tone: "danger",
-      });
-    } else if (summary.onlineUsers === 0) {
-      items.push({
-        id: "availability",
-        href: "/cliente/painel/configuracoes/usuarios",
-        title: "Ninguem esta online para atendimento",
-        description: "Revise disponibilidade dos membros para ativar distribuicao e takeover com menos atrito.",
-        badge: "escala",
-        tone: "warning",
-      });
-    }
-
-    if (summary.operationalChannels === 0 && summary.activeForms === 0) {
-      items.push({
-        id: "channels",
-        href: "/cliente/painel/configuracoes/canais",
-        title: "Conectar canal ou ativar captacao",
-        description: "Ative ao menos um canal conversacional ou um formulario publico para iniciar o piloto com cliente.",
-        badge: "canal",
-        tone: "warning",
-      });
-    }
-
-    if (!summary.hasAiOwner || summary.guardrails === 0 || !summary.aiEnabled) {
-      items.push({
-        id: "ai",
-        href: "/cliente/painel/ia",
-        title: "Revisar governanca da IA",
-        description: "Defina handoff, guardrails e cobertura do agente para reduzir escaladas sem dono.",
-        badge: "ia",
-        tone: !summary.aiEnabled ? "warning" : "info",
-      });
-    }
-
-    if (!summary.hasSla || !summary.hasDefaultTeam) {
-      items.push({
-        id: "ops",
-        href: "/cliente/painel/configuracoes/operacao",
-        title: "Ajustar SLA e time padrao",
-        description: "Feche regras operacionais para distribuicao consistente e resposta dentro da meta.",
-        badge: "SLA",
-        tone: "info",
-      });
-    }
-
-    if (summary.managedTeams === 0) {
-      items.push({
-        id: "teams",
-        href: "/cliente/painel/configuracoes/times",
-        title: "Estruturar times da operacao",
-        description: "Defina ownership por time para distribuir inbound com mais contexto e menos conflito.",
-        badge: "times",
-        tone: "info",
-      });
-    }
-
-    return items.slice(0, 5);
-  }, [
-    summary.activeUsers,
-    summary.activeForms,
-    summary.aiEnabled,
-    summary.guardrails,
-    summary.hasAiOwner,
-    summary.hasCompanyContact,
-    summary.hasCompanyProfile,
-    summary.hasDefaultTeam,
-    summary.hasSla,
-    summary.managedTeams,
-    summary.onlineUsers,
-    summary.operationalChannels,
-  ]);
-
-  const effectivePilotReady = readiness?.summary?.pilotReady ?? summary.pilotReady;
-  const effectiveReadinessScore = readiness?.summary?.readinessScore ?? summary.readinessScore;
-  const checklist = readiness?.checklist || [];
-  const criticalChecklist = checklist.filter((item) => item.critical);
-  const checklistPreview = criticalChecklist.slice(0, 4);
-  const validation = readiness?.activation?.validation;
-  const validationText =
-    validation?.status === "approved"
-      ? `Validado em ${validation.approvedAt || validation.checkedAt || "data indisponivel"} por ${validation.approvedByName || validation.checkedByName || "usuario nao identificado"}.`
-      : validation?.status === "blocked"
-        ? `Ultimo bloqueio em ${validation.checkedAt || "data indisponivel"} por ${validation.checkedByName || "usuario nao identificado"}.`
-        : "Ainda sem validacao definitiva registrada.";
-
-  const links: SettingsLink[] = [
-    {
-      href: "/cliente/painel/configuracoes/empresa",
-      title: "Dados da empresa",
-      description: settings?.name
-        ? `${settings.name}${settings.niche ? ` • ${settings.niche}` : ""}${settings.businessProfileId ? ` • ${settings.businessProfileId}` : ""}`
-        : "Nome, nicho, modo do negocio, responsavel, timezone e horario operacional.",
-      icon: Building2,
-      badge: summary.hasCompanyProfile ? "perfil pronto" : "pendente",
-      tone: summary.hasCompanyProfile ? ("success" as const) : ("warning" as const),
-    },
-    ...(hasCapability("manage_users")
-      ? [{
-      href: "/cliente/painel/configuracoes/usuarios",
-      title: "Usuarios e permissoes",
-      description: `${summary.activeUsers} membro(s) com acesso ao tenant.`,
-      icon: Users2,
-      badge: `${summary.activeUsers} ativos`,
-      tone: summary.activeUsers > 0 ? ("info" as const) : ("warning" as const),
-    }]
-      : []),
-    ...(hasCapability("manage_settings")
-      ? [{
-      href: "/cliente/painel/configuracoes/times",
-      title: "Times e ownership",
-      description: `${summary.managedTeams} time(s) configurado(s) para SLA, filas e distribuicao.`,
-      icon: UsersRound,
-      badge: `${summary.managedTeams} times`,
-      tone: summary.managedTeams > 0 ? ("info" as const) : ("warning" as const),
-    }]
-      : []),
+  const operationCards = [
     {
       href: "/cliente/painel/configuracoes/canais",
-      title: "Canais conectados",
-      description: `${summary.activeChannels} conector(es) ativos. ${summary.operationalChannels} canal(is) de atendimento.`,
       icon: MessageSquare,
-      badge: `${summary.activeChannels} ativos`,
-      tone: summary.activeChannels > 0 ? ("success" as const) : ("warning" as const),
-      featured: true,
+      title: "Canais de atendimento",
+      detail: `${activeChannels} canal(is) conectado(s) — WhatsApp, Instagram e Messenger.`,
+      badge: `${activeChannels} ${activeChannels === 1 ? "ativo" : "ativos"}`,
+      tone: activeChannels > 0 ? ("success" as const) : ("warning" as const),
+    },
+    ...(canManageUsers
+      ? [
+          {
+            href: "/cliente/painel/configuracoes/times",
+            icon: UsersRound,
+            title: "Equipe e permissões",
+            detail: `${activeUsers} usuário(s) ativo(s) — vendedores, gestores e acessos por carteira.`,
+            badge: `${activeUsers} pessoas`,
+            tone: "info" as const,
+          },
+        ]
+      : []),
+    {
+      href: "/cliente/painel/configuracoes/operacao",
+      icon: Shuffle,
+      title: "Regras da fila e distribuição",
+      detail: `Meta de resposta de ${settings?.rules?.inbox?.firstResponseSlaMinutes || 15} min e distribuição ${settings?.rules?.inbox?.assignmentMode || "manual"}.`,
+      badge: settings?.rules?.inbox?.businessHoursOnly ? "Horário comercial" : "24/7",
+      tone: "neutral" as const,
+    },
+    {
+      href: "/cliente/painel/configuracoes/integracoes",
+      icon: Plug,
+      title: "Integrações & Lojas",
+      detail: "Shopify, Nuvemshop, WooCommerce, Asaas, Meta Ads e Google Ads.",
+      badge: "Conectores",
+      tone: "info" as const,
     },
     {
       href: "/cliente/painel/configuracoes/social",
-      title: "Automacoes sociais",
-      description: "Respostas de DM, comentario e novo seguidor com horario ativo, opt-out e logs por tenant.",
-      icon: Bot,
-      badge: "social",
+      icon: Instagram,
+      title: "Respostas sociais automáticas",
+      detail: "Regras rápidas para comentários, novos seguidores e DMs.",
+      badge: "Social",
+      tone: "neutral" as const,
+    },
+  ];
+
+  const companyCards = [
+    {
+      href: "/cliente/painel/configuracoes/empresa",
+      icon: Building2,
+      title: "Dados da empresa",
+      detail: settings?.name
+        ? `${settings.name}${settings.niche ? ` · ${settings.niche}` : ""}`
+        : "Nome fantasia, segmento, fuso horário e dados comerciais.",
+      badge: settings?.name ? "Configurado" : "Pendente",
+      tone: settings?.name ? ("success" as const) : ("warning" as const),
+    },
+    {
+      href: "/cliente/painel/configuracoes/faturamento",
+      icon: CreditCard,
+      title: "Plano e faturamento",
+      detail: "Assinatura atual, faturas, forma de pagamento e limites contratados.",
+      badge: "Financeiro",
       tone: "info" as const,
     },
     {
-      href: "/cliente/painel/ia",
-      title: "Politicas da IA",
-      description: summary.aiEnabled
-        ? `${summary.guardrails} guardrail(s) e handoff ${summary.hasAiOwner ? "configurado" : "pendente"}.`
-        : "IA pausada. Revise tom, guardrails e handoff.",
-      icon: Bot,
-      badge: summary.aiEnabled ? "IA ativa" : "IA pausada",
-      tone: summary.aiEnabled ? ("success" as const) : ("warning" as const),
+      href: "/cliente/painel/onboarding",
+      icon: Rocket,
+      title: "Implantação passo a passo",
+      detail: "Checklist guiado para revisar canais, ofertas, equipe e Assistente Altum.",
+      badge: `${onboardingPct}%`,
+      tone: onboardingPct >= 80 ? ("success" as const) : ("warning" as const),
     },
-    {
-      href: "/cliente/painel/configuracoes/operacao",
-      title: "Operacao e SLA",
-      description: `Modo ${settings?.inboxRules?.mode || "manual"} • SLA ${settings?.inboxRules?.defaultResponseSlaMinutes || 15} min.`,
-      icon: Shuffle,
-      badge: settings?.inboxRules?.businessHoursOnly ? "horario comercial" : "24/7",
-      tone: "info" as const,
-    },
-   ];
+  ];
 
   return (
     <div className="space-y-4">
-      <SectionHeader
-        title="Configuracoes"
-        subtitle="Governanca do tenant, conectores, usuarios e politicas operacionais em um unico lugar."
-        action={<StateBadge label="Tenant configuravel" tone="info" />}
+      <PageHeader
+        eyebrow="Configurações"
+        title="Ajustes da conta e operação"
+        subtitle="Gerencie canais conectados, equipe, integrações de e-commerce/anúncios e faturamento."
+        actions={
+          <ClientActionButton
+            type="button"
+            variant="secondary"
+            disabled={goLiveBusy}
+            onClick={() => void handleValidateGoLive()}
+          >
+            {goLiveBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+            Verificar prontidão
+          </ClientActionButton>
+        }
       />
 
-      {loading ? (
-        <div className="flex min-h-[30vh] items-center justify-center">
-          <Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-accent)]" />
+      <StatStrip
+        items={[
+          {
+            label: "Empresa",
+            value: settings?.name || "Completar",
+            tone: settings?.name ? "neutral" : "warning",
+          },
+          {
+            label: "Canais ativos",
+            value: String(activeChannels),
+            tone: activeChannels > 0 ? "success" : "warning",
+          },
+          {
+            label: "Equipe ativa",
+            value: String(activeUsers),
+            tone: "info",
+          },
+          {
+            label: "Implantação",
+            value: `${onboardingPct}%`,
+            tone: onboardingPct >= 80 ? "success" : "info",
+          },
+        ]}
+      />
+
+      {error ? (
+        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+          {error}
         </div>
       ) : null}
 
-      {error ? (
-        <div className="rounded-2xl border border-rose-300/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">{error}</div>
+      {goLiveNotice ? (
+        <div className="rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+          {goLiveNotice}
+        </div>
       ) : null}
 
-      {!loading ? (
-        <>
-          <section className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
-            <PanelCard className="p-5">
-              <CardTitle title="Go-live definitivo" subtitle="Gate critico, score e evidencias para entender em 1 tela o que falta para vender e operar este tenant." />
-              <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Score de go-live</p>
-                    <p className="mt-2 text-2xl font-semibold text-[var(--cliente-card-text)]">{effectiveReadinessScore}%</p>
-                  </div>
-                  <StateBadge
-                    label={
-                      readiness?.activation?.status === "approved"
-                        ? "go-live validado"
-                        : effectivePilotReady
-                          ? "pronto para liberar"
-                          : `${readiness?.summary?.criticalBlockers || criticalChecklist.filter((item) => item.blocking).length} gate(s) bloqueando`
-                    }
-                    tone={
-                      readiness?.activation?.status === "approved"
-                        ? "success"
-                        : effectivePilotReady
-                          ? "info"
-                          : "warning"
-                    }
-                  />
-                </div>
-                <div className="mt-3 h-2 rounded-full bg-[var(--cliente-border)]">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[var(--cliente-accent)] to-[var(--cliente-accent-strong)]"
-                    style={{ width: `${Math.max(6, effectiveReadinessScore)}%` }}
-                  />
-                </div>
-              </div>
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                {checklistPreview.length > 0 ? (
-                  checklistPreview.map((item) => (
-                    <ReadinessRow key={item.id} label={item.title} value={item.badge} tone={item.tone} />
-                  ))
-                ) : (
-                  <>
-                    <ReadinessRow label="Perfil da empresa" value={summary.hasCompanyProfile ? "Pronto" : "Pendente"} tone={summary.hasCompanyProfile ? "success" : "warning"} />
-                    <ReadinessRow label="Modo do negocio" value={summary.hasBusinessMode ? "Definido" : "Pendente"} tone={summary.hasBusinessMode ? "info" : "warning"} />
-                    <ReadinessRow label="Usuarios ativos" value={String(summary.activeUsers)} tone={summary.activeUsers > 0 ? "info" : "warning"} />
-                    <ReadinessRow label="Canais ativos" value={String(summary.activeChannels)} tone={summary.activeChannels > 0 ? "success" : "warning"} />
-                  </>
-                )}
-              </div>
-              <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-                <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">Status de validacao</p>
-                <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{validationText}</p>
-                <div className="mt-3 flex flex-wrap gap-3 text-xs">
-                  <Link href="/cliente/painel/go-live" className="text-[var(--cliente-accent)] transition hover:brightness-95">
-                    Abrir checklist definitivo
-                  </Link>
-                  <span className="text-[var(--cliente-card-text-soft)]">
-                    IA no mes: US$ {Number(readiness?.summary?.aiMonthlyCostUsd || 0).toFixed(2)} · {Number(readiness?.summary?.aiMonthlyRuns || 0)} execucoes
+      {/* Bloco 1: Operação e Canais */}
+      <PanelCard className="p-4">
+        <SectionHeader
+          eyebrow="Atendimento & Vendas"
+          title="Canais, equipe e integrações"
+          subtitle="Onde os clientes falam com você e como as conversas são distribuídas."
+        />
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          {operationCards.map((card) => {
+            const Icon = card.icon;
+            return (
+              <Link
+                key={card.href}
+                href={card.href}
+                className="group flex items-center justify-between gap-3 rounded-[9px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3.5 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-card)]"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-primary)]">
+                    <Icon className="h-4 w-4" />
                   </span>
-                </div>
-              </div>
-            </PanelCard>
-
-            <PanelCard className="p-5">
-              <CardTitle title="Leitura operacional" subtitle="O que falta ajustar para o tenant rodar com mais autonomia." />
-              <div className="mt-4 space-y-3">
-                {(readiness?.insights || []).length > 0 ? (
-                  readiness?.insights?.map((item) => (
-                    <Insight key={item.id} title={item.title} description={item.description} />
-                  ))
-                ) : (
-                  <>
-                    <Insight
-                      title="Canais de atendimento"
-                      description={
-                        summary.operationalChannels > 0
-                          ? `${summary.operationalChannels} canal(is) de atendimento ja podem alimentar o inbox.`
-                          : "Conecte ao menos um canal conversacional para o cliente operar atendimento centralizado."
-                      }
-                    />
-                    <Insight
-                      title="Governanca da IA"
-                      description={
-                        summary.aiEnabled && summary.hasAiOwner
-                          ? "A IA ja tem handoff configurado e pode operar com menos risco."
-                          : "Revise o numero responsavel e os guardrails para evitar handoffs sem dono."
-                      }
-                    />
-                    <Insight
-                      title="Fluxo da operacao"
-                      description={`Distribuicao atual em modo ${settings?.inboxRules?.mode || "manual"} com SLA de ${settings?.inboxRules?.defaultResponseSlaMinutes || 15} minutos.`}
-                    />
-                    <Insight
-                      title="Carga atual dos canais"
-                      description={
-                        summary.activeBacklog > 0
-                          ? `${summary.activeBacklog} conversa(s) abertas estao conectadas aos canais do tenant neste momento.`
-                          : "Ainda nao ha backlog ativo nos canais conectados."
-                      }
-                    />
-                  </>
-                )}
-              </div>
-            </PanelCard>
-          </section>
-
-          <section className="grid gap-4 xl:grid-cols-[1fr_1fr]">
-            <PanelCard className="p-5">
-              <CardTitle title="Mapa de prontidao" subtitle="Leitura objetiva dos modulos que sustentam o piloto." />
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                {(readiness?.modules || []).map((item) => (
-                  <Link
-                    key={item.id}
-                    href={item.href}
-                    className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{item.title}</p>
-                        <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{item.description}</p>
-                      </div>
-                      <StateBadge label={item.badge} tone={item.tone} />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[13.5px] font-semibold text-[var(--cliente-card-text)]">{card.title}</p>
+                      <StateBadge label={card.badge} tone={card.tone} />
                     </div>
-                  </Link>
-                ))}
-              </div>
-            </PanelCard>
-
-            <PanelCard className="p-5">
-              <CardTitle title="Checklist acionavel" subtitle="Pendencias mais importantes para fechar o setup do tenant." />
-              <div className="mt-4 space-y-3">
-                {(readiness?.blockers || actionItems).length === 0 ? (
-                  <Insight
-                    title="Tenant sem pendencias criticas"
-                    description="A base principal de empresa, operacao, IA e conectores ja esta pronta para uso continuo."
-                  />
-                ) : (
-                  (readiness?.blockers || actionItems).map((item) => (
-                    <Link
-                      key={item.id}
-                      href={item.href}
-                      className="block rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-3 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{item.title}</p>
-                          <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{item.description}</p>
-                        </div>
-                        <StateBadge label={item.badge} tone={item.tone} />
-                      </div>
-                    </Link>
-                  ))
-                )}
-              </div>
-            </PanelCard>
-
-            <PanelCard className="p-5">
-              <CardTitle title="Proxima fase do produto" subtitle="Capacidades que ainda nao existem de verdade e entram na proxima construcao." />
-              <div className="mt-4 space-y-3">
-                {(readiness?.nextBuildItems || []).map((item) => (
-                  <Link
-                    key={item.id}
-                    href={item.href}
-                    className="block rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-3 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{item.title}</p>
-                        <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{item.description}</p>
-                      </div>
-                      <StateBadge label={item.badge} tone={item.tone} />
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            </PanelCard>
-
-            <PanelCard className="p-5">
-              <CardTitle title="Atalhos operacionais" subtitle="Entradas rapidas para revisar setup e operacao viva do tenant." />
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                <ShortcutCard
-                  href="/cliente/painel/inbox"
-                  title="Revisar inbox"
-                  detail={`${summary.activeBacklog} conversa(s) abertas nos canais conectados`}
-                />
-                <ShortcutCard
-                  href="/cliente/painel/automacoes"
-                  title="Revisar automacoes"
-                  detail="ajustar playbooks e filas do tenant"
-                />
-                <ShortcutCard
-                  href="/cliente/painel/ia"
-                  title="Governanca da IA"
-                  detail={`${summary.guardrails} guardrail(s) e ${summary.hasAiOwner ? "handoff configurado" : "handoff pendente"}`}
-                />
-                <ShortcutCard
-                  href="/cliente/painel/metricas"
-                  title="Ver metricas"
-                  detail="validar fila, SLA e produtividade"
-                />
-                <ShortcutCard
-                  href="/cliente/painel/captacao"
-                  title="Publicar captacao"
-                  detail={`${summary.activeForms} formulario(s) ativo(s) para iniciar o piloto`}
-                />
-              </div>
-            </PanelCard>
-          </section>
-
-          <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {links.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`rounded-2xl border p-4 transition ${
-                    item.featured
-                      ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] hover:brightness-95"
-                      : "border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] hover:bg-[var(--cliente-panel-soft)]"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div
-                      className={`inline-flex rounded-lg border p-2 ${
-                        item.featured
-                          ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent)] text-white"
-                          : "border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] text-[var(--cliente-card-text-muted)]"
-                      }`}
-                    >
-                      <Icon className="h-4 w-4" />
-                    </div>
-                    <StateBadge label={item.badge} tone={item.tone} />
+                    <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--cliente-card-text-soft)]">
+                      {card.detail}
+                    </p>
                   </div>
-                  <h3 className={`mt-3 text-base font-semibold ${item.featured ? "text-[var(--cliente-accent)]" : "text-[var(--cliente-card-text)]"}`}>
-                    {item.title}
-                  </h3>
-                  <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">
-                    {item.description}
-                  </p>
-                </Link>
-              );
-            })}
-          </section>
-        </>
-      ) : null}
-    </div>
-  );
-}
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--cliente-card-text-soft)] transition group-hover:translate-x-0.5 group-hover:text-[var(--cliente-card-text)]" />
+              </Link>
+            );
+          })}
+        </div>
+      </PanelCard>
 
-function ReadinessRow({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: string;
-  tone: "neutral" | "success" | "warning" | "danger" | "info";
-}) {
-  return (
-    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-[var(--cliente-card-text-muted)]">{label}</p>
-        <StateBadge label={value} tone={tone} />
+      {/* Bloco 2: Empresa e Plano */}
+      <PanelCard className="p-4">
+        <SectionHeader
+          eyebrow="Conta"
+          title="Empresa, assinatura e implantação"
+          subtitle="Dados cadastrais, gestão do seu plano Altum e roteiro inicial."
+        />
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          {companyCards.map((card) => {
+            const Icon = card.icon;
+            return (
+              <Link
+                key={card.href}
+                href={card.href}
+                className="group flex flex-col justify-between gap-2.5 rounded-[9px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3.5 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-card)]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-card-text)]">
+                    <Icon className="h-4 w-4" />
+                  </span>
+                  <StateBadge label={card.badge} tone={card.tone} />
+                </div>
+                <div>
+                  <p className="text-[13.5px] font-semibold text-[var(--cliente-card-text)]">{card.title}</p>
+                  <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--cliente-card-text-soft)]">{card.detail}</p>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      </PanelCard>
+
+      {/* Bloco 3: Notificações neste dispositivo & Ferramentas Técnicas */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <PanelCard className="p-4">
+          <SectionHeader
+            eyebrow="Seu dispositivo"
+            title="Alertas no navegador"
+            subtitle="Receba avisos quando novos clientes chamarem ou pedirem atendimento humano."
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+            <div className="flex items-center gap-2.5">
+              <Bell className="h-4 w-4 text-[var(--cliente-primary)]" />
+              <span className="text-[12.5px] font-medium text-[var(--cliente-card-text)]">
+                {notificationPermission === "granted" && pushStatus.hasOwnSubscription
+                  ? "Notificações ativas neste dispositivo"
+                  : notificationPermission === "denied"
+                    ? "Bloqueado nas permissões do navegador"
+                    : "Notificações desativadas neste navegador"}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {notificationPermission !== "granted" && notificationPermission !== "unsupported" ? (
+                <ClientActionButton
+                  type="button"
+                  variant="primary"
+                  disabled={pushBusy}
+                  onClick={() => void handleEnableNotifications()}
+                >
+                  Ativar alertas
+                </ClientActionButton>
+              ) : null}
+              <ClientActionButton
+                type="button"
+                variant="secondary"
+                disabled={pushBusy}
+                onClick={() => void handleSendPushTest()}
+              >
+                <Send className="h-3.5 w-3.5" />
+                Testar
+              </ClientActionButton>
+            </div>
+          </div>
+          {pushNotice ? (
+            <p className="mt-2 text-[12px] text-[var(--cliente-card-text-soft)]">{pushNotice}</p>
+          ) : null}
+        </PanelCard>
+
+        {canManageSettings ? (
+          <PanelCard className="p-4">
+            <SectionHeader
+              eyebrow="Avançado"
+              title="Desenvolvedor, MCP e Auditoria"
+              subtitle="Conexões externas por protocolo MCP e histórico técnico da conta."
+            />
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Link
+                href="/cliente/painel/configuracoes/mcp"
+                className="flex items-center gap-2.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 transition hover:border-[var(--cliente-border-strong)]"
+              >
+                <PlugZap className="h-4 w-4 text-[var(--cliente-ai)]" />
+                <div>
+                  <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Conectores MCP</p>
+                  <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Claude, ChatGPT & APIs</p>
+                </div>
+              </Link>
+
+              <Link
+                href="/cliente/painel/logs"
+                className="flex items-center gap-2.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 transition hover:border-[var(--cliente-border-strong)]"
+              >
+                <Terminal className="h-4 w-4 text-[var(--cliente-card-text-muted)]" />
+                <div>
+                  <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Logs técnicos</p>
+                  <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Eventos e diagnósticos</p>
+                </div>
+              </Link>
+            </div>
+          </PanelCard>
+        ) : null}
       </div>
     </div>
   );
 }
-
-function Insight({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-      <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{title}</p>
-      <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{description}</p>
-    </div>
-  );
-}
-
-function ShortcutCard({
-  href,
-  title,
-  detail,
-}: {
-  href: string;
-  title: string;
-  detail: string;
-}) {
-  return (
-    <Link
-      href={href}
-      className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
-    >
-      <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{title}</p>
-      <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{detail}</p>
-    </Link>
-  );
-}
-

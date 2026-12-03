@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Script from "next/script";
 import { notFound } from "next/navigation";
 import ProgrammaticLanding from "@/components/programmatic/ProgrammaticLanding";
 import { getSegmentPageBySlug, segmentPages } from "@/data/segment-pages";
@@ -11,7 +10,7 @@ type PageProps = {
   }>;
 };
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br").trim().replace(/\/+$/, "");
 
 export const dynamicParams = false;
 
@@ -27,14 +26,14 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const canonical = `${SITE_URL}/segmentos/${item.slug}`;
 
   return {
-    title: `${item.name}: IA, automacao e WhatsApp para leads B2B | ALTUM`,
+    title: `${item.name}: IA e WhatsApp para vendas`,
     description: `Estrategia para ${item.name.toLowerCase()} com foco em ${item.offerFocus}, qualificacao de demanda e operacao comercial previsivel.`,
     alternates: {
       canonical,
     },
     openGraph: {
       type: "website",
-      title: `${item.name}: IA, automacao e WhatsApp para leads B2B | ALTUM`,
+      title: `${item.name}: IA e WhatsApp para vendas | ALTUM`,
       description: `Modelo para ${item.name.toLowerCase()} com landing pages, IA na triagem e WhatsApp para gerar demanda qualificada.`,
       url: canonical,
     },
@@ -67,8 +66,8 @@ export default async function SegmentPage({ params }: PageProps) {
 
   return (
     <>
-      <Script id={`segment-service-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(serviceSchema)} />
-      <Script id={`segment-faq-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(faqSchema)} />
+      <script id={`segment-service-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(serviceSchema)} />
+      <script id={`segment-faq-jsonld-${item.slug}`} type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(faqSchema)} />
       <ProgrammaticLanding
         eyebrow="Segmentos"
         title={`IA e automacao para ${item.name}`}

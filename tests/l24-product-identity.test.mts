@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {canonicalShopifyProductId,verifiedShopifyProductId,equivalentShopifyProductIds} from "../lib/shopify-product-identity";
+test("L24 REST numeric, string and GraphQL IDs share a product identity",()=>{for(const id of[101,"101","00101","gid://shopify/Product/101"])assert.equal(canonicalShopifyProductId(id),"gid://shopify/Product/101");});
+test("L24 large string IDs retain precision",()=>assert.equal(canonicalShopifyProductId("90071992547409931"),"gid://shopify/Product/90071992547409931"));
+test("L24 unsafe numeric and wrong-resource IDs are refused",()=>{for(const id of[9007199254740992,-1,0,1.5,"gid://shopify/ProductVariant/101","gid://other/Product/101","a/b",""])assert.throws(()=>canonicalShopifyProductId(id));});
+test("L24 legacy opaque identity stays exact and never merges by product name",()=>{assert.equal(canonicalShopifyProductId("legacy_fixture_1"),"legacy_fixture_1");assert.equal(equivalentShopifyProductIds("legacy_fixture_1","legacy_fixture_2"),false);});
+test("L24 opaque Product GIDs retain the previous exact identity without guessed numeric equivalence",()=>{const id="gid://shopify/Product/fictitious-store.myshopify.com";assert.equal(canonicalShopifyProductId(id),id);assert(!equivalentShopifyProductIds(id,"101"));});
+test("L24 matching raw payload identity is verified",()=>assert.equal(verifiedShopifyProductId("101",{id:101,admin_graphql_api_id:"gid://shopify/Product/101"}),"gid://shopify/Product/101"));
+test("L24 contradictory raw payload is refused",()=>assert.throws(()=>verifiedShopifyProductId("101",{id:101,admin_graphql_api_id:"gid://shopify/Product/102"}),/CONTRADICTION/));
+test("L24 frozen nested payload retains the same canonical interpretation",()=>assert.equal(verifiedShopifyProductId("101",{data:{product:{id:101,admin_graphql_api_id:"gid://shopify/Product/101"}}}),"gid://shopify/Product/101"));
+test("L24 purchased product ID comparison tolerates REST/GID without coercing invalid values",()=>{assert(equivalentShopifyProductIds("101","gid://shopify/Product/101"));assert(!equivalentShopifyProductIds("101","gid://shopify/Product/102"));assert(!equivalentShopifyProductIds("101","gid://shopify/ProductVariant/101"));});

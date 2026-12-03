@@ -1,64 +1,75 @@
 import "./globals.css";
-import { Inter } from "next/font/google";
+import "./brand.css";
 import type { Metadata, Viewport } from "next";
+import { Manrope } from "next/font/google";
 import { Suspense } from "react";
-import { AuthProvider } from "@/context/AuthContext"; // 1. Adicione este import
-import { buildOrganizationSchema, getSiteUrl, getSocialLinksFromEnv, toJsonLdScript } from "@/lib/schema";
+import { PublicRenderingBoundary } from "@/components/public/public-rendering-boundary";
+import {
+  buildOrganizationSchema,
+  buildSoftwareApplicationSchema,
+  buildWebSiteSchema,
+  getSiteUrl,
+  getSocialLinksFromEnv,
+  toJsonLdScript,
+} from "@/lib/schema";
 import { TrackingScripts } from "@/components/analytics/TrackingScripts";
-/* ---------------- Font ---------------- */
-const inter = Inter({
+
+const PUBLIC_SITE_URL = "https://altumia.com.br";
+
+const manrope = Manrope({
   subsets: ["latin"],
+  variable: "--font-altum",
   display: "swap",
-  weight: ["400", "500", "600", "700", "800"], // Adicionei 800 para os títulos extra-bold
 });
 
-/* ---------------- Metadata (SEO + OpenGraph + Twitter) ---------------- */
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
+  metadataBase: new URL((process.env.NEXT_PUBLIC_SITE_URL || PUBLIC_SITE_URL).trim()),
+  applicationName: "ALTUM",
   alternates: {
     canonical: "/",
   },
   title: {
-    default: "ALTUM | Engenharia de Vendas High-Ticket",
-    template: "%s • ALTUM",
+    default: "ALTUM | Plataforma de Vendas e Relacionamento com IA",
+    template: "%s | ALTUM",
   },
   description:
-    "Instalamos a máquina que filtra curiosos e agenda reuniões reais. Método ALTUM para escalar vendas de Alto Ticket com IA.",
-  keywords: ["Engenharia de Vendas", "High Ticket", "Trafego Pago", "Inteligencia Artificial", "Vendas B2B"],
+    "Centralize atendimento, CRM, pipeline, automacoes, follow-up e inteligencia artificial em uma unica operacao comercial.",
+  keywords: [
+    "plataforma de vendas com IA",
+    "CRM com IA",
+    "CRM para WhatsApp",
+    "automacao comercial",
+    "atendimento com IA",
+    "pipeline de vendas",
+  ],
   openGraph: {
-    title: "ALTUM | Engenharia de Vendas High-Ticket",
+    title: "ALTUM | Plataforma de Vendas e Relacionamento com IA",
     description:
-      "Pare de perder tempo com curiosos. Atraia, filtre e agende reuniões apenas com quem tem orçamento.",
-    url: "https://altum.ag",
+      "Atendimento, CRM, pipeline, automacoes, follow-up e IA trabalhando juntos para transformar conversas em vendas.",
+    url: "/",
     siteName: "ALTUM",
-    images: [
-      {
-        url: "/og-altum.jpg", // Certifique-se de que essa imagem existe na pasta public
-        width: 1200,
-        height: 630,
-        alt: "ALTUM - Engenharia de Vendas",
-      },
-    ],
     locale: "pt_BR",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "ALTUM | Engenharia de Vendas High-Ticket",
-    description: "Instalamos a máquina que filtra curiosos e agenda reuniões reais.",
-    images: ["/og-altum.jpg"],
+    title: "ALTUM | Plataforma de Vendas e Relacionamento com IA",
+    description:
+      "Atendimento, CRM, pipeline, automacoes, follow-up e IA em uma unica operacao comercial.",
   },
   icons: {
     icon: "/favicon.ico",
   },
   manifest: "/site.webmanifest",
+  verification: {
+    google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || undefined,
+  },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#151419",
+  themeColor: "#04131f",
 };
 
-/* ---------------- Layout ---------------- */
 export default function RootLayout({
   children,
 }: {
@@ -71,20 +82,29 @@ export default function RootLayout({
     logoPath: process.env.NEXT_PUBLIC_SITE_LOGO_PATH ?? "/logo-a.png",
     socialLinks: getSocialLinksFromEnv(),
   });
+  const websiteSchema = buildWebSiteSchema({
+    siteUrl,
+    name: "ALTUM",
+    description:
+      "Plataforma de vendas e relacionamento com IA para centralizar atendimento, CRM, pipeline e automacoes.",
+  });
+  const softwareSchema = buildSoftwareApplicationSchema({
+    siteUrl,
+    name: "ALTUM",
+    description:
+      "Plataforma de vendas e relacionamento com CRM, inbox, pipeline, automacoes, follow-up e inteligencia artificial.",
+  });
 
   return (
-    <html lang="pt-BR" className="scroll-smooth">
-      <body
-        className={`${inter.className} bg-[#0B0B0B] text-white antialiased selection:bg-[#F56E0F] selection:text-white`}
-      >
+    <html lang="pt-BR" className={`${manrope.variable} scroll-smooth`} data-scroll-behavior="smooth">
+      <body className="bg-[#07111f] font-sans text-white antialiased selection:bg-blue-600 selection:text-white">
         <script type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(organizationSchema)} />
+        <script type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(websiteSchema)} />
+        <script type="application/ld+json" dangerouslySetInnerHTML={toJsonLdScript(softwareSchema)} />
         <Suspense fallback={null}>
           <TrackingScripts />
         </Suspense>
-        {/* 2. Envolva o children com o AuthProvider */}
-        <AuthProvider>
-          {children}
-        </AuthProvider>
+        <PublicRenderingBoundary>{children}</PublicRenderingBoundary>
       </body>
     </html>
   );
