@@ -26,7 +26,7 @@ export function ClienteTopbar() {
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Cyprian";
 
   const activeFamily = resolveActiveFamily(pathname);
-  const subTabs = (pathname === "/cliente/painel/onboarding" ? [] : activeFamily.subTabs ?? []).filter(
+  const subTabs = (activeFamily.subTabs ?? []).filter(
     (tab) =>
       (!tab.capability || hasCapability(tab.capability)) &&
       (!tab.module || hasModule(tab.module))

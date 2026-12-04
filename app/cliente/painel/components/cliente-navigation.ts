@@ -13,6 +13,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
+import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
 
 export type ClienteSubTab = {
   href: string;
@@ -220,28 +221,18 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
 
 export const CLIENTE_SETTINGS_NAV: ClienteNavItem = {
   id: "configuracoes",
-  href: "/cliente/painel/configuracoes",
+  href: CLIENT_SETTINGS_INDEX,
   label: "Configurações",
   icon: Settings,
   group: "system",
   capability: "manage_settings",
   tourKey: "configuracoes",
   matchPrefixes: [
-    "/cliente/painel/configuracoes",
+    CLIENT_SETTINGS_INDEX,
     "/cliente/painel/assinatura",
     "/cliente/painel/onboarding",
     "/cliente/painel/go-live",
     "/cliente/painel/logs",
-  ],
-  subTabs: [
-    { href: "/cliente/painel/configuracoes", label: "Geral", exact: true },
-    { href: "/cliente/painel/configuracoes/empresa", label: "Empresa", capability: "manage_settings" },
-    { href: "/cliente/painel/configuracoes/times", label: "Equipe", capability: "manage_users" },
-    { href: "/cliente/painel/configuracoes/canais", label: "Canais", capability: "manage_channels" },
-    { href: "/cliente/painel/configuracoes/integracoes", label: "Integrações", capability: "manage_channels" },
-    { href: "/cliente/painel/configuracoes/faturamento", label: "Plano & Faturamento" },
-    { href: "/cliente/painel/onboarding", label: "Implantação" },
-    { href: "/cliente/painel/configuracoes/mcp", label: "MCP", capability: "manage_settings" },
   ],
 };
 

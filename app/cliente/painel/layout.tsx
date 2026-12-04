@@ -13,6 +13,7 @@ import { ClienteMobileTopbar } from "@/app/cliente/painel/components/cliente-mob
 import { ClienteTopbar } from "@/app/cliente/painel/components/cliente-topbar";
 import { ClienteTrialBanner } from "@/app/cliente/components/cliente-trial-banner";
 import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/cliente-personal-profile";
+import { CLIENT_SETTINGS_INDEX, canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
 
 const ClienteCommandPalette = dynamic(
   () => import("@/app/cliente/painel/components/cliente-command-palette").then((mod) => mod.ClienteCommandPalette),
@@ -35,14 +36,28 @@ const ClienteCriticalNotifications = dynamic(
   { ssr: false }
 );
 
-function SetupReturnLink() {
+function TaskReturnLink() {
+  const pathname = usePathname();
   const search = useSearchParams();
   const { tenant, hasCapability } = useClienteTenant();
-  if (search.get("from") !== "onboarding" || !tenant?.tenantId || !hasCapability("manage_settings")) return null;
-  const query = new URLSearchParams({ tenantId: tenant.tenantId });
-  return <Link href={`/cliente/painel/onboarding?${query}`}
+  if (!tenant?.tenantId) return null;
+  let href: string;
+  let label: string;
+  if (search.get("from") === "onboarding" && hasCapability("manage_settings")) {
+    href = `/cliente/painel/onboarding?${new URLSearchParams({ tenantId: tenant.tenantId })}`;
+    label = "Voltar à preparação";
+  } else if (pathname !== CLIENT_SETTINGS_INDEX && (
+    search.get("from") === "settings" ||
+    (pathname?.startsWith(`${CLIENT_SETTINGS_INDEX}/`) && canOpenClientSettings(hasCapability))
+  )) {
+    href = clientSettingsHref(tenant.tenantId, search.get("settingsSearch"), search.get("settingsGroup"));
+    label = "Voltar às configurações";
+  } else {
+    return null;
+  }
+  return <Link href={href}
     className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-[var(--cliente-primary)] hover:bg-[var(--cliente-surface-hover)]">
-    <ArrowLeft size={16} aria-hidden="true" /> Voltar à preparação
+    <ArrowLeft size={16} aria-hidden="true" /> {label}
   </Link>;
 }
 
@@ -108,7 +123,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       <div className="relative lg:pl-[var(--cliente-sidebar-width)]">
         <main id="client-main" tabIndex={-1} className={`min-h-[100dvh] min-w-0 ${mainPaddingClass}`}>
           <ClienteTrialBanner />
-          <Suspense fallback={null}><SetupReturnLink /></Suspense>
+          <Suspense fallback={null}><TaskReturnLink /></Suspense>
           <div
             data-tour-key="page-content"
             className={`client-route-stage ${
@@ -123,7 +138,8 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       <Suspense fallback={null}>
         <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
         {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel" &&
-          pathname !== "/cliente/painel/conta" && pathname !== "/cliente/painel/onboarding" && !isInboxSurface && !isCustomerWorkspace} /> : null}
+          pathname !== "/cliente/painel/conta" && pathname !== "/cliente/painel/onboarding" &&
+          pathname !== CLIENT_SETTINGS_INDEX && !isInboxSurface && !isCustomerWorkspace} /> : null}
       </Suspense>
     </div>
   );

@@ -21,6 +21,7 @@ import {
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
 import { workspaceChooserHref } from "@/lib/client-workspaces";
+import { canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { ClientePersonalAvatar, useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
@@ -337,9 +338,9 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
 
         {/* Footer: Settings + Operator Account Menu */}
         <div ref={accountRef} className="relative border-t border-[var(--cliente-border)] p-2 space-y-1">
-          {canManageSettings ? (
+          {canOpenClientSettings(hasCapability) ? (
             <Link
-              href={CLIENTE_SETTINGS_NAV.href}
+              href={clientSettingsHref(tenant?.tenantId)}
               prefetch
               onClick={onClose}
               aria-current={settingsActive ? "page" : undefined}

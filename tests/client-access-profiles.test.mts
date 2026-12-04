@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { CLIENT_ACCESS_PROFILES, getClientAccessProfile, inferClientAccessProfile } from "../lib/client-access-profiles.ts";
 import { getClientRouteAccessRule } from "../lib/client-route-access.ts";
 import { canAccessAssignedCommercialRecord, canManagePersonalChannel } from "../lib/commercial-record-access.ts";
+import { canOpenClientSettings, clientSettingsHref, matchesSettingsSearch } from "../lib/client-settings-index.ts";
 import type { TenantMembership } from "../lib/server/tenant.ts";
 
 test("vendedor acessa seu número pessoal e somente contatos atribuídos no número compartilhado", () => {
@@ -58,4 +59,21 @@ test("vendedor pode administrar somente seu canal pessoal", () => {
   assert.equal(canManagePersonalChannel(seller, "seller-a", { channelScope: "personal", ownerUserId: "seller-b" }), false);
   assert.equal(canManagePersonalChannel(seller, "seller-a", { channelScope: "shared", ownerUserId: "seller-a" }), false);
   assert.equal(getClientRouteAccessRule("/cliente/painel/configuracoes/meu-whatsapp")?.capability, "manage_personal_channel");
+});
+
+test("a busca de ajustes entende frases comuns e diferenças de acentuação", () => {
+  assert.equal(matchesSettingsSearch("Como trocar meu CARTAO?", "Forma de pagamento · Cartão de crédito"), true);
+  assert.equal(matchesSettingsSearch("onde mudo minha foto", "Altere seu nome e sua foto."), true);
+  assert.equal(matchesSettingsSearch("conexão Whats App", "Conexão com WhatsApp"), true);
+  assert.equal(matchesSettingsSearch("cartão vencido", "Forma de pagamento · cartão de crédito"), false);
+});
+
+test("o índice aceita gestão delegada e preserva empresa, busca ou seção ao voltar", () => {
+  assert.equal(canOpenClientSettings(capability => capability === "manage_users"), true);
+  assert.equal(canOpenClientSettings(capability => capability === "manage_personal_channel"), false);
+  assert.equal(clientSettingsHref("empresa-a", " cartão ", "empresa-assinatura"),
+    "/cliente/painel/configuracoes?tenantId=empresa-a&q=cart%C3%A3o#busca-ajustes");
+  assert.equal(clientSettingsHref("empresa-b", null, "atendimento-integracoes"),
+    "/cliente/painel/configuracoes?tenantId=empresa-b#atendimento-integracoes");
+  assert.equal(clientSettingsHref("empresa-b", null, "externo"), "/cliente/painel/configuracoes?tenantId=empresa-b");
 });

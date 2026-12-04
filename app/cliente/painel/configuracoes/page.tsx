@@ -1,423 +1,155 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useRef, useState } from "react";
 import {
-  Bell,
-  Building2,
-  ChevronRight,
-  CreditCard,
-  Instagram,
-  Loader2,
-  MessageSquare,
-  Plug,
-  PlugZap,
-  Rocket,
-  ShieldCheck,
-  Shuffle,
-  Terminal,
-  UsersRound,
+  Bell, Building2, ChevronRight, CreditCard, Instagram, LockKeyhole, MessageSquare,
+  Plug, Rocket, Search, ShieldCheck, Shuffle, Terminal, Trash2, UserRound, UsersRound, X, type LucideIcon,
 } from "lucide-react";
-import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
+import { getClientRouteAccessRule } from "@/lib/client-route-access";
 import {
-  ClientActionButton,
-  PageHeader,
-  PanelCard,
-  SectionHeader,
-  StatStrip,
-  StateBadge,
-} from "@/app/cliente/painel/components/ui";
+  CLIENT_SETTINGS_SECTIONS, SETTINGS_SEARCH_LIMIT, clientSettingsHref, matchesSettingsSearch, type ClientSettingsSection,
+} from "@/lib/client-settings-index";
+import styles from "./settings-index.module.css";
 
-type SettingsPayload = {
-  settings?: {
-    name?: string;
-    niche?: string;
-    businessProfileId?: string;
-    phone?: string;
-    website?: string;
-    rules?: {
-      inbox?: {
-        firstResponseSlaMinutes?: number;
-        assignmentMode?: string;
-        businessHoursOnly?: boolean;
-        teams?: Array<{ id?: string; name?: string }>;
-      };
-    };
-  };
-  error?: string;
+type Destination = {
+  section: ClientSettingsSection;
+  href: string;
+  title: string;
+  detail: string;
+  searchTerms: string;
+  icon: LucideIcon;
+  capability?: string;
+  billing?: boolean;
 };
 
-type UsersPayload = {
-  items?: Array<{
-    status?: string;
-  }>;
-  error?: string;
-};
+const destinations: Destination[] = [
+  { section: "conta-pessoal", href: "/cliente/painel/conta?secao=perfil", title: "Perfil",
+    detail: "Altere seu nome e sua foto.", searchTerms: "avatar imagem sobrenome", icon: UserRound },
+  { section: "conta-pessoal", href: "/cliente/painel/conta?secao=acesso", title: "E-mail e senha",
+    detail: "Altere como você entra na Cyprian.", searchTerms: "login acesso credenciais email segurança trocar", icon: LockKeyhole },
+  { section: "conta-pessoal", href: "/cliente/painel/conta?secao=preferencias", title: "Preferências",
+    detail: "Aparência e notificações no seu dispositivo.", searchTerms: "tema escuro claro alertas avisos som", icon: Bell },
+  { section: "empresa-assinatura", href: "/cliente/painel/configuracoes/empresa", title: "Dados da empresa",
+    detail: "Nome comercial, endereço, fuso e resumo diário.", searchTerms: "cnpj telefone expediente horário endereço comercial", icon: Building2 },
+  { section: "empresa-assinatura", href: "/cliente/painel/configuracoes/faturamento", title: "Plano e faturamento",
+    detail: "Assinatura, cobranças e forma de pagamento.", searchTerms: "cartão crédito boleto pix faturas mensalidade nota fiscal trocar renovar", icon: CreditCard, billing: true },
+  { section: "empresa-assinatura", href: "/cliente/painel/onboarding", title: "Preparar empresa",
+    detail: "Comece ou retome a configuração da operação.", searchTerms: "primeiro acesso roteiro implantação configurar funil", icon: Rocket, capability: "manage_settings" },
+  { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/canais", title: "Canais da empresa",
+    detail: "Conecte WhatsApp, Instagram e Messenger.", searchTerms: "qr código desconectado reconectar número chat", icon: MessageSquare },
+  { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/meu-whatsapp", title: "Meu WhatsApp",
+    detail: "Conecte seu número de trabalho.", searchTerms: "qr código whatsapp pessoal vendedor celular número", icon: MessageSquare },
+  { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/times", title: "Pessoas, times e acessos",
+    detail: "Convide pessoas e ajuste suas permissões.", searchTerms: "usuários equipe colaboradores vendedor convidar gerente membro", icon: UsersRound },
+  { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/operacao", title: "Distribuição de atendimento",
+    detail: "Ajuste a fila, os responsáveis e a meta de resposta.", searchTerms: "rodízio carteira fila operação distribuição sla atribuir regras", icon: Shuffle },
+  { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/integracoes", title: "Lojas e outras integrações",
+    detail: "Conecte serviços de comércio, pagamentos e anúncios.", searchTerms: "ecommerce shopify nuvemshop woocommerce asaas meta google ads", icon: Plug },
+  { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/social", title: "Respostas nas redes sociais",
+    detail: "Tenha respostas para comentários e mensagens do Instagram.", searchTerms: "dm directs automáticas seguidores regras social", icon: Instagram },
+  { section: "ferramentas-avancadas", href: "/cliente/painel/go-live", title: "Verificar implantação",
+    detail: "Confira o que falta para liberar a operação.", searchTerms: "prontidão validação diagnóstico checklist ativar aprovação", icon: ShieldCheck },
+  { section: "ferramentas-avancadas", href: "/cliente/painel/configuracoes/lixeira", title: "Lixeira",
+    detail: "Consulte e restaure itens excluídos.", searchTerms: "excluir restaurar recuperar apagar removidos", icon: Trash2, capability: "manage_settings" },
+  { section: "ferramentas-avancadas", href: "/cliente/painel/configuracoes/mcp", title: "Conectores MCP",
+    detail: "Gerencie conexões com assistentes externos.", searchTerms: "api protocolo chatgpt claude oauth autorização", icon: Plug },
+  { section: "ferramentas-avancadas", href: "/cliente/painel/logs", title: "Histórico técnico",
+    detail: "Consulte eventos e diagnósticos da operação.", searchTerms: "logs auditoria falhas integração desenvolvedor", icon: Terminal },
+];
 
-type ChannelsPayload = {
-  items?: Array<{
-    status?: string;
-    type?: string;
-  }>;
-  error?: string;
-};
-
-type ReadinessPayload = {
-  summary?: {
-    pilotReady?: boolean;
-    readinessScore?: number;
-    criticalBlockers?: number;
-  };
-  onboarding?: {
-    progressPct?: number;
-  };
-  activation?: {
-    status?: "approved" | "ready_to_activate" | "blocked";
-  };
-  message?: string;
-  error?: string;
-};
+function destinationHref(destination: Pick<Destination, "href" | "section">, tenantId: string | undefined, query: string) {
+  const [path, searchParams] = destination.href.split("?");
+  const params = new URLSearchParams(searchParams);
+  if (tenantId) params.set("tenantId", tenantId);
+  params.set("from", "settings");
+  params.set("settingsGroup", destination.section);
+  if (query) params.set("settingsSearch", query);
+  return `${path}?${params}`;
+}
 
 export default function ClienteConfiguracoesPage() {
   const { tenant, hasCapability } = useClienteTenant();
-  const canManageUsers = hasCapability("manage_users") || hasCapability("manage_settings");
-  const canManageSettings = hasCapability("manage_settings");
+  const search = useSearchParams();
+  const input = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState(() => (search.get("q") || "").slice(0, SETTINGS_SEARCH_LIMIT));
+  const term = query.trim();
+  const tenantId = tenant?.tenantId;
+  const canManageBilling = tenant?.tenantRole === "client_owner" || tenant?.tenantRole === "client_admin";
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [settings, setSettings] = useState<SettingsPayload["settings"] | null>(null);
-  const [users, setUsers] = useState<UsersPayload["items"]>([]);
-  const [channels, setChannels] = useState<ChannelsPayload["items"]>([]);
-  const [readiness, setReadiness] = useState<ReadinessPayload | null>(null);
+  const available = destinations.filter(destination => {
+    const capability = destination.capability ?? getClientRouteAccessRule(destination.href.split("?")[0])?.capability;
+    if (capability && !hasCapability(capability)) return false;
+    if (destination.billing && !canManageBilling) return false;
+    return destination.href !== "/cliente/painel/configuracoes/social" ||
+      hasCapability("manage_channels") || hasCapability("manage_automations");
+  });
 
-  const [goLiveBusy, setGoLiveBusy] = useState(false);
-  const [goLiveNotice, setGoLiveNotice] = useState<string | null>(null);
+  const groups = CLIENT_SETTINGS_SECTIONS.map(section => ({
+    ...section,
+    items: available.filter(item => item.section === section.id &&
+      matchesSettingsSearch(term, `${item.title} ${item.detail} ${item.searchTerms}`)),
+  })).filter(section => section.items.length);
+  const matches = groups.reduce((total, group) => total + group.items.length, 0);
+  const showSupport = Boolean(term) && matchesSettingsSearch(term, "Falar com suporte ajuda atendimento problema falar com alguém");
+  const resultCount = matches + Number(showSupport);
 
-  const loadData = useCallback(async () => {
-    if (!tenant?.tenantId) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const [settingsRes, usersRes, channelsRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/users`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/channels`),
-      ]);
-      const settingsPayload = (await settingsRes.json()) as SettingsPayload;
-      const usersPayload = (await usersRes.json()) as UsersPayload;
-      const channelsPayload = (await channelsRes.json()) as ChannelsPayload;
-
-      if (!settingsRes.ok) {
-        setError(settingsPayload.error || "Falha ao carregar configurações.");
-      }
-      setSettings(settingsPayload.settings || null);
-      setUsers(usersPayload.items || []);
-      setChannels(channelsPayload.items || []);
-
-      void authedFetch(`/api/tenant/${tenant.tenantId}/readiness`)
-        .then(async (res) => {
-          if (res.ok) setReadiness((await res.json()) as ReadinessPayload);
-        })
-        .catch(() => undefined);
-
-    } catch {
-      setError("Falha ao carregar configurações.");
-    } finally {
-      setLoading(false);
-    }
-  }, [tenant?.tenantId]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  async function handleValidateGoLive() {
-    if (!tenant?.tenantId) return;
-    setGoLiveBusy(true);
-    setGoLiveNotice(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/readiness`, { method: "POST" });
-      const payload = (await res.json()) as ReadinessPayload;
-      setReadiness(payload);
-      setGoLiveNotice(
-        payload.message ||
-          payload.error ||
-          (res.ok ? "Operação validada com sucesso!" : "Revise os itens pendentes da implantação.")
-      );
-    } catch {
-      setGoLiveNotice("Não foi possível validar agora.");
-    } finally {
-      setGoLiveBusy(false);
-    }
+  function updateQuery(value: string) {
+    setQuery(value);
+    const href = clientSettingsHref(tenantId, value);
+    window.history.replaceState(null, "", href.split("#")[0]);
   }
-
-  const activeUsers = useMemo(
-    () => (users || []).filter((item) => item.status !== "blocked").length,
-    [users]
-  );
-  const activeChannels = useMemo(
-    () => (channels || []).filter((item) => item.status === "active").length,
-    [channels]
-  );
-  const onboardingPct = readiness?.onboarding?.progressPct ?? readiness?.summary?.readinessScore ?? 0;
-
-  if (loading) {
-    return (
-      <div className="flex min-h-[40vh] items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-[var(--cliente-primary)]" />
-      </div>
-    );
-  }
-
-  const operationCards = [
-    {
-      href: "/cliente/painel/configuracoes/canais",
-      icon: MessageSquare,
-      title: "Canais de atendimento",
-      detail: `${activeChannels} canal(is) conectado(s) — WhatsApp, Instagram e Messenger.`,
-      badge: `${activeChannels} ${activeChannels === 1 ? "ativo" : "ativos"}`,
-      tone: activeChannels > 0 ? ("success" as const) : ("warning" as const),
-    },
-    ...(canManageUsers
-      ? [
-          {
-            href: "/cliente/painel/configuracoes/times",
-            icon: UsersRound,
-            title: "Equipe e permissões",
-            detail: `${activeUsers} usuário(s) ativo(s) — vendedores, gestores e acessos por carteira.`,
-            badge: `${activeUsers} pessoas`,
-            tone: "info" as const,
-          },
-        ]
-      : []),
-    {
-      href: "/cliente/painel/configuracoes/operacao",
-      icon: Shuffle,
-      title: "Regras da fila e distribuição",
-      detail: `Meta de resposta de ${settings?.rules?.inbox?.firstResponseSlaMinutes || 15} min e distribuição ${settings?.rules?.inbox?.assignmentMode || "manual"}.`,
-      badge: settings?.rules?.inbox?.businessHoursOnly ? "Horário comercial" : "24/7",
-      tone: "neutral" as const,
-    },
-    {
-      href: "/cliente/painel/configuracoes/integracoes",
-      icon: Plug,
-      title: "Integrações & Lojas",
-      detail: "Shopify, Nuvemshop, WooCommerce, Asaas, Meta Ads e Google Ads.",
-      badge: "Conectores",
-      tone: "info" as const,
-    },
-    {
-      href: "/cliente/painel/configuracoes/social",
-      icon: Instagram,
-      title: "Respostas sociais automáticas",
-      detail: "Regras rápidas para comentários, novos seguidores e DMs.",
-      badge: "Social",
-      tone: "neutral" as const,
-    },
-  ];
-
-  const companyCards = [
-    {
-      href: "/cliente/painel/configuracoes/empresa",
-      icon: Building2,
-      title: "Dados da empresa",
-      detail: settings?.name
-        ? `${settings.name}${settings.niche ? ` · ${settings.niche}` : ""}`
-        : "Nome fantasia, segmento, fuso horário e dados comerciais.",
-      badge: settings?.name ? "Configurado" : "Pendente",
-      tone: settings?.name ? ("success" as const) : ("warning" as const),
-    },
-    {
-      href: "/cliente/painel/configuracoes/faturamento",
-      icon: CreditCard,
-      title: "Plano e faturamento",
-      detail: "Assinatura atual, faturas, forma de pagamento e limites contratados.",
-      badge: "Financeiro",
-      tone: "info" as const,
-    },
-    {
-      href: "/cliente/painel/onboarding",
-      icon: Rocket,
-      title: "Implantação passo a passo",
-      detail: "Checklist guiado para revisar canais, ofertas, equipe e Assistente Cyprian.",
-      badge: `${onboardingPct}%`,
-      tone: onboardingPct >= 80 ? ("success" as const) : ("warning" as const),
-    },
-  ];
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        eyebrow="Configurações"
-        title="Ajustes da conta e operação"
-        subtitle="Gerencie canais conectados, equipe, integrações de e-commerce/anúncios e faturamento."
-        actions={
-          <ClientActionButton
-            type="button"
-            variant="secondary"
-            disabled={goLiveBusy}
-            onClick={() => void handleValidateGoLive()}
-          >
-            {goLiveBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-            Verificar prontidão
-          </ClientActionButton>
-        }
-      />
-
-      <StatStrip
-        items={[
-          {
-            label: "Empresa",
-            value: settings?.name || "Completar",
-            tone: settings?.name ? "neutral" : "warning",
-          },
-          {
-            label: "Canais ativos",
-            value: String(activeChannels),
-            tone: activeChannels > 0 ? "success" : "warning",
-          },
-          {
-            label: "Equipe ativa",
-            value: String(activeUsers),
-            tone: "info",
-          },
-          {
-            label: "Implantação",
-            value: `${onboardingPct}%`,
-            tone: onboardingPct >= 80 ? "success" : "info",
-          },
-        ]}
-      />
-
-      {error ? (
-        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
-          {error}
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <h1>Configurações</h1>
+      </header>
+      <div className={styles.layout}>
+        {groups.length > 1 ? <nav className={styles.sections} aria-label="Categorias de configurações">
+          <ul>{groups.map(({ id, title }) => <li key={id}><a href={`#${id}`}>{title}</a></li>)}</ul>
+        </nav> : null}
+        <div className={styles.content}>
+          <div className={styles.search} role="search" aria-label="Busca de configurações">
+            <Search size={18} aria-hidden="true" />
+            <label htmlFor="busca-ajustes" className="sr-only">Buscar um ajuste</label>
+            <input id="busca-ajustes" ref={input} type="search" maxLength={SETTINGS_SEARCH_LIMIT}
+              value={query} onChange={event => updateQuery(event.target.value)} autoComplete="off"
+              placeholder="Buscar um ajuste" />
+            {query ? <button type="button" aria-label="Limpar busca" onClick={() => { updateQuery(""); input.current?.focus(); }}>
+              <X size={17} aria-hidden="true" />
+            </button> : null}
+          </div>
+          {term ? <p role="status" className={styles.resultCount}>
+            {resultCount === 0 ? "Nenhum ajuste encontrado." : `${resultCount} ${resultCount === 1 ? "resultado" : "resultados"}`}
+          </p> : null}
+          {term && resultCount === 0 ? <div className={styles.empty}>
+            <p>Tente buscar por foto, senha, notificações ou outro nome do ajuste.</p>
+            <ClienteHelp label="Falar com suporte" subject="Configurações" />
+          </div> : null}
+          {groups.map(({ id, title, items }) => (
+            <section key={id} id={id} className={styles.group} aria-labelledby={`${id}-titulo`}>
+              <h2 id={`${id}-titulo`}>{title}</h2>
+              <ul className={styles.list}>
+                {items.map(({ icon: Icon, ...item }) => (
+                  <li key={item.href}>
+                    <Link href={destinationHref(item, tenantId, term)} prefetch={false}>
+                      <Icon size={19} aria-hidden="true" />
+                      <span><strong>{item.title}</strong><span>{item.detail}</span></span>
+                      <ChevronRight size={17} aria-hidden="true" />
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+          {!term || showSupport ? <div className={styles.help}>
+            <ClienteHelp label="Falar com suporte" subject="Configurações" />
+          </div> : null}
         </div>
-      ) : null}
-
-      {goLiveNotice ? (
-        <div className="rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
-          {goLiveNotice}
-        </div>
-      ) : null}
-
-      {/* Bloco 1: Operação e Canais */}
-      <PanelCard className="p-4">
-        <SectionHeader
-          eyebrow="Atendimento & Vendas"
-          title="Canais, equipe e integrações"
-          subtitle="Onde os clientes falam com você e como as conversas são distribuídas."
-        />
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          {operationCards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <Link
-                key={card.href}
-                href={card.href}
-                className="group flex items-center justify-between gap-3 rounded-[9px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3.5 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-card)]"
-              >
-                <div className="flex min-w-0 items-start gap-3">
-                  <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-primary)]">
-                    <Icon className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-[13.5px] font-semibold text-[var(--cliente-card-text)]">{card.title}</p>
-                      <StateBadge label={card.badge} tone={card.tone} />
-                    </div>
-                    <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--cliente-card-text-soft)]">
-                      {card.detail}
-                    </p>
-                  </div>
-                </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--cliente-card-text-soft)] transition group-hover:translate-x-0.5 group-hover:text-[var(--cliente-card-text)]" />
-              </Link>
-            );
-          })}
-        </div>
-      </PanelCard>
-
-      {/* Bloco 2: Empresa e Plano */}
-      <PanelCard className="p-4">
-        <SectionHeader
-          eyebrow="Conta"
-          title="Empresa, assinatura e implantação"
-          subtitle="Dados cadastrais, gestão do seu plano Cyprian e roteiro inicial."
-        />
-        <div className="grid gap-2.5 sm:grid-cols-3">
-          {companyCards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <Link
-                key={card.href}
-                href={card.href}
-                className="group flex flex-col justify-between gap-2.5 rounded-[9px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3.5 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-card)]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-card-text)]">
-                    <Icon className="h-4 w-4" />
-                  </span>
-                  <StateBadge label={card.badge} tone={card.tone} />
-                </div>
-                <div>
-                  <p className="text-[13.5px] font-semibold text-[var(--cliente-card-text)]">{card.title}</p>
-                  <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--cliente-card-text-soft)]">{card.detail}</p>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      </PanelCard>
-
-      {/* Bloco 3: Notificações neste dispositivo & Ferramentas Técnicas */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <PanelCard className="p-4">
-          <SectionHeader
-            eyebrow="Seu dispositivo"
-            title="Alertas no navegador"
-            subtitle="Controle as permissões e teste os alertas da sua conta."
-          />
-          <Link href={tenant?.tenantId ? `/cliente/painel/conta?secao=preferencias&tenantId=${encodeURIComponent(tenant.tenantId)}`
-            : "/cliente/painel/conta?secao=preferencias"}
-            className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]">
-            <Bell size={16} aria-hidden="true" /> Abrir preferências de avisos
-          </Link>
-        </PanelCard>
-
-        {canManageSettings ? (
-          <PanelCard className="p-4">
-            <SectionHeader
-              eyebrow="Avançado"
-              title="Desenvolvedor, MCP e Auditoria"
-              subtitle="Conexões externas por protocolo MCP e histórico técnico da conta."
-            />
-            <div className="grid gap-2 sm:grid-cols-2">
-              <Link
-                href="/cliente/painel/configuracoes/mcp"
-                className="flex items-center gap-2.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 transition hover:border-[var(--cliente-border-strong)]"
-              >
-                <PlugZap className="h-4 w-4 text-[var(--cliente-ai)]" />
-                <div>
-                  <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Conectores MCP</p>
-                  <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Claude, ChatGPT & APIs</p>
-                </div>
-              </Link>
-
-              <Link
-                href="/cliente/painel/logs"
-                className="flex items-center gap-2.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 transition hover:border-[var(--cliente-border-strong)]"
-              >
-                <Terminal className="h-4 w-4 text-[var(--cliente-card-text-muted)]" />
-                <div>
-                  <p className="text-[12.5px] font-semibold text-[var(--cliente-card-text)]">Logs técnicos</p>
-                  <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Eventos e diagnósticos</p>
-                </div>
-              </Link>
-            </div>
-          </PanelCard>
-        ) : null}
       </div>
     </div>
   );

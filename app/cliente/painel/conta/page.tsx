@@ -61,6 +61,13 @@ export default function MinhaContaPage() {
   function sectionHref(key: string) {
     const query = new URLSearchParams({ secao: key });
     if (tenantId) query.set("tenantId", tenantId);
+    if (search.get("from") === "settings") {
+      query.set("from", "settings");
+      for (const label of ["settingsGroup", "settingsSearch"]) {
+        const value = search.get(label);
+        if (value) query.set(label, value);
+      }
+    }
     return `/cliente/painel/conta?${query}`;
   }
 

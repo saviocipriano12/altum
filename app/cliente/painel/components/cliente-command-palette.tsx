@@ -32,6 +32,7 @@ import { signOut } from "firebase/auth";
 import { auth } from "@/firebaseConfig";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
+import { canOpenClientSettings, CLIENT_SETTINGS_INDEX, clientSettingsHref } from "@/lib/client-settings-index";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
 
 type NavItem = {
@@ -106,23 +107,21 @@ const NAV_ITEMS: NavItem[] = [
   {
     key: "configuracoes",
     label: "Configurações",
-    href: "/cliente/painel/configuracoes",
+    href: CLIENT_SETTINGS_INDEX,
     icon: <Settings className="h-4 w-4" />,
-    capability: "manage_settings",
   },
   {
     key: "integracoes",
     label: "Configurações · Integrações",
     href: "/cliente/painel/configuracoes/integracoes",
     icon: <Plug className="h-4 w-4" />,
-    capability: "manage_settings",
+    capability: "manage_channels",
   },
   {
     key: "faturamento",
     label: "Configurações · Plano & Faturamento",
     href: "/cliente/painel/configuracoes/faturamento",
     icon: <CreditCard className="h-4 w-4" />,
-    capability: "manage_settings",
   },
   {
     key: "lixeira",
@@ -137,17 +136,20 @@ export function ClienteCommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const router = useRouter();
-  const { hasCapability, hasModule } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const canManageBilling = tenant?.tenantRole === "client_owner" || tenant?.tenantRole === "client_admin";
   const { theme, toggleTheme, density, toggleDensity } = useClienteShell();
 
   const items = useMemo(
     () =>
       NAV_ITEMS.filter(
         (item) =>
+          (item.key !== "configuracoes" || canOpenClientSettings(hasCapability)) &&
+          (item.key !== "faturamento" || canManageBilling) &&
           (!item.capability || hasCapability(item.capability)) &&
           (!item.module || hasModule(item.module))
       ),
-    [hasCapability, hasModule]
+    [canManageBilling, hasCapability, hasModule]
   );
 
   useEffect(() => {
@@ -176,7 +178,7 @@ export function ClienteCommandPalette() {
 
   const go = (href: string) => {
     closePalette();
-    router.push(href);
+    router.push(href === CLIENT_SETTINGS_INDEX ? clientSettingsHref(tenant?.tenantId) : href);
   };
 
   const performSignOut = async () => {
