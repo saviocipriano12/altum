@@ -19,9 +19,10 @@ globalThis.fetch = (url, options) => {
 
 before(async () => {
   await adminAuth.createUser({ uid, email: `${uid}@qa.invalid`, password: "QaCrmLocalOnly2026!" });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, name: "Empresa fictícia de CRM" });
   await adminDb.collection("users").doc(uid).set({ tenantId, uid, name: "Vendedor ficticio", role: "client_agent", status: "active" });
   await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({ tenantId, userId: uid, role: "client_agent", status: "active", capabilities: ["edit_leads", "manage_pipeline"] });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [
     { id: "captado", label: "Entrada", position: 0, isTerminal: false },
     { id: "provador", label: "Escolhendo pecas", position: 1, isTerminal: false },
@@ -36,7 +37,7 @@ before(async () => {
 
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const collection of ["leads", "users", "tenant_users", "tenant_entitlements", "pipeline", "lead_tasks", "lead_notes", "automations", "tenant_usage_monthly", "ai_logs", "jobs", "ai_learning_outcomes", "ai_tenant_learning_daily", "contacts", "contact_identity_aliases"]) {
+  for (const collection of ["leads", "users", "tenants", "tenant_users", "tenant_entitlements", "pipeline", "lead_tasks", "lead_notes", "automations", "tenant_usage_monthly", "ai_logs", "jobs", "ai_learning_outcomes", "ai_tenant_learning_daily", "contacts", "contact_identity_aliases"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "in", [tenantId, otherTenantId]).get();
     for (const row of rows.docs) {
       if (collection === "leads") { assert.ok(row.id.startsWith(tenantId)); await adminDb.recursiveDelete(row.ref); }
@@ -80,6 +81,23 @@ test("missing authentication, foreign tenant and missing capability cannot chang
       if (condition === "no_capability") await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).update({ capabilities: ["edit_leads", "manage_pipeline"] });
     }
   }
+});
+
+test("a move confirmed against a previous stage returns the current stage without writing", async () => {
+  const input = await fixture("stale_stage", uid);
+  const ref = adminDb.collection("leads").doc(input.leadId);
+  await ref.update({ pipelineStage: "provador", stage: "provador" });
+  const beforeMove = await ref.get();
+
+  const response = await moveStage(request({ expectedStage: "captado", stage: "reserva" }), input);
+
+  assert.equal(response.status, 409);
+  const payload = await response.json();
+  assert.equal(payload.code, "lead_stage_changed");
+  assert.equal(payload.stage, "provador");
+  const afterMove = await ref.get();
+  assert.ok(afterMove.updateTime!.isEqual(beforeMove.updateTime!));
+  assert.equal((await ref.collection("events").get()).size, 0);
 });
 
 test("authenticated own-lead stage and profile routes persist human ownership and ignore forged ownership metadata", async () => {

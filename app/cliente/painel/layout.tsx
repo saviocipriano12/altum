@@ -43,6 +43,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
 
   const isAssistantSurface = /^\/cliente\/painel\/(ia|automacoes|conhecimento|perguntar-altum)(\/|$)/.test(pathname);
   const isInboxSurface = /^\/cliente\/painel\/inbox(\/|$)/.test(pathname);
+  const isCustomerWorkspace = /^\/cliente\/painel\/(crm|pipeline)(\/|$)/.test(pathname);
   const isFullWidthSurface = /^\/cliente\/painel\/(crm|pipeline|comercial|inbox)(\/|$)/.test(pathname);
   const clientArea = isInboxSurface ? "inbox" : isAssistantSurface ? "assistant" : "daily";
 
@@ -106,7 +107,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
 
       <Suspense fallback={null}>
         <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
-        {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel" && !isInboxSurface} /> : null}
+        {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel" && !isInboxSurface && !isCustomerWorkspace} /> : null}
       </Suspense>
     </div>
   );

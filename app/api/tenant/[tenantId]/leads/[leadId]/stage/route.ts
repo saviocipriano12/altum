@@ -16,6 +16,7 @@ import { InvalidPipelineStageError, TenantPipelineConfigurationError } from "@/l
 
 type Body = {
   stage?: string;
+  expectedStage?: string;
   status?: string;
   force?: boolean;
 };
@@ -108,6 +109,12 @@ export async function POST(
     }
     // Record access must precede all writes and conversion/automation effects.
     await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
+    const previousStage = normalizePipelineStageId(clean(leadData.pipelineStage, 80) || "captado");
+    const expectedStage = normalizePipelineStageId(clean(body.expectedStage, 80), "");
+    if (expectedStage && expectedStage !== previousStage) {
+      return NextResponse.json({ error: "A etapa mudou enquanto você estava nesta tela. Confira a etapa atual antes de tentar novamente.",
+        code: "lead_stage_changed", stage: previousStage }, { status: 409 });
+    }
     const forceStageMove = body.force === true;
     const stageValidation = validateStageContext({
       targetStage: stage,
@@ -127,8 +134,6 @@ export async function POST(
         { status: 409 }
       );
     }
-
-    const previousStage = normalizePipelineStageId(clean(leadData.pipelineStage, 80) || "captado");
 
     const patch: Record<string, unknown> = {
       pipelineStage: stage,

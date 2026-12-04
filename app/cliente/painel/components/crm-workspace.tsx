@@ -41,6 +41,7 @@ export const CRM_ROUTES = [
 ] as const;
 
 const visibleCrmRoutes = CRM_ROUTES.filter((item) => !("hidden" in item && item.hidden));
+const customerViews = visibleCrmRoutes.filter(item => item.label === "Funil" || item.label === "Lista").reverse();
 
 export type CrmRouteLabel = (typeof CRM_ROUTES)[number]["label"];
 
@@ -131,13 +132,13 @@ export function CrmHero({
   );
 }
 
-export function CrmTabs({ active }: { active: CrmRouteLabel }) {
+export function CrmTabs({ active, viewsOnly = false }: { active: CrmRouteLabel; viewsOnly?: boolean }) {
   const searchParams = useSearchParams();
   const isCrmPage = usePathname() === "/cliente/painel/crm";
 
   return (
     <nav aria-label="Clientes e oportunidades" className="-mx-1 flex gap-2 overflow-x-auto px-1 [scrollbar-width:none]">
-      {visibleCrmRoutes.map((item) => {
+      {(viewsOnly ? customerViews : visibleCrmRoutes).map((item) => {
         const isCrmView = item.label === "Funil" || item.label === "Lista";
         const query = new URLSearchParams(isCrmView && isCrmPage ? searchParams.toString() : "");
         for (const key of ["leadId", "tenantId"]) {
@@ -165,8 +166,12 @@ export function CrmTabs({ active }: { active: CrmRouteLabel }) {
             scroll={!changesView}
             onNavigate={changesView ? (event) => {
               event.preventDefault();
-              const current = window.location.pathname + window.location.search;
-              if (current !== href) window.history.pushState(null, "", href);
+              const previous = new URL(window.location.href);
+              if (!previous.searchParams.has("view") && (active === "Lista" || active === "Funil")) {
+                previous.searchParams.set("view", active === "Lista" ? "list" : "pipeline");
+                window.history.replaceState(null, "", previous);
+              }
+              if (`${previous.pathname}${previous.search}` !== href) window.history.pushState(null, "", href);
             } : undefined}
             className={`inline-flex min-h-8 max-sm:min-h-11 min-w-max items-center justify-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition ${
               isActive

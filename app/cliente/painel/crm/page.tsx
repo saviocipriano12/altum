@@ -19,12 +19,13 @@ import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, u
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ClipboardList,
   Copy,
   DollarSign,
   Bot,
+  Ellipsis,
   FileText,
   GripVertical,
   Loader2,
@@ -35,11 +36,13 @@ import {
   Save,
   Search,
   Shuffle,
+  SlidersHorizontal,
   Trash2,
   Upload,
   UsersRound,
   X,
 } from "lucide-react";
+import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
@@ -50,7 +53,6 @@ import {
   CrmBadge,
   CrmButton,
   CrmEmpty,
-  CrmHero,
   CrmInput,
   CrmLinkButton,
   CrmMetric,
@@ -58,6 +60,7 @@ import {
   CrmPanel,
   CrmSectionTitle,
   CrmSelect,
+  CrmTabs,
   CrmTextarea,
   CrmWorkspace,
   formatCrmDate,
@@ -65,12 +68,12 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 import { getPipelineStageLabel as resolvePipelineStageLabel, normalizePipelineStageId, type PipelineStageDefinition } from "@/lib/pipeline";
-import { BrandIcon } from "@/app/cliente/painel/components/ui";
 import { CrmStageEditor } from "./crm-stage-editor";
 import { crmPipelineStageOptions } from "@/lib/crm-pipeline-view";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
 import { deriveEcommerceOrderJourney, type EcommerceOrderJourneyState } from "@/lib/ecommerce-journey";
 import { inferClientAccessProfile } from "@/lib/client-access-profiles";
+import styles from "./customers.module.css";
 
 const ECOMMERCE_JOURNEY_LABELS: Record<EcommerceOrderJourneyState, string> = {
   order_created: "Aguardando pagamento",
@@ -417,6 +420,16 @@ function presenceLabel(value: SellerPresence) {
 }
 
 type ViewKey = "list" | "pipeline" | "analytics";
+type PhoneView = Exclude<ViewKey, "analytics">;
+
+type StageChange = {
+  leadId: string;
+  leadName: string;
+  from: string;
+  to: string;
+  actor: string;
+  action: string;
+};
 
 const phoneMediaQuery = "(max-width: 767px)";
 
@@ -658,11 +671,22 @@ export default function ClienteCrmPage() {
   const searchParams = useSearchParams();
   const leadFromQuery = searchParams.get("leadId");
   const viewFromQuery = searchParams.get("view");
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
   const phoneViewport = useSyncExternalStore(observePhoneViewport, isPhoneViewport, defaultServerPhoneViewport);
+  const phoneViewKey = tenant?.tenantId && tenant.userId ? `cyprian:crm-view:${tenant.tenantId}:${tenant.userId}` : "";
+  const [phonePreference, setPhonePreference] = useState<{ key: string; view: PhoneView } | null>(null);
+  useEffect(() => {
+    if (!phoneViewport || !phoneViewKey) return;
+    if (viewFromQuery === "list" || viewFromQuery === "pipeline") {
+      writeClientPreference(phoneViewKey, viewFromQuery);
+      setPhonePreference({ key: phoneViewKey, view: viewFromQuery });
+    } else {
+      setPhonePreference({ key: phoneViewKey, view: readClientPreference(phoneViewKey) === "pipeline" ? "pipeline" : "list" });
+    }
+  }, [phoneViewport, phoneViewKey, viewFromQuery]);
   const view: ViewKey = viewFromQuery === "list" || viewFromQuery === "pipeline" || viewFromQuery === "analytics"
     ? viewFromQuery
-    : phoneViewport ? "list" : "pipeline";
-  const { tenant, hasCapability, hasModule } = useClienteTenant();
+    : phoneViewport && phonePreference?.key === phoneViewKey ? phonePreference.view : "list";
   const canOperate = hasCapability("edit_leads");
   const canManageProposals = hasCapability("manage_commercial");
   const commercialBack = commercialReturn(searchParams, tenant?.tenantId, leadFromQuery);
@@ -707,10 +731,13 @@ export default function ClienteCrmPage() {
   const [ownerFilter, setOwnerFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
   const [focusFilter, setFocusFilter] = useState<FocusFilter>("all");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [savingStage, setSavingStage] = useState(false);
+  const [stageChange, setStageChange] = useState<StageChange | null>(null);
+  const stageDialog = useRef<HTMLDialogElement>(null);
   const stageWritePending = useRef(false);
   const stageActor = `${tenant?.tenantId ?? ""}:${tenant?.userId ?? ""}`;
   const activeStageActor = useRef(stageActor);
@@ -731,6 +758,7 @@ export default function ClienteCrmPage() {
   const [showDesktopDetails, setShowDesktopDetails] = useState(Boolean(leadFromQuery));
   const boardRef = useRef<HTMLDivElement>(null);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [selectionMode, setSelectionMode] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1192,6 +1220,11 @@ export default function ClienteCrmPage() {
       return { stage, items, ...commercialValueCoverage(items) };
     });
   }, [filteredLeads, stageOptions]);
+  const phoneStage = stageFilter !== "all" ? stageFilter
+    : leadsByStage.find(column => column.items.length > 0)?.stage || stageOptions[0] || "";
+  const choosingContacts = canOperate && view === "list" && selectionMode;
+  const selectedOutsideFilters = selectedLeadIds.length - filteredLeads.filter(lead => selectedLeadIds.includes(lead.id)).length;
+  const filterCount = [stageFilter, heatFilter, ownerFilter, channelFilter, focusFilter].filter(value => value !== "all").length;
 
   const visibleUnassignedLeadIds = useMemo(
     () =>
@@ -1235,7 +1268,29 @@ export default function ClienteCrmPage() {
     setFocusFilter("all");
   }
 
-  async function updateStage(leadId = selectedLeadId, stage = nextStage) {
+  useEffect(() => {
+    const dialog = stageDialog.current;
+    if (stageChange && dialog && !dialog.open) dialog.showModal();
+  }, [stageChange]);
+
+  function requestStageUpdate(leadId = selectedLeadId, stage = nextStage) {
+    if (!leadId || !canMoveStage || stageWritePending.current) return;
+    const lead = selectedLead?.id === leadId ? selectedLead : leads.find(item => item.id === leadId);
+    if (!lead) return;
+    const from = normalizeStage(lead);
+    if (!stage || stage === from) return;
+    const isTerminal = (id: string) => isPostSaleWon(id) || id === "perdido" || stages.some(item => item.id === id && item.isTerminal);
+    const action = isPostSaleWon(stage) ? "Registrar venda" : stage === "perdido" ? "Marcar como perdida"
+      : isTerminal(from) && !isTerminal(stage) ? "Reabrir oportunidade"
+        : isTerminal(stage) ? "Confirmar encerramento" : "";
+    if (action) {
+      setStageChange({ leadId, leadName: lead.nome || "Esta oportunidade", from, to: stage, actor: stageActor, action });
+    } else {
+      void updateStage(leadId, stage, from);
+    }
+  }
+
+  async function updateStage(leadId: string, stage: string, expectedStage: string) {
     if (!tenant?.tenantId || !leadId || !stage || !canMoveStage || stageWritePending.current) return;
     const origin = currentDetailScope.current;
     const tenantId = tenant.tenantId;
@@ -1246,11 +1301,19 @@ export default function ClienteCrmPage() {
       const res = await authedFetch(`/api/tenant/${tenantId}/leads/${leadId}/stage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage }),
+        body: JSON.stringify({ stage, expectedStage }),
       });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string; previousStage?: string; stage?: string };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar etapa.");
+      const payload = (await res.json().catch(() => ({}))) as { error?: string; code?: string; previousStage?: string; stage?: string };
       if (activeStageActor.current !== stageActor) return;
+      if (res.status === 409 && payload.code === "lead_stage_changed") {
+        if (payload.stage) {
+          const currentStage = payload.stage;
+          setLeads(current => current.map(lead => lead.id === leadId ? { ...lead, pipelineStage: currentStage, stage: currentStage } : lead));
+          setPipelineCoverage(null);
+        }
+        if (currentDetailScope.current === crmDetailScope(tenantId, tenant.userId, leadId)) await loadDetail(leadId);
+      }
+      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar etapa.");
       const newSale = isPostSaleWon(payload.stage || stage) && !isPostSaleWon(payload.previousStage);
       setNotice(newSale ? "Venda registrada." : "Etapa atualizada.");
       if (newSale && currentDetailScope.current === origin) selectLead(leadId);
@@ -1414,8 +1477,9 @@ export default function ClienteCrmPage() {
 
   function toggleAllVisibleLeads() {
     const visibleIds = filteredLeads.map((lead) => lead.id);
-    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedLeadIds.includes(id));
-    setSelectedLeadIds(allSelected ? [] : visibleIds);
+    setSelectedLeadIds(current => visibleIds.every(id => current.includes(id))
+      ? current.filter(id => !visibleIds.includes(id))
+      : [...new Set([...current, ...visibleIds])]);
   }
 
   async function deleteSelectedLeads() {
@@ -1491,7 +1555,7 @@ export default function ClienteCrmPage() {
     <CrmSelect aria-label="Etapa da oportunidade" value={nextStage} onChange={event => setNextStage(event.target.value)} disabled={!canMoveStage || savingStage}>
       {stageOptions.map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
     </CrmSelect>
-    <CrmButton type="button" tone="primary" disabled={!canMoveStage || savingStage} onClick={() => void updateStage()}>
+    <CrmButton type="button" tone="primary" disabled={!canMoveStage || savingStage} onClick={() => requestStageUpdate()}>
       {savingStage ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
       {savingStage ? "Salvando etapa…" : "Salvar etapa"}
     </CrmButton>
@@ -1675,74 +1739,23 @@ export default function ClienteCrmPage() {
 
   return (
     <>
-      <CrmWorkspace>
-      <CrmHero
-        compact
-        active={view === "pipeline" ? "Funil" : "Lista"}
-        title="Clientes & Oportunidades"
-        description="Veja quem precisa de atenção e acompanhe cada negociação."
-        assistantTitle="Prioridade comercial"
-        assistantSubtitle="quem merece atencao agora"
-        assistantText="A Cyprian ajuda a puxar quem entrou hoje, quem precisa de resposta, o que esta em proposta e o que ficou sem responsavel."
-        action={
-          <>
-            <CrmButton type="button" onClick={load} className="min-w-max">
-              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-              Atualizar
+      <CrmWorkspace className={styles.workspace}>
+      <header className={styles.header}>
+        <h1 className={styles.heading}>Clientes</h1>
+        <div className={styles.headerActions}>
+          <div className={styles.viewSwitcher}>
+            <CrmTabs active={view === "pipeline" ? "Funil" : "Lista"} viewsOnly />
+          </div>
+          {canOperate ? (
+            <CrmButton type="button" tone="primary" className={styles.createCustomer} onClick={() => { setNewLeadForm(current => ({ ...current, pipelineStage: stageOptions[0] || "captado" })); setCreatingLead(true); }}>
+              <Plus size={16} aria-hidden="true" /> Novo cliente
             </CrmButton>
-            {commercialBack && (commercialBack.page !== "inbox" || hasModule("inbox")) ? (
-              <CrmLinkButton href={commercialBack.href} tone="green">{commercialBack.label}</CrmLinkButton>
-            ) : hasModule("inbox") && (
-              <CrmLinkButton href="/cliente/painel/inbox?status=pending" tone="green" className="hidden min-w-max sm:inline-flex">
-                Precisa resposta
-              </CrmLinkButton>
-            )}
-            {view === "pipeline" && canManagePipeline && stages.length > 0 && pipelineCoverage?.tenantId === tenant?.tenantId && stageEditorTenant !== tenant?.tenantId ? (
-              <CrmButton type="button" disabled={loading} onClick={() => setStageEditorTenant(tenant?.tenantId ?? null)}>
-                <Pencil className="h-4 w-4" />
-                Editar etapas
-              </CrmButton>
-            ) : null}
-          </>
-        }
-      >
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <CrmMetric label="Clientes e oportunidades" value={String(summary.total)} detail={`${totalLeadCount} registros na base`} icon={UsersRound} tone="blue" />
-          <CrmMetric label="Valor nesta visão" value={summary.knownValueCount ? formatCrmMoney(summary.totalValue) : "Não informado"} detail={`${summary.knownValueCount} com valor · ${summary.unknownValueCount} sem valor`} icon={DollarSign} tone="green" />
-          <CrmMetric label="Precisam resposta" value={String(prioritySummary.needsResponse ?? "Indisponível")} detail={prioritySummary.needsResponse === null ? "atualize para conferir" : "filtre e responda"} icon={MessageSquareText} tone={prioritySummary.needsResponse ? "purple" : "neutral"} />
-          <CrmMetric label="Sem responsavel" value={String(prioritySummary.noOwner)} detail="distribuir hoje" icon={ClipboardList} tone={prioritySummary.noOwner ? "orange" : "neutral"} />
+          ) : <CrmBadge tone="neutral">Somente leitura</CrmBadge>}
         </div>
-        {canManageAssignments ? (
-          <section className="mt-3 border-t border-[var(--cliente-border)] pt-3">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div>
-                <p className="text-xs font-black uppercase tracking-wide text-[var(--cliente-card-text-soft)]">Equipe agora</p>
-                <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
-                  {sellerOptions.filter((seller) => seller.presence === "online").length} online de {sellerOptions.length} vendedor(es)
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {sellerOptions.length ? sellerOptions.map((seller) => (
-                  <button
-                    key={seller.id}
-                    type="button"
-                    onClick={() => setOwnerFilter(seller.id)}
-                    title={`Filtrar carteira de ${seller.name}`}
-                    className="inline-flex items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-primary)]"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-2.5 w-2.5 rounded-full ${seller.presence === "online" ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.14)]" : seller.presence === "away" ? "bg-amber-400" : "bg-slate-300"}`}
-                    />
-                    {seller.name}
-                    <span className="font-medium text-[var(--cliente-card-text-muted)]">{presenceLabel(seller.presence)}</span>
-                  </button>
-                )) : <span className="text-xs text-[var(--cliente-card-text-muted)]">Nenhum vendedor ativo cadastrado.</span>}
-              </div>
-            </div>
-          </section>
-        ) : null}
-      </CrmHero>
+      </header>
+      {commercialBack && (commercialBack.page !== "inbox" || hasModule("inbox")) ? (
+        <CrmLinkButton href={commercialBack.href} tone="green">{commercialBack.label}</CrmLinkButton>
+      ) : null}
 
       {view === "pipeline" && tenant?.tenantId && canManagePipeline && stageEditorTenant === tenant.tenantId ? (
         <CrmStageEditor
@@ -1785,75 +1798,104 @@ export default function ClienteCrmPage() {
       ) : null}
 
       <section className={`grid gap-4 ${isDesktopCrmViewport && (showDesktopDetails || view === "analytics") ? "xl:grid-cols-[minmax(0,1fr)_360px]" : "grid-cols-1"}`}>
-        <CrmPanel padded={false} className="@container overflow-hidden">
-          <div className="border-b border-[var(--cliente-border)] p-3 sm:p-4">
-            <CrmSectionTitle
-              title={view === "pipeline" ? "Etapas do funil" : "Lista de clientes e oportunidades"}
-              description={nextLeadOffset !== null ? `Filtros e contagens sobre ${leads.length} de ${totalLeadCount} registros carregados.` : undefined}
-              action={canOperate ? (
-                <CrmButton type="button" tone="primary" onClick={() => { setNewLeadForm((current) => ({ ...current, pipelineStage: stageOptions[0] || "captado" })); setCreatingLead(true); }}>
-                  <Plus className="h-4 w-4" />
-                  Novo cliente
-                </CrmButton>
-              ) : <CrmBadge tone="orange">somente leitura</CrmBadge>}
-            />
-            <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Filtros rápidos" role="group">
+        <CrmPanel padded={false} className={`@container ${styles.listPanel}`}>
+          <div className={styles.toolbar}>
+            <div className={styles.workflowBar}>
+              <div className={styles.coverage}>
+                <p role="status">
+                  {loading && !leads.length ? "Carregando a carteira…" : `${filteredLeads.length} ${filteredLeads.length === 1 ? "resultado" : "resultados"}`}
+                  {nextLeadOffset !== null ? ` · ${leads.length} de ${totalLeadCount} registros carregados` : ""}
+                </p>
+                {hasActiveFilters ? <CrmButton type="button" tone="subtle" onClick={clearFilters}>Limpar filtros</CrmButton> : null}
+              </div>
+              <div className={styles.searchField}>
+                <Search size={16} aria-hidden="true" />
+                <CrmInput value={search} onChange={event => setSearch(event.target.value)} aria-label="Buscar clientes" placeholder="Buscar cliente" />
+              </div>
+              <CrmButton type="button" aria-expanded={filtersOpen} aria-controls="crm-more-filters" className={filterCount ? styles.filterActive : undefined} onClick={() => setFiltersOpen(open => !open)}>
+                <SlidersHorizontal size={15} aria-hidden="true" /> Filtros{filterCount ? ` (${filterCount})` : ""}
+              </CrmButton>
+              <details className={styles.workspaceOptions}>
+                <summary aria-label="Mais ações da carteira" title="Mais ações da carteira"><Ellipsis size={18} aria-hidden="true" /></summary>
+                <div className={styles.workspaceMenu}>
+                  {canOperate && view === "list" && !choosingContacts ? (
+                    <CrmButton type="button" onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); setSelectionMode(true); }}>
+                      <UsersRound size={15} aria-hidden="true" /> Selecionar clientes
+                    </CrmButton>
+                  ) : null}
+                  {view === "pipeline" && canManagePipeline && stages.length > 0 && pipelineCoverage?.tenantId === tenant?.tenantId && stageEditorTenant !== tenant?.tenantId ? (
+                    <CrmButton type="button" disabled={loading} onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); setStageEditorTenant(tenant?.tenantId ?? null); }}>
+                      <Pencil size={15} aria-hidden="true" /> Editar etapas
+                    </CrmButton>
+                  ) : null}
+                  <CrmButton type="button" disabled={loading} onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); load(); }}>
+                    <RefreshCw size={15} aria-hidden="true" /> Atualizar clientes
+                  </CrmButton>
+                </div>
+              </details>
+            </div>
+            <div className={styles.quickFilters} hidden={!filtersOpen} aria-label="Filtros rápidos" role="group">
               {([
                 ["today", "Entraram hoje", prioritySummary.today],
-                ["needs_response", "Precisam resposta", prioritySummary.needsResponse],
+                ["needs_response", "Precisam de resposta", prioritySummary.needsResponse],
                 ["hot", "Quentes", prioritySummary.hot],
                 ["proposal", "Em proposta", prioritySummary.proposal],
                 ["no_owner", "Sem responsável", prioritySummary.noOwner],
-              ] as const).map(([id, label, count]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={focusFilter === id}
-                  onClick={() => setFocusFilter((current) => current === id ? "all" : id)}
-                  className={`inline-flex min-h-9 items-center gap-2 rounded-full border px-3 text-xs font-semibold ${focusFilter === id ? "border-[var(--cliente-primary)] bg-[var(--cliente-primary-soft)] text-[var(--cliente-primary)]" : "border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-panel-soft)]"}`}
-                >
-                  {label}{count !== null ? <span className="tabular-nums">{count}</span> : null}
+              ] as const).filter(([id]) => id !== "needs_response" || hasModule("inbox")).map(([id, label, count]) => (
+                <button key={id} type="button" aria-pressed={focusFilter === id}
+                  onClick={() => setFocusFilter(current => current === id ? "all" : id)}>
+                  {label}{count === null ? null : <span className={styles.filterNumber}>{count}</span>}
                 </button>
               ))}
             </div>
             {focusFilter === "needs_response" && prioritySummary.needsResponse === null ? (
-              <p role="status" className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">
-                Algumas conversas estão indisponíveis neste filtro. Atualize o CRM para tentar carregar o resumo.
-              </p>
+              <p role="status" className="text-xs text-[var(--cliente-card-text-muted)]">Algumas conversas estão indisponíveis neste filtro. Atualize para conferi-las.</p>
             ) : null}
-            <div className="mt-3 flex flex-wrap gap-2">
-              <div className="relative min-w-[min(100%,16rem)] flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cliente-card-text-muted)]" />
-                <CrmInput value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Buscar clientes" placeholder="Buscar contato, empresa ou telefone" className="w-full pl-9" />
+            <div id="crm-more-filters" hidden={!filtersOpen}>
+              <div className={styles.moreFilters}>
+                <label className={view === "pipeline" ? styles.desktopStageFilter : undefined}><span>Etapa</span>
+                  <CrmSelect value={stageFilter} onChange={event => setStageFilter(event.target.value)}>
+                    <option value="all">Todas as etapas</option>
+                    {stageOptions.map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+                  </CrmSelect>
+                </label>
+                <label><span>Temperatura</span>
+                  <CrmSelect value={heatFilter} onChange={event => setHeatFilter(event.target.value)}>
+                    <option value="all">Todas</option>
+                    {heatOptions.map(heat => <option key={heat} value={heat}>{heat}</option>)}
+                  </CrmSelect>
+                </label>
+                <label><span>Responsável</span>
+                  <CrmSelect value={ownerFilter} onChange={event => setOwnerFilter(event.target.value)}>
+                    <option value="all">Todos</option>
+                    {availableOwners.map(owner => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
+                  </CrmSelect>
+                </label>
+                <label><span>Origem</span>
+                  <CrmSelect value={channelFilter} onChange={event => setChannelFilter(event.target.value)}>
+                    <option value="all">Todas</option>
+                    {availableChannels.map(channel => <option key={channel} value={channel}>{formatChannel(channel)}</option>)}
+                  </CrmSelect>
+                </label>
               </div>
-              <CrmSelect aria-label="Etapa" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={stageFilter} onChange={(event) => setStageFilter(event.target.value)}>
-                <option value="all">Todas etapas</option>
-                {stageOptions.map((stage) => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
-              </CrmSelect>
-              <CrmSelect aria-label="Temperatura" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={heatFilter} onChange={(event) => setHeatFilter(event.target.value)}>
-                <option value="all">Temperatura</option>
-                {heatOptions.map((heat) => <option key={heat} value={heat}>{heat}</option>)}
-              </CrmSelect>
-              <CrmSelect aria-label="Responsável" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}>
-                <option value="all">Todos vendedores</option>
-                {availableOwners.map((owner) => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
-              </CrmSelect>
-              <CrmSelect aria-label="Canal de origem" className="min-w-0 max-w-[calc(50%-0.25rem)] flex-auto sm:max-w-none sm:flex-none" value={channelFilter} onChange={(event) => setChannelFilter(event.target.value)}>
-                <option value="all">Todas origens</option>
-                {availableChannels.map((channel) => <option key={channel} value={channel}>{formatChannel(channel)}</option>)}
-              </CrmSelect>
             </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {hasActiveFilters ? (
-                <button
-                  type="button"
-                  onClick={clearFilters}
-                  className="rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)]"
-                >
-                  Limpar filtros
-                </button>
-              ) : null}
+            {view === "pipeline" && phoneStage ? (
+              <label className={styles.phoneStage}><span>Etapa exibida</span>
+                <CrmSelect value={phoneStage} onChange={event => setStageFilter(event.target.value)}>
+                  {stageOptions.map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+                </CrmSelect>
+              </label>
+            ) : null}
+          </div>
+          {choosingContacts ? (
+            <div className={styles.bulkActions}>
+              <p role="status">{selectedLeadIds.length} {selectedLeadIds.length === 1 ? "selecionado" : "selecionados"}{selectedOutsideFilters > 0 ? ` · ${selectedOutsideFilters} fora dos filtros atuais` : ""}</p>
+              <CrmButton type="button" onClick={() => { setSelectedLeadIds([]); setSelectionMode(false); }}>Encerrar seleção</CrmButton>
+              <CrmButton type="button" disabled={filteredLeads.length === 0} onClick={toggleAllVisibleLeads}>
+                {filteredLeads.length > 0 && filteredLeads.every(lead => selectedLeadIds.includes(lead.id)) ? "Desmarcar visíveis" : `Selecionar os ${filteredLeads.length} visíveis`}
+              </CrmButton>
               {assignmentTools}
+              {assignmentOverLimit ? <p role="status">{assignmentLimitMessage}</p> : null}
               {canOperate && selectedLeadIds.length ? (
                 <button
                   type="button"
@@ -1865,104 +1907,42 @@ export default function ClienteCrmPage() {
                   Mover para lixeira ({selectedLeadIds.length})
                 </button>
               ) : null}
-              {canManageAssignments ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void distributeLeads("balanced")}
-                    disabled={distributingLeads || assignmentOverLimit || !assignmentLeadIds.length}
-                    className={`${selectedLeadIds.length ? "" : "sm:ml-auto"} inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55`}
-                  >
-                    {distributingLeads ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shuffle className="h-4 w-4" />}
-                    {selectedLeadIds.length ? `Equilibrar ${selectedLeadIds.length}` : `Distribuir igualmente ${visibleUnassignedLeadIds.length} sem responsavel`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void distributeLeads("random")}
-                    disabled={distributingLeads || assignmentOverLimit || !assignmentLeadIds.length}
-                    className="inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
-                    title="Distribui aleatoriamente apenas entre vendedores disponiveis e com capacidade"
-                  >
-                    <Shuffle className="h-4 w-4" />
-                    Aleatorio
-                  </button>
-                  {assignmentOverLimit ? <p role="status" className="basis-full text-xs text-[var(--cliente-card-text-soft)]">{assignmentLimitMessage}</p> : null}
-                </>
-              ) : null}
+
             </div>
-          </div>
+          ) : null}
 
           {view === "list" ? (
             <div>
-              <div className="hidden border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-5 py-3 text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)] @4xl:grid @4xl:grid-cols-[24px_minmax(0,2fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)]">
-                <input
-                  type="checkbox"
-                  aria-label="Selecionar contatos visiveis"
-                  checked={filteredLeads.length > 0 && filteredLeads.every((lead) => selectedLeadIds.includes(lead.id))}
-                  onChange={toggleAllVisibleLeads}
-                  className="h-4 w-4 accent-[var(--cliente-primary)]"
-                />
-                <span>Contato</span>
-                <span>Etapa</span>
-                <span>Temperatura</span>
-                <span>Origem</span>
-                <span>Valor</span>
-                <span>Responsavel</span>
+              <div className={styles.tableHead} data-selecting={choosingContacts} aria-hidden="true">
+                <span>Contato e oportunidade</span><span>Próximo passo</span><span>Etapa</span><span>Valor</span><span>Responsável</span>
               </div>
-              <div className="divide-y divide-[var(--cliente-border)]">
-              {loading ? <div className="p-5"><CrmEmpty title="Carregando clientes" /></div> : null}
-              {!loading && filteredLeads.length === 0 ? <div className="p-5"><CrmEmpty title={nextLeadOffset !== null ? "Nenhum contato entre os clientes carregados" : "Nenhum contato encontrado"} description={nextLeadOffset !== null ? "Use Carregar mais clientes abaixo para ampliar a busca." : undefined} /></div> : null}
+              {loading && !leads.length ? <div className="p-4"><CrmEmpty title="Carregando clientes" /></div> : null}
+              {!loading && !filteredLeads.length ? (
+                <div className="p-4"><CrmEmpty title={nextLeadOffset !== null ? "Nenhum resultado nos registros carregados" : "Nenhum resultado encontrado"}
+                  description={nextLeadOffset !== null ? "Carregue mais registros para ampliar a busca." : hasActiveFilters ? "Limpe os filtros ou tente outra busca." : undefined} /></div>
+              ) : null}
               {filteredLeads.map((lead) => {
-                const stage = normalizeStage(lead);
+                const active = (showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id;
+                const action = hasModule("inbox") && leadNeedsResponse(lead) ? "Responder cliente"
+                  : lead.salesJourney?.actionLabel || lead.aiNextAction || lead.qualification?.nextAction;
                 return (
-                  <div
-                    key={lead.id}
-                    onClick={() => selectLead(lead.id)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(event) => {
-                      if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
-                        event.preventDefault();
-                        selectLead(lead.id);
-                      }
-                    }}
-                    className={`flex w-full cursor-pointer items-start gap-3 px-5 py-4 text-left transition hover:bg-[var(--cliente-surface-muted)] focus-visible:relative focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--cliente-primary)] @4xl:grid @4xl:grid-cols-[24px_minmax(0,2fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)] @4xl:items-center @4xl:gap-4 ${(showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id ? "bg-[var(--cliente-primary-soft)] shadow-[inset_4px_0_0_var(--cliente-primary)]" : ""}`}
-                  >
-                    <input
-                      type="checkbox"
-                      aria-label={`Selecionar ${lead.nome || "contato"}${lead.opportunityTitle ? ` · ${lead.opportunityTitle}` : ""}`}
-                      checked={selectedLeadIds.includes(lead.id)}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={() => toggleLeadSelection(lead.id)}
-                      className="mt-2 h-4 w-4 shrink-0 accent-[var(--cliente-primary)] @4xl:mt-0"
-                    />
-                    <div className="min-w-0 flex-1 @4xl:contents">
-                      <div className="min-w-0">
-                        <CrmAvatar
-                          name={lead.nome}
-                          subtitle={[lead.opportunityTitle, lead.empresa || lead.telefone || lead.email || "Sem empresa"].filter(Boolean).join(" · ")}
-                          photoUrl={leadPhotoUrl(lead)}
-                        />
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          {leadNeedsResponse(lead) ? <CrmBadge tone="orange">precisa resposta</CrmBadge> : null}
-                          {!ownerKey(lead) ? <CrmBadge tone="neutral">sem responsavel</CrmBadge> : null}
-                          {isToday(lead.createdAt) ? <CrmBadge tone="green">entrou hoje</CrmBadge> : null}
-                        </div>
-                        <p className="mt-2 line-clamp-1 text-xs text-[var(--cliente-card-text-soft)]">
-                          {lead.salesJourney?.actionLabel || formatAiAction(lead.aiNextAction || lead.qualification?.nextAction)}
-                        </p>
-                      </div>
-                      <div className="mt-2 @4xl:mt-0"><CrmBadge tone="blue">{getPipelineStageLabel(stage)}</CrmBadge></div>
-                      <div className="mt-2 @4xl:mt-0"><CrmBadge tone={heatTone(lead.heat)}>{lead.heat || "sem temp."}</CrmBadge></div>
-                      <p className="mt-2 truncate text-xs font-bold text-[var(--cliente-card-text-soft)] @4xl:mt-0">{formatChannel(leadChannel(lead))}</p>
-                      <p className="mt-2 text-sm font-black text-[var(--cliente-card-text)] @4xl:mt-0">{formatCrmMoney(lead.potentialValue)}</p>
-                      <p className="mt-1 truncate text-xs font-bold text-[var(--cliente-card-text-soft)] @4xl:mt-0">{lead.owner || "Sem responsavel"}</p>
-                    </div>
-                    <ChevronRight className="mt-3 h-5 w-5 shrink-0 text-[var(--cliente-card-text-soft)] @4xl:hidden" aria-hidden="true" />
+                  <div key={lead.id} className={styles.tableRow} data-active={active}>
+                    {choosingContacts ? <input type="checkbox" className={styles.rowCheckbox} checked={selectedLeadIds.includes(lead.id)}
+                      onChange={() => toggleLeadSelection(lead.id)} aria-label={`Selecionar ${lead.nome || "contato"}`} /> : null}
+                    <button type="button" onClick={() => selectLead(lead.id)} className={styles.rowLink} aria-current={active ? "true" : undefined}>
+                      <span className={styles.rowName}>
+                        <CrmAvatar name={lead.nome} photoUrl={leadPhotoUrl(lead)}
+                          subtitle={[lead.opportunityTitle, lead.empresa || lead.telefone || lead.email].filter(Boolean).join(" · ")} />
+                      </span>
+                      <span className={styles.rowNext} data-empty={!action}>{action ? formatAiAction(action) : "—"}</span>
+                      <span className={styles.rowStage}>{getPipelineStageLabel(normalizeStage(lead))}</span>
+                      <span className={styles.rowMeta} data-desktop="true">{formatCrmMoney(lead.potentialValue)}</span>
+                      <span className={styles.rowMeta} data-desktop="true">{lead.owner || "Sem responsável"}</span>
+                      <ChevronRight className={styles.rowArrow} size={17} aria-hidden="true" />
+                    </button>
                   </div>
                 );
               })}
-              </div>
             </div>
           ) : null}
 
@@ -1976,7 +1956,7 @@ export default function ClienteCrmPage() {
                 </div>
               ) : null}
               {loading ? <p role="status" className="px-4 pt-3 text-sm text-[var(--cliente-card-text-soft)]">Carregando oportunidades…</p> : null}
-              <div className="hidden items-center justify-end gap-1 px-4 pt-2 lg:flex">
+              <div className={`${styles.desktopBoardControls} flex items-center justify-end gap-1 px-4 pt-2`}>
                 <CrmButton type="button" aria-label="Etapas anteriores" onClick={() => boardRef.current?.scrollBy({ left: -288, behavior: "smooth" })} className="!min-h-8 !px-2 !py-1">
                   <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </CrmButton>
@@ -1984,13 +1964,14 @@ export default function ClienteCrmPage() {
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </CrmButton>
               </div>
-              <div ref={boardRef} role="region" aria-label="Colunas do funil" tabIndex={0} className="client-scrollbar overflow-x-auto overflow-y-hidden p-3 sm:p-4 lg:pt-2">
-                <div className="flex min-w-max items-start gap-3 pb-2">
+              <div ref={boardRef} role="region" aria-label="Colunas do funil" tabIndex={phoneViewport ? undefined : 0} className={`client-scrollbar ${styles.boardScroll}`}>
+                <div className={styles.boardColumns}>
                   {leadsByStage.map((column) => {
                     const definition = stages.find((stage) => stage.id === column.stage);
                     return (
                       <section
                         key={column.stage}
+                        data-phone-visible={column.stage === phoneStage}
                         onDragOver={(event) => {
                           if (!canMoveStage || savingStage || !definition || !draggedLeadId) return;
                           event.preventDefault();
@@ -2008,90 +1989,78 @@ export default function ClienteCrmPage() {
                           setDraggedLeadId(null);
                           setDropStage(null);
                           const lead = leads.find((item) => item.id === draggedLeadId);
-                          if (lead && normalizeStage(lead) !== column.stage) void updateStage(lead.id, column.stage);
+                          if (lead) requestStageUpdate(lead.id, column.stage);
                         }}
                         style={{ borderTopColor: definition?.color, borderTopWidth: 3 }}
-                        className={`flex max-h-[min(70dvh,42rem)] w-[min(276px,78vw)] shrink-0 flex-col rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] ${dropStage === column.stage ? "ring-2 ring-inset ring-[var(--cliente-primary)]" : ""}`}
+                        className={`${styles.stageColumn} ${dropStage === column.stage ? "ring-2 ring-inset ring-[var(--cliente-primary)]" : ""}`}
                       >
                         <div className="border-b border-[var(--cliente-border)] px-3 py-2.5">
                           <h3 className="text-sm font-black text-[var(--cliente-card-text)]">{getPipelineStageLabel(column.stage)}</h3>
                           {definition?.description ? <p title={definition.description} className="mt-1 line-clamp-2 text-xs text-[var(--cliente-card-text-soft)]">{definition.description}</p> : null}
                           <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{column.items.length} {column.items.length === 1 ? "oportunidade" : "oportunidades"}{column.knownValueCount ? ` · ${formatCrmMoney(column.totalValue)}` : ""}{column.unknownValueCount && column.knownValueCount ? ` · ${column.unknownValueCount} sem valor` : ""}</p>
                         </div>
-                        <div className="client-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
-                          {column.items.length === 0 ? <CrmEmpty title="Sem itens" /> : null}
-                          {column.items.map((lead) => (
-                            <div
-                              key={lead.id}
-                              className={`relative rounded-[12px] border bg-[var(--cliente-card)] p-2.5 shadow-[0_14px_28px_-24px_rgba(15,23,42,0.18)] transition hover:border-[var(--cliente-border-strong)] hover:shadow-[0_20px_40px_-28px_rgba(15,23,42,0.24)] ${(showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id ? "border-[var(--cliente-primary)]" : "border-[var(--cliente-border)]"}`}
-                            >
-                              {canMoveStage ? (
-                                <span
-                                  draggable={!savingStage}
-                                  onDragStart={(event) => {
-                                    event.dataTransfer.effectAllowed = "move";
-                                    event.dataTransfer.setData("text/plain", lead.id);
-                                    setDraggedLeadId(lead.id);
-                                  }}
-                                  onDragEnd={() => { setDraggedLeadId(null); setDropStage(null); }}
-                                  title="Arrastar para outra etapa"
-                                  className="absolute right-1.5 top-1.5 inline-flex cursor-grab p-1 text-[var(--cliente-card-text-muted)] active:cursor-grabbing"
-                                >
-                                  <GripVertical className="h-4 w-4" aria-hidden="true" />
-                                </span>
-                              ) : null}
-                              <button type="button" onClick={() => selectLead(lead.id)} className={`w-full text-left ${canMoveStage ? "pr-5" : ""}`}>
-                                <CrmAvatar
-                                  name={lead.nome}
-                                  subtitle={[lead.opportunityTitle, lead.empresa || lead.telefone || lead.email || "Sem empresa"].filter(Boolean).join(" · ")}
-                                  photoUrl={leadPhotoUrl(lead)}
-                                  size="sm"
-                                />
-                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                  {leadChannel(lead) !== "nao_registrado" ? (
-                                    <span className="inline-flex items-center gap-1 text-xs text-[var(--cliente-card-text-soft)]">
-                                      <BrandIcon id={leadChannel(lead)} size="sm" className="!h-5 !w-5 !rounded-full" />
-                                      {formatChannel(leadChannel(lead))}
-                                    </span>
-                                  ) : null}
-                                  {typeof lead.potentialValue === "number" ? <CrmBadge>{formatCrmMoney(lead.potentialValue)}</CrmBadge> : null}
-                                  {lead.heat ? <CrmBadge tone={heatTone(lead.heat)}>{lead.heat}</CrmBadge> : null}
-                                  {leadNeedsResponse(lead) ? <CrmBadge tone="orange">responder</CrmBadge> : null}
-                                  {pipelineCoverage?.tenantId === tenant?.tenantId && pipelineCoverage?.overdue.has(lead.id) ? <CrmBadge tone="orange">prazo vencido</CrmBadge> : null}
-                                  {!ownerKey(lead) ? <CrmBadge tone="neutral">sem dono</CrmBadge> : null}
-                                </div>
-                                {lead.salesJourney?.actionLabel || lead.aiNextAction || lead.qualification?.nextAction ? (
-                                  <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
-                                    {lead.salesJourney?.actionLabel || formatAiAction(lead.aiNextAction || lead.qualification?.nextAction)}
-                                  </p>
+                        <div className={`client-scrollbar ${styles.stageCards}`}>
+                          {!loading && column.items.length === 0 ? <CrmEmpty title="Nenhum resultado nesta etapa" /> : null}
+                          {column.items.map(lead => {
+                            const active = (showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id;
+                            const action = hasModule("inbox") && leadNeedsResponse(lead) ? "Responder cliente"
+                              : pipelineCoverage?.tenantId === tenant?.tenantId && pipelineCoverage?.overdue.has(lead.id) ? "Revisar prazo vencido"
+                                : lead.salesJourney?.actionLabel || lead.aiNextAction || lead.qualification?.nextAction;
+
+                            return (
+                              <div key={lead.id} className={styles.boardCard} data-active={active}>
+                                {canMoveStage ? (
+                                  <span
+                                    draggable={!savingStage}
+                                    onDragStart={(event) => {
+                                      event.dataTransfer.effectAllowed = "move";
+                                      event.dataTransfer.setData("text/plain", lead.id);
+                                      setDraggedLeadId(lead.id);
+                                    }}
+                                    onDragEnd={() => { setDraggedLeadId(null); setDropStage(null); }}
+                                    title="Arrastar para outra etapa"
+                                    className={styles.desktopDrag}
+                                  >
+                                    <GripVertical size={16} aria-hidden="true" />
+                                  </span>
                                 ) : null}
-                              </button>
-                              <CrmSelect
-                                value={column.stage}
-                                onChange={(event) => updateStage(lead.id, event.target.value)}
-                                disabled={!canMoveStage || savingStage}
-                                aria-label={`Etapa de ${lead.nome || "contato"}`}
-                                className="mt-2 h-10 w-full text-xs"
-                              >
-                                {stageOptions.map((stage) => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
-                              </CrmSelect>
-                              <div className="mt-2 grid grid-cols-2 gap-1.5">
-                                <Link
-                                  href={leadDestination("inbox", lead.id)}
-                                  className="inline-flex min-h-9 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
-                                >
-                                  {lead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Conversa"}
-                                </Link>
-                                <button
-                                  type="button"
-                                  onClick={() => selectLead(lead.id)}
-                                  className="inline-flex min-h-9 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
-                                >
-                                  Detalhes
+                                <button type="button" aria-current={active ? "true" : undefined} onClick={() => selectLead(lead.id)}
+                                  className={styles.boardLead} data-draggable={canMoveStage}>
+                                  <CrmAvatar name={lead.nome} subtitle={lead.opportunityTitle || lead.empresa || lead.telefone || lead.email}
+                                    photoUrl={leadPhotoUrl(lead)} size="sm" />
+                                  {action ? <span className={styles.boardNext}>{formatAiAction(action)}</span> : null}
                                 </button>
+                                {typeof lead.potentialValue === "number" || canMoveStage || hasModule("inbox") ? (
+                                  <div className={styles.boardFooter}>
+                                    <span className={styles.boardValue}>{typeof lead.potentialValue === "number" ? formatCrmMoney(lead.potentialValue) : null}</span>
+                                    {canMoveStage || hasModule("inbox") ? (
+                                      <details className={styles.boardActions}>
+                                        <summary aria-label={`Ações de ${lead.nome || "contato"}`} title="Ações da oportunidade">
+                                          <Ellipsis size={17} aria-hidden="true" />
+                                        </summary>
+                                        <div className={styles.boardMenu}>
+                                          {canMoveStage ? (
+                                            <label>
+                                              Mover para outra etapa
+                                              <CrmSelect value={column.stage} onChange={event => requestStageUpdate(lead.id, event.target.value)} disabled={savingStage}
+                                                aria-label={`Mover ${lead.nome || "contato"} para outra etapa`}>
+                                                {stageOptions.map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+                                              </CrmSelect>
+                                            </label>
+                                          ) : null}
+                                          {hasModule("inbox") ? (
+                                            <Link className={styles.boardConversation} href={leadDestination("inbox", lead.id)}>
+                                              {lead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Abrir conversa"}
+                                            </Link>
+                                          ) : null}
+                                        </div>
+                                      </details>
+                                    ) : null}
+                                  </div>
+                                ) : null}
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </section>
                     );
@@ -2698,6 +2667,98 @@ export default function ClienteCrmPage() {
           </CrmPanel>
         </aside> : null}
       </section>
+
+      <details className={styles.secondaryPanel}>
+        <summary><ChevronDown size={15} aria-hidden="true" /> Resumo e gestão da carteira</summary>
+        <div className={styles.secondaryBody}>
+          <div className="grid grid-cols-2 gap-2">
+            <CrmMetric label="Registros nesta visão" value={String(summary.total)} detail={nextLeadOffset !== null ? `${leads.length} de ${totalLeadCount} carregados` : `${totalLeadCount} na carteira`} icon={UsersRound} tone="blue" />
+            <CrmMetric label="Valor nesta visão" value={summary.knownValueCount ? formatCrmMoney(summary.totalValue) : "Não informado"} detail={`${summary.knownValueCount} com valor · ${summary.unknownValueCount} sem valor`} icon={DollarSign} tone="green" />
+          </div>
+        {canManageAssignments ? (
+          <section className="mt-3 border-t border-[var(--cliente-border)] pt-3">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <p className="text-xs font-black uppercase tracking-wide text-[var(--cliente-card-text-soft)]">Equipe agora</p>
+                <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
+                  {sellerOptions.filter((seller) => seller.presence === "online").length} online de {sellerOptions.length} vendedor(es)
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {sellerOptions.length ? sellerOptions.map((seller) => (
+                  <button
+                    key={seller.id}
+                    type="button"
+                    onClick={() => setOwnerFilter(seller.id)}
+                    title={`Filtrar carteira de ${seller.name}`}
+                    className="inline-flex items-center gap-2 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-primary)]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-2.5 w-2.5 rounded-full ${seller.presence === "online" ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.14)]" : seller.presence === "away" ? "bg-amber-400" : "bg-slate-300"}`}
+                    />
+                    {seller.name}
+                    <span className="font-medium text-[var(--cliente-card-text-muted)]">{presenceLabel(seller.presence)}</span>
+                  </button>
+                )) : <span className="text-xs text-[var(--cliente-card-text-muted)]">Nenhum vendedor ativo cadastrado.</span>}
+              </div>
+            </div>
+          </section>
+        ) : null}
+          {canManageAssignments && !selectedLeadIds.length && visibleUnassignedLeadIds.length > 0 ? (
+            <details className={`${styles.secondaryPanel} mt-3`}>
+              <summary><ChevronDown size={14} aria-hidden="true" /> Distribuição de clientes sem responsável</summary>
+              <div className={`${styles.secondaryBody} ${styles.rowActions}`}>
+              {canManageAssignments ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void distributeLeads("balanced")}
+                    disabled={distributingLeads || assignmentOverLimit || !assignmentLeadIds.length}
+                    className={`${selectedLeadIds.length ? "" : "sm:ml-auto"} inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55`}
+                  >
+                    {distributingLeads ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shuffle className="h-4 w-4" />}
+                    {selectedLeadIds.length ? `Equilibrar ${selectedLeadIds.length}` : `Distribuir igualmente ${visibleUnassignedLeadIds.length} sem responsável`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void distributeLeads("random")}
+                    disabled={distributingLeads || assignmentOverLimit || !assignmentLeadIds.length}
+                    className="inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-black text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
+                    title="Distribui entre vendedores disponíveis e com capacidade"
+                  >
+                    <Shuffle className="h-4 w-4" />
+                    Distribuir aleatoriamente
+                  </button>
+                  {assignmentOverLimit ? <p role="status" className="basis-full text-xs text-[var(--cliente-card-text-soft)]">{assignmentLimitMessage}</p> : null}
+                </>
+              ) : null}
+
+              </div>
+            </details>
+          ) : null}
+          <nav className={`${styles.rowActions} mt-2`} aria-label="Atalhos da carteira">
+            <CrmLinkButton href={commercialHref("proposals", { tenantId: tenant?.tenantId })}>Propostas</CrmLinkButton>
+            <CrmLinkButton href={commercialHref("agenda", { tenantId: tenant?.tenantId })}>Agenda</CrmLinkButton>
+            {hasModule("inbox") ? <CrmLinkButton href={commercialHref("inbox", { tenantId: tenant?.tenantId })}>Conversas</CrmLinkButton> : null}
+          </nav>
+        </div>
+      </details>
+
+      <dialog ref={stageDialog} className={styles.confirmDialog} aria-labelledby="crm-stage-dialog-title" aria-describedby="crm-stage-dialog-description"
+        onKeyDown={event => event.stopPropagation()} onClose={() => setStageChange(null)}>
+        {stageChange ? <>
+          <h2 id="crm-stage-dialog-title">{stageChange.action}</h2>
+          <p id="crm-stage-dialog-description">{stageChange.leadName} vai de {getPipelineStageLabel(stageChange.from)} para {getPipelineStageLabel(stageChange.to)}.</p>
+          <div className={styles.rowActions}>
+            <CrmButton type="button" autoFocus onClick={() => stageDialog.current?.close()}>Cancelar</CrmButton>
+            <CrmButton type="button" tone="primary" disabled={stageChange.actor !== stageActor} onClick={() => {
+              stageDialog.current?.close();
+              void updateStage(stageChange.leadId, stageChange.to, stageChange.from);
+            }}>{stageChange.action}</CrmButton>
+          </div>
+        </> : null}
+      </dialog>
 
       <CustomerProfileDrawer
         open={creatingLead}
