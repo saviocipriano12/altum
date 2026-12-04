@@ -160,6 +160,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       referenceCollection: budgetId ? "orcamentos" : "leads",
       referenceId: budgetId || leadId,
       dedupeKey: clean(body.dedupeKey, 180) || `charge:${budgetId || leadId}:${amount}:${clean(body.dueDate, 40)}`,
+      reuseExisting: true,
       amount,
       currency: clean(body.currency, 12) || "BRL",
       payload: {

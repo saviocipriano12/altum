@@ -11,6 +11,7 @@ import { assertAssignedCommercialRecordAccess, assertLeadCommercialAccess } from
 
 type Body = {
   status?: string;
+  expectedStatus?: string;
   dataPagamento?: string | null;
   meioPagamento?: string | null;
   descricao?: string;
@@ -51,6 +52,9 @@ export async function PATCH(
     else assertAssignedCommercialRecordAccess(membership, user.uid, { assignedTo: resolveCommercialAssigneeId(current) });
 
     const body = (await req.json()) as Body;
+    if (body.expectedStatus !== undefined && body.expectedStatus !== clean(current.status, 50)) {
+      return NextResponse.json({ error: "O lançamento mudou. Confira a situação atual antes de alterar.", code: "FINANCE_MUTATION_CONFLICT" }, { status: 409 });
+    }
     const patch: Record<string, unknown> = {
       updatedAt: FieldValue.serverTimestamp(),
       updatedBy: user.uid,

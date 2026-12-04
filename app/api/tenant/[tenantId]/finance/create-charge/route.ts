@@ -39,12 +39,17 @@ function clean(value: unknown, max = 240) {
 
 async function findAsaasChargeByExternalReference(externalReference: string) {
   const response = await fetch(
-    `${ASAAS_API_URL}/payments?externalReference=${encodeURIComponent(externalReference)}&limit=1`,
+    `${ASAAS_API_URL}/payments?externalReference=${encodeURIComponent(externalReference)}&limit=2`,
     { headers: { access_token: ASAAS_API_KEY as string } }
   );
-  if (!response.ok) return null;
+  if (!response.ok) throw new Error("charge_reference_lookup_unavailable");
   const payload = await response.json() as { data?: Array<Record<string, unknown>> };
-  return payload.data?.[0] || null;
+  if (!Array.isArray(payload.data) || payload.data.length > 1) throw new Error("charge_reference_lookup_uncertain");
+  const charge = payload.data[0];
+  if (charge && (charge.externalReference !== externalReference || !clean(charge.id, 180))) {
+    throw new Error("charge_reference_lookup_uncertain");
+  }
+  return charge || null;
 }
 
 function sameMoney(left: unknown, right: unknown) {
@@ -181,8 +186,7 @@ export async function POST(
         reused: true,
       });
     }
-    if (!["approved", "execution_failed"].includes(actionStatus) &&
-        !(budgetId && chargeExecutionExpired(action))) {
+    if (!["approved", "execution_failed"].includes(actionStatus) && !chargeExecutionExpired(action)) {
       return NextResponse.json({ error: actionStatus === "executing" ? "A cobranca ja esta sendo processada." : "A cobranca ainda nao foi aprovada." }, { status: 409 });
     }
 
@@ -261,9 +265,6 @@ export async function POST(
             externalReference, updatedAt: FieldValue.serverTimestamp() });
         }
       }
-      if (expiredExecution && !useCanonicalFinance) {
-        throw new TenantAccessError("charge_action_not_ready", "Confira a cobrança pendente antes de executar novamente.");
-      }
       transaction.set(actionRef, {
         status: "executing",
         executionStartedAt: FieldValue.serverTimestamp(),
@@ -272,8 +273,7 @@ export async function POST(
         financeId: financeRef.id,
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
-      return { financeRef, useCanonicalFinance,
-        reconcileOnly: useCanonicalFinance && (freshStatus === "execution_failed" || expiredExecution) };
+      return { financeRef, useCanonicalFinance, reconcileOnly: freshStatus === "execution_failed" || expiredExecution };
     });
     const { financeRef, useCanonicalFinance, reconcileOnly } = reservation;
 
@@ -302,7 +302,7 @@ export async function POST(
         });
         chargeData = await chargeRes.json() as Record<string, unknown>;
         const errors = Array.isArray(chargeData.errors) ? chargeData.errors as Array<{ description?: string }> : [];
-        if (useCanonicalFinance && !chargeRes.ok && (chargeRes.status >= 500 ||
+        if (!chargeRes.ok && (chargeRes.status >= 500 ||
             [408, 409, 429].includes(chargeRes.status) || !errors.length)) {
           throw new Error("charge_waiting_for_provider_reconciliation");
         }
@@ -315,7 +315,7 @@ export async function POST(
       chargeData = await findAsaasChargeByExternalReference(externalReference).catch(() => null);
       if (!chargeData) {
         await actionRef.set({ status: "execution_failed", lastExecutionError: error instanceof Error ? error.message : "Retorno inconclusivo do Asaas.", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-        return NextResponse.json({ error: "O retorno do Asaas foi inconclusivo. A Altum bloqueou nova emissao ate reconciliar a referencia." }, { status: 502 });
+        return NextResponse.json({ error: "O Asaas ainda não confirmou a cobrança. Confira esta mesma emissão antes de preparar outra.", code: "charge_reconciliation_pending" }, { status: 502 });
       }
     }
 

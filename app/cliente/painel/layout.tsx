@@ -43,7 +43,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
 
   const isAssistantSurface = /^\/cliente\/painel\/(ia|automacoes|conhecimento|perguntar-altum)(\/|$)/.test(pathname);
   const isInboxSurface = /^\/cliente\/painel\/inbox(\/|$)/.test(pathname);
-  const isCustomerWorkspace = /^\/cliente\/painel\/(crm|pipeline)(\/|$)/.test(pathname);
+  const isCustomerWorkspace = /^\/cliente\/painel\/(crm|pipeline|comercial)(\/|$)/.test(pathname);
   const isFullWidthSurface = /^\/cliente\/painel\/(crm|pipeline|comercial|inbox)(\/|$)/.test(pathname);
   const clientArea = isInboxSurface ? "inbox" : isAssistantSurface ? "assistant" : "daily";
 

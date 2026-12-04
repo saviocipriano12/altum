@@ -35,6 +35,7 @@ export type RecordCommercialAgentActionInput = {
   payload?: Record<string, unknown>;
   actorVersion?: string | null;
   executed?: boolean;
+  reuseExisting?: boolean;
 };
 
 /** Prepare the review in the same transaction as a newly created draft. */
@@ -92,40 +93,43 @@ export async function recordCommercialAgentAction(input: RecordCommercialAgentAc
   const ref = adminDb.collection("commercial_agent_actions").doc(actionId([
     input.tenantId, input.leadId, input.type, input.dedupeKey,
   ]));
-  const snap = await ref.get();
-  const status: CommercialAgentActionStatus = input.executed && policy.canAutoExecute ? "executed" : "pending_approval";
-  const persistedStatus = snap.exists
-    ? (clean(snap.data()?.status, 40) || status) as CommercialAgentActionStatus
-    : status;
-  const deadlines = resolveCommercialAgentDeadlines(input.type, new Date());
-  await ref.set({
-    tenantId: clean(input.tenantId, 180),
-    leadId: clean(input.leadId, 180),
-    chatId: clean(input.chatId, 180) || null,
-    type: input.type,
-    status: persistedStatus,
-    risk: policy.risk,
-    requiresApproval: policy.requiresApproval,
-    canAutoExecute: policy.canAutoExecute,
-    externalSideEffect: policy.externalSideEffect,
-    slaMinutes: policy.slaMinutes,
-    expiryMinutes: policy.expiryMinutes,
-    dueAt: snap.exists ? snap.data()?.dueAt || deadlines.dueAt : deadlines.dueAt,
-    expiresAt: snap.exists ? snap.data()?.expiresAt || deadlines.expiresAt : deadlines.expiresAt,
-    title: clean(input.title, 180),
-    detail: clean(input.detail, 1000) || null,
-    referenceCollection: clean(input.referenceCollection, 80) || null,
-    referenceId: clean(input.referenceId, 180) || null,
-    amount: typeof input.amount === "number" ? input.amount : null,
-    currency: clean(input.currency, 12) || "BRL",
-    payload: input.payload || {},
-    dedupeKey: clean(input.dedupeKey, 180),
-    actorId: "ai_sales_agent",
-    actorName: "Agente Comercial Altum",
-    actorVersion: clean(input.actorVersion, 80) || "commercial-agent-v1",
-    executedAt: status === "executed" ? FieldValue.serverTimestamp() : null,
-    updatedAt: FieldValue.serverTimestamp(),
-    createdAt: snap.exists ? snap.data()?.createdAt || FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
-  }, { merge: true });
-  return { id: ref.id, status: persistedStatus, policy };
+  return adminDb.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const status: CommercialAgentActionStatus = input.executed && policy.canAutoExecute ? "executed" : "pending_approval";
+    const persistedStatus = snap.exists
+      ? (clean(snap.data()?.status, 40) || status) as CommercialAgentActionStatus
+      : status;
+    if (input.reuseExisting && snap.exists) return { id: ref.id, status: persistedStatus, policy };
+    const deadlines = resolveCommercialAgentDeadlines(input.type, new Date());
+    tx.set(ref, {
+      tenantId: clean(input.tenantId, 180),
+      leadId: clean(input.leadId, 180),
+      chatId: clean(input.chatId, 180) || null,
+      type: input.type,
+      status: persistedStatus,
+      risk: policy.risk,
+      requiresApproval: policy.requiresApproval,
+      canAutoExecute: policy.canAutoExecute,
+      externalSideEffect: policy.externalSideEffect,
+      slaMinutes: policy.slaMinutes,
+      expiryMinutes: policy.expiryMinutes,
+      dueAt: snap.exists ? snap.data()?.dueAt || deadlines.dueAt : deadlines.dueAt,
+      expiresAt: snap.exists ? snap.data()?.expiresAt || deadlines.expiresAt : deadlines.expiresAt,
+      title: clean(input.title, 180),
+      detail: clean(input.detail, 1000) || null,
+      referenceCollection: clean(input.referenceCollection, 80) || null,
+      referenceId: clean(input.referenceId, 180) || null,
+      amount: typeof input.amount === "number" ? input.amount : null,
+      currency: clean(input.currency, 12) || "BRL",
+      payload: input.payload || {},
+      dedupeKey: clean(input.dedupeKey, 180),
+      actorId: "ai_sales_agent",
+      actorName: "Agente Comercial Altum",
+      actorVersion: clean(input.actorVersion, 80) || "commercial-agent-v1",
+      executedAt: status === "executed" ? FieldValue.serverTimestamp() : null,
+      updatedAt: FieldValue.serverTimestamp(),
+      createdAt: snap.exists ? snap.data()?.createdAt || FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return { id: ref.id, status: persistedStatus, policy };
+  });
 }

@@ -19,6 +19,7 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
   if (pathname.startsWith("/cliente/painel/inbox")) return null;
 
   const activeFamily = resolveActiveFamily(pathname);
+  const pageLabel = isRouteMatch(pathname, "/cliente/painel/comercial") ? "Propostas e cobranças" : activeFamily.shortLabel || activeFamily.label;
   const subTabs = (activeFamily.subTabs || []).filter(
     (tab) =>
       (!tab.capability || hasCapability(tab.capability)) &&
@@ -40,7 +41,7 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
         </button>
 
         <p className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[var(--cliente-text)]">
-          {activeFamily.shortLabel || activeFamily.label}
+          {pageLabel}
         </p>
 
         <button
