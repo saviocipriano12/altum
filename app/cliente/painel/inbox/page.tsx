@@ -31,10 +31,11 @@ import { AiSuspensionDialog } from "./ai-suspension-dialog";
 import { HistoryLinkControl } from "./history-link-control";
 
 import Link from "next/link";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import NextImage from "next/image";
 import dynamic from "next/dynamic";
 import { CSSProperties, FormEvent, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { ref as storageRef, uploadBytesResumable, getMetadata } from "firebase/storage";
 import {
   AlertCircle,
@@ -2161,7 +2162,6 @@ function ConversationOpportunitySwitch({ tenantId, chatId, unlinked, onChange }:
 export default function ClienteInboxPage() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const { experienceMode, setExperienceMode } = useClienteShell();
-  const router = useRouter();
   const searchParams = useSearchParams();
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const conversationWorkspaceRef = useRef<HTMLElement | null>(null);
@@ -2226,7 +2226,6 @@ export default function ClienteInboxPage() {
   const [managedQrAvailable, setManagedQrAvailable] = useState(false);
   const [connectScope, setConnectScope] = useState("");
   const openConnectDialog = () => setConnectScope(tenant?.tenantId && tenant?.userId ? `${tenant.tenantId}:${tenant.userId}` : "");
-  const promptedChannelScope = useRef("");
   const [composerMode, setComposerMode] = useState<"message" | "note">("message");
   const [outboundChannelId, setOutboundChannelId] = useState("");
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => searchParams.get("chatId"));
@@ -2569,13 +2568,7 @@ export default function ClienteInboxPage() {
   useEffect(() => () => { channelsRequestRef.current?.abort(); }, [tenant?.tenantId, tenant?.userId]);
 
   const connectedInboxChannels = tenantChannels.filter(isInboxChannelConnected);
-  useEffect(() => {
-    if (channelsState !== "ready" || !tenant?.tenantId || !tenant.userId || connectedInboxChannels.length || channelsScope !== `${tenant.tenantId}:${tenant.userId}`) return;
-    const scope = `${tenant.tenantId}:${tenant.userId}`;
-    if (promptedChannelScope.current === scope) return;
-    promptedChannelScope.current = scope;
-    setConnectScope(scope);
-  }, [channelsState, channelsScope, connectedInboxChannels.length, tenant?.tenantId, tenant?.userId]);
+  const canConnectChannel = hasCapability("manage_channels") || hasCapability("manage_personal_channel");
 
   useEffect(() => { setComposerMode("message"); }, [selectedChatId]);
 
@@ -2982,33 +2975,39 @@ export default function ClienteInboxPage() {
   }, [aiFromQuery, assignedUserFromQuery, channelAccountFromQuery, channelFromQuery, priorityFromQuery, queueFromQuery, statusFromQuery, temperatureFromQuery]);
 
   useEffect(() => {
-    const next = new URLSearchParams();
+    if (!filtersHydrated) return;
+    const next = new URLSearchParams(window.location.search);
+    if (next.get("chatId") !== selectedChatId) {
+      for (const key of ["postSaleTaskId", "messageId", "messageGeneration", "messageRevision"]) next.delete(key);
+    }
     if (selectedChatId) next.set("chatId", selectedChatId);
-    if (postSaleTaskId) next.set("postSaleTaskId", postSaleTaskId);
-    if (leadIdFromQuery) next.set("leadId", leadIdFromQuery);
-    if (statusFilter !== "all") next.set("status", statusFilter);
-    if (priorityFilter !== "all") next.set("priority", priorityFilter);
-    if (queueFilter !== "all") next.set("queue", queueFilter);
-    if (aiFilter !== "all") next.set("ai", aiFilter);
-    if (channelFilter !== "all") next.set("channel", channelFilter);
-    if (channelInstanceFilter !== "all") next.set("channelAccount", channelInstanceFilter);
-    if (assignedUserFilter !== "all") next.set("assignedUser", assignedUserFilter);
-    if (temperatureFilter !== "all") next.set("temperature", temperatureFilter);
+    else next.delete("chatId");
+    const filters = {
+      status: statusFilter,
+      priority: priorityFilter,
+      queue: queueFilter,
+      ai: aiFilter,
+      channel: channelFilter,
+      channelAccount: channelInstanceFilter,
+      assignedUser: assignedUserFilter,
+      temperature: temperatureFilter,
+    };
+    for (const [key, value] of Object.entries(filters)) {
+      if (value === "all") next.delete(key);
+      else next.set(key, value);
+    }
     const nextQuery = next.toString();
-    const currentQuery = searchParams.toString();
-    if (nextQuery === currentQuery) return;
-    router.replace(nextQuery ? `/cliente/painel/inbox?${nextQuery}` : "/cliente/painel/inbox");
+    if (nextQuery === window.location.search.slice(1)) return;
+    const { pathname, hash } = window.location;
+    window.history.replaceState(null, "", `${pathname}${nextQuery ? `?${nextQuery}` : ""}${hash}`);
   }, [
     aiFilter,
     assignedUserFilter,
     channelFilter,
     channelInstanceFilter,
-    leadIdFromQuery,
+    filtersHydrated,
     priorityFilter,
-    postSaleTaskId,
     queueFilter,
-    router,
-    searchParams,
     selectedChatId,
     statusFilter,
     temperatureFilter,
@@ -5621,6 +5620,7 @@ export default function ClienteInboxPage() {
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
+                <div className="lg:hidden"><ClienteHelp compact /></div>
                 <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={openConnectDialog}><Plus className="h-4 w-4" /></button>
                 {selectionMode && selectedChatIds.length ? (
                   <button
@@ -5810,7 +5810,16 @@ export default function ClienteInboxPage() {
                 </div>
               ) : null}
               {channelsState === "error" ? <p role="status" className="text-xs">Não foi possível verificar os canais. <button type="button" className="underline" onClick={() => void loadTenantChannels()}>Tentar novamente</button></p> : null}
-              {channelsState === "ready" && !connectedInboxChannels.length ? <button type="button" className={styles.secondaryButton} onClick={openConnectDialog}>Conectar canal de atendimento</button> : null}
+              {channelsState === "ready" && channelsScope === `${tenant?.tenantId}:${tenant?.userId}` && !connectedInboxChannels.length ? (
+                <div className="grid gap-1.5 rounded-lg bg-[var(--cliente-panel-soft)] p-3 text-sm text-[var(--cliente-text-muted)]">
+                  <p>Nenhum canal conectado para receber novas mensagens.</p>
+                  {canConnectChannel ? (
+                    <button type="button" className={`${styles.secondaryButton} justify-self-start`} onClick={openConnectDialog}>
+                      Escolher canal
+                    </button>
+                  ) : <p className="text-xs">Peça a um administrador da empresa para conectar um canal.</p>}
+                </div>
+              ) : null}
             </div>
           </div>
           <div className="flex-1 overflow-x-hidden overflow-y-auto max-xl:pb-24">
@@ -5991,6 +6000,7 @@ export default function ClienteInboxPage() {
               </div>
 
               <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 sm:flex-wrap sm:gap-2`}>
+                <div className="xl:hidden"><ClienteHelp compact /></div>
                 {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
                 {canManageQueue && selectedChatId ? <button type="button" className={`${styles.secondaryButton} hidden sm:inline-flex`} onClick={() => setShowDetailsDrawer(true)}>Transferir</button> : null}
                 {canOperate && !activeChat?.aiState?.humanOwnerUserId ? (

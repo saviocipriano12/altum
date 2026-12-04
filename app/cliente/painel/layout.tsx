@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { ClienteBottomNav } from "@/app/cliente/painel/components/cliente-bottom-nav";
@@ -33,6 +33,8 @@ const ClienteCriticalNotifications = dynamic(
 
 function ClientAppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const openSidebar = useCallback(() => setSidebarOpen(true), []);
+  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const [enhancementsReady, setEnhancementsReady] = useState(false);
   const pathname = usePathname() || "/cliente/painel";
   const { density } = useClienteShell();
@@ -46,14 +48,13 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
   const mainPaddingClass = isInboxSurface
     ? "px-0 pb-0 pt-0 lg:px-4 lg:pb-3 lg:pt-[60px]"
     : compact
-      ? "px-3 pb-[calc(env(safe-area-inset-bottom)+5rem)] pt-[calc(env(safe-area-inset-top)+3.75rem)] sm:px-5 sm:pb-12 lg:px-6 lg:pb-8 lg:pt-[64px]"
-      : "px-3.5 pb-[calc(env(safe-area-inset-bottom)+5.25rem)] pt-[calc(env(safe-area-inset-top)+3.75rem)] sm:px-5 sm:pb-14 lg:px-7 lg:pb-10 lg:pt-[68px]";
+      ? "px-3 pb-[calc(env(safe-area-inset-bottom)+5rem)] pt-[calc(env(safe-area-inset-top)+3.75rem)] sm:px-5 lg:px-6 lg:pb-8 lg:pt-[64px]"
+      : "px-3.5 pb-[calc(env(safe-area-inset-bottom)+5.25rem)] pt-[calc(env(safe-area-inset-top)+3.75rem)] sm:px-5 lg:px-7 lg:pb-10 lg:pt-[68px]";
 
   useEffect(() => {
-    const openSidebar = () => setSidebarOpen(true);
     window.addEventListener("altum:cliente-sidebar-open", openSidebar);
     return () => window.removeEventListener("altum:cliente-sidebar-open", openSidebar);
-  }, []);
+  }, [openSidebar]);
 
   useEffect(() => {
     const schedule =
@@ -73,10 +74,11 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       data-client-area={clientArea}
       className="relative min-h-[100dvh] overflow-x-clip bg-[var(--cliente-bg)] pb-[env(safe-area-inset-bottom)] text-[var(--cliente-text)] [font-family:var(--cliente-font-family)]"
     >
-      <ClienteSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
-      <ClienteMobileTopbar onOpenMenu={() => setSidebarOpen(true)} />
+      <a href="#client-main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[80] focus:rounded-lg focus:bg-[var(--cliente-card)] focus:p-3">Pular para o conteúdo</a>
+      <ClienteSidebar isOpen={sidebarOpen} onClose={closeSidebar} />
+      <ClienteMobileTopbar onOpenMenu={openSidebar} />
       <div className="hidden lg:block">
-        <ClienteTopbar onOpenMenu={() => setSidebarOpen(true)} />
+        <ClienteTopbar />
       </div>
       <ClienteCommandPalette />
       {enhancementsReady ? (
@@ -88,7 +90,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       ) : null}
 
       <div className="relative lg:pl-[var(--cliente-sidebar-width)]">
-        <main id="client-main" className={`min-h-[100dvh] min-w-0 ${mainPaddingClass}`}>
+        <main id="client-main" tabIndex={-1} className={`min-h-[100dvh] min-w-0 ${mainPaddingClass}`}>
           <ClienteTrialBanner />
           <div
             data-tour-key="page-content"
@@ -102,7 +104,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <Suspense fallback={null}>
-        <ClienteBottomNav />
+        <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
         {enhancementsReady ? <ClienteCriticalNotifications /> : null}
       </Suspense>
     </div>

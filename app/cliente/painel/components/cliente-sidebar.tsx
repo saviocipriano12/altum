@@ -7,7 +7,7 @@ import { signOut } from "firebase/auth";
 import {
   ChevronsUpDown,
   LogOut,
-  MessageCircle,
+  UserRound,
   MoonStar,
   PanelLeftClose,
   PanelLeftOpen,
@@ -17,6 +17,7 @@ import {
   SunMedium,
   X,
 } from "lucide-react";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
@@ -31,9 +32,6 @@ type Props = {
   isOpen: boolean;
   onClose: () => void;
 };
-
-const ALTUM_SUPPORT_WHATSAPP_URL =
-  "https://wa.me/5531972545430?text=Oi%2C%20preciso%20de%20ajuda%20com%20a%20plataforma%20Altum.";
 
 export function ClienteSidebar({ isOpen, onClose }: Props) {
   const pathname = usePathname() || "/cliente/painel";
@@ -50,6 +48,8 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
 
   const [isDesktop, setIsDesktop] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const accountButton = useRef<HTMLButtonElement>(null);
   const accountRef = useRef<HTMLDivElement | null>(null);
 
   const compactMode = isDesktop && sidebarCollapsed;
@@ -67,12 +67,28 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
     if (!isOpen || isDesktop) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const previousFocus = document.activeElement;
+    sidebarRef.current?.querySelector<HTMLElement>("[data-menu-close]")?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (document.querySelector("dialog[open]")) return;
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
+      if (event.key !== "Tab" || !sidebarRef.current) return;
+      const focusable = Array.from(sidebarRef.current.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)"))
+        .filter((element) => element.offsetWidth > 0 && !element.closest("dialog:not([open])"));
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (event.shiftKey && (document.activeElement === first || !sidebarRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !sidebarRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first?.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
       window.removeEventListener("keydown", onKey);
     };
   }, [isOpen, isDesktop, onClose]);
@@ -93,7 +109,11 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
       }
     };
     const closeEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAccountOpen(false);
+      if (event.key === "Escape" && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        setAccountOpen(false);
+        accountButton.current?.focus();
+      }
     };
     document.addEventListener("mousedown", closeOutside);
     document.addEventListener("keydown", closeEscape);
@@ -138,7 +158,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
   return (
     <>
       <div
-        aria-hidden={!isOpen && !isDesktop}
+        aria-hidden="true"
         className={`fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-[2px] transition-opacity lg:hidden ${
           isOpen ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
@@ -146,6 +166,11 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
       />
 
       <aside
+        ref={sidebarRef}
+        id="cliente-sidebar"
+        role={isOpen && !isDesktop ? "dialog" : undefined}
+        aria-modal={isOpen && !isDesktop ? true : undefined}
+        aria-label="Menu da Cyprian"
         data-client-nav="sidebar"
         aria-hidden={!isOpen && !isDesktop}
         inert={!isOpen && !isDesktop ? true : undefined}
@@ -179,7 +204,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                   {workspaceName}
                 </p>
                 <p className="truncate text-[11px] leading-tight text-[var(--cliente-text-soft)]">
-                  Cyprian Workspace
+                  Cyprian
                 </p>
               </div>
             ) : null}
@@ -202,6 +227,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
             onClick={onClose}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[7px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)] lg:hidden"
             aria-label="Fechar menu"
+            data-menu-close
           >
             <X className="h-4 w-4" />
           </button>
@@ -339,11 +365,17 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
             </Link>
           ) : null}
 
+          <div className={compactMode ? "grid justify-center" : "lg:hidden"}>
+            <ClienteHelp compact={compactMode} />
+          </div>
+
           <button
+            ref={accountButton}
             type="button"
+            aria-label="Minha conta"
             onClick={() => setAccountOpen((prev) => !prev)}
             aria-expanded={accountOpen}
-            aria-haspopup="menu"
+            aria-controls={accountOpen ? "cliente-account-options" : undefined}
             title={compactMode ? `${operatorName} · Conta e preferências` : undefined}
             className={`flex w-full items-center rounded-[7px] border border-transparent text-left hover:bg-[var(--cliente-surface-hover)] ${
               compactMode ? "mx-auto h-9 w-9 justify-center" : "min-h-[38px] gap-2.5 px-2 py-1.5"
@@ -359,7 +391,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                     {operatorName}
                   </span>
                   <span className="block truncate text-[11px] leading-tight text-[var(--cliente-text-soft)]">
-                    Preferências e suporte
+                    Minha conta
                   </span>
                 </span>
                 <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--cliente-text-soft)]" />
@@ -369,7 +401,8 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
 
           {accountOpen ? (
             <div
-              role="menu"
+              id="cliente-account-options"
+              role="group"
               aria-label="Menu da conta"
               className={`absolute bottom-[calc(100%+6px)] z-50 w-[236px] rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-1.5 shadow-[var(--cliente-shadow-hard)] ${
                 compactMode ? "left-2" : "left-2 right-2 w-auto"
@@ -381,9 +414,14 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
               </div>
 
               <div className="py-1 space-y-0.5">
+                <Link href="/cliente/painel/conta"
+                  onClick={() => { setAccountOpen(false); onClose(); }}
+                  className="flex min-h-11 items-center gap-2 rounded-lg px-2.5 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]">
+                  <UserRound size={16} aria-hidden="true" /> Perfil e preferências
+                </Link>
                 <button
                   type="button"
-                  role="menuitem"
+
                   onClick={() => {
                     setAccountOpen(false);
                     onClose();
@@ -400,7 +438,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
 
                 <button
                   type="button"
-                  role="menuitem"
+
                   onClick={() => toggleTheme()}
                   className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
                 >
@@ -419,7 +457,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
 
                 <button
                   type="button"
-                  role="menuitem"
+
                   onClick={() => toggleDensity()}
                   className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
                 >
@@ -432,28 +470,12 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                   </span>
                 </button>
 
-                <a
-                  href={ALTUM_SUPPORT_WHATSAPP_URL}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  role="menuitem"
-                  onClick={() => {
-                    setAccountOpen(false);
-                    onClose();
-                  }}
-                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
-                >
-                  <span className="flex items-center gap-2">
-                    <MessageCircle className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" />
-                    Suporte no WhatsApp
-                  </span>
-                </a>
               </div>
 
               <div className="border-t border-[var(--cliente-border-subtle)] pt-1">
                 <button
                   type="button"
-                  role="menuitem"
+
                   onClick={() => void handleSignOut()}
                   className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-danger)] hover:bg-[var(--cliente-danger-soft)]"
                 >

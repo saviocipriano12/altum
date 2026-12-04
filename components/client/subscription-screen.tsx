@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { BILLING_TERMS_VERSION } from "@/lib/subscription-lifecycle";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { SubscriptionOverview, type SubscriptionInvoice, type SubscriptionActivity } from "@/components/client/subscription-overview";
 import { auth } from "@/firebaseConfig";
 import type { PlatformPlan, PlatformPlanId } from "@/lib/platform-plans";
@@ -251,20 +252,22 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
     }
   }
 
-  const banner = accessReason ? "Seu acesso operacional esta pausado. Escolha um plano ou fale com a Cyprian para continuar." : statusMessage(billing);
+  const banner = statusMessage(billing) || (accessReason ? "O acesso comercial está pausado. Confira a situação da assinatura ou abra Ajuda." : "");
 
   return (
     <main className="min-h-full rounded-[24px] bg-[var(--cliente-bg)] px-2 py-2 text-[var(--cliente-text)] sm:px-4 sm:py-4" data-tour-key="subscription-content">
       <div className="mx-auto max-w-6xl">
-        {accessReason ? <div className="mb-6 rounded-2xl border border-blue-200 bg-blue-50 p-5 text-slate-900"><h1 className="text-xl font-bold">Continue sua operacao com a Cyprian</h1><p className="mt-2 text-sm">Voce entrou na sua conta. Para voltar a atender e vender, regularize sua assinatura abaixo.</p><a href="mailto:suporte.altum@gmail.com" className="mt-3 inline-flex rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white">Falar com a Cyprian</a></div> : null}
-        <Link href="/cliente/painel" className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 hover:text-blue-700">
-          <ArrowLeft className="h-4 w-4" /> Voltar ao painel
-        </Link>
+        <div className="flex items-center justify-between gap-2">
+          <Link href="/cliente/painel" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--cliente-text-muted,#334155)] hover:underline">
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Voltar ao painel
+          </Link>
+          <ClienteHelp />
+        </div>
         <div className="mt-6 text-center">
           <span className="mx-auto inline-flex items-center gap-2 rounded-full bg-violet-100 px-3 py-1 text-xs font-black text-violet-700">
             <ShieldCheck className="h-4 w-4" /> Pagamento protegido pelo Asaas
           </span>
-          <h1 className="mt-5 text-4xl font-black tracking-tight">Sua assinatura CYPRIAN</h1>
+          <h1 className="mt-5 text-4xl font-black tracking-tight">Assinatura da Cyprian</h1>
           <p className="mx-auto mt-3 max-w-2xl text-slate-600">Escolha um plano, acompanhe o pagamento e gerencie upgrade ou cancelamento em um unico lugar.</p>
         </div>
 
@@ -290,7 +293,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
           <section className="mt-6 grid items-stretch gap-5 md:grid-cols-2 xl:grid-cols-4">
             {plans.map((plan) => {
               const current = !canSubscribe && billing?.planId === plan.id && (billing.status === "active" || billing.status === "paid" || billing.status === "past_due" || billing.status === "cancel_scheduled");
-              const upgrade = hasSubscription && (billing?.status === "active" || billing?.status === "paid") && isPlanUpgrade(billing?.planId, plan.id);
+              const upgrade = billing?.canManage && hasSubscription && (billing?.status === "active" || billing?.status === "paid") && isPlanUpgrade(billing?.planId, plan.id);
               return (
                 <article key={plan.id} className={`flex min-h-[530px] flex-col rounded-[26px] border bg-white p-6 text-slate-900 shadow-sm transition duration-200 hover:-translate-y-1 hover:shadow-lg ${current ? "border-emerald-300 ring-4 ring-emerald-100" : plan.featured ? "border-blue-300 ring-4 ring-blue-100" : "border-slate-200"}`}>
                   <div className="flex items-center justify-between gap-3">

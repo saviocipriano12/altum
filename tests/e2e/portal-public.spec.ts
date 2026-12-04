@@ -15,6 +15,24 @@ test("anonymous portal navigation cannot reveal commercial data", async ({ page 
   await expect(page.locator("body")).not.toBeEmpty();
 });
 
+test("login help opens a focused dialog and preserves the form", async ({ page }) => {
+  await page.goto("/cliente/login");
+  const email = page.getByLabel("E-mail", { exact: true });
+  await email.fill("teste@example.invalid");
+
+  const help = page.getByRole("button", { name: "Ajuda", exact: true });
+  await help.click();
+  const dialog = page.getByRole("dialog", { name: "Ajuda da Cyprian" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("link", { name: /WhatsApp/ })).toHaveAttribute("href", /Cyprian/);
+  await expect(dialog.getByRole("link", { name: /e-mail/ })).toHaveAttribute("href", /^mailto:/);
+  await expect(dialog.getByRole("button", { name: "Fechar ajuda" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(help).toBeFocused();
+  await expect(email).toHaveValue("teste@example.invalid");
+});
+
 test("the old pipeline reaches the CRM before the login guard", async ({ page, request }) => {
   const legacy = "/cliente/painel/pipeline?view=list&tenantId=qa-lab&leadId=qa-lead&tag=a&tag=b";
   const crm = "/cliente/painel/crm?tenantId=qa-lab&leadId=qa-lead&tag=a&tag=b";

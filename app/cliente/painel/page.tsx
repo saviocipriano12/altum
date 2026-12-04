@@ -30,10 +30,6 @@ import {
 } from "@/app/cliente/painel/components/ui";
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 
-type DashboardData = {
-  error?: string;
-};
-
 type LeadItem = {
   id: string;
   nome?: string;
@@ -306,7 +302,7 @@ function lastLeadActivity(lead: LeadItem) {
 }
 
 async function readJson<T>(url: string) {
-  const response = await authedFetch(url);
+  const response = await authedFetch(url, { signal: AbortSignal.timeout(20_000) });
   const payload = (await response.json()) as T;
   return { ok: response.ok, payload };
 }
@@ -324,7 +320,6 @@ export default function ClientePainelOverviewPage() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [unavailableSections, setUnavailableSections] = useState<string[]>([]);
   const [workTab, setWorkTab] = useState<string>("conversas");
 
@@ -346,33 +341,22 @@ export default function ClientePainelOverviewPage() {
         setRefreshing(true);
       } else {
         setLoading(true);
-        setError(null);
       }
 
       const results = await Promise.allSettled([
-        canViewTeam
-          ? readJson<DashboardData>(
-              `/api/client-portal/dashboard?tenantId=${encodeURIComponent(tenantId)}`
-            )
-          : Promise.resolve({ ok: true, payload: {} as DashboardData }),
         readJson<{ items?: ChatItem[] }>(`/api/tenant/${tenantId}/chats`),
         readJson<FollowUpsResponse>(`/api/tenant/${tenantId}/follow-ups`),
         readJson<{ items?: AppointmentItem[] }>(`/api/tenant/${tenantId}/appointments`),
         readJson<{ items?: LeadItem[]; error?: string }>(`/api/tenant/${tenantId}/leads`),
         readJson<MetricsSummaryPayload>(`/api/tenant/${tenantId}/metrics-summary`),
-        canEditLeads
-          ? readJson<ProactiveResponse>(`/api/tenant/${tenantId}/ai-proactive`)
-          : Promise.resolve({ ok: true, payload: {} as ProactiveResponse }),
       ]);
 
       const [
-        dashboardResult,
         chatsResult,
         followUpsResult,
         appointmentsResult,
         leadsResult,
         metricsResult,
-        proactiveResult,
       ] = results;
 
       setUnavailableSections(
@@ -382,7 +366,6 @@ export default function ClientePainelOverviewPage() {
           ["Agenda", appointmentsResult],
           ["Clientes", leadsResult],
           ["Indicadores", metricsResult],
-          ["Prioridades da IA", proactiveResult],
         ]
           .filter(([, result]) => {
             const item = result as PromiseSettledResult<{ ok: boolean }>;
@@ -390,14 +373,6 @@ export default function ClientePainelOverviewPage() {
           })
           .map(([label]) => String(label))
       );
-
-      if ((dashboardResult.status !== "fulfilled" || !dashboardResult.value.ok) && !silent) {
-        setError(
-          dashboardResult.status === "fulfilled" && "error" in dashboardResult.value.payload
-            ? dashboardResult.value.payload.error || "Falha ao carregar o início."
-            : "Falha ao carregar o início."
-        );
-      }
 
       if (chatsResult.status === "fulfilled" && chatsResult.value.ok) {
         setChats(chatsResult.value.payload.items || []);
@@ -414,13 +389,17 @@ export default function ClientePainelOverviewPage() {
       if (metricsResult.status === "fulfilled" && metricsResult.value.ok) {
         setMetricsSummary(metricsResult.value.payload || {});
       }
-      if (proactiveResult.status === "fulfilled" && proactiveResult.value.ok) {
-        setProactive(proactiveResult.value.payload || {});
-      }
-
       setSnapshotAt(Date.now());
       setLoading(false);
       setRefreshing(false);
+
+      if (canEditLeads) {
+        void readJson<ProactiveResponse>(`/api/tenant/${tenantId}/ai-proactive`)
+          .then((result) => {
+            if (result.ok) setProactive(result.payload || {});
+          })
+          .catch(() => undefined);
+      }
 
       if (canConfigure) {
         void Promise.allSettled([
@@ -436,7 +415,7 @@ export default function ClientePainelOverviewPage() {
         });
       }
     },
-    [tenantId, canViewTeam, canConfigure, canEditLeads]
+    [tenantId, canConfigure, canEditLeads]
   );
 
   useAdaptivePolling({
@@ -779,6 +758,7 @@ export default function ClientePainelOverviewPage() {
   if (loading) {
     return (
       <div className="space-y-4" data-v4-clean>
+        <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Carregando sua rotina comercial…</p>
         <div className="h-12 animate-pulse rounded-[10px] bg-[var(--cliente-surface-muted)]" />
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[1, 2, 3, 4, 5].map((i) => (
@@ -793,23 +773,6 @@ export default function ClientePainelOverviewPage() {
     );
   }
 
-  if (error) {
-    return (
-      <PanelCard tone="danger" className="p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Não foi possível carregar a visão inicial</p>
-            <p className="mt-0.5 text-xs text-[var(--cliente-card-text-soft)]">{error}</p>
-          </div>
-          <ClientActionButton tone="danger" onClick={() => void loadOverview()}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            Tentar novamente
-          </ClientActionButton>
-        </div>
-      </PanelCard>
-    );
-  }
-
   return (
     <div data-v4-clean className="space-y-4 pb-8">
       <PageHeader
@@ -819,8 +782,8 @@ export default function ClientePainelOverviewPage() {
         }`}
         badge={
           <StateBadge
-            label={criticalCount > 0 ? `${criticalCount} atenção` : "Operação em dia"}
-            tone={criticalCount > 0 ? "warning" : "success"}
+            label={unavailableSections.length ? "Dados parciais" : criticalCount > 0 ? `${criticalCount} pendência${criticalCount === 1 ? "" : "s"}` : "Operação em dia"}
+            tone={criticalCount > 0 || unavailableSections.length ? "warning" : "success"}
           />
         }
         actions={
@@ -842,14 +805,14 @@ export default function ClientePainelOverviewPage() {
                 Perguntar à Cyprian
               </Link>
             ) : null}
-            <Link
+            {hasModule("inbox") && <Link
               href="/cliente/painel/inbox"
               data-v4-solid
               className="inline-flex min-h-9 max-sm:min-h-11 items-center gap-1.5 rounded-[8px] bg-[var(--cliente-primary)] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--cliente-primary-hover)]"
             >
               <MessageSquare className="h-3.5 w-3.5" />
               Abrir conversas
-            </Link>
+            </Link>}
           </>
         }
       />
@@ -871,94 +834,92 @@ export default function ClientePainelOverviewPage() {
         </div>
       ) : null}
 
-      {/* Unified KPI Strip */}
+      <PanelCard className="overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--cliente-border)] px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-[13.5px] font-semibold text-[var(--cliente-text)]">
+              Precisa de atenção
+            </h2>
+            <StateBadge
+              label={String(priorityActions.length)}
+              tone={priorityActions.length ? "warning" : "success"}
+            />
+          </div>
+          {hasModule("inbox") && (
+            <Link href="/cliente/painel/inbox" className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--cliente-primary)] hover:underline">
+              Abrir fila de conversas
+            </Link>
+          )}
+        </div>
+
+        {priorityActions.length ? (
+          <div className="divide-y divide-[var(--cliente-border-subtle)]">
+            {priorityActions.map((item) => (
+              <Link
+                key={item.id}
+                href={item.href}
+                className="group flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
+              >
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <AlertCircle
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      item.tone === "danger"
+                        ? "text-[var(--cliente-danger)]"
+                        : item.tone === "warning"
+                          ? "text-[var(--cliente-warning)]"
+                          : item.tone === "ai"
+                            ? "text-[var(--cliente-ai)]"
+                            : "text-[var(--cliente-primary)]"
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <p className="break-words text-[13px] font-medium text-[var(--cliente-text)]">
+                      {item.title}
+                    </p>
+                    <p className="break-words text-xs text-[var(--cliente-text-soft)]">
+                      {item.detail}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <StateBadge label={item.badge} tone={item.tone} />
+                  <ArrowRight className="h-3.5 w-3.5 text-[var(--cliente-text-soft)] transition group-hover:translate-x-0.5 group-hover:text-[var(--cliente-text)]" />
+                </div>
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-3 px-4 py-5">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="h-4 w-4 text-[var(--cliente-success)]" />
+              <div>
+                <p className="text-[13px] font-medium text-[var(--cliente-text)]">
+                  {unavailableSections.length ? "Sem pendências nos dados disponíveis" : "Nenhuma pendência crítica agora"}
+                </p>
+                <p className="text-xs text-[var(--cliente-text-soft)]">
+                  {unavailableSections.length ? "Atualize a página para conferir as outras áreas." : "As próximas atividades aparecem na Agenda."}
+                </p>
+              </div>
+            </div>
+            {canAskAltum ? (
+              <Link
+                href="/cliente/painel/perguntar-altum"
+                className="text-xs font-medium text-[var(--cliente-primary)] hover:underline"
+              >
+                Explorar oportunidades →
+              </Link>
+            ) : null}
+          </div>
+        )}
+      </PanelCard>
+
+      {/* Indicadores da operação */}
       <StatStrip items={statItems} />
 
       {/* Main 2-Column Linear Workspace */}
       <div className="grid gap-4 xl:grid-cols-[1.55fr_1fr]">
         {/* Left Column: Action Queue + Live Workspaces + Team Table */}
         <div className="min-w-0 space-y-4">
-          {/* Priority Queue */}
-          <PanelCard className="overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--cliente-border)] px-4 py-2.5">
-              <div className="flex items-center gap-2">
-                <h2 className="text-[13.5px] font-semibold text-[var(--cliente-text)]">
-                  Fila prioritária
-                </h2>
-                <StateBadge
-                  label={String(priorityActions.length)}
-                  tone={priorityActions.length ? "warning" : "success"}
-                />
-              </div>
-              <Link
-                href="/cliente/painel/inbox"
-                className="text-xs font-medium text-[var(--cliente-primary)] hover:underline"
-              >
-                Ver fila completa
-              </Link>
-            </div>
-
-            {priorityActions.length ? (
-              <div className="divide-y divide-[var(--cliente-border-subtle)]">
-                {priorityActions.map((item) => (
-                  <Link
-                    key={item.id}
-                    href={item.href}
-                    className="group flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
-                  >
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <AlertCircle
-                        className={`mt-0.5 h-4 w-4 shrink-0 ${
-                          item.tone === "danger"
-                            ? "text-[var(--cliente-danger)]"
-                            : item.tone === "warning"
-                              ? "text-[var(--cliente-warning)]"
-                              : item.tone === "ai"
-                                ? "text-[var(--cliente-ai)]"
-                                : "text-[var(--cliente-primary)]"
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-[13px] font-medium text-[var(--cliente-text)]">
-                          {item.title}
-                        </p>
-                        <p className="truncate text-xs text-[var(--cliente-text-soft)]">
-                          {item.detail}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <StateBadge label={item.badge} tone={item.tone} />
-                      <ArrowRight className="h-3.5 w-3.5 text-[var(--cliente-text-soft)] transition group-hover:translate-x-0.5 group-hover:text-[var(--cliente-text)]" />
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-3 px-4 py-5">
-                <div className="flex items-center gap-2.5">
-                  <CheckCircle2 className="h-4 w-4 text-[var(--cliente-success)]" />
-                  <div>
-                    <p className="text-[13px] font-medium text-[var(--cliente-text)]">
-                      Nenhuma pendência crítica agora
-                    </p>
-                    <p className="text-xs text-[var(--cliente-text-soft)]">
-                      SLAs de conversa, retornos e funil estão sob controle.
-                    </p>
-                  </div>
-                </div>
-                {canAskAltum ? (
-                  <Link
-                    href="/cliente/painel/perguntar-altum"
-                    className="text-xs font-medium text-[var(--cliente-primary)] hover:underline"
-                  >
-                    Explorar oportunidades →
-                  </Link>
-                ) : null}
-              </div>
-            )}
-          </PanelCard>
-
           {/* Tabbed Live Operational Lists (Conversations / Active Deals / Agenda & Follow-ups) */}
           <PanelCard className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--cliente-border)] px-4 py-2">

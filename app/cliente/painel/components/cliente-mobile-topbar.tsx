@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { Menu, Search } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -30,8 +31,10 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
         <button
           type="button"
           onClick={onOpenMenu}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[8px] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
           aria-label="Abrir menu"
+          aria-haspopup="dialog"
+          aria-controls="cliente-sidebar"
         >
           <Menu className="h-5 w-5" />
         </button>
@@ -43,11 +46,12 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
         <button
           type="button"
           onClick={() => window.dispatchEvent(new Event("altum:cliente-command-open"))}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[8px] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
           aria-label="Buscar"
         >
           <Search className="h-4.5 w-4.5" />
         </button>
+        <ClienteHelp compact />
       </div>
 
       {subTabs.length > 1 ? (
@@ -61,7 +65,6 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
               <Link
                 key={tab.href}
                 href={tab.href}
-                prefetch
                 aria-current={active ? "page" : undefined}
                 className={`inline-flex min-h-[34px] items-center whitespace-nowrap rounded-[6px] px-2.5 text-xs transition ${
                   active

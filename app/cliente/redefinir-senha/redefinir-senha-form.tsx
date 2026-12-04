@@ -2,20 +2,11 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+import { clientPasswordChecks } from "@/lib/client-password-checks";
 import { confirmPasswordReset, verifyPasswordResetCode } from "firebase/auth";
 import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, LockKeyhole, ShieldCheck } from "lucide-react";
 import { auth } from "@/firebaseConfig";
 import { firebaseAuthErrorMessage } from "@/lib/firebase-auth-errors";
-
-function passwordChecks(password: string) {
-  return {
-    length: password.length >= 8,
-    upper: /[A-Z]/.test(password),
-    lower: /[a-z]/.test(password),
-    number: /\d/.test(password),
-    special: /[^A-Za-z0-9]/.test(password),
-  };
-}
 
 export function RedefinirSenhaForm({ oobCode }: { oobCode: string }) {
   const [checking, setChecking] = useState(true);
@@ -26,7 +17,7 @@ export function RedefinirSenhaForm({ oobCode }: { oobCode: string }) {
   const [loading, setLoading] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [error, setError] = useState("");
-  const checks = passwordChecks(password);
+  const checks = clientPasswordChecks(password);
   const strongPassword = Object.values(checks).every(Boolean);
 
   useEffect(() => {

@@ -3,7 +3,7 @@
  * Modified for Altum: client-only scope, isolated caches and no private data cache.
  * License and pinned source: lib/vendor/googlechrome-offline/.
  */
-const SW_VERSION = "altum-client-v5";
+const SW_VERSION = "altum-client-v6";
 const STATIC_CACHE = `static-${SW_VERSION}`;
 const OFFLINE_URL = "/offline.html";
 
@@ -59,7 +59,7 @@ self.addEventListener("fetch", (event) => {
           return await fetch(request);
         } catch {
           const cache = await caches.open(STATIC_CACHE);
-          return (await cache.match(OFFLINE_URL)) || new Response("Sem conexão. Reconecte e recarregue a Altum.", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+          return (await cache.match(OFFLINE_URL)) || new Response("Sem conexão. Reconecte e recarregue a Cyprian.", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
         }
       })()
     );

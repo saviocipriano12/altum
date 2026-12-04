@@ -44,6 +44,7 @@ type NavItem = {
 };
 
 const NAV_ITEMS: NavItem[] = [
+  { key: "conta", label: "Minha conta · Perfil e preferências", href: "/cliente/painel/conta", icon: <Settings className="h-4 w-4" /> },
   { key: "inicio", label: "Início", href: "/cliente/painel", icon: <LayoutGrid className="h-4 w-4" /> },
   { key: "conversas", label: "Conversas", href: "/cliente/painel/inbox", icon: <MessageSquare className="h-4 w-4" />, module: "inbox" },
   { key: "clientes", label: "Clientes & Oportunidades", href: "/cliente/painel/crm", icon: <Target className="h-4 w-4" />, module: "crm" },

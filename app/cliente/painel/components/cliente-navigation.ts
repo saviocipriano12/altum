@@ -9,6 +9,7 @@ import {
   Settings,
   TrendingUp,
   Users,
+  UserRound,
   type LucideIcon,
 } from "lucide-react";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
@@ -190,7 +191,7 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
     subTabs: [
       { href: "/cliente/painel/ia", label: "Controle", capability: "manage_ai", exact: true },
       { href: "/cliente/painel/conhecimento", label: "Conhecimento", capability: "manage_ai" },
-      { href: "/cliente/painel/handoffs", label: "Escaladas" },
+      { href: "/cliente/painel/handoffs", label: "Escaladas", capability: "manage_ai" },
       {
         href: "/cliente/painel/automacoes",
         label: "Automações",
@@ -234,14 +235,22 @@ export const CLIENTE_SETTINGS_NAV: ClienteNavItem = {
   ],
   subTabs: [
     { href: "/cliente/painel/configuracoes", label: "Geral", exact: true },
-    { href: "/cliente/painel/configuracoes/empresa", label: "Empresa" },
-    { href: "/cliente/painel/configuracoes/usuarios", label: "Equipe", capability: "manage_users" },
+    { href: "/cliente/painel/configuracoes/empresa", label: "Empresa", capability: "manage_settings" },
+    { href: "/cliente/painel/configuracoes/times", label: "Equipe", capability: "manage_users" },
     { href: "/cliente/painel/configuracoes/canais", label: "Canais", capability: "manage_channels" },
-    { href: "/cliente/painel/configuracoes/integracoes", label: "Integrações" },
+    { href: "/cliente/painel/configuracoes/integracoes", label: "Integrações", capability: "manage_channels" },
     { href: "/cliente/painel/configuracoes/faturamento", label: "Plano & Faturamento" },
     { href: "/cliente/painel/onboarding", label: "Implantação" },
-    { href: "/cliente/painel/configuracoes/mcp", label: "MCP" },
+    { href: "/cliente/painel/configuracoes/mcp", label: "MCP", capability: "manage_settings" },
   ],
+};
+
+export const CLIENTE_ACCOUNT_NAV: ClienteNavItem = {
+  id: "conta",
+  href: "/cliente/painel/conta",
+  label: "Minha conta",
+  icon: UserRound,
+  group: "system",
 };
 
 export function isRouteMatch(pathname: string, href: string, exact = false) {
@@ -256,6 +265,7 @@ export function isNavItemActive(pathname: string, item: ClienteNavItem) {
 }
 
 export function resolveActiveFamily(pathname: string): ClienteNavItem {
+  if (isNavItemActive(pathname, CLIENTE_ACCOUNT_NAV)) return CLIENTE_ACCOUNT_NAV;
   if (
     pathname.startsWith("/cliente/painel/configuracoes/meu-whatsapp")
   ) {

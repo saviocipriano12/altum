@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -8,6 +8,7 @@ import {
   signInWithPopup,
 } from "firebase/auth";
 import Link from "next/link";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { useRouter, useSearchParams } from "next/navigation";
 import { getClientBillingRedirect } from "@/lib/client-billing-redirect";
 import { auth } from "@/firebaseConfig";
@@ -22,6 +23,7 @@ export default function ClienteLoginPage() {
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
+  const interactiveSignIn = useRef(false);
   const router = useRouter();
   const searchParams = useSearchParams();
   const tenantId = String(searchParams.get("tenantId") || "").trim();
@@ -55,6 +57,7 @@ export default function ClienteLoginPage() {
 
     const unsub = onAuthStateChanged(auth, async (user) => {
       clearTimeout(safetyTimer);
+      if (interactiveSignIn.current) return;
       if (!user) {
         setChecking(false);
         return;
@@ -92,6 +95,8 @@ export default function ClienteLoginPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (interactiveSignIn.current) return;
+    interactiveSignIn.current = true;
     setError("");
     setLoading(true);
 
@@ -117,11 +122,14 @@ export default function ClienteLoginPage() {
     } catch (caught) {
       setError(firebaseAuthErrorMessage(caught, "Nao foi possivel entrar. Verifique e-mail e senha."));
     } finally {
+      interactiveSignIn.current = false;
       setLoading(false);
     }
   }
 
   async function handleGoogleLogin() {
+    if (interactiveSignIn.current) return;
+    interactiveSignIn.current = true;
     setError("");
     setLoading(true);
     try {
@@ -144,6 +152,7 @@ export default function ClienteLoginPage() {
     } catch (caught) {
       setError(firebaseAuthErrorMessage(caught, "Nao foi possivel entrar com Google."));
     } finally {
+      interactiveSignIn.current = false;
       setLoading(false);
     }
   }
@@ -173,6 +182,7 @@ export default function ClienteLoginPage() {
       <button type="button" onClick={() => void handleGoogleLogin()} disabled={loading} className="flex min-h-12 w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 disabled:opacity-60"><span aria-hidden="true" className="text-lg font-bold text-blue-600">G</span>Continuar com Google</button>
     </section>
     <p className="mt-6 text-center text-sm leading-6 text-slate-600">Ainda não tem conta? <Link href="/cadastro" className="font-bold text-blue-700">Teste grátis por 7 dias</Link></p>
+    <ClienteHelp />
     <Link href="/" className="mt-3 flex min-h-11 items-center text-sm text-slate-500">Voltar ao site</Link>
   </main>;
 }

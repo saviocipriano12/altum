@@ -47,7 +47,7 @@
   }
   .client-portal [data-client-area="daily"] #client-main,
   .client-portal [data-client-area="assistant"] #client-main {
-    padding-top: calc(76px + env(safe-area-inset-top));
+    padding-top: 1rem;
   }
   .client-portal .client-bottom-nav {
     background: var(--cliente-panel-solid, #ffffff);

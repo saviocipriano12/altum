@@ -10,7 +10,7 @@ export function firebaseAuthErrorMessage(error: unknown, fallback: string) {
     "auth/email-already-in-use": "Ja existe uma conta com este e-mail. Entre ou recupere sua senha.",
     "auth/invalid-email": "Informe um e-mail valido.",
     "auth/invalid-credential": "E-mail ou senha incorretos.",
-    "auth/user-disabled": "Esta conta esta bloqueada. Fale com o suporte da Altum.",
+    "auth/user-disabled": "Esta conta está bloqueada. Fale com o suporte da Cyprian.",
     "auth/weak-password": "A senha nao atende aos requisitos de seguranca.",
     "auth/too-many-requests": "Muitas tentativas. Aguarde alguns minutos antes de tentar novamente.",
     "auth/network-request-failed": "Nao foi possivel conectar. Confira sua internet e tente novamente.",

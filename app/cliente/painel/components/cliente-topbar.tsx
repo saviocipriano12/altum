@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { Search, Sparkles } from "lucide-react";
@@ -19,11 +20,7 @@ const ClienteNotifications = dynamic(
   { ssr: false, loading: () => null }
 );
 
-type Props = {
-  onOpenMenu?: () => void;
-};
-
-export function ClienteTopbar({}: Props) {
+export function ClienteTopbar() {
   const pathname = usePathname() || "/cliente/painel";
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Cyprian";
@@ -70,7 +67,6 @@ export function ClienteTopbar({}: Props) {
                     <Link
                       key={tab.href}
                       href={tab.href}
-                      prefetch
                       aria-current={active ? "page" : undefined}
                       className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition ${
                         active
@@ -117,6 +113,7 @@ export function ClienteTopbar({}: Props) {
             </Link>
           ) : null}
 
+          <ClienteHelp />
           {!isInbox ? <ClienteNotifications /> : null}
         </div>
       </div>

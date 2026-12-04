@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+import { clientPasswordChecks } from "@/lib/client-password-checks";
 import { useRouter } from "next/navigation";
 import {
   createUserWithEmailAndPassword,
@@ -15,16 +16,6 @@ import { auth } from "@/firebaseConfig";
 import { firebaseAuthErrorMessage } from "@/lib/firebase-auth-errors";
 import { getDefaultPlatformPlan, type PlatformPlanId } from "@/lib/platform-plans";
 
-function passwordChecks(password: string) {
-  return {
-    length: password.length >= 8,
-    upper: /[A-Z]/.test(password),
-    lower: /[a-z]/.test(password),
-    number: /\d/.test(password),
-    special: /[^A-Za-z0-9]/.test(password),
-  };
-}
-
 export default function CadastroPage() {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -36,7 +27,7 @@ export default function CadastroPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const checks = passwordChecks(password);
+  const checks = clientPasswordChecks(password);
   const strongPassword = Object.values(checks).every(Boolean);
 
   useEffect(() => {

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { CalendarDays, LayoutGrid, MessageSquare, TrendingUp, Users } from "lucide-react";
+import { CalendarDays, LayoutGrid, MessageSquare, Menu, Users } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
 
@@ -31,17 +31,6 @@ const ITEMS: BottomItem[] = [
     matches: ["/cliente/painel/follow-ups", "/cliente/painel/reunioes-assistidas"],
     module: "crm",
   },
-  {
-    href: "/cliente/painel/campanhas",
-    label: "Campanhas",
-    icon: TrendingUp,
-    matches: [
-      "/cliente/painel/captacao",
-      "/cliente/painel/disparos",
-      "/cliente/painel/automacao-instagram",
-    ],
-    module: "marketing",
-  },
 ];
 
 function isActive(pathname: string, href: string, matches: string[] = []) {
@@ -50,7 +39,7 @@ function isActive(pathname: string, href: string, matches: string[] = []) {
   return matches.some((match) => pathname === match || pathname.startsWith(`${match}/`));
 }
 
-export function ClienteBottomNav() {
+export function ClienteBottomNav({ onOpenMenu, menuOpen }: { onOpenMenu: () => void; menuOpen: boolean }) {
   const pathname = usePathname() || "/cliente/painel";
   const searchParams = useSearchParams();
   const { hasModule } = useClienteTenant();
@@ -68,7 +57,7 @@ export function ClienteBottomNav() {
     >
       <ul
         className="grid gap-1"
-        style={{ gridTemplateColumns: `repeat(${visibleItems.length}, minmax(0, 1fr))` }}
+        style={{ gridTemplateColumns: `repeat(${visibleItems.length + 1}, minmax(0, 1fr))` }}
       >
         {visibleItems.map((item) => {
           const Icon = item.icon;
@@ -78,7 +67,6 @@ export function ClienteBottomNav() {
             <li key={item.href}>
               <Link
                 href={item.href}
-                prefetch
                 aria-current={active ? "page" : undefined}
                 className={`flex min-h-[52px] flex-col items-center justify-center rounded-[8px] px-1 py-1 text-[11px] transition ${
                   active
@@ -92,6 +80,19 @@ export function ClienteBottomNav() {
             </li>
           );
         })}
+        <li>
+          <button
+            type="button"
+            onClick={onOpenMenu}
+            aria-expanded={menuOpen}
+            aria-haspopup="dialog"
+            aria-controls="cliente-sidebar"
+            className="flex min-h-[52px] w-full flex-col items-center justify-center rounded-lg px-1 py-1 text-[11px] font-medium text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)]"
+          >
+            <Menu size={16} aria-hidden="true" />
+            <span className="mt-1">Mais</span>
+          </button>
+        </li>
       </ul>
     </nav>
   );
