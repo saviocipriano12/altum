@@ -33,6 +33,8 @@ import { HistoryLinkControl } from "./history-link-control";
 
 import Link from "next/link";
 import { commercialConversationOrigin, commercialHref } from "@/lib/client-commercial-navigation";
+import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
+import { agendaDateKey } from "@/lib/agenda-calendar";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import NextImage from "next/image";
 import dynamic from "next/dynamic";
@@ -59,7 +61,6 @@ import {
   MessageCircle,
   MessageSquare,
   Mic,
-  MoreVertical,
   NotebookPen,
   Paperclip,
   PanelRightOpen,
@@ -605,14 +606,19 @@ function ContactAvatar({
 
 function toDate(value: unknown) {
   if (!value) return null;
-  if (typeof value === "number") return new Date(value);
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value : null;
+  if (typeof value === "number" || typeof value === "string") {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date : null;
+  }
   if (
     typeof value === "object" &&
     value &&
     "toDate" in value &&
     typeof (value as { toDate?: () => Date }).toDate === "function"
   ) {
-    return (value as { toDate: () => Date }).toDate();
+    const date = (value as { toDate: () => Date }).toDate();
+    return Number.isFinite(date.getTime()) ? date : null;
   }
   if (
     typeof value === "object" &&
@@ -620,7 +626,8 @@ function toDate(value: unknown) {
     "_seconds" in value &&
     typeof (value as { _seconds?: number })._seconds === "number"
   ) {
-    return new Date((value as { _seconds: number })._seconds * 1000);
+    const date = new Date((value as { _seconds: number })._seconds * 1000);
+    return Number.isFinite(date.getTime()) ? date : null;
   }
   return null;
 }
@@ -1366,83 +1373,51 @@ function ConversationListItem({
   return (
     <button
       type="button"
+      data-inbox-chat={chat.id}
+      aria-current={active ? "true" : undefined}
       onClick={onSelect}
       className={cn(
-        "inbox-conversation-card inbox-whatsapp-row w-full min-w-0 border px-3.5 py-3.5 text-left transition",
-        active
-          ? "inbox-whatsapp-row-active"
-          : "",
+        "inbox-conversation-card inbox-whatsapp-row w-full min-w-0 text-left transition",
+        active && "inbox-whatsapp-row-active",
         chat.channel === "instagram" && channelStyles.instagramRow,
         chat.channel === "instagram" && active && channelStyles.instagramActive
       )}
     >
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-2.5">
         <div className="relative shrink-0">
           <ContactAvatar name={chat.contactName} phone={chat.contactPhone} photoUrl={chat.contactPhotoUrl} size="sm" />
           <ConversationChannelMark channel={chat.channel} />
         </div>
-
         <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <p className="truncate text-sm font-semibold text-[var(--cliente-card-text)]">
-                  {whatsAppConversationName(chat)}
-                </p>
-                {chat.priority === "high" ? (
-                  <span className="h-2 w-2 rounded-full bg-[var(--cliente-accent)]" />
-                ) : null}
-              </div>
-              {mobileLeadTags.length ? (
-                <div className="inbox-mobile-lead-tags mt-1.5 hidden min-w-0 items-center gap-1.5 overflow-hidden">
-                  {mobileLeadTags.map((tag) => (
-                    <MobileLeadTagPill key={`${tag.tone}-${tag.label}`} tag={tag} />
-                  ))}
-                </div>
-              ) : null}
-              {chat.channel === "instagram" && chat.instagramUsername ? (
-                <p className="truncate text-xs text-[var(--cliente-card-text-soft)]">@{chat.instagramUsername.replace(/^@/, "")}</p>
-              ) : null}
-              <div className="inbox-conversation-owner mt-1 flex items-center gap-2 text-[11px] text-[var(--cliente-card-text-soft)]">
-                <span>{chat.assignedUserName || chat.ownerName || "Sem responsavel"}</span>
-                {chat.contactCompany ? (
-                  <>
-                    <span>|</span>
-                    <span className="truncate">{chat.contactCompany}</span>
-                  </>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="text-right text-[11px] text-[var(--cliente-card-text-soft)]">
-              <p>{formatTime(chat.lastMessageTime)}</p>
-              <div className="mt-1 flex items-center justify-end gap-2">
-                {unreadCount > 0 ? (
-                  <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--cliente-success)] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                    {unreadCount > 9 ? "9+" : unreadCount}
-                  </span>
-                ) : null}
-                <span>{formatRelative(chat.lastMessageTime)}</span>
-              </div>
-            </div>
-          </div>
-
-          <p className="mt-2 line-clamp-2 text-[13px] leading-5 text-[var(--cliente-card-text-muted)]">
-            {getMessagePreview(chat)}
-          </p>
-
-          <div className="inbox-conversation-badges mt-2 flex flex-wrap items-center gap-2">
-            <StateBadge label={responseState.label} tone={responseState.tone} />
-            {sla.breached ? <StateBadge label={sla.label} tone="danger" /> : null}
-          </div>
-
-          <div className="inbox-conversation-footer mt-3 flex items-center justify-between gap-3 text-[11px] text-[var(--cliente-card-text-soft)]">
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <ConversationChannelBadge channel={chat.channel} label={getChannelAccessBadge(chat).label !== formatChannelLabel(chat.channel) ? `${formatChannelLabel(chat.channel)} · ${getChannelAccessBadge(chat).label}` : undefined} />
-              {chat.channelPhoneNumber ? <span className="truncate">{chat.channelPhoneNumber}</span> : null}
+          <div className="flex min-w-0 items-baseline justify-between gap-2">
+            <span className={cn("truncate text-sm text-[var(--cliente-card-text)]", unreadCount ? "font-bold" : "font-semibold")}>
+              {whatsAppConversationName(chat)}
             </span>
-            <span className="truncate text-right">{chat.tags?.slice(0, 1).join(" / ") || formatStatusLabel(chat.status)}</span>
+            <span className="shrink-0 text-[11px] text-[var(--cliente-card-text-soft)] tabular-nums" title={formatRelative(chat.lastMessageTime)}>
+              {formatTime(chat.lastMessageTime)}
+            </span>
           </div>
+          <div className="mt-1 flex min-w-0 items-start justify-between gap-2">
+            <span className={cn(styles.conversationPreview, "line-clamp-2 min-w-0 text-[var(--cliente-card-text-muted)]")}>{getMessagePreview(chat)}</span>
+            {unreadCount > 0 && (
+              <span aria-label={`${unreadCount} ${unreadCount === 1 ? "mensagem não lida" : "mensagens não lidas"}`} className="inline-flex min-w-5 shrink-0 justify-center rounded-full bg-[var(--cliente-primary)] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {unreadCount > 9 ? "9+" : unreadCount}
+              </span>
+            )}
+          </div>
+          <div className={styles.conversationMeta}>
+            <StateBadge label={responseState.label} tone={responseState.tone} />
+            {sla.breached && <StateBadge label={sla.label} tone="danger" />}
+            {chat.priority === "high" && !sla.breached && <StateBadge label="Prioridade alta" tone="warning" />}
+            <span className={styles.owner} title={chat.assignedUserName || chat.ownerName || "Sem responsável"}>
+              {chat.assignedUserName || chat.ownerName || "Sem responsável"}
+            </span>
+          </div>
+          {mobileLeadTags.length > 0 && (
+            <div className="inbox-mobile-lead-tags mt-1.5 hidden min-w-0 items-center gap-1.5 overflow-hidden">
+              {mobileLeadTags.map(tag => <MobileLeadTagPill key={`${tag.tone}-${tag.label}`} tag={tag} />)}
+            </div>
+          )}
         </div>
       </div>
     </button>
@@ -2185,6 +2160,7 @@ export default function ClienteInboxPage() {
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [sending, setSending] = useState(false);
+  const textSendInFlight = useRef(false);
   const [sendingTemplate, setSendingTemplate] = useState(false);
   const [sendingMedia, setSendingMedia] = useState(false);
   const [retryingOutboundJobId, setRetryingOutboundJobId] = useState<string | null>(null);
@@ -2218,6 +2194,11 @@ export default function ClienteInboxPage() {
   const [managedQrAvailable, setManagedQrAvailable] = useState(false);
   const [connectTarget, setConnectTarget] = useState<{ scope: string; channelId?: string; chatId: string | null } | null>(null);
   const [composerMode, setComposerMode] = useState<"message" | "note">("message");
+  const [sendOnEnter, setSendOnEnter] = useState(false);
+  const composerPreferenceKey = tenant?.userId ? `cyprian:inbox-enter:${tenant.userId}` : "";
+  useEffect(() => {
+    setSendOnEnter(Boolean(composerPreferenceKey) && readClientPreference(composerPreferenceKey) === "send");
+  }, [composerPreferenceKey]);
   const [outboundChannelId, setOutboundChannelId] = useState("");
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => searchParams.get("chatId"));
   const activeChannelsScope = tenant?.tenantId && tenant?.userId ? JSON.stringify([tenant.tenantId, tenant.userId]) : "";
@@ -2279,6 +2260,7 @@ export default function ClienteInboxPage() {
   const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [showQueueOverview, setShowQueueOverview] = useState(false);
   const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
+  const [pinConversationContext, setPinConversationContext] = useState(false);
   const [isWideContextViewport, setIsWideContextViewport] = useState(false);
   const aiScope = tenant?.tenantId && tenant.userId ? `${tenant.tenantId}:${tenant.userId}` : "";
   const aiScopeRef = useRef(aiScope);
@@ -2315,7 +2297,30 @@ export default function ClienteInboxPage() {
   const canManageQueue = canViewTeamRecords;
   const allowAdvanced = experienceMode === "completo";
   const showContextPanel = Boolean(selectedChatId);
-  const showDesktopContextPanel = Boolean(selectedChatId);
+  const showDesktopContextPanel = Boolean(selectedChatId) && pinConversationContext;
+  const returnFocusChatId = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedChatId || !returnFocusChatId.current) return;
+    const id = returnFocusChatId.current;
+    let frame = 0;
+    let count = 0;
+    const restoreFocus = () => {
+      const button = conversationWorkspaceRef.current?.querySelector<HTMLButtonElement>(`[data-inbox-chat="${CSS.escape(id)}"]`);
+      if (button?.getClientRects().length) {
+        button.focus({ preventScroll: true });
+        if (document.activeElement === button) {
+          button.scrollIntoView({ block: "nearest" });
+          returnFocusChatId.current = null;
+          return;
+        }
+      }
+      count += 1;
+      if (count < 8) frame = requestAnimationFrame(restoreFocus);
+      else returnFocusChatId.current = null;
+    };
+    frame = requestAnimationFrame(restoreFocus);
+    return () => cancelAnimationFrame(frame);
+  }, [selectedChatId]);
 
   useEffect(() => {
     const syncNetwork = () => setIsOffline(navigator.onLine === false);
@@ -3493,7 +3498,7 @@ export default function ClienteInboxPage() {
 
   async function handleSend(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending) return;
+    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current) return;
     if (navigator.onLine === false) {
       setError("Sem conexao. Seu texto foi mantido; envie quando a rede voltar.");
       return;
@@ -3503,14 +3508,17 @@ export default function ClienteInboxPage() {
       return;
     }
 
-    setSending(true);
-    setError(null);
     const normalizedText = messageText.trim();
     const sendChatId = selectedChatId;
     const sendTenantId = tenant.tenantId;
-    const attempt = beginTextAttempt(normalizedText, replyTo?.id || null);
+    const isCurrent = () => selectedChatContextRef.current.chatId === sendChatId
+      && selectedChatContextRef.current.tenantId === sendTenantId;
+    textSendInFlight.current = true;
+    setSending(true);
+    setError(null);
     try {
-      const { response: res, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send`, {
+      const attempt = beginTextAttempt(normalizedText, replyTo?.id || null);
+      const { response: res, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${sendTenantId}/chats/${sendChatId}/send`, {
         method: "POST",
         signal,
         headers: { "Content-Type": "application/json" },
@@ -3522,19 +3530,24 @@ export default function ClienteInboxPage() {
         }),
       }));
       if (!res.ok) {
-        setError(payload.error || "Falha ao enviar mensagem.");
+        if (isCurrent()) setError(payload.error || "Falha ao enviar mensagem.");
         return;
       }
 
       acknowledgeTextAttempt(attempt.draftKey, attempt.id);
-      if (selectedChatContextRef.current.chatId === sendChatId && selectedChatContextRef.current.tenantId === sendTenantId) {
+      if (isCurrent()) {
         setReplyTo(null);
         await refreshSelected(true);
-        scrollMessagesToBottom("smooth");
+        if (isCurrent()) scrollMessagesToBottom("smooth");
       }
     } catch {
-      setError("Nao foi possivel confirmar o envio. O texto foi mantido; tente novamente com seguranca.");
+      if (isCurrent()) {
+        setError("Verificando envio. Seu texto continua no editor.");
+        await refreshSelected(true).catch(() => undefined);
+        if (isCurrent()) setError("O envio ficou sem confirmação. Confira as últimas mensagens antes de repetir. Seu rascunho foi mantido.");
+      }
     } finally {
+      textSendInFlight.current = false;
       setSending(false);
     }
   }
@@ -5343,6 +5356,11 @@ export default function ClienteInboxPage() {
     </> : null}
     <section className={styles.contextCard}>
       <h2>Atendimento</h2>
+      {activeChat && <dl>
+        <div><dt>Fila</dt><dd>{formatQueueStatusLabel(activeChat.queueStatus)}</dd></div>
+        <div><dt>Canal</dt><dd>{getChannelAccessBadge(activeChat).label}{activeChat.channelPhoneNumber ? ` · ${activeChat.channelPhoneNumber}` : ""}</dd></div>
+        <div><dt>Última atividade</dt><dd>{formatRelative(activeChat.lastMessageTime)}</dd></div>
+      </dl>}
       {tenant?.tenantId && activeChat?.id && !activeChat.isGroup && hasCapability("manage_settings") ? <HistoryLinkControl
         key={`${tenant.tenantId}:${tenant.userId}:${activeChat.id}`} tenantId={tenant.tenantId} chatId={activeChat.id} /> : null}
       <p className="mt-2 text-[var(--cliente-card-text-soft)]">{commercialCase?.owner?.kind === "human" ||
@@ -5359,6 +5377,18 @@ export default function ClienteInboxPage() {
       <label>Responsável<select aria-label="Responsável pelo atendimento" value={metaForm.assignedUserId} disabled={!canOperate || !canManageQueue || savingMeta} onChange={event => setMetaForm(current => ({ ...current, assignedUserId: event.target.value }))}><option value="">Sem responsável</option>{teamMembers.map(member => <option key={member.userId} value={member.userId}>{member.name}</option>)}</select></label>
       {canOperate && canManageQueue ? <button type="button" className={`${styles.secondaryButton} mt-2`} disabled={savingMeta} onClick={() => void handleSaveMeta()}>{savingMeta ? "Salvando…" : "Salvar responsável"}</button> : null}
       <div className={styles.contextActions}><button type="button" className={styles.secondaryButton} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir atendimento" : "Resolver atendimento"}</button></div>
+      <div className={styles.contextActions}>
+        <button type="button" className={styles.secondaryButton} onClick={() => void refreshSelected(true, true)}>
+          <RefreshCw size={14} aria-hidden="true" /> Atualizar histórico
+        </button>
+        {canOperate && selectedChatId && allowAdvanced && (
+          <button type="button" className={`${styles.secondaryButton} text-[var(--cliente-danger)]`}
+            onClick={() => void deleteChats([selectedChatId])} disabled={deletingChats}>
+            {deletingChats ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
+            Mover conversa para a lixeira
+          </button>
+        )}
+      </div>
     </section>
 
     {activeLead && !loadingDetail ? (
@@ -5621,7 +5651,7 @@ export default function ClienteInboxPage() {
           selectedChatId ? "hidden" : "flex"
         )}>
           <div className="inbox-mobile-list-header border-b border-[var(--cliente-border)] p-3.5 sm:p-4">
-            <div className="flex items-center justify-between gap-3">
+            <div className={styles.railHeading}>
               <div className="flex min-w-0 items-center gap-2">
                 <Link
                   href="/cliente/painel"
@@ -5632,15 +5662,15 @@ export default function ClienteInboxPage() {
                   <span className="text-xs font-semibold">Inicio</span>
                 </Link>
                 <div className="min-w-0">
-                  <h1 className="truncate text-[22px] font-bold tracking-normal text-[#111b21] sm:text-base sm:text-[var(--cliente-card-text)]">
+                  <h1 className="truncate">
                     Conversas
                   </h1>
-                  <p className="mt-0.5 text-xs text-[#667781] sm:text-[var(--cliente-card-text-soft)]">
-                    {filteredChats.length} conversas <span className="sm:hidden">· {canViewTeamRecords ? "Visao da empresa" : "Minha fila"}</span>
+                  <p className="mt-1 text-xs">
+                    {canViewTeamRecords ? "Fila da empresa" : "Minha fila"}
                   </p>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className={styles.railOptions}>
                 <div className="lg:hidden"><ClienteHelp compact /></div>
                 {canConnectChannel && <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={() => openConnectDialog()}><Plus className="h-4 w-4" /></button>}
                 {selectionMode && selectedChatIds.length ? (
@@ -5730,6 +5760,7 @@ export default function ClienteInboxPage() {
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder="Buscar conversa"
+                  aria-label="Buscar conversa"
                   className="w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
                 />
               </label>
@@ -5737,7 +5768,7 @@ export default function ClienteInboxPage() {
               <nav className={styles.queueNav} aria-label="Conversas na lista">
                 <button type="button" aria-pressed={!unreadOnly && queueFilter === "all" && assignedUserFilter === "all" && conversationTypeFilter === "all"} onClick={() => { clearConversationFilters(); }}>Todas</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "contacts" && !unreadOnly && queueFilter === "all"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); }}>Clientes</button>
-                <button type="button" aria-pressed={queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); setQueueFilter("assigned_waiting"); }}>Esperando</button>
+                <button type="button" aria-pressed={queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); setQueueFilter("assigned_waiting"); }}>Aguardando</button>
                 <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas <span className={styles.unreadCount}>{unreadConversationCount}</span></button>
                 <button type="button" aria-pressed={conversationTypeFilter === "groups"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("groups"); }}>Grupos</button>
               </nav>
@@ -5844,7 +5875,7 @@ export default function ClienteInboxPage() {
               ) : null}
             </div>
           </div>
-          <div className="flex-1 overflow-x-hidden overflow-y-auto max-xl:pb-24">
+          <div className={`${styles.conversationList} flex-1 overflow-x-hidden overflow-y-auto max-xl:pb-24`}>
             {loadingChats ? (
               <div className="space-y-1 p-2.5" role="status" aria-label="Carregando conversas">
                 {Array.from({ length: 7 }, (_, index) => (
@@ -5980,7 +6011,10 @@ export default function ClienteInboxPage() {
               <div className="flex min-w-0 flex-1 items-center gap-2 sm:basis-56 sm:gap-3">
                 <button
                   type="button"
-                  onClick={() => setSelectedChatId(null)}
+                  onClick={() => {
+                    returnFocusChatId.current = selectedChatId;
+                    setSelectedChatId(null);
+                  }}
                   className="inbox-thread-back-button inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)] xl:hidden"
                   aria-label="Voltar para conversas"
                 >
@@ -5993,45 +6027,17 @@ export default function ClienteInboxPage() {
                   size="md"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-2 sm:flex-wrap">
-                    <h3 className="truncate text-[15px] font-semibold tracking-normal text-[var(--cliente-card-text)] sm:text-lg">
-                      {whatsAppConversationName(activeChat || {})}
-                    </h3>
-                    <span className="hidden sm:inline-flex">
-                      <ConversationChannelBadge channel={activeChat?.channel} label={activeChat?.channelDisplayName || formatChannelLabel(activeChat?.channel)} />
-                    </span>
-                    {getChannelAccessBadge(activeChat).label !== formatChannelLabel(activeChat?.channel) ? <span className="hidden sm:inline-flex">
-                      <StateBadge {...getChannelAccessBadge(activeChat)} />
-                    </span> : null}
-                    {activeChat?.channelPhoneNumber ? <span className="hidden text-xs font-semibold text-[var(--cliente-card-text-soft)] sm:inline">{activeChat.channelPhoneNumber}</span> : null}
-                    <span className="hidden sm:inline-flex">
-                      <StateBadge label={activeResponseState.label} tone={activeResponseState.tone} />
-                    </span>
-                    {activeChat?.aiState?.humanOwnerUserId ? (
-                      <span className="hidden sm:inline-flex">
-                        <StateBadge label="Humano no controle" tone="warning" />
-                      </span>
-                    ) : aiPaused ? (
-                      <span className="hidden sm:inline-flex">
-                        <StateBadge label="IA pausada" tone="warning" />
-                      </span>
-                    ) : !activeChat?.isGroup ? (
-                      <span className="hidden sm:inline-flex">
-                        <StateBadge label="IA respondendo" tone="ai" />
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="mt-0.5 flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-xs text-[#667781] sm:mt-1 sm:gap-2 sm:text-[var(--cliente-card-text-soft)]">
-                    <span className="hidden sm:inline">
-                      <span className="hidden sm:inline">Responsavel: </span>{activeChat?.assignedUserName || activeChat?.ownerName || "Sem atribuicao"}
-                    </span>
-                    <span className="hidden sm:inline">|</span>
-                    <span className="hidden sm:inline">{formatQueueStatusLabel(activeChat?.queueStatus)}</span>
-                    <span className="hidden sm:inline">|</span>
-                    <span className="hidden sm:inline">{activeSla.label}</span>
-                    <span className="hidden sm:inline">|</span>
-                    <span className="min-w-0 sm:hidden"><ConversationChannelBadge channel={activeChat?.channel} /></span>
-                    <span className="hidden truncate sm:inline">Ultima atividade {formatRelative(activeChat?.lastMessageTime)}</span>
+                  <h3 className={styles.threadTitle} title={whatsAppConversationName(activeChat || {})}>
+                    {whatsAppConversationName(activeChat || {})}
+                  </h3>
+                  <div className={`${styles.threadContext} mt-1`}>
+                    <ConversationChannelBadge channel={activeChat?.channel} label={activeChat?.channelDisplayName || formatChannelLabel(activeChat?.channel)} />
+                    <span className={styles.owner}>{activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável"}</span>
+                    {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
+                    {activeChat && !activeChat.isGroup && <span className={styles.threadControlState}>
+                      <StateBadge label={activeChat.aiState?.humanOwnerUserId ? "Equipe no controle" : aiPaused ? "IA pausada" : "IA ativa"}
+                        tone={activeChat.aiState?.humanOwnerUserId || aiPaused ? "neutral" : "ai"} />
+                    </span>}
                   </div>
                 </div>
               </div>
@@ -6039,7 +6045,6 @@ export default function ClienteInboxPage() {
               <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 sm:flex-wrap sm:gap-2`}>
                 <div className="xl:hidden"><ClienteHelp compact /></div>
                 {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
-                {canManageQueue && selectedChatId ? <button type="button" className={`${styles.secondaryButton} hidden sm:inline-flex`} onClick={() => setShowDetailsDrawer(true)}>Transferir</button> : null}
                 {canOperate && !activeChat?.aiState?.humanOwnerUserId ? (
                   <button
                     type="button"
@@ -6079,56 +6084,21 @@ export default function ClienteInboxPage() {
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => setShowDetailsDrawer(true)}
+                  onClick={() => {
+                    if (isWideContextViewport) setPinConversationContext(current => !current);
+                    else setShowDetailsDrawer(true);
+                  }}
                   disabled={!showContextPanel}
-                  className="inbox-thread-details-button inline-flex h-10 w-10 items-center justify-center gap-2 rounded-full border border-transparent bg-transparent text-[#54656f] transition hover:bg-black/5 disabled:opacity-50 sm:w-auto sm:border-[var(--cliente-border)] sm:bg-[var(--cliente-surface-muted)] sm:px-3 sm:text-xs sm:font-semibold sm:text-[var(--cliente-card-text-muted)] sm:hover:bg-[var(--cliente-panel-soft)] 2xl:hidden"
-                  aria-label="Abrir opcoes da conversa"
+                  className="inbox-thread-details-button inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50"
+                  aria-label={showDesktopContextPanel && isWideContextViewport ? "Ocultar ficha do cliente" : "Abrir ficha do cliente"}
+                  aria-expanded={isWideContextViewport ? showDesktopContextPanel : showDetailsDrawer}
                 >
-                  <MoreVertical className="h-5 w-5 sm:hidden" />
-                  <SlidersHorizontal className="hidden h-3.5 w-3.5 sm:block" />
-                  <span className="hidden sm:inline">Ver cliente</span>
+                  <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Ficha</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void refreshSelected(true, true)}
-                  className="hidden items-center gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] sm:inline-flex"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Atualizar
-                </button>
-                {canOperate && selectedChatId && allowAdvanced ? (
-                  <button
-                    type="button"
-                    onClick={() => void deleteChats([selectedChatId])}
-                    disabled={deletingChats}
-                    className="hidden h-10 w-10 items-center justify-center rounded-full border border-rose-200 bg-rose-50 text-rose-600 transition hover:bg-rose-100 disabled:opacity-60 sm:inline-flex"
-                    aria-label="Apagar conversa"
-                    title="Apagar conversa definitivamente"
-                  >
-                    {deletingChats ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                  </button>
-                ) : null}
+
               </div>
             </div>
-
-            {activeLead ? (
-              <div className="mt-2 sm:hidden">
-                <button
-                  type="button"
-                  onClick={() => setShowDetailsDrawer(true)}
-                  disabled={!showContextPanel}
-                  className="flex min-h-11 w-full items-center gap-2 rounded-[14px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_16%,var(--cliente-border))] bg-[var(--cliente-panel-soft)] px-3 text-left disabled:opacity-55"
-                  aria-label="Abrir ficha do cliente"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-primary)]">Cliente vinculado</span>
-                    <span className="mt-0.5 block truncate text-sm font-black text-[var(--cliente-card-text)]">{activeLead.nome || activeChat?.contactName || "Contato em conversa"}</span>
-                  </span>
-                  <StateBadge label={formatTemperature(activeLead.aiCommercialTemperature)} tone={getTemperatureTone(activeLead.aiCommercialTemperature)} />
-                  <ArrowRight className="h-4 w-4 shrink-0 text-[var(--cliente-card-text-soft)]" />
-                </button>
-              </div>
-            ) : null}
 
             {activeLead ? (
               <details className="mt-2 hidden">
@@ -6212,10 +6182,16 @@ export default function ClienteInboxPage() {
                 <p className="mt-1 text-xs leading-5 text-[#667781]">O historico desta conversa ainda nao apareceu aqui.</p>
               </div>
             ) : (
-              messages.map((message) => {
+              messages.map((message, index) => {
+                const date = toDate(message.createdAt);
+                const previousDate = toDate(messages[index - 1]?.createdAt);
+                const showDay = date && (!previousDate || agendaDateKey(previousDate) !== agendaDateKey(date));
                 const replied = message.replyToId ? messages.find((item) => item.id === message.replyToId) || null : message.instagramContext?.messageId ? messages.find((item) => item.metaMessageId === message.instagramContext?.messageId) || null : null;
                 return (
                   <div key={message.id} data-message-id={message.id}>
+                  {showDay && <div className={styles.threadDay}><time dateTime={agendaDateKey(date)}>
+                    {date.toLocaleDateString("pt-BR", { day: "numeric", month: "long", year: "numeric" })}
+                  </time></div>}
                   <MessageBubble
                     message={message}
                     chatId={selectedChatId || ""}
@@ -6244,7 +6220,21 @@ export default function ClienteInboxPage() {
                 onUse={setMessageText} />
             ) : null}
           {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" ? <aside className={styles.suggestion} aria-label="Sugestão da Cyprian"><div><strong><Bot size={15} /> Sugestão da Cyprian</strong><button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia || Boolean(messageText.trim()) || Boolean(mediaFiles.length)} onClick={() => setMessageText(current => current.trim() ? current : suggestedMessage)}>Usar rascunho</button></div><p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span></aside> : null}
-          {selectedChatId ? <div className={styles.composerTabs} role="group" aria-label="Tipo de composição"><button type="button" aria-pressed={composerMode === "message"} onClick={() => setComposerMode("message")}>Mensagem</button><button type="button" aria-pressed={composerMode === "note"} onClick={() => setComposerMode("note")}>Nota interna</button></div> : null}
+          {selectedChatId ? (
+            <div className={styles.composerTabs} role="group" aria-label="Tipo de composição">
+              <button type="button" aria-pressed={composerMode === "message"} onClick={() => setComposerMode("message")}>Mensagem</button>
+              <button type="button" aria-pressed={composerMode === "note"} onClick={() => setComposerMode("note")}>Nota interna</button>
+              {composerMode === "message" && !whatsappWindowClosed && canOperate && (
+                <label className={styles.composerPreference} title="Shift+Enter sempre quebra a linha">
+                  <input type="checkbox" checked={sendOnEnter} onChange={event => {
+                    const enabled = event.currentTarget.checked;
+                    setSendOnEnter(enabled);
+                    if (composerPreferenceKey) writeClientPreference(composerPreferenceKey, enabled ? "send" : "newline");
+                  }} /> Enter envia
+                </label>
+              )}
+            </div>
+          ) : null}
           {composerMode === "note" ? <form onSubmit={event => void handleCreateInternalNote(event)} className={styles.noteComposer}><p className={`${styles.hint} mb-2`}>Visível apenas para sua equipe. Não será enviada ao cliente.</p><textarea aria-label="Nota interna" value={internalNoteText} onChange={event => setInternalNoteText(event.target.value)} placeholder="Registrar contexto para a equipe…" disabled={!canOperate || savingNote} /><button type="submit" className={`${styles.primaryButton} mt-2`} disabled={!canOperate || savingNote || !internalNoteText.trim()}>{savingNote ? "Salvando…" : "Salvar nota interna"}</button></form> : <form
             onSubmit={(event) => (whatsappWindowClosed ? void handleSendTemplate(event) : handleComposerSubmit(event))}
             className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-2.5 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4"
@@ -6462,6 +6452,7 @@ export default function ClienteInboxPage() {
                 />
                 <textarea
                   ref={messageInputRef}
+                  aria-label="Mensagem"
                   value={messageText}
                   onChange={(event) => setMessageText(event.target.value)}
                   placeholder={mediaFiles.length ? "Legenda para o primeiro arquivo" : canOperate ? "Mensagem" : "Sem permissao para responder"}
@@ -6469,7 +6460,8 @@ export default function ClienteInboxPage() {
                   className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[#25D366]"
                   disabled={!selectedChatId || sending || sendingMedia || !canOperate}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    if (sendOnEnter && window.matchMedia("(min-width: 640px) and (any-pointer: fine)").matches && event.key === "Enter"
+                      && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                       event.preventDefault();
                       event.currentTarget.form?.requestSubmit();
                     }

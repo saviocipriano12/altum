@@ -23,7 +23,7 @@
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-conversation-footer) { display: none; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-conversation-badges) { margin-top: 5px; gap: 4px; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-conversation-owner) { margin-top: 2px; }
-:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-shell) { overflow-y: auto !important; }
+:global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-shell) { overflow: hidden !important; }
 
 .tools { color: var(--cliente-card-text-soft); font-size: 12px; }
 .tools > summary { cursor: pointer; padding: 2px; width: fit-content; font-weight: 500; }
@@ -112,7 +112,6 @@
 @media (min-width: 1440px) {
   .contextDesktop { display: block !important; }
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace[data-has-context="true"]) { grid-template-columns: 288px minmax(0, 1fr) 304px !important; }
-  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-details-button) { display: none !important; }
 }
 @media (max-width: 1279px) {
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-rail) { padding-top: 0; }
@@ -137,3 +136,60 @@
 .task .hint { display: flex; margin-top: 4px; }
 .unreadCount { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--cliente-primary-soft); color: var(--cliente-primary); font-size: 10px; font-weight: 700; }
 .filtersPanel { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--cliente-border); }
+
+.railHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  margin: -.875rem -.875rem 0;
+  padding: .85rem .875rem;
+  background: radial-gradient(ellipse at 110% 0%, #283f77, transparent 70%), #101c38;
+  color: #f7f9ff;
+}
+
+.railHeading h1 { font-size: clamp(1.3rem, 2.5vw, 1.65rem); line-height: 1.12; font-weight: 650; letter-spacing: -.045em; }
+.railHeading p { color: #c6d7fa; }
+.railHeading .iconButton { width: 38px; height: 38px; background: #ffffff12; color: #f7f9ff; border-color: #ffffff45; }
+.railHeading .iconButton:hover { background: #ffffff26; }
+.railHeading button[aria-label="Ajuda"] { color: #e9f1ff; }
+.railHeading button[aria-label="Ajuda"]:hover { background: #ffffff26; }
+.railHeading :is(button, a):focus-visible { outline-color: #c6d7fa; }
+.railHeading .railOptions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; }
+
+.conversationList { padding: 0 .45rem .4rem; min-height: 0; }
+.conversationPreview { font-size: .8125rem; line-height: 1.42; }
+.conversationMeta { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: .15rem .45rem; margin-top: .35rem; font-size: .7rem; color: var(--cliente-text-muted); }
+.conversationMeta .owner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12ch; }
+
+:global(.client-portal[data-client-style="v4"]) .surface .conversationList :global(.inbox-conversation-card) {
+  border-bottom-color: var(--cliente-border-subtle) !important;
+  padding: .76rem .56rem !important;
+}
+
+:global(.client-portal[data-client-style="v4"]) .surface .conversationList :global(.inbox-conversation-card:hover) { background: var(--cliente-surface-hover) !important; }
+:global(.client-portal[data-client-style="v4"]) .surface .conversationList :global(.inbox-whatsapp-row-active) {
+  background: color-mix(in srgb, var(--cliente-primary) 10%, var(--cliente-card)) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cliente-primary) 35%, transparent) !important;
+  border-radius: .75rem !important;
+}
+
+.threadTitle { overflow: hidden; color: var(--cliente-card-text); text-overflow: ellipsis; white-space: nowrap; font-size: clamp(1rem, 1.55vw, 1.35rem); font-weight: 650; letter-spacing: -.025em; }
+.threadContext { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; color: var(--cliente-card-text-soft); font-size: .75rem; }
+.threadContext .owner { max-width: 23ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.threadDay { display: flex; align-items: center; gap: .65rem; margin: .7rem 0 .85rem; color: var(--cliente-card-text-muted); font-size: .72rem; font-weight: 550; }
+.threadDay::before, .threadDay::after { content: ""; flex: 1; height: 1px; background: var(--cliente-border); }
+.composerPreference { margin-left: auto; display: flex; min-height: 32px; align-items: center; gap: .4rem; padding: 0 .35rem; font-size: .75rem; color: var(--cliente-card-text-muted); }
+.composerPreference input { accent-color: var(--cliente-primary); }
+
+@media (min-width: 640px) {
+  .railHeading { margin: -1rem -1rem 0; padding: 1rem; }
+}
+
+@media (max-width: 639px) {
+  .railHeading .iconButton { width: 44px; height: 44px; }
+  .composerPreference { display: none; }
+  .threadContext .owner { display: none; }
+  .threadContext .threadControlState { display: none; }
+  .surface .queueNav button { min-height: 37px; }
+}
