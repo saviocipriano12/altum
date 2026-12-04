@@ -5,6 +5,8 @@ import { commercialHref, commercialReturn } from "@/lib/client-commercial-naviga
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
 import { OpportunityConversationFields } from "./opportunity-conversation-fields";
 import { CrmAppointmentCard } from "./crm-appointment-card";
+import { CrmPostSaleCard } from "./crm-post-sale-card";
+import { isPostSaleWon, latestPostSaleOrder, postSaleOrderState } from "@/lib/crm-post-sale";
 import { commercialValueCoverage, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
@@ -119,6 +121,8 @@ type LeadTask = {
   status?: string;
   priority?: string;
   dueAt?: unknown;
+  source?: string;
+  metadata?: { workflow?: string };
 };
 
 type LeadNote = {
@@ -707,6 +711,10 @@ export default function ClienteCrmPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [savingStage, setSavingStage] = useState(false);
+  const stageWritePending = useRef(false);
+  const stageActor = `${tenant?.tenantId ?? ""}:${tenant?.userId ?? ""}`;
+  const activeStageActor = useRef(stageActor);
+  activeStageActor.current = stageActor;
   const [nextRegisteredActivity, setNextRegisteredActivity] = useState<CommercialActivity | null>(null);
   const [savingNote, setSavingNote] = useState(false);
   const [savingLead, setSavingLead] = useState(false);
@@ -1228,23 +1236,30 @@ export default function ClienteCrmPage() {
   }
 
   async function updateStage(leadId = selectedLeadId, stage = nextStage) {
-    if (!tenant?.tenantId || !leadId || !stage || !canMoveStage || savingStage) return;
+    if (!tenant?.tenantId || !leadId || !stage || !canMoveStage || stageWritePending.current) return;
+    const origin = currentDetailScope.current;
+    const tenantId = tenant.tenantId;
+    stageWritePending.current = true;
     setSavingStage(true);
     setError(null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${leadId}/stage`, {
+      const res = await authedFetch(`/api/tenant/${tenantId}/leads/${leadId}/stage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ stage }),
       });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      const payload = (await res.json().catch(() => ({}))) as { error?: string; previousStage?: string; stage?: string };
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar etapa.");
-      setNotice("Etapa atualizada.");
+      if (activeStageActor.current !== stageActor) return;
+      const newSale = isPostSaleWon(payload.stage || stage) && !isPostSaleWon(payload.previousStage);
+      setNotice(newSale ? "Venda registrada." : "Etapa atualizada.");
+      if (newSale && currentDetailScope.current === origin) selectLead(leadId);
       await load();
-      if (leadId === selectedLeadId) await loadDetail(leadId);
+      if (currentDetailScope.current === crmDetailScope(tenantId, tenant.userId, leadId)) await loadDetail(leadId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao atualizar etapa.");
+      if (activeStageActor.current === stageActor) setError(err instanceof Error ? err.message : "Falha ao atualizar etapa.");
     } finally {
+      stageWritePending.current = false;
       setSavingStage(false);
     }
   }
@@ -1461,6 +1476,26 @@ export default function ClienteCrmPage() {
   const selectedDocuments = detail?.documents || [];
   const selectedOrders = detail?.orders || [];
   const selectedEcommerceActions = detail?.ecommerceActions || [];
+  const selectedWon = Boolean(selectedLead && isPostSaleWon(normalizeStage(selectedLead)));
+  const latestOrder = latestPostSaleOrder(selectedOrders);
+  const postSaleCard = selectedLead && tenant?.tenantId ? <CrmPostSaleCard key={`post-sale:${detailScope}`}
+    tenantId={tenant.tenantId} leadId={selectedLead.id} won={selectedWon}
+    owner={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsável"}
+    canOperate={canOperate} ready={Boolean(detail && detailSync?.scope === detailScope && !detailSync.failed)} checkedAt={detailSync?.checkedAt || 0}
+    tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
+    orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
+    agendaHref={commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, view: "returns", calendar: "list",
+      returnTo: commercialHref("crm", { tenantId: tenant.tenantId, leadId: selectedLead.id, view }) })}
+    conversationHref={leadDestination("inbox", selectedLead.id)} onRefresh={() => void loadDetail(selectedLead.id)} /> : null;
+  const stageControl = <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">
+    <CrmSelect aria-label="Etapa da oportunidade" value={nextStage} onChange={event => setNextStage(event.target.value)} disabled={!canMoveStage || savingStage}>
+      {stageOptions.map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+    </CrmSelect>
+    <CrmButton type="button" tone="primary" disabled={!canMoveStage || savingStage} onClick={() => void updateStage()}>
+      {savingStage ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
+      {savingStage ? "Salvando etapa…" : "Salvar etapa"}
+    </CrmButton>
+  </div>;
   const selectedRevenue = selectedOrders.reduce((total, order) => total + Number(order.totalPrice || 0), 0);
   const selectedEcommerceState = selectedLead?.commercialState || {};
   const selectedCustomerOrders = Math.max(selectedOrders.length, Number(selectedEcommerceState.ecommerceCustomerOrders || 0));
@@ -2225,6 +2260,8 @@ export default function ClienteCrmPage() {
                   ) : null}
                 </div>
 
+                {!showLeadDrawer && postSaleCard}
+
                 {selectedOrders.length || selectedCustomerOrders ? (
                   <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-success)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-success)_8%,var(--cliente-card)),var(--cliente-card))] p-4">
                     <div className="flex items-start justify-between gap-3">
@@ -2403,15 +2440,7 @@ export default function ClienteCrmPage() {
                       ) : null}
                     </div>
                   ) : null}
-                  <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">
-                    <CrmSelect value={nextStage} onChange={(event) => setNextStage(event.target.value)} disabled={!canOperate}>
-                      {stageOptions.map((stage) => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
-                    </CrmSelect>
-                    <CrmButton type="button" tone="primary" disabled={!canMoveStage || savingStage} onClick={() => updateStage()}>
-                      {savingStage ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                      Salvar etapa
-                    </CrmButton>
-                  </div>
+                  {!showLeadDrawer && stageControl}
                   {!selectedJourney && (detail?.qualification?.nextAction || detail?.qualification?.label || selectedLead.qualification?.nextAction) ? (
                     <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] p-3">
                       <div className="flex items-center justify-between gap-3">
@@ -2783,6 +2812,21 @@ export default function ClienteCrmPage() {
         {showLeadDrawer && selectedLead ? (
           <div className="space-y-4">
             <p role="status" className="text-xs text-[var(--cliente-card-text-soft)]">{detailSyncMessage}</p>
+            {error ? <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p> : null}
+            {postSaleCard}
+            {selectedOrders.length ? <details className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+              <summary className="cursor-pointer text-sm font-bold">Pedidos vinculados</summary>
+              <ul className="mt-3 space-y-3">
+                {selectedOrders.map(order => <li key={order.id} className="min-w-0 border-t border-[var(--cliente-border)] pt-3 text-sm">
+                  <p className="break-words font-semibold">Pedido {order.orderNumber || order.id.slice(-8)}</p>
+                  <p className="mt-1 break-words text-xs text-[var(--cliente-card-text-soft)]">
+                    {ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(order)]} · {formatCrmDate(order.orderedAt || order.updatedAt || order.createdAt)}
+                  </p>
+                  {order.trackingUrl?.startsWith("https://") ? <CrmLinkButton href={order.trackingUrl} target="_blank" className="mt-2">Acompanhar entrega</CrmLinkButton> : null}
+                </li>)}
+              </ul>
+            </details> : null}
+            {canMoveStage ? stageControl : null}
             {tenant?.tenantId ? <OpportunityConversationFields key={detailScope} groups={detail?.commercialCaseFields}
               tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} onRefresh={() => loadDetail(selectedLead.id)} /> : null}
             <div className="grid gap-2 sm:grid-cols-2">
