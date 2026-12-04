@@ -235,7 +235,7 @@ export default function ClienteMetricasPage() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `relatorio-altum-${rangeDays}d.csv`;
+    anchor.download = `relatorio-cyprian-${rangeDays}d.csv`;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);

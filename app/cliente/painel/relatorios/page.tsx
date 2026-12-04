@@ -405,7 +405,7 @@ export default function ClienteRelatoriosPage() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `relatorio-altum-${new Date().toISOString().slice(0, 10)}.html`;
+    anchor.download = `relatorio-cyprian-${new Date().toISOString().slice(0, 10)}.html`;
     anchor.click();
     URL.revokeObjectURL(url);
   }

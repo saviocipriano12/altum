@@ -1001,7 +1001,7 @@ function LiveMeetingRoom({
   }, [activeRoomUrl, meetingUrl]);
 
   function createMeetingRoom() {
-    const slug = `altum-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const slug = `cyprian-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const url = `https://meet.jit.si/${slug}`;
     setActiveRoomUrl(url);
     onChangeMeetingUrl(url);
