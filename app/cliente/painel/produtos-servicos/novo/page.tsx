@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { catalogBulkLimit, catalogFormPriceValue, parseCatalogFormPrice, parseCatalogFormStock } from "@/lib/client-catalog-input";
 import {
   CardTitle,
   ClientActionButton,
@@ -198,13 +199,6 @@ function unique(values: string[]) {
   return Array.from(new Set(values.map((item) => item.trim()).filter(Boolean)));
 }
 
-function numberOrNull(value: string) {
-  const normalized = value.replace(/\./g, "").replace(",", ".").trim();
-  if (!normalized) return null;
-  const parsed = Number(normalized);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 function tagValue(tags: string[], prefix: string) {
   const found = tags.find((tag) => tag.toLowerCase().startsWith(prefix));
   return found ? found.slice(prefix.length).trim() : "";
@@ -243,8 +237,8 @@ function formFromDoc(item: CatalogDoc): FormState {
     kind: kindFromDoc(item),
     name: item.productName || "",
     category: item.productCategory || tagValue(item.tags || [], "categoria:"),
-    priceFrom: typeof item.priceFrom === "number" ? String(item.priceFrom) : "",
-    priceTo: typeof item.priceTo === "number" ? String(item.priceTo) : "",
+    priceFrom: catalogFormPriceValue(item.priceFrom),
+    priceTo: catalogFormPriceValue(item.priceTo),
     currency: item.currency || "BRL",
     sku: item.sku || "",
     inventoryQuantity: typeof item.inventoryQuantity === "number" ? String(item.inventoryQuantity) : "",
@@ -593,8 +587,7 @@ export default function NovoProdutoServicoPage() {
           description,
         };
       })
-      .filter((item) => item.name)
-      .slice(0, 30);
+      .filter((item) => item.name);
   }
 
   async function submitBulkCatalog() {
@@ -602,6 +595,15 @@ export default function NovoProdutoServicoPage() {
     const items = parseBulkItems();
     if (!items.length) {
       setError("Cole pelo menos um produto no formato: Nome | Categoria | Preco | Publico | Descricao.");
+      return;
+    }
+    if (items.length > catalogBulkLimit) {
+      setError(`O lote tem ${items.length} produtos. Envie até ${catalogBulkLimit} por vez.`);
+      return;
+    }
+    const invalidPrice = items.find(item => item.price && parseCatalogFormPrice(item.price) === null);
+    if (invalidPrice) {
+      setError(`Confira o preço de ${invalidPrice.name}. Use um valor como R$ 1.234,56 ou deixe vazio para informar sob consulta.`);
       return;
     }
 
@@ -632,7 +634,7 @@ export default function NovoProdutoServicoPage() {
             productName: item.name,
             productCategory: item.category || null,
             targetProfile: item.targetProfile || null,
-            priceFrom: numberOrNull(item.price),
+            priceFrom: parseCatalogFormPrice(item.price),
             priceTo: null,
             upsellKeys: [],
             crossSellKeys: [],
@@ -658,6 +660,21 @@ export default function NovoProdutoServicoPage() {
     if (!tenant?.tenantId || !canManage) return;
     if (!form.name.trim()) {
       setError("Informe o nome do produto ou servico.");
+      return;
+    }
+    const priceFrom = parseCatalogFormPrice(form.priceFrom);
+    const priceTo = parseCatalogFormPrice(form.priceTo);
+    const inventoryQuantity = form.kind === "produto" ? parseCatalogFormStock(form.inventoryQuantity) : null;
+    if ((form.priceFrom.trim() && priceFrom === null) || (form.priceTo.trim() && priceTo === null)) {
+      setError("Informe preços válidos, como R$ 1.234,56, ou deixe em branco para informar sob consulta.");
+      return;
+    }
+    if (priceFrom !== null && priceTo !== null && priceTo < priceFrom) {
+      setError("O preço final deve ser igual ou maior que o preço inicial.");
+      return;
+    }
+    if (form.kind === "produto" && form.inventoryQuantity.trim() && inventoryQuantity === null) {
+      setError("Informe o estoque em unidades inteiras ou deixe vazio para confirmar depois.");
       return;
     }
     if (!form.shortDescription.trim()) {
@@ -693,11 +710,11 @@ export default function NovoProdutoServicoPage() {
           productName: form.name.trim(),
           productCategory: form.category.trim() || null,
           targetProfile: form.targetProfile.trim() || null,
-          priceFrom: numberOrNull(form.priceFrom),
-          priceTo: numberOrNull(form.priceTo),
+          priceFrom,
+          priceTo,
           currency: form.currency.trim().toUpperCase() || "BRL",
           sku: form.sku.trim() || null,
-          inventoryQuantity: form.kind === "produto" ? numberOrNull(form.inventoryQuantity) : null,
+          inventoryQuantity,
           checkoutUrl: form.checkoutUrl.trim() || null,
           kind: form.kind,
           // Keep display labels for legacy screens, but the runtime relies on validated offer ids below.
@@ -882,8 +899,8 @@ export default function NovoProdutoServicoPage() {
                 <div className="grid gap-3 md:grid-cols-2">
                   <Field label="Nome" value={form.name} onChange={(value) => updateForm("name", value)} placeholder={isServiceMode ? "Ex: Consultoria de implantacao" : "Ex: Kit atendimento premium"} />
                   <Field label="Categoria" value={form.category} onChange={(value) => updateForm("category", value)} placeholder={isServiceMode ? "Ex: Atendimento" : "Ex: Acessorios"} />
-                  <Field label="Preco inicial" value={form.priceFrom} onChange={(value) => updateForm("priceFrom", value)} placeholder="Ex: 497" />
-                  <Field label="Preco final" value={form.priceTo} onChange={(value) => updateForm("priceTo", value)} placeholder="Opcional" />
+                  <Field label="Preço inicial" value={form.priceFrom} onChange={(value) => updateForm("priceFrom", value)} placeholder="Ex: 49,90" inputMode="decimal" />
+                  <Field label="Preço final" value={form.priceTo} onChange={(value) => updateForm("priceTo", value)} placeholder="Opcional" inputMode="decimal" />
                   <Field label="Moeda" value={form.currency} onChange={(value) => updateForm("currency", value.toUpperCase().slice(0, 3))} placeholder="BRL" />
                   <Field label="Link para comprar ou contratar" value={form.checkoutUrl} onChange={(value) => updateForm("checkoutUrl", value)} placeholder="https://..." />
                   <SelectField
@@ -932,7 +949,7 @@ export default function NovoProdutoServicoPage() {
                 ) : (
                   <div className="grid gap-3 md:grid-cols-2">
                     <Field label="SKU ou codigo" value={form.sku} onChange={(value) => updateForm("sku", value)} placeholder="Ex: KIT-PREMIUM-01" />
-                    <Field label="Estoque atual" value={form.inventoryQuantity} onChange={(value) => updateForm("inventoryQuantity", value)} placeholder="Deixe vazio para confirmar antes de prometer" />
+                    <Field label="Estoque atual" value={form.inventoryQuantity} onChange={(value) => updateForm("inventoryQuantity", value)} placeholder="Deixe vazio para confirmar antes de prometer" inputMode="numeric" />
                     <TextArea label="Especificacoes" value={form.productSpecs} onChange={(value) => updateForm("productSpecs", value)} rows={4} placeholder="Tamanho, modelo, cor, composicao, compatibilidade." />
                     <TextArea label="Estoque, entrega e envio" value={form.stockDelivery} onChange={(value) => updateForm("stockDelivery", value)} rows={4} placeholder="Disponibilidade, prazo, retirada, frete, rastreio." />
                     <TextArea label="Garantia e troca" value={form.warranty} onChange={(value) => updateForm("warranty", value)} rows={4} placeholder="Garantia, politica de troca, cuidados e restricoes." />
@@ -1147,17 +1164,20 @@ function Field({
   value,
   onChange,
   placeholder,
+  inputMode,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  inputMode?: "decimal" | "numeric";
 }) {
   return (
     <label className="block text-xs font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
       {label}
       <input
         value={value}
+        inputMode={inputMode}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
         className="client-input mt-2 w-full rounded-[16px] border px-3 py-3 text-sm font-medium normal-case tracking-normal outline-none transition focus:border-[color:color-mix(in_srgb,var(--cliente-primary)_46%,var(--cliente-border))] placeholder:text-[var(--cliente-card-text-soft)]"
