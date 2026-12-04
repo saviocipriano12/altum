@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft,
   Clock3,
   Loader2,
   MessageSquare,
@@ -214,15 +213,6 @@ export default function ClienteOperacaoPage() {
       <SectionHeader
         title="Operacao de atendimento"
         subtitle="Tempo de resposta, distribuicao e capacidade do time para nao deixar oportunidade sem dono."
-        action={
-          <Link
-            href="/cliente/painel/configuracoes"
-            className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Voltar
-          </Link>
-        }
       />
 
       <section className="grid gap-3 md:grid-cols-4">

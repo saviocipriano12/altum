@@ -5,7 +5,6 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowLeft,
   Bot,
   CheckCircle2,
   Clipboard,
@@ -374,14 +373,7 @@ function McpSettings({ tenant, hasCapability }: Pick<ReturnType<typeof useClient
 
   return (
     <div className="client-daily-page space-y-6">
-      <div className="flex items-center justify-between gap-3">
-        <Link
-          href="/cliente/painel/configuracoes"
-          className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Configuracoes
-        </Link>
+      <div className="flex justify-end">
         <button
           type="button"
           onClick={() => void loadStatus()}

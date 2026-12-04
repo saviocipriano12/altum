@@ -4,7 +4,6 @@ import Link from "next/link";
 import Image from "next/image";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft,
   Check,
   History,
   Loader2,
@@ -893,15 +892,6 @@ export default function ClienteTimesPage() {
       <SectionHeader
         title="Equipe e acessos"
         subtitle="Gerencie times, pessoas, permissões e canais de trabalho em uma única página."
-        action={
-          <Link
-            href="/cliente/painel/configuracoes"
-            className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Voltar
-          </Link>
-        }
       />
       {error && (
         <p

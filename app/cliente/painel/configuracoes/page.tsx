@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import {
-  Bell, Building2, ChevronRight, CreditCard, Instagram, LockKeyhole, MessageSquare,
+  Bell, Building2, ChevronRight, Clock3, CreditCard, Instagram, LockKeyhole, MessageSquare,
   Plug, Rocket, Search, ShieldCheck, Shuffle, Terminal, Trash2, UserRound, UsersRound, X, type LucideIcon,
 } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -34,7 +34,11 @@ const destinations: Destination[] = [
   { section: "conta-pessoal", href: "/cliente/painel/conta?secao=preferencias", title: "Preferências",
     detail: "Aparência e notificações no seu dispositivo.", searchTerms: "tema escuro claro alertas avisos som", icon: Bell },
   { section: "empresa-assinatura", href: "/cliente/painel/configuracoes/empresa", title: "Dados da empresa",
-    detail: "Nome comercial, endereço, fuso e resumo diário.", searchTerms: "cnpj telefone expediente horário endereço comercial", icon: Building2 },
+    detail: "Nome comercial, contato e endereço.", searchTerms: "cnpj telefone endereço comercial segmento site", icon: Building2 },
+  { section: "empresa-assinatura", href: "/cliente/painel/configuracoes/empresa?secao=expediente", title: "Expediente",
+    detail: "Configure o horário semanal e o fuso da empresa.", searchTerms: "horario comercial feriado fim semana fuso", icon: Clock3 },
+  { section: "empresa-assinatura", href: "/cliente/painel/configuracoes/empresa?secao=resumo", title: "Resumo diário",
+    detail: "Escolha quem recebe o fechamento por WhatsApp.", searchTerms: "relatorio diario resultado fechamento envio dono modelo", icon: MessageSquare },
   { section: "empresa-assinatura", href: "/cliente/painel/configuracoes/faturamento", title: "Plano e faturamento",
     detail: "Assinatura, cobranças e forma de pagamento.", searchTerms: "cartão crédito boleto pix faturas mensalidade nota fiscal trocar renovar", icon: CreditCard, billing: true },
   { section: "empresa-assinatura", href: "/cliente/painel/onboarding", title: "Preparar empresa",

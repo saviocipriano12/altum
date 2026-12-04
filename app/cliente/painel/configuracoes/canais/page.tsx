@@ -1429,15 +1429,15 @@ export default function ClienteCanaisPage() {
       <SectionHeader
         title="Canais e integracoes"
         subtitle="Conecte os aplicativos que sua equipe usa para atender, captar leads e acompanhar vendas."
-        action={
+        action={returnToConversation ? (
           <Link
-            href={returnToConversation || "/cliente/painel/configuracoes"}
+            href={returnToConversation}
             className="settings-channels-back inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            {returnToConversation ? "Voltar à conversa" : "Voltar"}
+            Voltar à conversa
           </Link>
-        }
+        ) : null}
       />
 
       {!canManage ? (

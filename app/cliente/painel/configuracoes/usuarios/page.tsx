@@ -1,9 +1,8 @@
 ﻿"use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Loader2, MailPlus, ShieldCheck, UserCog } from "lucide-react";
+import { Loader2, MailPlus, ShieldCheck, UserCog } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CardTitle, MetricCard, PanelCard, SectionHeader, StateBadge } from "@/app/cliente/painel/components/ui";
@@ -256,15 +255,6 @@ export default function ClienteUsuariosPage() {
       <SectionHeader
         title="Usuários e permissões"
         subtitle="Defina o que cada pessoa pode ver e fazer. Ao desligar alguém, o histórico comercial permanece preservado."
-        action={
-          <Link
-            href="/cliente/painel/configuracoes"
-            className="settings-users-back inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Voltar
-          </Link>
-        }
       />
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

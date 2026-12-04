@@ -14,6 +14,7 @@ import { ClienteTopbar } from "@/app/cliente/painel/components/cliente-topbar";
 import { ClienteTrialBanner } from "@/app/cliente/components/cliente-trial-banner";
 import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/cliente-personal-profile";
 import { CLIENT_SETTINGS_INDEX, canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
+import { inboxChannelReturnHref } from "@/lib/inbox-channel-setup";
 
 const ClienteCommandPalette = dynamic(
   () => import("@/app/cliente/painel/components/cliente-command-palette").then((mod) => mod.ClienteCommandPalette),
@@ -41,9 +42,23 @@ function TaskReturnLink() {
   const search = useSearchParams();
   const { tenant, hasCapability } = useClienteTenant();
   if (!tenant?.tenantId) return null;
+  const channelsPath = `${CLIENT_SETTINGS_INDEX}/canais`;
+  const isChannelPage = pathname === channelsPath || pathname === `${CLIENT_SETTINGS_INDEX}/meu-whatsapp`;
+  if (isChannelPage && inboxChannelReturnHref(tenant.tenantId, search)) return null;
   let href: string;
   let label: string;
-  if (search.get("from") === "onboarding" && hasCapability("manage_settings")) {
+  if (pathname === channelsPath && search.get("from") === "company-report" && hasCapability("manage_settings")) {
+    const query = new URLSearchParams({ tenantId: tenant.tenantId, secao: "resumo" });
+    const group = search.get("settingsGroup");
+    const term = search.get("settingsSearch");
+    if (group) {
+      query.set("from", "settings");
+      query.set("settingsGroup", group);
+      if (term) query.set("settingsSearch", term);
+    }
+    href = `${CLIENT_SETTINGS_INDEX}/empresa?${query}`;
+    label = "Voltar ao resumo diário";
+  } else if (search.get("from") === "onboarding" && hasCapability("manage_settings")) {
     href = `/cliente/painel/onboarding?${new URLSearchParams({ tenantId: tenant.tenantId })}`;
     label = "Voltar à preparação";
   } else if (pathname !== CLIENT_SETTINGS_INDEX && (
@@ -139,7 +154,8 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
         <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
         {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel" &&
           pathname !== "/cliente/painel/conta" && pathname !== "/cliente/painel/onboarding" &&
-          pathname !== CLIENT_SETTINGS_INDEX && !isInboxSurface && !isCustomerWorkspace} /> : null}
+          pathname !== CLIENT_SETTINGS_INDEX && pathname !== `${CLIENT_SETTINGS_INDEX}/empresa` &&
+          !isInboxSurface && !isCustomerWorkspace} /> : null}
       </Suspense>
     </div>
   );

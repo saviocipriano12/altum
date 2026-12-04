@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft,
   ArrowUpRight,
   CheckCircle2,
   Clipboard,
@@ -484,15 +483,6 @@ export default function ClienteIntegracoesPage() {
       <SectionHeader
         title="Integracoes nativas"
         subtitle="Conecte lojas, canais e anuncios para alimentar atendimento, vendas, campanhas, relatorios e IA."
-        action={
-          <Link
-            href="/cliente/painel/configuracoes"
-            className="inline-flex items-center gap-2 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)]"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Configurar
-          </Link>
-        }
       />
 
       {error ? <div className="rounded-2xl border border-[var(--cliente-danger)]/25 bg-[var(--cliente-danger-soft)] px-4 py-3 text-sm text-[var(--cliente-danger)]">{error}</div> : null}
