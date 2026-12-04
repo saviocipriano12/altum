@@ -39,7 +39,7 @@
 }
 
 .search:has(input:focus) { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
-.search input:focus-visible { outline: none; box-shadow: none; }
+.page .search input:focus-visible { outline: none; box-shadow: none; }
 .search input::-webkit-search-cancel-button { appearance: none; }
 
 .search button {
