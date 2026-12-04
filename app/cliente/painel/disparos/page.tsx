@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -177,7 +178,14 @@ type Preview = {
     missingPhone: number;
     truncatedByLimit: boolean;
   };
-  sample: Array<{ leadId: string; nome: string; telefone: string; stage: string; origem: string }>;
+  sample: Array<{ leadId: string; nome: string; telefone: string; stage: string; origem: string; blockedByConsent?: boolean; blockedByFrequency?: boolean }>;
+};
+
+type ReviewedDispatch = {
+  campaignId: string;
+  draft: string;
+  saved: string;
+  audience: string;
 };
 
 type Run = {
@@ -185,7 +193,7 @@ type Run = {
   campaignId: string;
   campaignName: string;
   createdAt?: string | null;
-  summary: { sent: number; skipped: number; failed: number; totalMatched: number };
+  summary: { sent: number; skipped: number; failed: number; pending?: number; totalMatched: number };
 };
 
 type WhatsAppTemplate = {
@@ -498,6 +506,32 @@ function hydrateCampaign(source: Partial<Campaign>): Campaign {
   };
 }
 
+function campaignDraft(campaign: Campaign) {
+  const {
+    name, status, channelId, deliveryMode, messageTemplate, templateName, languageCode,
+    bodyParams, headerMedia, aiFollowup, automationFlow, maxRecipients, scheduledAt,
+    sendRatePerMinute, filters,
+  } = campaign;
+  return {
+    name, status, channelId, deliveryMode, messageTemplate, templateName, languageCode,
+    bodyParams, headerMedia, aiFollowup, automationFlow, maxRecipients, scheduledAt,
+    sendRatePerMinute, filters,
+  };
+}
+
+function draftSignature(campaign: Campaign) {
+  return JSON.stringify(campaignDraft(campaign), (_key, value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
+  });
+}
+
+function audienceSignature(preview: Preview) {
+  return JSON.stringify([Object.entries(preview.summary).filter(([key]) => key !== "totalLeads").sort(([left], [right]) => left.localeCompare(right)),
+    preview.sample.map(item => [item.leadId, item.telefone, item.blockedByConsent, item.blockedByFrequency]),
+  ]);
+}
+
 function isOfficialChannel(channel?: Channel | null) {
   if (!channel) return false;
   // Keep this in sync with isOfficialWhatsAppProvider on the server. A visual
@@ -508,8 +542,12 @@ function isOfficialChannel(channel?: Channel | null) {
   );
 }
 
+function canSendFromChannel(channel?: Channel | null) {
+  return channel?.outboundReady ?? channel?.status === "active";
+}
+
 function getChannelCapability(channel?: Channel | null): ChannelCapability {
-  if (!channel || (!channel.outboundReady && channel.status !== "active")) {
+  if (!canSendFromChannel(channel)) {
     return {
       kind: "unavailable",
       title: "Precisa de atenção",
@@ -726,6 +764,10 @@ export default function BulkMessagingPage() {
   const [workspace, setWorkspace] = useState<Workspace>("overview");
   const [selectedStarter, setSelectedStarter] = useState<CampaignStarter | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [review, setReview] = useState<ReviewedDispatch | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const action = useRef(false);
+  const hydratedDraft = useRef<{ id: string; signature: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState<"save" | "preview" | "send" | "delete" | "media" | "audience" | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -736,7 +778,7 @@ export default function BulkMessagingPage() {
   const load = useCallback(async (silent = false) => {
     if (!tenant?.tenantId) return;
     if (!silent) setLoading(true);
-    setError("");
+    if (!silent) setError("");
     try {
       const [campaignRes, channelRes] = await Promise.all([
         authedFetch(`/api/tenant/${tenant.tenantId}/outbound-campaigns`),
@@ -753,7 +795,7 @@ export default function BulkMessagingPage() {
       setChannels(nextChannels);
       setSelectedId((current) => current || nextCampaigns[0]?.id || "");
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar a central de disparos.");
+      if (!silent) setError(loadError instanceof Error ? loadError.message : "Falha ao carregar a central de disparos.");
     } finally {
       if (!silent) setLoading(false);
     }
@@ -764,22 +806,59 @@ export default function BulkMessagingPage() {
   }, [load]);
 
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId) {
+      hydratedDraft.current = null;
+      return;
+    }
     const selected = campaigns.find((item) => item.id === selectedId);
     if (!selected) return;
-    setEditor(hydrateCampaign(selected));
-    setPreview(null);
-    setAudienceImport(null);
+    const next = hydrateCampaign(selected);
+    const previous = hydratedDraft.current;
+    const signature = draftSignature(next);
+    hydratedDraft.current = { id: next.id, signature };
+    if (previous?.id !== next.id) {
+      setEditor(next);
+      setPreview(null);
+      setConfirming(false);
+      setAudienceImport(null);
+      return;
+    }
+    setEditor(current => draftSignature(current) === previous.signature
+      ? next : { ...next, ...campaignDraft(current) });
+    if (previous.signature !== signature) {
+      setPreview(null);
+      setConfirming(false);
+    }
   }, [campaigns, selectedId]);
 
   const selectedChannel = channels.find((item) => item.id === editor.channelId) || null;
   const officialChannel = isOfficialChannel(selectedChannel);
-  const readyChannels = channels.filter((item) => item.outboundReady || item.status === "active");
+  const readyChannels = channels.filter(canSendFromChannel);
   const riskLevel = editor.maxRecipients > 250 ? "alto" : editor.maxRecipients > 100 ? "medio" : "baixo";
   const selectedTemplate = templates.find(
-    (template) => template.name === editor.templateName && template.language === editor.languageCode
+    (template) => template.name === editor.templateName && template.language === editor.languageCode && template.status === "approved"
   );
   const requiredHeaderMedia = getTemplateHeaderMediaType(selectedTemplate);
+  const reviewed = Boolean(review && preview && editor.id === review.campaignId && draftSignature(editor) === review.draft);
+  const sendLabel = editor.scheduledAt ? "Agendar" : "Enviar agora";
+  const invalidSetup = !canSendFromChannel(selectedChannel)
+    ? "Selecione um número de WhatsApp conectado."
+    : officialChannel && (editor.deliveryMode !== "template" || !selectedTemplate)
+      ? "Escolha um modelo aprovado para este número."
+      : editor.deliveryMode === "template" && getTemplateVariableIndexes(selectedTemplate).some(index => !editor.bodyParams[index - 1]?.trim())
+        ? "Preencha todos os valores do modelo antes de enviar."
+        : editor.deliveryMode === "template" && requiredHeaderMedia && editor.headerMedia?.type !== requiredHeaderMedia
+          ? `Anexe a mídia do cabeçalho (${requiredHeaderMedia}).`
+          : editor.deliveryMode === "text" && !editor.messageTemplate.trim()
+            ? "Escreva a mensagem do disparo."
+            : editor.scheduledAt && !(new Date(editor.scheduledAt).getTime() > Date.now())
+              ? "Escolha um horário futuro ou deixe o agendamento em branco."
+              : "";
+
+  const currentReview = useRef({ tenantId: tenant?.tenantId, signature: draftSignature(editor), campaignId: editor.id });
+  useEffect(() => {
+    currentReview.current = { tenantId: tenant?.tenantId, signature: draftSignature(editor), campaignId: editor.id };
+  }, [tenant?.tenantId, editor]);
 
   const readiness = useMemo(() => {
     const name = editor.name || "";
@@ -958,98 +1037,170 @@ export default function BulkMessagingPage() {
     }
   }
 
+  async function persistCampaign(tenantId: string, campaign: Campaign) {
+    const path = "/api/tenant/" + tenantId + "/outbound-campaigns" + (campaign.id ? "/" + campaign.id : "");
+    const response = await authedFetch(path, {
+      method: campaign.id ? "PATCH" : "POST",
+      signal: AbortSignal.timeout(25000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(campaignDraft(campaign)),
+    });
+    const payload = (await response.json()) as { campaignId?: string; error?: string };
+    const campaignId = campaign.id || payload.campaignId;
+    if (!response.ok || !campaignId) throw new Error(payload.error || "Falha ao salvar disparo.");
+    return campaignId;
+  }
+
+  async function loadPreview(tenantId: string, campaignId: string) {
+    const response = await authedFetch("/api/tenant/" + tenantId + "/outbound-campaigns/" + campaignId + "/preview", {
+      method: "POST", signal: AbortSignal.timeout(25000),
+    });
+    const payload = (await response.json()) as Preview & { tenantId?: string; campaignId?: string; campaign?: Partial<Campaign>; error?: string };
+    if (!response.ok || !payload.summary || !payload.campaign || payload.tenantId !== tenantId || payload.campaignId !== campaignId) {
+      throw new Error(payload.error || "Não foi possível conferir a campanha e o público.");
+    }
+    return { campaign: hydrateCampaign({ ...payload.campaign, id: campaignId }), preview: { summary: payload.summary, sample: payload.sample || [] } };
+  }
+
+  function applyReviewedAudience(result: Awaited<ReturnType<typeof loadPreview>>) {
+    const signature = draftSignature(result.campaign);
+    hydratedDraft.current = { id: result.campaign.id, signature };
+    setCampaigns(current => current.some(item => item.id === result.campaign.id)
+      ? current.map(item => item.id === result.campaign.id ? result.campaign : item)
+      : [result.campaign, ...current]);
+    setSelectedId(result.campaign.id);
+    setEditor(result.campaign);
+    setPreview(result.preview);
+    setReview({ campaignId: result.campaign.id, draft: signature, saved: signature, audience: audienceSignature(result.preview) });
+  }
+
   async function save() {
-    if (!tenant?.tenantId || !canManage) return null;
+    if (!tenant?.tenantId || !canManage || working || action.current) return;
+    action.current = true;
     setWorking("save");
     setError("");
     setNotice("");
+    setPreview(null);
+    setConfirming(false);
     try {
-      const path = editor.id
-        ? `/api/tenant/${tenant.tenantId}/outbound-campaigns/${editor.id}`
-        : `/api/tenant/${tenant.tenantId}/outbound-campaigns`;
-      const response = await authedFetch(path, {
-        method: editor.id ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editor),
-      });
-      const payload = (await response.json()) as { campaignId?: string; error?: string };
-      if (!response.ok) throw new Error(payload.error || "Falha ao salvar disparo.");
-      const campaignId = editor.id || payload.campaignId || "";
-      await load();
+      const campaignId = await persistCampaign(tenant.tenantId, editor);
+      await load(true);
       setSelectedId(campaignId);
       setNotice(editor.id ? "Disparo atualizado." : "Disparo salvo como rascunho.");
-      return campaignId;
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Falha ao salvar disparo.");
-      return null;
     } finally {
+      action.current = false;
       setWorking(null);
     }
   }
 
   async function simulate() {
-    const campaignId = editor.id || (await save());
-    if (!tenant?.tenantId || !campaignId) return;
+    if (!tenant?.tenantId || !canManage || working || action.current) return;
+    if (invalidSetup) { setError(invalidSetup); return; }
+    const tenantId = tenant.tenantId;
+    const before = draftSignature(editor);
+    action.current = true;
     setWorking("preview");
     setError("");
+    setNotice("");
+    setPreview(null);
+    setConfirming(false);
     try {
-      const response = await authedFetch(
-        `/api/tenant/${tenant.tenantId}/outbound-campaigns/${campaignId}/preview`,
-        { method: "POST" }
-      );
-      const payload = (await response.json()) as Preview & { error?: string };
-      if (!response.ok || !payload.summary) throw new Error(payload.error || "Falha ao simular publico.");
-      const summary = payload.summary;
-      setPreview({ summary, sample: payload.sample || [] });
+      const saved = campaigns.find(item => item.id === editor.id);
+      const campaignId = saved && draftSignature(hydrateCampaign(saved)) === before
+        ? editor.id : await persistCampaign(tenantId, editor);
+      const result = await loadPreview(tenantId, campaignId);
+      if (currentReview.current.tenantId !== tenantId || currentReview.current.signature !== before || currentReview.current.campaignId !== editor.id) return;
+      applyReviewedAudience(result);
       setStep("revisao");
-      setNotice(`${summary.estimatedSend} contatos aptos para receber.`);
+      setNotice(result.preview.summary.estimatedSend + " contatos aptos para receber. Confira o público antes de confirmar.");
     } catch (previewError) {
-      setError(previewError instanceof Error ? previewError.message : "Falha ao simular publico.");
+      setError(previewError instanceof Error ? previewError.message : "Falha ao simular o público.");
     } finally {
+      action.current = false;
       setWorking(null);
     }
   }
 
   async function dispatch() {
-    if (!tenant?.tenantId || !editor.id || !preview || !canManage || working === "send") return;
-    if (editor.scheduledAt && Number.isNaN(new Date(editor.scheduledAt).getTime())) { setError("Data de agendamento invalida."); return; }
-    if (editor.deliveryMode === "template" && requiredHeaderMedia && editor.headerMedia?.type !== requiredHeaderMedia) {
-      setError(`Este template tem cabecalho de ${requiredHeaderMedia}. Anexe a midia antes de enviar.`);
-      setStep("conteudo");
-      return;
-    }
-    if (!window.confirm(`Confirmar o envio para ate ${preview.summary.estimatedSend} contatos?`)) return;
+    if (!tenant?.tenantId || !editor.id || !reviewed || !review || !confirming || !canManage || working || action.current) return;
+    if (invalidSetup) { setError(invalidSetup); setConfirming(false); return; }
+    const tenantId = tenant.tenantId;
+    action.current = true;
     setWorking("send");
     setError("");
     try {
-      const scope = [tenant.tenantId, tenant.userId, editor.id];
+      const [fresh, channelResponse] = await Promise.all([
+        loadPreview(tenantId, editor.id),
+        authedFetch("/api/tenant/" + tenantId + "/channels", { signal: AbortSignal.timeout(25000) }),
+      ]);
+      const channelPayload = (await channelResponse.json()) as { items?: Channel[] };
+      const channel = channelPayload.items?.find(item => item.id === fresh.campaign.channelId);
+      if (!channelResponse.ok || !channel || !canSendFromChannel(channel) || isOfficialChannel(channel) !== officialChannel ||
+        channel.phoneNumberId !== selectedChannel?.phoneNumberId || channel.phoneNumber !== selectedChannel?.phoneNumber) {
+        if (channelResponse.ok && channelPayload.items) setChannels(channelPayload.items.filter(item => item.type === "whatsapp"));
+        setPreview(null);
+        throw new Error("O número remetente mudou ou perdeu a conexão. Confira a configuração e simule novamente.");
+      }
+      if (officialChannel) {
+        const templatesResponse = await authedFetch("/api/tenant/" + tenantId + "/whatsapp-templates?channelId=" + encodeURIComponent(channel.id), { signal: AbortSignal.timeout(25000) });
+        const templatesPayload = (await templatesResponse.json()) as { templates?: WhatsAppTemplate[] };
+        const approved = templatesPayload.templates?.find(item => item.name === fresh.campaign.templateName &&
+          item.language === fresh.campaign.languageCode && item.status === "approved");
+        if (!templatesResponse.ok || !approved || JSON.stringify(approved.components) !== JSON.stringify(selectedTemplate?.components)) {
+          setPreview(null);
+          setTemplateRefreshKey(current => current + 1);
+          throw new Error("O modelo mudou ou não está mais aprovado. Confira a mensagem e simule novamente.");
+        }
+      }
+      if (currentReview.current.tenantId !== tenantId || currentReview.current.campaignId !== editor.id ||
+        currentReview.current.signature !== review.draft || (editor.scheduledAt && !(new Date(editor.scheduledAt).getTime() > Date.now()))) {
+        setPreview(null);
+        throw new Error("A configuração mudou ou o horário já passou. Revise antes de enviar.");
+      }
+      if (draftSignature(fresh.campaign) !== review.saved || audienceSignature(fresh.preview) !== review.audience) {
+        applyReviewedAudience(fresh);
+        setNotice("");
+        throw new Error("A campanha ou o público mudou. Confira a nova simulação e confirme novamente.");
+      }
+      if (!fresh.preview.summary.estimatedSend) throw new Error("A simulação atual não encontrou destinatários aptos.");
+
+      const scope = [tenantId, tenant.userId, editor.id];
       const attempt = getCampaignDispatchAttempt(window.localStorage, scope, editor.scheduledAt || null, () => crypto.randomUUID());
-      const response = await authedFetch(
-        `/api/tenant/${tenant.tenantId}/outbound-campaigns/${editor.id}/dispatch`,
-        {
+      let response: Response;
+      let payload: { tenantId?: string; campaignId?: string; runId?: string; replayed?: boolean; queued?: number; error?: string };
+      try {
+        response = await authedFetch("/api/tenant/" + tenantId + "/outbound-campaigns/" + editor.id + "/dispatch", {
           method: "POST",
+          signal: AbortSignal.timeout(25000),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ scheduledAt: attempt.scheduledAt, clientRequestId: attempt.id }),
-        }
-      );
-      const payload = (await response.json()) as { tenantId?: string; campaignId?: string; runId?: string; replayed?: boolean; queued?: number; jobs?: number; scheduledAt?: string; error?: string };
+        });
+        payload = await response.json();
+      } catch {
+        throw new Error("O envio ficou sem confirmação. Confira os resultados da campanha ou repita a confirmação para consultar a mesma tentativa.");
+      }
       if (!response.ok) throw new Error(payload.error || "Falha ao iniciar disparo.");
-      if (typeof payload.runId !== "string" || !payload.runId || payload.tenantId !== tenant.tenantId || payload.campaignId !== editor.id) {
-        throw new Error("A confirmacao do disparo esta incompleta. Repita para consultar a mesma execucao.");
+      if (typeof payload.runId !== "string" || !payload.runId || payload.tenantId !== tenantId || payload.campaignId !== editor.id) {
+        throw new Error("A confirmação ficou incompleta. Uma nova tentativa usará a mesma identificação.");
       }
       const acknowledged = acknowledgeCampaignDispatch(window.localStorage, scope, attempt.id);
-      await load();
+      setPreview(null);
+      await load(true);
       setNotice(
-        payload.replayed ? "Este disparo ja estava registrado. Nenhuma nova execucao foi criada."
+        payload.replayed ? "Este disparo já estava registrado. A execução original foi localizada."
           : editor.scheduledAt
-          ? `${payload.queued || 0} contatos agendados. A Cyprian processa a fila automaticamente minuto a minuto.`
-          : `${payload.queued || 0} contatos colocados na fila em ${payload.jobs || 0} lote(s).`
+          ? (payload.queued || 0) + " contatos agendados."
+          : (payload.queued || 0) + " contatos colocados na fila.",
       );
-      if (!acknowledged) setNotice("Disparo confirmado. O navegador manteve a identificacao anterior; repetir consultara a mesma execucao.");
+      if (!acknowledged) setNotice("Disparo confirmado. Uma nova tentativa consultará a mesma execução.");
     } catch (dispatchError) {
       setError(dispatchError instanceof Error ? dispatchError.message : "Falha ao iniciar disparo.");
     } finally {
+      action.current = false;
       setWorking(null);
+      setConfirming(false);
     }
   }
 
@@ -1212,12 +1363,22 @@ export default function BulkMessagingPage() {
         canManage={canManage}
         working={working}
         onChooseChannel={chooseChannel}
+        channelsHref={hasCapability("manage_channels") && tenant?.tenantId ? `/cliente/painel/configuracoes/canais?tenantId=${encodeURIComponent(tenant.tenantId)}` : undefined}
+        onRefreshChannels={() => void load(true)}
         onImportFile={(file) => void importAudienceFile(file)}
         onRefreshTemplates={() => setTemplateRefreshKey((current) => current + 1)}
         onUpload={uploadMedia}
         onChange={(patch) => { setEditor((current) => ({ ...current, ...patch })); setPreview(null); }}
         onSave={() => void save()}
         onSimulate={() => void simulate()}
+        step={step}
+        onStep={setStep}
+        invalidSetup={invalidSetup}
+        confirming={confirming && reviewed}
+        reviewed={reviewed}
+        sendLabel={sendLabel}
+        onReview={() => setConfirming(true)}
+        onCancelReview={() => setConfirming(false)}
         onDispatch={() => void dispatch()}
       />
 
@@ -1502,7 +1663,7 @@ function CampaignOverview({
 
   return (
     <>
-      <MobileCampaignOverview campaigns={campaigns} totals={totals} readyChannels={readyChannels} canManage={canManage} onCreate={onCreate} onOpen={onOpen} />
+      <MobileCampaignOverview campaigns={campaigns} runs={runs} totals={totals} readyChannels={readyChannels} canManage={canManage} onCreate={onCreate} onOpen={onOpen} />
       <div className="hidden space-y-6 pb-24 lg:block lg:pb-8">
       <SectionHeader
         title="Campanhas WhatsApp"
@@ -1562,7 +1723,7 @@ function CampaignOverview({
         </PanelCard>
         <PanelCard className="p-5">
           <div className="flex items-center justify-between"><div><p className="text-base font-extrabold text-[var(--cliente-card-text)]">Últimos resultados</p><p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">O que aconteceu nos envios recentes.</p></div><CheckCircle2 className="h-5 w-5 text-emerald-500" /></div>
-          <div className="mt-4 space-y-3">{runs.slice(0, 4).map((run) => <div key={run.id} className="rounded-[16px] bg-[var(--cliente-surface-muted)] p-3"><p className="truncate text-sm font-bold text-[var(--cliente-card-text)]">{run.campaignName}</p><p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{run.summary.sent} enviados · {run.summary.failed} falhas · {formatDate(run.createdAt)}</p></div>)}{!runs.length ? <p className="rounded-[16px] bg-[var(--cliente-surface-muted)] p-4 text-sm text-[var(--cliente-card-text-soft)]">Quando sua campanha for enviada, os resultados aparecem aqui.</p> : null}</div>
+          <div className="mt-4 space-y-3">{runs.slice(0, 4).map((run) => <CampaignRunSummary key={run.id} run={run} />)}{!runs.length ? <p className="rounded-[16px] bg-[var(--cliente-surface-muted)] p-4 text-sm text-[var(--cliente-card-text-soft)]">Quando sua campanha for enviada, os resultados aparecem aqui.</p> : null}</div>
         </PanelCard>
       </section>
       </div>
@@ -1570,15 +1731,62 @@ function CampaignOverview({
   );
 }
 
-function MobileCampaignOverview({ campaigns, totals, readyChannels, canManage, onCreate, onOpen }: {
+function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canManage, onCreate, onOpen }: {
   campaigns: Campaign[];
+  runs: Run[];
   totals: { sent: number; failed: number; active: number };
   readyChannels: number;
   canManage: boolean;
   onCreate: () => void;
   onOpen: (campaignId: string) => void;
 }) {
-  return <section className="-mx-3 min-h-[100dvh] bg-[var(--cliente-bg)] pb-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:hidden"><header className="border-b border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 pb-4 pt-3"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-semibold text-[var(--cliente-card-text-soft)]">Crescimento comercial</p><h1 className="mt-1 text-2xl font-bold tracking-tight text-[var(--cliente-card-text)]">Campanhas</h1></div>{canManage ? <button type="button" onClick={onCreate} className="inline-flex h-10 items-center rounded-full bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-white"><Plus className="mr-1.5 h-4 w-4" />Nova</button> : null}</div><div className="mt-4 grid grid-cols-3 gap-2"><div className="rounded-2xl bg-[var(--cliente-primary-soft)] p-3"><p className="text-[10px] font-semibold text-[var(--cliente-primary)]">Enviados</p><p className="mt-1 text-xl font-bold text-[var(--cliente-card-text)]">{totals.sent}</p></div><div className="rounded-2xl bg-[var(--cliente-success-soft)] p-3"><p className="text-[10px] font-semibold text-[var(--cliente-success)]">Ativas</p><p className="mt-1 text-xl font-bold text-[var(--cliente-card-text)]">{totals.active}</p></div><div className="rounded-2xl bg-[var(--cliente-surface-muted)] p-3"><p className="text-[10px] font-semibold text-[var(--cliente-card-text-soft)]">Números</p><p className="mt-1 text-xl font-bold text-[var(--cliente-card-text)]">{readyChannels}</p></div></div></header><div className="px-4 py-4"><p className="text-sm font-semibold text-[var(--cliente-card-text)]">Suas campanhas</p><p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Crie, acompanhe resultados e retome rascunhos.</p></div><div className="border-y border-[var(--cliente-border)] bg-[var(--cliente-card)]">{campaigns.length ? campaigns.slice(0, 12).map((campaign) => <button key={campaign.id} type="button" onClick={() => onOpen(campaign.id)} className="flex w-full items-center gap-3 border-b border-[var(--cliente-border)] px-4 py-4 text-left last:border-b-0 active:bg-[var(--cliente-surface-muted)]"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--cliente-success-soft)] text-[var(--cliente-success)]"><MessageCircle className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-[var(--cliente-card-text)]">{campaign.name}</span><span className="mt-1 block truncate text-xs text-[var(--cliente-card-text-soft)]">{campaign.templateName ? `Modelo ${campaign.templateName}` : 'Mensagem livre'} · {campaign.deliveryMetrics?.responded || 0} respostas</span></span><ChevronRight className="h-5 w-5 shrink-0 text-[var(--cliente-card-text-soft)]" /></button>) : <div className="p-8 text-center"><p className="text-sm font-semibold text-[var(--cliente-card-text)]">Sua primeira campanha começa aqui</p><p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Escolha um público e uma mensagem aprovada.</p>{canManage ? <button type="button" onClick={onCreate} className="mt-4 rounded-xl bg-[var(--cliente-primary)] px-4 py-2.5 text-sm font-semibold text-white">Criar campanha</button> : null}</div>}</div></section>;
+  return (
+    <section className="-mx-3 min-h-[100dvh] bg-[var(--cliente-bg)] pb-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:hidden">
+      <header className="border-b border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 pb-4 pt-3">
+        <div className="flex items-start justify-between gap-3">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--cliente-card-text)]">Campanhas</h1>
+          {canManage && <ClientActionButton tone="primary" onClick={onCreate}><Plus aria-hidden="true" className="h-4 w-4" /> Nova</ClientActionButton>}
+        </div>
+        <dl className="mt-4 grid grid-cols-3 gap-2">
+          <div className="rounded-xl bg-[var(--cliente-primary-soft)] p-3"><dt className="text-xs">Enviados</dt><dd className="text-xl font-bold">{totals.sent}</dd></div>
+          <div className="rounded-xl bg-[var(--cliente-success-soft)] p-3"><dt className="text-xs">Ativas</dt><dd className="text-xl font-bold">{totals.active}</dd></div>
+          <div className="rounded-xl bg-[var(--cliente-surface-muted)] p-3"><dt className="text-xs">Números</dt><dd className="text-xl font-bold">{readyChannels}</dd></div>
+        </dl>
+      </header>
+      <h2 className="px-4 py-4 text-sm font-semibold text-[var(--cliente-card-text)]">Suas campanhas</h2>
+      <div className="divide-y divide-[var(--cliente-border)] border-y border-[var(--cliente-border)] bg-[var(--cliente-card)]">
+        {campaigns.slice(0, 12).map(campaign => (
+          <button key={campaign.id} type="button" onClick={() => onOpen(campaign.id)} className="flex w-full items-center gap-3 px-4 py-4 text-left active:bg-[var(--cliente-surface-muted)]">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--cliente-success-soft)] text-[var(--cliente-success)]"><MessageCircle aria-hidden="true" className="h-5 w-5" /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold">{campaign.name}</span>
+              <span className="mt-1 block truncate text-xs text-[var(--cliente-card-text-soft)]">{campaign.templateName ? `Modelo ${campaign.templateName}` : "Mensagem livre"} · {campaign.deliveryMetrics?.responded || 0} respostas</span>
+            </span>
+            <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[var(--cliente-card-text-soft)]" />
+          </button>
+        ))}
+        {!campaigns.length && <p className="p-5 text-sm text-[var(--cliente-card-text-soft)]">Nenhuma campanha criada.</p>}
+      </div>
+      {runs.length > 0 && (
+        <section className="space-y-3 px-4 py-5" aria-label="Últimos resultados">
+          <h2 className="text-sm font-semibold text-[var(--cliente-card-text)]">Últimos resultados</h2>
+          {runs.slice(0, 4).map(run => <CampaignRunSummary key={run.id} run={run} />)}
+        </section>
+      )}
+    </section>
+  );
+}
+
+function CampaignRunSummary({ run }: { run: Run }) {
+  return (
+    <article className="rounded-2xl bg-[var(--cliente-surface-muted)] p-3">
+      <p className="break-words text-sm font-bold text-[var(--cliente-card-text)]">{run.campaignName}</p>
+      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+        {run.summary.sent} enviados · {run.summary.skipped} ignorados · {run.summary.failed} falhas
+        {typeof run.summary.pending === "number" ? ` · ${run.summary.pending} pendentes` : ""} · {formatDate(run.createdAt)}
+      </p>
+    </article>
+  );
 }
 
 function HeroMetric({ label, value }: { label: string; value: number }) {
@@ -1597,7 +1805,7 @@ function ImportStat({ label, value, danger = false }: { label: string; value: nu
 function Feedback({ tone, text }: { tone: "error" | "success"; text: string }) {
   const Icon = tone === "error" ? AlertTriangle : CheckCircle2;
   return (
-    <div className={`flex items-center gap-2 rounded-[16px] border px-4 py-3 text-sm ${tone === "error" ? "border-rose-300/30 bg-rose-500/10 text-rose-700" : "border-emerald-300/30 bg-emerald-500/10 text-emerald-700"}`}>
+    <div role={tone === "error" ? "alert" : "status"} className={`flex items-center gap-2 rounded-[16px] border px-4 py-3 text-sm ${tone === "error" ? "border-rose-300/30 bg-rose-500/10 text-rose-700" : "border-emerald-300/30 bg-emerald-500/10 text-emerald-700"}`}>
       <Icon className="h-4 w-4 shrink-0" /> {text}
     </div>
   );
@@ -1620,12 +1828,22 @@ function CampaignComposer({
   canManage,
   working,
   onChooseChannel,
+  channelsHref,
+  onRefreshChannels,
   onImportFile,
   onRefreshTemplates,
   onUpload,
   onChange,
   onSave,
   onSimulate,
+  step,
+  onStep,
+  invalidSetup,
+  reviewed,
+  confirming,
+  sendLabel,
+  onReview,
+  onCancelReview,
   onDispatch,
 }: {
   editor: Campaign;
@@ -1644,39 +1862,44 @@ function CampaignComposer({
   canManage: boolean;
   working: string | null;
   onChooseChannel: (channel: Channel) => void;
+  channelsHref?: string;
+  onRefreshChannels: () => void;
   onImportFile: (file: File) => void;
   onRefreshTemplates: () => void;
   onUpload: (file: File) => void;
   onChange: (patch: Partial<Campaign>) => void;
   onSave: () => void;
   onSimulate: () => void;
+  step: Step;
+  onStep: (step: Step) => void;
+  invalidSetup: string;
+  reviewed: boolean;
+  confirming: boolean;
+  sendLabel: string;
+  onReview: () => void;
+  onCancelReview: () => void;
   onDispatch: () => void;
 }) {
   const capability = getChannelCapability(selectedChannel);
   const selectedTemplate = templates.find((template) => template.name === editor.templateName && template.language === editor.languageCode);
   const requiredHeaderMedia = getTemplateHeaderMediaType(selectedTemplate);
-  const messageReady = editor.deliveryMode === "template"
-    ? Boolean(editor.templateName) && (!requiredHeaderMedia || editor.headerMedia?.type === requiredHeaderMedia)
-    : editor.messageTemplate.trim().length > 9;
-  const audienceReady = Boolean(editor.filters.behavior);
-  const readyToReview = Boolean(selectedChannel && audienceReady && messageReady);
-  const pendingRequirement = !selectedChannel
-    ? "Escolha um WhatsApp para continuar."
-    : !messageReady && requiredHeaderMedia
-      ? `O modelo escolhido precisa de ${requiredHeaderMedia === "image" ? "uma imagem" : requiredHeaderMedia === "video" ? "um vídeo" : "um documento"}.`
-      : !messageReady
-        ? official ? "Escolha um modelo aprovado para continuar." : "Escreva uma mensagem para continuar."
-        : "Escolha concluída: você já pode conferir o público.";
+  const readyToReview = !invalidSetup;
+  const estimatedSend = preview?.summary.estimatedSend ?? 0;
+  const selectedStep = Math.max(0, STEPS.findIndex(item => item.id === step));
+  const mobileStep = (section: Step) => step === section ? "" : "hidden lg:block ";
+  const confirmation = useRef<HTMLParagraphElement>(null);
+  const templatePreview = renderTemplateBodyPreview(selectedTemplate, editor.bodyParams);
+  useEffect(() => {
+    if (confirming) confirmation.current?.focus();
+  }, [confirming]);
 
   return (
-    <div className="mx-auto max-w-6xl">
-      <PanelCard className="overflow-hidden p-0 shadow-[0_18px_55px_rgba(25,45,85,.08)]">
+    <div className="mx-auto grid max-w-7xl items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(250px,310px)]">
+      <PanelCard className="min-w-0 overflow-hidden p-0 shadow-[0_18px_55px_rgba(25,45,85,.08)]">
         <div className="border-b border-blue-100 bg-[linear-gradient(120deg,#eff6ff_0%,#f8fbff_58%,#eefcf7_100%)] px-5 py-7 md:px-8 md:py-8">
           <div className="flex flex-wrap items-start justify-between gap-5">
             <div className="max-w-2xl">
-              <p className="text-xs font-black uppercase tracking-[.16em] text-blue-600">Campanha WhatsApp</p>
-              <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-950 md:text-3xl">Uma boa conversa começa com uma escolha simples.</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600">Defina o público e a mensagem. A Cyprian cuida das proteções, da cadência e do registro das respostas.</p>
+              <h2 className="text-2xl font-bold tracking-tight text-slate-950 md:text-3xl">Campanha de WhatsApp</h2>
             </div>
             <div className="rounded-2xl border border-white/80 bg-white/80 px-4 py-3 shadow-sm">
               <p className="text-xs font-semibold text-slate-500">Seu WhatsApp</p>
@@ -1686,15 +1909,25 @@ function CampaignComposer({
           </div>
           <label className="mt-6 block max-w-xl">
             <span className="text-xs font-bold text-slate-600">Como você quer chamar esta campanha?</span>
-            <input value={editor.name} onChange={(event) => onChange({ name: event.target.value })} className="mt-2 w-full border-0 border-b-2 border-blue-200 bg-transparent px-0 py-2 text-lg font-bold text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-600" placeholder="Ex.: Retomada de propostas de outubro" />
+            <input value={editor.name} disabled={Boolean(working)} onChange={(event) => onChange({ name: event.target.value })} className="mt-2 w-full border-0 border-b-2 border-blue-200 bg-transparent px-0 py-2 text-lg font-bold text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-600" placeholder="Ex.: Retomada de propostas de outubro" />
           </label>
         </div>
 
-        <div className="divide-y divide-[var(--cliente-border)]">
-          <section className="px-5 py-7 md:px-8 md:py-8">
-            <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-              <div><p className="text-xs font-black uppercase tracking-[.14em] text-blue-600">01 · Canal</p><h3 className="mt-1 text-xl font-extrabold text-slate-950">Por qual WhatsApp essa conversa vai acontecer?</h3><p className="mt-1 text-sm text-slate-600">A Cyprian adapta a campanha ao que cada número realmente pode fazer.</p></div>
-            </div>
+        <dl className="flex flex-wrap gap-x-6 gap-y-2 border-b border-[var(--cliente-border)] px-5 py-3 text-sm" aria-label="Resumo do disparo">
+          <div><dt className="font-semibold">Remetente</dt><dd>{selectedChannel?.displayName || selectedChannel?.phoneNumber || "Não selecionado"}</dd></div>
+          <div><dt className="font-semibold">Público</dt><dd>{reviewed ? estimatedSend + " aptos" : "Limite de " + editor.maxRecipients + " · falta simular"}</dd></div>
+        </dl>
+        <nav aria-label="Etapas do disparo" className="flex flex-wrap gap-1 px-4 pt-4 lg:hidden">
+          {STEPS.map(item => (
+            <ClientActionButton key={item.id} tone={item.id === step ? "primary" : "secondary"} aria-current={item.id === step ? "step" : undefined}
+              disabled={Boolean(working)} onClick={() => onStep(item.id)}>
+              {item.label}
+            </ClientActionButton>
+          ))}
+        </nav>
+        <fieldset disabled={Boolean(working)} className="min-w-0 divide-y divide-[var(--cliente-border)]">
+          <section className={mobileStep("remetente") + "px-5 py-7 md:px-8 md:py-8"}>
+            <h3 className="mb-4 text-xl font-bold text-slate-950">Número remetente</h3>
             <div className="grid gap-3 md:grid-cols-2">
               {channels.map((channel) => {
                 const channelCapability = getChannelCapability(channel);
@@ -1710,6 +1943,14 @@ function CampaignComposer({
               })}
             </div>
             {!channels.length ? <EmptyState title="Nenhum WhatsApp conectado" description="Conecte um número para criar a primeira campanha." /> : null}
+            {capability.kind === "unavailable" && (
+              <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
+                {channelsHref
+                  ? <Link className="inline-flex min-h-11 items-center font-semibold text-blue-800 underline" href={channelsHref} target="_blank" rel="noopener noreferrer">Abrir canais em outra aba</Link>
+                  : <p>Peça à administração da empresa para verificar a conexão.</p>}
+                <ClientActionButton tone="secondary" onClick={onRefreshChannels}>Atualizar números</ClientActionButton>
+              </div>
+            )}
             <div className={`mt-5 flex gap-3 rounded-2xl border p-4 ${capability.kind === "meta_template" ? "border-blue-200 bg-blue-50" : capability.kind === "freeform" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
               <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${capability.kind === "meta_template" ? "bg-blue-600 text-white" : capability.kind === "freeform" ? "bg-emerald-500 text-white" : "bg-amber-100 text-amber-700"}`}>{capability.kind === "meta_template" ? <CheckCircle2 className="h-4 w-4" /> : capability.kind === "freeform" ? <MessageCircle className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}</span>
               <div><p className="text-sm font-extrabold text-slate-900">{capability.title}</p><p className="mt-1 text-sm leading-5 text-slate-600">{capability.description}</p></div>
@@ -1717,42 +1958,57 @@ function CampaignComposer({
             <ChannelHealthNotice capability={capability} loading={loadingTemplates} error={templateError} templateCount={templates.length} />
           </section>
 
-          <section className="px-5 py-7 md:px-8 md:py-8">
-            <div className="mb-6"><p className="text-xs font-black uppercase tracking-[.14em] text-blue-600">02 · Público</p><h3 className="mt-1 text-xl font-extrabold text-slate-950">Com quem você quer falar?</h3><p className="mt-1 text-sm text-slate-600">Comece pela intenção da campanha, não pelos filtros.</p></div>
+          <section className={mobileStep("publico") + "px-5 py-7 md:px-8 md:py-8"}>
+            <h3 className="mb-4 text-xl font-bold text-slate-950">Público e agendamento</h3>
             <AudienceStep editor={editor} importing={importing} importSummary={importSummary} onImportFile={onImportFile} onChange={onChange} />
           </section>
 
-          <section className="px-5 py-7 md:px-8 md:py-8">
-            <div className="mb-6"><p className="text-xs font-black uppercase tracking-[.14em] text-blue-600">03 · Mensagem</p><h3 className="mt-1 text-xl font-extrabold text-slate-950">{official ? "Escolha um modelo aprovado" : "Escreva a mensagem que inicia a conversa"}</h3><p className="mt-1 text-sm text-slate-600">{official ? "Estes são os modelos aprovados para o número e a conta Meta selecionados." : "Este número conversa como WhatsApp comum: use uma mensagem direta e personalizada."}</p></div>
+          <section className={mobileStep("conteudo") + "px-5 py-7 md:px-8 md:py-8"}>
+            <div className="mb-4"><h3 className="mt-1 text-xl font-extrabold text-slate-950">{official ? "Escolha um modelo aprovado" : "Escreva a mensagem que inicia a conversa"}</h3><p className="mt-1 text-sm text-slate-600">{official ? "Estes são os modelos aprovados para o número e a conta Meta selecionados." : "Este número conversa como WhatsApp comum: use uma mensagem direta e personalizada."}</p></div>
             <ContentStep editor={editor} official={official} templates={templates} templateMeta={templateMeta} templateError={templateError} loadingTemplates={loadingTemplates} onRefreshTemplates={onRefreshTemplates} uploading={uploading} uploadProgress={uploadProgress} onUpload={onUpload} onChange={onChange} />
           </section>
 
-          <section className="bg-slate-50/80 px-5 py-7 md:px-8 md:py-8">
-            <div className="flex flex-wrap items-start justify-between gap-5">
-              <div>
-                <p className="text-xs font-black uppercase tracking-[.14em] text-blue-600">04 · Confirmar</p>
-                <h3 className="mt-1 text-xl font-extrabold text-slate-950">Pronto para conferir o público?</h3>
-                <p className="mt-1 max-w-xl text-sm leading-6 text-slate-600">Antes do envio, mostramos quantas pessoas receberão a campanha e quem foi protegido automaticamente.</p>
+          <section className={mobileStep("revisao") + "bg-slate-50/80 px-5 py-7 md:px-8 md:py-8"}>
+            <h3 className="text-xl font-bold text-slate-950">Revisar o disparo</h3>
+            {invalidSetup && <p className="mt-2 text-sm font-medium text-amber-900">{invalidSetup}</p>}
+            <details className="mt-4 rounded-xl border border-[var(--cliente-border)] bg-white p-3 xl:hidden">
+              <summary className="min-h-10 cursor-pointer py-2 text-sm font-semibold">Ver prévia da mensagem</summary>
+              <PhonePreview editor={editor} official={official} templatePreview={templatePreview} requiredHeaderMedia={requiredHeaderMedia} />
+            </details>
+            {preview && <PreflightResult preview={preview} />}
+            {confirming && (
+              <div className="mt-4 space-y-3 rounded-xl border border-[var(--cliente-border)] bg-white p-4" aria-label="Confirmar disparo">
+                <p ref={confirmation} tabIndex={-1} className="text-sm font-semibold">
+                  {editor.scheduledAt ? "Agendar para " + formatDate(editor.scheduledAt) : "Enviar agora"} · até {estimatedSend} contatos
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <ClientActionButton tone="success" onClick={onDispatch} disabled={Boolean(working) || !readyToReview}>
+                    {working === "send" ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
+                    {editor.scheduledAt ? "Confirmar agendamento" : "Confirmar envio"}
+                  </ClientActionButton>
+                  <ClientActionButton tone="secondary" onClick={onCancelReview} disabled={Boolean(working)}>Voltar à revisão</ClientActionButton>
+                </div>
               </div>
-              <div className={`rounded-2xl border px-4 py-3 ${readyToReview ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
-                <p className="text-xs font-bold text-slate-600">Status da campanha</p>
-                <p className={`mt-1 text-sm font-extrabold ${readyToReview ? "text-emerald-700" : "text-amber-700"}`}>{readyToReview ? "Pronta para revisar" : "Faltam escolhas para revisar"}</p>
-              </div>
-            </div>
-            <p className={`mt-4 text-sm font-semibold ${readyToReview ? "text-emerald-700" : "text-amber-700"}`}>{pendingRequirement}</p>
-            {preview ? (
-              <PreflightResult preview={preview} />
-            ) : null}
-            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5">
-              <ClientActionButton tone="secondary" onClick={onSave} disabled={Boolean(working) || !canManage}><Save className="h-4 w-4" /> Salvar rascunho</ClientActionButton>
-              <div className="flex flex-wrap gap-2">
-                <ClientActionButton tone="secondary" onClick={onSimulate} disabled={Boolean(working) || !readyToReview || !canManage}>{working === "preview" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />} Conferir público</ClientActionButton>
-                <ClientActionButton tone="success" onClick={onDispatch} disabled={Boolean(working) || !preview || !editor.id || !canManage}>{working === "send" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} {editor.scheduledAt ? "Agendar campanha" : "Enviar campanha"}</ClientActionButton>
-              </div>
+            )}
+            <div className="mt-5 flex flex-wrap gap-2">
+              <ClientActionButton tone="secondary" onClick={onSimulate} disabled={Boolean(working) || !readyToReview || !canManage}>
+                {working === "preview" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />} Conferir público
+              </ClientActionButton>
+              <ClientActionButton tone="success" onClick={onReview} disabled={Boolean(working) || confirming || !reviewed || !estimatedSend || !readyToReview || !canManage}>
+                <Send aria-hidden="true" className="h-4 w-4" /> {sendLabel}{reviewed ? " · " + estimatedSend : ""}
+              </ClientActionButton>
             </div>
           </section>
+        </fieldset>
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--cliente-border)] p-4">
+          {selectedStep > 0 && <ClientActionButton className="lg:hidden" tone="secondary" onClick={() => onStep(STEPS[selectedStep - 1].id)} disabled={Boolean(working)}>Anterior</ClientActionButton>}
+          <ClientActionButton tone="secondary" onClick={onSave} disabled={Boolean(working) || !canManage}><Save className="h-4 w-4" /> Salvar rascunho</ClientActionButton>
+          {selectedStep < STEPS.length - 1 && <ClientActionButton className="lg:hidden" tone="primary" onClick={() => onStep(STEPS[selectedStep + 1].id)} disabled={Boolean(working)}>Continuar</ClientActionButton>}
         </div>
       </PanelCard>
+      <aside className="hidden xl:sticky xl:top-[86px] xl:block">
+        <PhonePreview editor={editor} official={official} templatePreview={templatePreview} requiredHeaderMedia={requiredHeaderMedia} />
+      </aside>
     </div>
   );
 }
@@ -1806,7 +2062,7 @@ function SenderStep({ channels, selectedId, onSelect }: { channels: Channel[]; s
         {channels.map((channel) => {
           const selected = channel.id === selectedId;
           const official = isOfficialChannel(channel);
-          const ready = channel.outboundReady || channel.status === "active";
+          const ready = canSendFromChannel(channel);
           const agencyManaged = channel.source === "agency_env" || channel.metadata?.source === "agency_env";
           return (
             <button
@@ -1939,9 +2195,16 @@ function AudienceStep({
           <Field label="Origem" hint="Meta, Google, indicação..."><input value={editor.filters.sources.join(", ")} onChange={(event) => changeFilter("sources", event.target.value)} className="client-input" placeholder="instagram, google_ads" /></Field>
           <Field label="Etapa do funil" hint="Ex.: novo_lead, proposta"><input value={editor.filters.stageIds.join(", ")} onChange={(event) => changeFilter("stageIds", event.target.value)} className="client-input" placeholder="novo_lead, proposta" /></Field>
           <Field label="Ritmo de envio" hint="Contatos por minuto"><input type="number" min={1} max={120} value={editor.sendRatePerMinute} onChange={(event) => onChange({ sendRatePerMinute: Math.max(1, Math.min(120, Number(event.target.value))) })} className="client-input" /></Field>
-          <Field label="Agendar" hint="Deixe em branco para enviar agora"><input type="datetime-local" value={formatDateTimeLocal(editor.scheduledAt)} onChange={(event) => onChange({ scheduledAt: event.target.value ? new Date(event.target.value).toISOString() : null })} className="client-input" /></Field>
         </div>
       </details>
+      <div className="mt-5 max-w-xs">
+        <Field label="Data e hora do envio" hint="Deixe em branco para enviar agora. O horário segue o fuso deste aparelho.">
+          <input type="datetime-local" value={formatDateTimeLocal(editor.scheduledAt)} onChange={(event) => {
+            const date = new Date(event.target.value);
+            onChange({ scheduledAt: Number.isFinite(date.getTime()) ? date.toISOString() : null });
+          }} className="client-input" />
+        </Field>
+      </div>
       <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">O total de pessoas aptas é confirmado antes do envio. A Cyprian já protege contatos que não podem receber esta campanha.</p>
     </div>
   );
