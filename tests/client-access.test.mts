@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  clientAccessTarget, clientLoginHref, clientVerificationHref, readClientEmailContinuation,
+} from "../lib/client-access.ts";
+
+const origin = "https://preview.invalid";
+
+test("the journey preserves the selected company, conversation, and message", () => {
+  const link = "/cliente/painel/inbox?chatId=conversation-1&messageId=message-7#thread";
+  const expected = "/cliente/painel/inbox?chatId=conversation-1&messageId=message-7&tenantId=company-a#thread";
+  const verification = clientVerificationHref(link, "company-a");
+  const continuation = readClientEmailContinuation(origin + verification);
+  assert.deepEqual(continuation, { next: expected, tenantId: "company-a" });
+  const login = new URL(clientLoginHref(continuation.next, continuation.tenantId), origin);
+  assert.equal(login.searchParams.get("next"), expected);
+  assert.equal(login.searchParams.get("tenantId"), "company-a");
+});
+
+test("the emailed continuation keeps the chosen company through setting a password", () => {
+  const invitation = clientLoginHref("/cliente/painel", "company-b");
+  assert.deepEqual(readClientEmailContinuation(origin + invitation), {
+    next: "/cliente/painel?tenantId=company-b", tenantId: "company-b",
+  });
+  const olderLink = "/cliente/painel/conta?secao=acesso&tenantId=company-a";
+  assert.deepEqual(readClientEmailContinuation(origin + olderLink), { next: olderLink, tenantId: "company-a" });
+  assert.equal(clientAccessTarget("/cliente/empresas?acesso=indisponivel"), "/cliente/empresas?acesso=indisponivel");
+  assert.equal(clientAccessTarget("/cliente/assinatura?tenantId=company-a"), "/cliente/assinatura?tenantId=company-a");
+});
+
+test("an access target is limited to operational destinations of the customer area", () => {
+  for (const path of ["https://external.invalid/cliente/painel", "//external.invalid/cliente/painel",
+    "/cliente/login?next=/cliente/painel", "/cliente/painel/../../admin", "/cliente/acao-email", "/"]) {
+    assert.equal(clientAccessTarget(path), null);
+  }
+  assert.equal(clientLoginHref(null), "/cliente/login");
+  assert.equal(readClientEmailContinuation(origin + "/cliente/verificar-email?next=https%3A%2F%2Fexternal.invalid").next, null);
+});

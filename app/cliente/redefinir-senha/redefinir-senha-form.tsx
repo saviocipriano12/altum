@@ -1,105 +1,127 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { confirmPasswordReset, signOut, verifyPasswordResetCode } from "firebase/auth";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
+import styles from "@/app/cliente/components/client-access.module.css";
+import { clientAccessQuery } from "@/lib/client-access";
 import { clientPasswordChecks } from "@/lib/client-password-checks";
-import { confirmPasswordReset, verifyPasswordResetCode } from "firebase/auth";
-import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, LockKeyhole, ShieldCheck } from "lucide-react";
 import { auth } from "@/firebaseConfig";
-import { firebaseAuthErrorMessage } from "@/lib/firebase-auth-errors";
+import { firebaseAuthErrorMessage, getFirebaseAuthErrorCode } from "@/lib/firebase-auth-errors";
 
-export function RedefinirSenhaForm({ oobCode }: { oobCode: string }) {
-  const [checking, setChecking] = useState(true);
+export function RedefinirSenhaForm({ oobCode, next, tenantId }: { oobCode: string; next: string | null; tenantId: string }) {
+  const router = useRouter();
+  const [checking, setChecking] = useState(Boolean(oobCode));
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [completed, setCompleted] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(oobCode ? "" : "Este link de redefinição está incompleto.");
+  const submission = useRef(false);
   const checks = clientPasswordChecks(password);
   const strongPassword = Object.values(checks).every(Boolean);
+  const query = clientAccessQuery(next, tenantId);
+  const newLinkHref = query.size ? `/cliente/esqueci-senha?${query}` : "/cliente/esqueci-senha";
 
   useEffect(() => {
+    if (!oobCode) return;
     let active = true;
-    if (!oobCode) {
-      setError("Este link de redefinicao esta incompleto.");
-      setChecking(false);
-      return;
-    }
-    verifyPasswordResetCode(auth, oobCode)
-      .then((resolvedEmail) => {
-        if (active) setEmail(resolvedEmail);
-      })
-      .catch((caught) => {
-        if (active) setError(firebaseAuthErrorMessage(caught, "Este link e invalido ou expirou. Solicite um novo e-mail."));
-      })
-      .finally(() => {
-        if (active) setChecking(false);
-      });
-    return () => {
-      active = false;
-    };
+    void verifyPasswordResetCode(auth, oobCode).then(address => {
+      if (active) setEmail(address);
+    }).catch(caught => {
+      if (active) setError(firebaseAuthErrorMessage(caught, "Não foi possível conferir este link. Solicite outro para continuar."));
+    }).finally(() => {
+      if (active) setChecking(false);
+    });
+    return () => { active = false; };
   }, [oobCode]);
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!strongPassword) return setError("Crie uma senha que atenda a todos os requisitos.");
+    if (submission.current) return;
+    if (!strongPassword) return setError("Use uma senha que atenda aos requisitos abaixo do campo.");
     if (password !== confirmation) return setError("As duas senhas precisam ser iguais.");
-    setError("");
+    submission.current = true;
     setLoading(true);
+    setError("");
     try {
       await confirmPasswordReset(auth, oobCode, password);
+      setPassword("");
+      setConfirmation("");
       setCompleted(true);
     } catch (caught) {
-      setError(firebaseAuthErrorMessage(caught, "Nao foi possivel redefinir a senha. Solicite um novo link."));
+      const code = getFirebaseAuthErrorCode(caught);
+      if (["auth/invalid-action-code", "auth/expired-action-code"].includes(code)) {
+        setEmail("");
+        setPassword("");
+        setConfirmation("");
+        setError("Este link venceu ou já foi usado. Peça outro para continuar.");
+      } else {
+        setError(firebaseAuthErrorMessage(caught, "Não foi possível salvar a senha. Confira a conexão e tente novamente."));
+      }
     } finally {
+      submission.current = false;
       setLoading(false);
     }
   }
 
-  return (
-    <main data-altum-surface="auth" className="px-4 py-10 text-slate-950 sm:py-16">
-      <section className="mx-auto w-full max-w-lg overflow-hidden rounded-[30px] border border-slate-200 bg-white shadow-[0_32px_100px_-50px_rgba(15,23,42,.5)]">
-        <div className="bg-[linear-gradient(135deg,#0f172a,#172554_58%,#5b21b6)] px-7 py-8 text-white sm:px-9">
-          <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-bold"><ShieldCheck className="h-4 w-4" /> Link protegido e de uso unico</span>
-          <span className="mt-7 grid h-14 w-14 place-items-center rounded-2xl bg-white/10 text-violet-100"><LockKeyhole className="h-7 w-7" /></span>
-          <h1 className="mt-5 text-3xl font-black tracking-tight">Crie uma nova senha</h1>
-          <p className="mt-3 text-sm leading-6 text-blue-100">Use pelo menos 8 caracteres e combine letras, numero e simbolo.</p>
-        </div>
+  async function continueToLogin() {
+    setLoading(true);
+    setError("");
+    try {
+      await auth.authStateReady();
+      if (auth.currentUser) await signOut(auth);
+      query.set("passwordReset", "1");
+      router.replace(`/cliente/login?${query}`);
+    } catch {
+      setError("Não foi possível encerrar a sessão atual. Tente de novo para entrar com a nova senha.");
+      setLoading(false);
+    }
+  }
 
-        <div className="p-7 sm:p-9">
-          {checking ? <div className="flex items-center justify-center gap-3 py-10 text-sm font-semibold text-slate-500"><Loader2 className="h-5 w-5 animate-spin text-blue-600" /> Validando seu link...</div> : completed ? (
-            <div className="text-center">
-              <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-emerald-100 text-emerald-700"><CheckCircle2 className="h-7 w-7" /></span>
-              <h2 className="mt-5 text-2xl font-black">Senha atualizada</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600">Sua nova senha ja pode ser usada para acessar a Cyprian.</p>
-              <Link href="/cliente/login?passwordReset=1" className="mt-6 flex h-12 w-full items-center justify-center rounded-xl bg-blue-600 text-sm font-black text-white hover:bg-blue-700">Entrar na plataforma</Link>
-            </div>
-          ) : email ? (
-            <form onSubmit={submit}>
-              <p className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs font-semibold text-blue-900">Redefinindo a senha de <strong>{email}</strong></p>
-              <PasswordField id="new-password" label="Nova senha" value={password} onChange={setPassword} show={showPassword} onToggle={() => setShowPassword((value) => !value)} />
-              <div className="mt-2 grid grid-cols-2 gap-1 text-[11px] text-slate-500">
-                {[[checks.length, "8 caracteres"], [checks.upper && checks.lower, "Maiuscula e minuscula"], [checks.number, "Um numero"], [checks.special, "Um simbolo"]].map(([ok, label]) => <span key={String(label)} className={ok ? "text-emerald-700" : ""}>{ok ? "✓" : "○"} {label}</span>)}
-              </div>
-              <div className="mt-5"><PasswordField id="confirm-password" label="Confirme a nova senha" value={confirmation} onChange={setConfirmation} show={showPassword} onToggle={() => setShowPassword((value) => !value)} /></div>
-              {error ? <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{error}</p> : null}
-              <button disabled={loading} className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 text-sm font-black text-white hover:bg-blue-700 disabled:opacity-60">{loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />} Salvar nova senha</button>
-            </form>
-          ) : (
-            <div className="text-center">
-              <h2 className="text-xl font-black">Nao foi possivel usar este link</h2>
-              <p role="alert" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{error}</p>
-              <Link href="/cliente/esqueci-senha" className="mt-6 flex h-12 w-full items-center justify-center rounded-xl bg-blue-600 text-sm font-black text-white hover:bg-blue-700">Solicitar novo link</Link>
-            </div>
-          )}
-        </div>
-      </section>
-    </main>
+  const title = completed ? "Senha atualizada" : checking || email ? "Crie uma nova senha" : "Não foi possível usar este link";
+  return (
+    <ClientAccessShell title={title}>
+      {checking ? <p role="status" className={styles.progress}><Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Conferindo seu link…</p>
+        : completed ? <div className={styles.stack}>
+          <p className={styles.body}>Use a nova senha para entrar na Cyprian.</p>
+          {error && <p role="alert" className={styles.feedback}>{error}</p>}
+          <button type="button" className={styles.primary} disabled={loading} onClick={() => void continueToLogin()}>Entrar com a nova senha</button>
+        </div> : email ? <form onSubmit={submit} className={styles.form}>
+          <p className={styles.email}>{email}</p>
+          <PasswordField id="new-password" label="Nova senha" value={password} onChange={setPassword} describedBy="password-requirements" />
+          <ul id="password-requirements" className={styles.checklist}>
+            {([[checks.length, "8 caracteres"], [checks.upper && checks.lower, "Maiúscula e minúscula"], [checks.number, "Um número"], [checks.special, "Um símbolo"]] as const).map(([met, label]) =>
+              <li key={label} data-met={met || undefined}><span aria-hidden="true">{met ? "✓" : "○"}</span> {label}</li>)}
+          </ul>
+          <PasswordField id="confirm-password" label="Confirme a nova senha" value={confirmation} onChange={setConfirmation} />
+          {error && <p role="alert" className={styles.feedback}>{error}</p>}
+          <button type="submit" className={styles.primary} disabled={loading}>{loading ? "Salvando…" : "Salvar nova senha"}</button>
+        </form> : <div className={styles.stack}>
+          <p role="alert" className={styles.feedback}>{error}</p>
+          <Link href={newLinkHref} className={styles.primary}>Solicitar novo link</Link>
+        </div>}
+    </ClientAccessShell>
   );
 }
 
-function PasswordField({ id, label, value, onChange, show, onToggle }: { id: string; label: string; value: string; onChange: (value: string) => void; show: boolean; onToggle: () => void }) {
-  return <div><label htmlFor={id} className="text-xs font-bold text-slate-600">{label}</label><div className="mt-1 flex h-12 items-center gap-2 rounded-xl border border-slate-200 px-3 focus-within:border-blue-500 focus-within:ring-4 focus-within:ring-blue-100"><LockKeyhole className="h-4 w-4 text-slate-400" /><input id={id} required minLength={8} type={show ? "text" : "password"} autoComplete="new-password" value={value} onChange={(event) => onChange(event.target.value)} className="min-w-0 flex-1 bg-transparent text-sm outline-none" /> <button type="button" onClick={onToggle} aria-label={show ? "Ocultar senha" : "Mostrar senha"} className="text-slate-400">{show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></div>;
+function PasswordField({ id, label, value, onChange, describedBy }: {
+  id: string; label: string; value: string; onChange: (value: string) => void; describedBy?: string;
+}) {
+  const [shown, setShown] = useState(false);
+  return <div className={styles.field}>
+    <label htmlFor={id}>{label}</label>
+    <div className={styles.inputGroup}>
+      <input id={id} aria-describedby={describedBy} required type={shown ? "text" : "password"} autoComplete="new-password"
+        value={value} onChange={event => onChange(event.target.value)} />
+      <button type="button" className={styles.iconButton} onClick={() => setShown(value => !value)}
+        aria-label={`${shown ? "Ocultar" : "Mostrar"} ${id === "new-password" ? "nova senha" : "confirmação da senha"}`}>
+        {shown ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+      </button>
+    </div>
+  </div>;
 }

@@ -6,6 +6,7 @@ import { sendPasswordResetEmail, AuthEmailConfigurationError, AuthEmailDeliveryE
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, getTenantCapabilities, TenantAccessError, TENANT_CAPABILITIES, type TenantCapability, type TenantUserRole } from "@/lib/server/tenant";
 import { assertTenantLimitAvailable } from "@/lib/server/tenant-entitlements";
 import { getTenantUserUsage } from "@/lib/server/tenant-usage";
+import { clientLoginHref } from "@/lib/client-access";
 
 type Body = {
   email?: string;
@@ -132,9 +133,9 @@ function isValidEmail(value: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
-async function generateInviteLinkWithFallback(input: { req: Request; email: string }) {
+async function generateInviteLinkWithFallback(input: { req: Request; email: string; tenantId: string }) {
   const siteUrl = getSafeSiteUrl(input.req);
-  const redirectUrl = `${siteUrl}/cliente/login`;
+  const redirectUrl = new URL(clientLoginHref("/cliente/painel", input.tenantId), siteUrl).href;
 
   try {
     const inviteLink = await adminAuth.generatePasswordResetLink(input.email, { url: redirectUrl });
@@ -353,12 +354,12 @@ export async function POST(
     ]);
 
     const inviteResult = createdAuthUser
-      ? await generateInviteLinkWithFallback({ req, email })
+      ? await generateInviteLinkWithFallback({ req, email, tenantId })
       : { inviteLink: null as string | null, inviteLinkWarning: "usuario_existente_sem_reset" };
     let emailDelivery: "not_sent" | "sent" | "unavailable" | "failed" = createdAuthUser ? "not_sent" : "not_sent";
     if (createdAuthUser) {
       try {
-        await sendPasswordResetEmail({ email, name: name || authUser.displayName || tenantName });
+        await sendPasswordResetEmail({ email, name: name || authUser.displayName || tenantName, next: "/cliente/painel", tenantId });
         emailDelivery = "sent";
       } catch (deliveryError) {
         emailDelivery =

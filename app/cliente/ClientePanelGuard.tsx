@@ -16,6 +16,7 @@ import {
   type TenantModuleId,
 } from "@/lib/tenant-entitlements";
 import { getClientBillingRedirect } from "@/lib/client-billing-redirect";
+import { clientLoginHref, clientVerificationHref } from "@/lib/client-access";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
 import { forgetActiveWorkspace, readActiveWorkspace, workspaceAccessRecoveryHref, writeActiveWorkspace } from "@/lib/client-workspaces";
 
@@ -116,13 +117,9 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
   const isPublicClientRoute = PUBLIC_CLIENT_ROUTES.has(pathname);
 
   const buildClienteLoginHref = useCallback(() => {
-    const nextPath = pathname + (currentQuery ? `?${currentQuery}` : "");
-    const nextParams = new URLSearchParams();
-    if (requestedTenantId) {
-      nextParams.set("tenantId", requestedTenantId);
-    }
-    nextParams.set("next", nextPath);
-    return `/cliente/login?${nextParams.toString()}`;
+    const hash = typeof window === "undefined" ? "" : window.location.hash;
+    const nextPath = pathname + (currentQuery ? `?${currentQuery}` : "") + hash;
+    return clientLoginHref(nextPath, requestedTenantId);
   }, [currentQuery, pathname, requestedTenantId]);
   const loginHrefRef = useRef(buildClienteLoginHref());
 
@@ -180,7 +177,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
         }
         if (res.status === 403 && payload.code === "email_not_verified") {
           setTenant(null);
-          router.replace("/cliente/verificar-email");
+          router.replace(clientVerificationHref(window.location.pathname + window.location.search + window.location.hash, tenantHint));
           return;
         }
         if (!res.ok || !payload.portalUser?.tenantId) {

@@ -1,81 +1,79 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { onAuthStateChanged, reload, signOut } from "firebase/auth";
-import {
-  ArrowRight,
-  Check,
-  CheckCircle2,
-  Loader2,
-  LogOut,
-  MailCheck,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+import { onAuthStateChanged, reload, signOut, type User } from "firebase/auth";
+import { Loader2 } from "lucide-react";
+import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
+import styles from "@/app/cliente/components/client-access.module.css";
 import { auth } from "@/firebaseConfig";
+import { clientAccessContext, clientLoginHref } from "@/lib/client-access";
 import { firebaseAuthErrorMessage } from "@/lib/firebase-auth-errors";
 
-type Notice = { tone: "success" | "warning" | "error"; text: string } | null;
+type Notice = { success?: boolean; text: string };
+
+const unavailable = { text: "Não foi possível verificar seu e-mail agora. Confira a conexão e tente novamente." };
+
+function readCooldown(key: string) {
+  try { return Number(sessionStorage.getItem(key)) || 0; } catch { return 0; }
+}
 
 export default function VerificarEmailPage() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const emailHint = String(searchParams.get("email") || "").trim();
-  const [email, setEmail] = useState(emailHint);
-  const [checkingAuth, setCheckingAuth] = useState(true);
-  const [loading, setLoading] = useState(false);
-  const [notice, setNotice] = useState<Notice>(
-    searchParams.get("sent") === "1"
-      ? { tone: "success", text: "Conta criada. Enviamos o link de confirmacao para o seu e-mail." }
-      : searchParams.get("sent") === "0"
-        ? { tone: "warning", text: "Sua conta foi criada, mas o primeiro envio nao foi concluido. Use o botao Reenviar e-mail abaixo." }
-        : null
-  );
-  const [resendAvailableAt, setResendAvailableAt] = useState(0);
+  const query = useSearchParams();
+  const { next, tenantId } = clientAccessContext(query.get("next"), query.get("tenantId"));
+  const sent = query.get("sent");
+  const isNewAccount = sent === "1" || sent === "0";
+  const loginHref = clientLoginHref(next, tenantId);
+  const destination = next || (tenantId ? `/cliente/painel?tenantId=${encodeURIComponent(tenantId)}` : null) ||
+    (isNewAccount ? "/cliente/painel?welcome=1&emailVerified=1" : "/cliente/painel");
+  const [user, setUser] = useState<User | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [busy, setBusy] = useState<"check" | "send" | "exit" | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(sent === "0" ? {
+    text: "O primeiro envio falhou. Use Reenviar e-mail para pedir outro link.",
+  } : null);
+  const [resendAt, setResendAt] = useState(0);
   const [now, setNow] = useState(0);
+  const task = useRef<Promise<boolean> | null>(null);
+  const leaving = useRef(false);
 
-  const finishVerification = useCallback(async () => {
-    const user = auth.currentUser;
-    if (!user) {
-      router.replace("/cliente/login");
-      return false;
-    }
-
-    await reload(user);
-    await user.getIdToken(true);
-    if (!user.emailVerified) return false;
-
-    const token = await user.getIdToken(true);
-    await fetch("/api/auth/verification", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    }).catch(() => undefined);
-    router.replace("/cliente/painel?welcome=1&emailVerified=1");
-    return true;
-  }, [router]);
+  const finishVerification = useCallback((current: User) => {
+    if (task.current) return task.current;
+    const run = (async () => {
+      await reload(current);
+      if (!current.emailVerified || auth.currentUser?.uid !== current.uid || leaving.current) return false;
+      const token = await current.getIdToken(true);
+      if (auth.currentUser?.uid !== current.uid || leaving.current) return false;
+      void fetch("/api/auth/verification", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => undefined);
+      router.replace(destination);
+      return true;
+    })();
+    task.current = run;
+    const clear = () => { if (task.current === run) task.current = null; };
+    void run.then(clear, clear);
+    return run;
+  }, [destination, router]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        setCheckingAuth(false);
-        router.replace("/cliente/login");
+    const unsubscribe = onAuthStateChanged(auth, current => {
+      if (!current) {
+        router.replace(loginHref);
         return;
       }
-      setEmail(user.email || emailHint);
-      if (user.emailVerified) {
-        await finishVerification();
-        return;
-      }
-      setCheckingAuth(false);
+      setUser(current);
+      setNow(Date.now());
+      setResendAt(readCooldown(`cyprian:verification-resend:${current.uid}`));
+      setChecking(false);
+      if (current.emailVerified) void finishVerification(current).catch(() => setNotice(unavailable));
     });
-    return () => unsubscribe();
-  }, [emailHint, finishVerification, router]);
+    return unsubscribe;
+  }, [finishVerification, loginHref, router]);
 
   useEffect(() => {
+    if (!user) return;
     const checkWhenVisible = () => {
-      if (document.visibilityState === "visible") void finishVerification();
+      if (document.visibilityState === "visible" && !leaving.current) void finishVerification(user).catch(() => undefined);
     };
     window.addEventListener("focus", checkWhenVisible);
     document.addEventListener("visibilitychange", checkWhenVisible);
@@ -83,131 +81,93 @@ export default function VerificarEmailPage() {
       window.removeEventListener("focus", checkWhenVisible);
       document.removeEventListener("visibilitychange", checkWhenVisible);
     };
-  }, [finishVerification]);
+  }, [finishVerification, user]);
 
+  const seconds = Math.max(0, Math.ceil((resendAt - now) / 1000));
+  const waitingToResend = seconds > 0;
   useEffect(() => {
-    if (!resendAvailableAt) return;
-    setNow(Date.now());
-    const interval = window.setInterval(() => setNow(Date.now()), 1_000);
+    if (!waitingToResend) return;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
-  }, [resendAvailableAt]);
+  }, [waitingToResend]);
 
   async function verify() {
-    setLoading(true);
+    if (!user || busy) return;
+    setBusy("check");
     setNotice(null);
     try {
-      const verified = await finishVerification();
-      if (!verified) {
-        setNotice({
-          tone: "warning",
-          text: "Ainda nao identificamos a confirmacao. Abra o link do e-mail e volte para esta pagina.",
-        });
-      }
-    } catch (error) {
-      setNotice({ tone: "error", text: firebaseAuthErrorMessage(error, "Nao foi possivel verificar agora.") });
+      if (!await finishVerification(user)) setNotice({ text: "A confirmação ainda não apareceu. Abra o link do e-mail e volte para cá." });
+    } catch {
+      setNotice(unavailable);
     } finally {
-      setLoading(false);
+      setBusy(null);
     }
   }
 
   async function resend() {
-    const user = auth.currentUser;
-    if (!user || resendAvailableAt > Date.now()) return;
-    setLoading(true);
+    if (!user || busy || resendAt > Date.now()) return;
+    setBusy("send");
     setNotice(null);
     try {
       const token = await user.getIdToken(true);
       const response = await fetch("/api/auth/email/verification", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(20_000), body: JSON.stringify({ next, tenantId }),
       });
-      const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Nao foi possivel reenviar o e-mail agora.");
-      setResendAvailableAt(Date.now() + 60_000);
-      setNotice({ tone: "success", text: "Novo e-mail enviado. Confira tambem Spam, Lixo eletronico e Promocoes." });
+      const result = await response.json().catch(() => ({})) as { alreadyVerified?: boolean };
+      if (result.alreadyVerified) {
+        await finishVerification(user);
+        return;
+      }
+      if (response.ok || response.status === 429) {
+        const delay = response.ok ? 60 : Math.max(1, Math.min(900, Number(response.headers.get("Retry-After")) || 60));
+        const timestamp = Date.now();
+        const availableAt = timestamp + delay * 1000;
+        setNow(timestamp);
+        setResendAt(availableAt);
+        try { sessionStorage.setItem(`cyprian:verification-resend:${user.uid}`, String(availableAt)); } catch { /* Cooldown remains active in this page. */ }
+        setNotice(response.ok ? { success: true, text: "Enviamos um novo link para o seu e-mail." }
+          : { text: "Aguarde o tempo indicado para pedir outro link." });
+        return;
+      }
+      setNotice({ text: "Não foi possível enviar o link agora. Tente novamente em alguns instantes." });
     } catch (error) {
-      const message = error instanceof Error ? error.message : firebaseAuthErrorMessage(error, "Aguarde alguns minutos antes de reenviar.");
-      setNotice({ tone: "error", text: message });
+      setNotice({ text: firebaseAuthErrorMessage(error, "Não foi possível enviar o link agora. Confira a conexão e tente novamente.") });
     } finally {
-      setLoading(false);
+      setBusy(null);
     }
   }
 
-  async function handleUseAnotherAccount() {
-    await signOut(auth);
-    router.replace("/cliente/login");
+  async function switchAccount() {
+    setBusy("exit");
+    leaving.current = true;
+    try {
+      await signOut(auth);
+      router.replace(loginHref);
+    } catch {
+      leaving.current = false;
+      setBusy(null);
+      setNotice({ text: "Não foi possível sair desta conta. Tente novamente." });
+    }
   }
-
-  if (checkingAuth) {
-    return <main className="grid min-h-screen place-items-center bg-slate-50"><Loader2 className="h-7 w-7 animate-spin text-blue-600" /></main>;
-  }
-
-  const secondsToResend = Math.max(0, Math.ceil((resendAvailableAt - now) / 1_000));
-  const noticeClass = notice?.tone === "success"
-    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-    : notice?.tone === "warning"
-      ? "border-amber-200 bg-amber-50 text-amber-800"
-      : "border-red-200 bg-red-50 text-red-700";
 
   return (
-    <main className="min-h-screen bg-[radial-gradient(circle_at_top,#dbeafe_0,transparent_38%),#f8fafc] px-4 py-10 text-slate-950 sm:py-16">
-      <section className="mx-auto w-full max-w-lg overflow-hidden rounded-[30px] border border-slate-200 bg-white shadow-[0_32px_100px_-50px_rgba(15,23,42,.5)]">
-        <div className="bg-[linear-gradient(135deg,#0f172a,#172554_58%,#5b21b6)] px-7 py-8 text-white sm:px-9">
-          <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-bold">
-            <ShieldCheck className="h-4 w-4" /> Ultima etapa de seguranca
-          </span>
-          <span className="mt-7 grid h-14 w-14 place-items-center rounded-2xl bg-white/10 text-blue-100">
-            <MailCheck className="h-7 w-7" />
-          </span>
-          <h1 className="mt-5 text-3xl font-black tracking-tight">Confirme seu e-mail</h1>
-          <p className="mt-3 text-sm leading-6 text-blue-100">
-            Sua conta foi criada. Para proteger sua empresa, confirme que este e-mail realmente pertence a voce.
-          </p>
-        </div>
-
-        <div className="p-7 sm:p-9">
-          <p className="text-xs font-bold uppercase tracking-[.14em] text-slate-400">Link enviado para</p>
-          <p className="mt-2 break-all rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm font-black text-blue-900">
-            {email || "seu e-mail cadastrado"}
-          </p>
-
-          <ol className="mt-6 space-y-3 text-sm text-slate-600">
-            {[
-              "Abra o e-mail enviado pela Cyprian.",
-              "Clique em Verificar meu e-mail.",
-              "Volte para esta pagina; o acesso sera liberado automaticamente.",
-            ].map((step, index) => (
-              <li key={step} className="flex items-start gap-3">
-                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-slate-900 text-[11px] font-black text-white">{index + 1}</span>
-                <span className="pt-0.5 leading-5">{step}</span>
-              </li>
-            ))}
-          </ol>
-
-          {notice ? <p role="status" className={`mt-5 rounded-xl border p-3 text-xs font-semibold leading-5 ${noticeClass}`}>{notice.text}</p> : null}
-
-          <button onClick={() => void verify()} disabled={loading} className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 text-sm font-black text-white transition hover:bg-blue-700 disabled:opacity-60">
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-            Ja confirmei meu e-mail
-          </button>
-          <button onClick={() => void resend()} disabled={loading || secondsToResend > 0} className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold text-blue-700 transition hover:bg-blue-50 disabled:text-slate-400">
-            <RefreshCw className="h-4 w-4" />
-            {secondsToResend > 0 ? `Reenviar em ${secondsToResend}s` : "Reenviar e-mail"}
-          </button>
-
-          <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-            <p className="flex items-center gap-2 text-xs font-black text-slate-800"><Check className="h-4 w-4 text-emerald-600" /> Nao encontrou?</p>
-            <p className="mt-2 text-xs leading-5 text-slate-500">Pesquise por “Cyprian”, confira Spam, Lixo eletronico e a aba Promocoes. O link pode levar alguns minutos para chegar.</p>
+    <ClientAccessShell title="Confirme seu e-mail" description={sent === "0" ? "Envie um link para confirmar o endereço da sua conta." : "Abra a mensagem da Cyprian e use o link para continuar."}>
+      {checking ? <p className={styles.progress} role="status"><Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Conferindo sua conta…</p>
+        : <div className={styles.stack}>
+          {user?.email && <p className={styles.email}>{user.email}</p>}
+          {notice ? <p role="status" className={styles.feedback} data-success={notice.success || undefined}>{notice.text}</p> : null}
+          <button type="button" disabled={busy !== null} onClick={() => void verify()} className={styles.primary}>{busy === "check" ? "Conferindo…" : "Já confirmei meu e-mail"}</button>
+          <div className={styles.row}>
+            <button type="button" className={styles.link} disabled={busy !== null || waitingToResend} onClick={() => void resend()}>
+              {busy === "send" ? "Reenviando…" : waitingToResend ? `Reenviar em ${seconds}s` : "Reenviar e-mail"}
+            </button>
+            <button type="button" className={styles.link} disabled={busy !== null} onClick={() => void switchAccount()}>Usar outro e-mail</button>
           </div>
-
-          <button onClick={() => void handleUseAnotherAccount()} className="mt-5 flex w-full items-center justify-center gap-2 text-xs font-semibold text-slate-500 hover:text-slate-900">
-            <LogOut className="h-3.5 w-3.5" /> Usar outro e-mail
-          </button>
-          <Link href="/" className="mt-3 flex items-center justify-center gap-1 text-xs font-bold text-blue-700">
-            Voltar ao site <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </div>
-      </section>
-    </main>
+          <details className={styles.details}><summary>Não encontrou a mensagem?</summary>
+            <p className={styles.body}>Procure por Cyprian e confira as pastas Spam, Lixo eletrônico e Promoções.</p>
+          </details>
+        </div>}
+    </ClientAccessShell>
   );
 }

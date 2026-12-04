@@ -16,19 +16,24 @@ export async function POST(req: Request) {
       );
     }
 
-    await Promise.all([
-      adminDb.collection("users").doc(actor.uid).set({
+    const user = adminDb.collection("users").doc(actor.uid);
+    const email = actor.email || null;
+    await adminDb.runTransaction(async transaction => {
+      const profile = await transaction.get(user);
+      if (profile.get("emailVerified") === true && profile.get("verifiedEmailAddress") === email) return;
+      transaction.set(user, {
         emailVerified: true,
+        verifiedEmailAddress: email,
         emailVerifiedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true }),
-      adminDb.collection("audit_logs").add({
+      }, { merge: true });
+      transaction.set(adminDb.collection("audit_logs").doc(), {
         type: "self_service_email_verified",
         actorId: actor.uid,
-        actorEmail: actor.email || null,
+        actorEmail: email,
         createdAt: FieldValue.serverTimestamp(),
-      }),
-    ]);
+      });
+    });
 
     return NextResponse.json({ ok: true });
   } catch (error) {

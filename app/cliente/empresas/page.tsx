@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { auth } from "@/firebaseConfig";
+import { clientVerificationHref } from "@/lib/client-access";
 import { workspaceChooserHref, workspaceReturnHref } from "@/lib/client-workspaces";
 import styles from "./workspaces.module.css";
 
@@ -27,8 +28,8 @@ const roleLabels: Partial<Record<string, string>> = {
 
 function openWorkspace(company: Workspace) {
   if (company.access === "verify_email") {
-    const email = auth.currentUser?.email;
-    return { label: "Confirmar e-mail", href: email ? `/cliente/verificar-email?email=${encodeURIComponent(email)}` : "/cliente/verificar-email" };
+    const pendingWorkspace = `/cliente/painel?tenantId=${encodeURIComponent(company.id)}`;
+    return { label: "Confirmar e-mail", href: clientVerificationHref(pendingWorkspace, company.id) };
   }
   if (company.access === "billing") {
     if (!company.canManageBilling) return null;

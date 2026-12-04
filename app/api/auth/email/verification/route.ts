@@ -3,6 +3,7 @@ import { adminAuth } from "@/app/lib/server/firebase-admin";
 import { sendVerificationEmail } from "@/lib/server/auth-email";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { requireFirebaseUser, SelfServiceAuthError } from "@/lib/server/self-service-auth";
+import { clientAccessContext } from "@/lib/client-access";
 
 function hasTrustedOrigin(req: Request) {
   const origin = req.headers.get("origin");
@@ -28,7 +29,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "A conta nao possui um e-mail valido." }, { status: 400 });
     }
 
-    await sendVerificationEmail({ email: user.email, name: user.displayName });
+    const body = await req.json().catch(() => null) as { next?: unknown; tenantId?: unknown } | null;
+    const continuation = clientAccessContext(
+      typeof body?.next === "string" ? body.next : undefined,
+      typeof body?.tenantId === "string" ? body.tenantId : undefined,
+    );
+    await sendVerificationEmail({ email: user.email, name: user.displayName, ...continuation });
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof PublicRateLimitError) {

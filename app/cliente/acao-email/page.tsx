@@ -1,4 +1,5 @@
 import { AcaoEmailClient } from "./acao-email-client";
+import { readClientEmailContinuation } from "@/lib/client-access";
 
 type EmailActionParams = {
   mode?: string | string[];
@@ -12,10 +13,8 @@ function first(value?: string | string[]) {
 
 export default async function AcaoEmailPage({ searchParams }: { searchParams: Promise<EmailActionParams> }) {
   const params = await searchParams;
-  let tenantId = "";
-  try {
-    const url = new URL(first(params.continueUrl));
-    if (url.pathname === "/cliente/painel/conta") tenantId = url.searchParams.get("tenantId")?.slice(0, 160) || "";
-  } catch { /* Existing action links may omit a destination. */ }
-  return <AcaoEmailClient mode={first(params.mode)} oobCode={first(params.oobCode)} tenantId={tenantId} />;
+  const context = readClientEmailContinuation(first(params.continueUrl));
+  const mode = first(params.mode);
+  const oobCode = first(params.oobCode);
+  return <AcaoEmailClient key={JSON.stringify([mode, oobCode])} mode={mode} oobCode={oobCode} {...context} />;
 }

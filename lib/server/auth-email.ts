@@ -3,6 +3,7 @@ import "server-only";
 import crypto from "node:crypto";
 import { Resend } from "resend";
 import { adminAuth } from "@/app/lib/server/firebase-admin";
+import { clientLoginHref, clientVerificationHref } from "@/lib/client-access";
 
 type AuthEmailKind = "verification" | "password-reset";
 
@@ -36,8 +37,9 @@ function getPublicSiteUrl() {
   return parsed.origin;
 }
 
-function buildContinueUrl(kind: AuthEmailKind) {
-  const pathname = kind === "verification" ? "/cliente/verificar-email?verified=1" : "/cliente/login?passwordReset=1";
+function buildContinueUrl(kind: AuthEmailKind, continuation?: { next?: string | null; tenantId?: string }) {
+  const pathname = kind === "verification" ? clientVerificationHref(continuation?.next, continuation?.tenantId)
+    : clientLoginHref(continuation?.next, continuation?.tenantId);
   return new URL(pathname, getPublicSiteUrl()).toString();
 }
 
@@ -135,18 +137,18 @@ async function deliverAuthEmail(input: { kind: AuthEmailKind; to: string; name?:
   }
 }
 
-export async function sendVerificationEmail(input: { email: string; name?: string }) {
+export async function sendVerificationEmail(input: { email: string; name?: string; next?: string | null; tenantId?: string }) {
   const firebaseLink = await adminAuth.generateEmailVerificationLink(input.email, {
-    url: buildContinueUrl("verification"),
+    url: buildContinueUrl("verification", input),
     handleCodeInApp: false,
   });
   const actionUrl = buildAltumActionUrl(firebaseLink);
   await deliverAuthEmail({ kind: "verification", to: input.email, name: input.name, actionUrl });
 }
 
-export async function sendPasswordResetEmail(input: { email: string; name?: string }) {
+export async function sendPasswordResetEmail(input: { email: string; name?: string; next?: string | null; tenantId?: string }) {
   const firebaseLink = await adminAuth.generatePasswordResetLink(input.email, {
-    url: buildContinueUrl("password-reset"),
+    url: buildContinueUrl("password-reset", input),
     handleCodeInApp: false,
   });
   const actionUrl = buildAltumActionUrl(firebaseLink);

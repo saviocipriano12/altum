@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { sendPasswordResetEmail } from "@/lib/server/auth-email";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { adminAuth } from "@/app/lib/server/firebase-admin";
+import { clientAccessContext } from "@/lib/client-access";
 
 function normalizeEmail(value: unknown) {
   return typeof value === "string" ? value.trim().toLowerCase().slice(0, 180) : "";
@@ -17,8 +18,8 @@ export async function POST(req: Request) {
     if (!hasTrustedOrigin(req)) {
       return NextResponse.json({ error: "Origem nao autorizada." }, { status: 403 });
     }
-    const body = (await req.json().catch(() => ({}))) as { email?: unknown };
-    const email = normalizeEmail(body.email);
+    const body = await req.json().catch(() => null) as { email?: unknown; next?: unknown; tenantId?: unknown } | null;
+    const email = normalizeEmail(body?.email);
     if (!email || !email.includes("@")) {
       return NextResponse.json({ error: "Informe um e-mail valido." }, { status: 400 });
     }
@@ -33,7 +34,11 @@ export async function POST(req: Request) {
     try {
       const user = await adminAuth.getUserByEmail(email);
       if (!user.disabled) {
-        await sendPasswordResetEmail({ email, name: user.displayName });
+        const continuation = clientAccessContext(
+          typeof body?.next === "string" ? body.next : undefined,
+          typeof body?.tenantId === "string" ? body.tenantId : undefined,
+        );
+        await sendPasswordResetEmail({ email, name: user.displayName, ...continuation });
       }
     } catch (error) {
       const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
