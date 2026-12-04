@@ -4,6 +4,7 @@ import Link from "next/link";
 import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
+  ArrowLeft,
   CalendarDays,
   CheckCircle2,
   Clock3,
@@ -18,6 +19,7 @@ import {
   Video,
   XCircle,
 } from "lucide-react";
+import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
 import { AppointmentTimeDialog } from "../components/appointment-time-dialog";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -176,6 +178,7 @@ export default function ClienteAgendaPage() {
     tenant?.userId,
     params.get("leadId"),
     params.get("appointmentId"),
+    params.get("view"),
     tenant?.tenantRole,
   ]);
   return <UnifiedAgendaWorkspace key={scope} />;
@@ -184,8 +187,9 @@ export default function ClienteAgendaPage() {
 function UnifiedAgendaWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const leadIdFromQuery = searchParams.get("leadId") || "";
-  const appointmentIdFromQuery = searchParams.get("appointmentId") || "";
+  const leadIdFromQuery = commercialRecordId(searchParams.get("leadId")) || "";
+  const appointmentIdFromQuery = commercialRecordId(searchParams.get("appointmentId")) || "";
+  const requestedCreation = searchParams.get("create");
   const initialKind =
     searchParams.get("view") === "appointments"
       ? "appointments"
@@ -197,6 +201,22 @@ function UnifiedAgendaWorkspace() {
   const canOperate = hasCapability("edit_leads");
   const canOpenPostSale = canOperate && hasCapability("respond_inbox") && hasModule("inbox");
   const hasAssistedMeetings = hasModule("assisted_meetings");
+  const backLink = commercialReturn(searchParams, tenant?.tenantId, leadIdFromQuery);
+
+  function recordHref(page: "inbox" | "crm", leadId: string) {
+    const origin = leadId === leadIdFromQuery ? backLink : null;
+    if (origin?.page === page) return origin.href;
+    return commercialHref(page, {
+      tenantId: tenant?.tenantId,
+      leadId,
+      returnTo: origin?.href || commercialHref("agenda", {
+        tenantId: tenant?.tenantId,
+        leadId,
+        appointmentId: leadId === leadIdFromQuery ? appointmentIdFromQuery : null,
+        view: kindFilter === "appointments" ? "appointments" : kindFilter === "tasks" ? "returns" : undefined,
+      }),
+    });
+  }
 
   const [kindFilter, setKindFilter] = useState<"all" | "appointments" | "tasks">(initialKind);
   const [statusFilter, setStatusFilter] = useState<"open" | "done">("open");
@@ -210,7 +230,10 @@ function UnifiedAgendaWorkspace() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const [drawerMode, setDrawerMode] = useState<"appointment" | "task" | null>(null);
+  const [drawerMode, setDrawerMode] = useState<"appointment" | "task" | null>(() => {
+    if (!canOperate || !leadIdFromQuery || appointmentIdFromQuery) return null;
+    return requestedCreation === "return" ? "task" : requestedCreation === "appointment" ? "appointment" : null;
+  });
   const [scheduleDraft, setScheduleDraft] = useState<AppointmentItem | null>(null);
   const [completedFollowUpPrompt, setCompletedFollowUpPrompt] = useState<{
     leadId: string;
@@ -219,6 +242,7 @@ function UnifiedAgendaWorkspace() {
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
 
   const [appointmentForm, setAppointmentForm] = useState<AppointmentForm>({
     leadId: leadIdFromQuery,
@@ -239,7 +263,30 @@ function UnifiedAgendaWorkspace() {
   const requests = useRef(new CrmDetailRequests());
   const active = useRef(false);
   const writeLock = useRef(false);
+  const creationAttempts = useRef<Partial<Record<"appointment" | "task" | "quick", { fingerprint: string; id: string }>>>({});
   const scope = crmDetailScope(tenant?.tenantId, tenant?.userId, leadIdFromQuery || null);
+
+  useEffect(() => {
+    if (!canOperate || !leadIdFromQuery || appointmentIdFromQuery) return;
+    if (requestedCreation === "return") setDrawerMode("task");
+    if (requestedCreation === "appointment") setDrawerMode("appointment");
+  }, [appointmentIdFromQuery, canOperate, leadIdFromQuery, requestedCreation]);
+
+  function closeDrawer() {
+    if (writeLock.current) return;
+    clearCommercialCreation("agenda", leadIdFromQuery);
+    setDrawerMode(null);
+    setDrawerError(null);
+  }
+
+  function attemptId(kind: "appointment" | "task" | "quick", values: unknown) {
+    const fingerprint = JSON.stringify(values);
+    const previous = creationAttempts.current[kind];
+    if (previous?.fingerprint === fingerprint) return previous.id;
+    const id = crypto.randomUUID();
+    creationAttempts.current[kind] = { fingerprint, id };
+    return id;
+  }
 
   const loadAgenda = useCallback(async () => {
     if (!tenant?.tenantId || !active.current) return;
@@ -250,24 +297,32 @@ function UnifiedAgendaWorkspace() {
     setError(null);
 
     try {
-      const [aptRes, followRes, leadsRes] = await Promise.all([
+      const target = new URLSearchParams();
+      if (leadIdFromQuery) target.set("leadId", leadIdFromQuery);
+      if (appointmentIdFromQuery) target.set("appointmentId", appointmentIdFromQuery);
+      const followQuery = new URLSearchParams({ view: "agenda" });
+      if (leadIdFromQuery) followQuery.set("leadId", leadIdFromQuery);
+      const leadUrl = leadIdFromQuery
+        ? `/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(leadIdFromQuery)}?view=compact`
+        : `/api/tenant/${tenant.tenantId}/leads?limit=120&view=compact`;
+      const [aptResult, followResult, leadResult] = await Promise.allSettled([
         fetchInboxJson<{ items?: AppointmentItem[]; error?: string }>(
           (signal) =>
-            authedFetch(`/api/tenant/${tenant.tenantId}/appointments`, {
+            authedFetch(`/api/tenant/${tenant.tenantId}/appointments?${target}`, {
               signal: AbortSignal.any([signal, ticket.controller.signal]),
             }),
           15000
         ),
         fetchInboxJson<{ items?: FollowUpTask[]; error?: string }>(
           (signal) =>
-            authedFetch(`/api/tenant/${tenant.tenantId}/follow-ups`, {
+            authedFetch(`/api/tenant/${tenant.tenantId}/follow-ups?${followQuery}`, {
               signal: AbortSignal.any([signal, ticket.controller.signal]),
             }),
           15000
         ),
-        fetchInboxJson<{ items?: LeadItem[]; error?: string }>(
+        fetchInboxJson<{ items?: LeadItem[]; lead?: LeadItem; error?: string }>(
           (signal) =>
-            authedFetch(`/api/tenant/${tenant.tenantId}/leads?limit=120&view=compact`, {
+            authedFetch(leadUrl, {
               signal: AbortSignal.any([signal, ticket.controller.signal]),
             }),
           15000
@@ -276,20 +331,26 @@ function UnifiedAgendaWorkspace() {
 
       if (!current()) return;
 
-      if (aptRes.response.ok) setAppointments(aptRes.payload.items || []);
-      if (followRes.response.ok) setTasks(followRes.payload.items || []);
-      if (leadsRes.response.ok) setLeads(leadsRes.payload.items || []);
-
-      if (!aptRes.response.ok && !followRes.response.ok) {
-        throw new Error(aptRes.payload.error || "Falha ao carregar a agenda.");
+      const unavailable = [];
+      if (aptResult.status === "fulfilled" && aptResult.value.response.ok) setAppointments(aptResult.value.payload.items || []);
+      else unavailable.push("compromissos");
+      if (followResult.status === "fulfilled" && followResult.value.response.ok) setTasks(followResult.value.payload.items || []);
+      else unavailable.push("retornos");
+      if (leadResult.status === "fulfilled" && leadResult.value.response.ok) {
+        const { lead, items } = leadResult.value.payload;
+        setLeads(lead ? [lead] : items || []);
+      } else {
+        setLeads([]);
+        unavailable.push(leadIdFromQuery ? "oportunidade selecionada" : "clientes para agendamento");
       }
+      if (unavailable.length) setError(`Não foi possível atualizar: ${unavailable.join(", ")}. Use Atualizar para tentar de novo.`);
     } catch (err) {
       if (current()) setError(err instanceof Error ? err.message : "Falha ao carregar a agenda.");
     } finally {
       if (current()) setLoading(false);
       requests.current.finish(ticket);
     }
-  }, [tenant?.tenantId, scope]);
+  }, [appointmentIdFromQuery, leadIdFromQuery, tenant?.tenantId, scope]);
 
   useEffect(() => {
     active.current = true;
@@ -495,59 +556,72 @@ function UnifiedAgendaWorkspace() {
   }
 
   async function scheduleNextStepQuick(leadId: string, leadName: string, daysAhead: number) {
-    if (!tenant?.tenantId || !canOperate) return;
+    if (!tenant?.tenantId || !canOperate || writeLock.current) return;
+    writeLock.current = true;
     setSaving(true);
     try {
       const due = new Date();
       due.setDate(due.getDate() + daysAhead);
       due.setHours(10, 0, 0, 0);
+      const values = {
+        title: `Acompanhar próximo passo com ${leadName}`,
+        dueAt: due.toISOString(),
+        priority: "medium",
+        type: "follow_up",
+      };
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(leadId)}/tasks`, {
         method: "POST",
+        signal: AbortSignal.timeout(20_000),
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: `Acompanhar próximo passo com ${leadName}`,
-          dueAt: due.toISOString(),
-          priority: "medium",
-          type: "follow_up",
-        }),
+        body: JSON.stringify({ ...values, requestId: attemptId("quick", [leadId, values]) }),
       });
-      if (!res.ok) throw new Error("Falha ao agendar próximo passo.");
+      const payload = await res.json().catch(() => null) as { ok?: boolean; taskId?: string } | null;
+      if (!res.ok || payload?.ok !== true || !payload.taskId) throw new Error("Retorno sem confirmação");
+      if (!active.current) return;
+      delete creationAttempts.current.quick;
       setCompletedFollowUpPrompt(null);
       setNotice(`Próximo retorno agendado com ${leadName}.`);
       await loadAgenda();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao agendar próximo passo.");
+    } catch {
+      setError("Não foi possível confirmar o próximo retorno. Tente a mesma data para conferir a tentativa sem duplicar.");
     } finally {
+      writeLock.current = false;
       setSaving(false);
     }
   }
 
   async function createAppointment(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canOperate || saving) return;
+    if (!tenant?.tenantId || !canOperate || writeLock.current || (appointmentForm.leadId && !leads.some((item) => item.id === appointmentForm.leadId))) return;
+    writeLock.current = true;
     setSaving(true);
-    setError(null);
+    setDrawerError(null);
 
     try {
+      const values = {
+        leadId: appointmentForm.leadId || null,
+        title: appointmentForm.title.trim(),
+        type: appointmentForm.type,
+        status: "scheduled",
+        startAt: new Date(appointmentForm.startAt).toISOString(),
+        endAt: null,
+        location: appointmentForm.location || null,
+        meetingUrl: appointmentForm.meetingUrl || null,
+        notes: appointmentForm.notes || null,
+      };
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/appointments`, {
         method: "POST",
+        signal: AbortSignal.timeout(20_000),
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          leadId: appointmentForm.leadId || null,
-          title: appointmentForm.title.trim(),
-          type: appointmentForm.type,
-          status: "scheduled",
-          startAt: new Date(appointmentForm.startAt).toISOString(),
-          endAt: null,
-          location: appointmentForm.location || null,
-          meetingUrl: appointmentForm.meetingUrl || null,
-          notes: appointmentForm.notes || null,
-          requestId: crypto.randomUUID(),
-        }),
+        body: JSON.stringify({ ...values, requestId: attemptId("appointment", values) }),
       });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao criar reunião.");
+      const payload = (await res.json().catch(() => ({}))) as { error?: string; id?: string; ok?: boolean };
+      if (!res.ok || payload.error) { setDrawerError(payload.error || "Falha ao criar reunião."); return; }
+      if (payload.ok !== true || !payload.id) throw new Error("Reunião sem confirmação");
+      if (!active.current) return;
 
+      delete creationAttempts.current.appointment;
+      clearCommercialCreation("agenda", leadIdFromQuery);
       setDrawerMode(null);
       setAppointmentForm({
         leadId: leadIdFromQuery,
@@ -558,45 +632,60 @@ function UnifiedAgendaWorkspace() {
         meetingUrl: "",
         notes: "",
       });
-      setNotice("Reunião adicionada na agenda.");
+      setKindFilter("appointments");
+      setStatusFilter("open");
+      setSearch("");
+      setNotice("Reunião adicionada à agenda.");
       await loadAgenda();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao criar reunião.");
+    } catch {
+      setDrawerError("Não conseguimos confirmar a reunião. Tente novamente com os mesmos dados para conferir a tentativa sem duplicar.");
     } finally {
+      writeLock.current = false;
       setSaving(false);
     }
   }
 
   async function createTask(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canOperate || !taskForm.leadId || saving) return;
+    if (!tenant?.tenantId || !canOperate || writeLock.current || !taskForm.leadId || !leads.some((item) => item.id === taskForm.leadId)) return;
+    writeLock.current = true;
     setSaving(true);
-    setError(null);
+    setDrawerError(null);
 
     try {
+      const values = {
+        title: taskForm.title.trim(),
+        dueAt: taskForm.dueAt ? new Date(taskForm.dueAt).toISOString() : undefined,
+        priority: "medium",
+        type: "follow_up",
+      };
       const res = await authedFetch(
         `/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(taskForm.leadId)}/tasks`,
         {
           method: "POST",
+          signal: AbortSignal.timeout(20_000),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: taskForm.title.trim(),
-            dueAt: taskForm.dueAt ? new Date(taskForm.dueAt).toISOString() : undefined,
-            priority: "medium",
-            type: "follow_up",
-          }),
+          body: JSON.stringify({ ...values, requestId: attemptId("task", [taskForm.leadId, values]) }),
         }
       );
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao criar retorno.");
+      const payload = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean; taskId?: string };
+      if (!res.ok || payload.error) { setDrawerError(payload.error || "Falha ao criar retorno."); return; }
+      if (payload.ok !== true || !payload.taskId) throw new Error("Retorno sem confirmação");
+      if (!active.current) return;
 
+      delete creationAttempts.current.task;
+      clearCommercialCreation("agenda", leadIdFromQuery);
       setDrawerMode(null);
       setTaskForm({ leadId: leadIdFromQuery, title: "", dueAt: makeDefaultStart(24) });
-      setNotice("Retorno agendado com sucesso.");
+      setKindFilter("tasks");
+      setStatusFilter("open");
+      setSearch("");
+      setNotice("Retorno agendado.");
       await loadAgenda();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao criar retorno.");
+    } catch {
+      setDrawerError("Não conseguimos confirmar o retorno. Tente novamente com os mesmos dados para conferir a tentativa sem duplicar.");
     } finally {
+      writeLock.current = false;
       setSaving(false);
     }
   }
@@ -628,6 +717,9 @@ function UnifiedAgendaWorkspace() {
           subtitle="Reuniões e retornos prometidos em uma única linha do tempo."
           actions={
             <>
+              {backLink && <Link href={backLink.href} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-semibold">
+                <ArrowLeft className="size-4" aria-hidden="true" /> {backLink.label}
+              </Link>}
               <ClientActionButton type="button" tone="secondary" onClick={() => void loadAgenda()}>
                 {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 Atualizar
@@ -637,7 +729,7 @@ function UnifiedAgendaWorkspace() {
                   <ClientActionButton
                     type="button"
                     tone="secondary"
-                    onClick={() => setDrawerMode("task")}
+                    onClick={() => { setDrawerError(null); setDrawerMode("task"); }}
                   >
                     <Clock3 className="h-3.5 w-3.5" />
                     Novo retorno
@@ -645,7 +737,7 @@ function UnifiedAgendaWorkspace() {
                   <ClientActionButton
                     type="button"
                     tone="primary"
-                    onClick={() => setDrawerMode("appointment")}
+                    onClick={() => { setDrawerError(null); setDrawerMode("appointment"); }}
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Agendar reunião
@@ -698,7 +790,7 @@ function UnifiedAgendaWorkspace() {
                 Em 3 dias
               </CrmButton>
               <Link
-                href={`/cliente/painel/inbox?leadId=${encodeURIComponent(completedFollowUpPrompt.leadId)}`}
+                href={recordHref("inbox", completedFollowUpPrompt.leadId)}
                 className="inline-flex min-h-9 items-center gap-1.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
               >
                 <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" />
@@ -718,14 +810,14 @@ function UnifiedAgendaWorkspace() {
         {appointmentIdFromQuery ? (
           <CrmNotice tone="blue">
             Mostrando o compromisso da conversa.{" "}
-            <Link href={leadIdFromQuery ? `/cliente/painel/agenda?view=appointments&leadId=${encodeURIComponent(leadIdFromQuery)}` : "/cliente/painel/agenda"} className="font-semibold underline">
+            <Link href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: leadIdFromQuery, view: "appointments", returnTo: backLink?.href })} className="font-semibold underline">
               Ver outros compromissos
             </Link>
           </CrmNotice>
         ) : leadIdFromQuery ? (
           <CrmNotice tone="blue">
-            Filtrando agenda deste cliente.{" "}
-            <Link href="/cliente/painel/agenda" className="font-semibold underline">
+            {leads[0]?.nome ? `Agenda de ${leads[0].nome}.` : "Agenda da oportunidade selecionada."}{" "}
+            <Link href={commercialHref("agenda", { tenantId: tenant?.tenantId })} className="font-semibold underline">
               Mostrar toda a agenda
             </Link>
           </CrmNotice>
@@ -823,6 +915,7 @@ function UnifiedAgendaWorkspace() {
                 hasAssistedMeetings={hasAssistedMeetings}
                 onAppointmentAction={handleAppointmentAction}
                 onToggleTask={toggleTaskStatus}
+                recordHref={recordHref}
               />
             ) : statusFilter === "open" ? (
               <>
@@ -835,6 +928,7 @@ function UnifiedAgendaWorkspace() {
                   hasAssistedMeetings={hasAssistedMeetings}
                   onAppointmentAction={handleAppointmentAction}
                   onToggleTask={toggleTaskStatus}
+                  recordHref={recordHref}
                   onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
                 />
                 <AgendaBucketSection
@@ -846,6 +940,7 @@ function UnifiedAgendaWorkspace() {
                   hasAssistedMeetings={hasAssistedMeetings}
                   onAppointmentAction={handleAppointmentAction}
                   onToggleTask={toggleTaskStatus}
+                  recordHref={recordHref}
                   onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
                 />
                 <AgendaBucketSection
@@ -857,6 +952,7 @@ function UnifiedAgendaWorkspace() {
                   hasAssistedMeetings={hasAssistedMeetings}
                   onAppointmentAction={handleAppointmentAction}
                   onToggleTask={toggleTaskStatus}
+                  recordHref={recordHref}
                   onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
                 />
               </>
@@ -870,6 +966,7 @@ function UnifiedAgendaWorkspace() {
                 hasAssistedMeetings={hasAssistedMeetings}
                 onAppointmentAction={handleAppointmentAction}
                 onToggleTask={toggleTaskStatus}
+                recordHref={recordHref}
               />
             )}
           </div>
@@ -879,7 +976,7 @@ function UnifiedAgendaWorkspace() {
       {/* Create Appointment Slide-Over Drawer */}
       <CustomerProfileDrawer
         open={drawerMode === "appointment"}
-        onClose={() => setDrawerMode(null)}
+        onClose={closeDrawer}
         title="Agendar reunião"
         subtitle="Marque uma call, demonstração ou visita vinculada ao cliente."
         width="md"
@@ -971,10 +1068,13 @@ function UnifiedAgendaWorkspace() {
             />
           </label>
 
+          {drawerError && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{drawerError}</p>}
+          {leadIdFromQuery && !loading && !leads.some((item) => item.id === leadIdFromQuery) &&
+            <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Não conseguimos localizar a oportunidade. Atualize a agenda ou volte ao atendimento.</p>}
           <CrmButton
             type="submit"
             tone="primary"
-            disabled={saving || !appointmentForm.title.trim() || !appointmentForm.startAt}
+            disabled={saving || !appointmentForm.title.trim() || !appointmentForm.startAt || (!!appointmentForm.leadId && !leads.some((item) => item.id === appointmentForm.leadId))}
             className="w-full"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
@@ -986,7 +1086,7 @@ function UnifiedAgendaWorkspace() {
       {/* Create Follow-up Task Slide-Over Drawer */}
       <CustomerProfileDrawer
         open={drawerMode === "task"}
-        onClose={() => setDrawerMode(null)}
+        onClose={closeDrawer}
         title="Novo retorno comercial"
         subtitle="Crie um lembrete de acompanhamento vinculado a um cliente."
         width="md"
@@ -1030,10 +1130,13 @@ function UnifiedAgendaWorkspace() {
             />
           </label>
 
+          {drawerError && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{drawerError}</p>}
+          {leadIdFromQuery && !loading && !leads.some((item) => item.id === leadIdFromQuery) &&
+            <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Não conseguimos localizar a oportunidade. Atualize a agenda ou volte ao atendimento.</p>}
           <CrmButton
             type="submit"
             tone="primary"
-            disabled={saving || !taskForm.leadId || !taskForm.title.trim()}
+            disabled={saving || !leads.some((item) => item.id === taskForm.leadId) || !taskForm.title.trim()}
             className="w-full"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
@@ -1055,6 +1158,7 @@ function AgendaBucketSection({
   onAppointmentAction,
   onToggleTask,
   onOpenPostSale,
+  recordHref,
 }: {
   title: string;
   tone: "danger" | "info" | "neutral" | "success";
@@ -1065,6 +1169,7 @@ function AgendaBucketSection({
   onAppointmentAction: (item: AppointmentItem, nextStatus: string) => Promise<void>;
   onToggleTask: (task: FollowUpTask) => Promise<void>;
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
+  recordHref: (page: "inbox" | "crm", leadId: string) => string;
 }) {
   if (!items.length) return null;
 
@@ -1129,7 +1234,7 @@ function AgendaBucketSection({
                   ) : null}
                   {apt.leadId ? (
                     <Link
-                      href={`/cliente/painel/inbox?leadId=${encodeURIComponent(apt.leadId)}`}
+                      href={recordHref("inbox", apt.leadId)}
                       className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
                     >
                       <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" /> Chat
@@ -1231,14 +1336,14 @@ function AgendaBucketSection({
                 ) : null}
                 {!task.shopifyPostSale ? (
                   <Link
-                    href={`/cliente/painel/inbox?leadId=${encodeURIComponent(task.leadId)}`}
+                    href={recordHref("inbox", task.leadId)}
                     className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
                   >
                     <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" /> Chamar
                   </Link>
                 ) : null}
                 <Link
-                  href={`/cliente/painel/crm?leadId=${encodeURIComponent(task.leadId)}`}
+                  href={recordHref("crm", task.leadId)}
                   className="inline-flex h-8 items-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)]"
                 >
                   Ficha

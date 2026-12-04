@@ -1,4 +1,5 @@
 import { readQueryPages } from "@/lib/server/query-pages";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
@@ -145,10 +146,17 @@ export async function GET(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
-    await assertTenantModule(tenantId, "automation");
+    const params = new URL(req.url).searchParams;
+    const agendaView = params.get("view") === "agenda";
+    const leadId = commercialRecordId(params.get("leadId"));
+    if (params.has("leadId") && !leadId) {
+      return NextResponse.json({ error: "A oportunidade informada é inválida." }, { status: 400 });
+    }
+    await assertTenantModule(tenantId, agendaView ? "crm" : "automation");
     assertTenantRole(membership, "client_viewer");
 
-    const snap = await readQueryPages(adminDb.collection("lead_tasks").where("tenantId", "==", tenantId));
+    const taskQuery = adminDb.collection("lead_tasks").where("tenantId", "==", tenantId);
+    const snap = await readQueryPages(leadId ? taskQuery.where("leadId", "==", leadId) : taskQuery);
 
     const tasks = snap.docs
       .flatMap((doc): TaskItem[] => {
@@ -167,7 +175,7 @@ export async function GET(
     const leadIds = Array.from(new Set(tasks.map((task) => String(task.leadId || "")).filter(Boolean)));
     const [leadDocs, chatsSnap] = await Promise.all([
       Promise.all(leadIds.map((leadId) => adminDb.collection("leads").doc(leadId).get())),
-      readQueryPages(adminDb.collection("chats").where("tenantId", "==", tenantId)),
+      agendaView ? Promise.resolve({ docs: [] }) : readQueryPages(adminDb.collection("chats").where("tenantId", "==", tenantId)),
     ]);
 
     const leadsById = new Map<string, LeadItem>();

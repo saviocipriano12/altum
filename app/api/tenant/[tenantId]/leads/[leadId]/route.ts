@@ -349,6 +349,12 @@ export async function GET(
 
     const { lead, generation } = await getLeadRef(tenantId, leadId);
     assertAssignedCommercialRecordAccess(membership, user.uid, lead);
+    if (new URL(req.url).searchParams.get("view") === "compact") {
+      return NextResponse.json({ ok: true, tenantId, lead: {
+        id: leadId, nome: lead.nome, empresa: lead.empresa, owner: lead.owner, ownerId: lead.ownerId,
+        stage: lead.stage, pipelineStage: lead.pipelineStage,
+      } });
+    }
     const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields] = await Promise.all([
       listNotes(tenantId, leadId),
       listTasks(tenantId, leadId),

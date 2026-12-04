@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { commercialHref, commercialReturn } from "@/lib/client-commercial-navigation";
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
 import { OpportunityConversationFields } from "./opportunity-conversation-fields";
 import { commercialValueCoverage, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
@@ -644,8 +645,21 @@ export default function ClienteCrmPage() {
   const leadFromQuery = searchParams.get("leadId");
   const viewFromQuery = searchParams.get("view");
   const view: ViewKey = viewFromQuery === "list" || viewFromQuery === "analytics" ? viewFromQuery : "pipeline";
-  const { tenant, hasCapability } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
   const canOperate = hasCapability("edit_leads");
+  const canManageProposals = hasCapability("manage_commercial");
+  const commercialBack = commercialReturn(searchParams, tenant?.tenantId, leadFromQuery);
+
+  function leadDestination(
+    page: "agenda" | "proposals" | "inbox",
+    leadId: string,
+    options: { create?: "return" | "proposal"; chatId?: string } = {},
+  ) {
+    const origin = commercialReturn(searchParams, tenant?.tenantId, leadId);
+    if (page === "inbox" && !options.chatId && origin?.page === "inbox") return origin.href;
+    const returnTo = origin?.href || commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view });
+    return commercialHref(page, { tenantId: tenant?.tenantId, leadId, returnTo, ...options });
+  }
   const canManagePipeline = hasCapability("manage_pipeline");
   const canMoveStage = canOperate || canManagePipeline;
   const canManageAssignments = canOperate && (hasCapability("view_team_records") || hasCapability("manage_users") || hasCapability("manage_settings"));
@@ -1625,9 +1639,13 @@ export default function ClienteCrmPage() {
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               Atualizar
             </CrmButton>
-            <CrmLinkButton href="/cliente/painel/inbox?status=pending" tone="green" className="hidden min-w-max sm:inline-flex">
-              Precisa resposta
-            </CrmLinkButton>
+            {commercialBack && (commercialBack.page !== "inbox" || hasModule("inbox")) ? (
+              <CrmLinkButton href={commercialBack.href} tone="green">{commercialBack.label}</CrmLinkButton>
+            ) : hasModule("inbox") && (
+              <CrmLinkButton href="/cliente/painel/inbox?status=pending" tone="green" className="hidden min-w-max sm:inline-flex">
+                Precisa resposta
+              </CrmLinkButton>
+            )}
             {view === "pipeline" && canManagePipeline && stages.length > 0 && pipelineCoverage?.tenantId === tenant?.tenantId && stageEditorTenant !== tenant?.tenantId ? (
               <CrmButton type="button" disabled={loading} onClick={() => setStageEditorTenant(tenant?.tenantId ?? null)}>
                 <Pencil className="h-4 w-4" />
@@ -2008,10 +2026,10 @@ export default function ClienteCrmPage() {
                               </CrmSelect>
                               <div className="mt-2 grid grid-cols-2 gap-1.5">
                                 <Link
-                                  href={`/cliente/painel/inbox?leadId=${encodeURIComponent(lead.id)}`}
+                                  href={leadDestination("inbox", lead.id)}
                                   className="inline-flex min-h-9 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
                                 >
-                                  Conversa
+                                  {lead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Conversa"}
                                 </Link>
                                 <button
                                   type="button"
@@ -2171,20 +2189,20 @@ export default function ClienteCrmPage() {
                   ) : null}
 
                   <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                    <Link href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                      Conversa
+                    <Link href={leadDestination("inbox", selectedLead.id)} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                      {selectedLead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Conversa"}
                     </Link>
-                    <Link href={`/cliente/painel/comercial?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                      Proposta
+                    <Link href={leadDestination("proposals", selectedLead.id, { create: canManageProposals ? "proposal" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                      {canManageProposals ? "Criar proposta" : "Ver propostas"}
                     </Link>
-                    <Link href={`/cliente/painel/agenda?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                      Agenda
+                    <Link href={leadDestination("agenda", selectedLead.id, { create: canOperate ? "return" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                      {canOperate ? "Agendar retorno" : "Ver agenda"}
                     </Link>
                     <CrmButton type="button" onClick={() => setEditing(true)} disabled={!canOperate}>Editar</CrmButton>
                   </div>
 
                   {selectedLead.telefone ? (
-                    <Link href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`} className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95">
+                    <Link href={leadDestination("inbox", selectedLead.id)} className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95">
                       <MessageSquareText className="h-4 w-4" />
                       Atender na Cyprian
                     </Link>
@@ -2300,7 +2318,7 @@ export default function ClienteCrmPage() {
                             </div>
                             <div className="mt-3 flex flex-wrap gap-2">
                               <Link
-                                href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`}
+                                href={leadDestination("inbox", selectedLead.id)}
                                 className="inline-flex items-center rounded-lg border border-[var(--cliente-border)] px-2.5 py-1.5 text-[11px] font-black text-[var(--cliente-card-text)] hover:bg-[var(--cliente-panel-soft)]"
                               >
                                 Abrir conversa
@@ -2534,7 +2552,7 @@ export default function ClienteCrmPage() {
                       {detail.relatedChats.slice(0, 3).map((chat) => (
                         <Link
                           key={chat.id}
-                          href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}&chatId=${encodeURIComponent(chat.id)}`}
+                          href={leadDestination("inbox", selectedLead.id, { chatId: chat.id })}
                           className="block rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 transition hover:bg-[var(--cliente-panel-soft)]"
                         >
                           <div className="flex items-center justify-between gap-3">
@@ -2757,14 +2775,14 @@ export default function ClienteCrmPage() {
             {tenant?.tenantId ? <OpportunityConversationFields key={detailScope} groups={detail?.commercialCaseFields}
               tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} onRefresh={() => loadDetail(selectedLead.id)} /> : null}
             <div className="grid gap-2 sm:grid-cols-2">
-              <Link href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                Conversa
+              <Link href={leadDestination("inbox", selectedLead.id)} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                {selectedLead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Conversa"}
               </Link>
-              <Link href={`/cliente/painel/comercial?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                Proposta
+              <Link href={leadDestination("proposals", selectedLead.id, { create: canManageProposals ? "proposal" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                {canManageProposals ? "Criar proposta" : "Ver propostas"}
               </Link>
-              <Link href={`/cliente/painel/agenda?leadId=${encodeURIComponent(selectedLead.id)}`} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                Agenda
+              <Link href={leadDestination("agenda", selectedLead.id, { create: canOperate ? "return" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
+                {canOperate ? "Agendar retorno" : "Ver agenda"}
               </Link>
               <button
                 type="button"
@@ -2780,7 +2798,7 @@ export default function ClienteCrmPage() {
 
             {selectedLead.telefone ? (
               <Link
-                href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`}
+                href={leadDestination("inbox", selectedLead.id)}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95"
               >
                 <MessageSquareText className="h-4 w-4" />

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
   Copy,
@@ -42,6 +42,7 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 import { getPipelineStageLabel } from "@/lib/pipeline";
+import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
 import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/proposal-create-attempt";
 
 type LeadItem = {
@@ -55,6 +56,15 @@ type LeadItem = {
   potentialValue?: number | null;
   owner?: string;
 };
+
+async function loadCommercialItems<T>(url: string, fallbackMessage: string): Promise<T[]> {
+  const response = await authedFetch(url, { signal: AbortSignal.timeout(15_000) });
+  const data = (await response.json().catch(() => ({}))) as { lead?: T; items?: T[]; error?: string };
+  if (!response.ok || data.error) throw new Error(data.error || fallbackMessage);
+  if (data.lead) return [data.lead];
+  if (Array.isArray(data.items)) return data.items;
+  throw new Error(fallbackMessage);
+}
 
 type BudgetItem = {
   id: string;
@@ -177,18 +187,27 @@ function financeTone(status?: string) {
 }
 
 export default function ClienteComercialPage() {
-  const router = useRouter();
+  const { tenant } = useClienteTenant();
+  const params = useSearchParams();
+  const scope = JSON.stringify([tenant?.tenantId, tenant?.userId, tenant?.tenantRole, params.get("leadId")]);
+  return <CommercialWorkspace key={scope} />;
+}
+
+function CommercialWorkspace() {
   const searchParams = useSearchParams();
-  const leadFromQuery = searchParams.get("leadId") || "";
+  const leadFromQuery = commercialRecordId(searchParams.get("leadId")) || "";
   const { tenant, hasCapability } = useClienteTenant();
+  const tenantId = tenant?.tenantId;
   const canOperate = hasCapability("manage_commercial");
+  const shouldOpenProposal = canOperate && !!leadFromQuery && searchParams.get("create") === "proposal";
+  const backLink = commercialReturn(searchParams, tenantId, leadFromQuery);
 
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [finance, setFinance] = useState<FinanceItem[]>([]);
   const [chargeActions, setChargeActions] = useState<CommercialChargeAction[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab>("proposals");
-  const [drawerMode, setDrawerMode] = useState<DrawerMode>("none");
+  const [drawerMode, setDrawerMode] = useState<DrawerMode>(shouldOpenProposal ? "proposal" : "none");
 
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
@@ -199,6 +218,7 @@ export default function ClienteComercialPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [savingBudget, setSavingBudget] = useState(false);
+  const [proposalError, setProposalError] = useState<string | null>(null);
   const budgetSubmission = useRef(false);
   const [savingFinance, setSavingFinance] = useState(false);
   const [creatingCharge, setCreatingCharge] = useState(false);
@@ -210,7 +230,7 @@ export default function ClienteComercialPage() {
     leadId: leadFromQuery,
     titulo: "",
     tipo: "Projeto unico",
-    status: "Enviado",
+    status: "Rascunho",
     valorTotal: "",
     validade: nextBusinessDate(7),
     resumo: "",
@@ -237,76 +257,67 @@ export default function ClienteComercialPage() {
   });
 
   const load = useCallback(async () => {
-    if (!tenant?.tenantId) return;
+    if (!tenantId) return;
     setLoading(true);
     setError(null);
-    try {
-      const [leadsRes, budgetsRes, financeRes, actionsRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/leads`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/budgets`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/finance`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/commercial-agent/actions`),
-      ]);
-      const leadsPayload = (await leadsRes.json()) as { items?: LeadItem[]; error?: string };
-      const budgetsPayload = (await budgetsRes.json()) as { items?: BudgetItem[]; error?: string };
-      const financePayload = (await financeRes.json()) as { items?: FinanceItem[]; error?: string };
-      const actionsPayload = (await actionsRes.json()) as { items?: CommercialChargeAction[]; error?: string };
-      if (
-        !leadsRes.ok ||
-        !budgetsRes.ok ||
-        !financeRes.ok ||
-        !actionsRes.ok ||
-        leadsPayload.error ||
-        budgetsPayload.error ||
-        financePayload.error ||
-        actionsPayload.error
-      ) {
-        throw new Error(
-          leadsPayload.error ||
-            budgetsPayload.error ||
-            financePayload.error ||
-            actionsPayload.error ||
-            "Falha ao carregar propostas e cobranças."
-        );
-      }
-      setLeads(leadsPayload.items || []);
-      setBudgets(
-        (budgetsPayload.items || []).sort(
-          (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
-        )
-      );
-      setFinance(
-        (financePayload.items || []).sort(
-          (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
-        )
-      );
-      setChargeActions(
-        (actionsPayload.items || []).filter(
-          (item) => item.type === "review_charge" && ["approved", "execution_failed"].includes(item.status || "")
-        )
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao carregar propostas e cobranças.");
-    } finally {
-      setLoading(false);
-    }
-  }, [tenant?.tenantId]);
+    const base = `/api/tenant/${tenantId}`;
+    const sources = [
+      {
+        label: "clientes",
+        load: () => loadCommercialItems<LeadItem>(
+          leadFromQuery ? `${base}/leads/${encodeURIComponent(leadFromQuery)}?view=compact` : `${base}/leads`,
+          "Falha ao carregar clientes."
+        ).then(setLeads),
+      },
+      {
+        label: "propostas",
+        load: () => loadCommercialItems<BudgetItem>(`${base}/budgets`, "Falha ao carregar propostas.")
+          .then((items) => setBudgets(items.sort(
+            (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
+          ))),
+      },
+      {
+        label: "lançamentos",
+        load: () => loadCommercialItems<FinanceItem>(`${base}/finance`, "Falha ao carregar lançamentos.")
+          .then((items) => setFinance(items.sort(
+            (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
+          ))),
+      },
+      {
+        label: "revisões de cobrança",
+        load: () => loadCommercialItems<CommercialChargeAction>(`${base}/commercial-agent/actions`, "Falha ao carregar revisões de cobrança.")
+          .then((items) => setChargeActions(items.filter(
+            (item) => item.type === "review_charge" && ["approved", "execution_failed"].includes(item.status || "")
+          ))),
+      },
+    ];
+    const results = await Promise.allSettled(sources.map((source) => source.load()));
+    const failed = sources.filter((_, index) => results[index].status === "rejected").map((source) => source.label);
+    if (failed.length) setError(`Falha ao carregar: ${failed.join(", ")}. Atualize a lista para tentar novamente.`);
+    setLoading(false);
+  }, [leadFromQuery, tenantId]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (!leadFromQuery) return;
-    setBudgetForm((current) => ({ ...current, leadId: leadFromQuery }));
-    setFinanceForm((current) => ({ ...current, leadId: leadFromQuery }));
-    setChargeForm((current) => ({ ...current, leadId: leadFromQuery }));
-  }, [leadFromQuery]);
+    if (!shouldOpenProposal) return;
+    setActiveTab("proposals");
+    setDrawerMode("proposal");
+  }, [shouldOpenProposal]);
 
   const activeLeadFilter = useMemo(
     () => (leadFromQuery ? leads.find((lead) => lead.id === leadFromQuery) || null : null),
     [leadFromQuery, leads]
   );
+
+  function closeProposal() {
+    if (budgetSubmission.current) return;
+    setDrawerMode("none");
+    setProposalError(null);
+    clearCommercialCreation("proposals", leadFromQuery);
+  }
 
   const openNegotiationValue = useMemo(
     () =>
@@ -351,10 +362,12 @@ export default function ClienteComercialPage() {
 
   async function createBudget(event: FormEvent) {
     event.preventDefault();
+    if (!budgetForm.leadId || (leadFromQuery && !activeLeadFilter)) return;
     if (!tenant?.tenantId || !canOperate || budgetSubmission.current) return;
     budgetSubmission.current = true;
     setSavingBudget(true);
     setError(null);
+    setProposalError(null);
     setNotice(null);
     try {
       const requestId = getProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId);
@@ -362,6 +375,7 @@ export default function ClienteComercialPage() {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": requestId },
         body: JSON.stringify({ ...budgetForm, valorTotal: Number(budgetForm.valorTotal || 0) }),
+        signal: AbortSignal.timeout(20_000),
       });
       const payload = (await res.json().catch(() => ({}))) as {
         error?: string;
@@ -373,9 +387,11 @@ export default function ClienteComercialPage() {
       if (res.status === 409 && payload.code === "CREATION_REQUEST_CONFLICT" && payload.existingProposalId) {
         completeProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId, requestId);
         setDrawerMode("none");
+        clearCommercialCreation("proposals", leadFromQuery);
         setActiveTab("proposals");
         await load();
-        throw new Error("A tentativa anterior já criou esta proposta. Confira a lista antes de criar outra.");
+        setError("A tentativa anterior já criou esta proposta. Confira a lista antes de criar outra.");
+        return;
       }
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao criar proposta.");
       if (!payload.id || payload.retryProtected !== true) {
@@ -386,17 +402,22 @@ export default function ClienteComercialPage() {
         leadId: leadFromQuery || "",
         titulo: "",
         tipo: "Projeto unico",
-        status: "Enviado",
+        status: "Rascunho",
         valorTotal: "",
         validade: nextBusinessDate(7),
         resumo: "",
       });
       setDrawerMode("none");
+      clearCommercialCreation("proposals", leadFromQuery);
       setActiveTab("proposals");
+      setBudgetStatus("all");
+      setSearch("");
       setNotice("Proposta criada e pronta para acompanhamento.");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao criar proposta.");
+      setProposalError(err instanceof DOMException && err.name === "TimeoutError"
+        ? "A criação demorou mais que o esperado. Tente novamente para conferir o resultado."
+        : err instanceof Error ? err.message : "Falha ao criar proposta.");
     } finally {
       budgetSubmission.current = false;
       setSavingBudget(false);
@@ -676,18 +697,21 @@ export default function ClienteComercialPage() {
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <CrmLinkButton href={`/cliente/painel/inbox?leadId=${encodeURIComponent(leadFromQuery)}`}>
+            {backLink ? <CrmLinkButton href={backLink.href}>
+              <MessageSquareText className="h-3.5 w-3.5" />
+              {backLink.label}
+            </CrmLinkButton> : <CrmLinkButton href={commercialHref("inbox", { tenantId, leadId: leadFromQuery })}>
               <MessageSquareText className="h-3.5 w-3.5" />
               Conversa
-            </CrmLinkButton>
-            <CrmLinkButton href={`/cliente/painel/crm?leadId=${encodeURIComponent(leadFromQuery)}`}>
+            </CrmLinkButton>}
+            {backLink?.page !== "crm" && <CrmLinkButton href={commercialHref("crm", { tenantId, leadId: leadFromQuery, returnTo: backLink?.href })}>
               <UserRound className="h-3.5 w-3.5" />
               Ficha
-            </CrmLinkButton>
-            <CrmButton type="button" tone="subtle" onClick={() => router.replace("/cliente/painel/comercial")}>
+            </CrmLinkButton>}
+            <CrmLinkButton href={commercialHref("proposals", { tenantId })}>
               <X className="h-3.5 w-3.5" />
               Ver todos os clientes
-            </CrmButton>
+            </CrmLinkButton>
           </div>
         </CrmPanel>
       ) : null}
@@ -906,7 +930,8 @@ export default function ClienteComercialPage() {
                       {BUDGET_STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
                     </CrmSelect>}
                     {budget.leadId ? (
-                      <Link href={"/cliente/painel/inbox?leadId=" + encodeURIComponent(budget.leadId)}
+                        <Link href={budget.leadId === leadFromQuery && backLink?.page === "inbox"
+                          ? backLink.href : commercialHref("inbox", { tenantId, leadId: budget.leadId })}
                         aria-label="Abrir conversa do cliente"
                         className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border border-[var(--cliente-border)]">
                         <MessageSquareText className="h-4 w-4" aria-hidden="true" />
@@ -1019,19 +1044,20 @@ export default function ClienteComercialPage() {
       {/* Gaveta: Nova Proposta */}
       <CustomerProfileDrawer
         open={drawerMode === "proposal"}
-        onClose={() => setDrawerMode("none")}
+        onClose={closeProposal}
         title="Nova proposta comercial"
-        subtitle="Registre o valor, validade e resumo do escopo combinado com o cliente."
+        subtitle="Registre o valor, a validade e o escopo. Você pode começar com um rascunho."
         footer={
           <div className="flex justify-end gap-2">
-            <CrmButton type="button" onClick={() => setDrawerMode("none")}>
+            <CrmButton type="button" onClick={closeProposal} disabled={savingBudget}>
               Cancelar
             </CrmButton>
             <CrmButton
               form="budget-create-form"
               type="submit"
               tone="primary"
-              disabled={!canOperate || savingBudget || !budgetForm.titulo.trim()}
+              disabled={!canOperate || savingBudget || !budgetForm.titulo.trim() || !budgetForm.leadId ||
+                (!!leadFromQuery && !activeLeadFilter)}
             >
               {savingBudget ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
               Salvar proposta
@@ -1040,18 +1066,26 @@ export default function ClienteComercialPage() {
         }
       >
         <form id="budget-create-form" onSubmit={createBudget} className="space-y-3.5">
+          {proposalError ? <div role="alert"><CrmNotice tone="red">{proposalError}</CrmNotice></div> : null}
+          {leadFromQuery && !activeLeadFilter ? (
+            <CrmNotice tone={loading ? "blue" : "red"}>
+              {loading ? "Carregando o cliente vinculado…" : "O cliente vinculado está indisponível. Feche o formulário e tente carregar a página novamente."}
+            </CrmNotice>
+          ) : null}
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Cliente</label>
+            <label htmlFor="proposal-lead" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Cliente</label>
             <LeadSelect
+              id="proposal-lead"
               leads={leads}
               value={budgetForm.leadId}
               onChange={(leadId) => setBudgetForm((c) => ({ ...c, leadId }))}
-              disabled={!canOperate}
+              disabled={!canOperate || !!leadFromQuery}
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Título da proposta</label>
+            <label htmlFor="proposal-title" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Título da proposta</label>
             <CrmInput
+              id="proposal-title"
               autoFocus
               value={budgetForm.titulo}
               onChange={(event) => setBudgetForm((c) => ({ ...c, titulo: event.target.value }))}
@@ -1062,8 +1096,9 @@ export default function ClienteComercialPage() {
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Valor total (R$)</label>
+              <label htmlFor="proposal-amount" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Valor total (R$)</label>
               <CrmInput
+                id="proposal-amount"
                 type="number"
                 min="0"
                 step="0.01"
@@ -1075,8 +1110,9 @@ export default function ClienteComercialPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Validade</label>
+              <label htmlFor="proposal-expiration" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Validade</label>
               <CrmInput
+                id="proposal-expiration"
                 type="date"
                 value={budgetForm.validade}
                 onChange={(event) => setBudgetForm((c) => ({ ...c, validade: event.target.value }))}
@@ -1085,8 +1121,9 @@ export default function ClienteComercialPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Status inicial</label>
+              <label htmlFor="proposal-status" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Status inicial</label>
               <CrmSelect
+                id="proposal-status"
                 value={budgetForm.status}
                 onChange={(event) => setBudgetForm((c) => ({ ...c, status: event.target.value }))}
                 disabled={!canOperate}
@@ -1101,8 +1138,9 @@ export default function ClienteComercialPage() {
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Escopo e condições</label>
+            <label htmlFor="proposal-scope" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Escopo e condições</label>
             <CrmTextarea
+              id="proposal-scope"
               value={budgetForm.resumo}
               onChange={(event) => setBudgetForm((c) => ({ ...c, resumo: event.target.value }))}
               disabled={!canOperate}
@@ -1326,18 +1364,20 @@ export default function ClienteComercialPage() {
 }
 
 function LeadSelect({
+  id,
   leads,
   value,
   onChange,
   disabled,
 }: {
+  id?: string;
   leads: LeadItem[];
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
 }) {
   return (
-    <CrmSelect value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} className="w-full">
+    <CrmSelect id={id} value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} className="w-full">
       <option value="">Selecionar cliente</option>
       {leads.map((lead) => (
         <option key={lead.id} value={lead.id}>

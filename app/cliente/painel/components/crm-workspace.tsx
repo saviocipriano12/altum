@@ -144,6 +144,11 @@ export function CrmTabs({ active }: { active: CrmRouteLabel }) {
           const value = searchParams.get(key);
           if (value) query.set(key, value);
         }
+        if (query.get("leadId") && query.get("leadId") === searchParams.get("returnLeadId")) {
+          query.set("returnLeadId", query.get("leadId")!);
+          const returnTo = searchParams.get("returnTo");
+          if (returnTo) query.set("returnTo", returnTo);
+        }
         if (item.label === "Funil") query.delete("view");
         if (item.label === "Lista") query.set("view", "list");
         const href = `${item.href}${query.size ? `?${query}` : ""}`;

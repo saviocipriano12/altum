@@ -31,6 +31,7 @@ import { AiSuspensionDialog } from "./ai-suspension-dialog";
 import { HistoryLinkControl } from "./history-link-control";
 
 import Link from "next/link";
+import { commercialConversationOrigin, commercialHref } from "@/lib/client-commercial-navigation";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import NextImage from "next/image";
 import dynamic from "next/dynamic";
@@ -4248,6 +4249,9 @@ export default function ClienteInboxPage() {
   }
 
   const activeLead = detail?.lead || null;
+  const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
+  const canManageProposals = hasCapability("manage_commercial");
+  const canSchedule = hasCapability("edit_leads") && hasModule("crm");
   const leadTasks = detail?.leadTasks || [];
   const leadNotes = detail?.leadNotes || [];
   const leadBudgets = detail?.leadBudgets || [];
@@ -4631,17 +4635,17 @@ export default function ClienteInboxPage() {
 
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Link
-                href={`/cliente/painel/crm?leadId=${encodeURIComponent(activeLead.id)}`}
+                href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}
                 className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
               >
                 <span>Abrir ficha completa</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
-                href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}
+                href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin, create: canManageProposals ? "proposal" : undefined })}
                 className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
               >
-                <span>Criar proposta</span>
+                <span>{canManageProposals ? "Criar proposta" : "Ver propostas"}</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <button
@@ -5251,15 +5255,15 @@ export default function ClienteInboxPage() {
                 Catálogo <ArrowRight size={13} />
               </Link>
             ) : (
-              <Link className={`${styles.secondaryButton} flex-1`} href={`/cliente/painel/agenda?leadId=${encodeURIComponent(activeLead.id)}&view=appointments`}>
-                Reunião <CalendarDays size={13} />
+              <Link className={`${styles.secondaryButton} flex-1`} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "appointments", returnTo: conversationOrigin, create: canSchedule ? "appointment" : undefined })}>
+                {canSchedule ? "Agendar reunião" : "Ver reuniões"} <CalendarDays size={13} />
               </Link>
             )}
-            <Link className={`${styles.secondaryButton} flex-1`} href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}>
+            <Link className={`${styles.secondaryButton} flex-1`} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
               Proposta / PIX <ArrowRight size={13} />
             </Link>
           </div>
-          <Link className={`${styles.textButton} mt-1`} href={`/cliente/painel/crm?leadId=${encodeURIComponent(activeLead.id)}`}>
+          <Link className={`${styles.textButton} mt-1`} href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
             Abrir ficha completa <ExternalLink size={12} />
           </Link>
         </>
@@ -5280,7 +5284,7 @@ export default function ClienteInboxPage() {
         {commercialHandoff.appointmentRequest.appointment ? <>
           <p className={styles.hint}>Compromisso associado</p>
           <p className="mt-1 break-words font-medium">{commercialHandoff.appointmentRequest.appointment.title}</p>
-          <Link className={styles.textButton} href={`/cliente/painel/agenda?view=appointments&leadId=${encodeURIComponent(commercialHandoff.appointmentRequest.appointment.leadId)}&appointmentId=${encodeURIComponent(commercialHandoff.appointmentRequest.appointment.id)}`}>
+          <Link className={styles.textButton} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: commercialHandoff.appointmentRequest.appointment.leadId, appointmentId: commercialHandoff.appointmentRequest.appointment.id, view: "appointments", returnTo: conversationOrigin })}>
             Abrir compromisso na Agenda <ArrowRight size={14} />
           </Link>
         </> : <p className={styles.hint}>Confira o compromisso na Agenda antes de responder.</p>}
@@ -5308,7 +5312,7 @@ export default function ClienteInboxPage() {
         <h2>Oportunidade</h2><p className="mt-3 font-semibold">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Conversa sem oportunidade"}</p>
         {activeLead ? <>
         <dl><div><dt>Etapa</dt><dd>{getPipelineStageLabel(normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado"))}</dd></div><div><dt>Valor</dt><dd>{activeLead.potentialValue == null ? "Não informado" : formatMoney(activeLead.potentialValue)}</dd></div></dl>
-        <Link className={styles.secondaryButton} href={`/cliente/painel/comercial?leadId=${encodeURIComponent(activeLead.id)}`}>Ver propostas <ArrowRight size={14} /></Link>
+        <Link className={styles.secondaryButton} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>Ver propostas <ArrowRight size={14} /></Link>
         </> : null}
         {tenant?.tenantId && activeChat?.id && commercialExecution && canOperate && hasCapability("edit_leads") &&
           (commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride) &&
@@ -5326,7 +5330,7 @@ export default function ClienteInboxPage() {
       <section className={styles.contextCard}>
         <h2>Próxima ação registrada</h2>
         {registeredTasks.length ? registeredTasks.map(task => <div key={task.id} className={styles.task}><strong>{task.title || "Retorno com o cliente"}</strong><p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem prazo definido"}</p><div className={styles.contextActions}><button type="button" className={styles.secondaryButton} disabled={!canOperate || updatingTaskId === task.id} onClick={() => void handleToggleLeadTask(task)}>{updatingTaskId === task.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Concluir</button></div></div>) : <p className="mt-3 text-[var(--cliente-card-text-soft)]">Nenhuma próxima ação registrada.</p>}
-        <Link className={`${styles.secondaryButton} mt-3`} href={`/cliente/painel/agenda?leadId=${encodeURIComponent(activeLead.id)}`}>Agendar retorno <CalendarDays size={14} /></Link>
+        <Link className={`${styles.secondaryButton} mt-3`} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
       </section>
     </> : null}
     <section className={styles.contextCard}>
