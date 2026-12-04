@@ -4,29 +4,18 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarClock, Loader2 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { appointmentRevision, readCurrentAppointment, type EditableAppointment } from "@/lib/appointment-update";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
 import { CrmButton, CrmInput } from "./crm-workspace";
 import { CustomerProfileDrawer } from "./customer-profile-drawer";
 
-export type AppointmentTimeRecord = {
-  id: string;
-  leadId?: string | null;
-  leadName?: string | null;
-  title?: string;
-  status?: string;
-  startAt?: string | null;
-  endAt?: string | null;
-  version?: number;
-  expectedRevision?: string;
-};
-
 const DEFAULT_DURATION = 60 * 60_000;
 
-export function canRescheduleAppointment(appointment: AppointmentTimeRecord) {
+export function canRescheduleAppointment(appointment: EditableAppointment) {
   return ["scheduled", "confirmed"].includes(appointment.status || "scheduled");
 }
 
-function appointmentRange(item: AppointmentTimeRecord) {
+function appointmentRange(item: EditableAppointment) {
   const recordedStart = item.startAt ? new Date(item.startAt) : null;
   const start = recordedStart && Number.isFinite(recordedStart.getTime())
     ? recordedStart : new Date(Math.ceil(Date.now() / DEFAULT_DURATION) * DEFAULT_DURATION);
@@ -35,16 +24,9 @@ function appointmentRange(item: AppointmentTimeRecord) {
   return { start, end: new Date(start.getTime() + duration), duration };
 }
 
-function revisionOf(item: AppointmentTimeRecord) {
-  const expectedVersion = Number.isInteger(item.version) && Number(item.version) >= 0 ? item.version : undefined;
-  const expectedRevision = typeof item.expectedRevision === "string" && /^\d+:\d{1,9}$/.test(item.expectedRevision)
-    ? item.expectedRevision : undefined;
-  return expectedVersion === undefined && expectedRevision === undefined ? null : { expectedVersion, expectedRevision };
-}
-
 export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConfirm }: {
   tenantId: string;
-  appointment: AppointmentTimeRecord;
+  appointment: EditableAppointment;
   onDismiss: (refresh?: boolean) => void;
   onConfirm: (startAt: Date, wasDraft: boolean) => void;
 }) {
@@ -57,14 +39,14 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
   const active = useRef(false);
   const [busy, setBusy] = useState<"saving" | "checking" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [needsReview, setNeedsReview] = useState(() => !revisionOf(appointment));
-  const [latest, setLatest] = useState<AppointmentTimeRecord | null | undefined>(undefined);
+  const [needsReview, setNeedsReview] = useState(() => !appointmentRevision(appointment));
+  const [latest, setLatest] = useState<EditableAppointment | null | undefined>(undefined);
 
   const original = appointmentRange(baseline);
   const startDate = parseLocalDateTime(start);
   const endDate = parseLocalDateTime(end);
   const unchanged = !confirmingDraft && start === localDateTimeInput(original.start) && end === localDateTimeInput(original.end);
-  const canReviewLatest = latest && (confirmingDraft ? latest.status === "draft" : canRescheduleAppointment(latest)) && revisionOf(latest);
+  const canReviewLatest = latest && (confirmingDraft ? latest.status === "draft" : canRescheduleAppointment(latest)) && appointmentRevision(latest);
 
   useEffect(() => {
     active.current = true;
@@ -80,17 +62,8 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
     setError(null);
     setLatest(undefined);
     try {
-      const query = new URLSearchParams({ appointmentId: appointment.id });
-      if (appointment.leadId) query.set("leadId", appointment.leadId);
-      const { response, payload } = await fetchInboxJson<{ items?: AppointmentTimeRecord[] }>((signal) =>
-        authedFetch("/api/tenant/" + encodeURIComponent(tenantId) + "/appointments?" + query, { signal }), 15_000);
-      if (!active.current) return;
-      if ([403, 404].includes(response.status)) {
-        setLatest(null);
-        return;
-      }
-      if (!response.ok || !Array.isArray(payload?.items)) throw new Error();
-      setLatest(payload.items.find((item) => item.id === appointment.id) || null);
+      const current = await readCurrentAppointment(tenantId, appointment);
+      if (active.current) setLatest(current);
     } catch {
       if (active.current) setError("Não foi possível consultar o compromisso. Tente novamente.");
     }
@@ -118,7 +91,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
       setError("Escolha um início e um fim válidos. O fim deve ser depois do início.");
       return;
     }
-    const revision = revisionOf(baseline);
+    const revision = appointmentRevision(baseline);
     if (!revision) {
       setNeedsReview(true);
       return;

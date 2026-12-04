@@ -18,17 +18,18 @@ import {
   SlidersHorizontal,
   Sparkles,
   Video,
-  XCircle,
 } from "lucide-react";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
 import { type AgendaCalendarMode, agendaCalendarMode, agendaDateKey, agendaEventsByDay, agendaWeekDays, parseAgendaDate } from "@/lib/agenda-calendar";
 import { AgendaCalendar, useDefaultAgendaMode } from "./agenda-calendar";
 import { AppointmentTimeDialog, canRescheduleAppointment } from "../components/appointment-time-dialog";
+import { AppointmentCancellationDialog } from "../components/appointment-cancellation-dialog";
 import { FollowUpRescheduleDrawer } from "../components/follow-up-reschedule-drawer";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import type { EditableAppointment } from "@/lib/appointment-update";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
@@ -61,23 +62,13 @@ type LeadItem = {
   ownerId?: string;
 };
 
-type AppointmentItem = {
-  version?: number;
-  expectedRevision?: string;
-  id: string;
-  leadId?: string | null;
-  leadName?: string | null;
+type AppointmentItem = EditableAppointment & {
   leadCompany?: string | null;
-  title?: string;
   type?: string;
-  status?: string;
-  startAt?: string | null;
-  endAt?: string | null;
   location?: string | null;
   meetingUrl?: string | null;
   notes?: string | null;
   ownerUserId?: string | null;
-  ownerName?: string | null;
 };
 
 type FollowUpTask = {
@@ -249,6 +240,8 @@ function UnifiedAgendaWorkspace() {
     return requestedCreation === "return" ? "task" : requestedCreation === "appointment" ? "appointment" : null;
   });
   const [editingAppointmentTime, setEditingAppointmentTime] = useState<AppointmentItem | null>(null);
+  const [cancelingAppointment, setCancelingAppointment] = useState<AppointmentItem | null>(null);
+  const [canceledAppointment, setCanceledAppointment] = useState<AppointmentItem | null>(null);
   const [postponingTask, setPostponingTask] = useState<FollowUpTask | null>(null);
   const [completedFollowUpPrompt, setCompletedFollowUpPrompt] = useState<{
     leadId: string;
@@ -278,6 +271,7 @@ function UnifiedAgendaWorkspace() {
   const requests = useRef(new CrmDetailRequests());
   const active = useRef(false);
   const writeLock = useRef(false);
+  const cancellationNotice = useRef<HTMLDivElement>(null);
   const creationAttempts = useRef<Partial<Record<"appointment" | "task" | "quick", { fingerprint: string; id: string }>>>({});
   const scope = crmDetailScope(tenant?.tenantId, tenant?.userId, leadIdFromQuery || null);
 
@@ -296,6 +290,12 @@ function UnifiedAgendaWorkspace() {
     if (requestedCreation === "return") setDrawerMode("task");
     if (requestedCreation === "appointment") setDrawerMode("appointment");
   }, [appointmentIdFromQuery, canOperate, leadIdFromQuery, requestedCreation]);
+
+  useEffect(() => {
+    if (!canceledAppointment) return;
+    const frame = window.requestAnimationFrame(() => cancellationNotice.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [canceledAppointment]);
 
   function closeDrawer() {
     if (writeLock.current) return;
@@ -500,7 +500,7 @@ function UnifiedAgendaWorkspace() {
   const inDateView = !appointmentIdFromQuery && calendarMode !== "list";
   const hasResults = inDateView ? selectedItems.length > 0 : unifiedItems.length > 0;
 
-  async function saveAppointmentStatus(item: AppointmentItem, nextStatus: string) {
+  async function saveAppointmentStatus(item: AppointmentItem, nextStatus: "confirmed" | "completed") {
     if (!tenant?.tenantId || !canOperate || writeLock.current) return;
     writeLock.current = true;
     setBusyId(`apt:${item.id}`);
@@ -742,6 +742,7 @@ function UnifiedAgendaWorkspace() {
     hasAssistedMeetings,
     onAppointmentAction: saveAppointmentStatus,
     onEditAppointmentTime: setEditingAppointmentTime,
+    onCancelAppointment: setCancelingAppointment,
     onToggleTask: toggleTaskStatus,
     onPostponeTask: setPostponingTask,
     onOpenPostSale: canOpenPostSale ? openPostSaleConversation : undefined,
@@ -760,6 +761,26 @@ function UnifiedAgendaWorkspace() {
             setEditingAppointmentTime(null);
             revealSavedDate(startAt);
             setNotice(`Compromisso ${wasDraft ? "agendado" : "reagendado"} para ${formatLocalCalendarTime(startAt)}.`);
+            void loadAgenda();
+          }}
+        />
+      ) : null}
+      {canOperate && tenant?.tenantId && cancelingAppointment ? (
+        <AppointmentCancellationDialog
+          key={cancelingAppointment.id}
+          tenantId={tenant.tenantId}
+          appointment={cancelingAppointment}
+          onDismiss={(refresh) => {
+            setCancelingAppointment(null);
+            if (refresh) void loadAgenda();
+          }}
+          onCanceled={() => {
+            setCancelingAppointment(null);
+            setCanceledAppointment(cancelingAppointment);
+            setNotice(null);
+            setAppointments((items) => items.map((item) =>
+              item.id === cancelingAppointment.id ? { ...item, status: "canceled" } : item,
+            ));
             void loadAgenda();
           }}
         />
@@ -804,6 +825,20 @@ function UnifiedAgendaWorkspace() {
 
         {error ? <CrmNotice tone="red">{error}</CrmNotice> : null}
         {notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
+        {canceledAppointment ? (
+          <div ref={cancellationNotice} tabIndex={-1}>
+            <CrmNotice tone="green">
+              {canceledAppointment.status === "draft" ? "Sugestão descartada." : "Reunião cancelada na Cyprian."}{" "}
+              {!appointmentIdFromQuery && <Link
+                className="font-semibold underline"
+                href={commercialHref("agenda", {
+                  tenantId: tenant?.tenantId, leadId: canceledAppointment.leadId, appointmentId: canceledAppointment.id,
+                  returnTo: canceledAppointment.leadId === leadIdFromQuery ? backLink?.href : undefined,
+                })}
+              >Ver registro</Link>}
+            </CrmNotice>
+          </div>
+        ) : null}
 
         {/* Pipedrive-style Next-Step Continuity Prompt after completing an activity */}
         {completedFollowUpPrompt ? (
@@ -1187,6 +1222,7 @@ function AgendaBucketSection({
   hasAssistedMeetings,
   onAppointmentAction,
   onEditAppointmentTime,
+  onCancelAppointment,
   onToggleTask,
   onPostponeTask,
   onOpenPostSale,
@@ -1198,8 +1234,9 @@ function AgendaBucketSection({
   busyId: string | null;
   canOperate: boolean;
   hasAssistedMeetings: boolean;
-  onAppointmentAction: (item: AppointmentItem, nextStatus: string) => Promise<void>;
+  onAppointmentAction: (item: AppointmentItem, nextStatus: "confirmed" | "completed") => Promise<void>;
   onEditAppointmentTime: (item: AppointmentItem) => void;
+  onCancelAppointment: (item: AppointmentItem) => void;
   onToggleTask: (task: FollowUpTask) => Promise<void>;
   onPostponeTask: (task: FollowUpTask) => void;
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
@@ -1324,16 +1361,16 @@ function AgendaBucketSection({
                     </CrmButton>
                   ) : null}
                   {canOperate && open ? (
-                    <button
+                    <CrmButton
                       type="button"
-                      disabled={isBusy}
-                      onClick={() => void onAppointmentAction(apt, "canceled")}
-                      className="inline-flex size-11 items-center justify-center rounded-[7px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-danger-soft)] hover:text-[var(--cliente-danger)] sm:size-8"
-                      aria-label="Cancelar reunião"
-                      title="Cancelar reunião"
+                      tone="subtle"
+                      disabled={Boolean(busyId)}
+                      onClick={() => onCancelAppointment(apt)}
+                      className="!min-h-11 sm:!min-h-8 !px-2.5 !py-1 !text-xs"
+                      aria-label={apt.status === "draft" ? undefined : "Cancelar reunião"}
                     >
-                      <XCircle className="h-4 w-4" />
-                    </button>
+                      {apt.status === "draft" ? "Descartar sugestão" : "Cancelar"}
+                    </CrmButton>
                   ) : null}
                 </div>
               </article>

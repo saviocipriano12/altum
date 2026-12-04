@@ -72,6 +72,34 @@ test("concurrent confirmations for the same seller and range accept only one", a
   assert.equal(results.filter(item => item.status === "fulfilled").length, 1);
   const failure = results.find(item => item.status === "rejected"); assert.ok(failure?.status === "rejected" && failure.reason instanceof AppointmentChangeError && failure.reason.code === "appointment_conflict");
 });
+
+test("canceling through the appointment API frees its time and a replay does not repeat the history event", async () => {
+  const f = await fixture();
+  const competing = await fixture();
+  const range = { startAt: "2027-01-19T17:00:00.000Z", endAt: "2027-01-19T18:00:00.000Z" };
+  await change({ ...f.input, patch: { status: "scheduled", ...range } });
+  const scheduled = await f.appointment.get();
+  const cancel = {
+    status: "canceled",
+    expectedVersion: scheduled.get("version"),
+    expectedRevision: `${scheduled.updateTime!.seconds}:${scheduled.updateTime!.nanoseconds}`,
+  };
+  const context = { params: Promise.resolve({ tenantId, appointmentId: f.appointment.id }) };
+
+  await assert.rejects(change({ ...competing.input, patch: { status: "scheduled", ...range } }),
+    (error) => error instanceof AppointmentChangeError && error.code === "appointment_conflict");
+  const result = await patch(request(cancel), context);
+  assert.equal(result.status, 200);
+  assert.equal((await f.appointment.get()).get("status"), "canceled");
+  assert.equal((await f.appointment.get()).get("startAt"), range.startAt);
+  await change({ ...competing.input, patch: { status: "scheduled", ...range } });
+
+  const replay = await patch(request(cancel), context);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).unchanged, true);
+  assert.equal((await f.lead.collection("events").get()).size, 2);
+});
+
 test("a confirmed appointment keeps its status after rescheduling, with overlap and replay checked by the route", async () => {
   const f = await fixture(), other = await fixture();
   const oldRange = { startAt: "2027-01-03T14:00:00.000Z", endAt: "2027-01-03T15:00:00.000Z" };
