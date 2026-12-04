@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import {
@@ -66,6 +67,13 @@ type OnboardingState = {
   imports: { spreadsheet: boolean; catalog: boolean; website: boolean; ecommerce: boolean };
 };
 
+type AppliedPlan = {
+  pipelineApplied: boolean;
+  automationsCreated: number;
+  automationsUpdated: number;
+  knowledgeDocsCreated: number;
+};
+
 type ProductSnapshot = {
   state: OnboardingState;
   status: string;
@@ -74,7 +82,7 @@ type ProductSnapshot = {
   channels: Array<{ id: string; type: string; displayName: string; status: string; connectionStatus: string }>;
   commerceConnections: Array<{ id: string; provider: string; status: string; connectionStatus: string }>;
   imports: { catalogItems: number; knowledgeDocs: number };
-  blueprint?: { draft?: BusinessBlueprint; active?: BusinessBlueprint; status?: string };
+  blueprint?: { draft?: BusinessBlueprint; active?: BusinessBlueprint; status?: string; appliedResult?: AppliedPlan };
 };
 
 type OperationalOnboardingProgress = {
@@ -89,6 +97,7 @@ type ApiPayload = {
   preparation?: {
     pipelineApplied?: boolean;
     automationsCreated?: number;
+    automationsUpdated?: number;
     knowledgeDocsCreated?: number;
     organizationalMemoryReady?: boolean;
     suggestedTags?: string[];
@@ -96,6 +105,8 @@ type ApiPayload = {
   };
   error?: string;
   blueprint?: BusinessBlueprint;
+  applied?: AppliedPlan;
+  code?: string;
   interpreted?: Partial<Pick<OnboardingState, "company" | "offer" | "sales">> & { assumptions?: string[]; missingInformation?: string[] };
   warning?: string;
 };
@@ -127,6 +138,7 @@ function joined(value: string[]) {
 
 export default function ClienteOnboardingPage() {
   const { tenant, hasCapability } = useClienteTenant();
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -155,6 +167,7 @@ export default function ClienteOnboardingPage() {
         setOperationalProgress(payload.onboarding || null);
         setState(payload.product.state || EMPTY_STATE);
         setBlueprint(payload.product.blueprint?.draft || payload.product.blueprint?.active || null);
+        setPreparation(payload.product.blueprint?.appliedResult);
       } catch (loadError) {
         if (mounted) setError(loadError instanceof Error ? loadError.message : "Falha ao carregar a implantacao.");
       } finally {
@@ -175,13 +188,26 @@ export default function ClienteOnboardingPage() {
     setState((current) => ({ ...current, company: { ...current.company, ...patch } }));
   }
 
-  async function persist(nextStep: number) {
+  function focusStep() {
+    window.requestAnimationFrame(() => {
+      const section = document.getElementById("onboarding-step");
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start" });
+    });
+  }
+
+  function changeStep(step: number) {
+    setState((current) => ({ ...current, currentStep: step }));
+    focusStep();
+  }
+
+  async function persist(nextStep: number, leave = false) {
     if (!tenant?.tenantId || saving || !canManage) return false;
-    if (currentStep === 1 && (!state.company.name.trim() || !state.company.segment.trim())) {
+    if (!leave && currentStep === 1 && (!state.company.name.trim() || !state.company.segment.trim())) {
       setError("Informe o nome e o segmento da empresa para continuar.");
       return false;
     }
-    if (currentStep === 2 && !state.offer.summary.trim()) {
+    if (!leave && currentStep === 2 && !state.offer.summary.trim()) {
       setError("Resuma os produtos ou servicos que sua empresa vende.");
       return false;
     }
@@ -193,12 +219,14 @@ export default function ClienteOnboardingPage() {
       const response = await authedFetch(`/api/tenant/${tenant.tenantId}/onboarding`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "save", currentStep: nextStep, data: nextState }),
+        body: JSON.stringify({ action: leave ? "save_draft" : "save", currentStep: nextStep, data: nextState }),
       });
       const payload = await response.json() as ApiPayload;
       if (!response.ok || !payload.product) throw new Error(payload.error || "Nao foi possivel salvar esta etapa.");
       setState(payload.product.state);
       setSnapshot(payload.product);
+      if (leave) router.push("/cliente/painel");
+      else focusStep();
       return true;
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Nao foi possivel salvar esta etapa.");
@@ -217,22 +245,18 @@ export default function ClienteOnboardingPage() {
       const response = await authedFetch(`/api/tenant/${tenant.tenantId}/onboarding/blueprint`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: blueprint ? "apply" : "preview", data: state }),
+        body: JSON.stringify({ action: blueprint ? "apply" : "preview", data: state, reviewedFingerprint: blueprint?.fingerprint }),
       });
       const payload = await response.json() as ApiPayload;
-      if (!response.ok || !payload.blueprint) throw new Error(payload.error || "Falha ao preparar a operacao.");
+      if (response.status === 409 && payload.code === "review_required") setBlueprint(null);
+      if (!response.ok || !payload.blueprint) throw new Error(payload.error || "Não foi possível preparar a operação.");
       setBlueprint(payload.blueprint);
       if (!blueprint) {
-        setNotice("Blueprint gerado. Revise abaixo antes de aplicar.");
+        setNotice("Prévia gerada. Confira o plano abaixo antes de aplicar.");
       } else {
-        const refreshed = await authedFetch(`/api/tenant/${tenant.tenantId}/onboarding`);
-        const refreshedPayload = await refreshed.json() as ApiPayload;
-        if (refreshed.ok && refreshedPayload.product) {
-          setSnapshot(refreshedPayload.product);
-          setState(refreshedPayload.product.state);
-        }
-        setPreparation({ pipelineApplied: true, automationsCreated: payload.blueprint.automations.length, knowledgeDocsCreated: 3, organizationalMemoryReady: true, suggestedTags: payload.blueprint.suggestedTags, leadFields: payload.blueprint.qualificationFields.map((item) => item.id) });
-        setNotice("Blueprint aprovado e operacao comercial preparada.");
+        if (payload.applied) setPreparation(payload.applied);
+        setSnapshot((current) => current ? { ...current, status: "ready" } : current);
+        setNotice("Plano aprovado e estrutura inicial aplicada.");
       }
     } catch (prepareError) {
       setError(prepareError instanceof Error ? prepareError.message : "Falha ao preparar a operacao.");
@@ -266,7 +290,7 @@ export default function ClienteOnboardingPage() {
         sales: { ...current.sales, ...(payload.interpreted?.sales || {}), operationNarrative: brief },
       }));
       const missing = payload.interpreted.missingInformation || [];
-      setNotice(payload.warning || (missing.length ? `A IA estruturou a operação. Revise os campos; ainda faltam: ${missing.slice(0, 3).join(", ")}.` : "A IA estruturou a empresa. Revise e avance para gerar o Blueprint."));
+      setNotice(payload.warning || (missing.length ? `A IA estruturou a operação. Revise os campos; ainda faltam: ${missing.slice(0, 3).join(", ")}.` : "Confira as sugestões antes de gerar a prévia do plano."));
     } catch (interpretError) {
       setError(interpretError instanceof Error ? interpretError.message : "A IA não conseguiu interpretar a operação.");
     } finally {
@@ -275,7 +299,18 @@ export default function ClienteOnboardingPage() {
   }
 
   if (loading) {
-    return <div className="flex min-h-[55vh] items-center justify-center"><Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-accent)]" /></div>;
+    return <div role="status" className="flex min-h-[55vh] items-center justify-center gap-2 text-sm"><Loader2 className="size-5 animate-spin" aria-hidden="true" /> Abrindo sua configuração…</div>;
+  }
+
+  if (!canManage || !snapshot) {
+    return <PanelCard className="mx-auto max-w-xl space-y-3 p-5">
+      <h1 className="text-xl font-semibold">Configuração inicial</h1>
+      <p className="text-sm text-[var(--cliente-text-muted)]">
+        {!canManage ? "Um administrador da empresa pode configurar a operação. Você pode voltar ao Início para continuar seu trabalho." : error || "Não foi possível consultar seu progresso."}
+      </p>
+      {canManage && <button type="button" onClick={() => window.location.reload()} className="mr-3 min-h-11 font-medium text-[var(--cliente-primary)] underline">Tentar novamente</button>}
+      <Link href="/cliente/painel" className="inline-flex min-h-11 items-center font-medium text-[var(--cliente-primary)] underline">Voltar ao Início</Link>
+    </PanelCard>;
   }
 
   return (
@@ -298,13 +333,20 @@ export default function ClienteOnboardingPage() {
       </section>
 
       <div className="grid gap-5 xl:grid-cols-[250px_minmax(0,1fr)]">
-        <aside className="space-y-2 xl:sticky xl:top-24 xl:self-start">
+        <label className="grid gap-1 text-sm font-medium xl:hidden">
+          Etapa {currentStep} de {STEPS.length}
+          <select value={currentStep} onChange={(event) => changeStep(Number(event.target.value))} disabled={saving || preparing || interpreting}
+            className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base">
+            {STEPS.map((step) => <option key={step.id} value={step.id}>{step.id}. {step.label}</option>)}
+          </select>
+        </label>
+        <aside className="hidden space-y-2 xl:sticky xl:top-24 xl:block xl:self-start">
           {STEPS.map((step) => {
             const Icon = step.icon;
             const active = step.id === currentStep;
             const done = snapshot?.status === "ready" || step.id < currentStep;
             return (
-              <button key={step.id} type="button" onClick={() => setState((current) => ({ ...current, currentStep: step.id }))} className={`flex w-full items-center gap-3 rounded-2xl border px-3.5 py-3 text-left transition ${active ? "border-indigo-200 bg-indigo-50 text-indigo-950 shadow-sm" : "border-transparent text-slate-600 hover:border-slate-200 hover:bg-white"}`}>
+              <button key={step.id} type="button" onClick={() => changeStep(step.id)} aria-current={active ? "step" : undefined} disabled={saving || preparing || interpreting} className={`flex w-full items-center gap-3 rounded-2xl border px-3.5 py-3 text-left transition ${active ? "border-indigo-200 bg-indigo-50 text-indigo-950 shadow-sm" : "border-transparent text-slate-600 hover:border-slate-200 hover:bg-white"}`}>
                 <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${done ? "bg-emerald-100 text-emerald-700" : active ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-500"}`}>{done ? <Check className="h-4 w-4" /> : <Icon className="h-4 w-4" />}</span>
                 <span><span className="block text-[11px] font-semibold uppercase tracking-[0.12em] opacity-55">Etapa {step.id}</span><span className="block text-sm font-semibold">{step.label}</span></span>
               </button>
@@ -314,8 +356,9 @@ export default function ClienteOnboardingPage() {
         </aside>
 
         <PanelCard className="min-h-[560px] p-5 md:p-7">
-          {error ? <div className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
-          {notice ? <div className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</div> : null}
+          <div id="onboarding-step" tabIndex={-1} className="scroll-mt-24" />
+          {error ? <div role="alert" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
+          {notice ? <div role="status" className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</div> : null}
 
           {currentStep === 1 ? <BusinessBrief value={state.sales.operationNarrative} onChange={(operationNarrative) => setState((current) => ({ ...current, sales: { ...current.sales, operationNarrative } }))} onInterpret={() => void interpretOperation()} interpreting={interpreting} disabled={!canManage} /> : null}
 
@@ -328,7 +371,8 @@ export default function ClienteOnboardingPage() {
           {currentStep === 6 ? <PrepareStep state={state} snapshot={snapshot} preparation={preparation} blueprint={blueprint} preparing={preparing} onPrepare={() => void prepareOperation()} /> : null}
 
           <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5">
-            <button type="button" onClick={() => setState((current) => ({ ...current, currentStep: Math.max(1, currentStep - 1) }))} disabled={currentStep === 1 || saving} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"><ArrowLeft className="h-4 w-4" /> Voltar</button>
+            <button type="button" onClick={() => changeStep(currentStep - 1)} disabled={currentStep === 1 || saving || preparing || interpreting} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"><ArrowLeft className="h-4 w-4" /> Voltar</button>
+            <button type="button" onClick={() => void persist(currentStep, true)} disabled={saving || preparing || interpreting} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--cliente-border)] px-4 text-sm font-semibold disabled:opacity-40">Salvar e sair</button>
             {currentStep < 6 ? <button type="button" onClick={() => void persist(currentStep + 1)} disabled={saving || !canManage} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50">{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Salvar e continuar <ArrowRight className="h-4 w-4" /></button> : snapshot?.status === "ready" ? <Link href="/cliente/painel" className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700">Entrar na operacao <ArrowRight className="h-4 w-4" /></Link> : <Link href="/cliente/painel/go-live" className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700">Ver o que falta <ArrowRight className="h-4 w-4" /></Link>}
           </div>
         </PanelCard>
@@ -379,9 +423,45 @@ function ImportStep({ snapshot }: { snapshot: ProductSnapshot | null }) {
   return <><StepTitle eyebrow="Importe seus dados" title="Aproveite o que sua empresa já possui." description="Não obrigamos você a refazer cadastros. Importe o essencial agora ou retorne a esta etapa depois." /><div className="grid gap-3 md:grid-cols-2">{cards.filter((card) => card.enabled).map((card) => { const Icon = card.icon; return <Link key={card.label} href={card.href} className="group rounded-2xl border border-slate-200 bg-white p-5 transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md"><Icon className="h-5 w-5 text-indigo-600" /><p className="mt-4 text-sm font-semibold text-slate-900">{card.label}</p><p className="mt-1 text-xs text-slate-500">{card.description}</p><p className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-indigo-600">{card.badge}<ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" /></p></Link>; })}</div></>;
 }
 
-function PrepareStep({ state, snapshot, preparation, preparing, onPrepare }: { state: OnboardingState; snapshot: ProductSnapshot | null; preparation?: ApiPayload["preparation"]; blueprint: BusinessBlueprint | null; preparing: boolean; onPrepare: () => void }) {
-  const ready = snapshot?.status === "ready";
-  return <><StepTitle eyebrow="Cyprian prepara sua operacao" title={ready ? "Sua base comercial está pronta." : "Agora vamos transformar respostas em uma operação."} description="A preparação usa o perfil da empresa sem apagar pipelines, automações ou conteúdos que já existam." />{ready ? <div className="rounded-3xl border border-emerald-200 bg-emerald-50 p-6"><CheckCircle2 className="h-9 w-9 text-emerald-600" /><h3 className="mt-4 text-xl font-semibold text-emerald-950">Preparação concluída</h3><p className="mt-2 text-sm leading-6 text-emerald-800">A Cyprian aplicou a estrutura inicial e manteve todas as configurações maduras da conta.</p><div className="mt-5 grid gap-3 sm:grid-cols-2"><Result label="Memoria da empresa" value={preparation?.organizationalMemoryReady === false ? "Revisar" : "Pronta para CRM e IA"} /><Result label="Pipeline comercial" value={preparation?.pipelineApplied === false ? "Preservado" : "Preparado"} /><Result label="Automacoes iniciais" value={`${preparation?.automationsCreated ?? 0} criada(s)`} /><Result label="Base de conhecimento" value={`${preparation?.knowledgeDocsCreated ?? snapshot.imports.knowledgeDocs} documento(s)`} /><Result label="Perfil de atendimento" value={BUSINESS_PROFILES[state.company.businessProfileId].label} /></div><div className="mt-5 grid gap-3 sm:grid-cols-2"><Link href="/cliente/painel/inbox" className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700"><MessageCircle className="h-4 w-4" />Abrir Conversas</Link><Link href="/cliente/painel/crm" className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 py-3 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100"><Target className="h-4 w-4" />Abrir Clientes e oportunidades</Link></div></div> : <div className="rounded-3xl border border-indigo-200 bg-indigo-50/70 p-6"><Bot className="h-8 w-8 text-indigo-600" /><h3 className="mt-4 text-lg font-semibold text-indigo-950">O que será preparado</h3><div className="mt-4 grid gap-3 sm:grid-cols-2">{["Memoria unica da empresa", "Pipeline comercial inicial", "Tags e campos sugeridos", "Perguntas e respostas", "Perfil de atendimento da IA", "Automacoes comerciais"].map((item) => <div key={item} className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5 text-sm text-slate-700"><Check className="h-4 w-4 text-indigo-600" />{item}</div>)}</div><button type="button" onClick={onPrepare} disabled={preparing} className="mt-6 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60">{preparing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}{preparing ? "Preparando sua operacao..." : "Preparar minha operacao"}</button></div>}</>;
+function PrepareStep({ state, snapshot, preparation, blueprint, preparing, onPrepare }: {
+  state: OnboardingState;
+  snapshot: ProductSnapshot;
+  preparation?: ApiPayload["preparation"];
+  blueprint: BusinessBlueprint | null;
+  preparing: boolean;
+  onPrepare: () => void;
+}) {
+  if (snapshot.status === "ready") {
+    return <>
+      <StepTitle eyebrow="Configuração inicial" title="Sua base comercial está pronta." description="Confira o que foi preparado e abra a próxima área de trabalho." />
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 sm:p-5">
+        <h3 className="flex items-center gap-2 text-lg font-semibold text-emerald-950"><CheckCircle2 className="size-5" aria-hidden="true" /> Preparação concluída</h3>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {preparation?.pipelineApplied !== undefined && <Result label="Funil de vendas" value={preparation.pipelineApplied ? "Estrutura inicial aplicada" : "Funil existente preservado"} />}
+          {preparation?.automationsCreated !== undefined && <Result label="Novas automações" value={String(preparation.automationsCreated)} />}
+          {preparation?.automationsUpdated !== undefined && <Result label="Automações atualizadas" value={String(preparation.automationsUpdated)} />}
+          <Result label="Base de conhecimento" value={`${preparation?.knowledgeDocsCreated ?? snapshot.imports.knowledgeDocs} documento(s)`} />
+          <Result label="Perfil de atendimento" value={BUSINESS_PROFILES[state.company.businessProfileId].label} />
+        </div>
+        <div className="mt-4 flex flex-wrap gap-3">
+          {snapshot.modules.inbox && <Link href="/cliente/painel/inbox" className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white"><MessageCircle className="size-4" /> Abrir Conversas</Link>}
+          {snapshot.modules.crm && <Link href="/cliente/painel/crm" className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-emerald-300 bg-white px-4 text-sm font-semibold text-emerald-900"><Target className="size-4" /> Ver oportunidades</Link>}
+        </div>
+      </div>
+    </>;
+  }
+
+  return <>
+    <StepTitle eyebrow="Configuração inicial" title={blueprint ? "Revise o plano inicial" : "Prepare um plano para sua operação"}
+      description={blueprint
+        ? "Ao aplicar, a Cyprian pode organizar o funil, preparar conteúdo de atendimento e ativar regras iniciais que criam tarefas para a equipe."
+        : "Gere uma prévia com as etapas sugeridas, os retornos e as orientações de atendimento. Você poderá conferir tudo antes de aplicar."} />
+    <button type="button" onClick={onPrepare} disabled={preparing}
+      className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white disabled:opacity-60">
+      {preparing ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
+      {preparing ? "Preparando…" : blueprint ? "Aplicar plano revisado" : "Gerar prévia do plano"}
+    </button>
+  </>;
 }
 
 function BlueprintPreview({ blueprint }: { blueprint: BusinessBlueprint }) {

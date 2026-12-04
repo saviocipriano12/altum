@@ -12,7 +12,7 @@ import { inferSalesMotion } from "@/lib/sales-journey";
 type Body = {
   stepId?: string;
   done?: boolean;
-  action?: "save" | "prepare";
+  action?: "save" | "save_draft" | "prepare";
   currentStep?: number;
   data?: unknown;
 };
@@ -221,6 +221,19 @@ export async function POST(
     assertTenantCapability(membership, "manage_settings");
 
     const body = (await req.json().catch(() => ({}))) as Body;
+    if (body.action === "save_draft") {
+      const state = normalizeProductOnboarding({ ...record(body.data), currentStep: body.currentStep });
+      await adminDb.collection("tenant_settings").doc(tenantId).set({
+        onboarding: { product: {
+          state,
+          updatedAt: FieldValue.serverTimestamp(),
+          updatedBy: user.uid,
+          updatedByName: user.name,
+        } },
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      return NextResponse.json({ ok: true, tenantId, product: await getProductOnboardingSnapshot(tenantId) });
+    }
     if (body.action === "save" || body.action === "prepare") {
       const currentSettings = await getTenantSettings(tenantId);
       const state = normalizeProductOnboarding({ ...record(body.data), currentStep: body.currentStep });
@@ -266,7 +279,8 @@ export async function POST(
         onboarding: {
           product: {
             state,
-            status: body.action === "prepare" ? "preparing" : "in_progress",
+            status: body.action === "prepare" ? "preparing"
+              : record(record(currentSettings?.onboarding).product).status === "ready" ? "ready" : "in_progress",
             updatedAt: FieldValue.serverTimestamp(),
             updatedBy: user.uid,
             updatedByName: user.name,
