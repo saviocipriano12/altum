@@ -35,7 +35,7 @@ import {
 } from "@/app/cliente/painel/components/crm-workspace";
 import { getPipelineStageLabel } from "@/lib/pipeline";
 import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
-import { formatFollowUpTime } from "@/lib/follow-up-time";
+import { formatLocalCalendarTime } from "@/lib/local-calendar-time";
 import { FollowUpUpdateError, updateFollowUp, type EditableFollowUp } from "@/lib/follow-up-update";
 import { fetchInboxJson } from "@/lib/inbox-request";
 
@@ -432,7 +432,7 @@ function FollowUpsWorkspace() {
           onClose={(refresh) => { setPostponingTask(null); if (refresh) void loadData(); }}
           onSaved={(dueAt) => {
             setPostponingTask(null);
-            setNotice(`Retorno adiado para ${formatFollowUpTime(dueAt)}.`);
+            setNotice(`Retorno adiado para ${formatLocalCalendarTime(dueAt)}.`);
             void loadData();
           }} />
       )}

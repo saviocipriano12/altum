@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { followUpLocalTime, nextFollowUpTime, postponedFollowUpDate, readFollowUpLocalTime } from "../lib/follow-up-time.ts";
+import { nextFollowUpTime, postponedFollowUpDate } from "../lib/follow-up-time.ts";
+import { localDateTimeInput, parseLocalDateTime } from "../lib/local-calendar-time.ts";
 
 process.env.TZ = "America/New_York";
 
@@ -22,10 +23,10 @@ test("future tasks keep their existing local time and receive suggestions after 
   assert.equal(postponedFollowUpDate("2026-12-04T18:21", deadline, now)?.toISOString(), "2026-12-04T23:21:00.000Z");
 });
 
-test("invalid calendar dates and nonexistent local times do not get silently normalized", () => {
-  for (const invalid of ["", "2026-02-31T10:05", "2026-12-11T24:00", "2026-03-08T02:30", "2026-12-01T10:00Z"]) {
-    assert.equal(readFollowUpLocalTime(invalid), null, invalid);
+test("invalid dates and ambiguous or nonexistent local times do not get silently normalized", () => {
+  for (const invalid of ["", "2026-02-31T10:05", "2026-12-11T24:00", "2026-03-08T02:30", "2026-11-01T01:30", "2026-12-01T10:00Z"]) {
+    assert.equal(parseLocalDateTime(invalid), null, invalid);
   }
-  assert.equal(followUpLocalTime(new Date("2026-03-08T07:30:00Z")), "2026-03-08T03:30");
+  assert.equal(localDateTimeInput(new Date("2026-03-08T07:30:00Z")), "2026-03-08T03:30");
   assert.equal(postponedFollowUpDate("2026-03-08T03:30", null, new Date("2026-03-08T07:31:00Z")), null);
 });

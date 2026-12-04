@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarClock, Loader2 } from "lucide-react";
 import { commercialActivityStatus } from "@/lib/crm-activity";
-import { formatFollowUpTime, nextFollowUpTime, postponedFollowUpDate, readFollowUpLocalTime } from "@/lib/follow-up-time";
+import { nextFollowUpTime, postponedFollowUpDate } from "@/lib/follow-up-time";
+import { formatLocalCalendarTime, parseLocalDateTime } from "@/lib/local-calendar-time";
 import { FollowUpUpdateError, hasFollowUpVersion, readCurrentFollowUp, updateFollowUp, type EditableFollowUp } from "@/lib/follow-up-update";
 import { CrmButton, CrmInput } from "./crm-workspace";
 import { CustomerProfileDrawer } from "./customer-profile-drawer";
@@ -22,7 +23,7 @@ export function FollowUpRescheduleDrawer({ tenantId, task, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
   const active = useRef(false);
-  const preview = readFollowUpLocalTime(scheduledTime);
+  const preview = parseLocalDateTime(scheduledTime);
 
   useEffect(() => {
     active.current = true;
@@ -120,7 +121,7 @@ export function FollowUpRescheduleDrawer({ tenantId, task, onClose, onSaved }: {
       <form id="follow-up-reschedule" onSubmit={(event) => void save(event)} noValidate className="space-y-4">
         <div className="space-y-1.5">
           <h2 className="text-base font-semibold text-[var(--cliente-card-text)]">{baseline.title || "Retorno comercial"}</h2>
-          <p className="text-sm text-[var(--cliente-card-text-muted)]">Prazo atual · {formatFollowUpTime(baseline.dueAt)}</p>
+          <p className="text-sm text-[var(--cliente-card-text-muted)]">Prazo atual · {formatLocalCalendarTime(baseline.dueAt)}</p>
         </div>
         {!needsReview && <fieldset disabled={!!busy} className="min-w-0 space-y-3">
           <legend className="mb-2 text-sm font-semibold text-[var(--cliente-card-text)]">Escolha o novo prazo</legend>
@@ -141,7 +142,7 @@ export function FollowUpRescheduleDrawer({ tenantId, task, onClose, onSaved }: {
             {scheduledTime && !preview ? "Escolha um horário válido no fuso do aparelho." : "O horário usa o fuso do seu aparelho."}
           </p>
           {preview && <div role="status" className="flex items-center gap-2 rounded-xl bg-[var(--cliente-surface-muted)] p-3 text-sm text-[var(--cliente-card-text)]">
-            <CalendarClock className="h-4 w-4 shrink-0" aria-hidden /> Novo prazo · {formatFollowUpTime(preview)}
+            <CalendarClock className="h-4 w-4 shrink-0" aria-hidden /> Novo prazo · {formatLocalCalendarTime(preview)}
           </div>}
         </fieldset>}
         {needsReview && <div role="status" className="space-y-2 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
@@ -150,7 +151,7 @@ export function FollowUpRescheduleDrawer({ tenantId, task, onClose, onSaved }: {
           ) : canAcceptLatest ? (
             <>
               <p>O retorno mudou. Confira o prazo atualizado antes de salvar.</p>
-              <p className="font-semibold">{formatFollowUpTime(latest.dueAt)}</p>
+              <p className="font-semibold">{formatLocalCalendarTime(latest.dueAt)}</p>
               <CrmButton type="button" onClick={acceptLatest}>Usar versão atual</CrmButton>
             </>
           ) : (

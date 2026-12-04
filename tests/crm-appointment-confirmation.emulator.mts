@@ -72,6 +72,37 @@ test("concurrent confirmations for the same seller and range accept only one", a
   assert.equal(results.filter(item => item.status === "fulfilled").length, 1);
   const failure = results.find(item => item.status === "rejected"); assert.ok(failure?.status === "rejected" && failure.reason instanceof AppointmentChangeError && failure.reason.code === "appointment_conflict");
 });
+test("a confirmed appointment keeps its status after rescheduling, with overlap and replay checked by the route", async () => {
+  const f = await fixture(), other = await fixture();
+  const oldRange = { startAt: "2027-01-03T14:00:00.000Z", endAt: "2027-01-03T15:00:00.000Z" };
+  const occupied = { startAt: "2027-01-04T14:00:00.000Z", endAt: "2027-01-04T15:00:00.000Z" };
+  const available = { startAt: "2027-01-05T14:00:00.000Z", endAt: "2027-01-05T15:00:00.000Z" };
+  await f.appointment.update({ status: "confirmed", ...oldRange });
+  await other.appointment.update({ status: "scheduled", ...occupied });
+  const before = await f.appointment.get();
+  const revision = { expectedVersion: 1, expectedRevision: `${before.updateTime!.seconds}:${before.updateTime!.nanoseconds}` };
+  const context = { params: Promise.resolve({ tenantId, appointmentId: f.appointment.id }) };
+  const overlapping = await patch(request({ ...revision, ...occupied }), context);
+  assert.equal(overlapping.status, 409);
+  assert.equal((await overlapping.json()).code, "appointment_conflict");
+  assert.ok((await f.appointment.get()).updateTime!.isEqual(before.updateTime!));
+  const saved = await patch(request({ ...revision, ...available }), context);
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).appointmentId, f.appointment.id);
+  const replay = await patch(request({ ...revision, ...available }), context);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).unchanged, true);
+  const thirdRange = { startAt: "2027-01-06T14:00:00.000Z", endAt: "2027-01-06T15:00:00.000Z" };
+  const stale = await patch(request({ ...revision, ...thirdRange }), context);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "appointment_version_conflict");
+  const after = await f.appointment.get();
+  assert.equal(after.get("status"), "confirmed");
+  assert.equal(after.get("startAt"), available.startAt);
+  assert.equal(after.get("endAt"), available.endAt);
+  assert.equal(after.get("ownerUserId"), uid);
+  assert.equal((await f.lead.collection("events").get()).size, 1);
+});
 test("audit failure rolls back the appointment and its linked review", async () => {
   const f = await fixture(), {Transaction} = await import("firebase-admin/firestore"), original = Transaction.prototype.create;
   const hook = mock.method(Transaction.prototype, "create", function(this: FirebaseFirestore.Transaction, ...args: Parameters<typeof original>) {
@@ -130,7 +161,7 @@ test("concurrent creation and confirmation share the same calendar reservation",
   const results = await Promise.allSettled([create(input), change({...b.input, patch: {status: "scheduled", startAt: input.data.startAt, endAt: input.data.endAt}})]);
   assert.equal(results.filter(row => row.status === "fulfilled").length, 1);
   const failure = results.find(row => row.status === "rejected");
-  assert.ok(failure?.status === "rejected" && failure.reason.code === "appointment_conflict");
+  assert.equal(failure?.reason?.code, "appointment_conflict", failure?.reason?.message);
 });
 test("two concurrent manual creates cannot book the same seller and range", async () => {
   const a = await fixture(), b = await fixture();

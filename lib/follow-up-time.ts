@@ -1,24 +1,5 @@
 import { activityDateIso } from "./crm-activity";
-
-export function followUpLocalTime(date: Date) {
-  if (!Number.isFinite(date.getTime())) return "";
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
-
-export function readFollowUpLocalTime(input: string) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input)) return null;
-  const date = new Date(input);
-  return followUpLocalTime(date) === input ? date : null;
-}
-
-export function formatFollowUpTime(value: unknown, fallback = "Sem prazo") {
-  const iso = activityDateIso(value);
-  if (!iso) return fallback;
-  return new Intl.DateTimeFormat("pt-BR", {
-    weekday: "short", day: "2-digit", month: "2-digit", year: "numeric",
-    hour: "2-digit", minute: "2-digit", timeZoneName: "short",
-  }).format(new Date(iso));
-}
+import { localDateTimeInput, parseLocalDateTime } from "./local-calendar-time";
 
 export function nextFollowUpTime(dueAt: unknown, choice: "workday" | "week", now = new Date()) {
   const iso = activityDateIso(dueAt);
@@ -32,11 +13,11 @@ export function nextFollowUpTime(dueAt: unknown, choice: "workday" | "week", now
     if (date.getDay() === 0) date.setDate(date.getDate() + 1);
   }
   date.setHours(upcoming ? base.getHours() : 10, upcoming ? base.getMinutes() : 0, 0, 0);
-  return followUpLocalTime(date);
+  return localDateTimeInput(date);
 }
 
 export function postponedFollowUpDate(input: string, priorDue: unknown, now = new Date()) {
-  const date = readFollowUpLocalTime(input);
+  const date = parseLocalDateTime(input);
   const iso = activityDateIso(priorDue);
   if (!date) return null;
   const minimum = Math.max(now.getTime(), iso ? Date.parse(iso) : 0);

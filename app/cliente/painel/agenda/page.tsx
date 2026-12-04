@@ -20,7 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
-import { AppointmentTimeDialog } from "../components/appointment-time-dialog";
+import { AppointmentTimeDialog, canRescheduleAppointment } from "../components/appointment-time-dialog";
 import { FollowUpRescheduleDrawer } from "../components/follow-up-reschedule-drawer";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -28,7 +28,7 @@ import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
-import { formatFollowUpTime } from "@/lib/follow-up-time";
+import { formatLocalCalendarTime } from "@/lib/local-calendar-time";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   ClientActionButton,
@@ -237,7 +237,7 @@ function UnifiedAgendaWorkspace() {
     if (!canOperate || !leadIdFromQuery || appointmentIdFromQuery) return null;
     return requestedCreation === "return" ? "task" : requestedCreation === "appointment" ? "appointment" : null;
   });
-  const [scheduleDraft, setScheduleDraft] = useState<AppointmentItem | null>(null);
+  const [editingAppointmentTime, setEditingAppointmentTime] = useState<AppointmentItem | null>(null);
   const [postponingTask, setPostponingTask] = useState<FollowUpTask | null>(null);
   const [completedFollowUpPrompt, setCompletedFollowUpPrompt] = useState<{
     leadId: string;
@@ -446,36 +446,32 @@ function UnifiedAgendaWorkspace() {
     }).length + openTasks.filter((t) => t.overdue).length;
   const aiDraftCount = appointments.filter((a) => a.status === "draft").length;
 
-  async function saveAppointmentStatus(
-    appointmentId: string,
-    nextStatus: string,
-    dates?: { startAt: string; endAt: string },
-    expected?: AppointmentItem
-  ) {
-    if (!tenant?.tenantId || !canOperate || writeLock.current) return false;
+  async function saveAppointmentStatus(item: AppointmentItem, nextStatus: string) {
+    if (!tenant?.tenantId || !canOperate || writeLock.current) return;
     writeLock.current = true;
-    const item = expected || appointments.find((row) => row.id === appointmentId);
-    setBusyId(`apt:${appointmentId}`);
+    setBusyId(`apt:${item.id}`);
     setError(null);
 
     try {
       const res = await authedFetch(
-        `/api/tenant/${tenant.tenantId}/appointments/${encodeURIComponent(appointmentId)}`,
+        `/api/tenant/${tenant.tenantId}/appointments/${encodeURIComponent(item.id)}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             status: nextStatus,
-            ...dates,
-            expectedVersion: item?.version,
-            expectedRevision: item?.expectedRevision,
+            expectedVersion: item.version,
+            expectedRevision: item.expectedRevision,
           }),
         }
       );
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar compromisso.");
+      const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; appointmentId?: string; error?: string };
+      if (!res.ok || payload?.ok !== true || payload.appointmentId !== item.id) {
+        if (res.status === 409) await loadAgenda();
+        throw new Error(payload?.error || "Não foi possível confirmar a alteração do compromisso.");
+      }
 
-      if (nextStatus === "completed" && item?.leadId) {
+      if (nextStatus === "completed" && item.leadId) {
         setCompletedFollowUpPrompt({
           leadId: item.leadId,
           leadName: item.leadName || "o cliente",
@@ -484,22 +480,12 @@ function UnifiedAgendaWorkspace() {
         setNotice("Compromisso atualizado.");
       }
       await loadAgenda();
-      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Falha ao atualizar compromisso.");
-      return false;
     } finally {
       writeLock.current = false;
       setBusyId(null);
     }
-  }
-
-  async function handleAppointmentAction(item: AppointmentItem, nextStatus: string) {
-    if (item.status === "draft" && nextStatus === "scheduled") {
-      setScheduleDraft(item);
-      return;
-    }
-    await saveAppointmentStatus(item.id, nextStatus);
   }
 
   async function toggleTaskStatus(task: FollowUpTask) {
@@ -682,21 +668,16 @@ function UnifiedAgendaWorkspace() {
 
   return (
     <CrmWorkspace>
-      {scheduleDraft ? (
+      {canOperate && tenant?.tenantId && editingAppointmentTime ? (
         <AppointmentTimeDialog
-          appointment={scheduleDraft}
-          busy={busyId === `apt:${scheduleDraft.id}`}
-          error={error}
-          onDismiss={() => setScheduleDraft(null)}
-          onConfirm={async (startAt, endAt) => {
-            const saved = await saveAppointmentStatus(
-              scheduleDraft.id,
-              "scheduled",
-              { startAt, endAt },
-              scheduleDraft
-            );
-            if (saved) setScheduleDraft(null);
-            return saved;
+          key={editingAppointmentTime.id}
+          tenantId={tenant.tenantId}
+          appointment={editingAppointmentTime}
+          onDismiss={(refresh) => { setEditingAppointmentTime(null); if (refresh) void loadAgenda(); }}
+          onConfirm={(startAt, wasDraft) => {
+            setEditingAppointmentTime(null);
+            setNotice(`Compromisso ${wasDraft ? "agendado" : "reagendado"} para ${formatLocalCalendarTime(startAt)}.`);
+            void loadAgenda();
           }}
         />
       ) : null}
@@ -903,7 +884,8 @@ function UnifiedAgendaWorkspace() {
                 busyId={busyId}
                 canOperate={canOperate}
                 hasAssistedMeetings={hasAssistedMeetings}
-                onAppointmentAction={handleAppointmentAction}
+                onAppointmentAction={saveAppointmentStatus}
+                onEditAppointmentTime={setEditingAppointmentTime}
                 onToggleTask={toggleTaskStatus}
                 onPostponeTask={setPostponingTask}
                 recordHref={recordHref}
@@ -917,7 +899,8 @@ function UnifiedAgendaWorkspace() {
                   busyId={busyId}
                   canOperate={canOperate}
                   hasAssistedMeetings={hasAssistedMeetings}
-                  onAppointmentAction={handleAppointmentAction}
+                  onAppointmentAction={saveAppointmentStatus}
+                  onEditAppointmentTime={setEditingAppointmentTime}
                   onToggleTask={toggleTaskStatus}
                   onPostponeTask={setPostponingTask}
                   recordHref={recordHref}
@@ -930,7 +913,8 @@ function UnifiedAgendaWorkspace() {
                   busyId={busyId}
                   canOperate={canOperate}
                   hasAssistedMeetings={hasAssistedMeetings}
-                  onAppointmentAction={handleAppointmentAction}
+                  onAppointmentAction={saveAppointmentStatus}
+                  onEditAppointmentTime={setEditingAppointmentTime}
                   onToggleTask={toggleTaskStatus}
                   onPostponeTask={setPostponingTask}
                   recordHref={recordHref}
@@ -943,7 +927,8 @@ function UnifiedAgendaWorkspace() {
                   busyId={busyId}
                   canOperate={canOperate}
                   hasAssistedMeetings={hasAssistedMeetings}
-                  onAppointmentAction={handleAppointmentAction}
+                  onAppointmentAction={saveAppointmentStatus}
+                  onEditAppointmentTime={setEditingAppointmentTime}
                   onToggleTask={toggleTaskStatus}
                   onPostponeTask={setPostponingTask}
                   recordHref={recordHref}
@@ -958,7 +943,8 @@ function UnifiedAgendaWorkspace() {
                 busyId={busyId}
                 canOperate={canOperate}
                 hasAssistedMeetings={hasAssistedMeetings}
-                onAppointmentAction={handleAppointmentAction}
+                onAppointmentAction={saveAppointmentStatus}
+                onEditAppointmentTime={setEditingAppointmentTime}
                 onToggleTask={toggleTaskStatus}
                 onPostponeTask={setPostponingTask}
                 recordHref={recordHref}
@@ -973,7 +959,7 @@ function UnifiedAgendaWorkspace() {
           onClose={(refresh) => { setPostponingTask(null); if (refresh) void loadAgenda(); }}
           onSaved={(dueAt) => {
             setPostponingTask(null);
-            setNotice(`Retorno adiado para ${formatFollowUpTime(dueAt)}.`);
+            setNotice(`Retorno adiado para ${formatLocalCalendarTime(dueAt)}.`);
             void loadAgenda();
           }} />
       )}
@@ -1161,6 +1147,7 @@ function AgendaBucketSection({
   canOperate,
   hasAssistedMeetings,
   onAppointmentAction,
+  onEditAppointmentTime,
   onToggleTask,
   onPostponeTask,
   onOpenPostSale,
@@ -1173,6 +1160,7 @@ function AgendaBucketSection({
   canOperate: boolean;
   hasAssistedMeetings: boolean;
   onAppointmentAction: (item: AppointmentItem, nextStatus: string) => Promise<void>;
+  onEditAppointmentTime: (item: AppointmentItem) => void;
   onToggleTask: (task: FollowUpTask) => Promise<void>;
   onPostponeTask: (task: FollowUpTask) => void;
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
@@ -1259,9 +1247,9 @@ function AgendaBucketSection({
                     <CrmButton
                       type="button"
                       tone="primary"
-                      disabled={isBusy}
-                      onClick={() => void onAppointmentAction(apt, "scheduled")}
-                      className="!min-h-8 !px-2.5 !py-1 !text-xs"
+                      disabled={Boolean(busyId)}
+                      onClick={() => onEditAppointmentTime(apt)}
+                      className="!min-h-11 sm:!min-h-8 !px-2.5 !py-1 !text-xs"
                     >
                       Definir horário
                     </CrmButton>
@@ -1276,6 +1264,12 @@ function AgendaBucketSection({
                       Confirmar
                     </CrmButton>
                   ) : null}
+                  {canOperate && canRescheduleAppointment(apt) && (
+                    <CrmButton type="button" tone="secondary" disabled={Boolean(busyId)}
+                      onClick={() => onEditAppointmentTime(apt)} className="!min-h-11 sm:!min-h-8 !px-2.5 !text-xs">
+                      Reagendar
+                    </CrmButton>
+                  )}
                   {canOperate && open && apt.status !== "draft" ? (
                     <CrmButton
                       type="button"
