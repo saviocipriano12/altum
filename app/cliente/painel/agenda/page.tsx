@@ -247,8 +247,9 @@ function UnifiedAgendaWorkspace() {
   const [saving, setSaving] = useState(false);
 
   const [drawerMode, setDrawerMode] = useState<"appointment" | "task" | null>(() => {
-    if (!canOperate || !leadIdFromQuery || appointmentIdFromQuery) return null;
-    return requestedCreation === "return" ? "task" : requestedCreation === "appointment" ? "appointment" : null;
+    if (!canOperate || appointmentIdFromQuery) return null;
+    if (requestedCreation === "return" && leadIdFromQuery) return "task";
+    return requestedCreation === "appointment" ? "appointment" : null;
   });
   const [editingAppointmentTime, setEditingAppointmentTime] = useState<AppointmentItem | null>(null);
   const [cancelingAppointment, setCancelingAppointment] = useState<AppointmentItem | null>(null);
@@ -315,8 +316,8 @@ function UnifiedAgendaWorkspace() {
   }, []);
 
   useEffect(() => {
-    if (!canOperate || !leadIdFromQuery || appointmentIdFromQuery) return;
-    if (requestedCreation === "return") setDrawerMode("task");
+    if (!canOperate || appointmentIdFromQuery) return;
+    if (requestedCreation === "return" && leadIdFromQuery) setDrawerMode("task");
     if (requestedCreation === "appointment") setDrawerMode("appointment");
   }, [appointmentIdFromQuery, canOperate, leadIdFromQuery, requestedCreation]);
 

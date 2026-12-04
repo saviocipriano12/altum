@@ -60,6 +60,8 @@ test("a return link is scoped to the selected workspace and lead and rejects unr
 
 test("only supported pages launch a form and explicit appointments stay in detail mode", () => {
   assert.equal(query(commercialHref("agenda", { tenantId, leadId, appointmentId: "apt", create: "appointment" })).has("create"), false);
+  assert.equal(query(commercialHref("agenda", { tenantId, create: "appointment" })).get("create"), "appointment");
+  assert.equal(query(commercialHref("agenda", { tenantId, create: "return" })).has("create"), false);
   assert.equal(query(commercialHref("proposals", { tenantId, create: "proposal" })).has("create"), false);
   assert.equal(query(commercialHref("inbox", { tenantId, leadId, create: "return" })).has("create"), false);
   assert.equal(query(commercialHref("proposals", { tenantId, leadId, create: "proposal" })).get("create"), "proposal");

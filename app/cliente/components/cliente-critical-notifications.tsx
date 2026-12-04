@@ -156,7 +156,7 @@ function toSnapshot(payload: AutomationSummaryPayload): CriticalSnapshot {
   };
 }
 
-export function ClienteCriticalNotifications() {
+export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { showPermissionPrompt?: boolean }) {
   const { tenant } = useClienteTenant();
   const tenantId = tenant?.tenantId || "";
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
@@ -439,7 +439,7 @@ export function ClienteCriticalNotifications() {
     }
   }
 
-  if (!showPrompt) return null;
+  if (!showPermissionPrompt || !showPrompt) return null;
 
   return (
     <div className="fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+10.7rem)] z-[65] rounded-2xl border border-[var(--cliente-border-strong)] bg-[var(--cliente-panel-solid)] p-3 shadow-[var(--cliente-shadow-hard)] md:inset-x-auto md:bottom-5 md:right-[410px] md:w-[360px]">

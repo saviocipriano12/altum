@@ -106,7 +106,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
 
       <Suspense fallback={null}>
         <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
-        {enhancementsReady ? <ClienteCriticalNotifications /> : null}
+        {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel"} /> : null}
       </Suspense>
     </div>
   );

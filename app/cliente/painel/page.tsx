@@ -1,16 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle,
   ArrowRight,
   Bot,
   CalendarDays,
-  CheckCircle2,
   Clock3,
-  MessageSquare,
-  RefreshCw,
   Sparkles,
   Users,
 } from "lucide-react";
@@ -18,17 +14,18 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
 import {
-  ClientActionButton,
   ClientContactAvatar,
   ClientTabs,
-  PageHeader,
   PanelCard,
-  StatStrip,
   StateBadge,
   type BadgeTone,
   type StatStripItem,
 } from "@/app/cliente/painel/components/ui";
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
+import { commercialHref } from "@/lib/client-commercial-navigation";
+import { agendaDateKey } from "@/lib/agenda-calendar";
+import HomeToday, { type HomePriority } from "./home-today";
+import styles from "./home.module.css";
 
 type LeadItem = {
   id: string;
@@ -207,15 +204,6 @@ type ProactiveResponse = {
   items?: ProactiveRecommendationItem[];
 };
 
-type PriorityItem = {
-  id: string;
-  title: string;
-  detail: string;
-  href: string;
-  badge: string;
-  tone: BadgeTone;
-};
-
 const ACTIVE_STAGES = new Set(["captado", "contato", "qualificacao", "proposta", "fechamento"]);
 
 function num(value: unknown) {
@@ -301,13 +289,19 @@ function lastLeadActivity(lead: LeadItem) {
   return [...timelineDates, ...directDates].sort((a, b) => b.getTime() - a.getTime())[0] || null;
 }
 
-async function readJson<T>(url: string) {
-  const response = await authedFetch(url, { signal: AbortSignal.timeout(20_000) });
+async function readJson<T>(url: string, signal: AbortSignal) {
+  const response = await authedFetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
   const payload = (await response.json()) as T;
   return { ok: response.ok, payload };
 }
 
 export default function ClientePainelOverviewPage() {
+  const { tenant } = useClienteTenant();
+  const scope = JSON.stringify([tenant?.tenantId, tenant?.userId, tenant?.tenantRole]);
+  return <CommercialOverview key={scope} />;
+}
+
+function CommercialOverview() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const canViewTeam =
     hasCapability("view_team_records") ||
@@ -317,6 +311,10 @@ export default function ClientePainelOverviewPage() {
   const canEditLeads = hasCapability("edit_leads");
   const canAskAltum = hasModule("ai") && hasCapability("manage_ai");
   const tenantId = tenant?.tenantId;
+  const showInbox = hasModule("inbox");
+  const showCrm = hasModule("crm");
+  const showMarketing = hasModule("marketing");
+  const showAi = hasModule("ai");
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -332,91 +330,69 @@ export default function ClientePainelOverviewPage() {
   const [readiness, setReadiness] = useState<ReadinessPayload>({});
   const [proactive, setProactive] = useState<ProactiveResponse>({});
   const [snapshotAt, setSnapshotAt] = useState<number>(() => Date.now());
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+  const [hasMetrics, setHasMetrics] = useState(false);
+  const overviewRequest = useRef<AbortController | null>(null);
 
-  const loadOverview = useCallback(
-    async ({ silent = false }: { silent?: boolean } = {}) => {
-      if (!tenantId) return;
+  const loadOverview = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
+    if (!tenantId || overviewRequest.current) return;
+    const request = new AbortController();
+    overviewRequest.current = request;
+    const { signal } = request;
+    const base = `/api/tenant/${encodeURIComponent(tenantId)}`;
+    if (silent) setRefreshing(true);
+    else setLoading(true);
 
-      if (silent) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
+    async function loadSection<T>(name: string, path: string, apply: (payload: T) => void, required = true) {
+      let available = false;
+      try {
+        const result = await readJson<T>(`${base}/${path}`, signal);
+        if (signal.aborted) return;
+        if (result.ok) {
+          apply(result.payload);
+          const receivedAt = Date.now();
+          if (required) setLastUpdated(receivedAt);
+          available = true;
+        }
+      } catch {
+        // Retain the most recent successful snapshot when the connection drops.
       }
+      if (required && !signal.aborted) {
+        setUnavailableSections(current => available ? current.filter(section => section !== name)
+          : current.includes(name) ? current : [...current, name]);
+      }
+    }
 
-      const results = await Promise.allSettled([
-        readJson<{ items?: ChatItem[] }>(`/api/tenant/${tenantId}/chats`),
-        readJson<FollowUpsResponse>(`/api/tenant/${tenantId}/follow-ups`),
-        readJson<{ items?: AppointmentItem[] }>(`/api/tenant/${tenantId}/appointments`),
-        readJson<{ items?: LeadItem[]; error?: string }>(`/api/tenant/${tenantId}/leads`),
-        readJson<MetricsSummaryPayload>(`/api/tenant/${tenantId}/metrics-summary`),
-      ]);
+    const primary: Promise<void>[] = [];
+    if (showInbox) primary.push(loadSection<{ items?: ChatItem[] }>("Conversas", "chats", payload => setChats(payload.items || [])));
+    if (showCrm) {
+      primary.push(loadSection<FollowUpsResponse>("Retornos", "follow-ups", setFollowUps));
+      primary.push(loadSection<{ items?: AppointmentItem[] }>("Agenda", "appointments", payload => setAppointments(payload.items || [])));
+      primary.push(loadSection<{ items?: LeadItem[] }>("Clientes", "leads", payload => setLeads(payload.items || [])));
+    }
 
-      const [
-        chatsResult,
-        followUpsResult,
-        appointmentsResult,
-        leadsResult,
-        metricsResult,
-      ] = results;
+    const secondary = [loadSection<MetricsSummaryPayload>("Indicadores", "metrics-summary", payload => {
+      setMetricsSummary(payload);
+      setHasMetrics(true);
+    })];
+    if (showCrm && canEditLeads) secondary.push(loadSection<ProactiveResponse>("Sugestões", "ai-proactive", setProactive, false));
+    if (canConfigure) {
+      secondary.push(loadSection<AutomationSummaryPayload>("Automações", "automation-summary", setAutomationSummary, false));
+      secondary.push(loadSection<ReadinessPayload>("Configuração", "readiness", setReadiness, false));
+    }
 
-      setUnavailableSections(
-        [
-          ["Conversas", chatsResult],
-          ["Retornos", followUpsResult],
-          ["Agenda", appointmentsResult],
-          ["Clientes", leadsResult],
-          ["Indicadores", metricsResult],
-        ]
-          .filter(([, result]) => {
-            const item = result as PromiseSettledResult<{ ok: boolean }>;
-            return item.status !== "fulfilled" || !item.value.ok;
-          })
-          .map(([label]) => String(label))
-      );
-
-      if (chatsResult.status === "fulfilled" && chatsResult.value.ok) {
-        setChats(chatsResult.value.payload.items || []);
+    try {
+      await Promise.all(primary);
+      if (!signal.aborted) {
+        setSnapshotAt(Date.now());
+        setLoading(false);
       }
-      if (followUpsResult.status === "fulfilled" && followUpsResult.value.ok) {
-        setFollowUps(followUpsResult.value.payload || {});
-      }
-      if (appointmentsResult.status === "fulfilled" && appointmentsResult.value.ok) {
-        setAppointments(appointmentsResult.value.payload.items || []);
-      }
-      if (leadsResult.status === "fulfilled" && leadsResult.value.ok) {
-        setLeads(leadsResult.value.payload.items || []);
-      }
-      if (metricsResult.status === "fulfilled" && metricsResult.value.ok) {
-        setMetricsSummary(metricsResult.value.payload || {});
-      }
-      setSnapshotAt(Date.now());
-      setLoading(false);
-      setRefreshing(false);
-
-      if (canEditLeads) {
-        void readJson<ProactiveResponse>(`/api/tenant/${tenantId}/ai-proactive`)
-          .then((result) => {
-            if (result.ok) setProactive(result.payload || {});
-          })
-          .catch(() => undefined);
-      }
-
-      if (canConfigure) {
-        void Promise.allSettled([
-          readJson<AutomationSummaryPayload>(`/api/tenant/${tenantId}/automation-summary`),
-          readJson<ReadinessPayload>(`/api/tenant/${tenantId}/readiness`),
-        ]).then(([automationResult, readinessResult]) => {
-          if (automationResult.status === "fulfilled" && automationResult.value.ok) {
-            setAutomationSummary(automationResult.value.payload || {});
-          }
-          if (readinessResult.status === "fulfilled" && readinessResult.value.ok) {
-            setReadiness(readinessResult.value.payload || {});
-          }
-        });
-      }
-    },
-    [tenantId, canConfigure, canEditLeads]
-  );
+      await Promise.all(secondary);
+    } finally {
+      if (overviewRequest.current === request) overviewRequest.current = null;
+      if (!signal.aborted) setRefreshing(false);
+    }
+  }, [tenantId, showInbox, showCrm, canConfigure, canEditLeads]);
 
   useAdaptivePolling({
     enabled: Boolean(tenantId),
@@ -430,6 +406,10 @@ export default function ClientePainelOverviewPage() {
   useEffect(() => {
     if (!tenantId) return;
     void loadOverview();
+    return () => {
+      overviewRequest.current?.abort();
+      overviewRequest.current = null;
+    };
   }, [loadOverview, tenantId]);
 
   const metrics = metricsSummary.metrics || {};
@@ -519,15 +499,9 @@ export default function ClientePainelOverviewPage() {
           (chat) => !["closed", "resolved", "archived"].includes(String(chat.status || "").toLowerCase())
         ).length
       : num(operations.activeChats);
-  const pendingChats =
-    num(operations.pendingChats) ||
-    num(queueBreakdown.assignedWaiting) ||
-    num(automation.waitingReplyBacklog);
-  const overdueChats =
-    num(operations.overdueChats) ||
-    num(queueBreakdown.slaBreached) ||
-    num(automation.slaBreached);
-  const unassignedChats = num(operations.unassignedChats) || num(queueBreakdown.unassigned);
+  const pendingChats = num(operations.pendingChats ?? queueBreakdown.assignedWaiting ?? automation.waitingReplyBacklog);
+  const overdueChats = num(operations.overdueChats ?? queueBreakdown.slaBreached ?? automation.slaBreached);
+  const unassignedChats = num(operations.unassignedChats ?? queueBreakdown.unassigned);
   const aiResponded = num(aiMetrics.responded);
   const handoffs = num(aiMetrics.handoff) || num(metrics.handoffChats);
   const followUpOverdue = num(followUpSummary.overdue);
@@ -560,8 +534,8 @@ export default function ClientePainelOverviewPage() {
     return list.map((item) => ({ ...item, ratio: Math.round((item.count / maxCount) * 100) }));
   }, [leads]);
 
-  const priorityActions: PriorityItem[] = (() => {
-    const items: PriorityItem[] = [];
+  const priorityActions: HomePriority[] = (() => {
+    const items: HomePriority[] = [];
 
     for (const recommendation of (proactive.items || [])
       .filter((item) => ["suggested", "accepted"].includes(String(item.status || "")))
@@ -615,10 +589,10 @@ export default function ClientePainelOverviewPage() {
     if (overdueChats > 0) {
       items.push({
         id: "sla",
-        title: `${overdueChats} conversa(s) fora do SLA de resposta`,
+        title: overdueChats === 1 ? "1 conversa com resposta atrasada" : `${overdueChats} conversas com resposta atrasada`,
         detail: "Clientes aguardando além do tempo limite configurado.",
         href: "/cliente/painel/inbox?queue=sla_breached",
-        badge: "SLA crítico",
+        badge: "Atrasado",
         tone: "danger",
       });
     }
@@ -626,7 +600,7 @@ export default function ClientePainelOverviewPage() {
     if (pendingChats > 0) {
       items.push({
         id: "waiting",
-        title: `${pendingChats} conversa(s) aguardando resposta`,
+        title: pendingChats === 1 ? "1 conversa aguardando resposta" : `${pendingChats} conversas aguardando resposta`,
         detail: "Fila ativa esperando retorno da equipe ou supervisão.",
         href: "/cliente/painel/inbox?queue=assigned_waiting",
         badge: "Responder",
@@ -637,7 +611,7 @@ export default function ClientePainelOverviewPage() {
     if (canViewTeam && unassignedChats > 0) {
       items.push({
         id: "unassigned",
-        title: `${unassignedChats} conversa(s) sem responsável`,
+        title: unassignedChats === 1 ? "1 conversa sem responsável" : `${unassignedChats} conversas sem responsável`,
         detail: "Distribua para evitar fila parada na triagem.",
         href: "/cliente/painel/inbox?queue=unassigned",
         badge: "Triagem",
@@ -648,7 +622,7 @@ export default function ClientePainelOverviewPage() {
     if (followUpOverdue > 0) {
       items.push({
         id: "followups",
-        title: `${followUpOverdue} retorno(s) comercial(is) atrasado(s)`,
+        title: followUpOverdue === 1 ? "1 retorno atrasado" : `${followUpOverdue} retornos atrasados`,
         detail: "Reagende ou conclua os acompanhamentos pendentes.",
         href: "/cliente/painel/follow-ups",
         badge: "Retorno",
@@ -659,7 +633,7 @@ export default function ClientePainelOverviewPage() {
     if (staleOpportunities.length > 0) {
       items.push({
         id: "stale",
-        title: `${staleOpportunities.length} negócio(s) sem avanço há 7+ dias`,
+        title: staleOpportunities.length === 1 ? "1 negócio sem avanço há uma semana" : `${staleOpportunities.length} negócios sem avanço há uma semana`,
         detail: "Defina próxima ação ou atualize a etapa no funil.",
         href: "/cliente/painel/crm?view=pipeline",
         badge: "Funil",
@@ -679,7 +653,9 @@ export default function ClientePainelOverviewPage() {
       });
     }
 
-    return items.slice(0, 6);
+    const order = ["sla", "followups", "waiting", "unassigned", "stale"];
+    const rank = (item: HomePriority) => item.tone === "danger" ? -1 : order.includes(item.id) ? order.indexOf(item.id) : order.length;
+    return items.sort((left, right) => rank(left) - rank(right));
   })();
 
   const statItems: StatStripItem[] = canViewTeam
@@ -687,7 +663,7 @@ export default function ClientePainelOverviewPage() {
         {
           label: "Receita recebida · 30d",
           value: brl(paidRevenue),
-          detail: `${wonLeads} venda(s) concluída(s)`,
+          detail: wonLeads === 1 ? "1 venda concluída" : `${wonLeads} vendas concluídas`,
           href: "/cliente/painel/comercial",
           badge: wonLeads > 0 ? `${wonLeads} ganhas` : undefined,
           tone: "success",
@@ -695,7 +671,7 @@ export default function ClientePainelOverviewPage() {
         {
           label: "Em negociação",
           value: openPipelineValue > 0 ? brl(openPipelineValue) : String(activeLeads),
-          detail: `${activeLeads} oportunidade(s) ativa(s)`,
+          detail: activeLeads === 1 ? "1 oportunidade ativa" : `${activeLeads} oportunidades ativas`,
           href: "/cliente/painel/crm?view=pipeline",
         },
         {
@@ -709,13 +685,13 @@ export default function ClientePainelOverviewPage() {
         {
           label: "Investimento Ads · 30d",
           value: brl(spend),
-          detail: cpl ? `CPL médio ${brl(cpl)} · ${totalLeads} leads` : `${totalLeads} contatos captados`,
+          detail: cpl ? `${brl(cpl)} por contato · ${totalLeads} contatos` : `${totalLeads} contatos captados`,
           href: "/cliente/painel/campanhas",
         },
         {
           label: "Assistente Cyprian",
           value: String(aiResponded),
-          detail: `${handoffs} escalada(s) para humano`,
+          detail: handoffs === 1 ? "1 atendimento passado à equipe" : `${handoffs} atendimentos passados à equipe`,
           href: "/cliente/painel/ia",
           badge: "IA",
           tone: "ai",
@@ -753,7 +729,58 @@ export default function ClientePainelOverviewPage() {
         },
       ];
 
-  const criticalCount = overdueChats + followUpOverdue + (canViewTeam ? unassignedChats : 0);
+  const visit = (href: string) => {
+    const [path, query] = href.split("?", 2);
+    const params = new URLSearchParams(query);
+    if (tenantId) params.set("tenantId", tenantId);
+    return params.size ? `${path}?${params}` : path;
+  };
+  const visiblePriorities = priorityActions.filter(item => {
+    if (["sla", "waiting", "unassigned"].includes(item.id)) return showInbox;
+    if (item.id.startsWith("blocker-")) return canConfigure;
+    return showCrm;
+  }).map(item => ({ ...item, href: visit(item.href) }));
+  const now = new Date(snapshotAt);
+  const todayKey = agendaDateKey(now);
+  const datedMeetings = appointments.flatMap(appointment => {
+    const start = toDate(appointment.startAt);
+    if (!start || ["draft", "completed", "canceled", "cancelled", "no_show"].includes(appointment.status || "")) return [];
+    return [{ appointment, start }];
+  });
+  const scheduledToday = datedMeetings.filter(({ start }) => agendaDateKey(start) === todayKey).length;
+  const meetings = datedMeetings.filter(({ start }) => start.getTime() >= snapshotAt)
+    .sort((left, right) => left.start.getTime() - right.start.getTime())
+    .slice(0, 3)
+    .map(({ appointment, start }) => {
+      const date = agendaDateKey(start) === todayKey ? "Hoje" : start.toLocaleDateString("pt-BR", { weekday: "short", day: "numeric", month: "short" });
+      return {
+        id: appointment.id,
+        title: appointment.title || appointment.leadName || "Compromisso",
+        detail: appointment.leadName && appointment.leadName !== appointment.title ? `${date} · ${appointment.leadName}` : date,
+        time: formatClock(start.getTime()),
+        href: commercialHref("agenda", { tenantId, appointmentId: appointment.id, leadId: appointment.leadId }),
+      };
+    });
+  const visibleStats = statItems.filter(item => {
+    if (item.href?.includes("/inbox")) return showInbox;
+    if (item.href?.includes("/campanhas")) return showMarketing;
+    if (item.href?.endsWith("/ia")) return showAi;
+    if (item.href?.includes("/crm") || item.href?.includes("/agenda")) return showCrm;
+    return hasCapability("manage_commercial") || hasCapability("view_metrics");
+  }).map(item => {
+    const source = item.label === "Em negociação" || item.label === "Minha carteira ativa" ? "Clientes"
+      : item.label === "Retornos de hoje" ? "Retornos" : "Indicadores";
+    if (unavailableSections.includes(source)) return { ...item, value: "—", detail: "Atualização indisponível" };
+    if (source === "Indicadores" && !hasMetrics) return { ...item, value: "—", detail: "Buscando dados" };
+    return item;
+  });
+
+  const workTabs = [
+    ...(showInbox ? [{ value: "conversas", label: `Conversas (${recentChats.length})` }] : []),
+    ...(showCrm ? [{ value: "negocios", label: `Negócios (${topOpportunities.length})` },
+      { value: "agenda", label: `Agenda e retornos (${upcomingAppointments.length + pendingTasks.length})` }] : []),
+  ];
+  const activeWorkTab = workTabs.some(tab => tab.value === workTab) ? workTab : workTabs[0]?.value;
 
   if (loading) {
     return (
@@ -774,170 +801,50 @@ export default function ClientePainelOverviewPage() {
   }
 
   return (
-    <div data-v4-clean className="space-y-4 pb-8">
-      <PageHeader
-        title={canViewTeam ? workspaceName : "Minha mesa comercial"}
-        subtitle={`Sincronizado às ${formatClock(snapshotAt)} · ${
-          canViewTeam ? "Visão consolidada da operação" : "Fila atribuída à sua carteira"
-        }`}
-        badge={
-          <StateBadge
-            label={unavailableSections.length ? "Dados parciais" : criticalCount > 0 ? `${criticalCount} pendência${criticalCount === 1 ? "" : "s"}` : "Operação em dia"}
-            tone={criticalCount > 0 || unavailableSections.length ? "warning" : "success"}
-          />
-        }
-        actions={
-          <>
-            <ClientActionButton
-              tone="secondary"
-              onClick={() => void loadOverview({ silent: true })}
-              disabled={refreshing}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              Atualizar
-            </ClientActionButton>
-            {canAskAltum ? (
-              <Link
-                href="/cliente/painel/perguntar-altum"
-                className="inline-flex min-h-9 max-sm:min-h-11 items-center gap-1.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 text-[13px] font-medium text-[var(--cliente-text)] hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)]"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-[var(--cliente-ai)]" />
-                Perguntar à Cyprian
-              </Link>
-            ) : null}
-            {hasModule("inbox") && <Link
-              href="/cliente/painel/inbox"
-              data-v4-solid
-              className="inline-flex min-h-9 max-sm:min-h-11 items-center gap-1.5 rounded-[8px] bg-[var(--cliente-primary)] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--cliente-primary-hover)]"
-            >
-              <MessageSquare className="h-3.5 w-3.5" />
-              Abrir conversas
-            </Link>}
-          </>
-        }
+    <div className={styles.home}>
+      <HomeToday
+        workspaceName={workspaceName}
+        canViewTeam={canViewTeam}
+        today={now.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })}
+        lastUpdated={lastUpdated === null ? null : formatClock(lastUpdated)}
+        refreshing={refreshing}
+        unavailableSections={unavailableSections}
+        onRefresh={() => void loadOverview({ silent: true })}
+        inboxHref={showInbox ? visit("/cliente/painel/inbox") : undefined}
+        clientsHref={showCrm ? visit("/cliente/painel/crm") : undefined}
+        agendaHref={showCrm ? visit("/cliente/painel/agenda") : undefined}
+        createActivityHref={showCrm && canEditLeads ? commercialHref("agenda", { tenantId, create: "appointment" }) : undefined}
+        priorities={visiblePriorities}
+        meetings={meetings}
+        scheduledToday={scheduledToday}
+        metrics={visibleStats}
       />
-
-      {unavailableSections.length ? (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[color:color-mix(in_srgb,var(--cliente-warning)_28%,transparent)] bg-[var(--cliente-warning-soft)] px-3.5 py-2 text-xs text-[var(--cliente-warning)]"
-        >
-          <span>Leitura parcial: não foi possível atualizar {unavailableSections.join(", ")}.</span>
-          <button
-            type="button"
-            onClick={() => void loadOverview({ silent: true })}
-            disabled={refreshing}
-            className="font-semibold underline"
-          >
-            Recarregar
-          </button>
-        </div>
-      ) : null}
-
-      <PanelCard className="overflow-hidden">
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--cliente-border)] px-4 py-2.5">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[13.5px] font-semibold text-[var(--cliente-text)]">
-              Precisa de atenção
-            </h2>
-            <StateBadge
-              label={String(priorityActions.length)}
-              tone={priorityActions.length ? "warning" : "success"}
-            />
-          </div>
-          {hasModule("inbox") && (
-            <Link href="/cliente/painel/inbox" className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--cliente-primary)] hover:underline">
-              Abrir fila de conversas
-            </Link>
-          )}
-        </div>
-
-        {priorityActions.length ? (
-          <div className="divide-y divide-[var(--cliente-border-subtle)]">
-            {priorityActions.map((item) => (
-              <Link
-                key={item.id}
-                href={item.href}
-                className="group flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
-              >
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <AlertCircle
-                    className={`mt-0.5 h-4 w-4 shrink-0 ${
-                      item.tone === "danger"
-                        ? "text-[var(--cliente-danger)]"
-                        : item.tone === "warning"
-                          ? "text-[var(--cliente-warning)]"
-                          : item.tone === "ai"
-                            ? "text-[var(--cliente-ai)]"
-                            : "text-[var(--cliente-primary)]"
-                    }`}
-                  />
-                  <div className="min-w-0">
-                    <p className="break-words text-[13px] font-medium text-[var(--cliente-text)]">
-                      {item.title}
-                    </p>
-                    <p className="break-words text-xs text-[var(--cliente-text-soft)]">
-                      {item.detail}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <StateBadge label={item.badge} tone={item.tone} />
-                  <ArrowRight className="h-3.5 w-3.5 text-[var(--cliente-text-soft)] transition group-hover:translate-x-0.5 group-hover:text-[var(--cliente-text)]" />
-                </div>
-              </Link>
-            ))}
-          </div>
-        ) : (
-          <div className="flex items-center justify-between gap-3 px-4 py-5">
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="h-4 w-4 text-[var(--cliente-success)]" />
-              <div>
-                <p className="text-[13px] font-medium text-[var(--cliente-text)]">
-                  {unavailableSections.length ? "Sem pendências nos dados disponíveis" : "Nenhuma pendência crítica agora"}
-                </p>
-                <p className="text-xs text-[var(--cliente-text-soft)]">
-                  {unavailableSections.length ? "Atualize a página para conferir as outras áreas." : "As próximas atividades aparecem na Agenda."}
-                </p>
-              </div>
-            </div>
-            {canAskAltum ? (
-              <Link
-                href="/cliente/painel/perguntar-altum"
-                className="text-xs font-medium text-[var(--cliente-primary)] hover:underline"
-              >
-                Explorar oportunidades →
-              </Link>
-            ) : null}
-          </div>
-        )}
-      </PanelCard>
-
-      {/* Indicadores da operação */}
-      <StatStrip items={statItems} />
-
+      {canAskAltum && (
+        <Link href={visit("/cliente/painel/perguntar-altum")} className="inline-flex min-h-11 items-center gap-2 self-start justify-self-start rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 text-sm font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]">
+          <Sparkles size={16} aria-hidden="true" className="text-[var(--cliente-ai)]" /> Perguntar à Cyprian
+        </Link>
+      )}
+      <details className="min-w-0 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 sm:p-4">
+        <summary className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-1 text-sm font-semibold text-[var(--cliente-text)]">
+          Atividade recente e detalhes da operação
+        </summary>
       {/* Main 2-Column Linear Workspace */}
       <div className="grid gap-4 xl:grid-cols-[1.55fr_1fr]">
         {/* Left Column: Action Queue + Live Workspaces + Team Table */}
         <div className="min-w-0 space-y-4">
-          {/* Tabbed Live Operational Lists (Conversations / Active Deals / Agenda & Follow-ups) */}
-          <PanelCard className="overflow-hidden">
+          {activeWorkTab && <PanelCard className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--cliente-border)] px-4 py-2">
               <ClientTabs
-                value={workTab}
+                value={activeWorkTab || ""}
                 onChange={setWorkTab}
-                items={[
-                  { value: "conversas", label: `Conversas (${recentChats.length})` },
-                  { value: "negocios", label: `Negócios (${topOpportunities.length})` },
-                  { value: "agenda", label: `Agenda & Retornos (${upcomingAppointments.length + pendingTasks.length})` },
-                ]}
+                items={workTabs}
               />
 
               <Link
                 href={
-                  workTab === "conversas"
+                  activeWorkTab === "conversas"
                     ? "/cliente/painel/inbox"
-                    : workTab === "negocios"
+                    : activeWorkTab === "negocios"
                       ? "/cliente/painel/crm"
                       : "/cliente/painel/agenda"
                 }
@@ -947,7 +854,7 @@ export default function ClientePainelOverviewPage() {
               </Link>
             </div>
 
-            {workTab === "conversas" ? (
+            {activeWorkTab === "conversas" ? (
               recentChats.length ? (
                 <div className="divide-y divide-[var(--cliente-border-subtle)]">
                   {recentChats.map((chat) => {
@@ -987,7 +894,7 @@ export default function ClientePainelOverviewPage() {
               )
             ) : null}
 
-            {workTab === "negocios" ? (
+            {activeWorkTab === "negocios" ? (
               topOpportunities.length ? (
                 <div className="divide-y divide-[var(--cliente-border-subtle)]">
                   {topOpportunities.map((lead) => {
@@ -1028,7 +935,7 @@ export default function ClientePainelOverviewPage() {
               )
             ) : null}
 
-            {workTab === "agenda" ? (
+            {activeWorkTab === "agenda" ? (
               upcomingAppointments.length || pendingTasks.length ? (
                 <div className="divide-y divide-[var(--cliente-border-subtle)]">
                   {upcomingAppointments.slice(0, 3).map((appointment) => (
@@ -1089,7 +996,7 @@ export default function ClientePainelOverviewPage() {
                 <EmptyListRow label="Nenhum compromisso ou retorno pendente." />
               )
             ) : null}
-          </PanelCard>
+          </PanelCard>}
 
           {/* Team Workload & Conversion Table (Managers / Admins) */}
           {canViewTeam && teamPerformance.length > 0 ? (
@@ -1344,6 +1251,7 @@ export default function ClientePainelOverviewPage() {
           ) : null}
         </div>
       </div>
+      </details>
     </div>
   );
 }

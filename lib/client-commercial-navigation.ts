@@ -93,8 +93,10 @@ export function commercialHref(page: CommercialPage, input: {
     if (input.date && parseAgendaDate(input.date)) search.set("date", input.date);
   }
   if (input.view && PARAMS[page].includes("view")) search.set("view", input.view);
-  if (leadId && ((page === "agenda" && !appointmentId && (input.create === "appointment" || input.create === "return"))
-    || (page === "proposals" && input.create === "proposal"))) search.set("create", input.create);
+  if (page === "agenda" && !appointmentId && (input.create === "appointment" || (leadId && input.create === "return"))) {
+    search.set("create", input.create);
+  }
+  if (page === "proposals" && leadId && input.create === "proposal") search.set("create", input.create);
 
   const origin = leadId && tenantId && readReturn(input.returnTo, tenantId);
   if (origin && origin.page !== page) {
@@ -106,7 +108,7 @@ export function commercialHref(page: CommercialPage, input: {
 
 export function clearCommercialCreation(page: "agenda" | "proposals", leadId: string) {
   const url = new URL(window.location.href);
-  if (url.pathname !== PATHS[page] || url.searchParams.get("leadId") !== leadId || !url.searchParams.has("create")) return;
+  if (url.pathname !== PATHS[page] || (url.searchParams.get("leadId") || "") !== leadId || !url.searchParams.has("create")) return;
   url.searchParams.delete("create");
   window.history.replaceState(null, "", url);
 }
