@@ -13,7 +13,7 @@ globalThis.fetch = (url, init) => {
 };
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const tenantId of tenants) for (const collection of ["leads", "chats", "messages", "jobs", "automations", "lead_tasks", "lead_notes", "tenant_entitlements", "tenant_usage_monthly", "pipeline", "ai_logs", "chat_state", "chat_outbound_jobs"]) {
+  for (const tenantId of tenants) for (const collection of ["tenants", "leads", "chats", "messages", "jobs", "automations", "lead_tasks", "lead_notes", "tenant_entitlements", "tenant_usage_monthly", "pipeline", "ai_logs", "chat_state", "chat_outbound_jobs"]) {
     for (const doc of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) { assert.ok(tenantId.startsWith("qa_ai_signal_catalogue_")); await adminDb.recursiveDelete(doc.ref); }
   }
   await adminDb.terminate();
@@ -21,7 +21,8 @@ after(async () => {
 async function fixture() {
   const tenantId = `qa_ai_signal_catalogue_${randomUUID()}`; tenants.push(tenantId);
   const lead = adminDb.collection("leads").doc(`${tenantId}_lead`), chat = adminDb.collection("chats").doc(`${tenantId}_chat`), message = adminDb.collection("messages").doc(`${tenantId}_message`), automation = adminDb.collection("automations").doc(`${tenantId}_rule`);
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenants").doc(tenantId).set({ status: "active" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{ id: "captado", label: "Entrada" }, { id: "proposta", label: "Proposta" }] });
   await lead.set({ tenantId, nome: "Cliente Shopify ficticio", pipelineStage: "captado", stage: "captado" });
   await chat.set({ tenantId, leadId: lead.id, channel: "whatsapp" });
@@ -43,6 +44,23 @@ test("inbound admission pages unrelated rules without truncating the eligible ev
   const admissions = await adminDb.collection("jobs").where("tenantId", "==", f.tenantId).where("type", "==", "automation_inbound_admission").get();
   assert.equal(admissions.size, 1); assert.equal(admissions.docs[0].data().eligible.length, 1);
   assert.equal(admissions.docs[0].data().evaluated, 122);
+});
+
+test("successive messages reuse the pending follow-up for the same automation step", async () => {
+  const f = await fixture();
+  await f.automation.update({ trigger: "message_received", conditions: {}, actions: [{ type: "follow_up", title: "Retornar sobre a camisa" }] });
+  const receive = async () => {
+    const message = await adminDb.collection("messages").add({ tenantId: f.tenantId, chatId: f.chat.id,
+      leadId: f.lead.id, sender: "client", text: "Quero saber mais", createdAt: new Date() });
+    await runLeadAutomations({ ...f.context, sourceMessageId: message.id, trigger: "message_received" });
+  };
+  await Promise.all([receive(), receive()]);
+  const first = await f.tasks();
+  assert.equal(first.size, 1);
+  assert.equal((await f.lead.collection("events").get()).size, 1);
+  await first.docs[0].ref.update({ status: "done" });
+  await receive();
+  assert.equal((await f.tasks()).size, 2);
 });
 
 test("inbound admission still rejects more than 120 eligible rules before creating any effect", async () => {

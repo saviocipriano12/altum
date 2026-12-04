@@ -26,6 +26,7 @@ export type CommerceConversationTurn = {
   verifiedInventory: boolean; context: CommerceConversationContext | null;
   variantId: string | null;
   verifiedUrls?: string[];
+  alternateSizes?: string[];
   needsInterpretation?: boolean;
   recoveryQuery?: string;
 };
@@ -343,10 +344,24 @@ export function resolveCatalogConversation(input: {
   if (variant.price && /^[A-Z]{3}$/.test(catalog.currency)) {
     price = new Intl.NumberFormat("pt-BR", { style: "currency", currency: catalog.currency }).format(Number(variant.price));
   }
+  const sizeOption = variant.options.find((option) => /^(?:tamanho|size|numeracao)$/.test(normalize(option.name)));
+  const alternateSizes = variant.availability === "out_of_stock" && sizeOption
+    ? [...new Set(product.variants.flatMap((candidate) => {
+      if (candidate.id === variant.id || candidate.availability !== "in_stock" || candidate.options.length !== variant.options.length) return [];
+      const candidateOptions = Object.fromEntries(candidate.options.map(({ name, value }) => [normalize(name), value]));
+      const size = candidateOptions[normalize(sizeOption.name)];
+      const matchesOtherOptions = variant.options.every(({ name, value }) => name === sizeOption.name
+        || normalize(candidateOptions[normalize(name)] || "") === normalize(value));
+      return size && normalize(size) !== normalize(sizeOption.value) && matchesOtherOptions ? [size] : [];
+    }))].slice(0, 8)
+    : [];
   return { ...base, status: variant.availability, decision: "respond", reason: `shopify_live_${variant.availability}`,
+    ...(alternateSizes.length ? { alternateSizes } : {}),
     variantId: variant.id, verifiedInventory: true, verifiedPrice: Boolean(price),
     responseText: variant.availability === "in_stock"
       ? `Boa notícia! Consultei a loja agora e ${label} está disponível${price ? ` por ${price}` : ""}. 😊 O estoque pode mudar até a finalização.\n\nQuer que eu te passe o site da loja para conferir os detalhes?`
-      : `Conferi agora: ${label} está sem estoque para venda online neste momento.\n\nVocê gostaria de procurar outro modelo ou prefere ver as opções no site?`,
+      : `Conferi agora: ${label} está sem estoque para venda online neste momento.\n\n${alternateSizes.length
+        ? `No mesmo modelo, encontrei estes tamanhos disponíveis: ${alternateSizes.join(", ")}. Algum serve para você? Se preferir, posso procurar outro modelo.`
+        : "Você gostaria de procurar outro modelo ou prefere ver as opções no site?"}`,
     context: variant.availability === "out_of_stock" ? { ...context, awaitingAlternative: true } : { ...context, awaitingWebsite: true } };
 }

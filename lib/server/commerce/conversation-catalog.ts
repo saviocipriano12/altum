@@ -124,6 +124,7 @@ export async function lookupConversationCatalog(input: {
       responseText: "Não consegui relacionar esse nome a um produto da loja agora. Você sabe o nome como aparece no catálogo ou prefere que um vendedor confira?" });
     if (!catalog.productsComplete && !catalog.products.length) return present(catalogRecoveryTurn(turn, "search_incomplete", query));
     if (catalog.productsComplete && !catalog.products.length && input.allowSemanticRetry && !input.finalAttempt) return { ...turn, needsInterpretation: true };
+    if (turn.alternateSizes?.length) return present(turn);
     const needsRecovery = (catalog.productsComplete && !catalog.products.length)
       || ["out_of_stock", "backorder_possible", "unknown", "unpublished", "not_found", "incomplete", "stale"].includes(turn.status);
     if (!needsRecovery) return present(turn);

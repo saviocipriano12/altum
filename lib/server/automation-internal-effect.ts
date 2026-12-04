@@ -149,15 +149,28 @@ export async function commitInboundAutomationInternalEffect(input: {
     const hours = Math.max(0, Math.min(24 * 30, Number(action.dueInHours || 0)));
     const dueBase = scheduledData ? scheduledData.executeAfter.toMillis() : row.createdAt.toMillis();
     const dueAt = hours || isAlert ? new Date(dueBase + hours * 3600_000) : null;
-    const taskId = isNote ? null : id, noteId = isNote || (isAlert && action.text) ? id : null;
-    if (taskId) tx.create(adminDb.collection("lead_tasks").doc(taskId), withCommercialTaskIndex({
+    const noteId = isNote || (isAlert && action.text) ? id : null;
+    const taskType = isAlert ? "alerta_humano" : action.type === "follow_up" ? "follow_up" : action.taskType || "follow_up";
+    const pending = !isNote && !isAlert && taskType === "follow_up"
+      ? await tx.get(adminDb.collection("lead_tasks").where("tenantId", "==", input.tenantId)
+        .where("leadId", "==", input.leadId).where("status", "==", "pending"))
+      : null;
+    // Different inbound occurrences can point to one still-pending CRM task.
+    const existingTask = pending?.docs.find(doc => {
+      const task = doc.data();
+      return task.type === taskType && task.automationId === row.automationId
+        && (task.automationActionIndex === input.actionIndex && task.automationActionFingerprint === fingerprint
+          || (task.automationActionIndex == null && task.title === title));
+    });
+    const taskId = isNote ? null : existingTask?.id || id;
+    if (taskId && !existingTask) tx.create(adminDb.collection("lead_tasks").doc(taskId), withCommercialTaskIndex({
       tenantId: input.tenantId, leadId: input.leadId, title,
-      type: isAlert ? "alerta_humano" : action.type === "follow_up" ? "follow_up" : action.taskType || "follow_up",
+      type: taskType,
       priority: action.priority || (isAlert ? "high" : lead.data()?.priority || "medium"), dueAt, status: "pending",
       source: "tenant_automation", reasonCode: action.reasonCode || (isAlert ? "human_alert" : action.type === "follow_up" ? "follow_up_due" : "automation_task"),
       ...(isAlert ? { ownerUserId: action.ownerUserId || null, ownerName: action.ownerName || null } : {}),
       createdBy: `automation:${row.automationId}`, createdByName: automationName, automationGenerated: true,
-      automationId: row.automationId, automationName, automationEffectId: id,
+      automationId: row.automationId, automationName, automationEffectId: id, automationActionIndex: input.actionIndex, automationActionFingerprint: fingerprint,
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
     }));
     if (noteId) tx.create(adminDb.collection("lead_notes").doc(noteId), {
@@ -166,7 +179,7 @@ export async function commitInboundAutomationInternalEffect(input: {
       ...(isAlert ? { reasonCode: action.reasonCode || "human_alert" } : {}),
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.create(lead.ref.collection("events").doc(id), {
+    if (!existingTask) tx.create(lead.ref.collection("events").doc(id), {
       tenantId: input.tenantId, type: isAlert ? "automation_human_task_created" : isNote ? "automation_note_added" : "automation_task_created",
       title: isAlert ? "Automacao criou pendencia humana" : isNote ? "Automacao adicionou nota" : "Automacao criou tarefa",
       detail: isNote ? (action.text || "").slice(0, 240) : title, actorId: `automation:${row.automationId}`, actorName: automationName,
@@ -175,6 +188,7 @@ export async function commitInboundAutomationInternalEffect(input: {
     tx.create(receiptRef, { tenantId: input.tenantId, type: "automation_internal_effect", status: "done", inboundExecutionId: input.claim.id,
       leadId: input.leadId, chatId: input.chatId, actionIndex: input.actionIndex, actionType: action.type, fingerprint, taskId, noteId,
       scheduledJobId: input.scheduled?.id || null,
+      ...(existingTask ? { outcome: "unchanged" } : {}),
       completionMeaning: "internal_records_committed_not_human_notified", createdAt: FieldValue.serverTimestamp() });
     if (scheduled) tx.update(scheduled.ref, { internalEffectProtocolVersion: 1, internalEffectExecutorVersion: 1,
       internalEffectExecutorToken: input.scheduled!.token, updatedAt: FieldValue.serverTimestamp() });

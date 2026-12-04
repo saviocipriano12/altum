@@ -76,6 +76,8 @@ test("two-turn model then exact G; never first variant or GG", () => {
   assert.equal(second.variantId, "gid://shopify/ProductVariant/11");
   assert.match(second.responseText, /sem estoque/);
   assert.equal(second.context?.selection.Tamanho, "G");
+  assert.deepEqual(second.alternateSizes, ["M", "GG"]);
+  assert.match(second.responseText, /No mesmo modelo.*M, GG/);
 });
 test("one-turn exact variant confirms current price and stock", () => {
   const result = resolveCatalogConversation({ catalog: catalog(), inboundText: "Camisa Real Madrid tamanho G", now });
