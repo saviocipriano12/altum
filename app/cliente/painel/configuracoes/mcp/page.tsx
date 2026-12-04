@@ -148,16 +148,21 @@ export default function ClienteMcpSettingsPage() {
 function McpSettings({ tenant, hasCapability }: Pick<ReturnType<typeof useClienteTenant>, "tenant" | "hasCapability">) {
   const searchParams = useSearchParams();
   const selectedDraftId = searchParams.get("draft");
-  const fromCampaigns = searchParams.get("origem") === "meta";
-  const metaReturn = new URLSearchParams({
+  const origin = searchParams.get("origem");
+  const fromCampaigns = origin === "meta" || origin === "google";
+  const fromGoogle = origin === "google";
+  const adsReturn = new URLSearchParams({
     tenantId: tenant?.tenantId || "",
     dias: String(campaignOperatorRange(searchParams.get("dias"))),
   });
   if (fromCampaigns) {
     const account = searchParams.get("conta");
     const level = searchParams.get("nivel");
-    if (account) metaReturn.set("conta", account);
-    if (level === "campaigns" || level === "adSets" || level === "ads") metaReturn.set("nivel", level);
+    const campaign = fromGoogle ? searchParams.get("campanha") : null;
+    const levels = fromGoogle ? ["campaigns", "keywords", "terms", "ads"] : ["campaigns", "adSets", "ads"];
+    if (account) adsReturn.set("conta", account);
+    if (level && levels.includes(level)) adsReturn.set("nivel", level);
+    if (campaign) adsReturn.set("campanha", campaign);
   }
   const approvals = useRef<HTMLDivElement>(null);
   const draftMutation = useRef(false);
@@ -625,8 +630,8 @@ function McpSettings({ tenant, hasCapability }: Pick<ReturnType<typeof useClient
           <PanelCard className="p-5 md:p-6">
             <div ref={approvals} tabIndex={-1} className="scroll-mt-28">
               <CardTitle title="Aprovações e histórico de ações" />
-              {fromCampaigns ? <Link href={`/cliente/painel/campanhas/meta-ads?${metaReturn}`}
-                className="mt-2 inline-flex min-h-11 items-center text-sm font-medium underline">Voltar ao Meta Ads</Link> : null}
+              {fromCampaigns ? <Link href={`/cliente/painel/campanhas/${fromGoogle ? "google-ads" : "meta-ads"}?${adsReturn}`}
+                className="mt-2 inline-flex min-h-11 items-center text-sm font-medium underline">Voltar ao {fromGoogle ? "Google Ads" : "Meta Ads"}</Link> : null}
               <button type="button" onClick={() => void loadDrafts()} disabled={draftsLoading || Boolean(applyingDraft || reviewingDraft)} className="inline-flex min-h-11 items-center px-3 text-sm font-medium underline">
                 {draftsLoading ? "Consultando aprovações…" : "Atualizar aprovações"}
               </button>

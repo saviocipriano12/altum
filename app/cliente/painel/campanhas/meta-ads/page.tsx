@@ -10,7 +10,7 @@ import { ClientActionButton, MetricCard, PanelCard, StateBadge } from "@/app/cli
 import { AdsOperatorNav } from "../components/ads-operator-nav";
 import { CampaignAiBox } from "../components/campaign-ai-box";
 import { MetaActionBuilder } from "../components/meta-action-builder";
-import { MetaActionReview } from "../components/meta-action-review";
+import { AdsActionReview } from "../components/ads-action-review";
 import { campaignOperatorRange, campaignRangeDates } from "@/lib/client-campaign-coverage";
 import { metaAccountMatches, metaReviewDetails, type MetaReviewDetails } from "@/lib/client-meta-review";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -374,7 +374,7 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
         <CampaignAiBox tenantId={tenantId} platform="Meta Ads" campaigns={report.campaigns.map((item) => ({ id: item.id, name: item.name, context: `estado ${item.status}; gasto ${money(item.spend, report.currency)}; leads ${number(item.leads)}; CTR ${number(item.ctr)}%; frequência ${number(item.frequency)}; ROAS ${number(item.roas)}x` }))} />
 
       </> : null}
-      {review && channel ? <MetaActionReview account={`${channel.name} · ${channel.accountId}`}
+      {review && channel ? <AdsActionReview platform="Meta Ads" account={`${channel.name} · ${channel.accountId}`}
         details={review.details} busy={drafting} error={reviewError} uncertain={uncertain}
         sent={Boolean(createdDraft)} approvalsHref={createdDraft ? `${reviewPage}&draft=${encodeURIComponent(createdDraft)}` : reviewPage}
         onClose={() => setReview(null)} onSubmit={() => void createDraft()} /> : null}
