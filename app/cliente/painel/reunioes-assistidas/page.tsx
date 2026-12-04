@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   ArrowUpRight,
@@ -27,6 +28,9 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { auth, storage } from "@/firebaseConfig";
 import { ref as storageRef, uploadBytesResumable } from "firebase/storage";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { assistedMeetingContext, validMeetingUrl } from "@/lib/assisted-meeting-context";
+import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   CrmBadge,
   CrmButton,
@@ -92,6 +96,7 @@ type AssistedMeeting = {
   summary?: MeetingSummary | null;
   markdown?: string;
   createdAt?: string | null;
+  dossierStatus?: string | null;
 };
 
 type MeetingBotSession = {
@@ -139,15 +144,14 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 };
 
-function clean(value?: string | null) {
-  return (value || "").trim();
-}
+const DEFAULT_MEETING_OBJECTIVE = "Definir o próximo passo comercial da reunião.";
+const DEFAULT_MEETING_DETAILS = { title: "", meetingUrl: null as string | null, objective: DEFAULT_MEETING_OBJECTIVE };
 
 function statusLabel(status?: string) {
-  if (status === "completed") return "concluida";
+  if (status === "completed") return "concluída";
   if (status === "confirmed") return "confirmada";
   if (status === "canceled") return "cancelada";
-  if (status === "no_show") return "nao compareceu";
+  if (status === "no_show") return "ausência";
   return "marcada";
 }
 
@@ -180,13 +184,18 @@ function buildMeetingDocumentText(session: AssistedMeeting) {
 
 export default function AssistedMeetingsPage() {
   const { tenant } = useClienteTenant();
-  const isAltumAdmin = tenant?.tenantRole === "agency_owner" || tenant?.tenantRole === "agency_admin";
+  const searchParams = useSearchParams();
+  const appointmentId = commercialRecordId(searchParams.get("appointmentId")) || "";
+  const leadId = commercialRecordId(searchParams.get("leadId")) || "";
+  const agendaHref = commercialHref("agenda", { tenantId: tenant?.tenantId, appointmentId, leadId });
+  const hasPilotAccess = tenant?.tenantRole === "agency_owner" || tenant?.tenantRole === "agency_admin";
 
-  if (!isAltumAdmin) return <AssistedMeetingsComingSoon />;
-  return <AssistedMeetingsWorkspace />;
+  if (!hasPilotAccess) return <AssistedMeetingsComingSoon agendaHref={agendaHref} />;
+  return <AssistedMeetingsWorkspace key={JSON.stringify([tenant?.tenantId, tenant?.userId, appointmentId, leadId])}
+    appointmentId={appointmentId} leadId={leadId} />;
 }
 
-function AssistedMeetingsComingSoon() {
+function AssistedMeetingsComingSoon({ agendaHref }: { agendaHref: string }) {
   return (
     <CrmWorkspace className="assisted-meetings-coming-soon">
       <section className="relative isolate overflow-hidden rounded-[28px] border border-indigo-200/70 bg-[linear-gradient(135deg,#eef2ff_0%,#ffffff_52%,#f5f3ff_100%)] px-5 py-12 shadow-[0_28px_80px_-54px_rgba(79,70,229,0.65)] sm:px-8 sm:py-16 lg:px-12">
@@ -218,14 +227,16 @@ function AssistedMeetingsComingSoon() {
               </div>
             ))}
           </div>
+          <Link href={agendaHref} className="mt-8 inline-flex min-h-11 items-center justify-center rounded-xl bg-indigo-700 px-4 text-sm font-semibold text-white">
+            Abrir agenda de reuniões
+          </Link>
         </div>
       </section>
     </CrmWorkspace>
   );
 }
 
-function AssistedMeetingsWorkspace() {
-  const searchParams = useSearchParams();
+function AssistedMeetingsWorkspace({ appointmentId, leadId }: { appointmentId: string; leadId: string }) {
   const { tenant, hasCapability } = useClienteTenant();
   const canOperate = hasCapability("edit_leads");
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
@@ -233,6 +244,8 @@ function AssistedMeetingsWorkspace() {
   const [sessions, setSessions] = useState<AssistedMeeting[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<AssistedMeeting | null>(null);
@@ -250,48 +263,54 @@ function AssistedMeetingsWorkspace() {
   const [transcribingMedia, setTranscribingMedia] = useState(false);
   const [transcribingMediaName, setTranscribingMediaName] = useState("");
   const saveRequest = useRef<{signature: string; key: string} | null>(null);
+  const saveLock = useRef(false);
+  const savedDetails = useRef(DEFAULT_MEETING_DETAILS);
+  const loadController = useRef<AbortController | null>(null);
   const [form, setForm] = useState({
     completeAppointment: false,
-    appointmentId: searchParams.get("appointmentId") || "",
-    leadId: searchParams.get("leadId") || "",
-    title: "",
-    objective: "Transformar a conversa em uma venda, proposta ou proximo passo claro.",
+    appointmentId,
+    leadId,
+    ...DEFAULT_MEETING_DETAILS,
     language: "pt_BR",
-    meetingUrl: "",
     notes: "",
     transcript: "",
     translateTo: "",
   });
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (saved?: AssistedMeeting) => {
     if (!tenant?.tenantId) return;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoading(true);
     setError(null);
     try {
+      const loadItems = <T,>(resource: string) => fetchInboxJson<{ items?: T[]; error?: string }>((signal) =>
+        authedFetch(`/api/tenant/${tenant.tenantId}/${resource}`, { signal: AbortSignal.any([signal, controller.signal]) }));
       const [appointmentsRes, leadsRes, sessionsRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/appointments`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/leads`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/assisted-meetings`),
+        loadItems<AppointmentItem>("appointments"),
+        loadItems<LeadItem>("leads"),
+        loadItems<AssistedMeeting>("assisted-meetings"),
       ]);
-      const appointmentsPayload = (await appointmentsRes.json().catch(() => ({}))) as { items?: AppointmentItem[]; error?: string };
-      const leadsPayload = (await leadsRes.json().catch(() => ({}))) as { items?: LeadItem[]; error?: string };
-      const sessionsPayload = (await sessionsRes.json().catch(() => ({}))) as { items?: AssistedMeeting[]; error?: string };
-      if (!appointmentsRes.ok || !leadsRes.ok || !sessionsRes.ok) {
-        throw new Error(appointmentsPayload.error || leadsPayload.error || sessionsPayload.error || "Falha ao carregar reunioes assistidas.");
+      if (controller.signal.aborted) return;
+      if (!appointmentsRes.response.ok || !leadsRes.response.ok || !sessionsRes.response.ok) {
+        throw new Error(appointmentsRes.payload.error || leadsRes.payload.error || sessionsRes.payload.error || "Falha ao carregar reuniões assistidas.");
       }
-      setAppointments(appointmentsPayload.items || []);
-      setLeads(leadsPayload.items || []);
-      setSessions(sessionsPayload.items || []);
-      setActiveSession((current) => current || sessionsPayload.items?.[0] || null);
+      setAppointments(appointmentsRes.payload.items || []);
+      setLeads(leadsRes.payload.items || []);
+      const items = sessionsRes.payload.items || [];
+      setSessions(saved && !items.some(({ id }) => id === saved.id) ? [saved, ...items] : items);
     } catch (loadError) {
+      if (controller.signal.aborted) return;
       setError(loadError instanceof Error ? loadError.message : "Falha ao carregar reunioes assistidas.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [tenant?.tenantId]);
 
   useEffect(() => {
     void loadData();
+    return () => loadController.current?.abort();
   }, [loadData]);
 
   useEffect(() => {
@@ -307,20 +326,49 @@ function AssistedMeetingsWorkspace() {
     () => appointments.find((item) => item.id === form.appointmentId) || null,
     [appointments, form.appointmentId]
   );
-  const selectedLead = useMemo(
-    () => leads.find((lead) => lead.id === (form.leadId || selectedAppointment?.leadId || "")) || null,
-    [form.leadId, leads, selectedAppointment?.leadId]
-  );
+  const context = assistedMeetingContext(form, selectedAppointment);
+  const selectedLead = leads.find((lead) => lead.id === context.leadId);
+  const clientName = selectedLead?.nome || selectedLead?.empresa || selectedAppointment?.leadName || "Cliente sem nome";
+  const matchingSessions = sessions.filter((item) => form.appointmentId
+    ? item.appointmentId === form.appointmentId
+    : !context.leadId || item.leadId === context.leadId);
+  const visibleSession = matchingSessions.find((item) => item.id === activeSession?.id) || matchingSessions[0] || null;
+  const busy = saving || transcribingMedia || coaching;
+  const canCapture = canOperate && !context.unavailable && !context.excluded;
+  const canJoin = canCapture && selectedAppointment?.status !== "completed";
+  const hasMaterial = [form.transcript, form.notes, liveTranscript, liveNotes].some((value) => value.trim());
+  const invalidLink = Boolean(context.meetingUrl.trim() && !context.safeUrl);
+  const canSave = canCapture && Boolean(context.leadId) && hasMaterial && !invalidLink && !listening && !busy;
+  const agendaHref = commercialHref("agenda", {
+    tenantId: tenant?.tenantId, appointmentId: selectedAppointment?.id, leadId: context.leadId,
+  });
 
-  useEffect(() => {
-    if (!selectedAppointment) return;
-    setForm((current) => ({
-      ...current,
-      leadId: current.leadId || selectedAppointment.leadId || "",
-      title: current.title || selectedAppointment.title || "",
-      meetingUrl: current.meetingUrl || selectedAppointment.meetingUrl || "",
-    }));
-  }, [selectedAppointment]);
+  function changeTarget(next: { appointmentId: string; leadId: string }) {
+    if (busy || (form.appointmentId === next.appointmentId && form.leadId === next.leadId)) return;
+    const hasDraft = hasMaterial || listening || interimTranscript.trim()
+      || form.title !== savedDetails.current.title || form.meetingUrl !== savedDetails.current.meetingUrl
+      || form.objective !== savedDetails.current.objective;
+    if (hasDraft && !window.confirm("Trocar a reunião? As alterações ainda não salvas serão descartadas.")) return;
+    if (recognitionRef.current) {
+      recognitionRef.current.onresult = null;
+      recognitionRef.current.onend = null;
+      recognitionRef.current.onerror = null;
+      recognitionRef.current.abort();
+    }
+    recognitionRef.current = null;
+    stopListening();
+    setLiveTranscript("");
+    setLiveNotes("");
+    setCoach(null);
+    setError(null);
+    setNotice(null);
+    setActiveSession(null);
+    setSaveError(null);
+    setSaveMessage(null);
+    saveRequest.current = null;
+    savedDetails.current = DEFAULT_MEETING_DETAILS;
+    setForm((current) => ({ ...current, ...next, ...DEFAULT_MEETING_DETAILS, transcript: "", notes: "", completeAppointment: false }));
+  }
 
   const pendingAppointments = appointments.filter((item) => item.status !== "completed" && item.status !== "canceled");
   const completedSessions = sessions.length;
@@ -329,50 +377,56 @@ function AssistedMeetingsWorkspace() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canOperate || saving) return;
+    if (!tenant?.tenantId || !canSave || saveLock.current) return;
+    saveLock.current = true;
     setSaving(true);
-    setError(null);
-    setNotice(null);
+    setSaveError(null);
+    setSaveMessage(null);
     try {
       const body = {
-          completeAppointment: form.completeAppointment,
+          completeAppointment: context.canComplete && form.completeAppointment,
           appointmentId: form.appointmentId || null,
-          leadId: form.leadId || selectedAppointment?.leadId || null,
-          title: form.title,
+          leadId: context.leadId,
+          title: context.title,
           objective: form.objective,
           language: form.language,
-          meetingUrl: form.meetingUrl || selectedAppointment?.meetingUrl || null,
+          meetingUrl: context.safeUrl,
           transcript: [form.transcript, liveTranscript].filter(Boolean).join("\n\n"),
           notes: [form.notes, liveNotes].filter(Boolean).join("\n\n"),
         };
       const signature = JSON.stringify([tenant.tenantId, body]);
       if (saveRequest.current?.signature !== signature) saveRequest.current = {signature, key: crypto.randomUUID()};
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/assisted-meetings`, {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, requestId: saveRequest.current.key}),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { item?: AssistedMeeting; error?: string };
-      if (!res.ok || payload.error || !payload.item) throw new Error(payload.error || "Falha ao gerar resumo da reuniao.");
+      const requestId = saveRequest.current.key;
+      const { response, payload } = await fetchInboxJson<{ item?: AssistedMeeting; error?: string }>((signal) =>
+        authedFetch(`/api/tenant/${tenant.tenantId}/assisted-meetings`, {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, requestId}), signal,
+        }), 90000);
+      if (!response.ok || payload.error || !payload.item) throw new Error(payload.error || "Falha ao gerar o resumo da reunião.");
+      const saved = payload.item;
       saveRequest.current = null;
-      setActiveSession(payload.item);
+      savedDetails.current = { title: form.title, meetingUrl: form.meetingUrl, objective: form.objective };
+      setSessions((current) => [saved, ...current.filter(({ id }) => id !== saved.id)]);
+      setActiveSession(saved);
       setForm((current) => ({ ...current, transcript: "", notes: "", completeAppointment: false }));
       setLiveTranscript("");
       setLiveNotes("");
       setInterimTranscript("");
-      setNotice(payload.item.summary?.analysisMode === "fallback"
+      setSaveMessage(saved.summary?.analysisMode === "fallback"
         ? "Registro salvo para revisão. A análise automática não ficou disponível; a qualificação do cliente foi preservada."
         : "Análise salva no CRM. Revise as sugestões antes de usá-las no atendimento.");
-      await loadData();
+      void loadData(saved);
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Falha ao gerar resumo da reuniao.");
+      setSaveError(submitError instanceof Error ? submitError.message : "Falha ao gerar o resumo da reunião.");
     } finally {
       setSaving(false);
+      saveLock.current = false;
     }
   }
 
   async function copyActiveSession() {
-    if (!activeSession) return;
+    if (!visibleSession) return;
     try {
-      await navigator.clipboard.writeText(buildMeetingDocumentText(activeSession));
+      await navigator.clipboard.writeText(buildMeetingDocumentText(visibleSession));
       setNotice("Documento da reuniao copiado.");
     } catch {
       setError("Nao foi possivel copiar o documento da reuniao.");
@@ -380,6 +434,7 @@ function AssistedMeetingsWorkspace() {
   }
 
   function startListening() {
+    if (!canJoin || busy) return;
     const speechWindow = window as SpeechWindow;
     const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
     if (!Recognition) {
@@ -444,16 +499,20 @@ function AssistedMeetingsWorkspace() {
     }
   }
 
-  function stopListening() {
+  const stopListening = useCallback(() => {
     shouldKeepListeningRef.current = false;
     if (recognitionRestartRef.current) clearTimeout(recognitionRestartRef.current);
     recognitionRef.current?.stop();
     setListening(false);
     setInterimTranscript("");
-  }
+  }, []);
+
+  useEffect(() => {
+    if (!canJoin && listening) stopListening();
+  }, [canJoin, listening, stopListening]);
 
   async function transcribeMedia(file: File | null) {
-    if (!tenant?.tenantId || !file || transcribingMedia) return;
+    if (!tenant?.tenantId || !file || !canCapture || busy) return;
     setTranscribingMedia(true);
     setTranscribingMediaName(file.name);
     setError(null);
@@ -501,7 +560,7 @@ function AssistedMeetingsWorkspace() {
   }
 
   async function requestLiveCoach() {
-    if (!tenant?.tenantId || coaching) return;
+    if (!tenant?.tenantId || !canJoin || busy) return;
     const transcript = [form.transcript, liveTranscript, interimTranscript].filter(Boolean).join("\n\n");
     const notes = [form.notes, liveNotes].filter(Boolean).join("\n\n");
     if (!transcript.trim() && !notes.trim()) {
@@ -515,7 +574,7 @@ function AssistedMeetingsWorkspace() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          leadId: form.leadId || selectedAppointment?.leadId || null,
+          leadId: context.leadId,
           transcript,
           notes,
           objective: form.objective,
@@ -546,12 +605,11 @@ function AssistedMeetingsWorkspace() {
         assistantBadge="novo"
         action={
           <>
-            <a
-              href="#sala-ao-vivo"
-              className="inline-flex items-center justify-center gap-2 rounded-[14px] bg-[var(--cliente-primary)] px-4 py-2.5 text-sm font-bold text-white shadow-[0_16px_28px_-24px_var(--cliente-accent-glow)] transition hover:-translate-y-0.5"
-            >
-              <Video className="h-4 w-4" />
-              Comecar chamada
+            {canJoin ? <a href="#preparar-reuniao" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--cliente-primary)] px-4 text-sm font-bold text-white">
+              <Video className="h-4 w-4" aria-hidden="true" /> Preparar reunião
+            </a> : null}
+            <a href={visibleSession ? "#resumo-reuniao" : "#encaminhamentos"} className="inline-flex min-h-11 items-center px-2 text-sm font-semibold text-[var(--cliente-primary)] underline underline-offset-2">
+              Revisar encaminhamentos
             </a>
             <CrmButton type="button" onClick={() => void loadData()}>
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
@@ -571,19 +629,88 @@ function AssistedMeetingsWorkspace() {
       {error ? <CrmNotice tone="red">{error}</CrmNotice> : null}
       {notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
 
-      <InternalMeetingBotPanel
-        tenantId={tenant?.tenantId || ""}
-        meetingUrl={form.meetingUrl || selectedAppointment?.meetingUrl || ""}
-        language={form.language}
-        onTranscript={(transcript) => {
-          setForm((current) => ({ ...current, transcript }));
-          setNotice("Transcrição do bot importada. Selecione o lead e gere a análise para atualizar o CRM.");
-        }}
-      />
+      <div id="preparar-reuniao" className="scroll-mt-24">
+      <CrmPanel className="space-y-4">
+        <CrmSectionTitle title="Preparar reunião" />
+        <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
+          <label className="space-y-1.5">
+            <span className="text-sm font-medium">Compromisso da Agenda</span>
+            <CrmSelect value={form.appointmentId} disabled={busy}
+              onChange={(event) => changeTarget({ appointmentId: event.target.value, leadId: "" })}>
+              <option value="">Sem compromisso da Agenda</option>
+              {context.unavailable && <option value={form.appointmentId}>{loading ? "Carregando compromisso…" : "Compromisso indisponível"}</option>}
+              {appointments.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title || item.leadName || "Reunião"} · {statusLabel(item.status)} · {formatCrmDate(item.startAt)}
+                </option>
+              ))}
+            </CrmSelect>
+          </label>
+          {form.appointmentId ? (
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Cliente da reunião</p>
+              <p className="break-words text-sm">{context.leadId ? clientName : "Sem cliente vinculado"}</p>
+              {selectedAppointment && (
+                <p className="text-xs text-[var(--cliente-card-text-soft)]">
+                  {formatCrmDate(selectedAppointment.startAt, "Horário a definir")} · {statusLabel(selectedAppointment.status)}
+                </p>
+              )}
+            </div>
+          ) : (
+            <label className="space-y-1.5">
+              <span className="text-sm font-medium">Cliente da reunião</span>
+              <CrmSelect value={form.leadId} disabled={busy}
+                onChange={(event) => changeTarget({ appointmentId: "", leadId: event.target.value })}>
+                <option value="">Selecionar cliente</option>
+                {form.leadId && !selectedLead && <option value={form.leadId}>{loading ? "Carregando cliente…" : "Cliente vinculado"}</option>}
+                {leads.map((lead) => (
+                  <option key={lead.id} value={lead.id}>{lead.nome || lead.empresa || lead.telefone || "Cliente"}</option>
+                ))}
+              </CrmSelect>
+            </label>
+          )}
+          <label className="space-y-1.5">
+            <span className="text-sm font-medium">Título</span>
+            <CrmInput value={form.title} disabled={busy || !canOperate}
+              onChange={(event) => setForm((current) => ({ ...current, title: event.target.value }))}
+              placeholder={context.title || "Reunião comercial"} />
+          </label>
+          <label className="space-y-1.5">
+            <span className="text-sm font-medium">Link da chamada</span>
+            <CrmInput value={context.meetingUrl} disabled={busy || !canCapture || listening}
+              onChange={(event) => setForm((current) => ({ ...current, meetingUrl: event.target.value }))}
+              placeholder="https://…" inputMode="url" aria-invalid={invalidLink}
+              aria-describedby={invalidLink ? "assisted-meeting-invalid-url" : undefined} />
+            {invalidLink && <span id="assisted-meeting-invalid-url" className="block text-xs text-red-700 dark:text-red-300">
+              Informe um endereço completo que comece com https:// ou http://.
+            </span>}
+          </label>
+        </div>
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium">Objetivo comercial</span>
+          <CrmTextarea value={form.objective} className="min-h-20" disabled={busy || !canOperate}
+            onChange={(event) => setForm((current) => ({ ...current, objective: event.target.value }))} />
+        </label>
+        {context.excluded ? <CrmNotice tone="orange">O compromisso foi cancelado ou marcado como ausência. O histórico continua disponível.</CrmNotice>
+          : context.unavailable && !loading ? <CrmNotice tone="orange">O compromisso está indisponível. Confira seu acesso ou selecione outro compromisso.</CrmNotice>
+          : null}
+        <div className="flex flex-wrap items-center gap-3">
+          {canJoin && context.safeUrl && <a href={context.safeUrl} target="_blank" rel="noopener noreferrer"
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--cliente-primary)] px-4 text-sm font-bold text-white">
+            <ArrowUpRight className="size-4" aria-hidden="true" /> Entrar na chamada
+          </a>}
+          <Link href={agendaHref} className="inline-flex min-h-11 items-center text-sm font-semibold text-[var(--cliente-primary)] underline underline-offset-2">
+            {selectedAppointment ? "Abrir compromisso na Agenda" : "Abrir Agenda"}
+          </Link>
+        </div>
+      </CrmPanel>
+      </div>
 
-      <div id="sala-ao-vivo" className="scroll-mt-24">
+      {canJoin && <div id="sala-ao-vivo" className="scroll-mt-24">
         <LiveMeetingRoom
+          key={JSON.stringify([form.appointmentId, context.leadId])}
           listening={listening}
+          disabled={busy}
           speechSupported={speechSupported}
           interimTranscript={interimTranscript}
           liveTranscript={liveTranscript}
@@ -592,7 +719,7 @@ function AssistedMeetingsWorkspace() {
           coaching={coaching}
           language={form.language}
           translateTo={form.translateTo}
-          meetingUrl={form.meetingUrl || selectedAppointment?.meetingUrl || ""}
+          meetingUrl={context.safeUrl || ""}
           onStart={startListening}
           onStop={stopListening}
           onCoach={() => void requestLiveCoach()}
@@ -601,73 +728,38 @@ function AssistedMeetingsWorkspace() {
           onChangeTranslateTo={(translateTo) => setForm((current) => ({ ...current, translateTo }))}
           onChangeMeetingUrl={(meetingUrl) => setForm((current) => ({ ...current, meetingUrl }))}
         />
-      </div>
+      </div>}
 
-      <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(360px,0.9fr)]">
+      {canJoin && <details className="rounded-xl border border-[var(--cliente-border)] px-4">
+        <summary className="cursor-pointer py-3 text-sm font-semibold">Bot de transcrição</summary>
+        <InternalMeetingBotPanel
+          key={JSON.stringify([form.appointmentId, context.leadId, context.safeUrl])}
+          tenantId={tenant?.tenantId || ""}
+          meetingUrl={context.safeUrl || ""}
+          language={form.language}
+          disabled={busy}
+          onTranscript={(transcript) => {
+            setForm((current) => ({ ...current, transcript }));
+            setNotice("Transcrição importada. Revise o material antes de salvar o resumo no CRM.");
+          }}
+        />
+      </details>}
+
+      <div id="encaminhamentos" className="grid min-w-0 scroll-mt-24 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(360px,0.9fr)]">
         <CrmPanel>
           <CrmSectionTitle
-            eyebrow="Nova analise"
-            title="Gerar resumo e atualizar o lead"
-            description="Cole a transcricao da chamada ou anote os pontos principais. A Cyprian cria o documento e alimenta o CRM."
+            title="Registrar encaminhamentos"
+            description="Revise a transcrição ou as notas antes de gerar o resumo."
           />
           <form onSubmit={submit} className="mt-5 space-y-4">
-            <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
-              <label className="space-y-1.5">
-                <span className="text-xs font-bold text-[var(--cliente-card-text-soft)]">Reuniao da agenda</span>
-                <CrmSelect
-                  value={form.appointmentId}
-                  onChange={(event) => setForm((current) => ({ ...current, appointmentId: event.target.value, completeAppointment: false }))}
-                >
-                  <option value="">Selecionar reuniao</option>
-                  {appointments.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.title || item.leadName || "Reuniao"} - {statusLabel(item.status)} - {formatCrmDate(item.startAt)}
-                    </option>
-                  ))}
-                </CrmSelect>
-              </label>
-              <label className="space-y-1.5">
-                <span className="text-xs font-bold text-[var(--cliente-card-text-soft)]">Lead</span>
-                <CrmSelect
-                  value={form.leadId || selectedAppointment?.leadId || ""}
-                  onChange={(event) => setForm((current) => ({ ...current, leadId: event.target.value }))}
-                >
-                  <option value="">Selecionar lead</option>
-                  {leads.map((lead) => (
-                    <option key={lead.id} value={lead.id}>
-                      {lead.nome || lead.empresa || lead.telefone || "Lead"}
-                    </option>
-                  ))}
-                </CrmSelect>
-              </label>
-              <label className="space-y-1.5">
-                <span className="text-xs font-bold text-[var(--cliente-card-text-soft)]">Titulo</span>
-                <CrmInput value={form.title} onChange={(event) => setForm((current) => ({ ...current, title: event.target.value }))} placeholder="Reuniao comercial" />
-              </label>
-              <label className="space-y-1.5">
-                <span className="text-xs font-bold text-[var(--cliente-card-text-soft)]">Link da chamada</span>
-                <CrmInput value={form.meetingUrl} onChange={(event) => setForm((current) => ({ ...current, meetingUrl: event.target.value }))} placeholder="Meet, Zoom ou WhatsApp" />
-              </label>
-            </div>
-
-            <label className="space-y-1.5">
-              <span className="text-xs font-bold text-[var(--cliente-card-text-soft)]">Objetivo comercial</span>
-              <CrmTextarea
-                value={form.objective}
-                onChange={(event) => setForm((current) => ({ ...current, objective: event.target.value }))}
-                className="min-h-20"
-                placeholder="Ex.: entender dor, validar investimento e conduzir para proposta."
-              />
-            </label>
-
             <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
-              <label className="space-y-1.5">
+              <div className="space-y-1.5">
                 <span className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--cliente-card-text-soft)]">
-                  <span>Transcrição da reunião</span>
+                  <label htmlFor="assisted-meeting-transcript">Transcrição da reunião</label>
                   <button
                     type="button"
                     onClick={() => mediaInputRef.current?.click()}
-                    disabled={!canOperate || transcribingMedia}
+                    disabled={!canCapture || busy}
                     className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold text-[var(--cliente-primary)] transition hover:bg-[var(--cliente-primary-soft)] disabled:opacity-50"
                   >
                     {transcribingMedia ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
@@ -678,67 +770,66 @@ function AssistedMeetingsWorkspace() {
                     type="file"
                     accept="audio/*,video/*"
                     className="hidden"
+                    disabled={!canCapture || busy}
                     onChange={(event) => void transcribeMedia(event.target.files?.[0] || null)}
                   />
                 </span>
                 <CrmTextarea
+                  id="assisted-meeting-transcript"
                   value={form.transcript}
+                  disabled={!canCapture || busy}
                   onChange={(event) => setForm((current) => ({ ...current, transcript: event.target.value }))}
-                  className="min-h-64"
+                  className="min-h-32 lg:min-h-48"
                   placeholder="Cole a transcrição, importe uma gravação ou use a escuta ao vivo..."
                 />
-              </label>
+              </div>
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-[var(--cliente-card-text-soft)]">Notas do vendedor</span>
                 <CrmTextarea
                   value={form.notes}
+                  disabled={!canCapture || busy}
                   onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))}
-                  className="min-h-64"
+                  className="min-h-32 lg:min-h-48"
                   placeholder="Dores, objeccoes, combinados, valor falado, decisores, prazo..."
                 />
               </label>
             </div>
 
-            {form.appointmentId ? <label className="flex min-h-11 items-center gap-3 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
-              <input type="checkbox" checked={form.completeAppointment} onChange={event => setForm(current => ({...current, completeAppointment: event.target.checked}))} className="h-5 w-5" />
+            {context.canComplete && canCapture ? <label className="flex min-h-11 items-center gap-3 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
+              <input type="checkbox" checked={form.completeAppointment} disabled={busy}
+                onChange={event => setForm(current => ({...current, completeAppointment: event.target.checked}))} className="h-5 w-5" />
               Marcar o compromisso como realizado ao salvar
             </label> : null}
 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
               <div className="min-w-0">
-                <p className="text-sm font-bold text-[var(--cliente-card-text)]">{selectedLead?.nome || selectedAppointment?.leadName || "Lead ainda nao selecionado"}</p>
+                <p className="text-sm font-bold text-[var(--cliente-card-text)]">{context.leadId ? `Ficha de ${clientName}` : "Cliente ainda não selecionado"}</p>
                 <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-                  {selectedLead?.empresa || selectedAppointment?.leadCompany || "Escolha um lead para salvar o resumo no CRM."}
+                  {context.excluded ? "Selecione um compromisso disponível antes de salvar."
+                    : !context.leadId ? "Selecione um cliente na preparação. Um compromisso sem cliente pode ser registrado em separado."
+                    : listening ? "Encerre a escuta para incluir a transcrição na análise."
+                    : !hasMaterial ? "Inclua uma transcrição ou notas para gerar o resumo."
+                    : "O resumo e as sugestões de próximos passos ficam na ficha para revisão."}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {clean(form.meetingUrl || selectedAppointment?.meetingUrl) ? (
-                  <a
-                    href={form.meetingUrl || selectedAppointment?.meetingUrl || "#"}
-                    target="_blank"
-                    className="inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-white px-4 py-2.5 text-sm font-bold text-[var(--cliente-card-text)]"
-                  >
-                    <ArrowUpRight className="h-4 w-4" />
-                    Abrir chamada
-                  </a>
-                ) : null}
-                <CrmButton type="submit" tone="purple" disabled={!canOperate || saving || !([form.transcript, form.notes, liveTranscript, liveNotes].some((value) => value.trim()))}>
-                  {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
-                  Gerar analise
-                </CrmButton>
-              </div>
+              <CrmButton type="submit" tone="purple" disabled={!canSave} className="min-h-11">
+                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
+                {saving ? "Gerando resumo…" : "Gerar e salvar no CRM"}
+              </CrmButton>
             </div>
+            {saveError ? <div role="alert"><CrmNotice tone="red">{saveError}</CrmNotice></div> : null}
+            {saveMessage ? <div role="status"><CrmNotice tone="green">{saveMessage}</CrmNotice></div> : null}
           </form>
         </CrmPanel>
 
-        <div className="space-y-4">
+        <div id="resumo-reuniao" className="scroll-mt-24 space-y-4">
           <CrmPanel>
             <CrmSectionTitle
               eyebrow="Resultado"
               title="Resumo gerado"
-              description="O documento fica salvo no lead e aparece no historico comercial."
+              description="O documento fica salvo na ficha e aparece no histórico comercial."
               action={
-                activeSession?.summary ? (
+                visibleSession?.summary ? (
                   <CrmButton type="button" onClick={copyActiveSession}>
                     <Copy className="h-4 w-4" />
                     Copiar documento
@@ -746,41 +837,43 @@ function AssistedMeetingsWorkspace() {
                 ) : null
               }
             />
-            {activeSession?.summary ? (
+            {visibleSession?.summary ? (
               <div className="mt-4 space-y-4">
-                {activeSession.summary.analysisMode === "fallback" ? <CrmNotice tone="orange">A análise automática não está disponível neste registro. Revise as notas antes de qualificar o cliente ou definir o próximo passo.</CrmNotice> : null}
+                {visibleSession.dossierStatus === "pending" ? <CrmNotice tone="blue">Resumo salvo. A atualização do dossiê comercial está pendente.</CrmNotice> : null}
+                {visibleSession.summary.analysisMode === "fallback" ? <CrmNotice tone="orange">A análise automática não está disponível neste registro. Revise as notas antes de qualificar o cliente ou definir o próximo passo.</CrmNotice> : null}
                 <div className="flex flex-wrap gap-2">
-                  <CrmBadge tone={temperatureTone(activeSession.summary.qualification.temperature)}>
-                    {activeSession.summary.analysisMode === "fallback" ? "Qualificação não identificada" : activeSession.summary.qualification.temperature}
+                  <CrmBadge tone={temperatureTone(visibleSession.summary.qualification.temperature)}>
+                    {visibleSession.summary.analysisMode === "fallback" ? "Qualificação não identificada" : visibleSession.summary.qualification.temperature}
                   </CrmBadge>
-                  {activeSession.summary.analysisMode !== "fallback" ? <CrmBadge tone="purple">{activeSession.summary.qualification.confidence}% confiança</CrmBadge> : null}
-                  {activeSession.summary.qualification.recommendedStage ? <CrmBadge tone="blue">{activeSession.summary.qualification.recommendedStage}</CrmBadge> : null}
+                  {visibleSession.summary.analysisMode !== "fallback" ? <CrmBadge tone="purple">{visibleSession.summary.qualification.confidence}% confiança</CrmBadge> : null}
+                  {visibleSession.summary.qualification.recommendedStage ? <CrmBadge tone="blue">{visibleSession.summary.qualification.recommendedStage}</CrmBadge> : null}
                 </div>
-                <ResultBlock icon={FileText} title="Resumo executivo" text={activeSession.summary.executiveSummary} />
-                <ResultList icon={Sparkles} title="Proximos passos" items={activeSession.summary.nextSteps} />
-                <ResultList icon={MessageSquareText} title="Coaching do vendedor" items={activeSession.summary.sellerCoaching} />
-                <ResultBlock icon={ClipboardList} title="Follow-up sugerido" text={activeSession.summary.followUpMessage} />
+                <ResultBlock icon={FileText} title="Resumo executivo" text={visibleSession.summary.executiveSummary} />
+                <ResultList icon={Sparkles} title="Próximos passos" items={visibleSession.summary.nextSteps} />
+                <ResultList icon={MessageSquareText} title="Coaching do vendedor" items={visibleSession.summary.sellerCoaching} />
+                <ResultBlock icon={ClipboardList} title="Follow-up sugerido" text={visibleSession.summary.followUpMessage} />
               </div>
             ) : (
               <div className="mt-4">
-                <CrmEmpty title="Nenhuma analise selecionada" description="Gere a primeira reuniao assistida ou escolha uma do historico." />
+                <CrmEmpty title={loading ? "Buscando resumos…" : "Nenhum resumo para a seleção atual"} />
               </div>
             )}
           </CrmPanel>
 
           <CrmPanel>
-            <CrmSectionTitle eyebrow="Historico" title="Reunioes analisadas" />
+            <CrmSectionTitle title={form.appointmentId ? "Histórico deste compromisso" : "Reuniões analisadas"} />
             <div className="mt-4 space-y-2">
-              {sessions.map((session) => (
+              {matchingSessions.map((session) => (
                 <button
                   key={session.id}
                   type="button"
                   onClick={() => setActiveSession(session)}
                   className={`w-full rounded-[16px] border p-3 text-left transition ${
-                    activeSession?.id === session.id
+                    visibleSession?.id === session.id
                       ? "border-[var(--cliente-primary)] bg-[var(--cliente-primary-soft)]"
                       : "border-[var(--cliente-border)] bg-[var(--cliente-card)] hover:bg-[var(--cliente-panel-soft)]"
                   }`}
+                  aria-pressed={visibleSession?.id === session.id}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -793,7 +886,6 @@ function AssistedMeetingsWorkspace() {
                   </div>
                 </button>
               ))}
-              {!sessions.length ? <CrmEmpty title="Sem reunioes analisadas" description="Os resumos gerados vao aparecer aqui." /> : null}
             </div>
           </CrmPanel>
         </div>
@@ -806,17 +898,20 @@ function InternalMeetingBotPanel({
   tenantId,
   meetingUrl,
   language,
+  disabled,
   onTranscript,
 }: {
   tenantId: string;
   meetingUrl: string;
   language: string;
+  disabled: boolean;
   onTranscript: (transcript: string) => void;
 }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [session, setSession] = useState<MeetingBotSession | null>(null);
   const [busy, setBusy] = useState<"start" | "refresh" | "stop" | "finalize" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const active = useRef(false);
 
   const loadSessions = useCallback(async () => {
     if (!tenantId) return;
@@ -824,15 +919,18 @@ function InternalMeetingBotPanel({
     const payload = (await response.json().catch(() => ({}))) as { configured?: boolean; items?: MeetingBotSession[]; error?: string };
     if (!response.ok) throw new Error(payload.error || "Falha ao consultar a infraestrutura de reuniões.");
     setConfigured(Boolean(payload.configured));
-    setSession(payload.items?.[0] || null);
-  }, [tenantId]);
+    setSession(meetingUrl ? payload.items?.find((item) => item.meetingUrl === meetingUrl) || null : null);
+  }, [tenantId, meetingUrl]);
 
   useEffect(() => {
+    active.current = true;
     void loadSessions().catch((loadError) => setMessage(loadError instanceof Error ? loadError.message : "Falha ao consultar reuniões."));
+    return () => { active.current = false; };
   }, [loadSessions]);
 
   async function startBot() {
-    if (!meetingUrl.trim() || busy) {
+    if (disabled || busy) return;
+    if (!meetingUrl.trim()) {
       setMessage("Informe primeiro o link do Google Meet ou Zoom no formulário abaixo.");
       return;
     }
@@ -856,7 +954,7 @@ function InternalMeetingBotPanel({
   }
 
   async function refreshBot() {
-    if (!session?.id || busy) return;
+    if (!session?.id || busy || disabled) return;
     setBusy("refresh");
     setMessage(null);
     try {
@@ -872,7 +970,7 @@ function InternalMeetingBotPanel({
   }
 
   async function stopBot() {
-    if (!session?.id || busy) return;
+    if (!session?.id || busy || disabled) return;
     setBusy("stop");
     setMessage(null);
     try {
@@ -889,7 +987,7 @@ function InternalMeetingBotPanel({
   }
 
   async function finalizeBot() {
-    if (!session?.id || busy) return;
+    if (!session?.id || busy || disabled) return;
     setBusy("finalize");
     setMessage(null);
     try {
@@ -897,7 +995,7 @@ function InternalMeetingBotPanel({
       const payload = (await response.json().catch(() => ({}))) as { item?: MeetingBotSession; error?: string };
       if (!response.ok || !payload.item?.transcript) throw new Error(payload.error || "A transcrição ainda não está pronta.");
       setSession({ ...session, ...payload.item });
-      onTranscript(payload.item.transcript);
+      if (active.current) onTranscript(payload.item.transcript);
       setMessage("Gravação transcrita pela OpenAI e pronta para análise.");
     } catch (finalizeError) {
       setMessage(finalizeError instanceof Error ? finalizeError.message : "Falha ao processar a gravação.");
@@ -925,24 +1023,24 @@ function InternalMeetingBotPanel({
         </div>
         <div className="flex flex-wrap gap-2">
           {!running ? (
-            <CrmButton type="button" tone="purple" disabled={!configured || Boolean(busy)} onClick={() => void startBot()}>
+            <CrmButton type="button" tone="purple" disabled={!configured || Boolean(busy) || disabled} onClick={() => void startBot()}>
               {busy === "start" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
               Enviar bot
             </CrmButton>
           ) : (
-            <CrmButton type="button" tone="danger" disabled={Boolean(busy)} onClick={() => void stopBot()}>
+            <CrmButton type="button" tone="danger" disabled={Boolean(busy) || disabled} onClick={() => void stopBot()}>
               {busy === "stop" ? <Loader2 className="h-4 w-4 animate-spin" /> : <MicOff className="h-4 w-4" />}
               Encerrar captura
             </CrmButton>
           )}
           {session ? (
-            <CrmButton type="button" disabled={Boolean(busy)} onClick={() => void refreshBot()}>
+            <CrmButton type="button" disabled={Boolean(busy) || disabled} onClick={() => void refreshBot()}>
               {busy === "refresh" ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               Atualizar status
             </CrmButton>
           ) : null}
           {session && ["completed", "failed", "stopping"].includes(String(session.status || "")) ? (
-            <CrmButton type="button" tone="green" disabled={Boolean(busy)} onClick={() => void finalizeBot()}>
+            <CrmButton type="button" tone="green" disabled={Boolean(busy) || disabled} onClick={() => void finalizeBot()}>
               {busy === "finalize" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
               Processar gravação
             </CrmButton>
@@ -956,6 +1054,7 @@ function InternalMeetingBotPanel({
 
 function LiveMeetingRoom({
   listening,
+  disabled,
   speechSupported,
   interimTranscript,
   liveTranscript,
@@ -974,6 +1073,7 @@ function LiveMeetingRoom({
   onChangeMeetingUrl,
 }: {
   listening: boolean;
+  disabled: boolean;
   speechSupported: boolean;
   interimTranscript: string;
   liveTranscript: string;
@@ -992,24 +1092,27 @@ function LiveMeetingRoom({
   onChangeMeetingUrl: (value: string) => void;
 }) {
   const liveText = [liveTranscript, interimTranscript].filter(Boolean).join("\n");
-  const [activeRoomUrl, setActiveRoomUrl] = useState(meetingUrl);
+  const activeRoomUrl = validMeetingUrl(meetingUrl) || "";
+  const [embeddedRoom, setEmbeddedRoom] = useState<string | null>(null);
+  const [copyMessage, setCopyMessage] = useState("");
   const canEmbedRoom = /^https:\/\/meet\.jit\.si\/[A-Za-z0-9_-]+/i.test(activeRoomUrl);
   const roomReady = Boolean(activeRoomUrl);
-
-  useEffect(() => {
-    if (meetingUrl && meetingUrl !== activeRoomUrl) setActiveRoomUrl(meetingUrl);
-  }, [activeRoomUrl, meetingUrl]);
 
   function createMeetingRoom() {
     const slug = `cyprian-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const url = `https://meet.jit.si/${slug}`;
-    setActiveRoomUrl(url);
     onChangeMeetingUrl(url);
+    setCopyMessage("");
   }
 
   async function copyMeetingLink() {
     if (!activeRoomUrl) return;
-    await navigator.clipboard.writeText(activeRoomUrl);
+    try {
+      await navigator.clipboard.writeText(activeRoomUrl);
+      setCopyMessage("Convite copiado.");
+    } catch {
+      setCopyMessage("Não foi possível copiar. O endereço está no campo Link da chamada.");
+    }
   }
 
   return (
@@ -1024,12 +1127,12 @@ function LiveMeetingRoom({
                   <CrmBadge tone={listening ? "green" : "purple"}>{listening ? "IA escutando" : "copiloto disponivel"}</CrmBadge>
                 </div>
                 <h2 className="mt-3 text-2xl font-black tracking-normal text-[var(--cliente-card-text)]">
-                  {roomReady ? "Sua chamada de video esta pronta." : "Comece uma reuniao com IA em um clique."}
+                  {roomReady ? "Entrar na reunião" : "Sala de reunião"}
                 </h2>
                 <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--cliente-card-text-soft)]">
                   {roomReady
-                    ? "Entre na sala, envie o convite para o lead e ative a escuta para a Cyprian transcrever, orientar e gerar o resumo final."
-                    : "A Cyprian cria a sala, ajuda o vendedor durante a conversa e salva tudo no lead quando a reuniao terminar."}
+                    ? "Compartilhe o convite. Se for usar a transcrição, avise os participantes antes de ativar a escuta."
+                    : "Crie uma sala ou informe um link existente na preparação."}
                 </p>
                 {roomReady ? (
                   <div className="mt-4 flex min-w-0 items-center gap-2 rounded-[16px] border border-[var(--cliente-border)] bg-white/70 p-2">
@@ -1043,15 +1146,16 @@ function LiveMeetingRoom({
                   <a
                     href={activeRoomUrl}
                     target="_blank"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center justify-center gap-2 rounded-[16px] bg-[var(--cliente-primary)] px-4 py-3 text-sm font-black text-white shadow-[0_16px_28px_-24px_var(--cliente-accent-glow)] transition hover:-translate-y-0.5"
                   >
                     <Video className="h-4 w-4" />
-                    Entrar na chamada
+                    Abrir chamada em nova aba
                   </a>
                 ) : (
-                  <CrmButton type="button" tone="primary" className="w-full justify-center py-3" onClick={createMeetingRoom}>
+                  <CrmButton type="button" tone="primary" disabled={disabled || listening} className="w-full justify-center py-3" onClick={createMeetingRoom}>
                     <Video className="h-4 w-4" />
-                    Criar sala de video
+                    Criar sala de vídeo
                   </CrmButton>
                 )}
                 {roomReady ? (
@@ -1060,11 +1164,11 @@ function LiveMeetingRoom({
                     Copiar convite
                   </CrmButton>
                 ) : null}
-                <CrmButton type="button" tone={listening ? "danger" : "green"} className="w-full justify-center py-3" onClick={listening ? onStop : onStart}>
+                <CrmButton type="button" tone={listening ? "danger" : "green"} disabled={disabled && !listening} className="w-full justify-center py-3" onClick={listening ? onStop : onStart}>
                   {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                  {listening ? "Parar escuta da IA" : "Ouvir reuniao"}
+                  {listening ? "Parar escuta" : "Ativar escuta"}
                 </CrmButton>
-                <CrmButton type="button" tone="purple" className="w-full justify-center py-3" onClick={onCoach} disabled={coaching}>
+                <CrmButton type="button" tone="purple" className="w-full justify-center py-3" onClick={onCoach} disabled={disabled}>
                   {coaching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
                   Orientar agora
                 </CrmButton>
@@ -1072,77 +1176,23 @@ function LiveMeetingRoom({
             </div>
           </div>
 
-          <CrmSectionTitle
-            eyebrow="Sala assistida"
-            title="Chamada de video dentro da Cyprian"
-            description="Use o microfone para capturar a conversa, peça direcionamento para a IA e gere o resumo final no lead ao terminar."
-            action={
-              <div className="flex flex-wrap gap-2">
-                <CrmButton type="button" tone="primary" onClick={createMeetingRoom}>
-                  <Video className="h-4 w-4" />
-                  {activeRoomUrl ? "Criar nova sala" : "Criar sala agora"}
-                </CrmButton>
-                {activeRoomUrl ? (
-                  <a
-                    href={activeRoomUrl}
-                    target="_blank"
-                    className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 py-2.5 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
-                  >
-                    <ArrowUpRight className="h-4 w-4" />
-                    Entrar
-                  </a>
-                ) : null}
-                {activeRoomUrl ? (
-                  <CrmButton type="button" onClick={() => void copyMeetingLink()}>
-                    <LinkIcon className="h-4 w-4" />
-                    Copiar link
-                  </CrmButton>
-                ) : null}
-              </div>
-            }
-          />
-
-          <div className="mt-4 overflow-hidden rounded-[22px] border border-[var(--cliente-border)] bg-slate-950 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-slate-900 px-4 py-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="inline-flex h-10 w-10 items-center justify-center rounded-[14px] bg-blue-600 text-white">
-                  <Video className="h-5 w-5" />
-                </span>
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-black text-white">Sala de video da reuniao</p>
-                  <p className="truncate text-xs text-white/60">
-                    {activeRoomUrl ? "Entre por aqui e envie o link para o lead." : "Crie uma sala para iniciar a chamada sem sair da Cyprian."}
-                  </p>
-                </div>
-              </div>
-              {activeRoomUrl ? <CrmBadge tone="green">sala pronta</CrmBadge> : <CrmBadge tone="orange">aguardando</CrmBadge>}
-            </div>
-            {canEmbedRoom ? (
+          {copyMessage && <p role="status" className="mb-3 text-sm text-[var(--cliente-card-text-soft)]">{copyMessage}</p>}
+          {canEmbedRoom && (
+            <div className="space-y-3">
+              <CrmButton type="button" disabled={disabled} onClick={() => setEmbeddedRoom(embeddedRoom === activeRoomUrl ? null : activeRoomUrl)}>
+                {embeddedRoom === activeRoomUrl ? "Fechar vídeo na Cyprian" : "Abrir vídeo na Cyprian"}
+              </CrmButton>
+              {embeddedRoom === activeRoomUrl && (
               <iframe
-                title="Sala de video Cyprian"
-                src={`${activeRoomUrl}#config.prejoinPageEnabled=true&config.disableDeepLinking=true`}
+                title="Sala de vídeo Cyprian"
+                src={`${activeRoomUrl.split("#")[0]}#config.prejoinPageEnabled=true&config.disableDeepLinking=true`}
                 allow="camera; microphone; fullscreen; display-capture; clipboard-write"
                 allowFullScreen
-                className="h-[430px] w-full bg-slate-950 lg:h-[540px]"
+                className="h-[430px] w-full rounded-xl bg-slate-950 lg:h-[540px]"
               />
-            ) : (
-              <div className="flex min-h-[340px] flex-col items-center justify-center gap-4 px-6 py-10 text-center">
-                <span className="inline-flex h-16 w-16 items-center justify-center rounded-[22px] bg-blue-600 text-white">
-                  <Video className="h-7 w-7" />
-                </span>
-                <div>
-                  <p className="text-lg font-black text-white">Comece uma chamada</p>
-                  <p className="mt-2 max-w-md text-sm leading-6 text-white/60">
-                    Crie uma sala de video da Cyprian, envie o link para o lead e clique em Ouvir reuniao para ativar o copiloto.
-                  </p>
-                </div>
-                <CrmButton type="button" tone="primary" onClick={createMeetingRoom}>
-                  <Video className="h-4 w-4" />
-                  Criar sala agora
-                </CrmButton>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           <div className="mt-4 grid gap-3 md:grid-cols-3">
             <label className="space-y-1.5">
