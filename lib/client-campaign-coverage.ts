@@ -17,7 +17,18 @@ export function campaignRangeDates(range: CampaignRange | 14, now = new Date()) 
   return { from: new Date(now.getTime() - (range - 1) * 86_400_000).toISOString().slice(0, 10), to: now.toISOString().slice(0, 10) };
 }
 
-export function campaignCoverage(payload: CampaignAccountReport, dates: { from: string; to: string }) {
+export function sameCampaignAccount(provider: CampaignProvider, expected?: string, reported?: string) {
+  const expectedId = typeof expected === "string" ? expected.trim() : "";
+  const reportedId = typeof reported === "string" ? reported.trim() : "";
+  if (provider === "google-ads") {
+    const digits = expectedId.replaceAll("-", "");
+    return /^\d+$/.test(digits) && digits === reportedId.replaceAll("-", "");
+  }
+  const account = expectedId.replace(/^act_/i, "");
+  return Boolean(account && account === reportedId.replace(/^act_/i, ""));
+}
+
+export function campaignCoverage(payload: CampaignAccountReport, dates: { from: string; to: string }, provider: CampaignProvider) {
   const accountCount = payload.channels.length;
   const byCurrency = new Map<string, number>();
   const reportsByChannel = new Map<string, CampaignAccountReport["reports"][number]>();
@@ -28,11 +39,9 @@ export function campaignCoverage(payload: CampaignAccountReport, dates: { from: 
   let covered = 0;
   for (const account of payload.channels) {
     const report = reportsByChannel.get(account.id)?.report;
-    const accountId = typeof account.accountId === "string" ? account.accountId.trim().replace(/^act_/i, "") : "";
-    const reportAccount = typeof report?.accountId === "string" ? report.accountId.trim().replace(/^act_/i, "") : "";
     const currency = typeof report?.currency === "string" ? report.currency.toUpperCase() : "";
     const spend = report?.totals?.spend;
-    if (!account.ready || !report || report.from !== dates.from || report.to !== dates.to || !accountId || accountId !== reportAccount
+    if (!account.ready || !report || report.from !== dates.from || report.to !== dates.to || !sameCampaignAccount(provider, account.accountId, report.accountId)
       || !currency || !/^[A-Z]{3}$/.test(currency) || typeof spend !== "number" || !Number.isFinite(spend) || spend < 0) continue;
     covered += 1;
     byCurrency.set(currency, (byCurrency.get(currency) || 0) + spend);

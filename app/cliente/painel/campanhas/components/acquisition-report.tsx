@@ -66,7 +66,7 @@ export function AcquisitionReport({ tenantId, canRead, canManage, days, onDays, 
   const campaignRows = activeMetrics?.commercialAttribution?.byCampaign || [];
   const providers = campaignProviders.map(({ id, label }) => {
     const report = reports[id];
-    const coverage = report?.data ? campaignCoverage(report.data, dates) : null;
+    const coverage = report?.data ? campaignCoverage(report.data, dates, id) : null;
     return { id, label, coverage, report, attributed: attribution.filter(row => acquisitionProvider(row.label) === id) };
   });
   const trackedOtherSources = attribution.filter(row => !acquisitionProvider(row.label));

@@ -24,7 +24,7 @@ test("coverage requires the same account, dates and a stated currency", () => {
       { channelId: "d", report: { accountId: "4", currency: "BRL", ...dates, totals: { spend: 100 } } },
       { channelId: "e", report: { accountId: "5", ...dates, totals: { spend: 90 } } },
     ],
-  }, dates);
+  }, dates, "meta-ads");
   assert.deepEqual(result, { accountCount: 5, accountsReady: 4, covered: 2, investment: [{ currency: "BRL", amount: 250 }, { currency: "USD", amount: 16.25 }] });
 });
 
@@ -32,6 +32,15 @@ test("zero with evidence is available and a saved report from a different period
   const input = { channels: [{ id: "a", accountId: "1", ready: true }], reports: [
     { channelId: "a", report: { accountId: "1", currency: "BRL", ...dates, totals: { spend: 0 } } },
   ] };
-  assert.equal(campaignCoverage(input, dates).investment[0]?.amount, 0);
-  assert.equal(campaignCoverage(input, { ...dates, to: "2026-12-05" }).covered, 0);
+  assert.equal(campaignCoverage(input, dates, "meta-ads").investment[0]?.amount, 0);
+  assert.equal(campaignCoverage(input, { ...dates, to: "2026-12-05" }, "meta-ads").covered, 0);
+});
+
+test("Google reports use the numeric account even when the connection shows dashes", () => {
+  const input = { channels: [{ id: "a", accountId: "123-456-7890", ready: true }], reports: [
+    { channelId: "a", report: { accountId: "1234567890", currency: "BRL", ...dates, totals: { spend: 70 } } },
+  ] };
+  assert.deepEqual(campaignCoverage(input, dates, "google-ads").investment, [{ currency: "BRL", amount: 70 }]);
+  input.reports[0].report.accountId = "5234567890";
+  assert.equal(campaignCoverage(input, dates, "google-ads").covered, 0);
 });
