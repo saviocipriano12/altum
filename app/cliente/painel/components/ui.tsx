@@ -536,6 +536,7 @@ export function ClientTabs({
           <button
             key={item.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(item.value)}
             className={`min-h-7 max-sm:min-h-9 rounded-[6px] px-2.5 py-1 text-xs font-medium ${
               active

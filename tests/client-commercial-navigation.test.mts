@@ -2,6 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn } from "../lib/client-commercial-navigation.ts";
 
+test("the agenda return restores its selected calendar date and ignores invalid preferences", () => {
+  const leadId = "lead-a";
+  const tenantId = "workspace-a";
+  const returnTo = commercialHref("agenda", { tenantId, leadId, calendar: "week", date: "2026-12-04", view: "returns" });
+  const params = new URL(commercialHref("inbox", { tenantId, leadId, returnTo }), "https://cyprian.invalid").searchParams;
+  const restored = new URL(commercialReturn(params, tenantId, leadId)!.href, "https://cyprian.invalid").searchParams;
+  assert.equal(restored.get("calendar"), "week");
+  assert.equal(restored.get("date"), "2026-12-04");
+  assert.equal(restored.get("view"), "returns");
+
+  params.set("returnTo", "/cliente/painel/agenda?calendar=other&date=2026-12-99");
+  assert.equal(commercialReturn(params, tenantId, leadId)?.href, "/cliente/painel/agenda?tenantId=workspace-a");
+});
+
 const tenantId = "workspace-1";
 const leadId = "lead-1";
 const query = (href: string) => new URL(href, "https://cyprian.invalid").searchParams;

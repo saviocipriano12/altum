@@ -15,11 +15,14 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Video,
   XCircle,
 } from "lucide-react";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
+import { type AgendaCalendarMode, agendaCalendarMode, agendaDateKey, agendaEventsByDay, agendaWeekDays, parseAgendaDate } from "@/lib/agenda-calendar";
+import { AgendaCalendar, useDefaultAgendaMode } from "./agenda-calendar";
 import { AppointmentTimeDialog, canRescheduleAppointment } from "../components/appointment-time-dialog";
 import { FollowUpRescheduleDrawer } from "../components/follow-up-reschedule-drawer";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
@@ -28,14 +31,14 @@ import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
-import { formatLocalCalendarTime } from "@/lib/local-calendar-time";
+import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   ClientActionButton,
+  ClientEmptyState,
   ClientTabs,
   PageHeader,
   PanelCard,
-  StatStrip,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import {
@@ -86,8 +89,6 @@ type FollowUpTask = {
   version?: number;
   expectedRevision?: string;
   dueAt?: unknown;
-  overdue?: boolean;
-  dueToday?: boolean;
   lead?: {
     id: string;
     nome: string;
@@ -116,14 +117,16 @@ type UnifiedItem =
   | {
       kind: "appointment";
       id: string;
-      sortMs: number;
+      start: number | null;
+      end?: number;
       bucket: "overdue" | "today" | "upcoming" | "done";
       raw: AppointmentItem;
     }
   | {
       kind: "task";
       id: string;
-      sortMs: number;
+      start: number | null;
+      end?: never;
       bucket: "overdue" | "today" | "upcoming" | "done";
       raw: FollowUpTask;
     };
@@ -135,30 +138,26 @@ const typeOptions = [
   { value: "visita", label: "Visita presencial" },
 ];
 
-function makeDefaultStart(hoursFromNow = 1) {
-  const date = new Date();
-  date.setMinutes(date.getMinutes() + hoursFromNow * 60);
-  date.setSeconds(0, 0);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
+function makeDefaultStart(hoursFromNow = 1, day?: Date) {
+  const now = new Date();
+  const usualTime = new Date(now.getTime() + (day ? 1 : hoursFromNow) * 60 * 60_000);
+  if (!day) return localDateTimeInput(usualTime);
+  const key = agendaDateKey(day);
+  if (key !== agendaDateKey(now)) return `${key}T10:00`;
+  return agendaDateKey(usualTime) === key ? localDateTimeInput(usualTime) : `${key}T23:59`;
 }
 
 function isOpenAppointment(item: AppointmentItem) {
   return item.status !== "completed" && item.status !== "canceled" && item.status !== "no_show";
 }
 
-function classifyDateBucket(date: Date | null, isCompleted: boolean): "overdue" | "today" | "upcoming" | "done" {
+function classifyDateBucket(date: Date | null, isCompleted: boolean, now: Date): UnifiedItem["bucket"] {
   if (isCompleted) return "done";
   if (!date) return "upcoming";
-  const now = new Date();
-  if (date.getTime() < now.getTime() && date.toDateString() !== now.toDateString()) {
-    return "overdue";
-  }
   if (date.getTime() < now.getTime()) {
     return "overdue";
   }
-  if (date.toDateString() === now.toDateString()) {
+  if (agendaDateKey(date) === agendaDateKey(now)) {
     return "today";
   }
   return "upcoming";
@@ -193,6 +192,13 @@ function UnifiedAgendaWorkspace() {
   const leadIdFromQuery = commercialRecordId(searchParams.get("leadId")) || "";
   const appointmentIdFromQuery = commercialRecordId(searchParams.get("appointmentId")) || "";
   const requestedCreation = searchParams.get("create");
+  const explicitCalendar = agendaCalendarMode(searchParams.get("calendar"));
+  const defaultCalendar = useDefaultAgendaMode();
+  const calendarMode = explicitCalendar ?? defaultCalendar;
+  const [now, setNow] = useState(() => new Date());
+  const todayKey = agendaDateKey(now);
+  const selectedKey = searchParams.get("date");
+  const selectedDate = useMemo(() => parseAgendaDate(selectedKey) ?? new Date(`${todayKey}T12:00:00`), [selectedKey, todayKey]);
   const initialKind =
     searchParams.get("view") === "appointments"
       ? "appointments"
@@ -217,19 +223,24 @@ function UnifiedAgendaWorkspace() {
         leadId,
         appointmentId: leadId === leadIdFromQuery ? appointmentIdFromQuery : null,
         view: kindFilter === "appointments" ? "appointments" : kindFilter === "tasks" ? "returns" : undefined,
+        calendar: appointmentIdFromQuery ? undefined : calendarMode,
+        date: appointmentIdFromQuery ? undefined : agendaDateKey(selectedDate),
       }),
     });
   }
 
   const [kindFilter, setKindFilter] = useState<"all" | "appointments" | "tasks">(initialKind);
   const [statusFilter, setStatusFilter] = useState<"open" | "done">("open");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
+  const activeFilters = Number(kindFilter !== "all") + Number(statusFilter !== "open") + Number(!!search.trim());
 
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [tasks, setTasks] = useState<FollowUpTask[]>([]);
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [coverage, setCoverage] = useState({ appointments: false, tasks: false });
   const [busyId, setBusyId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -252,7 +263,7 @@ function UnifiedAgendaWorkspace() {
     leadId: leadIdFromQuery,
     title: "",
     type: "reuniao",
-    startAt: makeDefaultStart(1),
+    startAt: makeDefaultStart(1, parseAgendaDate(selectedKey) ?? undefined),
     location: "",
     meetingUrl: "",
     notes: "",
@@ -261,7 +272,7 @@ function UnifiedAgendaWorkspace() {
   const [taskForm, setTaskForm] = useState<TaskForm>({
     leadId: leadIdFromQuery,
     title: "",
-    dueAt: makeDefaultStart(24),
+    dueAt: makeDefaultStart(24, parseAgendaDate(selectedKey) ?? undefined),
   });
 
   const requests = useRef(new CrmDetailRequests());
@@ -269,6 +280,16 @@ function UnifiedAgendaWorkspace() {
   const writeLock = useRef(false);
   const creationAttempts = useRef<Partial<Record<"appointment" | "task" | "quick", { fingerprint: string; id: string }>>>({});
   const scope = crmDetailScope(tenant?.tenantId, tenant?.userId, leadIdFromQuery || null);
+
+  useEffect(() => {
+    const updateTime = () => setNow(new Date());
+    const timer = window.setInterval(updateTime, 60_000);
+    document.addEventListener("visibilitychange", updateTime);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", updateTime);
+    };
+  }, []);
 
   useEffect(() => {
     if (!canOperate || !leadIdFromQuery || appointmentIdFromQuery) return;
@@ -281,6 +302,37 @@ function UnifiedAgendaWorkspace() {
     clearCommercialCreation("agenda", leadIdFromQuery);
     setDrawerMode(null);
     setDrawerError(null);
+  }
+
+  function changeCalendar(mode: AgendaCalendarMode, date: Date, replace = false) {
+    const url = new URL(window.location.href);
+    const key = agendaDateKey(date);
+    if (url.searchParams.get("calendar") === mode && url.searchParams.get("date") === key) return;
+    url.searchParams.set("calendar", mode);
+    url.searchParams.set("date", key);
+    if (replace) window.history.replaceState(null, "", url);
+    else window.history.pushState(null, "", url);
+  }
+
+  function revealSavedDate(date: Date | null) {
+    if (appointmentIdFromQuery || calendarMode === "list") return;
+    if (!date) changeCalendar("list", selectedDate, true);
+    else if (agendaDateKey(date) !== agendaDateKey(selectedDate)) changeCalendar(calendarMode, date, true);
+  }
+
+  function openCreation(mode: "appointment" | "task") {
+    const day = calendarMode !== "list" && !appointmentIdFromQuery ? selectedDate : undefined;
+    if (mode === "appointment") {
+      setAppointmentForm((form) => form.title || creationAttempts.current.appointment ? form : {
+        ...form, startAt: makeDefaultStart(1, day),
+      });
+    } else {
+      setTaskForm((form) => form.title || creationAttempts.current.task ? form : {
+        ...form, dueAt: makeDefaultStart(24, day),
+      });
+    }
+    setDrawerError(null);
+    setDrawerMode(mode);
   }
 
   function attemptId(kind: "appointment" | "task" | "quick", values: unknown) {
@@ -336,10 +388,13 @@ function UnifiedAgendaWorkspace() {
       if (!current()) return;
 
       const unavailable = [];
-      if (aptResult.status === "fulfilled" && aptResult.value.response.ok) setAppointments(aptResult.value.payload.items || []);
+      const appointmentsLoaded = aptResult.status === "fulfilled" && aptResult.value.response.ok;
+      const tasksLoaded = followResult.status === "fulfilled" && followResult.value.response.ok;
+      if (appointmentsLoaded) setAppointments(aptResult.value.payload.items || []);
       else unavailable.push("compromissos");
-      if (followResult.status === "fulfilled" && followResult.value.response.ok) setTasks(followResult.value.payload.items || []);
-      else unavailable.push("retornos");
+      if (tasksLoaded) setTasks(followResult.value.payload.items || []);
+      else if (!appointmentIdFromQuery) unavailable.push("retornos");
+      setCoverage({ appointments: appointmentsLoaded, tasks: tasksLoaded });
       if (leadResult.status === "fulfilled" && leadResult.value.response.ok) {
         const { lead, items } = leadResult.value.payload;
         setLeads(lead ? [lead] : items || []);
@@ -349,7 +404,10 @@ function UnifiedAgendaWorkspace() {
       }
       if (unavailable.length) setError(`Não foi possível atualizar: ${unavailable.join(", ")}. Use Atualizar para tentar de novo.`);
     } catch (err) {
-      if (current()) setError(err instanceof Error ? err.message : "Falha ao carregar a agenda.");
+      if (current()) {
+        setCoverage({ appointments: false, tasks: false });
+        setError(err instanceof Error ? err.message : "Falha ao carregar a agenda.");
+      }
     } finally {
       if (current()) setLoading(false);
       requests.current.finish(ticket);
@@ -385,8 +443,9 @@ function UnifiedAgendaWorkspace() {
         result.push({
           kind: "appointment",
           id: `apt:${apt.id}`,
-          sortMs: date?.getTime() || Number.MAX_SAFE_INTEGER,
-          bucket: classifyDateBucket(date, !open),
+          start: date?.getTime() ?? null,
+          end: toCrmDate(apt.endAt)?.getTime(),
+          bucket: classifyDateBucket(date, !open, now),
           raw: apt,
         });
       }
@@ -405,46 +464,41 @@ function UnifiedAgendaWorkspace() {
         }
 
         const date = toCrmDate(task.dueAt);
-        const bucket = isDone
-          ? "done"
-          : task.overdue
-            ? "overdue"
-            : task.dueToday
-              ? "today"
-              : classifyDateBucket(date, false);
-
         result.push({
           kind: "task",
           id: `task:${task.id}`,
-          sortMs: date?.getTime() || Number.MAX_SAFE_INTEGER - 1000,
-          bucket,
+          start: date?.getTime() ?? null,
+          bucket: classifyDateBucket(date, isDone, now),
           raw: task,
         });
       }
     }
 
-    return result.sort((a, b) => a.sortMs - b.sortMs);
-  }, [appointments, tasks, kindFilter, statusFilter, deferredSearch, leadIdFromQuery, appointmentIdFromQuery]);
+    return result.sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity));
+  }, [appointments, tasks, kindFilter, statusFilter, deferredSearch, leadIdFromQuery, appointmentIdFromQuery, now]);
 
   const grouped = useMemo(() => {
     const overdue = unifiedItems.filter((i) => i.bucket === "overdue");
     const today = unifiedItems.filter((i) => i.bucket === "today");
-    const upcoming = unifiedItems.filter((i) => i.bucket === "upcoming");
-    const done = unifiedItems.filter((i) => i.bucket === "done");
-    return { overdue, today, upcoming, done };
+    const upcoming = unifiedItems.filter((i) => i.bucket === "upcoming" && i.start !== null);
+    const done = unifiedItems.filter((i) => i.bucket === "done" && i.start !== null);
+    const undated = unifiedItems.filter((i) => i.start === null);
+    return { overdue, today, upcoming, done, undated };
   }, [unifiedItems]);
 
-  const openAppointments = appointments.filter(isOpenAppointment);
-  const openTasks = tasks.filter((t) => t.status !== "done");
-  const totalToday =
-    openAppointments.filter((a) => toCrmDate(a.startAt)?.toDateString() === new Date().toDateString()).length +
-    openTasks.filter((t) => t.dueToday).length;
-  const totalOverdue =
-    openAppointments.filter((a) => {
-      const d = toCrmDate(a.startAt);
-      return Boolean(d && d.getTime() < Date.now());
-    }).length + openTasks.filter((t) => t.overdue).length;
-  const aiDraftCount = appointments.filter((a) => a.status === "draft").length;
+  const week = useMemo(() => calendarMode === "week" ? agendaWeekDays(selectedDate) : [], [calendarMode, selectedDate]);
+  const itemsByDay = useMemo(() => {
+    if (appointmentIdFromQuery || calendarMode === "list") return null;
+    return agendaEventsByDay(week.length ? week : [selectedDate], unifiedItems, (item) =>
+      item.start === null ? null : { start: item.start, end: item.end },
+    );
+  }, [appointmentIdFromQuery, calendarMode, selectedDate, unifiedItems, week]);
+  const selectedItems = itemsByDay?.get(agendaDateKey(selectedDate)) ?? [];
+  const missingResults = appointmentIdFromQuery
+    ? !coverage.appointments
+    : (kindFilter !== "tasks" && !coverage.appointments) || (kindFilter !== "appointments" && !coverage.tasks);
+  const inDateView = !appointmentIdFromQuery && calendarMode !== "list";
+  const hasResults = inDateView ? selectedItems.length > 0 : unifiedItems.length > 0;
 
   async function saveAppointmentStatus(item: AppointmentItem, nextStatus: string) {
     if (!tenant?.tenantId || !canOperate || writeLock.current) return;
@@ -556,6 +610,10 @@ function UnifiedAgendaWorkspace() {
       if (!active.current) return;
       delete creationAttempts.current.quick;
       setCompletedFollowUpPrompt(null);
+      setKindFilter("tasks");
+      setStatusFilter("open");
+      setSearch("");
+      revealSavedDate(due);
       setNotice(`Próximo retorno agendado com ${leadName}.`);
       await loadAgenda();
     } catch {
@@ -569,6 +627,11 @@ function UnifiedAgendaWorkspace() {
   async function createAppointment(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate || writeLock.current || (appointmentForm.leadId && !leads.some((item) => item.id === appointmentForm.leadId))) return;
+    const startAt = parseLocalDateTime(appointmentForm.startAt);
+    if (!startAt) {
+      setDrawerError("Escolha uma data e hora válidas no fuso do aparelho.");
+      return;
+    }
     writeLock.current = true;
     setSaving(true);
     setDrawerError(null);
@@ -579,7 +642,7 @@ function UnifiedAgendaWorkspace() {
         title: appointmentForm.title.trim(),
         type: appointmentForm.type,
         status: "scheduled",
-        startAt: new Date(appointmentForm.startAt).toISOString(),
+        startAt: startAt.toISOString(),
         endAt: null,
         location: appointmentForm.location || null,
         meetingUrl: appointmentForm.meetingUrl || null,
@@ -611,6 +674,7 @@ function UnifiedAgendaWorkspace() {
       setKindFilter("appointments");
       setStatusFilter("open");
       setSearch("");
+      revealSavedDate(startAt);
       setNotice("Reunião adicionada à agenda.");
       await loadAgenda();
     } catch {
@@ -624,6 +688,11 @@ function UnifiedAgendaWorkspace() {
   async function createTask(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate || writeLock.current || !taskForm.leadId || !leads.some((item) => item.id === taskForm.leadId)) return;
+    const dueAt = parseLocalDateTime(taskForm.dueAt);
+    if (taskForm.dueAt && !dueAt) {
+      setDrawerError("Escolha uma data e hora válidas no fuso do aparelho.");
+      return;
+    }
     writeLock.current = true;
     setSaving(true);
     setDrawerError(null);
@@ -631,7 +700,7 @@ function UnifiedAgendaWorkspace() {
     try {
       const values = {
         title: taskForm.title.trim(),
-        dueAt: taskForm.dueAt ? new Date(taskForm.dueAt).toISOString() : undefined,
+        dueAt: dueAt?.toISOString(),
         priority: "medium",
         type: "follow_up",
       };
@@ -656,6 +725,7 @@ function UnifiedAgendaWorkspace() {
       setKindFilter("tasks");
       setStatusFilter("open");
       setSearch("");
+      revealSavedDate(dueAt);
       setNotice("Retorno agendado.");
       await loadAgenda();
     } catch {
@@ -665,6 +735,18 @@ function UnifiedAgendaWorkspace() {
       setSaving(false);
     }
   }
+
+  const rowActions = {
+    busyId,
+    canOperate,
+    hasAssistedMeetings,
+    onAppointmentAction: saveAppointmentStatus,
+    onEditAppointmentTime: setEditingAppointmentTime,
+    onToggleTask: toggleTaskStatus,
+    onPostponeTask: setPostponingTask,
+    onOpenPostSale: canOpenPostSale ? openPostSaleConversation : undefined,
+    recordHref,
+  };
 
   return (
     <CrmWorkspace>
@@ -676,6 +758,7 @@ function UnifiedAgendaWorkspace() {
           onDismiss={(refresh) => { setEditingAppointmentTime(null); if (refresh) void loadAgenda(); }}
           onConfirm={(startAt, wasDraft) => {
             setEditingAppointmentTime(null);
+            revealSavedDate(startAt);
             setNotice(`Compromisso ${wasDraft ? "agendado" : "reagendado"} para ${formatLocalCalendarTime(startAt)}.`);
             void loadAgenda();
           }}
@@ -685,36 +768,36 @@ function UnifiedAgendaWorkspace() {
       <div data-v4-clean className="space-y-4">
         <PageHeader
           title="Agenda Comercial"
-          subtitle="Reuniões e retornos prometidos em uma única linha do tempo."
+          subtitle="Consulte reuniões e retornos e organize o próximo passo com cada cliente."
           actions={
             <>
               {backLink && <Link href={backLink.href} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-semibold">
                 <ArrowLeft className="size-4" aria-hidden="true" /> {backLink.label}
               </Link>}
-              <ClientActionButton type="button" tone="secondary" onClick={() => void loadAgenda()}>
-                {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                Atualizar
-              </ClientActionButton>
               {canOperate ? (
                 <>
                   <ClientActionButton
                     type="button"
-                    tone="secondary"
-                    onClick={() => { setDrawerError(null); setDrawerMode("task"); }}
-                  >
-                    <Clock3 className="h-3.5 w-3.5" />
-                    Novo retorno
-                  </ClientActionButton>
-                  <ClientActionButton
-                    type="button"
                     tone="primary"
-                    onClick={() => { setDrawerError(null); setDrawerMode("appointment"); }}
+                    onClick={() => openCreation("appointment")}
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Agendar reunião
                   </ClientActionButton>
+                  <ClientActionButton
+                    type="button"
+                    tone="secondary"
+                    onClick={() => openCreation("task")}
+                  >
+                    <Clock3 className="h-3.5 w-3.5" />
+                    Novo retorno
+                  </ClientActionButton>
                 </>
               ) : null}
+              <ClientActionButton type="button" tone="secondary" aria-label="Atualizar" disabled={loading} onClick={() => void loadAgenda()}>
+                {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
+                <span className="hidden sm:inline">Atualizar</span>
+              </ClientActionButton>
             </>
           }
         />
@@ -781,87 +864,83 @@ function UnifiedAgendaWorkspace() {
         {appointmentIdFromQuery ? (
           <CrmNotice tone="blue">
             Mostrando o compromisso da conversa.{" "}
-            <Link href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: leadIdFromQuery, view: "appointments", returnTo: backLink?.href })} className="font-semibold underline">
+            <Link href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: leadIdFromQuery, view: "appointments", calendar: "list", returnTo: backLink?.href })} className="font-semibold underline">
               Ver outros compromissos
             </Link>
           </CrmNotice>
         ) : leadIdFromQuery ? (
           <CrmNotice tone="blue">
             {leads[0]?.nome ? `Agenda de ${leads[0].nome}.` : "Agenda da oportunidade selecionada."}{" "}
-            <Link href={commercialHref("agenda", { tenantId: tenant?.tenantId })} className="font-semibold underline">
+            <Link href={commercialHref("agenda", { tenantId: tenant?.tenantId, calendar: calendarMode, date: agendaDateKey(selectedDate) })} className="font-semibold underline">
               Mostrar toda a agenda
             </Link>
           </CrmNotice>
         ) : null}
 
-        {/* Unified KPI Strip */}
-        <StatStrip
-          items={[
-            {
-              label: "Para hoje",
-              value: String(totalToday),
-              detail: "Reuniões + retornos do dia",
-              tone: "info",
-            },
-            {
-              label: "Atrasados",
-              value: String(totalOverdue),
-              detail: totalOverdue ? "Precisam de ação imediata" : "Nenhum atraso",
-              badge: totalOverdue ? "Urgente" : undefined,
-              tone: totalOverdue ? "danger" : "success",
-            },
-            {
-              label: "Reuniões abertas",
-              value: String(openAppointments.length),
-              detail: aiDraftCount ? `${aiDraftCount} sugerida(s) pela IA` : "Agenda sincronizada",
-              badge: aiDraftCount ? `${aiDraftCount} IA` : undefined,
-              tone: aiDraftCount ? "ai" : "neutral",
-            },
-            {
-              label: "Retornos pendentes",
-              value: String(openTasks.length),
-              detail: "Follow-ups de vendas e propostas",
-            },
-          ]}
-        />
+        {!appointmentIdFromQuery ? (
+          <AgendaCalendar
+            mode={calendarMode}
+            date={selectedDate}
+            today={now}
+            week={week}
+            count={(day) => loading || missingResults ? null : itemsByDay?.get(agendaDateKey(day))?.length ?? 0}
+            pending={loading || missingResults || statusFilter !== "open" ? null : {
+              overdue: grouped.overdue.length, undated: grouped.undated.length,
+            }}
+            onChange={changeCalendar}
+          />
+        ) : null}
 
-        {/* Single-Row Filter Bar */}
-        {!appointmentIdFromQuery ? <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 shadow-[var(--cliente-shadow-soft)]">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px] flex-1 sm:max-w-[280px]">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cliente-text-soft)]" />
-              <CrmInput
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Buscar cliente, assunto ou responsável..."
-                className="w-full pl-8"
+        {!appointmentIdFromQuery ? (
+          <div>
+            <ClientActionButton
+              type="button"
+              tone="secondary"
+              className="sm:hidden"
+              aria-expanded={filtersOpen}
+              aria-controls="agenda-filtros"
+              onClick={() => setFiltersOpen((open) => !open)}
+            >
+              <SlidersHorizontal className="size-4" aria-hidden="true" />
+              {activeFilters ? `Filtros (${activeFilters})` : "Filtros"}
+            </ClientActionButton>
+            <div id="agenda-filtros" className={`flex-wrap items-center gap-2.5 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 sm:flex ${filtersOpen ? "mt-2 flex sm:mt-0" : "hidden"}`}>
+              <div className="relative w-full sm:min-w-[220px] sm:max-w-[280px] sm:flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cliente-text-soft)]" />
+                <CrmInput
+                  aria-label="Buscar na agenda"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Cliente, assunto ou responsável"
+                  className="w-full pl-8"
+                />
+              </div>
+              <ClientTabs
+                className="max-sm:[&_button]:min-h-11"
+                value={kindFilter}
+                onChange={(value) => setKindFilter(value as "all" | "appointments" | "tasks")}
+                items={[
+                  { value: "all", label: "Tudo" },
+                  { value: "appointments", label: "Reuniões" },
+                  { value: "tasks", label: "Retornos" },
+                ]}
+              />
+              <ClientTabs
+                className="max-sm:[&_button]:min-h-11"
+                value={statusFilter}
+                onChange={(value) => setStatusFilter(value as "open" | "done")}
+                items={[
+                  { value: "open", label: "Em aberto" },
+                  { value: "done", label: "Concluídos" },
+                ]}
               />
             </div>
-
-            <ClientTabs
-              value={kindFilter}
-              onChange={(value) => setKindFilter(value as "all" | "appointments" | "tasks")}
-              items={[
-                { value: "all", label: "Tudo" },
-                { value: "appointments", label: `Reuniões (${openAppointments.length})` },
-                { value: "tasks", label: `Retornos (${openTasks.length})` },
-              ]}
-            />
           </div>
+        ) : null}
 
-          <ClientTabs
-            value={statusFilter}
-            onChange={(value) => setStatusFilter(value as "open" | "done")}
-            items={[
-              { value: "open", label: "Em aberto" },
-              { value: "done", label: "Concluídos" },
-            ]}
-          />
-        </div> : null}
-
-        {/* Chronological Timeline Sections */}
         {loading ? (
-          <div className="space-y-2.5">
+          <div className="space-y-2.5" role="status">
+            <p className="sr-only">Carregando agenda</p>
             {[1, 2, 3, 4].map((i) => (
               <div
                 key={i}
@@ -869,86 +948,45 @@ function UnifiedAgendaWorkspace() {
               />
             ))}
           </div>
-        ) : unifiedItems.length === 0 ? (
-          <CrmEmpty
-            title={appointmentIdFromQuery ? "Compromisso indisponível" : "Nenhum compromisso ou retorno neste filtro"}
-            description={appointmentIdFromQuery ? "Confira os compromissos disponíveis na Agenda do cliente." : "Quando você ou a IA agendarem reuniões e retornos, eles aparecem organizados aqui por horário."}
+        ) : !hasResults && missingResults ? (
+          <CrmEmpty title="Agenda parcialmente carregada" description="Use Atualizar para conferir os itens que faltam." />
+        ) : !hasResults ? (
+          <ClientEmptyState
+            title={appointmentIdFromQuery ? "Compromisso indisponível" : inDateView ? "Nenhum item nesta data" : "Nenhum item nesta lista"}
+            description={appointmentIdFromQuery
+              ? "Confira os compromissos disponíveis na Agenda do cliente."
+              : search || kindFilter !== "all" || statusFilter === "done"
+                ? "Ajuste os filtros para ver outros itens."
+                : inDateView ? "Escolha outra data ou consulte a lista completa." : undefined}
+            action={inDateView && search.trim() ? (
+              <ClientActionButton type="button" tone="secondary" onClick={() => changeCalendar("list", selectedDate)}>
+                Buscar na lista completa
+              </ClientActionButton>
+            ) : undefined}
           />
         ) : (
           <div className="space-y-4">
             {appointmentIdFromQuery ? (
               <AgendaBucketSection
+                {...rowActions}
                 title="Compromisso da conversa"
                 tone="neutral"
                 items={unifiedItems}
-                busyId={busyId}
-                canOperate={canOperate}
-                hasAssistedMeetings={hasAssistedMeetings}
-                onAppointmentAction={saveAppointmentStatus}
-                onEditAppointmentTime={setEditingAppointmentTime}
-                onToggleTask={toggleTaskStatus}
-                onPostponeTask={setPostponingTask}
-                recordHref={recordHref}
               />
+            ) : inDateView ? (
+              <AgendaBucketSection {...rowActions} title="Atividades do dia" tone="info" items={selectedItems} />
             ) : statusFilter === "open" ? (
               <>
-                <AgendaBucketSection
-                  title="Atrasados"
-                  tone="danger"
-                  items={grouped.overdue}
-                  busyId={busyId}
-                  canOperate={canOperate}
-                  hasAssistedMeetings={hasAssistedMeetings}
-                  onAppointmentAction={saveAppointmentStatus}
-                  onEditAppointmentTime={setEditingAppointmentTime}
-                  onToggleTask={toggleTaskStatus}
-                  onPostponeTask={setPostponingTask}
-                  recordHref={recordHref}
-                  onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
-                />
-                <AgendaBucketSection
-                  title="Hoje"
-                  tone="info"
-                  items={grouped.today}
-                  busyId={busyId}
-                  canOperate={canOperate}
-                  hasAssistedMeetings={hasAssistedMeetings}
-                  onAppointmentAction={saveAppointmentStatus}
-                  onEditAppointmentTime={setEditingAppointmentTime}
-                  onToggleTask={toggleTaskStatus}
-                  onPostponeTask={setPostponingTask}
-                  recordHref={recordHref}
-                  onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
-                />
-                <AgendaBucketSection
-                  title="Próximos dias"
-                  tone="neutral"
-                  items={grouped.upcoming}
-                  busyId={busyId}
-                  canOperate={canOperate}
-                  hasAssistedMeetings={hasAssistedMeetings}
-                  onAppointmentAction={saveAppointmentStatus}
-                  onEditAppointmentTime={setEditingAppointmentTime}
-                  onToggleTask={toggleTaskStatus}
-                  onPostponeTask={setPostponingTask}
-                  recordHref={recordHref}
-                  onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
-                />
+                <AgendaBucketSection {...rowActions} title="Atrasados" tone="danger" items={grouped.overdue} />
+                <AgendaBucketSection {...rowActions} title="Hoje" tone="info" items={grouped.today} />
+                <AgendaBucketSection {...rowActions} title="Próximos dias" tone="neutral" items={grouped.upcoming} />
+                <AgendaBucketSection {...rowActions} title="Sem data" tone="neutral" items={grouped.undated} />
               </>
             ) : (
-              <AgendaBucketSection
-                title="Concluídos"
-                tone="success"
-                items={grouped.done}
-                busyId={busyId}
-                canOperate={canOperate}
-                hasAssistedMeetings={hasAssistedMeetings}
-                onAppointmentAction={saveAppointmentStatus}
-                onEditAppointmentTime={setEditingAppointmentTime}
-                onToggleTask={toggleTaskStatus}
-                onPostponeTask={setPostponingTask}
-                recordHref={recordHref}
-              />
+              <>
+                <AgendaBucketSection {...rowActions} title="Concluídos" tone="success" items={grouped.done} />
+                <AgendaBucketSection {...rowActions} title="Sem data" tone="neutral" items={grouped.undated} />
+              </>
             )}
           </div>
         )}
@@ -959,6 +997,7 @@ function UnifiedAgendaWorkspace() {
           onClose={(refresh) => { setPostponingTask(null); if (refresh) void loadAgenda(); }}
           onSaved={(dueAt) => {
             setPostponingTask(null);
+            revealSavedDate(dueAt);
             setNotice(`Retorno adiado para ${formatLocalCalendarTime(dueAt)}.`);
             void loadAgenda();
           }} />
@@ -1196,7 +1235,7 @@ function AgendaBucketSection({
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate text-[13.5px] font-semibold text-[var(--cliente-text)]">
+                      <p className="break-words text-[13.5px] font-semibold text-[var(--cliente-text)]">
                         {apt.title || "Reunião comercial"}
                       </p>
                       <StateBadge label={badge.label} tone={badge.tone} />
@@ -1206,8 +1245,10 @@ function AgendaBucketSection({
                         </span>
                       ) : null}
                     </div>
-                    <p className="mt-0.5 truncate text-xs text-[var(--cliente-text-soft)] tabular-nums">
-                      {formatCrmDate(apt.startAt, "Horário a definir")} ·{" "}
+                    <p className="mt-0.5 break-words text-xs text-[var(--cliente-text-soft)] tabular-nums">
+                      {formatCrmDate(apt.startAt, "Horário a definir")}
+                      {entry.end !== undefined && entry.start !== null && entry.end > entry.start ? ` – ${formatCrmDate(apt.endAt)}` : ""}
+                      {" · "}
                       {apt.leadName || "Sem cliente"}
                       {apt.leadCompany ? ` (${apt.leadCompany})` : ""}
                       {apt.ownerName ? ` · Resp: ${apt.ownerName}` : ""}
@@ -1215,14 +1256,14 @@ function AgendaBucketSection({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:max-w-[58%] sm:justify-end">
                   {apt.meetingUrl ? (
                     <a
                       href={apt.meetingUrl}
                       target="_blank"
                       rel="noreferrer noopener"
                       data-v4-solid
-                      className="inline-flex h-8 items-center gap-1 rounded-[7px] bg-[var(--cliente-primary)] px-2.5 text-xs font-medium text-white hover:bg-[var(--cliente-primary-hover)]"
+                      className="inline-flex min-h-11 items-center gap-1 rounded-[7px] bg-[var(--cliente-primary)] px-2.5 text-xs font-medium text-white hover:bg-[var(--cliente-primary-hover)] sm:min-h-8"
                     >
                       <Video className="h-3.5 w-3.5" /> Entrar <ExternalLink className="h-3 w-3" />
                     </a>
@@ -1230,7 +1271,7 @@ function AgendaBucketSection({
                   {apt.leadId ? (
                     <Link
                       href={recordHref("inbox", apt.leadId)}
-                      className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
+                      className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" /> Chat
                     </Link>
@@ -1238,7 +1279,7 @@ function AgendaBucketSection({
                   {apt.leadId && hasAssistedMeetings ? (
                     <Link
                       href={`/cliente/painel/reunioes-assistidas?appointmentId=${encodeURIComponent(apt.id)}&leadId=${encodeURIComponent(apt.leadId)}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-surface-hover)]"
+                      className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       <Sparkles className="h-3.5 w-3.5" /> Coach IA
                     </Link>
@@ -1259,7 +1300,7 @@ function AgendaBucketSection({
                       type="button"
                       disabled={isBusy}
                       onClick={() => void onAppointmentAction(apt, "confirmed")}
-                      className="!min-h-8 !px-2.5 !py-1 !text-xs"
+                      className="!min-h-11 sm:!min-h-8 !px-2.5 !py-1 !text-xs"
                     >
                       Confirmar
                     </CrmButton>
@@ -1276,7 +1317,7 @@ function AgendaBucketSection({
                       tone="green"
                       disabled={isBusy}
                       onClick={() => void onAppointmentAction(apt, "completed")}
-                      className="!min-h-8 !px-2.5 !py-1 !text-xs"
+                      className="!min-h-11 sm:!min-h-8 !px-2.5 !py-1 !text-xs"
                     >
                       {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
                       Concluir
@@ -1287,7 +1328,7 @@ function AgendaBucketSection({
                       type="button"
                       disabled={isBusy}
                       onClick={() => void onAppointmentAction(apt, "canceled")}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-danger-soft)] hover:text-[var(--cliente-danger)]"
+                      className="inline-flex size-11 items-center justify-center rounded-[7px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-danger-soft)] hover:text-[var(--cliente-danger)] sm:size-8"
                       aria-label="Cancelar reunião"
                       title="Cancelar reunião"
                     >
@@ -1319,11 +1360,11 @@ function AgendaBucketSection({
                     <StateBadge label={task.shopifyPostSale ? "Pós-entrega" : "Retorno"} tone="neutral" />
                   </div>
                   <div className="mt-1">
-                    <p className="truncate text-[13.5px] font-semibold text-[var(--cliente-text)]">
+                    <p className="break-words text-[13.5px] font-semibold text-[var(--cliente-text)]">
                       {task.title || "Retorno comercial"}
                     </p>
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-[var(--cliente-text-soft)] tabular-nums">
+                  <p className="mt-0.5 break-words text-xs text-[var(--cliente-text-soft)] tabular-nums">
                     {task.lead?.nome || "Cliente"}
                     {task.lead?.empresa ? ` (${task.lead.empresa})` : ""}
                     {task.lead?.owner ? ` · Resp: ${task.lead.owner}` : ""}
@@ -1331,9 +1372,9 @@ function AgendaBucketSection({
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:max-w-[58%] sm:justify-end">
                 {task.shopifyPostSale && onOpenPostSale ? (
-                  <CrmButton type="button" tone="secondary" className="!min-h-8 !px-2.5 !py-1 !text-xs"
+                  <CrmButton type="button" tone="secondary" className="!min-h-11 sm:!min-h-8 !px-2.5 !py-1 !text-xs"
                     disabled={Boolean(busyId)} onClick={() => void onOpenPostSale(task)}>
                     {busyId === `post-sale:${task.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       : <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" />}
@@ -1343,14 +1384,14 @@ function AgendaBucketSection({
                 {!task.shopifyPostSale ? (
                   <Link
                     href={recordHref("inbox", task.leadId)}
-                    className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
+                    className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                   >
                     <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" /> Chamar
                   </Link>
                 ) : null}
                 <Link
                   href={recordHref("crm", task.leadId)}
-                  className="inline-flex h-8 items-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)]"
+                  className="inline-flex min-h-11 items-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                 >
                   Ficha
                 </Link>
@@ -1366,7 +1407,7 @@ function AgendaBucketSection({
                     tone={task.status === "done" ? "secondary" : "green"}
                     disabled={Boolean(busyId)}
                     onClick={() => void onToggleTask(task)}
-                    className="!min-h-8 !px-2.5 !py-1 !text-xs"
+                    className="!min-h-11 sm:!min-h-8 !px-2.5 !py-1 !text-xs"
                   >
                     {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
                     {task.status === "done" ? "Reabrir" : "Concluir"}

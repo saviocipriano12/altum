@@ -1,3 +1,5 @@
+import { type AgendaCalendarMode, agendaCalendarMode, parseAgendaDate } from "./agenda-calendar";
+
 const PATHS = {
   inbox: "/cliente/painel/inbox",
   crm: "/cliente/painel/crm",
@@ -13,7 +15,7 @@ const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "queue", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
   crm: [...COMMON, "view"],
-  agenda: [...COMMON, "appointmentId", "view"],
+  agenda: [...COMMON, "appointmentId", "view", "calendar", "date"],
   proposals: [...COMMON],
   followUps: [...COMMON],
 };
@@ -49,6 +51,8 @@ function readReturn(raw: string | null | undefined, tenantId?: string) {
     const search = new URLSearchParams();
     for (const param of PARAMS[page]) {
       const value = url.searchParams.get(param);
+      if (page === "agenda" && param === "calendar" && !agendaCalendarMode(value)) continue;
+      if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (value && value.length <= 300) search.set(param, value);
     }
     if (tenantId) search.set("tenantId", tenantId);
@@ -70,6 +74,8 @@ export function commercialHref(page: CommercialPage, input: {
   chatId?: string | null;
   appointmentId?: string | null;
   view?: "list" | "pipeline" | "analytics" | "appointments" | "returns";
+  calendar?: AgendaCalendarMode;
+  date?: string;
   create?: "appointment" | "return" | "proposal";
   returnTo?: string | null;
 } = {}) {
@@ -81,7 +87,11 @@ export function commercialHref(page: CommercialPage, input: {
   if (tenantId) search.set("tenantId", tenantId);
   if (leadId) search.set("leadId", leadId);
   if (page === "inbox" && chatId) search.set("chatId", chatId);
-  if (page === "agenda" && appointmentId) search.set("appointmentId", appointmentId);
+  if (page === "agenda") {
+    if (appointmentId) search.set("appointmentId", appointmentId);
+    if (input.calendar) search.set("calendar", input.calendar);
+    if (input.date && parseAgendaDate(input.date)) search.set("date", input.date);
+  }
   if (input.view && PARAMS[page].includes("view")) search.set("view", input.view);
   if (leadId && ((page === "agenda" && !appointmentId && (input.create === "appointment" || input.create === "return"))
     || (page === "proposals" && input.create === "proposal"))) search.set("create", input.create);
