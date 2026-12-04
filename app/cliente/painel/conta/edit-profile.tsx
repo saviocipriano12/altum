@@ -1,0 +1,238 @@
+"use client";
+
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { authedFetch } from "@/app/lib/authed-fetch";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { ClientePersonalAvatar, useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
+import {
+  CLIENT_AVATAR_EDGE,
+  CLIENT_AVATAR_SOURCE_MAX,
+  CLIENT_PROFILE_NAME_MAX,
+  normalizePersonalName,
+  type ClientPersonalProfile,
+} from "@/lib/client-personal-profile";
+
+type PhotoChoice = "keep" | "replace" | "remove";
+const buttonClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold disabled:opacity-60";
+const outlineClass = `${buttonClass} border border-[var(--cliente-border)] hover:bg-[var(--cliente-surface-hover)]`;
+
+function renderCrop(canvas: HTMLCanvasElement, image: HTMLImageElement, zoom: number, horizontal: number, vertical: number) {
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  const edge = Math.min(image.naturalWidth, image.naturalHeight) / zoom;
+  const x = (image.naturalWidth - edge) * horizontal / 100;
+  const y = (image.naturalHeight - edge) * vertical / 100;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, CLIENT_AVATAR_EDGE, CLIENT_AVATAR_EDGE);
+  context.drawImage(image, x, y, edge, edge, 0, 0, CLIENT_AVATAR_EDGE, CLIENT_AVATAR_EDGE);
+}
+
+function cropBlob(canvas: HTMLCanvasElement | null) {
+  return new Promise<Blob>((resolve, reject) => {
+    if (!canvas) return reject(new Error("Escolha a foto novamente."));
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("Não foi possível preparar a foto."));
+    }, "image/jpeg", 0.88);
+  });
+}
+
+function ProfileForm({ base, onSaved, onCancel }: {
+  base: ClientPersonalProfile;
+  onSaved: (profile: ClientPersonalProfile, reloaded?: boolean) => void;
+  onCancel: () => void;
+}) {
+  const { endpoint } = useClientePersonalProfile();
+  const [name, setName] = useState(base.name);
+  const [photoChoice, setPhotoChoice] = useState<PhotoChoice>("keep");
+  const [source, setSource] = useState<HTMLImageElement | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [horizontal, setHorizontal] = useState(50);
+  const [vertical, setVertical] = useState(50);
+  const [saving, setSaving] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const [error, setError] = useState("");
+  const [conflict, setConflict] = useState<ClientPersonalProfile | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const inFlight = useRef(false);
+  const selected = useRef(0);
+  const cleanName = normalizePersonalName(name);
+  const dirty = cleanName !== base.name || photoChoice !== "keep";
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  useEffect(() => {
+    if (canvas.current && source && photoChoice === "replace") renderCrop(canvas.current, source, zoom, horizontal, vertical);
+  }, [horizontal, photoChoice, source, vertical, zoom]);
+
+  useEffect(() => () => { selected.current += 1; }, []);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  async function choosePhoto(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const selection = ++selected.current;
+    setError("");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > CLIENT_AVATAR_SOURCE_MAX || !file.size) {
+      setPreparing(false);
+      setError("Escolha uma foto JPG, PNG ou WebP de até 12 MB.");
+      return;
+    }
+    setPreparing(true);
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (selected.current !== selection) return;
+      if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 60_000_000) {
+        setError("Escolha uma imagem com até 60 megapixels.");
+        return;
+      }
+      setSource(image);
+      setZoom(1);
+      setHorizontal(50);
+      setVertical(50);
+      setPhotoChoice("replace");
+    } catch {
+      if (selected.current === selection) setError("Não foi possível abrir a foto escolhida.");
+    } finally {
+      URL.revokeObjectURL(url);
+      if (selected.current === selection) setPreparing(false);
+    }
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || preparing || !dirty || conflict) return;
+    if (!cleanName) { setError("Informe um nome válido."); return; }
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.set("name", cleanName);
+      form.set("revision", String(base.revision));
+      form.set("photoOperation", photoChoice);
+      if (photoChoice === "replace") form.set("photo", await cropBlob(canvas.current), "perfil.jpg");
+      const response = await authedFetch(endpoint, { method: "PATCH", body: form, signal: AbortSignal.timeout(20_000) });
+      const result = await response.json();
+      if (response.status === 409 && result.profile) {
+        setConflict(result.profile);
+        setError("Seu perfil mudou em outra aba ou aparelho. Confira a versão atual antes de salvar de novo.");
+        return;
+      }
+      if (!response.ok) {
+        setError(result.error || "Não foi possível salvar seu perfil.");
+        return;
+      }
+      onSaved(result as ClientPersonalProfile);
+    } catch {
+      setError("Não conseguimos confirmar o salvamento. Suas alterações continuam aqui. Tente novamente.");
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  function cancelEdit() {
+    if (inFlight.current) return;
+    if (!dirty || window.confirm("Descartar as alterações no perfil?")) onCancel();
+  }
+
+  return <dialog ref={dialog} aria-labelledby="profile-editor-title" onCancel={(event) => { event.preventDefault(); cancelEdit(); }}
+    className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 text-[var(--cliente-text)] shadow-xl backdrop:bg-slate-950/50 sm:p-6">
+    <h3 id="profile-editor-title" className="text-lg font-semibold">Editar perfil</h3>
+    <form className="mt-4 grid gap-4" onSubmit={save}>
+    <label className="grid gap-1 text-sm font-medium">
+      Nome
+      <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" maxLength={CLIENT_PROFILE_NAME_MAX}
+        required disabled={saving} className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base" />
+    </label>
+    <fieldset disabled={saving} className="grid gap-3">
+      <legend className="mb-2 text-sm font-medium">Foto de perfil</legend>
+      {photoChoice === "replace" ? (
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,10rem)_1fr]">
+          <canvas ref={canvas} width={CLIENT_AVATAR_EDGE} height={CLIENT_AVATAR_EDGE}
+            role="img" aria-label="Prévia do recorte da sua foto" className="aspect-square w-36 rounded-full border border-[var(--cliente-border)]" />
+          <div className="grid gap-2">
+            <label className="grid text-sm">Zoom da foto<input type="range" min="1" max="3" step="0.05" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
+            <label className="grid text-sm">Posição horizontal<input type="range" min="0" max="100" value={horizontal} onChange={(event) => setHorizontal(Number(event.target.value))} /></label>
+            <label className="grid text-sm">Posição vertical<input type="range" min="0" max="100" value={vertical} onChange={(event) => setVertical(Number(event.target.value))} /></label>
+          </div>
+        </div>
+      ) : (
+        <ClientePersonalAvatar name={cleanName || base.name} image={photoChoice === "remove" ? null : base.avatar} size="large" />
+      )}
+      <label className="grid gap-1 text-sm">
+        Escolher foto
+        <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void choosePhoto(event)}
+          className="min-h-11 max-w-full rounded-lg text-sm file:mr-2 file:min-h-11 file:rounded-lg file:border-0 file:bg-[var(--cliente-panel-soft)] file:px-3 file:font-medium" />
+      </label>
+      {preparing && <p role="status" className="text-sm">Preparando prévia…</p>}
+      <div className="flex flex-wrap gap-2">
+        {base.avatar && photoChoice === "keep" && <button type="button" className={outlineClass} onClick={() => setPhotoChoice("remove")} disabled={preparing}>Remover foto</button>}
+        {photoChoice !== "keep" && <button type="button" className={outlineClass} onClick={() => setPhotoChoice("keep")} disabled={preparing}>Desfazer alteração da foto</button>}
+      </div>
+    </fieldset>
+    {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
+    {conflict && <button type="button" className={`${outlineClass} justify-self-start`} onClick={() => {
+      if (window.confirm("Carregar o perfil atualizado e descartar as alterações desta edição?")) onSaved(conflict, true);
+    }}>Carregar perfil atualizado</button>}
+    <div className="flex flex-wrap gap-2">
+      <button type="submit" disabled={!dirty || saving || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-white`}>
+        {saving ? "Salvando…" : "Salvar perfil"}
+      </button>
+      <button type="button" disabled={saving} onClick={cancelEdit} className={outlineClass}>Cancelar edição</button>
+    </div>
+    </form>
+  </dialog>;
+}
+
+export function EditProfile() {
+  const { tenant } = useClienteTenant();
+  const { profile, error, retry, setProfile } = useClientePersonalProfile();
+  const [editing, setEditing] = useState(false);
+  const [result, setResult] = useState("");
+  const editButton = useRef<HTMLButtonElement>(null);
+  const workspace = tenant?.tenantName || tenant?.clientName;
+  const name = profile?.name || tenant?.userName || "Usuário";
+
+  function closeEditor() {
+    setEditing(false);
+    requestAnimationFrame(() => editButton.current?.focus());
+  }
+
+  return <>
+    {workspace && <p className="mt-1 text-sm text-[var(--cliente-text-muted)]">{workspace}</p>}
+      <div className="mt-4 flex items-center gap-3">
+        <ClientePersonalAvatar name={name} image={profile?.avatar ?? null} size="large" />
+        <p className="min-w-0 break-words font-medium">{name}</p>
+      </div>
+      {profile ? <button ref={editButton} type="button" aria-haspopup="dialog" className={`${outlineClass} mt-3`} onClick={() => { setResult(""); setEditing(true); }}>Editar perfil</button>
+        : error ? <div className="mt-3 text-sm"><p role="status">Não foi possível abrir a edição do perfil.</p>
+          <button type="button" onClick={retry} className={`${outlineClass} mt-2`}>Tentar novamente</button>
+        </div> : <p role="status" className="mt-3 text-sm">Carregando opções do perfil…</p>}
+      {result && <p role="status" className="mt-2 text-sm">{result}</p>}
+    {editing && profile && (
+      <ProfileForm base={profile} onCancel={closeEditor} onSaved={(updated, reloaded) => {
+        setResult(reloaded ? "Dados do perfil recarregados." : "Perfil atualizado.");
+        setProfile(updated);
+        closeEditor();
+      }} />
+    )}
+  </>;
+}

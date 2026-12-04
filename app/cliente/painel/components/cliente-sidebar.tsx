@@ -21,6 +21,7 @@ import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
+import { ClientePersonalAvatar, useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
 import {
   CLIENTE_NAV_GROUPS,
   CLIENTE_PRIMARY_NAV,
@@ -37,6 +38,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
   const pathname = usePathname() || "/cliente/painel";
   const router = useRouter();
   const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const { profile } = useClientePersonalProfile();
   const {
     theme,
     toggleTheme,
@@ -55,13 +57,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
   const compactMode = isDesktop && sidebarCollapsed;
   const canManageSettings = hasCapability("manage_settings");
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Operação";
-  const operatorName = tenant?.userName || "Operador";
-  const operatorInitials = operatorName
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() || "")
-    .join("") || "OP";
+  const operatorName = profile?.name || tenant?.userName || "Operador";
 
   useEffect(() => {
     if (!isOpen || isDesktop) return;
@@ -381,9 +377,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
               compactMode ? "mx-auto h-9 w-9 justify-center" : "min-h-[38px] gap-2.5 px-2 py-1.5"
             }`}
           >
-            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[10px] font-bold text-[var(--cliente-text)]">
-              {operatorInitials}
-            </span>
+            <ClientePersonalAvatar name={operatorName} image={profile?.avatar ?? null} />
             {!compactMode ? (
               <>
                 <span className="min-w-0 flex-1">

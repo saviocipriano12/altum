@@ -24,7 +24,7 @@ export async function deliverSubscriptionReceipts(tenantId?: string) {
         await doc.ref.set({ emailStatus: "needs_review" }, { merge: true }); continue;
       }
       if (!started) await doc.ref.set({ emailAttemptedAt: Date.now() }, { merge: true });
-      const response = await resend.emails.send({ from: process.env.AUTH_EMAIL_FROM || "Altum <conta@altumia.com.br>",
+      const response = await resend.emails.send({ from: process.env.AUTH_EMAIL_FROM || "Cyprian <conta@altumia.com.br>",
         to: user.email, replyTo: "suporte.altum@gmail.com", subject: "Cancelamento da assinatura Cyprian", text },
         { idempotencyKey: `altum-billing-${doc.id}` });
       if (response.error) throw new Error("email_provider_failure");

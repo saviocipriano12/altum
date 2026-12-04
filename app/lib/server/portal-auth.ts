@@ -125,7 +125,8 @@ function isPortalRole(value: unknown) {
 
 async function buildPortalUserFromMembershipUnchecked(
   decoded: DecodedIdToken,
-  membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>
+  membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>,
+  personalName?: string,
 ) {
   if (!membership) return null;
   if (membership.status !== "active") {
@@ -160,7 +161,7 @@ async function buildPortalUserFromMembershipUnchecked(
   return {
     uid: decoded.uid,
     email: decoded.email || "",
-    name: decoded.name || "Cliente",
+    name: personalName || decoded.name || "Cliente",
     tenantId: membership.tenantId,
     tenantName,
     tenantRole: normalizePortalRole(membership.role),
@@ -175,9 +176,10 @@ async function buildPortalUserFromMembershipUnchecked(
 
 async function buildPortalUserFromMembership(
   decoded: DecodedIdToken,
-  membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>
+  membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>,
+  personalName?: string,
 ) {
-  try { return await buildPortalUserFromMembershipUnchecked(decoded, membership); }
+  try { return await buildPortalUserFromMembershipUnchecked(decoded, membership, personalName); }
   catch (error) {
     if (error instanceof PortalAuthError) error.tenantId = membership?.tenantId;
     throw error;
@@ -233,6 +235,8 @@ export async function requirePortalRequestUser(
   if (globalUserSnap.exists && normalizeStatus(globalUserSnap.data()?.status) !== "active") {
     throw new PortalAuthError(403, "blocked_portal_user", "Usuario do portal bloqueado.");
   }
+  const savedName = globalUserSnap.get("clientProfileName");
+  const personalName = typeof savedName === "string" ? savedName : undefined;
 
   const requestedTenantId = String(options?.tenantId || "").trim();
   if (requestedTenantId) {
@@ -241,7 +245,7 @@ export async function requirePortalRequestUser(
       // inclui administradores globais da agência, sem exigir que o admin tenha
       // um vínculo individual gravado para cada cliente.
       const requestedMembership = await assertTenantAccess(decoded.uid, requestedTenantId);
-      const requestedPortalUser = await buildPortalUserFromMembership(decoded, requestedMembership);
+      const requestedPortalUser = await buildPortalUserFromMembership(decoded, requestedMembership, personalName);
       if (requestedPortalUser) {
         return requestedPortalUser;
       }
@@ -258,7 +262,7 @@ export async function requirePortalRequestUser(
     throw error;
   });
   if (membership) {
-    const portalUser = await buildPortalUserFromMembership(decoded, membership);
+    const portalUser = await buildPortalUserFromMembership(decoded, membership, personalName);
     if (portalUser) return portalUser;
   }
 
@@ -298,8 +302,8 @@ export async function requirePortalRequestUser(
 
   return {
     uid: decoded.uid,
-    email: portalData.email || decoded.email || "",
-    name: portalData.name || decoded.name || "Cliente",
+    email: (decoded.email_verified ? decoded.email : "") || portalData.email || decoded.email || "",
+    name: personalName || portalData.name || decoded.name || "Cliente",
     tenantId,
     tenantName: portalData.tenantName || portalData.clientName || "Cliente",
     tenantRole: normalizePortalRole(portalData.role),

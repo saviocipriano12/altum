@@ -9,6 +9,7 @@ import { ClienteShellProvider, useClienteShell } from "@/app/cliente/painel/comp
 import { ClienteMobileTopbar } from "@/app/cliente/painel/components/cliente-mobile-topbar";
 import { ClienteTopbar } from "@/app/cliente/painel/components/cliente-topbar";
 import { ClienteTrialBanner } from "@/app/cliente/components/cliente-trial-banner";
+import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/cliente-personal-profile";
 
 const ClienteCommandPalette = dynamic(
   () => import("@/app/cliente/painel/components/cliente-command-palette").then((mod) => mod.ClienteCommandPalette),
@@ -114,7 +115,9 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
 export default function ClientePainelLayout({ children }: { children: React.ReactNode }) {
   return (
     <ClienteShellProvider>
-      <ClientAppShell>{children}</ClientAppShell>
+      <ClientePersonalProfileProvider>
+        <ClientAppShell>{children}</ClientAppShell>
+      </ClientePersonalProfileProvider>
     </ClienteShellProvider>
   );
 }

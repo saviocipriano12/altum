@@ -108,7 +108,7 @@ async function deliverAuthEmail(input: { kind: AuthEmailKind; to: string; name?:
   const apiKey = clean(process.env.RESEND_API_KEY, 500);
   if (!apiKey) throw new AuthEmailConfigurationError("RESEND_API_KEY nao configurada no servidor.");
 
-  const from = clean(process.env.AUTH_EMAIL_FROM, 300) || "Altum <conta@altumia.com.br>";
+  const from = clean(process.env.AUTH_EMAIL_FROM, 300) || "Cyprian <conta@altumia.com.br>";
   const replyTo = clean(process.env.AUTH_EMAIL_REPLY_TO, 300) || "suporte.altum@gmail.com";
   const content = renderEmail(input);
   const idempotencyKey = crypto.createHash("sha256").update(`${input.kind}|${input.to}|${input.actionUrl}`).digest("hex");
