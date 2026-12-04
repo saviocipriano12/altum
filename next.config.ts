@@ -62,6 +62,9 @@ const nextConfig = {
       },
     ];
   },
+  async rewrites() {
+    return [{ source: "/cyprian-tracker.js", destination: "/altum-tracker.js" }];
+  },
   async headers() {
     const isDev = process.env.NODE_ENV !== "production";
     const qaConnect = localQa && isDev ? " http://127.0.0.1:9099 http://127.0.0.1:8080 http://127.0.0.1:9199" : "";
