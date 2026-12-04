@@ -1,3 +1,5 @@
+export const WHATSAPP_QR_DISPLAY_MS = 90_000;
+
 type SessionFeedback = {
   label: string;
   tone: "success" | "warning" | "danger";
