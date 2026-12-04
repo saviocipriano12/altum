@@ -212,6 +212,7 @@ function UnifiedAgendaWorkspace() {
   const canOpenPostSale = canOperate && hasCapability("respond_inbox") && hasModule("inbox");
   const hasAssistedMeetings = hasModule("assisted_meetings");
   const backLink = commercialReturn(searchParams, tenant?.tenantId, leadIdFromQuery);
+  const fromConversation = backLink?.page === "inbox";
 
   function recordHref(page: "inbox" | "crm", leadId: string) {
     const origin = leadId === leadIdFromQuery ? backLink : null;
@@ -946,7 +947,7 @@ function UnifiedAgendaWorkspace() {
 
         {appointmentIdFromQuery ? (
           <CrmNotice tone="blue">
-            Mostrando o compromisso da conversa.{" "}
+            {fromConversation ? "Mostrando o compromisso da conversa." : "Mostrando o compromisso selecionado."}{" "}
             <Link href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: leadIdFromQuery, view: "appointments", calendar: "list", returnTo: backLink?.href })} className="font-semibold underline">
               Ver outros compromissos
             </Link>
@@ -1052,7 +1053,7 @@ function UnifiedAgendaWorkspace() {
             {appointmentIdFromQuery ? (
               <AgendaBucketSection
                 {...rowActions}
-                title="Compromisso da conversa"
+                title={fromConversation ? "Compromisso da conversa" : "Compromisso selecionado"}
                 tone="neutral"
                 items={unifiedItems}
               />

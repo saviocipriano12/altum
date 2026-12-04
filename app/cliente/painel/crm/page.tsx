@@ -4,6 +4,7 @@ import Link from "next/link";
 import { commercialHref, commercialReturn } from "@/lib/client-commercial-navigation";
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
 import { OpportunityConversationFields } from "./opportunity-conversation-fields";
+import { CrmAppointmentCard } from "./crm-appointment-card";
 import { commercialValueCoverage, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
@@ -317,13 +318,6 @@ type LeadDetailPayload = {
     unassigned?: number;
     lastInteractionAt?: unknown;
   };
-  appointments?: Array<{
-    id: string;
-    title?: string;
-    status?: string;
-    startAt?: unknown;
-    createdAt?: unknown;
-  }>;
   orders?: Array<{
     id: string;
     provider?: string;
@@ -1449,7 +1443,10 @@ export default function ClienteCrmPage() {
   const selectedConversationSummary = detail?.conversationSummary ?? selectedLead?.chatSummary;
   const selectedConversationCount = selectedConversationSummary?.total ?? detail?.relatedChats?.length;
   const selectedTimeline = detail?.timeline || [];
-  const selectedAppointments = detail?.appointments || [];
+  const appointmentCard = selectedLead && tenant?.tenantId && detailSync?.scope === detailScope ? (
+    <CrmAppointmentCard key={detailScope} tenantId={tenant.tenantId} leadId={selectedLead.id}
+      view={view} checkedAt={detailSync.checkedAt} />
+  ) : null;
   const quickFollowUp = selectedLead && canOperate ? (
     <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Agendar retorno">
       {([["Em 3 horas", 0], ["Amanhã às 10h", 1], ["Em 3 dias às 10h", 3]] as const).map(([label, daysAhead]) => (
@@ -2560,12 +2557,7 @@ export default function ClienteCrmPage() {
                     <SalesFact label="Alta prioridade" value={String(selectedConversationSummary?.highPriority ?? "—")} />
                     <SalesFact label="Ultima interacao" value={formatCrmDate(selectedConversationSummary?.lastInteractionAt, "sem data")} />
                   </div>
-                  {selectedAppointments.length ? (
-                    <div className="mt-3 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
-                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Proxima reuniao</p>
-                      <p className="mt-1 text-xs font-bold text-[var(--cliente-card-text)]">{formatCrmDate(selectedAppointments[0]?.startAt || selectedAppointments[0]?.createdAt, "sem data")}</p>
-                    </div>
-                  ) : null}
+                  {!showLeadDrawer && appointmentCard}
                   {detail?.relatedChats?.length ? (
                     <div className="mt-3 space-y-2">
                       {detail.relatedChats.slice(0, 3).map((chat) => (
@@ -2888,12 +2880,7 @@ export default function ClienteCrmPage() {
                 <SalesFact label="Ultima interacao" value={formatCrmDate(selectedConversationSummary?.lastInteractionAt, "sem data")} />
               </div>
               {quickFollowUp}
-              {selectedAppointments.length ? (
-                <div className="mt-4 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                  <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Proxima reuniao</p>
-                  <p className="mt-1 text-xs font-bold text-[var(--cliente-card-text)]">{formatCrmDate(selectedAppointments[0]?.startAt || selectedAppointments[0]?.createdAt, "sem data")}</p>
-                </div>
-              ) : null}
+              {appointmentCard}
             </div>
 
             {(selectedCommercialDossier?.painPoints?.length || selectedCommercialDossier?.questionsToAsk?.length || selectedDocuments.length || selectedTimeline.length) ? (
