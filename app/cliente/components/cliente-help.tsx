@@ -5,15 +5,16 @@ import { ArrowLeft, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, X } fro
 import styles from "./cliente-help.module.css";
 
 const supportMessage = "Olá, preciso de ajuda com a plataforma Cyprian.";
-const whatsappUrl = `https://wa.me/5531972545430?text=${encodeURIComponent(supportMessage)}`;
 const supportPhone = "+55 31 97254-5430";
 export const SUPPORT_EMAIL = "suporte.altum@gmail.com";
 
-export function ClienteHelp({ compact = false, label = "Ajuda" }: { compact?: boolean; label?: string }) {
+export function ClienteHelp({ compact = false, label = "Ajuda", subject }: { compact?: boolean; label?: string; subject?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const [copyStatus, setCopyStatus] = useState("");
+  const message = subject ? `Olá, preciso de ajuda com este assunto. ${subject}.` : supportMessage;
+  const whatsappUrl = `https://wa.me/5531972545430?text=${encodeURIComponent(message)}`;
 
   async function copy(value: string, field: string) {
     try {
@@ -64,7 +65,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda" }: { compact?: bo
               </button>
             </div>
             <div className={styles.contact}>
-              <a href={`mailto:${SUPPORT_EMAIL}?subject=Ajuda%20com%20a%20Cyprian`}>
+              <a href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject || "Ajuda com a Cyprian")}`}>
                 <Mail size={16} aria-hidden="true" /> {SUPPORT_EMAIL}
               </a>
               <button type="button" onClick={() => void copy(SUPPORT_EMAIL, "E-mail")} aria-label="Copiar e-mail do suporte">

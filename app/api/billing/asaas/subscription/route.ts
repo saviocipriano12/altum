@@ -18,7 +18,9 @@ import {
 import { getTenantCommercialUsage } from "@/lib/server/tenant-usage";
 import { cancelPlatformSubscription } from "@/lib/server/subscription-cancellation";
 import { deliverSubscriptionReceipts } from "@/lib/server/subscription-notifications";
-import { billingLink, paidAccessEnd } from "@/lib/subscription-lifecycle";
+import { billingLink, canPaySubscriptionCharge, paidAccessEnd, subscriptionCardLastFour } from "@/lib/subscription-lifecycle";
+import { getTenantBillingAccessDenial } from "@/lib/tenant-billing-access";
+import { ASAAS_CHECKOUT_TTL_MINUTES, buildAsaasCheckoutUrl } from "@/lib/asaas-checkout";
 import type { AsaasInvoice } from "@/lib/vendor/asaas/invoice";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
 
@@ -54,6 +56,24 @@ function assertBillingOwner(role: unknown) {
   }
 }
 
+type PaymentPage = { data?: Array<Record<string, unknown>>; hasMore?: boolean };
+
+function paymentResponse(payment: Record<string, unknown>, pixCode?: Record<string, unknown> | null) {
+  return {
+    id: clean(payment.id, 180),
+    status: clean(payment.status, 40),
+    value: typeof payment.value === "number" ? payment.value : null,
+    dueDate: clean(payment.dueDate, 40) || null,
+    paidAt: clean(payment.confirmedDate, 40) || clean(payment.paymentDate, 40) || null,
+    billingType: clean(payment.billingType, 40) || null,
+    invoiceUrl: billingLink(payment.invoiceUrl),
+    bankSlipUrl: billingLink(payment.bankSlipUrl),
+    receiptUrl: billingLink(payment.transactionReceiptUrl),
+    pixPayload: clean(pixCode?.payload, 2_000) || null,
+    pixQrCode: clean(pixCode?.encodedImage, 500_000) || null,
+  };
+}
+
 export async function GET(req: Request) {
   try {
     const actor = await requireFirebaseUser(req);
@@ -61,25 +81,44 @@ export async function GET(req: Request) {
     const { membership, tenant } = await billingContext(actor.uid, searchParams.get("tenantId"));
     assertBillingOwner(membership.role);
     const subscriptionId = clean(tenant.asaasSubscriptionId, 180);
+    const paymentPath = `/subscriptions/${encodeURIComponent(subscriptionId)}/payments?limit=24`;
+    if (searchParams.has("paymentOffset")) {
+      const offset = Number(searchParams.get("paymentOffset"));
+      if (!Number.isSafeInteger(offset) || offset <= 0 || !subscriptionId) {
+        return NextResponse.json({ error: "A página de cobranças é inválida." }, { status: 400 });
+      }
+      const page = await asaasRequest<PaymentPage>(`${paymentPath}&offset=${offset}`);
+      if (!Array.isArray(page.data)) return NextResponse.json({ error: "O Asaas não retornou esta página." }, { status: 502 });
+      return NextResponse.json({ payments: page.data.map(payment => paymentResponse(payment)),
+        nextPaymentOffset: page.hasMore && page.data.length ? offset + page.data.length : null },
+      { headers: { "Cache-Control": "no-store" } });
+    }
     const providerReads = subscriptionId ? Promise.allSettled([
       asaasRequest<Record<string, unknown>>(`/subscriptions/${encodeURIComponent(subscriptionId)}`),
-      asaasRequest<{ data?: Array<Record<string, unknown>> }>(`/subscriptions/${encodeURIComponent(subscriptionId)}/payments?limit=24`),
+      asaasRequest<PaymentPage>(paymentPath),
       asaasRequest<{ data?: AsaasInvoice[] }>(`/subscriptions/${encodeURIComponent(subscriptionId)}/invoices?limit=24`),
     ]) : Promise.resolve([]);
-    const [usage, entitlements, providerResults, operations] = await Promise.all([
+    const checkoutId = clean(tenant.asaasCheckoutId, 180);
+    const checkoutRead = tenant.billingStatus === "pending" && /^[A-Za-z0-9_-]+$/.test(checkoutId)
+      ? adminDb.collection("asaas_checkouts").doc(checkoutId).get() : Promise.resolve(null);
+    const [usage, entitlements, providerResults, operations, checkout] = await Promise.all([
       getTenantCommercialUsage(membership.tenantId).catch(() => null),
       getTenantEntitlements(membership.tenantId), providerReads,
       adminDb.collection("billing_operations").where("tenantId", "==", membership.tenantId).limit(30).get(),
+      checkoutRead,
     ]);
     const subscriptionResult = providerResults[0];
     const paymentsResult = providerResults[1];
     const invoicesResult = providerResults[2];
     const subscription: Record<string, unknown> = subscriptionResult?.status === "fulfilled" ? subscriptionResult.value : {};
-    const paymentsPayload = paymentsResult?.status === "fulfilled" ? paymentsResult.value as { data?: Array<Record<string, unknown>> } : null;
+    const paymentsPayload = paymentsResult?.status === "fulfilled" && Array.isArray(paymentsResult.value.data)
+      ? paymentsResult.value : null;
     const payments = paymentsPayload?.data || (Array.isArray(tenant.billingPaymentsSnapshot) ? tenant.billingPaymentsSnapshot as Array<Record<string, unknown>> : []);
-    const pixPayment = payments.find((payment) => clean(payment.billingType, 40).toUpperCase() === "PIX" && !["RECEIVED", "CONFIRMED", "DELETED", "REFUNDED"].includes(clean(payment.status, 40).toUpperCase()));
+    const pixPayment = paymentsPayload?.data?.find((payment) => clean(payment.billingType, 40).toUpperCase() === "PIX"
+      && canPaySubscriptionCharge(clean(payment.status, 40).toUpperCase()) && clean(payment.id, 180));
     const pixCode = pixPayment ? await asaasRequest<Record<string, unknown>>(`/payments/${encodeURIComponent(clean(pixPayment.id, 180))}/pixQrCode`).catch(() => null) : null;
-    const invoicesPayload = invoicesResult?.status === "fulfilled" ? invoicesResult.value as { data?: AsaasInvoice[] } : null;
+    const invoicesPayload = invoicesResult?.status === "fulfilled" && Array.isArray(invoicesResult.value.data)
+      ? invoicesResult.value : null;
     const invoices = invoicesPayload?.data || [];
     const invoicesAvailable = Boolean(invoicesPayload);
     const providerAvailable = subscriptionResult?.status === "fulfilled" || paymentsResult?.status === "fulfilled" || tenant.asaasSubscriptionStatus === "DELETED";
@@ -87,17 +126,30 @@ export async function GET(req: Request) {
       createdAt: toIso(doc.data().createdAt), protocol: clean(doc.data().result?.protocol, 80) || null,
       pending: doc.data().status !== "completed" })).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     const paidEnd = paidAccessEnd(payments);
+    const checkoutRecord = checkout?.data();
+    const checkoutStatus = checkoutRecord?.tenantId === membership.tenantId ? clean(checkoutRecord.status, 40) : null;
+    const checkoutCreatedAt = timestampToMillis(checkoutRecord?.createdAt) ?? 0;
+    const checkoutAge = Date.now() - checkoutCreatedAt;
+    const checkoutUrl = !tenant.billingOperationPending && (checkoutStatus === "pending" || checkoutStatus === "active") && checkoutCreatedAt
+      && checkoutAge >= 0 && checkoutAge < ASAAS_CHECKOUT_TTL_MINUTES * 60_000
+      ? buildAsaasCheckoutUrl(checkoutId, process.env.ASAAS_API_URL || "https://api.asaas.com/v3") : null;
     const responseData = {
       ok: true,
+      paymentsAvailable: Boolean(paymentsPayload),
+      nextPaymentOffset: paymentsPayload?.hasMore && payments.length ? payments.length : null,
       invoicesAvailable,
       activity,
       invoices: invoices.map((invoice) => ({ id: invoice.id, status: invoice.status, number: invoice.number || null,
         value: invoice.value, effectiveDate: invoice.effectiveDate, pdfUrl: billingLink(invoice.pdfUrl), xmlUrl: billingLink(invoice.xmlUrl) })),
       billing: {
         tenantId: membership.tenantId,
+        tenantName: clean(tenant.name, 180) || null,
+        accessDenial: getTenantBillingAccessDenial(tenant),
         status: clean(tenant.billingStatus, 40) || "trial",
         planId: clean(tenant.platformPlan, 80) || "essencial",
         pendingPlanId: clean(tenant.pendingPlan, 80) || null,
+        checkoutStatus,
+        checkoutUrl,
         trialEndsAt: toIso(tenant.trialEndsAt),
         blockAt: toIso(tenant.billingBlockAt),
         accessEndsAt: toIso(tenant.accessEndsAt),
@@ -105,6 +157,7 @@ export async function GET(req: Request) {
         subscriptionId: subscriptionId || null,
         nextDueDate: clean(subscription.nextDueDate, 40) || clean(tenant.asaasNextDueDate, 40) || null,
         billingType: clean(subscription.billingType, 40) || clean(tenant.asaasBillingType, 40) || null,
+        cardLastFour: subscriptionCardLastFour(subscription.creditCard),
         value: typeof subscription.value === "number" ? subscription.value : null,
         providerAvailable,
         fiscalStatus: clean(tenant.billingFiscalStatus, 80) || "not_configured",
@@ -114,25 +167,14 @@ export async function GET(req: Request) {
         refundEligible: isWithinRefundWindow(toIso(tenant.subscriptionStartedAt) || toIso(tenant.firstPaymentAt)),
         canManage: membership.role === "client_owner" || membership.role === "client_admin",
       },
-      payments: payments.map((payment) => ({
-        id: clean(payment.id, 180),
-        status: clean(payment.status, 40),
-        value: typeof payment.value === "number" ? payment.value : null,
-        dueDate: clean(payment.dueDate, 40) || null,
-        paidAt: clean(payment.confirmedDate, 40) || clean(payment.paymentDate, 40) || null,
-        billingType: clean(payment.billingType, 40) || null,
-        invoiceUrl: billingLink(payment.invoiceUrl),
-        bankSlipUrl: billingLink(payment.bankSlipUrl),
-        pixPayload: payment === pixPayment ? clean(pixCode?.payload, 2_000) || null : null,
-        pixQrCode: payment === pixPayment ? clean(pixCode?.encodedImage, 500_000) || null : null,
-      })),
+      payments: payments.map(payment => paymentResponse(payment, payment === pixPayment ? pixCode : null)),
       usage,
       limits: entitlements.limits,
       policy: { refundWindowDays: REFUND_WINDOW_DAYS, graceDays: 3 },
     };
     if (searchParams.get("download") === "1") {
       return new NextResponse(JSON.stringify(responseData, null, 2), {
-        headers: { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": "attachment; filename=altum-assinatura.json", "Cache-Control": "no-store" },
+        headers: { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": "attachment; filename=cyprian-assinatura.json", "Cache-Control": "no-store" },
       });
     }
     return NextResponse.json(responseData, { headers: { "Cache-Control": "no-store" } });

@@ -1,38 +1,170 @@
 "use client";
 
-import { CreditCard, FileText, RefreshCw } from "lucide-react";
-import { SUPPORT_EMAIL } from "@/app/cliente/components/cliente-help";
-import { fiscalLabel, paymentLabel } from "@/lib/subscription-lifecycle";
+import { useState } from "react";
+import { ArrowUpRight, CircleHelp, CreditCard, RefreshCw } from "lucide-react";
+import { ClienteHelp, SUPPORT_EMAIL } from "@/app/cliente/components/cliente-help";
+import { canPaySubscriptionCharge, fiscalLabel, PAID_STATUSES, paymentLabel } from "@/lib/subscription-lifecycle";
+import styles from "./subscription.module.css";
 
-export type SubscriptionPayment = { id: string; status: string; value: number | null; dueDate: string | null; paidAt: string | null; billingType?: string | null; invoiceUrl: string | null; bankSlipUrl: string | null; pixPayload?: string | null; pixQrCode?: string | null };
+export type SubscriptionPayment = {
+  id: string; status: string; value: number | null; dueDate: string | null; paidAt: string | null;
+  billingType?: string | null; invoiceUrl: string | null; bankSlipUrl: string | null; receiptUrl?: string | null;
+  pixPayload?: string | null; pixQrCode?: string | null;
+};
 export type SubscriptionInvoice = { id: string; status: string; number: string | null; value: number; effectiveDate: string; pdfUrl: string | null; xmlUrl: string | null };
 export type SubscriptionActivity = { id: string; action: string; createdAt: string | null; protocol: string | null; pending: boolean };
 
-function date(value: string | null) {
-  if (!value || !Number.isFinite(new Date(value).getTime())) return "Não informado";
-  return new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeZone: "America/Sao_Paulo" }).format(new Date(value.length === 10 ? `${value}T12:00:00-03:00` : value));
-}
-function money(value: number | null) { return value === null ? "Conforme o plano" : value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
-function paymentMethod(value: string | null | undefined) { return ({ PIX: "PIX", BOLETO: "Boleto", CREDIT_CARD: "Cartão de crédito" }[String(value || "").toUpperCase()] || "Asaas"); }
+const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeZone: "America/Sao_Paulo" });
+const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const paymentLabels: Partial<Record<string, string>> = { PIX: "Pix", BOLETO: "Boleto", CREDIT_CARD: "Cartão de crédito", DEBIT_CARD: "Cartão de débito" };
 
-export function SubscriptionOverview(props: {
-  planName: string; value: number | null; nextDueDate: string | null; accessEndsAt: string | null;
-  cancelled: boolean; providerAvailable: boolean; operationPending: boolean; fiscalStatus: string;
-  payments: SubscriptionPayment[]; invoices: SubscriptionInvoice[]; invoicesAvailable: boolean;
-  activity: SubscriptionActivity[]; onRefresh: () => void; refreshing: boolean;
+export function billingDate(value?: string | null) {
+  if (!value) return "Data indisponível";
+  const parsed = new Date(value.length === 10 ? `${value}T12:00:00-03:00` : value);
+  return Number.isFinite(parsed.getTime()) ? dateFormat.format(parsed) : "Data indisponível";
+}
+
+function amount(value: number | null) {
+  return value !== null && Number.isFinite(value) ? currency.format(value) : "Valor indisponível";
+}
+
+function PaymentRow({ payment, current }: { payment: SubscriptionPayment; current: boolean }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const payable = canPaySubscriptionCharge(payment.status);
+  const detailsUrl = payment.invoiceUrl || (payable && payment.billingType === "BOLETO" ? payment.bankSlipUrl : null);
+  const receipt = PAID_STATUSES.has(payment.status) ? payment.receiptUrl : null;
+  const method = paymentLabels[payment.billingType ?? ""];
+
+  async function copyPix() {
+    if (!payment.pixPayload) return;
+    try {
+      await navigator.clipboard.writeText(payment.pixPayload);
+      setCopyStatus("Código Pix copiado.");
+    } catch {
+      setCopyStatus("Selecione o código Pix para copiar.");
+    }
+  }
+
+  return <li className={styles.historyRow}>
+    <div className={styles.historyText}>
+      <p className={styles.strong}>{amount(payment.value)} <span className={styles.state} data-state={payment.status}>{paymentLabel(payment.status)}</span></p>
+      <p className={styles.muted}>
+        {payment.dueDate ? `Vencimento ${billingDate(payment.dueDate)}` : "Vencimento indisponível"}
+        {payment.paidAt ? ` · Pagamento em ${billingDate(payment.paidAt)}` : ""}{method ? ` · ${method}` : ""}
+      </p>
+    </div>
+    <div className={styles.rowActions}>
+      {detailsUrl ? <a href={detailsUrl} target="_blank" rel="noopener noreferrer" className={styles.textButton}>
+        {payable && current ? "Abrir cobrança" : "Conferir no Asaas"} <ArrowUpRight size={14} aria-hidden="true" />
+      </a> : null}
+      {receipt ? <a href={receipt} target="_blank" rel="noopener noreferrer" className={styles.textButton}>
+        Recibo <ArrowUpRight size={14} aria-hidden="true" />
+      </a> : null}
+    </div>
+    {payable && current && (payment.pixPayload || payment.pixQrCode) ? <details className={styles.pix}>
+      <summary>Ver código Pix</summary>
+      {payment.pixQrCode && /^(?:data:image\/png;base64,)?[a-z0-9+/=]+$/i.test(payment.pixQrCode) ? (
+        // The Asaas response supplies the actual payment code.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={payment.pixQrCode.startsWith("data:") ? payment.pixQrCode : `data:image/png;base64,${payment.pixQrCode}`}
+          width={132} height={132} alt="QR Code Pix" />
+      ) : null}
+      {payment.pixPayload ? <>
+        <code>{payment.pixPayload}</code>
+        <button type="button" className={styles.button} onClick={() => void copyPix()}>Copiar código Pix</button>
+        <p role="status" className={styles.muted}>{copyStatus}</p>
+      </> : null}
+    </details> : null}
+  </li>;
+}
+
+export function SubscriptionOverview({
+  planName, value, nextDueDate, accessEndsAt, trialEndsAt, trial, cancelled, providerAvailable, operationPending,
+  fiscalStatus, billingType, cardLastFour, payments, paymentsAvailable, invoices, invoicesAvailable,
+  activity, onRefresh, refreshing, hasSubscription, onLoadMore, loadingMore, historyError,
+}: {
+  planName: string; value: number | null; nextDueDate: string | null; trialEndsAt: string | null;
+  accessEndsAt: string | null; cancelled: boolean; trial: boolean;
+  providerAvailable: boolean; operationPending: boolean; fiscalStatus: string; billingType: string | null;
+  cardLastFour?: string | null;
+  payments: SubscriptionPayment[]; paymentsAvailable: boolean; onLoadMore?: () => void; loadingMore: boolean; historyError: string;
+  invoices: SubscriptionInvoice[]; invoicesAvailable: boolean;
+  activity: SubscriptionActivity[]; onRefresh: () => void; refreshing: boolean; hasSubscription: boolean;
 }) {
-  return <section className="mt-7 space-y-5 text-slate-900" data-tour-key="billing-history">
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">Seu plano</p><h2 className="mt-1 text-2xl font-bold">{props.planName}</h2></div><button onClick={props.onRefresh} disabled={props.refreshing} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${props.refreshing ? "animate-spin" : ""}`} /> Atualizar</button></div>
-      <dl className="mt-5 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-3"><div><dt className="text-xs text-slate-500">Mensalidade</dt><dd className="mt-1 text-lg font-bold">{money(props.value)}</dd></div><div><dt className="text-xs text-slate-500">{props.cancelled ? "Acesso até" : "Próxima cobrança"}</dt><dd className="mt-1 font-semibold">{date(props.cancelled ? props.accessEndsAt : props.nextDueDate)}</dd></div><div><dt className="text-xs text-slate-500">Pagamento</dt><dd className="mt-1 flex items-center gap-2 font-semibold"><CreditCard className="h-4 w-4 text-blue-600" /> {paymentMethod(props.payments.find((payment) => !payment.paidAt)?.billingType)}</dd></div></dl>
-      {props.operationPending ? <p role="status" className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Sua solicitação precisa ser conciliada. Não inicie outra assinatura. Você pode tentar o cancelamento novamente ou falar com a Cyprian.</p> : null}
-      {!props.providerAvailable ? <p className="mt-4 text-sm text-amber-800">Não foi possível consultar o Asaas agora. Atualize para conferir os dados mais recentes.</p> : null}
-      <p className="mt-4 text-xs text-slate-500">O pagamento é tratado pelo Asaas. Abra a cobrança para pagar ou atualizar o meio de pagamento.</p>
+  const method = paymentLabels[billingType ?? ""];
+  const ordered = [...payments].sort((a, b) => {
+    const byStatus = Number(canPaySubscriptionCharge(b.status)) - Number(canPaySubscriptionCharge(a.status));
+    if (byStatus) return byStatus;
+    return canPaySubscriptionCharge(a.status) ? (a.dueDate || "9999").localeCompare(b.dueDate || "9999") :
+      (b.dueDate ?? "").localeCompare(a.dueDate ?? "");
+  });
+  return <div className={styles.overview} data-tour-key="billing-history">
+    <div className={styles.summary}>
+      <section className={styles.panel} aria-labelledby="subscription-plan-title">
+        <div className={styles.panelHeader}>
+          <div>
+            <h2 id="subscription-plan-title">{trial ? "Seu teste" : "Seu plano"}</h2>
+            <p className={styles.planName}>{planName}</p>
+          </div>
+          <button type="button" className={styles.button} onClick={onRefresh} disabled={refreshing} aria-label="Atualizar assinatura">
+            <RefreshCw size={16} aria-hidden="true" /> {refreshing ? "Conferindo…" : "Atualizar"}
+          </button>
+        </div>
+        <dl className={styles.metrics}>
+          {!trial ? <div><dt>Mensalidade</dt><dd>{amount(value)}</dd></div> : null}
+          <div><dt>{cancelled ? "Acesso até" : trial ? "Teste até" : "Próxima cobrança"}</dt>
+            <dd>{billingDate(cancelled ? accessEndsAt : trial ? trialEndsAt : nextDueDate)}</dd></div>
+        </dl>
+        {operationPending ? <p className={styles.notice} role="status">Há uma solicitação em conferência. Consulte a assinatura antes de repetir a ação.</p> : null}
+        {hasSubscription && !providerAvailable ? <p className={styles.muted}>Asaas indisponível. Os dados disponíveis são os últimos registrados na Cyprian.</p> : null}
+      </section>
+      <section className={styles.panel} aria-labelledby="subscription-method-title">
+        <h2 id="subscription-method-title">Forma de pagamento</h2>
+        <p className={styles.method}><CreditCard size={19} aria-hidden="true" /> {method || "A definir"}
+          {billingType === "CREDIT_CARD" && cardLastFour && /^\d{4}$/.test(cardLastFour) ? ` · final ${cardLastFour}` : ""}</p>
+        {hasSubscription && method ? <p className={styles.muted}>Provedor Asaas</p> : null}
+        {hasSubscription && !cancelled && billingType === "CREDIT_CARD" ? <>
+          <p className={styles.muted}>O suporte orienta a troca do cartão da assinatura atual.</p>
+          <ClienteHelp label="Ajuda para trocar cartão" subject="Troca de cartão da assinatura Cyprian" />
+        </> : null}
+        {hasSubscription && (billingType === "PIX" || billingType === "BOLETO") ? <a className={styles.textButton} href="#cobrancas-assinatura">
+          Conferir cobranças
+        </a> : null}
+      </section>
     </div>
-    <div className="grid gap-5 lg:grid-cols-2">
-      <article className="rounded-2xl border border-slate-200 bg-white p-5"><h2 className="font-bold">Cobranças e pagamentos</h2><div className="mt-4 divide-y divide-slate-100">{props.payments.map((payment) => <div key={payment.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><p className="font-semibold">{money(payment.value)}</p><p className="mt-1 text-xs text-slate-500">Vencimento {date(payment.dueDate)}{payment.paidAt ? ` · Pago em ${date(payment.paidAt)}` : ""} · {paymentMethod(payment.billingType)}</p><p className={`mt-1 text-xs font-semibold ${payment.status === "OVERDUE" ? "text-red-700" : "text-slate-600"}`}>{paymentLabel(payment.status)}</p>{payment.pixQrCode ? <img src={payment.pixQrCode.startsWith("data:") ? payment.pixQrCode : `data:image/png;base64,${payment.pixQrCode}`} alt="QR Code PIX" className="mt-3 h-32 w-32 rounded-lg border border-slate-200 bg-white p-2" /> : null}{payment.pixPayload ? <p className="mt-2 max-w-md break-all rounded-lg bg-slate-50 p-2 text-xs text-slate-600">PIX copia e cola: {payment.pixPayload}</p> : null}</div>{payment.invoiceUrl ? <a href={payment.invoiceUrl} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">Pagar agora</a> : null}</div>)}{!props.payments.length ? <p className="py-4 text-sm text-slate-500">As cobranças aparecerão após a contratação.</p> : null}</div></article>
-      <article className="rounded-2xl border border-slate-200 bg-white p-5"><h2 className="flex items-center gap-2 font-bold"><FileText className="h-4 w-4 text-blue-600" /> Notas fiscais</h2><div className="mt-4 divide-y divide-slate-100">{props.invoices.map((invoice) => <div key={invoice.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><p className="text-sm font-semibold">{invoice.number ? `Nota ${invoice.number}` : "Nota fiscal"} · {money(invoice.value)}</p><p className="mt-1 text-xs text-slate-500">{date(invoice.effectiveDate)} · {fiscalLabel(invoice.status)}</p></div><div className="flex gap-2">{invoice.status === "AUTHORIZED" && invoice.pdfUrl ? <a href={invoice.pdfUrl} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">PDF</a> : null}{invoice.status === "AUTHORIZED" && invoice.xmlUrl ? <a href={invoice.xmlUrl} target="_blank" rel="noopener noreferrer" className="rounded-lg border px-3 py-2 text-xs font-bold">XML</a> : null}</div></div>)}{!props.invoices.length ? <p className="py-4 text-sm text-slate-500">{!props.invoicesAvailable ? "Não foi possível consultar as notas agora." : props.fiscalStatus === "not_configured" ? "A emissão fiscal ainda precisa ser habilitada pela Cyprian. Solicite sua nota pelo suporte." : "Nenhuma nota fiscal disponível neste momento."}</p> : null}</div><a href={`mailto:${SUPPORT_EMAIL}?subject=Nota%20fiscal%20Cyprian`} className="mt-3 inline-flex text-xs font-bold text-blue-700">Solicitar ajuda com a nota fiscal</a></article>
-    </div>
-    {props.activity.length ? <article className="rounded-2xl border border-slate-200 bg-white p-5"><h2 className="font-bold">Solicitações da assinatura</h2><ul className="mt-3 divide-y divide-slate-100">{props.activity.map((activity) => <li key={activity.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm"><span>{activity.pending ? "Cancelamento em conciliação" : "Cancelamento registrado"}{activity.protocol ? ` · Protocolo ${activity.protocol}` : ""}</span><span className="text-xs text-slate-500">{date(activity.createdAt)}</span></li>)}</ul></article> : null}
-  </section>;
+    {hasSubscription ? <div className={styles.history}>
+      <section className={styles.panel} aria-labelledby="cobrancas-assinatura">
+        <h2 id="cobrancas-assinatura" tabIndex={-1}>Cobranças e pagamentos</h2>
+        {!paymentsAvailable ? <p className={styles.muted}>Consulta indisponível. {ordered.length ? "A lista mostra os últimos dados registrados." : "Atualize para consultar as cobranças."}</p> : null}
+        {ordered.length ? <ul className={styles.historyList}>{ordered.map(payment => <PaymentRow key={payment.id} payment={payment} current={paymentsAvailable} />)}</ul>
+          : paymentsAvailable ? <p className={styles.muted}>Nenhuma cobrança gerada para esta assinatura.</p> : null}
+        {onLoadMore ? <button type="button" className={styles.button} onClick={onLoadMore} disabled={loadingMore || refreshing}>
+          {loadingMore ? "Carregando…" : "Carregar mais cobranças"}
+        </button> : null}
+        {historyError ? <p role="alert" className={styles.muted}>{historyError}</p> : null}
+      </section>
+      <section className={styles.panel} aria-labelledby="subscription-tax-title">
+        <h2 id="subscription-tax-title">Notas fiscais</h2>
+        {invoices.length ? <ul className={styles.historyList}>{invoices.map(invoice => <li key={invoice.id} className={styles.historyRow}>
+          <div className={styles.historyText}>
+            <p className={styles.strong}>{invoice.number ? `Nota ${invoice.number}` : "Nota fiscal"} · {amount(invoice.value)}</p>
+            <p className={styles.muted}>{billingDate(invoice.effectiveDate)} · {fiscalLabel(invoice.status)}</p>
+          </div>
+          {invoice.status === "AUTHORIZED" ? <div className={styles.rowActions}>
+            {invoice.pdfUrl ? <a href={invoice.pdfUrl} target="_blank" rel="noopener noreferrer" className={styles.textButton}>PDF</a> : null}
+            {invoice.xmlUrl ? <a href={invoice.xmlUrl} target="_blank" rel="noopener noreferrer" className={styles.textButton}>XML</a> : null}
+          </div> : null}
+        </li>)}</ul> : <p className={styles.muted}>{!invoicesAvailable ? "Não foi possível consultar as notas agora."
+          : fiscalStatus === "not_configured" ? "A emissão fiscal ainda não está ativa para esta assinatura." : "Nenhuma nota fiscal disponível."}</p>}
+        <a href={`mailto:${SUPPORT_EMAIL}?subject=Nota%20fiscal%20Cyprian`} className={styles.textButton}><CircleHelp size={16} aria-hidden="true" /> Ajuda com nota fiscal</a>
+      </section>
+    </div> : null}
+    {activity.length ? <section className={styles.panel} aria-labelledby="subscription-activity-title">
+      <h2 id="subscription-activity-title">Solicitações da assinatura</h2>
+      <ul className={styles.historyList}>{activity.map(item => <li key={item.id} className={styles.historyRow}>
+        <span>{item.pending ? "Cancelamento em conferência" : "Cancelamento registrado"}{item.protocol ? ` · Protocolo ${item.protocol}` : ""}</span>
+        <span className={styles.muted}>{billingDate(item.createdAt)}</span>
+      </li>)}</ul>
+    </section> : null}
+  </div>;
 }

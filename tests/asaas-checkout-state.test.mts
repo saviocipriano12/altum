@@ -10,6 +10,8 @@ test("bloqueia segundo checkout quando a assinatura ja e gerenciada", () => {
   assert.equal(hasManagedAsaasSubscription({ subscriptionId: "sub_123", billingStatus: "active" }), true);
   assert.equal(hasManagedAsaasSubscription({ subscriptionId: "sub_123", billingStatus: "past_due" }), true);
   assert.equal(hasManagedAsaasSubscription({ subscriptionId: "", billingStatus: "active" }), false);
+  assert.equal(hasManagedAsaasSubscription({ subscriptionId: "", billingStatus: "paid", billingProvider: "asaas" }), true);
+  assert.equal(hasManagedAsaasSubscription({ subscriptionId: "", billingStatus: "cancelled", billingProvider: "asaas" }), false);
 });
 
 test("reutiliza checkout somente para o mesmo contrato comercial vigente", () => {

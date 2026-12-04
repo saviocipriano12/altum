@@ -3,6 +3,16 @@ import { parseBillingDate } from "./platform-subscription-policy";
 export const BILLING_TERMS_VERSION = "2026-09-17";
 export const PAID_STATUSES = new Set(["CONFIRMED", "RECEIVED", "RECEIVED_IN_CASH"]);
 
+export function canPaySubscriptionCharge(status: string) {
+  return status === "PENDING" || status === "OVERDUE";
+}
+
+export function subscriptionCardLastFour(creditCard: unknown) {
+  if (!creditCard || typeof creditCard !== "object" || !("creditCardNumber" in creditCard)) return null;
+  const number = creditCard.creditCardNumber;
+  return typeof number === "string" && /^\d{4}$/.test(number) ? number : null;
+}
+
 export function monthlyPeriodEnd(value: unknown, anchorDay?: number) {
   const start = parseBillingDate(value);
   if (!start) return null;
@@ -30,7 +40,10 @@ export function billingLink(value: unknown) {
 }
 
 export function paymentLabel(status: string) {
-  return ({ PENDING: "Aguardando pagamento", CONFIRMED: "Pagamento aprovado", RECEIVED: "Pago", OVERDUE: "Em atraso", REFUNDED: "Estornado", REFUND_REQUESTED: "Estorno solicitado", REFUND_IN_PROGRESS: "Estorno em andamento", DELETED: "Cancelado", CHARGEBACK_REQUESTED: "Em contestação" } as Record<string, string>)[status] || "Em processamento";
+  return ({ PENDING: "Aguardando pagamento", CONFIRMED: "Pagamento aprovado", RECEIVED: "Pago", RECEIVED_IN_CASH: "Pago",
+    OVERDUE: "Em atraso", REFUNDED: "Estornado", REFUND_REQUESTED: "Estorno solicitado",
+    REFUND_IN_PROGRESS: "Estorno em andamento", DELETED: "Cancelado", CANCELED: "Cancelado",
+    CHARGEBACK_REQUESTED: "Em contestação" } as Record<string, string>)[status] || "Em processamento";
 }
 
 export function fiscalLabel(status: string) {

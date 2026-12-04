@@ -1,3 +1,5 @@
+export const ASAAS_CHECKOUT_TTL_MINUTES = 60;
+
 export type AsaasCheckoutPlan = {
   id: string;
   name: string;
@@ -28,25 +30,31 @@ export function buildAsaasRecurringCheckoutPayload(input: {
   plan: AsaasCheckoutPlan;
   siteUrl: string;
   externalReference: string;
+  tenantId?: string;
   now?: Date;
 }) {
   const now = input.now || new Date();
   const nextDueDate = new Date(now.getTime() + 5 * 60 * 1000);
+  const returnUrl = (status: string) => {
+    const query = new URLSearchParams({ checkout: status });
+    if (input.tenantId) query.set("tenantId", input.tenantId);
+    return `${input.siteUrl}/cliente/assinatura?${query}`;
+  };
 
   return {
     // Asaas only accepts CREDIT_CARD for RECURRENT checkouts. PIX requires a
     // detached charge and therefore cannot share this subscription payload.
     billingTypes: ["CREDIT_CARD"],
     chargeTypes: ["RECURRENT"],
-    minutesToExpire: 60,
+    minutesToExpire: ASAAS_CHECKOUT_TTL_MINUTES,
     externalReference: input.externalReference,
     callback: {
-      successUrl: `${input.siteUrl}/cliente/painel/configuracoes/faturamento?checkout=success`,
-      cancelUrl: `${input.siteUrl}/cliente/painel/configuracoes/faturamento?checkout=cancelled`,
-      expiredUrl: `${input.siteUrl}/cliente/painel/configuracoes/faturamento?checkout=expired`,
+      successUrl: returnUrl("success"),
+      cancelUrl: returnUrl("cancelled"),
+      expiredUrl: returnUrl("expired"),
     },
     items: [{
-      name: `ALTUM ${input.plan.name}`,
+      name: `Cyprian ${input.plan.name}`,
       description: input.plan.description,
       quantity: 1,
       value: input.plan.monthlyPrice,
@@ -62,7 +70,8 @@ export function buildAsaasRecurringCheckoutPayload(input: {
 
 export function buildAsaasCheckoutUrl(checkoutId: string, apiUrl: string) {
   if (!/^[a-zA-Z0-9_-]{1,180}$/.test(checkoutId)) return "";
-  const apiHost = new URL(apiUrl).hostname;
+  let apiHost: string;
+  try { apiHost = new URL(apiUrl).hostname; } catch { return ""; }
   const host = apiHost === "api.asaas.com" ? "asaas.com"
     : apiHost === "api-sandbox.asaas.com" || apiHost === "sandbox.asaas.com" ? "sandbox.asaas.com" : "";
   return host ? `https://${host}/checkoutSession/show?id=${encodeURIComponent(checkoutId)}` : "";

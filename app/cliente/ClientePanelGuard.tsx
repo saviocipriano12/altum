@@ -173,7 +173,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
         const payload = (await res.json()) as MeResponse;
         if (!active || auth.currentUser?.uid !== user.uid) return;
 
-        const billingHref = getClientBillingRedirect(payload, res.status);
+        const billingHref = getClientBillingRedirect(payload, res.status, window.location.pathname + window.location.search + window.location.hash);
         if (billingHref) {
           cachedTenantSession = null;
           cachedTenantUserId = "";

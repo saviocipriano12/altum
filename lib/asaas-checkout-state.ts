@@ -10,8 +10,9 @@ function clean(value: unknown, max = 800) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
-export function hasManagedAsaasSubscription(input: { subscriptionId?: unknown; billingStatus?: unknown }) {
-  return Boolean(clean(input.subscriptionId, 180)) && MANAGED_BILLING_STATUSES.has(clean(input.billingStatus, 40).toLowerCase());
+export function hasManagedAsaasSubscription(input: { subscriptionId?: unknown; billingStatus?: unknown; billingProvider?: unknown }) {
+  return MANAGED_BILLING_STATUSES.has(clean(input.billingStatus, 40).toLowerCase()) &&
+    (Boolean(clean(input.subscriptionId, 180)) || clean(input.billingProvider, 40).toLowerCase() === "asaas");
 }
 
 export function canReuseAsaasCheckout(input: {

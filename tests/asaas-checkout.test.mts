@@ -6,11 +6,12 @@ test("formata data do checkout no contrato exigido pelo Asaas", () => {
   assert.equal(formatAsaasDateTime(new Date("2026-09-01T20:05:06.000Z")), "2026-09-01 17:05:06");
 });
 
-test("gera checkout recorrente com identificacao e retorno ao painel", () => {
+test("gera checkout recorrente com retorno à assinatura da mesma empresa", () => {
   const payload = buildAsaasRecurringCheckoutPayload({
     plan: { id: "operacao", name: "Operacao", description: "Plano", monthlyPrice: 697 },
-    siteUrl: "https://www.altumia.com.br",
+    siteUrl: "https://cyprian.company",
     externalReference: "altum:tenant:operacao:ref",
+    tenantId: "tenant-a",
     now: new Date("2026-09-01T20:00:00.000Z"),
   });
 
@@ -19,7 +20,13 @@ test("gera checkout recorrente com identificacao e retorno ao painel", () => {
   assert.equal(payload.subscription.nextDueDate, "2026-09-01 17:05:00");
   assert.equal("customerData" in payload, false);
   assert.equal("customer" in payload, false);
-  assert.equal(payload.callback.successUrl, "https://www.altumia.com.br/cliente/painel/configuracoes/faturamento?checkout=success");
+  const returnUrl = new URL(payload.callback.successUrl);
+  assert.equal(returnUrl.pathname, "/cliente/assinatura");
+  assert.equal(returnUrl.searchParams.get("checkout"), "success");
+  assert.equal(returnUrl.searchParams.get("tenantId"), "tenant-a");
+  assert.equal(returnUrl.searchParams.has("next"), false);
+  assert.equal(new URL(payload.callback.expiredUrl).searchParams.get("checkout"), "expired");
+  assert.equal(payload.items[0].name, "Cyprian Operacao");
 });
 
 test("monta link hospedado pelo ID no ambiente correto", () => {

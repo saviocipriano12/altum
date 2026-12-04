@@ -58,21 +58,26 @@ export async function POST(req: Request) {
     const tenantSnap = await tenantRef.get();
     const tenant = (tenantSnap.data() || {}) as Record<string, unknown>;
     if (tenant.billingOperationPending) {
-      return NextResponse.json({ error: "Existe uma solicitacao financeira em conciliacao. Fale com a Altum." }, { status: 409 });
+      return NextResponse.json({ error: "Existe uma solicitação financeira em conferência. Fale com a Cyprian." }, { status: 409 });
     }
     const endedCancellation = tenant.billingStatus === "cancel_scheduled" && Boolean(timestampToMillis(tenant.accessEndsAt) && timestampToMillis(tenant.accessEndsAt)! <= Date.now());
     if (hasManagedAsaasSubscription({
       subscriptionId: tenant.asaasSubscriptionId,
       billingStatus: endedCancellation ? "cancelled" : tenant.billingStatus,
+      billingProvider: tenant.billingProvider,
     })) {
       return NextResponse.json(
         { error: "Esta empresa ja possui uma assinatura gerenciada. Use a central de faturamento para alterar o plano.", code: "subscription_already_exists" },
         { status: 409 }
       );
     }
-    const reusableCheckoutUrl = clean(tenant.asaasCheckoutUrl, 800);
     const reusableCheckoutAt = timestampToMillis(tenant.asaasCheckoutCreatedAt) || 0;
-    if (canReuseAsaasCheckout({
+    const previousId = clean(tenant.asaasCheckoutId, 180);
+    const reusableCheckoutUrl = buildAsaasCheckoutUrl(previousId, apiUrl);
+    const previous = /^[A-Za-z0-9_-]+$/.test(previousId)
+      ? (await adminDb.collection("asaas_checkouts").doc(previousId).get()).data() : undefined;
+    const previousClosed = previous?.tenantId === membership.tenantId && previous.status === "closed";
+    if (previous?.tenantId === membership.tenantId && ["pending", "active"].includes(previous.status) && canReuseAsaasCheckout({
       checkoutUrl: reusableCheckoutUrl,
       checkoutCreatedAt: reusableCheckoutAt,
       pendingPlan: tenant.pendingPlan,
@@ -83,6 +88,9 @@ export async function POST(req: Request) {
       expectedCatalogVersion: PLATFORM_CATALOG_VERSION,
     })) {
       return NextResponse.json({ ok: true, checkoutUrl: reusableCheckoutUrl, reused: true });
+    }
+    if (tenant.billingStatus === "pending" && !previousClosed) {
+      return NextResponse.json({ error: "Há um checkout em conferência. Consulte o pagamento antes de iniciar outro.", code: "checkout_pending" }, { status: 409 });
     }
     const checkoutRef = randomUUID();
     const externalReference = `altum:${membership.tenantId}:${plan.id}:${checkoutRef}`;
@@ -95,6 +103,7 @@ export async function POST(req: Request) {
       },
       siteUrl,
       externalReference,
+      tenantId: membership.tenantId,
     });
 
     const response = await fetch(`${apiUrl}/checkouts`, {
@@ -118,8 +127,8 @@ export async function POST(req: Request) {
         externalReference,
       });
       const errorMessage = response.status === 401 || response.status === 403
-        ? "O Asaas recusou a credencial de pagamento. A equipe Altum ja pode identificar esta falha."
-        : "O Asaas recusou os dados do checkout. Tente novamente ou fale com a Altum.";
+        ? "O Asaas recusou a integração de pagamento. Fale com o suporte da Cyprian."
+        : "O Asaas recusou os dados do checkout. Tente novamente ou fale com a Cyprian.";
       return NextResponse.json({ error: errorMessage, code: "asaas_checkout_rejected" }, { status: 502 });
     }
     const checkoutId = clean(payload.id, 180);

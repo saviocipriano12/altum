@@ -76,7 +76,7 @@ export default function ClienteLoginPage() {
           code?: string; tenantId?: string;
           portalUser?: { tenantId?: string };
         };
-        const billingHref = getClientBillingRedirect(payload, res.status);
+        const billingHref = getClientBillingRedirect(payload, res.status, next);
         if (billingHref) { router.replace(billingHref); return; }
         if (res.ok && payload.portalUser?.tenantId) {
           router.push(buildPostLoginHref(payload.portalUser.tenantId));
@@ -91,7 +91,7 @@ export default function ClienteLoginPage() {
       clearTimeout(safetyTimer);
       unsub();
     };
-  }, [buildPortalEndpoint, buildPostLoginHref, router]);
+  }, [buildPortalEndpoint, buildPostLoginHref, next, router]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -111,7 +111,7 @@ export default function ClienteLoginPage() {
         error?: string; code?: string; tenantId?: string;
         portalUser?: { tenantId?: string };
       };
-      const billingHref = getClientBillingRedirect(data, res.status);
+      const billingHref = getClientBillingRedirect(data, res.status, next);
       if (billingHref) { router.replace(billingHref); return; }
       if (!res.ok) {
         setError(data.error || "Seu acesso ao portal ainda nao foi liberado.");
@@ -138,7 +138,7 @@ export default function ClienteLoginPage() {
       await signInWithPopup(auth, provider);
       const res = await authedFetch(buildPortalEndpoint(), { signal: AbortSignal.timeout(20_000) });
       const data = (await res.json().catch(() => ({}))) as { portalUser?: { tenantId?: string }; code?: string; tenantId?: string };
-      const billingHref = getClientBillingRedirect(data, res.status);
+      const billingHref = getClientBillingRedirect(data, res.status, next);
       if (billingHref) { router.replace(billingHref); return; }
       if (res.ok && data.portalUser?.tenantId) {
         router.push(buildPostLoginHref(data.portalUser.tenantId));
