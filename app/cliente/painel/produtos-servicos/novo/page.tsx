@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -411,6 +411,7 @@ export default function NovoProdutoServicoPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(() => ({ ...EMPTY_FORM, kind: initialKind }));
   const [catalogOffers, setCatalogOffers] = useState<CatalogDoc[]>([]);
+  const writePending = useRef(false);
 
   const canManage = hasCapability("manage_ai");
   const isServiceMode = form.kind === "servico" || form.kind === "plano" || form.kind === "pacote" || form.kind === "imovel";
@@ -591,7 +592,7 @@ export default function NovoProdutoServicoPage() {
   }
 
   async function submitBulkCatalog() {
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || writePending.current) return;
     const items = parseBulkItems();
     if (!items.length) {
       setError("Cole pelo menos um produto no formato: Nome | Categoria | Preco | Publico | Descricao.");
@@ -607,6 +608,7 @@ export default function NovoProdutoServicoPage() {
       return;
     }
 
+    writePending.current = true;
     try {
       setBulkCreating(true);
       setError(null);
@@ -651,13 +653,14 @@ export default function NovoProdutoServicoPage() {
     } catch (bulkError) {
       setError(bulkError instanceof Error ? bulkError.message : "Falha ao criar produtos em lote.");
     } finally {
+      writePending.current = false;
       setBulkCreating(false);
     }
   }
 
   async function submitCatalog(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || writePending.current) return;
     if (!form.name.trim()) {
       setError("Informe o nome do produto ou servico.");
       return;
@@ -682,6 +685,7 @@ export default function NovoProdutoServicoPage() {
       return;
     }
 
+    writePending.current = true;
     try {
       setSaving(true);
       setError(null);
@@ -752,6 +756,7 @@ export default function NovoProdutoServicoPage() {
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Falha ao salvar item.");
     } finally {
+      writePending.current = false;
       setSaving(false);
     }
   }
@@ -817,7 +822,7 @@ export default function NovoProdutoServicoPage() {
               <button
                 type="button"
                 onClick={() => void submitBulkCatalog()}
-                disabled={bulkCreating || !bulkText.trim()}
+                disabled={bulkCreating || saving || !bulkText.trim()}
                 className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--cliente-primary)] px-4 py-3 text-sm font-bold text-white transition hover:-translate-y-0.5 hover:bg-[var(--cliente-primary-hover)] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {bulkCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
@@ -845,7 +850,7 @@ export default function NovoProdutoServicoPage() {
                     Monte uma ficha que um vendedor entenderia em segundos e que a IA consiga usar para responder, recomendar e enviar material no atendimento.
                   </p>
                 </div>
-                <ClientActionButton type="submit" tone="primary" disabled={saving} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
+                <ClientActionButton type="submit" tone="primary" disabled={saving || bulkCreating} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
                   {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   {docId ? "Atualizar" : "Salvar cadastro"}
                 </ClientActionButton>
@@ -854,12 +859,12 @@ export default function NovoProdutoServicoPage() {
 
             <div className="space-y-5 p-4 md:p-5">
               {error ? (
-                <p className="rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-100">
+                <p role="alert" className="rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-100">
                   {error}
                 </p>
               ) : null}
               {notice ? (
-                <p className="rounded-2xl border border-emerald-400/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-100">
+                <p role="status" className="rounded-2xl border border-emerald-400/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-100">
                   {notice}
                 </p>
               ) : null}
@@ -1078,7 +1083,7 @@ export default function NovoProdutoServicoPage() {
                 >
                   Cancelar
                 </Link>
-                <ClientActionButton type="submit" tone="primary" disabled={saving} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
+                <ClientActionButton type="submit" tone="primary" disabled={saving || bulkCreating} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
                   {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   {docId ? "Atualizar" : "Salvar cadastro"}
                 </ClientActionButton>
