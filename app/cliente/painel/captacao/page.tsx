@@ -982,7 +982,7 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
               </label>
             </div>
 
-            <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <ToggleTile
                 label="Exigir telefone"
                 description="Forca o contato a informar telefone antes do envio."
@@ -1376,8 +1376,8 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
           </PanelCard>
 
           </div>
-          <aside id="capture-preview" className={"min-w-0 xl:block" + (editorMode === "edit" ? " hidden" : "")}>
-            <PanelCard className="min-w-0 p-4 xl:sticky xl:top-[86px]">
+          <aside id="capture-preview" className={"min-w-0 self-start xl:sticky xl:top-[86px] xl:block" + (editorMode === "edit" ? " hidden" : "")}>
+            <PanelCard className="min-w-0 p-4">
               <h2 className="text-lg font-semibold">Prévia do formulário</h2>
               <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">Conteúdo da edição atual.</p>
               <div role="group" aria-label="Largura da prévia" className="mt-2 flex gap-2">

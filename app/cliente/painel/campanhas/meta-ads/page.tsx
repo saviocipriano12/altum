@@ -237,42 +237,44 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
     <div className="client-daily-page space-y-4">
       <AdsOperatorNav active="meta" days={rangeDays} tenantId={tenantId} />
       <h1 className="text-2xl font-semibold">Meta Ads</h1>
-      <PanelCard className="relative z-10 p-3 lg:sticky lg:top-[86px]">
-        <div className="grid items-end gap-2 sm:flex sm:flex-wrap">
-          {payload?.channels.length ? <label className="min-w-0 text-sm font-medium sm:max-w-72">
-            Conta de anúncios
-            <select aria-label="Conta de anúncios" value={channelId} disabled={busy} className="client-input mt-1 block min-h-11 w-full rounded-lg border px-2 text-sm"
-              onChange={event => {
-                const next = event.target.value;
-                setChannelId(next);
-                setTab("campaigns");
-                setError(null);
-                setNotice(null);
-                updateMetaLocation({ conta: next, nivel: null });
-              }}>
-              {accountMissing ? <option value={channelId} disabled>Conta indisponível</option> : null}
-              {payload.channels.map(item => <option key={item.id} value={item.id}>{item.name}{item.accountId ? ` · ${item.accountId}` : ""}</option>)}
-            </select>
-          </label> : null}
-          <label className="text-sm font-medium">Período
-            <select aria-label="Período do Meta Ads" value={rangeDays} disabled={busy} className="client-input mt-1 block min-h-11 w-full rounded-lg border px-2 text-sm"
-              onChange={event => {
-                const days = campaignOperatorRange(event.target.value);
-                setRangeDays(days);
-                setNotice(null);
-                updateMetaLocation({ dias: String(days) });
-              }}>
-              <option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option>
-            </select>
-          </label>
-          {canSync && channel?.ready ? <ClientActionButton tone="primary" disabled={busy} onClick={() => void sync()}>
-            {syncing ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <RefreshCw aria-hidden="true" className="h-4 w-4" />}
-            {syncing ? "Consultando a Meta…" : "Atualizar dados"}
-          </ClientActionButton> : null}
-          {channel && !channel.ready ? <p className="self-center text-sm">Conexão a revisar</p> : null}
-          {channel && !canDraft ? <p className="self-center text-sm text-[var(--cliente-card-text-muted)]">Acesso para consulta</p> : null}
-        </div>
-      </PanelCard>
+      <div className="relative z-10 lg:sticky lg:top-[86px]">
+        <PanelCard className="p-3">
+          <div className="grid items-end gap-2 sm:flex sm:flex-wrap">
+            {payload?.channels.length ? <label className="min-w-0 text-sm font-medium sm:max-w-72">
+              Conta de anúncios
+              <select aria-label="Conta de anúncios" value={channelId} disabled={busy} className="client-input mt-1 block min-h-11 w-full rounded-lg border px-2 text-sm"
+                onChange={event => {
+                  const next = event.target.value;
+                  setChannelId(next);
+                  setTab("campaigns");
+                  setError(null);
+                  setNotice(null);
+                  updateMetaLocation({ conta: next, nivel: null });
+                }}>
+                {accountMissing ? <option value={channelId} disabled>Conta indisponível</option> : null}
+                {payload.channels.map(item => <option key={item.id} value={item.id}>{item.name}{item.accountId ? ` · ${item.accountId}` : ""}</option>)}
+              </select>
+            </label> : null}
+            <label className="text-sm font-medium">Período
+              <select aria-label="Período do Meta Ads" value={rangeDays} disabled={busy} className="client-input mt-1 block min-h-11 w-full rounded-lg border px-2 text-sm"
+                onChange={event => {
+                  const days = campaignOperatorRange(event.target.value);
+                  setRangeDays(days);
+                  setNotice(null);
+                  updateMetaLocation({ dias: String(days) });
+                }}>
+                <option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option>
+              </select>
+            </label>
+            {canSync && channel?.ready ? <ClientActionButton tone="primary" disabled={busy} onClick={() => void sync()}>
+              {syncing ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <RefreshCw aria-hidden="true" className="h-4 w-4" />}
+              {syncing ? "Consultando a Meta…" : "Atualizar dados"}
+            </ClientActionButton> : null}
+            {channel && !channel.ready ? <p className="self-center text-sm">Conexão a revisar</p> : null}
+            {channel && !canDraft ? <p className="self-center text-sm text-[var(--cliente-card-text-muted)]">Acesso para consulta</p> : null}
+          </div>
+        </PanelCard>
+      </div>
 
       {error ? <div className="rounded-2xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-700">
         <p role="alert">{error}</p>{!payload ? <ClientActionButton type="button" className="mt-2" onClick={() => void load()}>Tentar novamente</ClientActionButton> : null}
