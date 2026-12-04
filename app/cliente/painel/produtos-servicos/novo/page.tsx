@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -22,7 +22,11 @@ import {
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import { catalogBulkLimit, catalogFormPriceValue, parseCatalogFormPrice, parseCatalogFormStock } from "@/lib/client-catalog-input";
+import { catalogFormPriceValue, parseCatalogFormPrice, parseCatalogFormStock } from "@/lib/client-catalog-input";
+import { CatalogBatch } from "./catalog-batch";
+import { catalogSkuKey } from "@/lib/client-catalog-batch";
+import { catalogItemKind, catalogKindLabels } from "@/lib/client-catalog-display";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   CardTitle,
   ClientActionButton,
@@ -47,6 +51,7 @@ type MediaItem = {
 };
 
 type CatalogDoc = {
+  kind?: CatalogKind;
   id: string;
   type: "faq" | "catalog" | "policy";
   content: string;
@@ -204,12 +209,6 @@ function tagValue(tags: string[], prefix: string) {
   return found ? found.slice(prefix.length).trim() : "";
 }
 
-function kindFromDoc(item: CatalogDoc): CatalogKind {
-  const kind = tagValue(item.tags || [], "tipo:");
-  if (kind === "servico" || kind === "plano" || kind === "pacote" || kind === "imovel") return kind;
-  return "produto";
-}
-
 function sourceFromDoc(item: CatalogDoc) {
   return tagValue(item.tags || [], "origem:") || "manual";
 }
@@ -234,7 +233,7 @@ function formFromDoc(item: CatalogDoc): FormState {
 
   return {
     ...EMPTY_FORM,
-    kind: kindFromDoc(item),
+    kind: catalogItemKind(item),
     name: item.productName || "",
     category: item.productCategory || tagValue(item.tags || [], "categoria:"),
     priceFrom: catalogFormPriceValue(item.priceFrom),
@@ -406,15 +405,17 @@ export default function NovoProdutoServicoPage() {
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [bulkCreating, setBulkCreating] = useState(false);
-  const [bulkText, setBulkText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(() => ({ ...EMPTY_FORM, kind: initialKind }));
+  const [requestedKind, setRequestedKind] = useState<CatalogKind | null>(null);
   const [catalogOffers, setCatalogOffers] = useState<CatalogDoc[]>([]);
+  const originalSku = useRef("");
   const writePending = useRef(false);
 
   const canManage = hasCapability("manage_ai");
   const isServiceMode = form.kind === "servico" || form.kind === "plano" || form.kind === "pacote" || form.kind === "imovel";
+  const isProperty = form.kind === "imovel";
 
   const loadDoc = useCallback(async () => {
     if (!tenant?.tenantId || !docId) return;
@@ -431,6 +432,8 @@ export default function NovoProdutoServicoPage() {
       const found = items.find((item) => item.id === docId && item.type === "catalog");
       if (!found) throw new Error("Item nao encontrado no catalogo.");
       const nextForm = formFromDoc(found);
+      originalSku.current = catalogSkuKey(nextForm.sku);
+      setRequestedKind(null);
       setForm({
         ...nextForm,
         upsellOfferIds: nextForm.upsellOfferIds.length ? nextForm.upsellOfferIds : legacyRelationIds(found.upsellKeys, offers, found.id),
@@ -468,6 +471,15 @@ export default function NovoProdutoServicoPage() {
 
   function updateForm<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function chooseKind(kind: CatalogKind) {
+    if (kind !== "produto" && form.kind === "produto" && form.inventoryQuantity.trim()) {
+      setRequestedKind(kind);
+      return;
+    }
+    updateForm("kind", kind);
+    setRequestedKind(null);
   }
 
   function toggleOfferRelation(key: "upsellOfferIds" | "crossSellOfferIds", offerId: string) {
@@ -571,96 +583,9 @@ export default function NovoProdutoServicoPage() {
     }
   }
 
-  function parseBulkItems() {
-    return bulkText
-      .split(/\n+/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const [name = "", category = "", price = "", targetProfile = "", description = ""] = line
-          .split("|")
-          .map((item) => item.trim());
-        return {
-          name,
-          category,
-          price,
-          targetProfile,
-          description,
-        };
-      })
-      .filter((item) => item.name);
-  }
-
-  async function submitBulkCatalog() {
-    if (!tenant?.tenantId || !canManage || writePending.current) return;
-    const items = parseBulkItems();
-    if (!items.length) {
-      setError("Cole pelo menos um produto no formato: Nome | Categoria | Preco | Publico | Descricao.");
-      return;
-    }
-    if (items.length > catalogBulkLimit) {
-      setError(`O lote tem ${items.length} produtos. Envie até ${catalogBulkLimit} por vez.`);
-      return;
-    }
-    const invalidPrice = items.find(item => item.price && parseCatalogFormPrice(item.price) === null);
-    if (invalidPrice) {
-      setError(`Confira o preço de ${invalidPrice.name}. Use um valor como R$ 1.234,56 ou deixe vazio para informar sob consulta.`);
-      return;
-    }
-
-    writePending.current = true;
-    try {
-      setBulkCreating(true);
-      setError(null);
-      setNotice(null);
-
-      for (const item of items) {
-        const content = [
-          `Nome: ${item.name}`,
-          "Tipo: produto",
-          item.category ? `Categoria: ${item.category}` : "",
-          item.targetProfile ? `Publico ideal: ${item.targetProfile}` : "",
-          `Descricao para cliente: ${item.description || `Produto ${item.name} cadastrado para a equipe comercial completar argumentos, materiais e criterios de recomendacao.`}`,
-        ]
-          .filter(Boolean)
-          .join("\n\n");
-
-        const res = await authedFetch(`/api/tenant/${tenant.tenantId}/kb-docs`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            type: "catalog",
-            content,
-            tags: unique(["catalogo", "tipo:produto", "origem:manual", item.category ? `categoria:${item.category}` : ""]),
-            serviceKey: serviceKeyFromName(item.name),
-            productName: item.name,
-            productCategory: item.category || null,
-            targetProfile: item.targetProfile || null,
-            priceFrom: parseCatalogFormPrice(item.price),
-            priceTo: null,
-            upsellKeys: [],
-            crossSellKeys: [],
-            availability: "active",
-          }),
-        });
-
-        const payload = (await res.json().catch(() => ({}))) as { error?: string };
-        if (!res.ok) throw new Error(payload.error || `Falha ao criar ${item.name}.`);
-      }
-
-      setNotice(`${items.length} produto(s) criados. Abra cada ficha para adicionar materiais e argumentos finos.`);
-      setBulkText("");
-    } catch (bulkError) {
-      setError(bulkError instanceof Error ? bulkError.message : "Falha ao criar produtos em lote.");
-    } finally {
-      writePending.current = false;
-      setBulkCreating(false);
-    }
-  }
-
   async function submitCatalog(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canManage || writePending.current) return;
+    if (!tenant?.tenantId || !canManage || writePending.current || requestedKind) return;
     if (!form.name.trim()) {
       setError("Informe o nome do produto ou servico.");
       return;
@@ -690,6 +615,17 @@ export default function NovoProdutoServicoPage() {
       setSaving(true);
       setError(null);
       setNotice(null);
+
+      const sku = catalogSkuKey(form.sku);
+      if (form.kind === "produto" && sku && (!docId || sku !== originalSku.current)) {
+        const { response, payload } = await fetchInboxJson<{ items?: CatalogDoc[] }>(signal => authedFetch(
+          `/api/tenant/${encodeURIComponent(tenant.tenantId)}/kb-docs`, { signal, cache: "no-store" }), 15_000);
+        if (!response.ok || !Array.isArray(payload.items)) throw new Error("Não foi possível conferir o SKU. Tente salvar novamente.");
+        if (payload.items.some(item => item.type === "catalog" && item.id !== docId && catalogSkuKey(item.sku) === sku)) {
+          setError("Este SKU já está cadastrado. Informe um código diferente antes de salvar.");
+          return;
+        }
+      }
 
       const endpoint = docId
         ? `/api/tenant/${tenant.tenantId}/kb-docs/${docId}`
@@ -790,48 +726,9 @@ export default function NovoProdutoServicoPage() {
         <StateBadge label={docId ? "edicao" : "novo cadastro"} tone="info" />
       </div>
 
-      {!docId ? (
-        <PanelCard className="overflow-hidden">
-          <div className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_320px] md:p-6">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <StateBadge label="Cadastro rapido" tone="info" />
-                <StateBadge label="ate 30 itens" tone="neutral" />
-              </div>
-              <h2 className="mt-3 text-xl font-black tracking-normal text-[var(--cliente-card-text)]">
-                Cole uma lista e crie varios produtos em segundos.
-              </h2>
-              <p className="mt-2 text-sm leading-6 text-[var(--cliente-card-text-muted)]">
-                Use uma linha por produto no formato: nome, categoria, preco, publico e descricao separados por barra vertical.
-              </p>
-              <textarea
-                value={bulkText}
-                onChange={(event) => setBulkText(event.target.value)}
-                rows={4}
-                placeholder={"Plano Growth | Atendimento | 497 | lojas com WhatsApp intenso | IA para responder, vender e organizar oportunidades\nConsultoria de vendas | Servicos | 1200 | negocios B2B | Diagnostico e plano comercial"}
-                className="client-input mt-4 w-full resize-y rounded-[18px] border px-4 py-3 text-sm leading-6 outline-none transition focus:border-[color:color-mix(in_srgb,var(--cliente-primary)_46%,var(--cliente-border))]"
-              />
-            </div>
-            <div className="rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-              <p className="text-sm font-black text-[var(--cliente-card-text)]">Fluxo recomendado</p>
-              <div className="mt-4 space-y-2">
-                <BulkStep done={Boolean(parseBulkItems().length)} label={`${parseBulkItems().length || 0} item(ns) detectado(s)`} />
-                <BulkStep done={false} label="Criar fichas base" />
-                <BulkStep done={false} label="Completar materiais nos itens principais" />
-              </div>
-              <button
-                type="button"
-                onClick={() => void submitBulkCatalog()}
-                disabled={bulkCreating || saving || !bulkText.trim()}
-                className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--cliente-primary)] px-4 py-3 text-sm font-bold text-white transition hover:-translate-y-0.5 hover:bg-[var(--cliente-primary-hover)] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {bulkCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                Criar produtos em lote
-              </button>
-            </div>
-          </div>
-        </PanelCard>
-      ) : null}
+      {!docId && tenant?.tenantId && tenant?.userId ? <CatalogBatch
+        key={JSON.stringify([tenant.tenantId, tenant.userId])} tenantId={tenant.tenantId} userId={tenant.userId}
+        disabled={saving} writePending={writePending} onPublishing={setBulkCreating} /> : null}
 
       <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
         <form className="space-y-4" onSubmit={submitCatalog}>
@@ -850,7 +747,7 @@ export default function NovoProdutoServicoPage() {
                     Monte uma ficha que um vendedor entenderia em segundos e que a IA consiga usar para responder, recomendar e enviar material no atendimento.
                   </p>
                 </div>
-                <ClientActionButton type="submit" tone="primary" disabled={saving || bulkCreating} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
+                <ClientActionButton type="submit" tone="primary" disabled={saving || bulkCreating || Boolean(requestedKind)} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
                   {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   {docId ? "Atualizar" : "Salvar cadastro"}
                 </ClientActionButton>
@@ -869,40 +766,18 @@ export default function NovoProdutoServicoPage() {
                 </p>
               ) : null}
 
-              <FormSection icon={Package} title="Tipo de oferta" description="Escolha o formato para abrir os campos certos.">
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                  {[
-                    { value: "produto", label: "Produto", detail: "item fisico ou digital", icon: Package },
-                    { value: "servico", label: "Servico", detail: "execucao ou atendimento", icon: BriefcaseBusiness },
-                    { value: "plano", label: "Plano", detail: "recorrencia ou assinatura", icon: Sparkles },
-                    { value: "pacote", label: "Pacote", detail: "combos e bundles", icon: CheckCircle2 },
-                    { value: "imovel", label: "Imóvel", detail: "casas, apartamentos e empreendimentos", icon: CheckCircle2 },
-                  ].map((item) => {
-                    const active = form.kind === item.value;
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        key={item.value}
-                        type="button"
-                        onClick={() => updateForm("kind", item.value as CatalogKind)}
-                        className={`min-h-[116px] rounded-[22px] border p-4 text-left transition hover:-translate-y-0.5 ${
-                          active
-                            ? "border-[var(--cliente-primary)] bg-[var(--cliente-primary-soft)] shadow-[var(--cliente-shadow-soft)]"
-                            : "border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] hover:border-[color:color-mix(in_srgb,var(--cliente-primary)_24%,var(--cliente-border))]"
-                        }`}
-                      >
-                        <Icon className={`h-5 w-5 ${active ? "text-[var(--cliente-primary)]" : "text-[var(--cliente-card-text-soft)]"}`} />
-                        <p className="mt-3 text-sm font-black text-[var(--cliente-card-text)]">{item.label}</p>
-                        <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{item.detail}</p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </FormSection>
-
-              <FormSection icon={Info} title="Ficha comercial" description="Nome, publico e preco para o time encontrar rapido e vender melhor.">
+              <FormSection icon={Info} title="Ficha comercial" description="Preencha os dados que a equipe consulta durante a venda.">
                 <div className="grid gap-3 md:grid-cols-2">
-                  <Field label="Nome" value={form.name} onChange={(value) => updateForm("name", value)} placeholder={isServiceMode ? "Ex: Consultoria de implantacao" : "Ex: Kit atendimento premium"} />
+                  <SelectField label="Tipo de oferta" value={form.kind} onChange={value => chooseKind(value as CatalogKind)}
+                    options={Object.entries(catalogKindLabels).map(([value, label]) => ({ value, label }))} />
+                  <Field label="Nome" value={form.name} onChange={(value) => updateForm("name", value)} placeholder={isProperty ? "Ex: Apartamento de dois quartos" : isServiceMode ? "Ex: Consultoria de implantação" : "Ex: Kit de atendimento"} />
+                  {requestedKind ? <div className="space-y-2 rounded-xl border border-[var(--cliente-border)] p-3 md:col-span-2">
+                    <p role="alert" className="text-sm">Ao salvar como {catalogKindLabels[requestedKind].toLocaleLowerCase("pt-BR")}, a quantidade em estoque será removida da ficha.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <ClientActionButton type="button" onClick={() => { updateForm("kind", requestedKind); setRequestedKind(null); }}>Alterar tipo</ClientActionButton>
+                      <ClientActionButton type="button" onClick={() => setRequestedKind(null)}>Manter produto</ClientActionButton>
+                    </div>
+                  </div> : null}
                   <Field label="Categoria" value={form.category} onChange={(value) => updateForm("category", value)} placeholder={isServiceMode ? "Ex: Atendimento" : "Ex: Acessorios"} />
                   <Field label="Preço inicial" value={form.priceFrom} onChange={(value) => updateForm("priceFrom", value)} placeholder="Ex: 49,90" inputMode="decimal" />
                   <Field label="Preço final" value={form.priceTo} onChange={(value) => updateForm("priceTo", value)} placeholder="Opcional" inputMode="decimal" />
@@ -942,14 +817,16 @@ export default function NovoProdutoServicoPage() {
                 </div>
               </FormSection>
 
-              <FormSection icon={isServiceMode ? BriefcaseBusiness : Package} title={isServiceMode ? "Detalhes do servico" : "Detalhes do produto"} description={isServiceMode ? "Escopo, prazo e agenda deixam a promessa mais clara." : "Caracteristicas, entrega e garantia reduzem atrito no atendimento."}>
+              <details className="rounded-xl border border-[var(--cliente-border)] p-4">
+                <summary className="cursor-pointer text-sm font-semibold">{isProperty ? "Detalhes do imóvel" : isServiceMode ? "Detalhes da contratação" : "Detalhes do produto"}</summary>
+                <div className="mt-4">
                 {isServiceMode ? (
                   <div className="grid gap-3 md:grid-cols-2">
-                    <TextArea label="Escopo do servico" value={form.serviceScope} onChange={(value) => updateForm("serviceScope", value)} rows={4} placeholder="O que esta incluso e o que nao esta." />
-                    <TextArea label="Entregaveis" value={form.deliverables} onChange={(value) => updateForm("deliverables", value)} rows={4} placeholder="Itens entregues, etapas ou marcos." />
-                    <TextArea label="Como demonstrar" value={form.demonstration} onChange={(value) => updateForm("demonstration", value)} rows={4} placeholder="Como a IA ou atendente pode apresentar este servico." />
-                    <Field label="Duracao ou prazo" value={form.duration} onChange={(value) => updateForm("duration", value)} placeholder="Ex: 7 dias, 3 sessoes, mensal" />
-                    <Field label="Agenda e regras" value={form.schedulingRules} onChange={(value) => updateForm("schedulingRules", value)} placeholder="Ex: segunda a sexta, mediante disponibilidade" />
+                    <TextArea label={isProperty ? "Características do imóvel" : "Escopo da contratação"} value={form.serviceScope} onChange={(value) => updateForm("serviceScope", value)} rows={4} placeholder={isProperty ? "Área, quartos, vagas e localização." : "O que está incluído na contratação."} />
+                    <TextArea label={isProperty ? "Itens incluídos" : "Entregas previstas"} value={form.deliverables} onChange={(value) => updateForm("deliverables", value)} rows={4} placeholder="Itens entregues, etapas ou marcos." />
+                    <TextArea label={isProperty ? "Como apresentar o imóvel" : "Como apresentar a oferta"} value={form.demonstration} onChange={(value) => updateForm("demonstration", value)} rows={4} />
+                    <Field label={isProperty ? "Prazo de entrega" : "Duração ou prazo"} value={form.duration} onChange={(value) => updateForm("duration", value)} />
+                    <Field label={isProperty ? "Agendamento de visita" : "Agendamento"} value={form.schedulingRules} onChange={(value) => updateForm("schedulingRules", value)} />
                   </div>
                 ) : (
                   <div className="grid gap-3 md:grid-cols-2">
@@ -961,7 +838,8 @@ export default function NovoProdutoServicoPage() {
                     <TextArea label="Como demonstrar" value={form.demonstration} onChange={(value) => updateForm("demonstration", value)} rows={4} placeholder="Como a IA ou atendente pode apresentar este produto." />
                   </div>
                 )}
-              </FormSection>
+                </div>
+              </details>
 
               <FormSection icon={UploadCloud} title="Material para conversa" description="Suba imagem, video ou documento que a IA e o time podem usar como apoio comercial.">
                 <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
@@ -1083,7 +961,7 @@ export default function NovoProdutoServicoPage() {
                 >
                   Cancelar
                 </Link>
-                <ClientActionButton type="submit" tone="primary" disabled={saving || bulkCreating} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
+                <ClientActionButton type="submit" tone="primary" disabled={saving || bulkCreating || Boolean(requestedKind)} className="bg-[var(--cliente-primary)] hover:bg-[var(--cliente-primary-hover)]">
                   {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   {docId ? "Atualizar" : "Salvar cadastro"}
                 </ClientActionButton>
@@ -1276,10 +1154,12 @@ function SelectField({
   onChange: (value: string) => void;
   options: Array<{ value: string; label: string }>;
 }) {
+  const id = useId();
   return (
-    <label className="block text-xs font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
-      {label}
+    <div className="text-xs font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
+      <label htmlFor={id}>{label}</label>
       <select
+        id={id}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className="client-input mt-2 w-full rounded-[16px] border px-3 py-3 text-sm font-medium normal-case tracking-normal outline-none transition focus:border-[color:color-mix(in_srgb,var(--cliente-primary)_46%,var(--cliente-border))]"
@@ -1290,7 +1170,7 @@ function SelectField({
           </option>
         ))}
       </select>
-    </label>
+    </div>
   );
 }
 
@@ -1316,23 +1196,6 @@ function ChecklistRow({ checked, label }: { checked: boolean; label: string }) {
         <CheckCircle2 className="h-3.5 w-3.5" />
       </span>
       <p className="text-sm font-semibold text-[var(--cliente-card-text-muted)]">{label}</p>
-    </div>
-  );
-}
-
-function BulkStep({ done, label }: { done: boolean; label: string }) {
-  return (
-    <div className="flex items-center gap-3 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2">
-      <span
-        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${
-          done
-            ? "border-[color:color-mix(in_srgb,var(--cliente-success)_28%,transparent)] bg-[var(--cliente-success-soft)] text-[var(--cliente-success)]"
-            : "border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] text-[var(--cliente-card-text-soft)]"
-        }`}
-      >
-        <CheckCircle2 className="h-3.5 w-3.5" />
-      </span>
-      <p className="text-xs font-bold text-[var(--cliente-card-text-muted)]">{label}</p>
     </div>
   );
 }
