@@ -41,11 +41,11 @@ type Props = {
   metrics: HomeMetric[];
 };
 
-function PriorityLink({ item, first = false }: { item: HomePriority; first?: boolean }) {
+function PriorityLink({ item }: { item: HomePriority }) {
   const Icon = item.href.includes("/inbox") ? MessageSquare : item.href.includes("/crm") ? Users : Clock3;
   return (
     <li>
-      <Link href={item.href} data-tone={item.tone} className={`${styles.actionRow} ${first && item.tone === "danger" ? styles.urgentAction : ""}`}>
+      <Link href={item.href} data-tone={item.tone} className={styles.actionRow}>
         <span className={styles.actionIcon}><Icon size={17} aria-hidden="true" /></span>
         <span className="min-w-0 break-words">
           <span className="block text-sm font-semibold sm:text-[15px]">{item.title}</span>
@@ -60,10 +60,33 @@ function PriorityLink({ item, first = false }: { item: HomePriority; first?: boo
   );
 }
 
+const priorityActionLabels: Partial<Record<string, string>> = {
+  sla: "Ver fila de atrasos",
+  waiting: "Ver conversas",
+  unassigned: "Ver conversas sem responsável",
+  followups: "Ver retornos",
+  stale: "Ver no funil",
+};
+
+function PriorityFocus({ item }: { item: HomePriority }) {
+  return (
+    <Link href={item.href} className={styles.priorityFocus} data-tone={item.tone}>
+      <span className={styles.focusCopy}>
+        {item.badge ? <StateBadge label={item.badge} tone={item.tone} /> : null}
+        <span className={styles.focusTitle}>{item.title}</span>
+        {item.detail ? <span className={styles.focusDetail}>{item.detail}</span> : null}
+      </span>
+      <span className={styles.focusAction}>{priorityActionLabels[item.id] ?? "Ver detalhes"}<ArrowRight size={17} aria-hidden="true" /></span>
+    </Link>
+  );
+}
+
 export default function HomeToday({
   workspaceName, canViewTeam, metricsScope, today, lastUpdated, refreshing, unavailableSections, onRefresh,
   inboxHref, clientsHref, agendaHref, createActivityHref, priorities, meetings, scheduledToday, metrics,
 }: Props) {
+  const [firstPriority, ...otherPriorities] = priorities;
+
   return (
     <>
       <header className={styles.pageHeader}>
@@ -96,17 +119,20 @@ export default function HomeToday({
             <h2 id="home-priorities" className={styles.panelTitle}>Precisa de atenção</h2>
             {priorities.length > 0 && <span className="text-sm text-[var(--cliente-text-muted)]">{priorities.length} {priorities.length === 1 ? "prioridade" : "prioridades"}</span>}
           </div>
-          {priorities.length ? (
+          {firstPriority ? (
             <div className={styles.queueContent}>
-              <ul className={styles.actionList}>
-                {priorities.slice(0, 3).map((item, index) => <PriorityLink key={item.id} item={item} first={index === 0} />)}
-              </ul>
-              {priorities.length > 3 && (
+              <PriorityFocus item={firstPriority} />
+              {otherPriorities.length > 0 && (
+                <ul className={styles.actionList}>
+                  {otherPriorities.slice(0, 2).map(item => <PriorityLink key={item.id} item={item} />)}
+                </ul>
+              )}
+              {otherPriorities.length > 2 && (
                 <details className={styles.morePriorities}>
                   <summary className={styles.textLink}>
                     <ChevronDown size={16} aria-hidden="true" /> Ver mais prioridades ({priorities.length - 3})
                   </summary>
-                  <ul className={styles.actionList}>{priorities.slice(3).map(item => <PriorityLink key={item.id} item={item} />)}</ul>
+                  <ul className={styles.actionList}>{otherPriorities.slice(2).map(item => <PriorityLink key={item.id} item={item} />)}</ul>
                 </details>
               )}
             </div>
@@ -118,7 +144,7 @@ export default function HomeToday({
               </p>
             </div>
           )}
-          {(inboxHref || clientsHref) && (
+          {!firstPriority && (inboxHref || clientsHref) && (
             <nav className={styles.panelActions} aria-label="Atalhos de operação">
               {inboxHref && <Link href={inboxHref} className={styles.textLink}><MessageSquare size={16} aria-hidden="true" /> Abrir conversas</Link>}
               {clientsHref && <Link href={clientsHref} className={styles.textLink}><Users size={16} aria-hidden="true" /> Ver clientes</Link>}
