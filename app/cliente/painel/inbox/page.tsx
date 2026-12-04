@@ -49,6 +49,7 @@ import {
   Bot,
   CalendarDays,
   Download,
+  Ellipsis,
   ExternalLink,
   CheckCircle2,
   Clock3,
@@ -1400,7 +1401,7 @@ function ConversationListItem({
           <div className="mt-1 flex min-w-0 items-start justify-between gap-2">
             <span className={cn(styles.conversationPreview, "line-clamp-2 min-w-0 text-[var(--cliente-card-text-muted)]")}>{getMessagePreview(chat)}</span>
             {unreadCount > 0 && (
-              <span aria-label={`${unreadCount} ${unreadCount === 1 ? "mensagem não lida" : "mensagens não lidas"}`} className="inline-flex min-w-5 shrink-0 justify-center rounded-full bg-[var(--cliente-primary)] px-1.5 py-0.5 text-[10px] font-bold text-white">
+              <span aria-label={`${unreadCount} ${unreadCount === 1 ? "mensagem não lida" : "mensagens não lidas"}`} className={styles.unreadMarker}>
                 {unreadCount > 9 ? "9+" : unreadCount}
               </span>
             )}
@@ -1767,6 +1768,8 @@ function MessageBubble({
   canOperate?: boolean;
 }) {
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const mobileActionsButton = useRef<HTMLButtonElement>(null);
   const [aiSummaryExpanded, setAiSummaryExpanded] = useState(false);
   const isAgent = message.sender === "agent";
   const isSystem = message.sender === "system";
@@ -1792,30 +1795,50 @@ function MessageBubble({
     );
   }
 
+  function closeMessageActions(restoreFocus = false) {
+    setMobileActionsOpen(false);
+    setReactionPickerOpen(false);
+    if (restoreFocus) mobileActionsButton.current?.focus({ preventScroll: true });
+  }
+
   return (
-    <div className={cn("group flex items-end gap-2", isAgent ? "justify-end" : "justify-start")}>
+    <div className={cn("group flex items-end gap-1.5 sm:gap-2", isAgent ? "justify-end" : "justify-start")} onKeyDown={event => {
+      if (event.key === "Escape" && mobileActionsOpen) {
+        event.stopPropagation();
+        closeMessageActions(true);
+      }
+    }}>
+      {canOperate && <button
+        type="button"
+        ref={mobileActionsButton}
+        className={cn(styles.mobileMessageActionsButton, isAgent ? "order-first" : "order-last")}
+        aria-label="Ações da mensagem"
+        aria-expanded={mobileActionsOpen}
+        onClick={() => mobileActionsOpen ? closeMessageActions() : setMobileActionsOpen(true)}
+      ><Ellipsis size={17} aria-hidden="true" /></button>}
       <div className={cn("relative flex min-w-0 max-w-[92%] flex-col sm:max-w-[84%] xl:max-w-[74%] 2xl:max-w-[70%]", type === "audio" && "w-[320px]", type === "image" && "w-[360px]", isAgent ? "items-end" : "items-start")}>
         {canOperate ? (
           <div
             className={cn(
-              "relative z-20 flex items-center gap-1 self-end opacity-100 transition sm:absolute sm:top-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100",
+              "relative z-20 mb-1 items-center gap-1 self-end opacity-100 transition sm:absolute sm:top-0 sm:mb-0 sm:flex sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100",
+              mobileActionsOpen ? "flex" : "hidden",
               isAgent ? "sm:right-full sm:mr-1.5" : "sm:left-full sm:ml-1.5"
             )}
           >
-            <div className="relative">
+            <div className={styles.reactionTrigger}>
               <button
                 type="button"
                 onClick={() => setReactionPickerOpen((current) => !current)}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-white text-[#667781] shadow-sm transition hover:bg-[#f0f2f5]"
-                aria-label="Reagir a mensagem"
+                className={styles.messageAction}
+                aria-label="Reagir à mensagem"
               >
                 <SmilePlus className="h-4 w-4" />
               </button>
               {reactionPickerOpen ? (
                 <div
                   className={cn(
-                    "absolute top-9 z-30 flex gap-1 rounded-2xl border border-[var(--cliente-border)] bg-white p-1.5 shadow-[0_16px_34px_-20px_rgba(15,23,42,0.6)]",
-                    isAgent ? "right-0" : "left-0"
+                    styles.reactionPalette,
+                    isAgent ? "sm:right-0" : "sm:left-0"
                   )}
                 >
                   {QUICK_REACTION_EMOJIS.map((emoji) => (
@@ -1824,9 +1847,9 @@ function MessageBubble({
                       type="button"
                       onClick={() => {
                         onReact?.(emoji);
-                        setReactionPickerOpen(false);
+                        closeMessageActions(mobileActionsOpen);
                       }}
-                      className="flex h-8 w-8 items-center justify-center rounded-xl text-lg transition hover:bg-[#f0f2f5]"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-lg hover:bg-[var(--cliente-surface-hover)]"
                       aria-label={`Reagir com ${emoji}`}
                     >
                       {emoji}
@@ -1837,16 +1860,16 @@ function MessageBubble({
             </div>
             <button
               type="button"
-              onClick={onReply}
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-white text-[#667781] shadow-sm transition hover:bg-[#f0f2f5]"
+              onClick={() => { onReply?.(); closeMessageActions(); }}
+              className={styles.messageAction}
               aria-label="Responder mensagem"
             >
               <Reply className="h-4 w-4" />
             </button>
             <button
               type="button"
-              onClick={onCopy}
-              className="hidden h-8 w-8 items-center justify-center rounded-full border border-[var(--cliente-border)] bg-white text-[#667781] shadow-sm transition hover:bg-[#f0f2f5] sm:flex"
+              onClick={() => { onCopy?.(); closeMessageActions(mobileActionsOpen); }}
+              className={styles.messageAction}
               aria-label="Copiar mensagem"
             >
               <Copy className="h-4 w-4" />
@@ -2261,7 +2284,11 @@ export default function ClienteInboxPage() {
   const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [showQueueOverview, setShowQueueOverview] = useState(false);
   const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
-  const [pinConversationContext, setPinConversationContext] = useState(false);
+  const [pinConversationContext, setPinConversationContext] = useState(true);
+  const contextPreferenceKey = tenant?.userId ? `cyprian:inbox-context:${tenant.userId}` : "";
+  useEffect(() => {
+    setPinConversationContext(!contextPreferenceKey || readClientPreference(contextPreferenceKey) !== "closed");
+  }, [contextPreferenceKey]);
   const [isWideContextViewport, setIsWideContextViewport] = useState(false);
   const aiScope = tenant?.tenantId && tenant.userId ? `${tenant.tenantId}:${tenant.userId}` : "";
   const aiScopeRef = useRef(aiScope);
@@ -5214,74 +5241,22 @@ export default function ClienteInboxPage() {
   const aiBriefText = activeLead?.aiLeadSummary || commercialDossier?.sellerBrief || "";
 
   const contextPanelContent = shouldRenderContextPanel ? <div className={styles.context}>
-    {aiBriefText && !loadingDetail ? (
-      <section className={styles.contextCard} style={{ background: "var(--cliente-ai-soft)", borderColor: "color-mix(in srgb, var(--cliente-ai) 22%, transparent)" }}>
-        <div className="flex items-center justify-between gap-2">
-          <h2 style={{ color: "var(--cliente-ai)" }} className="inline-flex items-center gap-1.5">
-            <Sparkles size={13} /> Resumo da IA
-          </h2>
-          {activeLead?.aiCommercialTemperature ? (
-            <StateBadge
-              label={activeLead.aiCommercialTemperature === "hot" ? "Quente" : activeLead.aiCommercialTemperature === "warm" ? "Morno" : "Em leitura"}
-              tone={activeLead.aiCommercialTemperature === "hot" ? "danger" : activeLead.aiCommercialTemperature === "warm" ? "warning" : "ai"}
-            />
-          ) : null}
-        </div>
-        <p className="mt-1.5 text-xs leading-5 text-[var(--cliente-card-text)]">{aiBriefText}</p>
-      </section>
-    ) : null}
-
     <section className={styles.contextCard}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h2>{isCommerceTenant ? "Cliente & Pedido" : "Cliente & Negócio"}</h2>
+          <h2>Cliente</h2>
           {loadingDetail ? <p role="status" className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Carregando dados…</p> : <>
             <p className={styles.contactName}>{activeLead?.nome || activeChat?.contactName || activeChat?.contactPhone || "Contato"}</p>
             {activeLead?.empresa ? <p className={styles.hint}>{activeLead.empresa}</p> : null}
             {(activeLead?.telefone || activeChat?.contactPhone) ? <p className="mt-0.5 text-xs text-[var(--cliente-card-text-soft)]">{activeLead?.telefone || activeChat?.contactPhone}</p> : null}
           </>}
         </div>
-        {activeLead?.potentialValue != null ? (
-          <StateBadge label={formatMoney(activeLead.potentialValue)} tone="success" />
-        ) : null}
       </div>
 
       {activeLead && !loadingDetail ? (
-        <>
-          <label>
-            Etapa do funil
-            <select
-              aria-label="Etapa do funil"
-              value={activeStageId}
-              disabled={!canOperate || savingLeadStage}
-              onChange={event => void handleMoveLeadStage(event.target.value)}
-            >
-              {DEFAULT_PIPELINE_STAGES.map(stage => (
-                <option key={stage.id} value={stage.id}>{stage.label}</option>
-              ))}
-            </select>
-          </label>
-
-          <div className={styles.contextActions}>
-            {isCommerceTenant ? (
-              <Link className={`${styles.secondaryButton} flex-1`} href="/cliente/painel/produtos-servicos">
-                Catálogo <ArrowRight size={13} />
-              </Link>
-            ) : (
-              <Link className={`${styles.secondaryButton} flex-1`} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "appointments", returnTo: conversationOrigin, create: canSchedule ? "appointment" : undefined })}>
-                {canSchedule ? "Agendar reunião" : "Ver reuniões"} <CalendarDays size={13} />
-              </Link>
-            )}
-            <Link className={`${styles.secondaryButton} flex-1`} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
-              Proposta / PIX <ArrowRight size={13} />
-            </Link>
-          </div>
-          <Link className={`${styles.textButton} mt-1`} href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
-            Abrir ficha completa <ExternalLink size={12} />
-          </Link>
-        </>
-      ) : !loadingDetail ? (
-        <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Conversa ainda sem negócio vinculado no funil.</p>
+        <Link className={`${styles.textButton} mt-1`} href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
+          Abrir ficha completa <ExternalLink size={12} />
+        </Link>
       ) : null}
     </section>
     {commercialHandoff ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
@@ -5320,12 +5295,32 @@ export default function ClienteInboxPage() {
     </section> : commercialHandoffError ? <section className={styles.contextCard} role="status">
       <h2>Passagem indisponível</h2><p className="mt-2 text-[var(--cliente-card-text-soft)]">Não foi possível carregar o contexto da transferência. Atualize a conversa antes de responder.</p>
     </section> : null}
-    {(activeLead || activeChat?.opportunityUnlinked) && !loadingDetail ? (
+    {!loadingDetail && (activeLead || !activeChat?.isGroup || activeChat.opportunityUnlinked) ? (
       <section className={styles.contextCard}>
-        <h2>Oportunidade</h2><p className="mt-3 font-semibold">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Conversa sem oportunidade"}</p>
+        <h2>Oportunidade</h2>
+        <p className="mt-1.5 font-semibold">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Sem oportunidade vinculada"}</p>
         {activeLead ? <>
-        <dl><div><dt>Etapa</dt><dd>{getPipelineStageLabel(normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado"))}</dd></div><div><dt>Valor</dt><dd>{activeLead.potentialValue == null ? "Não informado" : formatMoney(activeLead.potentialValue)}</dd></div></dl>
-        <Link className={styles.secondaryButton} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>Ver propostas <ArrowRight size={14} /></Link>
+          <dl><div><dt>Valor</dt><dd>{activeLead.potentialValue == null ? "Não informado" : formatMoney(activeLead.potentialValue)}</dd></div></dl>
+          <label>
+            Etapa do funil
+            <select value={activeStageId} disabled={!canOperate || savingLeadStage} onChange={event => void handleMoveLeadStage(event.target.value)}>
+              {DEFAULT_PIPELINE_STAGES.map(stage => (
+                <option key={stage.id} value={stage.id}>{stage.label}</option>
+              ))}
+            </select>
+          </label>
+          <div className={styles.contextActions}>
+            {isCommerceTenant ? (
+              <Link className={styles.secondaryButton} href="/cliente/painel/produtos-servicos">Catálogo <ArrowRight size={13} /></Link>
+            ) : (
+              <Link className={styles.secondaryButton} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "appointments", returnTo: conversationOrigin, create: canSchedule ? "appointment" : undefined })}>
+                {canSchedule ? "Agendar reunião" : "Ver reuniões"} <CalendarDays size={13} />
+              </Link>
+            )}
+            <Link className={styles.secondaryButton} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
+              Propostas e cobranças <ArrowRight size={14} />
+            </Link>
+          </div>
         </> : null}
         {tenant?.tenantId && activeChat?.id && commercialExecution && canOperate && hasCapability("edit_leads") &&
           (commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride) &&
@@ -5346,6 +5341,18 @@ export default function ClienteInboxPage() {
         <Link className={`${styles.secondaryButton} mt-3`} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
       </section>
     </> : null}
+    {aiBriefText && !loadingDetail ? (
+      <details className={`${styles.contextCard} ${styles.aiContext}`}>
+        <summary><Sparkles size={13} aria-hidden="true" /> Resumo da IA</summary>
+        <p className="mt-2">{aiBriefText}</p>
+        {activeLead?.aiCommercialTemperature ? (
+          <div className="mt-2"><StateBadge
+            label={activeLead.aiCommercialTemperature === "hot" ? "Quente" : activeLead.aiCommercialTemperature === "warm" ? "Morno" : "Em leitura"}
+            tone={activeLead.aiCommercialTemperature === "hot" ? "danger" : activeLead.aiCommercialTemperature === "warm" ? "warning" : "ai"}
+          /></div>
+        ) : null}
+      </details>
+    ) : null}
     <section className={styles.contextCard}>
       <h2>Atendimento</h2>
       {activeChat && <dl>
@@ -6025,6 +6032,7 @@ export default function ClienteInboxPage() {
                   </h3>
                   <div className={`${styles.threadContext} mt-1`}>
                     <ConversationChannelBadge channel={activeChat?.channel} label={activeChat?.channelDisplayName || formatChannelLabel(activeChat?.channel)} />
+                    {activeChat ? <span className="hidden sm:inline-flex"><StateBadge label={activeResponseState.label} tone={activeResponseState.tone} /></span> : null}
                     <span className={styles.owner}>{activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável"}</span>
                     {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
                     {activeChat && !activeChat.isGroup && <span className={styles.threadControlState}>
@@ -6078,8 +6086,13 @@ export default function ClienteInboxPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    if (isWideContextViewport) setPinConversationContext(current => !current);
-                    else setShowDetailsDrawer(true);
+                    if (isWideContextViewport) {
+                      const next = !pinConversationContext;
+                      setPinConversationContext(next);
+                      if (contextPreferenceKey) writeClientPreference(contextPreferenceKey, next ? "open" : "closed");
+                    } else {
+                      setShowDetailsDrawer(true);
+                    }
                   }}
                   disabled={!showContextPanel}
                   className="inbox-thread-details-button inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50"
@@ -6192,7 +6205,11 @@ export default function ClienteInboxPage() {
                     latestOutgoing={message.id === latestOutgoingMessageId}
                     replied={replied}
                     canOperate={canOperate}
-                    onReply={() => setReplyTo(message)}
+                    onReply={() => {
+                      setReplyTo(message);
+                      setComposerMode("message");
+                      messageInputRef.current?.focus({ preventScroll: true });
+                    }}
                     onCopy={() => void handleCopyMessage(message)}
                     onReact={(emoji) => void handleReactToMessage(message.id, emoji)}
                     onRetryOutbound={(confirmed) => void handleRetryOutbound(message, confirmed)}
