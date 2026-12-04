@@ -1,10 +1,13 @@
 "use client";
 
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
-import { CheckCircle2, Loader2, QrCode, Smartphone } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Loader2, QrCode, Smartphone } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { PanelCard, SectionHeader, StateBadge } from "@/app/cliente/painel/components/ui";
+import { inboxChannelReturnHref } from "@/lib/inbox-channel-setup";
 
 type PersonalChannel = {
   id: string;
@@ -22,6 +25,8 @@ type PersonalChannel = {
 
 export default function MeuWhatsAppPage() {
   const { tenant, hasCapability } = useClienteTenant();
+  const searchParams = useSearchParams();
+  const returnToConversation = inboxChannelReturnHref(tenant?.tenantId, searchParams);
   const [channels, setChannels] = useState<PersonalChannel[]>([]);
   const [displayName, setDisplayName] = useState("Meu WhatsApp");
   const [phoneNumber, setPhoneNumber] = useState("");
@@ -108,7 +113,8 @@ export default function MeuWhatsAppPage() {
 
   return (
     <div className="space-y-5">
-      <SectionHeader title="Meu WhatsApp" subtitle="Conecte somente o número que você usa no atendimento. O dono e os gestores continuam controlando os canais da empresa." />
+      <SectionHeader title="Meu WhatsApp" subtitle="Conecte o número que você usa no atendimento."
+        action={returnToConversation && <Link href={returnToConversation} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--cliente-border)] px-3 text-sm font-semibold"><ArrowLeft size={16} /> Voltar à conversa</Link>} />
       {error ? <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</p> : null}
       <PanelCard className="p-5 sm:p-6">

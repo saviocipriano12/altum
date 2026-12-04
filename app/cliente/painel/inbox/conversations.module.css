@@ -94,7 +94,7 @@
 .metaMark { background: #edf2ff; color: #2563eb; }
 .connectForm { display: grid; gap: 12px; margin-top: 14px; }
 .connectForm label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; }
-.connectForm input { min-height: 40px; border: 1px solid var(--cliente-border); border-radius: 8px; padding: 8px 12px; background: var(--cliente-input-bg); color: inherit; }
+.connectForm :is(input,select) { min-height: 44px; min-width: 0; width: 100%; border: 1px solid var(--cliente-border); border-radius: 8px; padding: 8px 12px; background: var(--cliente-input-bg); color: inherit; font-size: 1rem; }
 .connectionError,.permissionNotice { border-radius: 8px; padding: 11px 12px; margin: 10px 0; font-size: 12.5px; line-height: 1.5; background: var(--cliente-warning-soft); color: var(--cliente-card-text); }
 .connectionError { background: var(--cliente-danger-soft); }
 .permissionNotice a { color: var(--cliente-primary); text-decoration: underline; }
@@ -103,7 +103,7 @@
 .connectSuccess { padding: 24px 0 10px; display: grid; justify-items: center; gap: 14px; text-align: center; }
 .connectSuccess > svg { color: #16a34a; }
 .connectSuccess p { font-size: 13px; color: var(--cliente-card-text-soft); }
-.surface :is(button,a,select,textarea,input):focus-visible,.connectDialog :is(button,a,input):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
+.surface :is(button,a,select,textarea,input):focus-visible,.connectDialog :is(button,a,input,select):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
 .surface button:disabled,.connectDialog button:disabled { opacity: .5; cursor: not-allowed; }
 
 @media (min-width: 1280px) {

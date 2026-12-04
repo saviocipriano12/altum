@@ -1,0 +1,101 @@
+import { commercialHref, commercialRecordId } from "./client-commercial-navigation";
+
+export type InboxConnectChannel = {
+  id: string;
+  type?: string;
+  provider?: string;
+  status?: string;
+  connectionStatus?: string;
+  displayName?: string;
+  phoneNumber?: string;
+  channelScope?: string;
+  ownerUserId?: string;
+  inboundReady?: boolean;
+  metadata?: { sessionId?: string };
+};
+
+const INBOX_TYPES = ["whatsapp", "instagram", "messenger", "site_chat", "site_form"];
+const QR_PROVIDERS = ["evolution", "evolution_api"];
+
+export function isInboxChannelConnected(channel: InboxConnectChannel) {
+  return INBOX_TYPES.includes(channel.type || "") &&
+    channel.status === "active" && channel.inboundReady !== false &&
+    ["ready", "connected"].includes(channel.connectionStatus || "");
+}
+
+export function canManageInboxQrChannel(channel: InboxConnectChannel, input: {
+  userId: string;
+  canManageChannels: boolean;
+  canManagePersonalChannel: boolean;
+}) {
+  return channel.type === "whatsapp" && QR_PROVIDERS.includes(channel.provider || "") &&
+    channel.status !== "inactive" &&
+    (input.canManageChannels ||
+      (input.canManagePersonalChannel && channel.channelScope === "personal" && channel.ownerUserId === input.userId));
+}
+
+export function canPairInboxChannel(channel: InboxConnectChannel, input: Parameters<typeof canManageInboxQrChannel>[1]) {
+  return canManageInboxQrChannel(channel, input) && !isInboxChannelConnected(channel);
+}
+
+export function inboxChannelStatus(channels: InboxConnectChannel[]) {
+  const inboxChannels = channels.filter((channel) => INBOX_TYPES.includes(channel.type || ""));
+  if (inboxChannels.some(isInboxChannelConnected)) return "connected";
+  if (inboxChannels.some((channel) => channel.status !== "inactive" &&
+      ["auth_pending", "connecting"].includes(channel.connectionStatus || ""))) return "waiting";
+  return inboxChannels.length ? "needs_attention" : "empty";
+}
+
+export function inboxChannelNeedsAttention(channel: InboxConnectChannel) {
+  return ["inactive", "error"].includes(channel.status || "") ||
+    ["disconnected", "offline", "error", "degraded", "reauth_required", "revoked"].includes(channel.connectionStatus || "");
+}
+
+export function inboxChannelSettingsHref(tenantId: string, chatId?: string | null, input: {
+  personal?: boolean;
+  channelId?: string | null;
+} = {}) {
+  const query = new URLSearchParams({ tenantId });
+  const validChatId = commercialRecordId(chatId);
+  if (validChatId) query.set("returnChatId", validChatId);
+  const validChannelId = commercialRecordId(input.channelId);
+  if (validChannelId) query.set("channelId", validChannelId);
+  const path = input.personal ? "/cliente/painel/configuracoes/meu-whatsapp" : "/cliente/painel/configuracoes/canais";
+  return `${path}?${query}`;
+}
+
+export function inboxChannelReturnHref(tenantId: string | undefined, params: Pick<URLSearchParams, "get">) {
+  const chatId = commercialRecordId(params.get("returnChatId"));
+  if (!tenantId || tenantId !== params.get("tenantId") || !chatId) return null;
+  return commercialHref("inbox", { tenantId, chatId });
+}
+
+type ProviderReturnStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+function inboxChannelProviderReturnKey(tenantId: string, userId: string) {
+  return JSON.stringify(["cyprian-inbox-channel-return", tenantId, userId]);
+}
+
+export function rememberInboxChannelProviderReturn(tenantId: string, userId: string, chatId: string | null | undefined, storage?: ProviderReturnStorage) {
+  const key = inboxChannelProviderReturnKey(tenantId, userId);
+  try {
+    const currentStorage = storage ?? sessionStorage;
+    const id = commercialRecordId(chatId);
+    if (id) currentStorage.setItem(key, JSON.stringify({ chatId: id, expiresAt: Date.now() + 30 * 60_000 }));
+    else currentStorage.removeItem(key);
+  } catch { /* External authorization can proceed without browser storage. */ }
+}
+
+export function takeInboxChannelProviderReturn(tenantId: string, userId: string, storage?: ProviderReturnStorage) {
+  const key = inboxChannelProviderReturnKey(tenantId, userId);
+  try {
+    const currentStorage = storage ?? sessionStorage;
+    const raw = currentStorage.getItem(key);
+    currentStorage.removeItem(key);
+    const saved = JSON.parse(raw || "null") as { chatId?: unknown; expiresAt?: unknown } | null;
+    return saved && typeof saved.expiresAt === "number" && saved.expiresAt > Date.now()
+      ? commercialRecordId(saved.chatId) : null;
+  } catch {
+    return null;
+  }
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
+import { inboxChannelReturnHref, rememberInboxChannelProviderReturn, takeInboxChannelProviderReturn } from "@/lib/inbox-channel-setup";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   BrandIcon,
@@ -467,6 +469,11 @@ function buildConnectorPlaybook(definition: ConnectorDefinition, channel: Channe
 
 export default function ClienteCanaisPage() {
   const { tenant, hasCapability } = useClienteTenant();
+  const searchParams = useSearchParams();
+  const returnToConversation = inboxChannelReturnHref(tenant?.tenantId, searchParams);
+  const requestedChannelId = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("channelId") : null;
+  const [focusedChannelId, setFocusedChannelId] = useState("");
+  const [handledChannelHint, setHandledChannelHint] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -552,8 +559,20 @@ export default function ClienteCanaisPage() {
         null
       );
     }
-    return channels.find((item) => item.type === selectedType) || null;
-  }, [channels, selectedType, selectedWhatsAppChannelId, whatsAppChannels]);
+    return channels.find((item) => item.id === focusedChannelId && item.type === selectedType) ||
+      channels.find((item) => item.type === selectedType) || null;
+  }, [channels, focusedChannelId, selectedType, selectedWhatsAppChannelId, whatsAppChannels]);
+
+  useEffect(() => {
+    if (!requestedChannelId || handledChannelHint === requestedChannelId) return;
+    const channel = channels.find((item) => item.id === requestedChannelId);
+    const definition = CONNECTORS.find((item) => item.type === channel?.type);
+    if (!channel || !definition) return;
+    setSelectedType(definition.type);
+    if (definition.type === "whatsapp") setSelectedWhatsAppChannelId(channel.id || "");
+    else setFocusedChannelId(channel.id || "");
+    setHandledChannelHint(requestedChannelId);
+  }, [channels, handledChannelHint, requestedChannelId]);
 
   useEffect(() => {
     if (!tenant?.tenantId) return;
@@ -732,6 +751,10 @@ export default function ClienteCanaisPage() {
     const integration = url.searchParams.get("integration");
     const result = url.searchParams.get("result");
     if (!integration || !result) return;
+    if (tenant?.tenantId && tenant?.userId && url.searchParams.get("tenantId") === tenant.tenantId) {
+      const chatId = takeInboxChannelProviderReturn(tenant.tenantId, tenant.userId);
+      if (chatId && !url.searchParams.has("returnChatId")) url.searchParams.set("returnChatId", chatId);
+    }
 
     const message = url.searchParams.get("message");
     const warning = url.searchParams.get("warning");
@@ -791,8 +814,8 @@ export default function ClienteCanaisPage() {
     url.searchParams.delete("status");
     url.searchParams.delete("channel");
     url.searchParams.delete("pendingId");
-    window.history.replaceState({}, "", `${url.pathname}${url.search}`);
-  }, [tenant?.tenantId]);
+    window.history.replaceState(null, "", url);
+  }, [tenant?.tenantId, tenant?.userId]);
 
   const configuredCount = useMemo(() => {
     const activeChannels = channels.filter((item) => item.status === "active").length;
@@ -917,10 +940,11 @@ export default function ClienteCanaisPage() {
 
     try {
       const endpoint = provider === "meta" ? "/api/integrations/meta/start" : "/api/integrations/google/start";
+      const redirectPath = "/cliente/painel/configuracoes/canais";
       const payload =
         provider === "meta"
-          ? { tenantId: tenant.tenantId, channelType: selectedDefinition.type, redirectPath: "/cliente/painel/configuracoes/canais" }
-          : { tenantId: tenant.tenantId, redirectPath: "/cliente/painel/configuracoes/canais" };
+          ? { tenantId: tenant.tenantId, channelType: selectedDefinition.type, redirectPath }
+          : { tenantId: tenant.tenantId, redirectPath };
       const res = await authedFetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -931,6 +955,7 @@ export default function ClienteCanaisPage() {
         setError(data.error || `Falha ao iniciar conexao ${provider}.`);
         return;
       }
+      rememberInboxChannelProviderReturn(tenant.tenantId, tenant.userId, returnToConversation ? searchParams.get("returnChatId") : null);
       window.location.href = data.authUrl;
     } catch {
       setError(`Falha ao iniciar conexao ${provider}.`);
@@ -1406,11 +1431,11 @@ export default function ClienteCanaisPage() {
         subtitle="Conecte os aplicativos que sua equipe usa para atender, captar leads e acompanhar vendas."
         action={
           <Link
-            href="/cliente/painel/configuracoes"
+            href={returnToConversation || "/cliente/painel/configuracoes"}
             className="settings-channels-back inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Voltar
+            {returnToConversation ? "Voltar à conversa" : "Voltar"}
           </Link>
         }
       />
@@ -1492,7 +1517,7 @@ export default function ClienteCanaisPage() {
                     </div>
                     <div className="flex flex-wrap gap-2 lg:justify-end">
                       {channel.isConversationChannel ? <Link href={`/cliente/painel/inbox?channelAccount=${encodeURIComponent(channel.id || "")}`} className="rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2 text-xs font-bold text-[var(--cliente-card-text-muted)]">Ver conversas</Link> : null}
-                      <button type="button" onClick={() => { setSelectedType(definition.type); if (definition.type === "whatsapp") setSelectedWhatsAppChannelId(channel.id || ""); }} className="rounded-xl bg-[var(--cliente-accent)] px-3 py-2 text-xs font-bold text-white">Gerenciar</button>
+                      <button type="button" onClick={() => { setSelectedType(definition.type); if (definition.type === "whatsapp") setSelectedWhatsAppChannelId(channel.id || ""); else setFocusedChannelId(channel.id || ""); }} className="rounded-xl bg-[var(--cliente-accent)] px-3 py-2 text-xs font-bold text-white">Gerenciar</button>
                     </div>
                   </div>
                 );

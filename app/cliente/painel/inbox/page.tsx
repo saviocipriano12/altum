@@ -12,7 +12,8 @@ import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
 import { PostSaleDraft } from "./post-sale-draft";
-import { InboxConnectDialog, isInboxChannelConnected } from "./inbox-connect-dialog";
+import { InboxConnectDialog } from "./inbox-connect-dialog";
+import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { requiresWhatsAppTemplate } from "@/lib/whatsapp-service-window";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { readInboxMedia } from "@/lib/inbox-media-read";
@@ -480,18 +481,8 @@ type ChatListPayload = {
   error?: string;
 };
 
-type TenantChannelItem = {
-  id: string;
-  type?: string;
-  provider?: string;
-  status?: string;
-  connectionStatus?: string;
-  displayName?: string;
-  phoneNumber?: string;
-  channelScope?: string;
+type TenantChannelItem = InboxConnectChannel & {
   ownerUserName?: string;
-  ownerUserId?: string;
-  inboundReady?: boolean;
 };
 
 type TenantChannelsPayload = {
@@ -2225,11 +2216,15 @@ export default function ClienteInboxPage() {
   const [channelsScope, setChannelsScope] = useState("");
   const channelsRequestRef = useRef<AbortController | null>(null);
   const [managedQrAvailable, setManagedQrAvailable] = useState(false);
-  const [connectScope, setConnectScope] = useState("");
-  const openConnectDialog = () => setConnectScope(tenant?.tenantId && tenant?.userId ? `${tenant.tenantId}:${tenant.userId}` : "");
+  const [connectTarget, setConnectTarget] = useState<{ scope: string; channelId?: string; chatId: string | null } | null>(null);
   const [composerMode, setComposerMode] = useState<"message" | "note">("message");
   const [outboundChannelId, setOutboundChannelId] = useState("");
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => searchParams.get("chatId"));
+  const activeChannelsScope = tenant?.tenantId && tenant?.userId ? JSON.stringify([tenant.tenantId, tenant.userId]) : "";
+  function openConnectDialog(channelId?: string) {
+    if (activeChannelsScope) setConnectTarget({ scope: activeChannelsScope, channelId, chatId: selectedChatId });
+    if (channelsState === "error") void loadTenantChannels();
+  }
   const postSaleTaskId = selectedChatId && searchParams.get("chatId") === selectedChatId
     ? searchParams.get("postSaleTaskId") : null;
   const arrivalScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId]);
@@ -2553,13 +2548,15 @@ export default function ClienteInboxPage() {
     channelsRequestRef.current = controller;
     setChannelsState("loading");
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels`, { signal: controller.signal });
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
       const payload = (await res.json()) as TenantChannelsPayload;
       if (controller.signal.aborted) return;
-      if (!res.ok || payload.error) { setChannelsState("error"); return; }
-      setTenantChannels(payload.items || []);
+      if (!res.ok || payload.error || !Array.isArray(payload.items)) { setChannelsState("error"); return; }
+      setTenantChannels(payload.items);
       setManagedQrAvailable(payload.managedProviders?.evolution === true);
-      setChannelsScope(`${tenant.tenantId}:${tenant.userId}`);
+      setChannelsScope(JSON.stringify([tenant.tenantId, tenant.userId]));
       setChannelsState("ready");
     } catch {
       if (!controller.signal.aborted) setChannelsState("error");
@@ -2568,8 +2565,11 @@ export default function ClienteInboxPage() {
 
   useEffect(() => () => { channelsRequestRef.current?.abort(); }, [tenant?.tenantId, tenant?.userId]);
 
-  const connectedInboxChannels = tenantChannels.filter(isInboxChannelConnected);
-  const canConnectChannel = hasCapability("manage_channels") || hasCapability("manage_personal_channel");
+  const channelSummary = channelsState === "ready" && channelsScope === activeChannelsScope ? inboxChannelStatus(tenantChannels) : null;
+  const canManageChannels = hasCapability("manage_channels");
+  const whatsAppAllowed = hasModule("whatsapp");
+  const canManagePersonalChannel = hasCapability("manage_personal_channel") && whatsAppAllowed;
+  const canConnectChannel = canManageChannels || canManagePersonalChannel;
 
   useEffect(() => { setComposerMode("message"); }, [selectedChatId]);
 
@@ -3016,6 +3016,9 @@ export default function ClienteInboxPage() {
 
   useEffect(() => {
     void loadChats();
+  }, [loadChats]);
+
+  useEffect(() => {
     // Canais e controle global de IA alimentam menus secundários. Deixá-los
     // competir com lista + conversa selecionada atrasava justamente a primeira
     // tela que o vendedor precisa para começar a atender.
@@ -3024,7 +3027,7 @@ export default function ClienteInboxPage() {
       void loadTenantAiSettings();
     }, 900);
     return () => window.clearTimeout(deferredLoad);
-  }, [loadChats, loadTenantChannels, loadTenantAiSettings]);
+  }, [loadTenantChannels, loadTenantAiSettings]);
 
   useEffect(() => {
     selectedChatLoadGateRef.current.invalidate();
@@ -3188,6 +3191,11 @@ export default function ClienteInboxPage() {
     () => tenantChannels.find((channel) => channel.id === activeChat?.channelId) || null,
     [activeChat?.channelId, tenantChannels]
   );
+  const conversationChannelNeedsAttention = !!channelSummary && activeChannelConfig && inboxChannelNeedsAttention(activeChannelConfig);
+  const canReconnectConversation = whatsAppAllowed && !!activeChannelConfig && !!tenant?.userId &&
+    canPairInboxChannel(activeChannelConfig, { userId: tenant.userId, canManageChannels, canManagePersonalChannel });
+  const channelsSettingsHref = tenant?.tenantId
+    ? inboxChannelSettingsHref(tenant.tenantId, selectedChatId, { channelId: activeChannelConfig?.id }) : null;
   const whatsappWindowClosed = useMemo(
     () => isWhatsAppServiceWindowClosed(activeChat, activeChat?.channelProvider || activeChannelConfig?.provider),
     [activeChat, activeChannelConfig?.provider]
@@ -5471,7 +5479,16 @@ export default function ClienteInboxPage() {
         mode={aiExecutionDialog.mode} busy={updatingGlobalAi} error={aiExecutionError?.message ?? null}
         blockers={aiExecutionError?.blockers ?? []} onDismiss={() => setAiExecutionDialog(null)}
         onConfirm={handleCommercialExecution} /> : null}
-      {connectScope === `${tenant?.tenantId}:${tenant?.userId}` && tenant?.tenantId && tenant?.userId ? <InboxConnectDialog key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId} userId={tenant.userId} channels={channelsScope === connectScope ? tenantChannels : []} managedQrAvailable={channelsScope === connectScope && managedQrAvailable} canManageChannels={hasCapability("manage_channels")} canManagePersonalChannel={hasCapability("manage_personal_channel")} onClose={() => setConnectScope("")} onConnected={loadTenantChannels} /> : null}
+      {connectTarget && connectTarget.scope === activeChannelsScope && tenant?.tenantId && tenant?.userId ? (
+        <InboxConnectDialog key={activeChannelsScope} tenantId={tenant.tenantId} userId={tenant.userId}
+          channels={channelsScope === activeChannelsScope ? tenantChannels : []}
+          channelsLoading={channelsState === "loading"}
+          managedQrAvailable={channelsScope === activeChannelsScope && managedQrAvailable}
+          whatsAppAllowed={whatsAppAllowed}
+          canManageChannels={canManageChannels} canManagePersonalChannel={canManagePersonalChannel}
+          initialChannelId={connectTarget.channelId} chatId={connectTarget.chatId}
+          onClose={() => setConnectTarget(null)} onConnected={loadTenantChannels} />
+      ) : null}
       <details className={styles.tools}><summary>Opções da operação</summary>
       <div className="hidden xl:block">
         <InboxHero
@@ -5625,7 +5642,7 @@ export default function ClienteInboxPage() {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <div className="lg:hidden"><ClienteHelp compact /></div>
-                <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={openConnectDialog}><Plus className="h-4 w-4" /></button>
+                {canConnectChannel && <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={() => openConnectDialog()}><Plus className="h-4 w-4" /></button>}
                 {selectionMode && selectedChatIds.length ? (
                   <button
                     type="button"
@@ -5814,14 +5831,15 @@ export default function ClienteInboxPage() {
                 </div>
               ) : null}
               {channelsState === "error" ? <p role="status" className="text-xs">Não foi possível verificar os canais. <button type="button" className="underline" onClick={() => void loadTenantChannels()}>Tentar novamente</button></p> : null}
-              {channelsState === "ready" && channelsScope === `${tenant?.tenantId}:${tenant?.userId}` && !connectedInboxChannels.length ? (
+              {channelSummary && channelSummary !== "connected" ? (
                 <div className="grid gap-1.5 rounded-lg bg-[var(--cliente-panel-soft)] p-3 text-sm text-[var(--cliente-text-muted)]">
-                  <p>Nenhum canal conectado para receber novas mensagens.</p>
+                  <p>{channelSummary === "empty" ? "Nenhum canal conectado para receber novas mensagens."
+                    : channelSummary === "waiting" ? "Um canal está aguardando confirmação." : "Revise a conexão dos canais para receber novas mensagens."}</p>
                   {canConnectChannel ? (
-                    <button type="button" className={`${styles.secondaryButton} justify-self-start`} onClick={openConnectDialog}>
-                      Escolher canal
+                    <button type="button" className={`${styles.secondaryButton} justify-self-start`} onClick={() => openConnectDialog()}>
+                      {channelSummary === "empty" ? "Escolher canal" : "Revisar conexão"}
                     </button>
-                  ) : <p className="text-xs">Peça a um administrador da empresa para conectar um canal.</p>}
+                  ) : <p className="text-xs">Peça a um administrador da empresa para revisar os canais.</p>}
                 </div>
               ) : null}
             </div>
@@ -5925,7 +5943,22 @@ export default function ClienteInboxPage() {
           </div>
         </PanelCard>
 
-        {!selectedChatId ? <div className={`${styles.emptyThread} ${styles.desktopEmpty}`}><MessageSquare className="h-10 w-10 text-[var(--cliente-primary)]" /><h2>Seu atendimento começa aqui</h2><p>Selecione uma conversa para responder e acompanhar o cliente.</p><div className={styles.contextActions}><button type="button" className={styles.primaryButton} onClick={openConnectDialog}>Conectar canal</button><Link href="/cliente/painel/crm" className={styles.secondaryButton}>Buscar cliente</Link></div></div> : null}
+        {!selectedChatId ? (
+          <div className={`${styles.emptyThread} ${styles.desktopEmpty}`}>
+            <MessageSquare className="h-10 w-10 text-[var(--cliente-primary)]" />
+            <h2>{channelSummary === "empty" ? "Comece conectando um canal" :
+              channelSummary === "waiting" ? "Conexão em andamento" :
+                channelSummary === "needs_attention" ? "Alguns canais precisam de atenção" : "Selecione uma conversa"}</h2>
+            <p>{channelSummary === "empty" ? "As mensagens recebidas vão aparecer aqui." : "Escolha uma conversa na lista para abrir o atendimento."}</p>
+            <div className={styles.contextActions}>
+              {canConnectChannel && channelSummary && channelSummary !== "connected" &&
+                <button type="button" className={styles.primaryButton} onClick={() => openConnectDialog()}>
+                  {channelSummary === "empty" ? "Conectar canal" : "Revisar conexão"}
+                </button>}
+              <Link href={commercialHref("crm", { tenantId: tenant?.tenantId })} className={styles.secondaryButton}>Buscar cliente</Link>
+            </div>
+          </div>
+        ) : null}
         <PanelCard className={cn(
           "inbox-thread-shell min-h-0 min-w-0 flex-col overflow-hidden max-xl:rounded-none max-xl:border-0 max-xl:shadow-none xl:flex",
           activeChat?.channel === "instagram" && channelStyles.instagramThread,
@@ -6131,6 +6164,12 @@ export default function ClienteInboxPage() {
 
           </div>
 
+          {conversationChannelNeedsAttention && activeChannelConfig && <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-1.5 text-xs text-[var(--cliente-text)]" role="status">
+            <p className="min-w-0 flex-1">{activeChannelConfig.displayName || "O canal desta conversa"} precisa de atenção.
+              {!canReconnectConversation && !canManageChannels ? " Peça a um administrador para revisar o canal." : ""}</p>
+            {canReconnectConversation ? <button type="button" className="min-h-10 font-semibold underline" onClick={() => openConnectDialog(activeChannelConfig.id)}>Reconectar WhatsApp</button>
+              : canManageChannels && channelsSettingsHref ? <Link className="inline-flex min-h-10 items-center font-semibold underline" href={channelsSettingsHref}>Revisar canal</Link> : null}
+          </div>}
           {tenant?.tenantId && selectedChatId && selectedChatId === searchParams.get("chatId") && searchParams.get("messageId") ?
             <ReferencedConversationMessage<MessageItem> key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
