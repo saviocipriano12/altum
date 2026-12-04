@@ -175,15 +175,30 @@ test("plan revision and action authority gate the actual dispatch", async () => 
     /action_requires_approval_or_new_plan/);
   await adminDb.collection("tenant_users").doc(`${tenantId}_reviewer`).set({ tenantId,
     userId: "reviewer", role: "client_agent", status: "active" });
+  await adminDb.collection("tenant_users").doc(`${tenantId}_manager`).set({ tenantId,
+    userId: "manager", role: "client_admin", status: "active" });
   await assert.rejects(() => reviewCommercialAction({ tenantId, caseId, actionId: "supervised-reply",
     decisionId: "review-unauthorized", reviewerId: "missing", decision: "approved", reason: "Aprovado" }),
     /action_reviewer_unavailable/);
-  assert.equal((await reviewCommercialAction({ tenantId, caseId, actionId: "supervised-reply",
-    decisionId: "review-1", reviewerId: "reviewer", decision: "approved",
-    reason: "Conteúdo e destinatário conferidos" })).decision, "approved");
-  assert.equal((await reviewCommercialAction({ tenantId, caseId, actionId: "supervised-reply",
-    decisionId: "review-1", reviewerId: "reviewer", decision: "approved",
-    reason: "Conteúdo e destinatário conferidos" })).status, "duplicate");
+  const snapshot = await adminDb.collection("commercial_cases_v1").doc(documentHash(tenantId, caseId))
+    .collection("actions").doc(documentHash("supervised-reply")).get();
+  assert.ok(snapshot.updateTime);
+  const expectedRevision = `${snapshot.updateTime.seconds}:${snapshot.updateTime.nanoseconds}`;
+  const review = { tenantId, caseId, actionId: "supervised-reply", expectedRevision, decision: "approved" as const,
+    reason: "Conteúdo e destinatário conferidos" };
+  const reviewers = [{ reviewerId: "reviewer", reviewerName: "Ana", decisionId: "review-1" },
+    { reviewerId: "manager", reviewerName: "Luiza", decisionId: "review-manager" }];
+  await assert.rejects(() => reviewCommercialAction({ ...review, ...reviewers[0], expectedRevision: "0:0" }),
+    /stale_action_review/);
+  const decisions = await Promise.all(reviewers.map(reviewer => reviewCommercialAction({ ...review, ...reviewer })));
+  const winningIndex = decisions.findIndex(result => result.status !== "already_reviewed");
+  assert.ok(winningIndex >= 0);
+  assert.equal(decisions[winningIndex].decision, "approved");
+  const other = decisions[1 - winningIndex];
+  assert.equal(other.status, "already_reviewed");
+  assert.equal(other.decision, "approved");
+  assert.equal(other.reviewerName, reviewers[winningIndex].reviewerName);
+  assert.equal((await reviewCommercialAction({ ...review, ...reviewers[winningIndex] })).status, "duplicate");
   assert.equal((await adminDb.collection("commercial_os_case_work_v1")
     .doc(documentHash(tenantId, caseId)).get()).data()?.status, "pending");
   assert.equal((await claimCommercialAction({ tenantId, caseId, actionId: "supervised-reply" })).status,

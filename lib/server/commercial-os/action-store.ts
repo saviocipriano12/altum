@@ -167,6 +167,7 @@ export type CommercialAction = {
   approvalStatus?: "approved" | "rejected";
   approvalDecisionId?: string;
   reviewedBy?: string;
+  reviewedByName?: string;
   planVersionId: string;
   planRevision: number;
   activationCertificateId?: string;

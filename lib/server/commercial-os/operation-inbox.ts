@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import type { DocumentData, Firestore, QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
+import { conversationSourceHref, isConversationMessageId } from "@/lib/conversation-source-link";
 import type { TenantMembership } from "@/lib/server/tenant";
 import { actionMatchesCommercialOsActivation, commercialOsActivationRefs } from "./activation-readiness";
 import { handoffNoticeCollection } from "./handoff-notice";
 import { appointmentTimeZone } from "./appointment-wall-time";
+import type { CommercialAction } from "./action-store";
 
 export type CommercialOperationItem = {
   itemId: string;
@@ -14,6 +16,12 @@ export type CommercialOperationItem = {
   severity: "critical" | "high" | "normal";
   title: string;
   detail: string;
+  contactName?: string;
+  assigneeName?: string | null;
+  sourceMessageId?: string;
+  sourceText?: string;
+  suggestedMediaUrl?: string;
+  requiresMediaPreview?: boolean;
   recommendedAction: string;
   caseId: string | null;
   chatId: string | null;
@@ -54,6 +62,31 @@ function clean(value: unknown, max = 240): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
+function sourceMessageId(value: unknown) {
+  return isConversationMessageId(value) ? value : undefined;
+}
+
+export async function getApprovalSource(action: CommercialAction, db: Firestore = adminDb) {
+  const { tenantId, caseId, chatId, actionId } = action;
+  if (!chatId) return undefined;
+  let messageId = sourceMessageId(action.proposalQuestionAnswerProof?.customerMessageId);
+  const eventId = /^decision-([a-f0-9]{64})$/.exec(actionId)?.[1];
+  if (!messageId && eventId) {
+    // The coordinator derives the action ID from the exact event document key.
+    const event = (await db.collection("commercial_cases_v1").doc(digest(tenantId, caseId))
+      .collection("events").doc(eventId).get()).data();
+    if (event?.tenantId !== tenantId || event.caseId !== caseId || event.kind !== "customer_message"
+        || !Number.isSafeInteger(event.version) || event.version >= action.caseVersion
+        || digest(event.sourceId) !== eventId) return undefined;
+    messageId = sourceMessageId(event.referenceId);
+  }
+  if (!messageId) return undefined;
+  const message = (await db.collection("messages").doc(messageId).get()).data();
+  if (message?.tenantId !== tenantId || message.chatId !== chatId || message.sender !== "client") return undefined;
+  const text = typeof message.text === "string" && message.text.length <= 6000 ? message.text : undefined;
+  return { sourceMessageId: messageId, sourceText: text, href: conversationSourceHref(chatId, messageId) };
+}
+
 function time(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (value && typeof value === "object" && "toMillis" in value &&
@@ -61,6 +94,15 @@ function time(value: unknown): number {
     return (value as { toMillis: () => number }).toMillis();
   }
   return 0;
+}
+
+function previewMedia(value: unknown) {
+  if (typeof value !== "string" || !value || value.length > 4096) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password) return url.href;
+  } catch { return undefined; }
+  return undefined;
 }
 
 function scoped(row: QueryDocumentSnapshot, tenantId: string): DocumentData {
@@ -147,7 +189,11 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
       title: item.kind === "send_media" ? "Aprovar envio de imagem" : "Aprovar resposta ao cliente",
       detail: "Um colaborador de IA preparou uma ação que exige conferência humana antes do envio.",
       recommendedAction: "Confira o conteúdo e o destinatário; aprove ou rejeite com um motivo.",
-      caseId, chatId, actionId, taskId: null, reviewRevision: null, fulfillmentKind: null,
+      proposedAnswer: typeof item.text === "string" && item.text.length <= 16_000 ? item.text : undefined,
+      sourceMessageId: sourceMessageId(item.proposalQuestionAnswerProof?.customerMessageId),
+      ...(item.kind === "send_media" ? { requiresMediaPreview: true, suggestedMediaUrl: previewMedia(item.catalogMediaProof?.mediaUrl) } : {}),
+      caseId, chatId, actionId, taskId: null,
+      reviewRevision: `${row.updateTime.seconds}:${row.updateTime.nanoseconds}`, fulfillmentKind: null,
       offerName: null, suggestedValue: null, commitmentId: null,
       occurredAtMs: time(item.updatedAt) || time(item.createdAt),
       dueAtMs: null, href: href(chatId) });
@@ -160,9 +206,11 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
     const evidence = item.evidence && typeof item.evidence === "object" ? item.evidence : {};
     const customerRequest = "customerRequest" in evidence ? clean(evidence.customerRequest, 280) : "";
     const offerName = clean(item.offerName, 140) || null;
-    const draft = "draft" in evidence && evidence.draft && typeof evidence.draft === "object" ? evidence.draft : {};
+    const draft = "draft" in evidence && evidence.draft && typeof evidence.draft === "object"
+      ? evidence.draft as Record<string, unknown> : {};
     const priceFrom = "priceFrom" in draft && typeof draft.priceFrom === "number" ? draft.priceFrom : null;
     const priceTo = "priceTo" in draft && typeof draft.priceTo === "number" ? draft.priceTo : null;
+    const proposalSummary = [draft.serviceScope, draft.deliverables].map(value => clean(value, 1800)).filter(Boolean).join("\n\n");
     rows.push({ itemId: digest("fulfillment", tenantId, caseId, taskId), kind: "fulfillment",
       severity: linked ? "normal" : "high",
       title: appointment ? "Confirmar horário com o cliente" : "Concluir rascunho de proposta",
@@ -177,6 +225,7 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
       fulfillmentKind: item.fulfillmentKind as "appointment" | "proposal",
       offerName,
       suggestedValue: priceFrom !== null && priceTo !== null && priceFrom === priceTo ? priceFrom : null,
+      ...(!appointment && proposalSummary ? { proposalSummary } : {}),
       commitmentId: null,
       occurredAtMs: time(item.updatedAt) || time(item.createdAt), dueAtMs: null, href: href(chatId) });
   }
@@ -234,8 +283,10 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
       severity: item.status === "needs_attention" ? "high" : classification === "accept" ? "high" : "normal",
       title: labels[classification] || "Cliente respondeu à proposta",
       detail: clean(item.customerMessage, 300) || "O cliente respondeu à proposta enviada.",
+      sourceText: clean(item.customerMessage, 6000) || undefined,
+      sourceMessageId: sourceMessageId(item.customerMessageId),
       recommendedAction: classification === "accept"
-        ? "Confirme pessoalmente o aceite e os próximos passos; a Altum não marcou venda nem gerou cobrança."
+        ? "Confira a mensagem antes de registrar sua interpretação do aceite."
         : "Abra a conversa, confira a mensagem original e responda como responsável comercial.",
       caseId, chatId: clean(item.chatId) || null, actionId: null, taskId: null, responseId,
       proposalResponseClassification: ["accept", "decline", "question", "negotiate", "unrelated", "unclear"]
@@ -280,6 +331,7 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
       kind: "proposal_negotiation", severity: "normal", title: "Preparar contraproposta",
       detail: clean(item.customerMessage, 300) ||
         "O cliente pediu uma mudança na proposta e a interpretação foi conferida pela equipe.",
+      sourceText: clean(item.customerMessage, 6000) || undefined,
       recommendedAction: "Defina pessoalmente valor, validade e escopo. A proposta enviada será preservada e uma nova versão ficará em rascunho.",
       caseId, chatId: null, actionId: null, taskId: null, responseId: clean(item.responseId) || null,
       negotiationReviewId, reviewRevision: `${row.updateTime.seconds}:${row.updateTime.nanoseconds}`,
@@ -294,12 +346,15 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
     const item = scoped(row, tenantId), caseId = clean(item.caseId), answerReviewId = clean(item.answerReviewId);
     if (!caseId || row.id !== answerReviewId) continue;
     const approved = item.status === "approved_for_send", attention = item.status === "needs_attention";
-    const proposedAnswer = item.status === "pending" ? clean(item.answerText, 4096) : "";
+    const proposedAnswer = item.status === "pending" && typeof item.answerText === "string" && item.answerText.length <= 16_000
+      ? item.answerText : "";
     rows.push({ itemId: digest("proposal_question", tenantId, answerReviewId), kind: "proposal_question",
       severity: attention ? "high" : "normal",
       title: approved ? "Resposta aprovada aguardando envio" : attention ? "Conferir envio da resposta"
         : proposedAnswer ? "Conferir resposta à pergunta" : "Responder pergunta da proposta",
       detail: clean(item.customerMessage, 6000),
+      sourceText: clean(item.customerMessage, 6000) || undefined,
+      sourceMessageId: sourceMessageId(item.proof?.customerMessageId ?? item.customerMessageId),
       recommendedAction: approved ? "Acompanhe o envio pela conversa."
         : attention ? "Confira a conversa e o recibo do canal antes de encerrar a pendência."
         : proposedAnswer ? "Confira o texto e as últimas mensagens antes de autorizar o envio."
@@ -376,7 +431,7 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
         : whatsappReceipt ? "Entrega no WhatsApp sem confirmação" : "Registro do envio precisa de reparo",
       detail: deferredHandoff
         ? "A atribuição para a pessoa responsável ainda não foi concluída. Confira também o status do aviso ao cliente."
-        : whatsappReceipt ? "O canal aceitou a mensagem e a Altum ainda não conseguiu confirmar a entrega ao destinatário."
+        : whatsappReceipt ? "O canal aceitou a mensagem. A confirmação de entrega ainda está pendente."
           : "O canal respondeu, mas a atualização interna não pôde ser concluída automaticamente.",
       recommendedAction: deferredHandoff
         ? "Confira se a pessoa está ativa e pode atender este canal; depois processe a passagem novamente."
@@ -437,10 +492,22 @@ export async function getCommercialOperationInbox(input: { tenantId: string; lim
   }
   visible.sort((left, right) => severity[left.severity] - severity[right.severity] ||
     (left.dueAtMs ?? left.occurredAtMs) - (right.dueAtMs ?? right.occurredAtMs));
-  const coverageComplete = [approvals, fulfillments, fulfillmentNotices, proposalDeliveries, proposalResponses, proposalOutcomes, proposalNegotiations, proposalQuestions, deliveries, work,
+  const coverageComplete = visible.length <= limit && [approvals, fulfillments, fulfillmentNotices, proposalDeliveries, proposalResponses, proposalOutcomes, proposalNegotiations, proposalQuestions, deliveries, work,
     observations, repairs, commitments, handoffNotices]
     .every((snapshot) => snapshot.size < perSource);
   const items = visible.slice(0, limit);
+  if (viewer) {
+    const chatIds = [...new Set(items.flatMap(item => item.chatId && !item.chatId.includes("/") ? [item.chatId] : []))];
+    const chats = chatIds.length ? await db.getAll(...chatIds.map(chatId => db.collection("chats").doc(chatId))) : [];
+    const chatById = new Map(chats.filter(chat => chat.data()?.tenantId === tenantId).map(chat => [chat.id, chat.data()]));
+    for (const item of items) {
+      const chat = item.chatId ? chatById.get(item.chatId) : undefined;
+      if (!chat) continue;
+      item.contactName = clean(chat.contactName, 180) || undefined;
+      item.assigneeName = clean(chat.assignedUserName, 180) || null;
+      if (item.sourceMessageId) item.href = conversationSourceHref(item.chatId, item.sourceMessageId);
+    }
+  }
   return { generatedAt: new Date(nowMs).toISOString(), appointmentTimeZone: appointmentTimeZone(settings.get("timezone")), items,
     counts: { total: items.length, critical: items.filter((item) => item.severity === "critical").length,
       approvals: items.filter((item) => item.kind === "approval").length,

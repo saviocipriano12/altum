@@ -5582,7 +5582,7 @@ export default function ClienteInboxPage() {
       </div>
       </details>
 
-      {tenant?.tenantId && canViewTeamRecords ? <CommercialOperationInbox tenantId={tenant.tenantId}
+      {tenant?.tenantId && canViewTeamRecords ? <CommercialOperationInbox key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId}
         canOperate={canOperate} /> : null}
 
       <div className={cn("hidden gap-3 md:grid-cols-2 xl:grid-cols-5", showQueueOverview && "xl:grid")}>

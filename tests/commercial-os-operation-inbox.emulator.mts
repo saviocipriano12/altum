@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test, { after } from "node:test";
 import type { TenantMembership } from "../lib/server/tenant.ts";
+import type { CommercialAction } from "../lib/server/commercial-os/action-store.ts";
 
 const projectId = "demo-altum-commercial-os";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: projectId, NEXT_PUBLIC_FIREBASE_PROJECT_ID: projectId,
@@ -9,7 +10,7 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: projectId, NEXT_PUBLIC_FIREBAS
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "",
   GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
-const { getCommercialOperationInbox } = await import("../lib/server/commercial-os/operation-inbox.ts");
+const { getApprovalSource, getCommercialOperationInbox } = await import("../lib/server/commercial-os/operation-inbox.ts");
 const suffix = randomUUID().slice(0, 8), tenantId = `operation-${suffix}`;
 const digest = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const caseId = `case-${suffix}`, chatId = `chat-${suffix}`;
@@ -39,6 +40,7 @@ test("one operational inbox prioritizes approval, delivery, repair, observation,
   await Promise.all([
     caseRef.collection("actions").doc("approval").set({ commercialActionSchema: 1, tenantId, caseId,
       actionId: "approve-action", chatId, kind: "send_text", authority: "propose", status: "proposed",
+      text: "Tenho duas opções para você.\nQual funciona melhor?",
       createdAt: new Date(now - 1_000), updatedAt: new Date(now - 1_000) }),
     caseRef.collection("actions").doc("uncertain").set({ commercialActionSchema: 1, tenantId, caseId,
       actionId: "uncertain-action", chatId, kind: "send_text", authority: "execute", status: "uncertain",
@@ -46,7 +48,8 @@ test("one operational inbox prioritizes approval, delivery, repair, observation,
     adminDb.collection("commercial_os_fulfillment_reviews_v1").doc(`review-${suffix}`).set({
       commercialFulfillmentReviewSchema: 1, tenantId, caseId, taskId: "proposal-task", chatId,
       leadId: "lead-1", fulfillmentKind: "proposal", offerName: "Gestão de tráfego",
-      evidence: { draft: { priceFrom: 1500, priceTo: 1500 } }, status: "pending",
+      evidence: { draft: { priceFrom: 1500, priceTo: 1500, serviceScope: "Gestão mensal.", deliverables: "Relatório semanal." } },
+      status: "pending",
       createdAt: new Date(now - 1_500), updatedAt: new Date(now - 1_500) }),
     adminDb.collection("commercial_os_fulfillment_notice_jobs_v1").doc(`notice-${suffix}`).set({
       commercialFulfillmentNoticeJobSchema: 1, tenantId, caseId, taskId: "notice-task", chatId,
@@ -61,7 +64,8 @@ test("one operational inbox prioritizes approval, delivery, repair, observation,
     adminDb.collection("commercial_os_proposal_responses_v1").doc(`response-${suffix}`).set({
       commercialProposalResponseSchema: 1, tenantId, caseId, chatId,
       responseId: `response-${suffix}`, proposalId: "proposal-1", classification: "negotiate",
-      customerMessage: "Consegue melhorar o valor?", isInterpretation: true, status: "needs_review",
+      customerMessage: "Consegue melhorar o valor?", customerMessageId: "original-message",
+      isInterpretation: true, status: "needs_review",
       createdAt: new Date(now - 1_900), updatedAt: new Date(now - 1_900) }),
     adminDb.collection("commercial_os_proposal_outcome_reviews_v1").doc(`outcome-${suffix}`).set({
       commercialProposalOutcomeReviewSchema: 1, tenantId, caseId,
@@ -104,6 +108,9 @@ test("one operational inbox prioritizes approval, delivery, repair, observation,
       "case_work", "observation", "repair", "commitment"]));
   assert.equal(inbox.items[0].severity, "critical");
   assert.equal(inbox.items.every((item) => item.chatId === chatId && item.href?.includes(chatId)), true);
+  const pendingApproval = inbox.items.find((item) => item.kind === "approval");
+  assert.equal(pendingApproval?.proposedAnswer, "Tenho duas opções para você.\nQual funciona melhor?");
+  assert.match(pendingApproval?.reviewRevision ?? "", /^\d+:\d+$/);
   const deferredHandoff = inbox.items.find((item) => item.actionId === "handoff-action");
   assert.equal(deferredHandoff?.title, "Passagem para a equipe está pendente");
   assert.match(deferredHandoff?.detail ?? "", /confira também o status do aviso ao cliente/i);
@@ -112,6 +119,7 @@ test("one operational inbox prioritizes approval, delivery, repair, observation,
   const fulfillment = inbox.items.find((item) => item.kind === "fulfillment");
   assert.equal(fulfillment?.taskId, "proposal-task");
   assert.equal(fulfillment?.suggestedValue, 1500);
+  assert.equal(fulfillment?.proposalSummary, "Gestão mensal.\n\nRelatório semanal.");
   assert.match(fulfillment?.reviewRevision || "", /^\d+:\d+$/);
   const fulfillmentNotice = inbox.items.find((item) => item.kind === "fulfillment_notice");
   assert.equal(fulfillmentNotice?.actionId, "notice-action");
@@ -123,6 +131,8 @@ test("one operational inbox prioritizes approval, delivery, repair, observation,
   assert.match(proposalDelivery?.recommendedAction || "", /não envie.*outra vez/i);
   const proposalResponse = inbox.items.find((item) => item.kind === "proposal_response");
   assert.equal(proposalResponse?.title, "Pedido de negociação");
+  assert.equal(proposalResponse?.sourceText, "Consegue melhorar o valor?");
+  assert.equal(proposalResponse?.sourceMessageId, "original-message");
   assert.match(proposalResponse?.detail || "", /melhorar o valor/i);
   assert.match(proposalResponse?.recommendedAction || "", /mensagem original/i);
   const proposalOutcome = inbox.items.find((item) => item.kind === "proposal_outcome");
@@ -148,6 +158,25 @@ test("the operation inbox never mixes another tenant with equal case and action 
     const inbox = await getCommercialOperationInbox({ tenantId });
     assert.equal(inbox.items.some((item) => item.chatId === "other-chat"), false);
   } finally { await adminDb.recursiveDelete(otherCase); }
+});
+
+test("a supervised reply quotes only the customer message linked to its action", async () => {
+  const messageId = `source-${suffix}`, sourceId = `message:${messageId}`;
+  const proof = caseRef.collection("events").doc(digest(sourceId));
+  const message = adminDb.collection("messages").doc(messageId);
+  const action = { tenantId, caseId, chatId, actionId: `decision-${digest(sourceId)}`, caseVersion: 3 } as CommercialAction;
+  try {
+    await proof.set({ tenantId, caseId, sourceId, kind: "customer_message", version: 2, referenceId: messageId });
+    await message.set({ tenantId, chatId, sender: "client", text: "Quais são os horários disponíveis?" });
+    await adminDb.collection("messages").doc(`unrelated-${suffix}`).set({ tenantId, chatId, sender: "client", text: "Outra mensagem." });
+    const source = await getApprovalSource(action);
+    assert.equal(source?.sourceText, "Quais são os horários disponíveis?");
+    assert.match(source?.href ?? "", new RegExp(`[&]messageId=${messageId}$`));
+    await message.update({ chatId: "another-chat" });
+    assert.equal(await getApprovalSource(action), undefined);
+  } finally {
+    await Promise.all([proof.delete(), message.delete(), adminDb.collection("messages").doc(`unrelated-${suffix}`).delete()]);
+  }
 });
 
 test("a seller cannot read another person's operational inbox through a stale chat assignment", async () => {

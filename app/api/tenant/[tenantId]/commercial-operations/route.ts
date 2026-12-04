@@ -3,7 +3,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { reviewCommercialAction } from "@/lib/server/commercial-os/action-approval";
 import { getCommercialAction } from "@/lib/server/commercial-os/action-store";
 import { assertChatCommercialAccess } from "@/lib/server/commercial-access";
-import { getCommercialOperationInbox } from "@/lib/server/commercial-os/operation-inbox";
+import { getApprovalSource, getCommercialOperationInbox } from "@/lib/server/commercial-os/operation-inbox";
 import { checkOfferFulfillmentAppointment, offerFulfillmentNoticeJobId, reviewOfferFulfillment }
   from "@/lib/server/commercial-os/offer-fulfillment-review";
 import { runOfferFulfillmentNoticeJob } from "@/lib/server/commercial-os/offer-fulfillment-notice-job";
@@ -25,6 +25,11 @@ function responseError(error: unknown) {
     const fulfillmentErrors: Record<string, { status: number; message: string }> = {
       commercial_os_not_exclusive_executor: { status: 409, message: "O envio automático está suspenso. Abra a conversa para atender o cliente." },
       stale_action_activation: { status: 409, message: "A autorização deste envio perdeu a validade. Atualize a fila." },
+      stale_action_review: { status: 409, message: "Esta pendência mudou. Confira a versão atual antes de decidir." },
+      action_review_not_required: { status: 409, message: "Esta pendência já saiu da fila de revisão." },
+      action_reviewer_unavailable: { status: 403, message: "Você não tem acesso para revisar esta pendência." },
+      stale_operating_plan: { status: 409, message: "As regras de atendimento mudaram. Confira a fila atual." },
+      approval_decision_conflict: { status: 409, message: "Uma decisão diferente já foi registrada com esta tentativa." },
       fulfillment_review_not_found: { status: 404, message: "A confirmação não foi encontrada." },
       stale_fulfillment_review: { status: 409, message: "Esta confirmação mudou. Atualize a fila antes de continuar." },
       fulfillment_review_lead_not_linked: { status: 409, message: "Vincule a conversa a um cliente antes de concluir esta etapa." },
@@ -91,7 +96,22 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     assertTenantCapability(membership, "respond_inbox");
     const url = new URL(req.url), parsedLimit = Number(url.searchParams.get("limit") || 80);
     const inbox = await getCommercialOperationInbox({ tenantId, limit: parsedLimit, viewer: membership });
-    return NextResponse.json({ ok: true, ...inbox }, { headers: { "Cache-Control": "no-store" } });
+    const reviewCaseId = url.searchParams.get("reviewCaseId");
+    const reviewActionId = url.searchParams.get("reviewActionId");
+    let reviewedAction: { decision: "approved" | "rejected"; reviewerName?: string } | undefined;
+    let actionSource: Awaited<ReturnType<typeof getApprovalSource>>;
+    if (reviewCaseId && reviewActionId && ![reviewCaseId, reviewActionId].some(id => id.length > 240 || id.includes("/"))) {
+      const action = await getCommercialAction({ tenantId, caseId: reviewCaseId, actionId: reviewActionId });
+      if (action?.chatId) {
+        await assertChatCommercialAccess({ membership, userId: actor.uid, tenantId, chatId: action.chatId });
+        if (action.approvalStatus) {
+          reviewedAction = { decision: action.approvalStatus, reviewerName: action.reviewedByName };
+        } else {
+          actionSource = await getApprovalSource(action);
+        }
+      }
+    }
+    return NextResponse.json({ ok: true, ...inbox, reviewedAction, actionSource }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return responseError(error); }
 }
 
@@ -192,6 +212,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     }
     if (body.operation !== "review_action" || typeof body.caseId !== "string" ||
         typeof body.actionId !== "string" || typeof body.decisionId !== "string" ||
+        (body.expectedRevision !== undefined && (typeof body.expectedRevision !== "string" || !/^\d+:\d{1,9}$/.test(body.expectedRevision))) ||
         !["approved", "rejected"].includes(String(body.decision)) || typeof body.reason !== "string") {
       return NextResponse.json({ error: "Revisão inválida.", code: "invalid_operation_review" }, { status: 400 });
     }
@@ -200,7 +221,11 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     await assertChatCommercialAccess({ membership, userId: actor.uid, tenantId, chatId: action.chatId });
     const result = await reviewCommercialAction({ tenantId, caseId: body.caseId, actionId: body.actionId,
       decisionId: body.decisionId, reviewerId: actor.uid,
+      reviewerName: actor.name, expectedRevision: typeof body.expectedRevision === "string" ? body.expectedRevision : undefined,
       decision: body.decision as "approved" | "rejected", reason: body.reason });
+    if (result.status === "already_reviewed") {
+      return NextResponse.json({ error: "A decisão desta pendência já foi registrada.", code: "action_already_reviewed", ...result }, { status: 409 });
+    }
     return NextResponse.json({ ok: true, ...result });
   } catch (error) { return responseError(error); }
 }

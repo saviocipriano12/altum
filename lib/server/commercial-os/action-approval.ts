@@ -15,6 +15,7 @@ export type CommercialActionApproval = {
   decisionId: string;
   decision: "approved" | "rejected";
   reviewerId: string;
+  reviewerName?: string;
   reason: string;
   payloadHash: string;
   planVersionId: string;
@@ -47,10 +48,13 @@ function membershipAllowsReview(data: FirebaseFirestore.DocumentData | undefined
 export async function reviewCommercialAction(input: {
   tenantId: string; caseId: string; actionId: string; decisionId: string;
   reviewerId: string; decision: "approved" | "rejected"; reason: string;
-}, db: Firestore = adminDb): Promise<{ status: "recorded" | "duplicate"; decision: "approved" | "rejected" }> {
+  reviewerName?: string; expectedRevision?: string;
+}, db: Firestore = adminDb): Promise<{ status: "recorded" | "duplicate" | "already_reviewed";
+  decision: "approved" | "rejected"; reviewerName?: string }> {
   const tenantId = id(input.tenantId, "tenant_id"), caseId = id(input.caseId, "case_id");
   const actionId = id(input.actionId, "action_id"), decisionId = id(input.decisionId, "decision_id");
   const reviewerId = id(input.reviewerId, "reviewer_id"), reason = input.reason.trim();
+  const reviewerName = input.reviewerName?.trim().slice(0, 180);
   if (!reason || reason.length > 500 || !["approved", "rejected"].includes(input.decision)) {
     throw new Error("invalid_action_review");
   }
@@ -80,12 +84,18 @@ export async function reviewCommercialAction(input: {
           previous.payloadHash !== action.payloadHash) throw new Error("approval_decision_conflict");
       return { status: "duplicate" as const, decision: previous.decision };
     }
+    const canReview = membershipAllowsReview(memberSnapshot.data(), tenantId, reviewerId);
+    if (input.expectedRevision && (action.approvalStatus === "approved" || action.approvalStatus === "rejected")) {
+      if (!canReview) throw new Error("action_reviewer_unavailable");
+      return { status: "already_reviewed" as const, decision: action.approvalStatus, reviewerName: action.reviewedByName };
+    }
     if (!isCertifiedCommercialOsExecution({ settings: settingsSnapshot.data(),
       planHead: planHeadSnapshot.data(), activation: activationSnapshot.data() })) {
       throw new Error("commercial_os_not_exclusive_executor");
     }
-    if (!membershipAllowsReview(memberSnapshot.data(), tenantId, reviewerId)) {
-      throw new Error("action_reviewer_unavailable");
+    if (!canReview) throw new Error("action_reviewer_unavailable");
+    if (input.expectedRevision && input.expectedRevision !== `${actionSnapshot.updateTime?.seconds}:${actionSnapshot.updateTime?.nanoseconds}`) {
+      throw new Error("stale_action_review");
     }
     const state = caseSnapshot.data();
     if (state?.tenantId !== tenantId || state.caseId !== caseId || state.routeActive === false ||
@@ -98,13 +108,13 @@ export async function reviewCommercialAction(input: {
     }
     const now = FieldValue.serverTimestamp();
     const approval: CommercialActionApproval = { tenantId, caseId, actionId, decisionId,
-      decision: input.decision, reviewerId, reason, payloadHash: action.payloadHash,
+      decision: input.decision, reviewerId, ...(reviewerName ? { reviewerName } : {}), reason, payloadHash: action.payloadHash,
       planVersionId: action.planVersionId, planRevision: action.planRevision,
       ...(action.activationCertificateId ? { activationCertificateId: action.activationCertificateId } : {}),
       createdAt: now };
     tx.create(decisionRef, approval);
     tx.update(actionRef, { approvalStatus: input.decision, approvalDecisionId: decisionId,
-      reviewedBy: reviewerId, reviewedAt: now, updatedAt: now,
+      reviewedBy: reviewerId, ...(reviewerName ? { reviewedByName: reviewerName } : {}), reviewedAt: now, updatedAt: now,
       ...(input.decision === "rejected" ? { status: "rejected" } : {}) });
     if (input.decision === "rejected") {
       tx.update(caseRef, commercialWorkflowPatch({ state: "blocked", caseVersion: state.version,

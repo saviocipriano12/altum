@@ -1,387 +1,400 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, Loader2, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ArrowLeft, ArrowUpRight, ChevronRight, ClipboardList, RefreshCw, X } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import type { CommercialOperationInbox as InboxData, CommercialOperationItem as Item } from "@/lib/server/commercial-os/operation-inbox";
+import { CrmButton, CrmInput, CrmSelect, CrmTextarea } from "../components/crm-workspace";
+import styles from "./operation-inbox.module.css";
 
-type OperationItem = {
-  itemId: string;
-  kind: "approval" | "fulfillment" | "fulfillment_notice" | "proposal_delivery" | "proposal_response" | "proposal_outcome" | "proposal_negotiation" | "proposal_question" | "delivery" |
-    "case_work" | "observation" | "repair" | "commitment" | "handoff_notice";
-  severity: "critical" | "high" | "normal";
-  title: string;
-  detail: string;
-  recommendedAction: string;
-  caseId: string | null;
-  actionId: string | null;
-  taskId: string | null;
-  responseId?: string | null;
-  outcomeReviewId?: string | null;
-  negotiationReviewId?: string | null;
-  answerReviewId?: string;
-  proposedAnswer?: string;
-  proposalSummary?: string | null;
-  proposalValidUntil?: string | null;
-  proposalOutcome?: "accepted" | "declined" | null;
-  reviewRevision: string | null;
-  proposalResponseClassification?: "accept" | "decline" | "question" | "negotiate" | "unrelated" | "unclear" | null;
-  fulfillmentKind: "appointment" | "proposal" | null;
-  offerName: string | null;
-  suggestedValue: number | null;
-  href: string | null;
+type OperationBody = { operation: string } & Record<string, unknown>;
+type ActionDecision = { decision?: "approved" | "rejected"; reviewerName?: string };
+type OperationResult = ActionDecision & { error?: string; code?: string; status?: string; available?: boolean };
+type Feedback = { message: string; error?: boolean; closed?: boolean };
+type Source = Pick<Item, "sourceMessageId" | "sourceText" | "href">;
+type Classification = NonNullable<Item["proposalResponseClassification"]>;
+const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
+const classifications: Record<Classification, string> = {
+  accept: "Possível aceite", decline: "Recusa", question: "Pergunta", negotiate: "Negociação",
+  unrelated: "Outro assunto", unclear: "Não está claro",
 };
 
-type OperationResponse = { ok?: boolean; items?: OperationItem[]; appointmentTimeZone?: string | null;
-  counts?: { total: number; critical: number; approvals: number; fulfillments: number; overdue: number } };
+function decisionFeedback({ decision, reviewerName }: ActionDecision): Feedback {
+  const label = decision === "approved" ? "Envio autorizado" : "Envio recusado";
+  return { message: `${label}${reviewerName ? ` por ${reviewerName}` : ""}.`, closed: true };
+}
+
+function ItemMeta({ item }: { item: Item }) {
+  return (
+    <span className={styles.rowMeta}>
+      {item.contactName ? <span>{item.contactName}</span> : null}
+      {item.assigneeName ? <span>Responsável: {item.assigneeName}</span> : null}
+      {item.dueAtMs ? <span>Prazo: {dateFormat.format(item.dueAtMs)}</span> : null}
+      {item.severity === "critical" ? <span>Urgente</span> : null}
+    </span>
+  );
+}
+
+function ReviewFields({ item, timeZone, busy, submit }: {
+  item: Item;
+  timeZone: string | null;
+  busy: boolean;
+  submit: (body: OperationBody, message: string) => Promise<OperationResult | null>;
+}) {
+  const [reason, setReason] = useState("");
+  const [startAt, setStartAt] = useState("");
+  const [endAt, setEndAt] = useState("");
+  const [value, setValue] = useState(item.suggestedValue != null ? String(item.suggestedValue) : "");
+  const [validUntil, setValidUntil] = useState(item.proposalValidUntil || "");
+  const [summary, setSummary] = useState(item.proposalSummary || "");
+  const [classification, setClassification] = useState<Classification>(item.proposalResponseClassification || "unclear");
+  const [availability, setAvailability] = useState<{ key: string; available: boolean } | null>(null);
+
+  const expectedRevision = item.reviewRevision;
+  const revision = { expectedRevision };
+  const note = { ...revision, reason: reason.trim() };
+  const lacksReason = note.reason.length < 3;
+
+  if (!expectedRevision) return null;
+  if (item.kind === "proposal_question" && item.answerReviewId) {
+    const body = { ...revision, operation: "review_proposal_question", answerReviewId: item.answerReviewId };
+    return <div className={styles.actions}>
+      {item.proposedAnswer?.trim() ? <CrmButton type="button" tone="primary" disabled={busy}
+        onClick={() => void submit({ ...body, decision: "send" }, "Envio da resposta autorizado.")}>Autorizar envio</CrmButton> : null}
+      <CrmButton type="button" disabled={busy}
+        onClick={() => void submit({ ...body, decision: "resolve" }, "Revisão concluída.")}>Concluir sem enviar</CrmButton>
+    </div>;
+  }
+
+  const question = item.kind === "proposal_response";
+  const outcome = item.kind === "proposal_outcome";
+  const negotiation = item.kind === "proposal_negotiation";
+  const fulfillment = item.kind === "fulfillment";
+  const appointment = fulfillment && item.fulfillmentKind === "appointment";
+  const proposal = (fulfillment && item.fulfillmentKind === "proposal") || negotiation;
+  const approval = item.kind === "approval";
+  const ids = { caseId: item.caseId, taskId: item.taskId };
+  const parsedValue = value.trim() ? Number(value) : null;
+  const proposalTerms = { totalValue: parsedValue, validUntil: validUntil || null, summary: summary.trim() || null };
+  const proposedTime = { kind: "appointment", startAt, endAt, timeZone };
+  const validTimes = Boolean(timeZone && startAt && endAt && endAt > startAt);
+  const timeKey = JSON.stringify([startAt, endAt, timeZone]);
+  const checkedTime = availability?.key === timeKey ? availability.available : null;
+  const validProposal = parsedValue !== null && Number.isFinite(parsedValue) && parsedValue >= 0 && Boolean(proposalTerms.summary);
+  const reviewableContent = item.requiresMediaPreview ? Boolean(item.suggestedMediaUrl) : Boolean(item.proposedAnswer?.trim());
+
+  let primary: { label: string; result: string; body: OperationBody; invalid?: boolean };
+  let secondary: { label: string; result: string; body: OperationBody } | undefined;
+  if (approval && item.caseId && item.actionId) {
+    const body = { ...note, operation: "review_action", caseId: item.caseId, actionId: item.actionId };
+    primary = { label: "Autorizar envio", result: "Envio autorizado.", body: { ...body, decision: "approved" }, invalid: !reviewableContent };
+    secondary = { label: "Recusar envio", result: "Envio recusado.", body: { ...body, decision: "rejected" } };
+  } else if ((appointment || proposal) && fulfillment && item.caseId && item.taskId) {
+    const body = { ...note, ...ids, operation: "review_fulfillment" };
+    primary = { label: appointment ? "Agendar e avisar cliente" : "Criar rascunho e avisar cliente",
+      result: appointment ? "Reunião agendada. Acompanhe o aviso ao cliente pela fila." : "Rascunho criado. Acompanhe o aviso ao cliente pela fila.",
+      body: { ...body, decision: "confirm", confirmation: appointment ? proposedTime : { kind: "proposal", ...proposalTerms } },
+      invalid: appointment ? !validTimes || checkedTime === false : !validProposal };
+    secondary = { label: "Recusar solicitação", result: "Solicitação recusada.", body: { ...body, decision: "reject" } };
+  } else if (question && item.responseId) {
+    primary = { label: "Salvar interpretação", result: "Interpretação registrada.",
+      body: { ...note, operation: "review_proposal_response", responseId: item.responseId, classification } };
+  } else if (outcome && item.outcomeReviewId) {
+    const accepted = item.proposalOutcome === "accepted";
+    const body = { ...note, operation: "review_proposal_outcome", outcomeReviewId: item.outcomeReviewId };
+    primary = { label: accepted ? "Confirmar aprovação" : "Confirmar perda", result: "Resultado comercial registrado.",
+      body: { ...body, decision: "confirm" } };
+    secondary = { label: "Manter negociação", result: "Negociação mantida.", body: { ...body, decision: "dismiss" } };
+  } else if (negotiation && item.negotiationReviewId) {
+    const body = { ...note, operation: "review_proposal_negotiation", negotiationReviewId: item.negotiationReviewId };
+    primary = { label: "Criar rascunho da contraproposta", result: "Rascunho da contraproposta criado.",
+      body: { ...body, ...proposalTerms, decision: "create_draft" }, invalid: !validProposal };
+    secondary = { label: "Concluir sem contraproposta", result: "Revisão concluída.", body: { ...body, decision: "dismiss" } };
+  } else {
+    return null;
+  }
+
+  async function checkAppointment() {
+    setAvailability(null);
+    const result = await submit({ ...revision, ...ids, operation: "check_fulfillment_appointment", confirmation: proposedTime }, "");
+    if (typeof result?.available === "boolean") setAvailability({ key: timeKey, available: result.available });
+  }
+
+  return (
+    <div className={styles.form}>
+      {appointment ? <div className={styles.form}>
+        <p className={styles.muted}>{timeZone ? `Horário da empresa (${timeZone})` : "Configure o fuso horário da empresa para agendar."}</p>
+        <div className={styles.twoFields}>
+          <label>Início<CrmInput type="datetime-local" value={startAt} onChange={event => setStartAt(event.target.value)} /></label>
+          <label>Fim<CrmInput type="datetime-local" value={endAt} onChange={event => setEndAt(event.target.value)} /></label>
+        </div>
+        {startAt && endAt && endAt <= startAt ? <p className={styles.muted}>Escolha um horário de fim após o início.</p> : null}
+        <div className={styles.actions}>
+          <CrmButton type="button" disabled={busy || !validTimes} onClick={() => void checkAppointment()}>Consultar agenda</CrmButton>
+          {checkedTime !== null ? <span role="status" className={styles.muted}>
+            {checkedTime ? "Horário livre na última consulta." : "Horário ocupado para você ou para o cliente."}
+          </span> : null}
+        </div>
+      </div> : null}
+      {proposal ? <>
+        <div className={styles.twoFields}>
+          <label>Valor (R$)<CrmInput type="number" min="0" step="0.01" value={value} onChange={event => setValue(event.target.value)} /></label>
+          <label>Validade<CrmInput type="date" value={validUntil} onChange={event => setValidUntil(event.target.value)} /></label>
+        </div>
+        <label>Escopo revisado<CrmTextarea value={summary} maxLength={4000} rows={3} onChange={event => setSummary(event.target.value)} /></label>
+      </> : null}
+      {question ? <label>Como você interpreta a resposta?
+        <CrmSelect value={classification} onChange={event => setClassification(event.target.value as Classification)}>
+          {Object.entries(classifications).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </CrmSelect>
+      </label> : null}
+      <label>Motivo da decisão
+        <CrmTextarea value={reason} maxLength={500} rows={2} onChange={event => setReason(event.target.value)} />
+      </label>
+      <div className={styles.actions}>
+        <CrmButton type="button" tone="primary" disabled={busy || lacksReason || primary.invalid}
+          onClick={() => void submit(primary.body, primary.result)}>{primary.label}</CrmButton>
+        {secondary ? <CrmButton type="button" disabled={busy || lacksReason}
+          onClick={() => void submit(secondary.body, secondary.result)}>{secondary.label}</CrmButton> : null}
+        {busy ? <span role="status" className={styles.muted}>Aguarde…</span> : null}
+      </div>
+    </div>
+  );
+}
+
+function ReviewContext({ item, close }: { item: Item; close: () => void }) {
+  return (
+    <div className={styles.evidence}>
+      <section className={styles.evidenceBlock}>
+        <h4>{item.sourceText ? "Mensagem do cliente" : "Contexto disponível"}</h4>
+        {item.sourceText ? <blockquote>{item.sourceText}</blockquote> : <p>{item.detail}</p>}
+        {item.href ? <Link href={item.href} className={styles.sourceLink} onClick={close}>
+          {item.sourceMessageId ? "Abrir mensagem na conversa" : "Abrir conversa"} <ArrowUpRight size={14} aria-hidden="true" />
+        </Link> : null}
+      </section>
+      <section className={styles.evidenceBlock}>
+        <h4>{item.proposedAnswer || item.requiresMediaPreview ? "Conteúdo sugerido" : "Próximo passo"}</h4>
+        {item.proposedAnswer?.trim() ? <blockquote>{item.proposedAnswer}</blockquote> : null}
+        {item.suggestedMediaUrl ? <a href={item.suggestedMediaUrl} target="_blank" rel="noopener noreferrer"
+          className={styles.sourceLink}>Conferir imagem em nova aba <ArrowUpRight size={14} aria-hidden="true" /></a> : null}
+        {item.kind === "approval" && (item.requiresMediaPreview ? !item.suggestedMediaUrl : !item.proposedAnswer?.trim())
+          ? <p>O conteúdo está indisponível para conferência. Abra a conversa para verificar antes de responder.</p>
+          : <p className={styles.muted}>{item.recommendedAction}</p>}
+      </section>
+    </div>
+  );
+}
 
 export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: string; canOperate: boolean }) {
-  const [data, setData] = useState<OperationResponse | null>(null);
-  const [loading, setLoading] = useState(true), [error, setError] = useState("");
-  const [reviewing, setReviewing] = useState<string | null>(null), [reason, setReason] = useState("");
-  const [startAt, setStartAt] = useState(""), [endAt, setEndAt] = useState("");
-  const [availability, setAvailability] = useState<{ key: string; available: boolean } | null>(null);
-  const [proposalValue, setProposalValue] = useState(""), [validUntil, setValidUntil] = useState("");
-  const [summary, setSummary] = useState("");
-  const [responseClassification, setResponseClassification] = useState<
-    "accept" | "decline" | "question" | "negotiate" | "unrelated" | "unclear">("unclear");
+  const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`;
+  const dialogId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const report = useRef<HTMLHeadingElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const currentRead = useRef<AbortController | null>(null);
+  const selectedItem = useRef<Item | null>(null);
+  const attemptIds = useRef(new Map<string, string>());
+  const busy = useRef(false);
   const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<InboxData | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<Item | null>(null);
+  const [source, setSource] = useState<{ item: Item; value: Source } | null>(null);
+  const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
+
   const load = useCallback(async () => {
-    if (!tenantId) return;
-    setLoading(true); setError("");
+    currentRead.current?.abort();
+    const read = new AbortController();
+    currentRead.current = read;
+    const target = selectedItem.current;
+    const query = new URLSearchParams({ limit: "80" });
+    if (target?.kind === "approval" && target.caseId && target.actionId) {
+      query.set("reviewCaseId", target.caseId);
+      query.set("reviewActionId", target.actionId);
+    }
+    setLoading(true);
     try {
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations?limit=80`,
-        { cache: "no-store" });
-      const payload = await response.json() as OperationResponse & { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Falha ao carregar pendências.");
+      const { response, payload } = await fetchInboxJson<InboxData & OperationResult & { reviewedAction?: ActionDecision; actionSource?: Source }>(signal =>
+        authedFetch(`${endpoint}?${query}`, { cache: "no-store", signal: AbortSignal.any([signal, read.signal]) }));
+      if (!response.ok || !Array.isArray(payload.items)) throw new Error(payload.error || "Não foi possível carregar as pendências.");
+      if (read.signal.aborted) return;
       setData(payload);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Falha ao carregar pendências."); }
-    finally { setLoading(false); }
-  }, [tenantId]);
-  useEffect(() => { void load(); }, [load]);
-  const appointmentTimeZone = data?.appointmentTimeZone;
-  const availabilityKey = (item: OperationItem) => JSON.stringify([item.itemId, item.reviewRevision, appointmentTimeZone, startAt, endAt]);
-
-  async function review(item: OperationItem, decision: "approved" | "rejected") {
-    if (!item.caseId || !item.actionId || reason.trim().length < 3) return;
-    setSaving(true); setError("");
-    try {
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          operation: "review_action", caseId: item.caseId, actionId: item.actionId,
-          decisionId: `inbox-${crypto.randomUUID()}`, decision, reason: reason.trim(),
-        }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Não foi possível registrar a revisão.");
-      setReviewing(null); setReason(""); await load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível registrar a revisão."); }
-    finally { setSaving(false); }
-  }
-
-  async function checkAppointment(item: OperationItem) {
-    if (!item.caseId || !item.taskId || !item.reviewRevision || !startAt || !endAt || !appointmentTimeZone) return;
-    const key = availabilityKey(item);
-    setSaving(true); setError(""); setAvailability(null);
-    try {
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          operation: "check_fulfillment_appointment", caseId: item.caseId, taskId: item.taskId, expectedRevision: item.reviewRevision,
-          confirmation: { kind: "appointment", startAt, endAt, timeZone: appointmentTimeZone },
-        }),
-      });
-      const payload = await response.json() as { available?: boolean; error?: string };
-      if (!response.ok || typeof payload.available !== "boolean") throw new Error(payload.error || "Não foi possível consultar a agenda.");
-      setAvailability({ key, available: payload.available });
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível consultar a agenda."); }
-    finally { setSaving(false); }
-  }
-
-  async function reviewFulfillment(item: OperationItem, decision: "confirm" | "reject") {
-    if (!item.caseId || !item.taskId || !item.reviewRevision || reason.trim().length < 3) return;
-    if (decision === "confirm" && item.fulfillmentKind === "appointment" && (!startAt || !endAt || !appointmentTimeZone)) return;
-    if (decision === "confirm" && item.fulfillmentKind === "proposal" &&
-        !proposalValue && item.suggestedValue === null) return;
-    setSaving(true); setError("");
-    try {
-      const confirmation = decision === "reject" ? undefined : item.fulfillmentKind === "appointment"
-        ? { kind: "appointment", startAt, endAt, timeZone: appointmentTimeZone }
-        : { kind: "proposal", totalValue: proposalValue ? Number(proposalValue) : item.suggestedValue,
-          validUntil: validUntil || null, summary: summary.trim() || null };
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          operation: "review_fulfillment", caseId: item.caseId, taskId: item.taskId,
-          expectedRevision: item.reviewRevision, decision, reason: reason.trim(), confirmation,
-        }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Não foi possível confirmar esta etapa.");
-      setReviewing(null); setReason(""); setStartAt(""); setEndAt(""); setProposalValue("");
-      setValidUntil(""); setSummary(""); await load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível confirmar esta etapa."); }
-    finally { setSaving(false); }
-  }
-
-  async function reviewProposalResponse(item: OperationItem) {
-    if (!item.responseId || !item.reviewRevision || reason.trim().length < 3) return;
-    setSaving(true); setError("");
-    try {
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          operation: "review_proposal_response", responseId: item.responseId,
-          expectedRevision: item.reviewRevision, decisionId: `proposal-response-${crypto.randomUUID()}`,
-          classification: responseClassification, reason: reason.trim(),
-        }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Não foi possível concluir a revisão.");
-      setReviewing(null); setReason(""); await load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível concluir a revisão."); }
-    finally { setSaving(false); }
-  }
-
-  async function reviewProposalOutcome(item: OperationItem, decision: "confirm" | "dismiss") {
-    if (!item.outcomeReviewId || !item.reviewRevision || reason.trim().length < 3) return;
-    setSaving(true); setError("");
-    try {
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          operation: "review_proposal_outcome", outcomeReviewId: item.outcomeReviewId,
-          expectedRevision: item.reviewRevision, decisionId: `proposal-outcome-${crypto.randomUUID()}`,
-          decision, reason: reason.trim(),
-        }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Não foi possível aplicar a decisão comercial.");
-      setReviewing(null); setReason(""); await load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível aplicar a decisão comercial."); }
-    finally { setSaving(false); }
-  }
-
-  async function reviewProposalNegotiation(item: OperationItem, decision: "create_draft" | "dismiss") {
-    if (!item.negotiationReviewId || !item.reviewRevision || reason.trim().length < 3) return;
-    if (decision === "create_draft" && (!proposalValue || !summary.trim())) return;
-    setSaving(true); setError("");
-    try {
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          operation: "review_proposal_negotiation", negotiationReviewId: item.negotiationReviewId,
-          expectedRevision: item.reviewRevision, decisionId: `proposal-negotiation-${crypto.randomUUID()}`,
-          decision, reason: reason.trim(), totalValue: proposalValue ? Number(proposalValue) : undefined,
-          validUntil: validUntil || null, summary: summary.trim() || undefined,
-        }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Não foi possível preparar a contraproposta.");
-      setReviewing(null); setReason(""); setProposalValue(""); setValidUntil(""); setSummary(""); await load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível preparar a contraproposta."); }
-    finally { setSaving(false); }
-  }
-
-  async function reviewQuestion(item: OperationItem, decision: "send" | "resolve") {
-    if (!item.answerReviewId || !item.reviewRevision) return;
-    setSaving(true);
-    setError("");
-    try {
-      const response = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          operation: "review_proposal_question", answerReviewId: item.answerReviewId,
-          expectedRevision: item.reviewRevision, decisionId: crypto.randomUUID(), decision,
-        }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Não foi possível concluir a revisão.");
-      setReviewing(null);
-      await load();
+      setError("");
+      if (target && target === selectedItem.current) {
+        if (payload.actionSource) setSource({ item: target, value: payload.actionSource });
+        if (payload.reviewedAction?.decision) {
+          const result = decisionFeedback(payload.reviewedAction);
+          setFeedback(previous => ({ ...previous, [target.itemId]: result }));
+        }
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Não foi possível concluir a revisão.");
-    } finally { setSaving(false); }
+      if (!read.signal.aborted) setError(cause instanceof Error ? cause.message : "Não foi possível carregar as pendências.");
+    } finally {
+      if (!read.signal.aborted) setLoading(false);
+    }
+  }, [endpoint]);
+
+  useEffect(() => {
+    if (!canOperate) return;
+    void load();
+    return () => currentRead.current?.abort();
+  }, [canOperate, load]);
+
+  useEffect(() => {
+    if (!open) return;
+    function refreshVisible() {
+      if (document.visibilityState === "visible") void load();
+    }
+    const timer = window.setInterval(refreshVisible, 30_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [load, open]);
+
+  const message = selected ? feedback[selected.itemId] : undefined;
+  const latest = data?.items.find(item => item.itemId === selected?.itemId);
+  const changed = Boolean(latest && selected && latest.reviewRevision !== selected.reviewRevision);
+  const disappeared = !error && Boolean(selected && data?.coverageComplete && !latest);
+
+  function reveal(button: HTMLButtonElement) {
+    if (dialog.current?.open) return;
+    launcher.current = button;
+    dialog.current?.showModal();
+    setOpen(true);
+    void load();
   }
 
-  if (!loading && !error && !data?.counts?.total) return null;
-  return <details className="group rounded-[22px] border border-amber-300/40 bg-amber-50/70 p-3 text-slate-900 shadow-sm dark:border-amber-300/20 dark:bg-amber-950/20 dark:text-slate-100">
-    <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300">
-          {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <AlertTriangle className="h-5 w-5" />}
-        </span>
-        <div className="min-w-0"><p className="text-sm font-black">Pendências que precisam de uma pessoa</p>
-          <p className="truncate text-xs text-slate-600 dark:text-slate-300">{error || (loading ? "Conferindo a operação…" :
-            `${data?.counts?.total || 0} pendência(s) · ${data?.counts?.critical || 0} crítica(s) · ${data?.counts?.approvals || 0} aprovação(ões) · ${data?.counts?.fulfillments || 0} confirmação(ões)`)}</p></div>
+  function select(item: Item | null) {
+    selectedItem.current = item;
+    setSelected(item);
+    setSource(null);
+    if (item?.kind === "approval") void load();
+    requestAnimationFrame(() => {
+      if (item) report.current?.focus();
+      else title.current?.focus();
+    });
+  }
+
+  async function submit(item: Item, body: OperationBody, success: string) {
+    if (busy.current || !canOperate) return null;
+    busy.current = true;
+    setSaving(true);
+    const key = JSON.stringify(body);
+    const decisionId = attemptIds.current.get(key) || `inbox-${crypto.randomUUID()}`;
+    const availabilityCheck = body.operation === "check_fulfillment_appointment";
+    if (!availabilityCheck) attemptIds.current.set(key, decisionId);
+    function show(result: Feedback) {
+      setFeedback(previous => ({ ...previous, [item.itemId]: result }));
+    }
+    show({ message: "" });
+    try {
+      const { response, payload } = await fetchInboxJson<OperationResult>(signal => authedFetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal,
+        body: JSON.stringify(availabilityCheck ? body : { ...body, decisionId }),
+      }));
+      if (!response.ok) {
+        if (payload.code === "action_already_reviewed" && payload.decision) {
+          show(decisionFeedback(payload));
+          return null;
+        }
+        show({ message: payload.error || "Não foi possível registrar a decisão.", error: true });
+        return null;
+      }
+      attemptIds.current.delete(key);
+      if (payload.status === "needs_human_answer") {
+        show({ message: "A resposta precisa ser revisada na conversa antes do envio.", error: true });
+      } else if (!availabilityCheck) {
+        show({ message: success, closed: true });
+      }
+      return payload;
+    } catch (cause) {
+      show({ message: cause instanceof Error ? cause.message : "Não foi possível registrar a decisão.", error: true });
+      return null;
+    } finally {
+      busy.current = false;
+      setSaving(false);
+      if (!availabilityCheck) void load();
+    }
+  }
+
+  const count = data?.items.length ?? 0;
+  if (!canOperate || !open && !loading && !error && !count && data?.coverageComplete !== false) return null;
+  return (
+    <>
+      <div className={styles.launcher}>
+        <CrmButton type="button" onClick={event => reveal(event.currentTarget)} aria-haspopup="dialog" aria-controls={dialogId}>
+          <ClipboardList size={16} aria-hidden="true" /> Pendências
+          {count ? <span className={styles.count}>{count}{data?.coverageComplete ? "" : "+"}</span> : null}
+        </CrmButton>
       </div>
-      <ChevronDown className="h-5 w-5 shrink-0 transition group-open:rotate-180" />
-    </summary>
-    <div className="mt-3 border-t border-amber-300/30 pt-3">
-      <div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs text-slate-600 dark:text-slate-300">A Cyprian não continua sozinha quando falta prova ou autorização.</p>
-        <button type="button" onClick={() => void load()} disabled={loading}
-          className="inline-flex items-center gap-2 rounded-xl border border-amber-300/50 bg-white/70 px-3 py-2 text-xs font-bold disabled:opacity-50 dark:bg-slate-950/30">
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />Atualizar</button></div>
-      {error ? <p role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300">{error}</p> : null}
-      <div className="space-y-2">{(data?.items || []).map((item) => <article key={item.itemId}
-        className="rounded-2xl border border-amber-200/70 bg-white/85 p-3 dark:border-white/10 dark:bg-slate-950/35">
-        <div className="flex items-start justify-between gap-3"><div><p className="text-sm font-black">{item.title}</p>
-          <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">{item.detail}</p>
-          <p className="mt-1 text-xs font-semibold text-slate-800 dark:text-slate-100">{item.recommendedAction}</p></div>
-          <span className={`rounded-full px-2 py-1 text-[10px] font-black uppercase ${item.severity === "critical" ? "bg-red-500/12 text-red-700 dark:text-red-300" : item.severity === "high" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-blue-500/10 text-blue-700 dark:text-blue-300"}`}>
-            {item.severity === "critical" ? "crítica" : item.severity === "high" ? "alta" : "revisão"}</span></div>
-        <div className="mt-3 flex flex-wrap gap-2">{item.href ? <Link href={item.href}
-          className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Abrir conversa</Link> : null}
-          {item.kind === "approval" && canOperate ? <button type="button" onClick={() => { setReviewing(item.itemId); setReason(""); }}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white"><ShieldCheck className="h-3.5 w-3.5" />Revisar ação</button> : null}
-          {item.kind === "fulfillment" && canOperate ? <button type="button" onClick={() => {
-            setReviewing(item.itemId); setReason(""); setStartAt(""); setEndAt("");
-            setProposalValue(item.suggestedValue === null ? "" : String(item.suggestedValue));
-            setValidUntil(""); setSummary("");
-          }} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white">
-            <ShieldCheck className="h-3.5 w-3.5" />Confirmar e avisar</button> : null}
-          {item.kind === "proposal_response" && canOperate ? <button type="button" onClick={() => {
-            setReviewing(item.itemId); setReason("");
-            setResponseClassification(item.proposalResponseClassification || "unclear");
-          }} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white">
-            <ShieldCheck className="h-3.5 w-3.5" />Revisar resposta</button> : null}
-          {item.kind === "proposal_outcome" && canOperate && item.reviewRevision ? <button type="button" onClick={() => {
-            setReviewing(item.itemId); setReason("");
-          }} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white">
-            <ShieldCheck className="h-3.5 w-3.5" />Decidir resultado</button> : null}
-          {item.kind === "proposal_question" && canOperate && item.reviewRevision ? <button type="button"
-            onClick={() => setReviewing(item.itemId)}
-            className="rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white">Revisar pergunta</button> : null}
-          {item.kind === "proposal_negotiation" && canOperate ? <button type="button" onClick={() => {
-            setReviewing(item.itemId); setReason("");
-            setProposalValue(item.suggestedValue === null ? "" : String(item.suggestedValue));
-            setValidUntil(item.proposalValidUntil || ""); setSummary(item.proposalSummary || "");
-          }} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white">
-            <ShieldCheck className="h-3.5 w-3.5" />Preparar contraproposta</button> : null}</div>
-        {reviewing === item.itemId && item.kind === "proposal_question" ? <div className="mt-3 rounded-xl bg-slate-100/80 p-3 dark:bg-white/5">
-          {item.proposedAnswer ? <p className="whitespace-pre-wrap break-words text-sm">{item.proposedAnswer}</p> : null}
-          <div className="mt-2 flex flex-wrap gap-2">
-            {item.proposedAnswer ? <button type="button" disabled={saving}
-              onClick={() => void reviewQuestion(item, "send")}
-              className="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Autorizar envio</button> : null}
-            <button type="button" disabled={saving} onClick={() => void reviewQuestion(item, "resolve")}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Concluir sem enviar</button>
-            <button type="button" disabled={saving} onClick={() => setReviewing(null)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Cancelar</button>
+      <dialog ref={dialog} id={dialogId} className={styles.dialog} aria-labelledby={`${dialogId}-title`} onClose={() => {
+        setOpen(false);
+        selectedItem.current = null;
+        setSelected(null);
+        if (launcher.current?.isConnected) launcher.current.focus();
+      }}>
+        <header className={styles.header}>
+          <h2 tabIndex={-1} ref={title} id={`${dialogId}-title`}>Pendências em Conversas</h2>
+          <div className={styles.headerControls}>
+            <CrmButton type="button" tone="subtle" disabled={loading} aria-label="Atualizar pendências" onClick={() => void load()}>
+              <RefreshCw size={16} aria-hidden="true" />
+            </CrmButton>
+            <CrmButton type="button" tone="subtle" aria-label="Fechar pendências" onClick={() => dialog.current?.close()} autoFocus>
+              <X size={19} aria-hidden="true" />
+            </CrmButton>
           </div>
-        </div> : reviewing === item.itemId ? <div className="mt-3 rounded-xl bg-slate-100/80 p-3 dark:bg-white/5">
-          {item.kind === "fulfillment" ? <p className="mb-3 rounded-xl bg-blue-500/10 px-3 py-2 text-xs leading-5 text-blue-800 dark:text-blue-200">
-            Ao confirmar, a Cyprian registra esta etapa e prepara um aviso vinculado exatamente ao registro salvo.
-            Propostas continuam como rascunho até o envio final pela equipe.
-          </p> : null}
-          {item.kind === "fulfillment" && item.fulfillmentKind === "appointment" ? <div className="mb-3 grid gap-2 sm:grid-cols-2">
-            <p className="text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
-              {appointmentTimeZone ? `Horário da empresa (${appointmentTimeZone})` : "Confira o fuso nas configurações da empresa."}
-            </p>
-            <label className="text-xs font-bold">Início<input type="datetime-local" value={startAt}
-              onChange={(event) => setStartAt(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-            <label className="text-xs font-bold">Fim<input type="datetime-local" value={endAt}
-              onChange={(event) => setEndAt(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
-              <button type="button" disabled={saving || !startAt || !endAt || !appointmentTimeZone}
-                onClick={() => void checkAppointment(item)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold disabled:opacity-50 dark:border-white/10">
-                Consultar agenda
+        </header>
+        <div className={styles.columns} data-detail={Boolean(selected)}>
+          <section className={styles.queue} aria-label="Fila de pendências" aria-busy={loading}>
+            <div className={styles.listHeader}>
+              <h3>{count ? `${count}${data?.coverageComplete ? "" : "+"} em análise` : "Fila"}</h3>
+            </div>
+            {error && !selected ? <p role="alert" className={styles.queueMessage}>{error}</p> : null}
+            {data && !data.coverageComplete ? <p className={`${styles.queueMessage} ${styles.muted}`}>Exibindo parte da fila.</p> : null}
+            {loading && !data ? <p role="status" className={styles.queueMessage}>Carregando pendências…</p> : null}
+            {data?.coverageComplete && !count && !error ? <p className={styles.queueMessage}>Nenhuma pendência em aberto.</p> : null}
+            <ul>{data?.items.map(item => <li key={item.itemId}>
+              <button type="button" className={styles.item} aria-current={item.itemId === selected?.itemId || undefined} onClick={() => select(item)}>
+                <span className={styles.itemTitle}><strong>{item.title}</strong><ChevronRight size={16} aria-hidden="true" /></span>
+                <ItemMeta item={item} />
               </button>
-              <span role="status" className="text-xs">{availability?.key === availabilityKey(item)
-                ? availability.available ? "Horário livre na última consulta." : "Horário ocupado para você ou para o cliente."
-                : ""}</span>
-            </div>
-          </div> : null}
-          {item.kind === "fulfillment" && item.fulfillmentKind === "proposal" ? <div className="mb-3 grid gap-2 sm:grid-cols-2">
-            <label className="text-xs font-bold">Valor<input type="number" min="0" step="0.01" value={proposalValue}
-              onChange={(event) => setProposalValue(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-            <label className="text-xs font-bold">Validade<input type="date" value={validUntil}
-              onChange={(event) => setValidUntil(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-            <label className="text-xs font-bold sm:col-span-2">Resumo revisado<textarea value={summary}
-              onChange={(event) => setSummary(event.target.value)} maxLength={4000}
-              className="mt-2 min-h-20 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-          </div> : null}
-          {item.kind === "proposal_response" ? <div className="mb-3 space-y-2">
-            <p className="rounded-xl bg-blue-500/10 px-3 py-2 text-xs leading-5 text-blue-800 dark:text-blue-200">
-              Esta revisão confirma apenas o entendimento da mensagem. Ela não aprova a proposta, não move a venda e não gera cobrança.
-            </p>
-            <label className="block text-xs font-bold">Como você interpreta a resposta?<select
-              value={responseClassification} onChange={(event) => setResponseClassification(event.target.value as typeof responseClassification)}
-              className="mt-2 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950">
-              <option value="accept">Possível aceite</option><option value="decline">Recusa</option>
-              <option value="question">Pergunta</option><option value="negotiate">Negociação</option>
-              <option value="unrelated">Outro assunto</option><option value="unclear">Não está claro</option>
-            </select></label>
-          </div> : null}
-          {item.kind === "proposal_outcome" ? <p className="mb-3 rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-800 dark:text-amber-200">
-            {item.proposalOutcome === "accepted"
-              ? "Confirmar marcará a proposta como Aprovado e executará os efeitos comerciais configurados, inclusive o registro financeiro pendente existente."
-              : "Confirmar marcará a proposta como Perdido e aplicará a etapa correspondente do funil. Descartar mantém a negociação aberta."}
-          </p> : null}
-          {item.kind === "proposal_negotiation" ? <div className="mb-3 space-y-3">
-            <p className="rounded-xl bg-blue-500/10 px-3 py-2 text-xs leading-5 text-blue-800 dark:text-blue-200">
-              Os dados abaixo serão uma nova proposta em rascunho. A proposta já enviada continuará preservada e nada será enviado agora.
-            </p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label className="text-xs font-bold">Novo valor<input type="number" min="0" step="0.01" value={proposalValue}
-                onChange={(event) => setProposalValue(event.target.value)}
-                className="mt-2 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-              <label className="text-xs font-bold">Nova validade<input type="date" value={validUntil}
-                onChange={(event) => setValidUntil(event.target.value)}
-                className="mt-2 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-              <label className="text-xs font-bold sm:col-span-2">Escopo revisado<textarea value={summary}
-                onChange={(event) => setSummary(event.target.value)} maxLength={4000}
-                className="mt-2 min-h-24 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-slate-950" /></label>
-            </div>
-          </div> : null}
-          <label className="text-xs font-bold">Motivo da decisão<textarea value={reason} onChange={(event) => setReason(event.target.value)}
-            placeholder="Ex.: conteúdo, produto e destinatário conferidos" maxLength={500}
-            className="mt-2 min-h-20 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm outline-none focus:border-blue-500 dark:border-white/10 dark:bg-slate-950" /></label>
-          {item.kind === "approval" ? <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={saving || reason.trim().length < 3}
-            onClick={() => void review(item, "approved")}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}Aprovar</button>
-            <button type="button" disabled={saving || reason.trim().length < 3} onClick={() => void review(item, "rejected")}
-              className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"><X className="h-3.5 w-3.5" />Rejeitar</button>
-            <button type="button" disabled={saving} onClick={() => { setReviewing(null); setReason(""); }}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Cancelar</button></div>
-          : item.kind === "fulfillment" ? <div className="mt-2 flex flex-wrap gap-2"><button type="button"
-            disabled={saving || reason.trim().length < 3 || item.fulfillmentKind === "appointment" &&
-              (!startAt || !endAt || !appointmentTimeZone || availability?.key === availabilityKey(item) && !availability.available) ||
-              item.fulfillmentKind === "proposal" && !proposalValue && item.suggestedValue === null}
-            onClick={() => void reviewFulfillment(item, "confirm")}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}Confirmar e avisar</button>
-            <button type="button" disabled={saving || reason.trim().length < 3}
-              onClick={() => void reviewFulfillment(item, "reject")}
-              className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"><X className="h-3.5 w-3.5" />Rejeitar</button>
-            <button type="button" disabled={saving} onClick={() => { setReviewing(null); setReason(""); }}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Cancelar</button></div>
-          : item.kind === "proposal_response" ? <div className="mt-2 flex flex-wrap gap-2"><button type="button"
-            disabled={saving || reason.trim().length < 3} onClick={() => void reviewProposalResponse(item)}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}Salvar revisão</button>
-            <button type="button" disabled={saving} onClick={() => { setReviewing(null); setReason(""); }}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Cancelar</button></div>
-          : item.kind === "proposal_negotiation" ? <div className="mt-2 flex flex-wrap gap-2"><button type="button"
-            disabled={saving || reason.trim().length < 3 || !proposalValue || !summary.trim()}
-            onClick={() => void reviewProposalNegotiation(item, "create_draft")}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}Criar novo rascunho</button>
-            <button type="button" disabled={saving || reason.trim().length < 3}
-              onClick={() => void reviewProposalNegotiation(item, "dismiss")}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">
-              Manter sem contraproposta</button>
-            <button type="button" disabled={saving} onClick={() => { setReviewing(null); setReason(""); }}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Cancelar</button></div>
-          : <div className="mt-2 flex flex-wrap gap-2"><button type="button"
-            disabled={saving || reason.trim().length < 3} onClick={() => void reviewProposalOutcome(item, "confirm")}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            {item.proposalOutcome === "accepted" ? "Confirmar aprovação" : "Confirmar perda"}</button>
-            <button type="button" disabled={saving || reason.trim().length < 3}
-              onClick={() => void reviewProposalOutcome(item, "dismiss")}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">
-              Manter negociação</button>
-            <button type="button" disabled={saving} onClick={() => { setReviewing(null); setReason(""); }}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-white/10">Cancelar</button></div>}
-        </div> : null}
-      </article>)}</div>
-    </div>
-  </details>;
+            </li>)}</ul>
+          </section>
+          <section className={styles.detail} aria-label="Detalhes da pendência">
+            {selected ? <>
+              <div className={styles.mobileBack}>
+                <CrmButton type="button" tone="subtle" onClick={() => select(null)}><ArrowLeft size={16} aria-hidden="true" /> Voltar às pendências</CrmButton>
+              </div>
+              <div className={styles.detailHeading}>
+                <h3 ref={report} tabIndex={-1}>{selected.title}</h3>
+                <ItemMeta item={selected} />
+              </div>
+              <ReviewContext item={source?.item === selected ? { ...selected, ...source.value } : selected}
+                close={() => dialog.current?.close()} />
+              {error ? <p role="alert" className={styles.feedback} data-tone="error">{error}</p> : null}
+              {message?.message ? <p role={message.error ? "alert" : "status"} className={styles.feedback}
+                data-tone={message.error ? "error" : undefined}>{message.message}</p> : null}
+              {!message?.closed && (disappeared || changed) ? <div className={styles.feedback} role="status">
+                {changed ? "Esta pendência mudou enquanto você a revisava." : "Esta pendência saiu da fila. Atualize para conferir."}
+                <CrmButton type="button" onClick={() => latest ? select(latest) : select(null)}>
+                  {latest ? "Revisar versão atual" : "Voltar à fila"}
+                </CrmButton>
+              </div> : null}
+              {!message?.closed && !disappeared && !changed ? (
+                <ReviewFields key={`${selected.itemId}:${selected.reviewRevision}`} item={selected} timeZone={data?.appointmentTimeZone ?? null}
+                  busy={saving} submit={(body, result) => submit(selected, body, result)} />
+              ) : null}
+            </> : <p className={styles.muted}>Selecione uma pendência para ver os detalhes.</p>}
+          </section>
+        </div>
+      </dialog>
+    </>
+  );
 }
