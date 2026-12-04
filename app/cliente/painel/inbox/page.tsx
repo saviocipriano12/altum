@@ -2201,6 +2201,7 @@ export default function ClienteInboxPage() {
   }, [composerPreferenceKey]);
   const [outboundChannelId, setOutboundChannelId] = useState("");
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => searchParams.get("chatId"));
+  const dismissedLeadLink = useRef<string | null>(null);
   const activeChannelsScope = tenant?.tenantId && tenant?.userId ? JSON.stringify([tenant.tenantId, tenant.userId]) : "";
   function openConnectDialog(channelId?: string) {
     if (activeChannelsScope) setConnectTarget({ scope: activeChannelsScope, channelId, chatId: selectedChatId });
@@ -2281,8 +2282,8 @@ export default function ClienteInboxPage() {
   const aiTestChatIds = commercialExecution ? null : currentAiSettings?.testChatIds ?? null;
   const tenantAiEnabled = currentAiSettings?.enabled === true;
 
-  const initialChatId = searchParams.get("chatId");
   const leadIdFromQuery = searchParams.get("leadId");
+  const leadLinkScope = leadIdFromQuery ? JSON.stringify([tenant?.tenantId, leadIdFromQuery]) : null;
   const statusFromQuery = searchParams.get("status");
   const priorityFromQuery = searchParams.get("priority");
   const queueFromQuery = searchParams.get("queue");
@@ -2299,28 +2300,6 @@ export default function ClienteInboxPage() {
   const showContextPanel = Boolean(selectedChatId);
   const showDesktopContextPanel = Boolean(selectedChatId) && pinConversationContext;
   const returnFocusChatId = useRef<string | null>(null);
-  useEffect(() => {
-    if (selectedChatId || !returnFocusChatId.current) return;
-    const id = returnFocusChatId.current;
-    let frame = 0;
-    let count = 0;
-    const restoreFocus = () => {
-      const button = conversationWorkspaceRef.current?.querySelector<HTMLButtonElement>(`[data-inbox-chat="${CSS.escape(id)}"]`);
-      if (button?.getClientRects().length) {
-        button.focus({ preventScroll: true });
-        if (document.activeElement === button) {
-          button.scrollIntoView({ block: "nearest" });
-          returnFocusChatId.current = null;
-          return;
-        }
-      }
-      count += 1;
-      if (count < 8) frame = requestAnimationFrame(restoreFocus);
-      else returnFocusChatId.current = null;
-    };
-    frame = requestAnimationFrame(restoreFocus);
-    return () => cancelAnimationFrame(frame);
-  }, [selectedChatId]);
 
   useEffect(() => {
     const syncNetwork = () => setIsOffline(navigator.onLine === false);
@@ -2525,8 +2504,7 @@ export default function ClienteInboxPage() {
         // A selected chat may be older than the newest limited page.
         // Its detail endpoint remains responsible for access verification.
         if (current) return current;
-        if (initialChatId && nextChats.some((chat) => chat.id === initialChatId)) return initialChatId;
-        if (leadIdFromQuery) {
+        if (leadIdFromQuery && dismissedLeadLink.current !== leadLinkScope) {
           const leadChat = nextChats.find((chat) => chat.leadId === leadIdFromQuery);
           if (leadChat) return leadChat.id;
         }
@@ -2544,7 +2522,7 @@ export default function ClienteInboxPage() {
         else setLoadingChats(false);
       }
     }
-  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, deferredSearch, initialChatId, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, tenant?.tenantId]);
+  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, deferredSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, statusFilter, temperatureFilter, tenant?.tenantId]);
 
   const loadTenantChannels = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -3265,6 +3243,20 @@ export default function ClienteInboxPage() {
   const filteredChats = useMemo(() => unreadOnly
     ? matchingChats.filter(chat => (chat.unreadCount || 0) > 0)
     : matchingChats, [matchingChats, unreadOnly]);
+
+  useEffect(() => {
+    const id = returnFocusChatId.current;
+    if (selectedChatId || loadingChats || !id) return;
+    const frame = requestAnimationFrame(() => {
+      const workspace = conversationWorkspaceRef.current;
+      const row = workspace?.querySelector<HTMLButtonElement>(`[data-inbox-chat="${CSS.escape(id)}"]`);
+      const target = row || workspace?.querySelector<HTMLElement>("h1");
+      target?.focus({ preventScroll: true });
+      if (row && document.activeElement === row) row.scrollIntoView({ block: "nearest" });
+      returnFocusChatId.current = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [filteredChats, loadingChats, selectedChatId]);
 
   const availableChannelInstances = useMemo(() => {
     const usedIds = new Set(chats.map((chat) => String(chat.channelId || "")).filter(Boolean));
@@ -5662,7 +5654,7 @@ export default function ClienteInboxPage() {
                   <span className="text-xs font-semibold">Inicio</span>
                 </Link>
                 <div className="min-w-0">
-                  <h1 className="truncate">
+                  <h1 className="truncate" tabIndex={-1}>
                     Conversas
                   </h1>
                   <p className="mt-1 text-xs">
@@ -6013,6 +6005,7 @@ export default function ClienteInboxPage() {
                   type="button"
                   onClick={() => {
                     returnFocusChatId.current = selectedChatId;
+                    dismissedLeadLink.current = leadLinkScope;
                     setSelectedChatId(null);
                   }}
                   className="inbox-thread-back-button inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)] xl:hidden"
