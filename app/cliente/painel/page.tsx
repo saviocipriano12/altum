@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Bot,
   CalendarDays,
+  ChevronDown,
   Clock3,
   Sparkles,
   Users,
@@ -19,12 +20,12 @@ import {
   PanelCard,
   StateBadge,
   type BadgeTone,
-  type StatStripItem,
 } from "@/app/cliente/painel/components/ui";
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 import { commercialHref } from "@/lib/client-commercial-navigation";
 import { agendaDateKey } from "@/lib/agenda-calendar";
-import HomeToday, { type HomePriority } from "./home-today";
+import { commercialValueCoverage } from "@/lib/crm-commercial-record";
+import HomeToday, { type HomeMetric, type HomePriority } from "./home-today";
 import styles from "./home.module.css";
 
 type LeadItem = {
@@ -33,6 +34,7 @@ type LeadItem = {
   name?: string;
   stage?: string;
   pipelineStage?: string;
+  potentialValue?: number | null;
   value?: number;
   score?: number;
   updatedAt?: unknown;
@@ -273,6 +275,10 @@ function leadName(lead: LeadItem) {
   return lead.nome || lead.name || "Cliente sem nome";
 }
 
+function leadValue(lead: LeadItem) {
+  return lead.potentialValue === undefined ? lead.value : lead.potentialValue;
+}
+
 function chatName(chat: ChatItem) {
   return chat.contactName || chat.customerName || chat.name || "Contato sem nome";
 }
@@ -322,6 +328,7 @@ function CommercialOverview() {
   const [workTab, setWorkTab] = useState<string>("conversas");
 
   const [leads, setLeads] = useState<LeadItem[]>([]);
+  const [hasMoreLeads, setHasMoreLeads] = useState(false);
   const [chats, setChats] = useState<ChatItem[]>([]);
   const [followUps, setFollowUps] = useState<FollowUpsResponse>({});
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
@@ -368,7 +375,10 @@ function CommercialOverview() {
     if (showCrm) {
       primary.push(loadSection<FollowUpsResponse>("Retornos", "follow-ups", setFollowUps));
       primary.push(loadSection<{ items?: AppointmentItem[] }>("Agenda", "appointments", payload => setAppointments(payload.items || [])));
-      primary.push(loadSection<{ items?: LeadItem[] }>("Clientes", "leads", payload => setLeads(payload.items || [])));
+      primary.push(loadSection<{ items?: LeadItem[]; pagination?: { hasMore?: boolean } }>("Clientes", "leads?view=compact", payload => {
+        setLeads(payload.items || []);
+        setHasMoreLeads(payload.pagination?.hasMore === true);
+      }));
     }
 
     const secondary = [loadSection<MetricsSummaryPayload>("Indicadores", "metrics-summary", payload => {
@@ -422,17 +432,14 @@ function CommercialOverview() {
   const campaigns = metricsSummary.commercialAttribution?.byCampaign || [];
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Operação comercial";
 
-  const activeLeads = useMemo(
-    () => leads.filter((lead) => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage))).length,
+  const activeOpportunities = useMemo(
+    () => leads.filter(lead => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage))),
     [leads]
   );
-
-  const openPipelineValue = useMemo(
-    () =>
-      leads
-        .filter((lead) => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage)))
-        .reduce((sum, lead) => sum + num(lead.value), 0),
-    [leads]
+  const activeLeads = activeOpportunities.length;
+  const { totalValue: openPipelineValue, knownValueCount, unknownValueCount } = useMemo(
+    () => commercialValueCoverage(activeOpportunities.map(lead => ({ potentialValue: leadValue(lead) }))),
+    [activeOpportunities]
   );
 
   const staleOpportunities = useMemo(() => {
@@ -441,7 +448,7 @@ function CommercialOverview() {
       .filter((lead) => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage)))
       .filter((lead) => {
         const lastActivity = lastLeadActivity(lead);
-        return !lastActivity || lastActivity.getTime() < sevenDaysAgo;
+        return lastActivity && lastActivity.getTime() < sevenDaysAgo;
       });
   }, [leads, snapshotAt]);
 
@@ -483,16 +490,13 @@ function CommercialOverview() {
     () =>
       leads
         .filter((lead) => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage)))
-        .sort((a, b) => num(b.value) - num(a.value) || num(b.score) - num(a.score))
+        .sort((a, b) => num(leadValue(b)) - num(leadValue(a)) || num(b.score) - num(a.score))
         .slice(0, 6),
     [leads]
   );
 
   const spend = num(traffic.spend);
-  const totalLeads = num(metrics.totalLeads);
   const paidRevenue = num(metrics.paidRevenue);
-  const wonLeads = num(metrics.wonLeads);
-  const cpl = num(traffic.cpl) || num(metrics.cpl);
   const activeChats =
     operations.activeChats == null
       ? chats.filter(
@@ -500,12 +504,19 @@ function CommercialOverview() {
         ).length
       : num(operations.activeChats);
   const pendingChats = num(operations.pendingChats ?? queueBreakdown.assignedWaiting ?? automation.waitingReplyBacklog);
+  const pendingChatHref = operations.pendingChats == null
+    ? "/cliente/painel/inbox?queue=assigned_waiting"
+    : "/cliente/painel/inbox?status=pending";
   const overdueChats = num(operations.overdueChats ?? queueBreakdown.slaBreached ?? automation.slaBreached);
   const unassignedChats = num(operations.unassignedChats ?? queueBreakdown.unassigned);
   const aiResponded = num(aiMetrics.responded);
-  const handoffs = num(aiMetrics.handoff) || num(metrics.handoffChats);
   const followUpOverdue = num(followUpSummary.overdue);
-  const followUpToday = num(followUpSummary.dueToday);
+  const now = new Date(snapshotAt);
+  const todayKey = agendaDateKey(now);
+  const followUpToday = (followUps.items || []).filter(task => {
+    const due = toDate(task.dueAt);
+    return task.status !== "done" && due !== null && agendaDateKey(due) === todayKey;
+  }).length;
   const readinessScore = num(readiness.summary?.readinessScore);
   const pilotReady = readiness.summary?.pilotReady === true;
   const teamPerformance = operations.teamPerformance || [];
@@ -526,7 +537,7 @@ function CommercialOverview() {
         value: 0,
       };
       entry.count += 1;
-      entry.value += num(lead.value);
+      entry.value += num(leadValue(lead));
       map.set(stageId, entry);
     }
     const list = Array.from(map.values()).filter((item) => item.count > 0);
@@ -590,9 +601,7 @@ function CommercialOverview() {
       items.push({
         id: "sla",
         title: overdueChats === 1 ? "1 conversa com resposta atrasada" : `${overdueChats} conversas com resposta atrasada`,
-        detail: "Clientes aguardando além do tempo limite configurado.",
         href: "/cliente/painel/inbox?queue=sla_breached",
-        badge: "Atrasado",
         tone: "danger",
       });
     }
@@ -601,9 +610,7 @@ function CommercialOverview() {
       items.push({
         id: "waiting",
         title: pendingChats === 1 ? "1 conversa aguardando resposta" : `${pendingChats} conversas aguardando resposta`,
-        detail: "Fila ativa esperando retorno da equipe ou supervisão.",
-        href: "/cliente/painel/inbox?queue=assigned_waiting",
-        badge: "Responder",
+        href: pendingChatHref,
         tone: "warning",
       });
     }
@@ -612,31 +619,29 @@ function CommercialOverview() {
       items.push({
         id: "unassigned",
         title: unassignedChats === 1 ? "1 conversa sem responsável" : `${unassignedChats} conversas sem responsável`,
-        detail: "Distribua para evitar fila parada na triagem.",
         href: "/cliente/painel/inbox?queue=unassigned",
-        badge: "Triagem",
         tone: "warning",
       });
     }
 
     if (followUpOverdue > 0) {
+      const singleOverdue = followUpOverdue === 1 ? followUps.items?.find(task => task.overdue && task.status !== "done") : undefined;
       items.push({
         id: "followups",
         title: followUpOverdue === 1 ? "1 retorno atrasado" : `${followUpOverdue} retornos atrasados`,
-        detail: "Reagende ou conclua os acompanhamentos pendentes.",
-        href: "/cliente/painel/follow-ups",
-        badge: "Retorno",
+        detail: singleOverdue?.title,
+        href: singleOverdue ? `/cliente/painel/follow-ups?taskId=${encodeURIComponent(singleOverdue.id)}` : "/cliente/painel/follow-ups",
         tone: "warning",
       });
     }
 
     if (staleOpportunities.length > 0) {
+      const singleStale = staleOpportunities.length === 1 ? staleOpportunities[0] : undefined;
       items.push({
         id: "stale",
         title: staleOpportunities.length === 1 ? "1 negócio sem avanço há uma semana" : `${staleOpportunities.length} negócios sem avanço há uma semana`,
-        detail: "Defina próxima ação ou atualize a etapa no funil.",
-        href: "/cliente/painel/crm?view=pipeline",
-        badge: "Funil",
+        detail: singleStale ? leadName(singleStale) : "Revise as próximas ações no funil.",
+        href: singleStale ? commercialHref("crm", { tenantId, leadId: singleStale.id, view: "pipeline" }) : "/cliente/painel/crm?view=pipeline",
         tone: "info",
       });
     }
@@ -658,74 +663,41 @@ function CommercialOverview() {
     return items.sort((left, right) => rank(left) - rank(right));
   })();
 
-  const statItems: StatStripItem[] = canViewTeam
+  const opportunityCount = `${activeLeads} ${activeLeads === 1 ? "oportunidade ativa" : "oportunidades ativas"}`;
+  const pipelineValue = knownValueCount > 0 || activeLeads === 0 ? brl(openPipelineValue) : "Não informado";
+  const metricsScope = canViewTeam && metricsSummary.scope !== "own" ? "team" : "own";
+  const statItems: HomeMetric[] = metricsScope === "team"
     ? [
         {
-          label: "Receita recebida · 30d",
+          label: "Cobranças pagas",
           value: brl(paidRevenue),
-          detail: wonLeads === 1 ? "1 venda concluída" : `${wonLeads} vendas concluídas`,
+          detail: "Lançadas nos últimos 30 dias",
           href: "/cliente/painel/comercial",
-          badge: wonLeads > 0 ? `${wonLeads} ganhas` : undefined,
-          tone: "success",
         },
         {
           label: "Em negociação",
-          value: openPipelineValue > 0 ? brl(openPipelineValue) : String(activeLeads),
-          detail: activeLeads === 1 ? "1 oportunidade ativa" : `${activeLeads} oportunidades ativas`,
+          value: pipelineValue,
+          detail: [hasMoreLeads ? `${opportunityCount} na amostra` : opportunityCount, unknownValueCount > 0 ? `${unknownValueCount} sem valor` : ""].filter(Boolean).join(" · "),
           href: "/cliente/painel/crm?view=pipeline",
         },
         {
-          label: "Fila de conversas",
+          label: "Conversas ativas",
           value: String(activeChats),
-          detail: pendingChats ? `${pendingChats} aguardando resposta` : "Sem espera crítica",
           href: "/cliente/painel/inbox",
-          badge: overdueChats > 0 ? `${overdueChats} SLA` : undefined,
-          tone: overdueChats > 0 ? "danger" : "neutral",
-        },
-        {
-          label: "Investimento Ads · 30d",
-          value: brl(spend),
-          detail: cpl ? `${brl(cpl)} por contato · ${totalLeads} contatos` : `${totalLeads} contatos captados`,
-          href: "/cliente/painel/campanhas",
-        },
-        {
-          label: "Assistente Cyprian",
-          value: String(aiResponded),
-          detail: handoffs === 1 ? "1 atendimento passado à equipe" : `${handoffs} atendimentos passados à equipe`,
-          href: "/cliente/painel/ia",
-          badge: "IA",
-          tone: "ai",
         },
       ]
     : [
         {
-          label: "Para responder agora",
-          value: String(pendingChats),
-          detail: overdueChats ? `${overdueChats} fora do prazo` : "Fila dentro do prazo",
-          href: "/cliente/painel/inbox?queue=assigned_waiting",
-          badge: overdueChats > 0 ? "Urgente" : undefined,
-          tone: overdueChats > 0 ? "danger" : "neutral",
-        },
-        {
           label: "Minha carteira ativa",
           value: String(activeLeads),
-          detail: openPipelineValue > 0 ? `${brl(openPipelineValue)} em aberto` : `${staleOpportunities.length} parados 7d+`,
+          detail: hasMoreLeads ? `${pipelineValue} nos clientes carregados` : knownValueCount > 0 ? `${pipelineValue} em aberto` : `${staleOpportunities.length} sem avanço há uma semana`,
           href: "/cliente/painel/crm",
         },
         {
           label: "Retornos de hoje",
           value: String(followUpToday),
-          detail: followUpOverdue ? `${followUpOverdue} atrasado(s)` : "Agenda em dia",
           href: "/cliente/painel/agenda",
-          badge: followUpOverdue > 0 ? `${followUpOverdue} atrasos` : undefined,
-          tone: followUpOverdue > 0 ? "warning" : "neutral",
-        },
-        {
-          label: "Vendas · 30d",
-          value: String(wonLeads),
-          detail: "Negócios ganhos na carteira",
-          href: "/cliente/painel/crm",
-          tone: "success",
+          detailsHref: `/cliente/painel/agenda?view=returns&calendar=day&date=${todayKey}`,
         },
       ];
 
@@ -740,16 +712,15 @@ function CommercialOverview() {
     if (item.id.startsWith("blocker-")) return canConfigure;
     return showCrm;
   }).map(item => ({ ...item, href: visit(item.href) }));
-  const now = new Date(snapshotAt);
-  const todayKey = agendaDateKey(now);
   const datedMeetings = appointments.flatMap(appointment => {
     const start = toDate(appointment.startAt);
     if (!start || ["draft", "completed", "canceled", "cancelled", "no_show"].includes(appointment.status || "")) return [];
     return [{ appointment, start }];
   });
-  const scheduledToday = datedMeetings.filter(({ start }) => agendaDateKey(start) === todayKey).length;
-  const meetings = datedMeetings.filter(({ start }) => start.getTime() >= snapshotAt)
-    .sort((left, right) => left.start.getTime() - right.start.getTime())
+  const upcomingMeetings = datedMeetings.filter(({ start }) => start.getTime() >= snapshotAt)
+    .sort((left, right) => left.start.getTime() - right.start.getTime());
+  const scheduledToday = upcomingMeetings.filter(({ start }) => agendaDateKey(start) === todayKey).length;
+  const meetings = upcomingMeetings
     .slice(0, 3)
     .map(({ appointment, start }) => {
       const date = agendaDateKey(start) === todayKey ? "Hoje" : start.toLocaleDateString("pt-BR", { weekday: "short", day: "numeric", month: "short" });
@@ -763,16 +734,14 @@ function CommercialOverview() {
     });
   const visibleStats = statItems.filter(item => {
     if (item.href?.includes("/inbox")) return showInbox;
-    if (item.href?.includes("/campanhas")) return showMarketing;
-    if (item.href?.endsWith("/ia")) return showAi;
     if (item.href?.includes("/crm") || item.href?.includes("/agenda")) return showCrm;
     return hasCapability("manage_commercial") || hasCapability("view_metrics");
   }).map(item => {
     const source = item.label === "Em negociação" || item.label === "Minha carteira ativa" ? "Clientes"
       : item.label === "Retornos de hoje" ? "Retornos" : "Indicadores";
-    if (unavailableSections.includes(source)) return { ...item, value: "—", detail: "Atualização indisponível" };
-    if (source === "Indicadores" && !hasMetrics) return { ...item, value: "—", detail: "Buscando dados" };
-    return item;
+    if (unavailableSections.includes(source)) return { ...item, detailsHref: undefined, value: "—", detail: "Atualização indisponível" };
+    if (source === "Indicadores" && !hasMetrics) return { ...item, detailsHref: undefined, value: "—", detail: "Buscando dados" };
+    return item.detailsHref ? { ...item, detailsHref: visit(item.detailsHref) } : item;
   });
 
   const workTabs = [
@@ -781,20 +750,17 @@ function CommercialOverview() {
       { value: "agenda", label: `Agenda e retornos (${upcomingAppointments.length + pendingTasks.length})` }] : []),
   ];
   const activeWorkTab = workTabs.some(tab => tab.value === workTab) ? workTab : workTabs[0]?.value;
+  const manageAssistant = showAi && hasCapability("manage_ai");
+  const showOperationsDetail = canViewTeam && (teamPerformance.length > 0 || showMarketing || manageAssistant || canConfigure);
 
   if (loading) {
     return (
       <div className="space-y-4" data-v4-clean>
         <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Carregando sua rotina comercial…</p>
-        <div className="h-12 animate-pulse rounded-[10px] bg-[var(--cliente-surface-muted)]" />
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className="h-20 animate-pulse rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)]" />
-          ))}
-        </div>
+        <div className="h-14 max-w-80 animate-pulse rounded-lg bg-[var(--cliente-surface-muted)] motion-reduce:animate-none" />
         <div className="grid gap-4 xl:grid-cols-[1.55fr_1fr]">
-          <div className="h-80 animate-pulse rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)]" />
-          <div className="h-80 animate-pulse rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)]" />
+          <div className="h-64 animate-pulse rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] motion-reduce:animate-none" />
+          {showCrm && <div className="h-64 animate-pulse rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] motion-reduce:animate-none" />}
         </div>
       </div>
     );
@@ -805,6 +771,7 @@ function CommercialOverview() {
       <HomeToday
         workspaceName={workspaceName}
         canViewTeam={canViewTeam}
+        metricsScope={metricsScope}
         today={now.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })}
         lastUpdated={lastUpdated === null ? null : formatClock(lastUpdated)}
         refreshing={refreshing}
@@ -824,8 +791,9 @@ function CommercialOverview() {
           <Sparkles size={16} aria-hidden="true" className="text-[var(--cliente-ai)]" /> Perguntar à Cyprian
         </Link>
       )}
-      <details className="min-w-0 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 sm:p-4">
+      {activeWorkTab || showOperationsDetail ? <details className="group min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 sm:px-4">
         <summary className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-1 text-sm font-semibold text-[var(--cliente-text)]">
+          <ChevronDown className="shrink-0 group-open:rotate-180" size={15} aria-hidden="true" />
           Atividade recente e detalhes da operação
         </summary>
       {/* Main 2-Column Linear Workspace */}
@@ -917,9 +885,9 @@ function CommercialOverview() {
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                          {num(lead.value) > 0 ? (
+                          {leadValue(lead) != null ? (
                             <span className="text-[12.5px] font-semibold text-[var(--cliente-text)] tabular-nums">
-                              {brl(num(lead.value))}
+                              {brl(num(leadValue(lead)))}
                             </span>
                           ) : null}
                           {num(lead.score) > 0 ? (
@@ -1009,7 +977,7 @@ function CommercialOverview() {
                   </h2>
                 </div>
                 <div className="flex items-center gap-3 text-xs">
-                  {unassignedChats > 0 ? (
+                  {showInbox && unassignedChats > 0 ? (
                     <Link
                       href="/cliente/painel/inbox?queue=unassigned"
                       className="font-medium text-[var(--cliente-warning)] hover:underline"
@@ -1083,10 +1051,10 @@ function CommercialOverview() {
         {/* Right Column: Funnel Distribution + Campaign Origins + AI & Readiness */}
         <div className="min-w-0 space-y-4">
           {/* Funnel Pulse */}
-          <PanelCard className="overflow-hidden">
+          {showCrm ? <PanelCard className="overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-[var(--cliente-border)] px-4 py-2.5">
               <h2 className="text-[13.5px] font-semibold text-[var(--cliente-text)]">
-                Distribuição do funil
+                {hasMoreLeads ? "Funil dos clientes carregados" : "Distribuição do funil"}
               </h2>
               <Link
                 href="/cliente/painel/crm?view=pipeline"
@@ -1127,10 +1095,10 @@ function CommercialOverview() {
             ) : (
               <EmptyListRow label="Sem oportunidades distribuídas no funil." />
             )}
-          </PanelCard>
+          </PanelCard> : null}
 
           {/* Campaign Attribution (Managers / Admins) */}
-          {canViewTeam ? (
+          {canViewTeam && showMarketing ? (
             <PanelCard className="overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-[var(--cliente-border)] px-4 py-2.5">
                 <h2 className="text-[13.5px] font-semibold text-[var(--cliente-text)]">
@@ -1144,6 +1112,12 @@ function CommercialOverview() {
                 </Link>
               </div>
 
+              {spend > 0 && !unavailableSections.includes("Indicadores") ? (
+                <div className="flex items-center justify-between gap-3 border-b border-[var(--cliente-border-subtle)] px-4 py-2.5 text-xs">
+                  <span className="text-[var(--cliente-text-muted)]">Investimento registrado · 30 dias</span>
+                  <strong className="tabular-nums">{brl(spend)}</strong>
+                </div>
+              ) : null}
               {campaigns.length ? (
                 <div className="divide-y divide-[var(--cliente-border-subtle)]">
                   {campaigns.slice(0, 5).map((campaign) => {
@@ -1172,13 +1146,13 @@ function CommercialOverview() {
                   })}
                 </div>
               ) : (
-                <EmptyListRow label="Conecte Meta Ads, Google Ads ou UTMs para ler atribuição." />
+                <EmptyListRow label={unavailableSections.includes("Indicadores") ? "Dados de campanhas indisponíveis." : "Sem campanhas atribuídas no período."} />
               )}
             </PanelCard>
           ) : null}
 
           {/* AI Status & Setup Readiness */}
-          {canViewTeam && (hasCapability("manage_ai") || canConfigure) ? (
+          {canViewTeam && (manageAssistant || canConfigure) ? (
             <PanelCard className="overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-[var(--cliente-border)] px-4 py-2.5">
                 <div className="flex items-center gap-2">
@@ -1187,7 +1161,7 @@ function CommercialOverview() {
                     Operação da IA & conta
                   </h2>
                 </div>
-                {canConfigure ? (
+                {canConfigure && readiness.summary ? (
                   <StateBadge
                     label={pilotReady ? "Implantação concluída" : `${readinessScore}% pronta`}
                     tone={pilotReady ? "success" : "warning"}
@@ -1196,12 +1170,12 @@ function CommercialOverview() {
               </div>
 
               <div className="divide-y divide-[var(--cliente-border-subtle)] text-[12.5px]">
-                {hasCapability("manage_ai") ? (
+                {manageAssistant ? (
                   <>
                     <div className="flex items-center justify-between px-4 py-2">
-                      <span className="text-[var(--cliente-text-muted)]">Respostas automáticas</span>
+                      <span className="text-[var(--cliente-text-muted)]">Decisões de resposta da IA · 30 dias</span>
                       <span className="font-semibold text-[var(--cliente-text)] tabular-nums">
-                        {aiResponded}
+                        {hasMetrics && !unavailableSections.includes("Indicadores") ? aiResponded : "—"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between px-4 py-2">
@@ -1222,7 +1196,7 @@ function CommercialOverview() {
                   </>
                 ) : null}
 
-                {canConfigure && !pilotReady ? (
+                {canConfigure && !pilotReady && readiness.summary ? (
                   <div className="px-4 py-3">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-medium text-[var(--cliente-text)]">
@@ -1235,7 +1209,7 @@ function CommercialOverview() {
                     <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--cliente-surface-muted)]">
                       <div
                         className="h-full rounded-full bg-[var(--cliente-primary)]"
-                        style={{ width: `${Math.min(100, Math.max(4, readinessScore))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, readinessScore))}%` }}
                       />
                     </div>
                     <Link
@@ -1251,7 +1225,7 @@ function CommercialOverview() {
           ) : null}
         </div>
       </div>
-      </details>
+      </details> : null}
     </div>
   );
 }
