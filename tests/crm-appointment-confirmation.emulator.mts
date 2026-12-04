@@ -228,6 +228,51 @@ test("real POST request replay returns the same appointment without repeating cr
   assert.equal(second.id, first.id); assert.equal(second.deduped, true);
 });
 
+test("the real creation API saves the selected owner and duration and checks access to the customer", async () => {
+  const f = await fixture();
+  const assigneeId = `${tenantId}_agenda_seller`;
+  const user = adminDb.collection("users").doc(uid);
+  const member = adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`);
+  await adminDb.collection("users").doc(assigneeId).set({
+    tenantId, role: "client_agent", status: "active", name: "Responsável da Agenda",
+  });
+  await adminDb.collection("tenant_users").doc(`${tenantId}_${assigneeId}`).set({
+    tenantId, userId: assigneeId, role: "client_agent", status: "active",
+  });
+  const input = creation(f, "2027-01-20");
+  const endAt = "2027-01-20T14:30:00.000Z";
+  const body = { ...input.data, endAt, leadId: f.lead.id, ownerUserId: assigneeId, requestId: input.requestId };
+  const call = (values: object) => createRoute(new Request("http://localhost/appointments", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(values),
+  }), { params: Promise.resolve({ tenantId }) });
+
+  const denied = await call(body);
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, "commercial_record_access_denied");
+  await f.lead.update({ ownerId: assigneeId });
+  const saved = await call(body);
+  assert.equal(saved.status, 200);
+  const { id } = await saved.json();
+  const stored = await adminDb.collection("appointments").doc(id).get();
+  assert.equal(stored.get("ownerUserId"), assigneeId);
+  assert.equal(stored.get("ownerName"), "Responsável da Agenda");
+  assert.equal(stored.get("startAt"), input.data.startAt);
+  assert.equal(stored.get("endAt"), endAt);
+
+  await user.update({ role: "client_agent" });
+  await member.set({ tenantId, userId: uid, role: "client_agent", status: "active", capabilities: ["edit_leads"] });
+  try {
+    const limited = await call({ ...body, leadId: null, requestId: `${input.requestId}_limited` });
+    assert.equal(limited.status, 403);
+    assert.equal((await limited.json()).code, "appointment_owner_denied");
+  } finally {
+    await user.update({ role: "client_owner" });
+    await member.set({ tenantId, userId: uid, role: "client_owner", status: "active" });
+  }
+});
+
 test("manual creation rejects a replaced parent and revoked actor without creating records", async () => {
   for (const scenario of ["parent", "actor"] as const) {
     const f = await fixture(), input = {...creation(f, "2026-12-06"), expectedLead: await f.lead.get()};

@@ -5,7 +5,7 @@ function clean(value: unknown, max = 180) {
   return value.trim().slice(0, max);
 }
 
-export function hasTeamWideCommercialAccess(membership: TenantMembership) {
+export function hasTeamWideCommercialAccess(membership: { role?: string; capabilities: readonly string[] }) {
   if (
     membership.role === "client_owner" ||
     membership.role === "client_admin" ||

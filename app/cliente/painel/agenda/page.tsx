@@ -22,6 +22,7 @@ import {
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
 import { type AgendaCalendarMode, agendaCalendarMode, agendaDateKey, agendaEventsByDay, agendaWeekDays, parseAgendaDate } from "@/lib/agenda-calendar";
 import { AgendaCalendar, useDefaultAgendaMode } from "./agenda-calendar";
+import { useAppointmentOwners } from "./use-appointment-owners";
 import { AppointmentTimeDialog, canRescheduleAppointment } from "../components/appointment-time-dialog";
 import { AppointmentCancellationDialog } from "../components/appointment-cancellation-dialog";
 import { FollowUpRescheduleDrawer } from "../components/follow-up-reschedule-drawer";
@@ -30,6 +31,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import type { EditableAppointment } from "@/lib/appointment-update";
+import { hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
@@ -93,6 +95,8 @@ type AppointmentForm = {
   title: string;
   type: string;
   startAt: string;
+  duration: number;
+  ownerUserId: string;
   location: string;
   meetingUrl: string;
   notes: string;
@@ -128,6 +132,8 @@ const typeOptions = [
   { value: "demo", label: "Demonstração" },
   { value: "visita", label: "Visita presencial" },
 ];
+
+const meetingDurations = [15, 30, 45, 60, 90, 120];
 
 function makeDefaultStart(hoursFromNow = 1, day?: Date) {
   const now = new Date();
@@ -199,6 +205,10 @@ function UnifiedAgendaWorkspace() {
 
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const canOperate = hasCapability("edit_leads");
+  const canAssignAppointment = canOperate && hasTeamWideCommercialAccess({
+    role: tenant?.tenantRole,
+    capabilities: tenant?.capabilities ?? [],
+  });
   const canOpenPostSale = canOperate && hasCapability("respond_inbox") && hasModule("inbox");
   const hasAssistedMeetings = hasModule("assisted_meetings");
   const backLink = commercialReturn(searchParams, tenant?.tenantId, leadIdFromQuery);
@@ -257,6 +267,8 @@ function UnifiedAgendaWorkspace() {
     title: "",
     type: "reuniao",
     startAt: makeDefaultStart(1, parseAgendaDate(selectedKey) ?? undefined),
+    duration: 60,
+    ownerUserId: "",
     location: "",
     meetingUrl: "",
     notes: "",
@@ -271,9 +283,25 @@ function UnifiedAgendaWorkspace() {
   const requests = useRef(new CrmDetailRequests());
   const active = useRef(false);
   const writeLock = useRef(false);
+  const appointmentEdited = useRef(false);
   const cancellationNotice = useRef<HTMLDivElement>(null);
   const creationAttempts = useRef<Partial<Record<"appointment" | "task" | "quick", { fingerprint: string; id: string }>>>({});
   const scope = crmDetailScope(tenant?.tenantId, tenant?.userId, leadIdFromQuery || null);
+  const ownerDirectory = useAppointmentOwners(tenant?.tenantId, canAssignAppointment && drawerMode === "appointment");
+  const appointmentLead = leads.find((lead) => lead.id === appointmentForm.leadId);
+  const selfOwnerId = tenant?.userId ?? "";
+  const selfOwner = tenant?.userName?.trim() ? `Eu · ${tenant.userName.trim()}` : "Eu";
+  const ownerId = canAssignAppointment
+    ? appointmentForm.ownerUserId || appointmentLead?.ownerId || selfOwnerId
+    : selfOwnerId;
+  const teamOwners = ownerDirectory.options.filter(({ id }) => id !== selfOwnerId);
+  const directoryOwner = teamOwners.find(({ id }) => id === ownerId);
+  const ownerOutsideDirectory = Boolean(canAssignAppointment && ownerId && ownerId !== selfOwnerId && !directoryOwner);
+  const ownerUnavailable = ownerOutsideDirectory && (
+    ownerDirectory.unavailable.has(ownerId) || (ownerDirectory.status === "ready" && !ownerDirectory.partial)
+  );
+  const appointmentStart = drawerMode === "appointment" ? parseLocalDateTime(appointmentForm.startAt) : null;
+  const appointmentEnd = appointmentStart && new Date(appointmentStart.getTime() + appointmentForm.duration * 60_000);
 
   useEffect(() => {
     const updateTime = () => setNow(new Date());
@@ -323,7 +351,7 @@ function UnifiedAgendaWorkspace() {
   function openCreation(mode: "appointment" | "task") {
     const day = calendarMode !== "list" && !appointmentIdFromQuery ? selectedDate : undefined;
     if (mode === "appointment") {
-      setAppointmentForm((form) => form.title || creationAttempts.current.appointment ? form : {
+      setAppointmentForm((form) => appointmentEdited.current || creationAttempts.current.appointment ? form : {
         ...form, startAt: makeDefaultStart(1, day),
       });
     } else {
@@ -626,15 +654,18 @@ function UnifiedAgendaWorkspace() {
 
   async function createAppointment(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canOperate || writeLock.current || (appointmentForm.leadId && !leads.some((item) => item.id === appointmentForm.leadId))) return;
-    const startAt = parseLocalDateTime(appointmentForm.startAt);
-    if (!startAt) {
+    if (!tenant?.tenantId || !canOperate || writeLock.current || !ownerId || ownerUnavailable
+      || (appointmentForm.leadId && !appointmentLead) || !appointmentForm.title.trim()) return;
+    if (!appointmentStart || !appointmentEnd) {
       setDrawerError("Escolha uma data e hora válidas no fuso do aparelho.");
       return;
     }
     writeLock.current = true;
     setSaving(true);
     setDrawerError(null);
+    if (canAssignAppointment && !appointmentForm.ownerUserId) {
+      setAppointmentForm((form) => ({ ...form, ownerUserId: ownerId }));
+    }
 
     try {
       const values = {
@@ -642,24 +673,39 @@ function UnifiedAgendaWorkspace() {
         title: appointmentForm.title.trim(),
         type: appointmentForm.type,
         status: "scheduled",
-        startAt: startAt.toISOString(),
-        endAt: null,
+        startAt: appointmentStart.toISOString(),
+        endAt: appointmentEnd.toISOString(),
+        ownerUserId: ownerId,
         location: appointmentForm.location || null,
         meetingUrl: appointmentForm.meetingUrl || null,
         notes: appointmentForm.notes || null,
       };
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/appointments`, {
-        method: "POST",
-        signal: AbortSignal.timeout(20_000),
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...values, requestId: attemptId("appointment", values) }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string; id?: string; ok?: boolean };
-      if (!res.ok || payload.error) { setDrawerError(payload.error || "Falha ao criar reunião."); return; }
-      if (payload.ok !== true || !payload.id) throw new Error("Reunião sem confirmação");
+      const requestId = attemptId("appointment", values);
+      const { response, payload } = await fetchInboxJson<{ error?: string; code?: string; id?: string; ok?: boolean }>(
+        (signal) => authedFetch(`/api/tenant/${tenant.tenantId}/appointments`, {
+          method: "POST",
+          signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...values, requestId }),
+        }), 20_000,
+      );
       if (!active.current) return;
-
+      if (response.status >= 500 || !payload) throw new Error("Reunião sem confirmação");
+      if (!response.ok || payload.error) {
+        if (payload.code === "commercial_record_access_denied") {
+          setDrawerError("Confira se você e o responsável têm acesso à ficha deste cliente.");
+        } else if (payload.code === "appointment_owner_denied" || payload.code === "user_blocked"
+          || payload.code === "tenant_access_denied" || payload.code === "tenant_capability_denied") {
+          setDrawerError("Não conseguimos confirmar o responsável. Confira as permissões ou escolha outra pessoa.");
+          if (canAssignAppointment) ownerDirectory.retry();
+        } else {
+          setDrawerError(payload.error || "Falha ao criar reunião.");
+        }
+        return;
+      }
+      if (payload.ok !== true || !payload.id) throw new Error("Reunião sem confirmação");
       delete creationAttempts.current.appointment;
+      appointmentEdited.current = false;
       clearCommercialCreation("agenda", leadIdFromQuery);
       setDrawerMode(null);
       setAppointmentForm({
@@ -667,6 +713,8 @@ function UnifiedAgendaWorkspace() {
         title: "",
         type: "reuniao",
         startAt: makeDefaultStart(1),
+        duration: 60,
+        ownerUserId: "",
         location: "",
         meetingUrl: "",
         notes: "",
@@ -674,14 +722,14 @@ function UnifiedAgendaWorkspace() {
       setKindFilter("appointments");
       setStatusFilter("open");
       setSearch("");
-      revealSavedDate(startAt);
+      revealSavedDate(appointmentStart);
       setNotice("Reunião adicionada à agenda.");
       await loadAgenda();
     } catch {
-      setDrawerError("Não conseguimos confirmar a reunião. Tente novamente com os mesmos dados para conferir a tentativa sem duplicar.");
+      if (active.current) setDrawerError("Não conseguimos confirmar a reunião. Tente novamente com os mesmos dados para conferir a tentativa sem duplicar.");
     } finally {
       writeLock.current = false;
-      setSaving(false);
+      if (active.current) setSaving(false);
     }
   }
 
@@ -1043,108 +1091,174 @@ function UnifiedAgendaWorkspace() {
         open={drawerMode === "appointment"}
         onClose={closeDrawer}
         title="Agendar reunião"
-        subtitle="Marque uma call, demonstração ou visita vinculada ao cliente."
+        footer={
+          <div className="space-y-2">
+            {drawerError && <CrmNotice tone="red">{drawerError}</CrmNotice>}
+            <CrmButton
+              type="submit"
+              form="agenda-create-meeting"
+              tone="primary"
+              disabled={saving || !appointmentForm.title.trim() || !!(appointmentForm.leadId && !appointmentLead)
+                || !appointmentForm.startAt || !ownerId || ownerUnavailable}
+              className="w-full"
+            >
+              {saving ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
+              {saving ? "Salvando…" : "Salvar reunião"}
+            </CrmButton>
+          </div>
+        }
         width="md"
       >
-        <form onSubmit={(event) => void createAppointment(event)} className="space-y-3">
-          <label className="block text-xs font-medium text-[var(--cliente-text-soft)]">
-            Cliente / Negócio
-            <CrmSelect
-              value={appointmentForm.leadId}
-              onChange={(e) => setAppointmentForm((prev) => ({ ...prev, leadId: e.target.value }))}
-              className="mt-1 w-full"
-            >
-              <option value="">Sem cliente vinculado</option>
-              {leads.map((lead) => (
-                <option key={lead.id} value={lead.id}>
-                  {lead.nome || "Contato"} {lead.empresa ? `· ${lead.empresa}` : ""}
-                </option>
-              ))}
-            </CrmSelect>
-          </label>
-
-          <label className="block text-xs font-medium text-[var(--cliente-text-soft)]">
-            Título da reunião
-            <CrmInput
-              required
-              value={appointmentForm.title}
-              onChange={(e) => setAppointmentForm((prev) => ({ ...prev, title: e.target.value }))}
-              placeholder="Ex: Apresentação de proposta comercial"
-              className="mt-1 w-full"
-            />
-          </label>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-medium text-[var(--cliente-text-soft)]">
-              Formato
+        <form id="agenda-create-meeting" onSubmit={(event) => void createAppointment(event)}
+          onChangeCapture={() => { appointmentEdited.current = true; setDrawerError(null); }}>
+          <fieldset disabled={saving} className="min-w-0 space-y-4">
+            <label className="block text-sm font-medium">
+              Cliente / Negócio
               <CrmSelect
-                value={appointmentForm.type}
-                onChange={(e) => setAppointmentForm((prev) => ({ ...prev, type: e.target.value }))}
-                className="mt-1 w-full"
+                value={appointmentForm.leadId}
+                onChange={(e) => setAppointmentForm((prev) => ({ ...prev, leadId: e.target.value, ownerUserId: "" }))}
+                className="mt-1 min-w-0 w-full max-sm:text-base"
               >
-                {typeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                <option value="">Sem cliente vinculado</option>
+                {appointmentForm.leadId && !appointmentLead && (
+                  <option value={appointmentForm.leadId}>{loading ? "Carregando cliente…" : "Cliente indisponível"}</option>
+                )}
+                {leads.map((lead) => (
+                  <option key={lead.id} value={lead.id}>
+                    {lead.nome || "Contato"} {lead.empresa ? `· ${lead.empresa}` : ""}
                   </option>
                 ))}
               </CrmSelect>
             </label>
+            {appointmentForm.leadId && !loading && !appointmentLead && (
+              <CrmNotice tone="orange">Confira se o cliente ainda está disponível ou selecione outro na lista.</CrmNotice>
+            )}
 
-            <label className="block text-xs font-medium text-[var(--cliente-text-soft)]">
-              Data e horário
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+              <label className="block min-w-0 text-sm font-medium">
+                Data e horário
+                <CrmInput
+                  required
+                  type="datetime-local"
+                  value={appointmentForm.startAt}
+                  onChange={(e) => setAppointmentForm((prev) => ({ ...prev, startAt: e.target.value }))}
+                  aria-describedby="agenda-meeting-end"
+                  className="mt-1 w-full min-w-0 max-sm:text-base"
+                />
+              </label>
+              <label className="block min-w-0 text-sm font-medium">
+                Duração
+                <CrmSelect
+                  value={appointmentForm.duration}
+                  onChange={(e) => setAppointmentForm((prev) => ({ ...prev, duration: Number(e.target.value) }))}
+                  className="mt-1 w-full max-sm:text-base"
+                >
+                  {meetingDurations.map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+                </CrmSelect>
+              </label>
+            </div>
+            <p id="agenda-meeting-end" className="text-xs text-[var(--cliente-text-muted)]">
+              {appointmentEnd ? `Termina em ${formatLocalCalendarTime(appointmentEnd)}` : "O horário segue o fuso do aparelho."}
+            </p>
+
+            <label className="block text-sm font-medium">
+              Formato
+              <CrmSelect
+                value={appointmentForm.type}
+                onChange={(e) => setAppointmentForm((prev) => ({ ...prev, type: e.target.value }))}
+                className="mt-1 w-full max-sm:text-base"
+              >
+                {typeOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              </CrmSelect>
+            </label>
+
+            {canAssignAppointment ? (
+              <div className="space-y-2">
+                <label className="block text-sm font-medium">
+                  Responsável
+                  <CrmSelect
+                    value={ownerId}
+                    onChange={(event) => setAppointmentForm((form) => ({ ...form, ownerUserId: event.target.value }))}
+                    aria-describedby={ownerUnavailable ? "agenda-owner-unavailable" : "agenda-owner-help"}
+                    aria-invalid={ownerUnavailable || undefined}
+                    className="mt-1 w-full max-sm:text-base"
+                  >
+                    <option value={selfOwnerId}>{selfOwner}</option>
+                    {ownerOutsideDirectory && (
+                      <option value={ownerId} disabled={ownerUnavailable}>
+                        {appointmentLead?.ownerId === ownerId && appointmentLead.owner?.trim()
+                          ? appointmentLead.owner.trim() : "Responsável da ficha"}
+                        {ownerUnavailable ? " · indisponível" : ""}
+                      </option>
+                    )}
+                    {teamOwners.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </CrmSelect>
+                </label>
+                {ownerUnavailable && (
+                  <div id="agenda-owner-unavailable">
+                    <CrmNotice tone="orange">O responsável indicado está indisponível. Escolha outra pessoa para salvar.</CrmNotice>
+                  </div>
+                )}
+                <p id="agenda-owner-help" className="text-xs text-[var(--cliente-text-muted)]">
+                  {ownerDirectory.status === "loading" ? "Consultando a equipe…"
+                    : ownerDirectory.status === "error" ? "A equipe não carregou. Você pode agendar para si ou tentar de novo."
+                    : appointmentLead && "O responsável precisa ter acesso à ficha deste cliente."}
+                </p>
+                {ownerDirectory.status === "error" && (
+                  <CrmButton type="button" onClick={ownerDirectory.retry}>Tentar carregar equipe</CrmButton>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Responsável</p>
+                <p className="text-sm text-[var(--cliente-text-muted)]">{selfOwner}</p>
+              </div>
+            )}
+
+            <label className="block text-sm font-medium">
+              Título da reunião
               <CrmInput
                 required
-                type="datetime-local"
-                value={appointmentForm.startAt}
-                onChange={(e) => setAppointmentForm((prev) => ({ ...prev, startAt: e.target.value }))}
-                className="mt-1 w-full"
+                value={appointmentForm.title}
+                onChange={(e) => setAppointmentForm((prev) => ({ ...prev, title: e.target.value }))}
+                placeholder="Ex.: Apresentação comercial"
+                maxLength={180}
+                className="mt-1 w-full max-sm:text-base"
               />
             </label>
-          </div>
 
-          <label className="block text-xs font-medium text-[var(--cliente-text-soft)]">
-            Link da videochamada (Google Meet / Zoom)
-            <CrmInput
-              value={appointmentForm.meetingUrl}
-              onChange={(e) => setAppointmentForm((prev) => ({ ...prev, meetingUrl: e.target.value }))}
-              placeholder="https://meet.google.com/..."
-              className="mt-1 w-full"
-            />
-          </label>
-
-          <label className="block text-xs font-medium text-[var(--cliente-text-soft)]">
-            Local (se presencial)
-            <CrmInput
-              value={appointmentForm.location}
-              onChange={(e) => setAppointmentForm((prev) => ({ ...prev, location: e.target.value }))}
-              placeholder="Opcional"
-              className="mt-1 w-full"
-            />
-          </label>
-
-          <label className="block text-xs font-medium text-[var(--cliente-text-soft)]">
-            Contexto para quem vai conduzir (Closer)
-            <CrmTextarea
-              rows={3}
-              value={appointmentForm.notes}
-              onChange={(e) => setAppointmentForm((prev) => ({ ...prev, notes: e.target.value }))}
-              placeholder="Resumo rápido do que foi conversado..."
-              className="mt-1 w-full"
-            />
-          </label>
-
-          {drawerError && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{drawerError}</p>}
-          {leadIdFromQuery && !loading && !leads.some((item) => item.id === leadIdFromQuery) &&
-            <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Não conseguimos localizar a oportunidade. Atualize a agenda ou volte ao atendimento.</p>}
-          <CrmButton
-            type="submit"
-            tone="primary"
-            disabled={saving || !appointmentForm.title.trim() || !appointmentForm.startAt || (!!appointmentForm.leadId && !leads.some((item) => item.id === appointmentForm.leadId))}
-            className="w-full"
-          >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            Salvar reunião
-          </CrmButton>
+            <details className="rounded-lg border border-[var(--cliente-border)] px-3">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Local, link e notas</summary>
+              <div className="space-y-3 pb-3">
+                <label className="block text-sm font-medium">
+                  Link da videochamada
+                  <CrmInput
+                    value={appointmentForm.meetingUrl}
+                    onChange={(e) => setAppointmentForm((prev) => ({ ...prev, meetingUrl: e.target.value }))}
+                    placeholder="https://meet.google.com/..."
+                    className="mt-1 w-full max-sm:text-base"
+                  />
+                </label>
+                <label className="block text-sm font-medium">
+                  Local
+                  <CrmInput
+                    value={appointmentForm.location}
+                    onChange={(e) => setAppointmentForm((prev) => ({ ...prev, location: e.target.value }))}
+                    className="mt-1 w-full max-sm:text-base"
+                  />
+                </label>
+                <label className="block text-sm font-medium">
+                  Notas para a reunião
+                  <CrmTextarea
+                    rows={3}
+                    value={appointmentForm.notes}
+                    onChange={(e) => setAppointmentForm((prev) => ({ ...prev, notes: e.target.value }))}
+                    className="mt-1 w-full max-sm:text-base"
+                  />
+                </label>
+              </div>
+            </details>
+          </fieldset>
         </form>
       </CustomerProfileDrawer>
 
