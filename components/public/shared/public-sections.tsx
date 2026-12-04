@@ -72,7 +72,7 @@ export function PublicFaq({
           <h2>{title}</h2>
           <p className={styles.muted}>Quer conversar sobre o seu cenário?</p>
           <Link href="/contato" className={styles.textLink}>
-            Fale com a Altum <ArrowRight size={17} />
+            Fale com a Cyprian <ArrowRight size={17} />
           </Link>
         </div>
         <div className={styles.faqList}>

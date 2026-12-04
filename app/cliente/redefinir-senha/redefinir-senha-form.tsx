@@ -82,7 +82,7 @@ export function RedefinirSenhaForm({ oobCode }: { oobCode: string }) {
             <div className="text-center">
               <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-emerald-100 text-emerald-700"><CheckCircle2 className="h-7 w-7" /></span>
               <h2 className="mt-5 text-2xl font-black">Senha atualizada</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600">Sua nova senha ja pode ser usada para acessar a Altum.</p>
+              <p className="mt-2 text-sm leading-6 text-slate-600">Sua nova senha ja pode ser usada para acessar a Cyprian.</p>
               <Link href="/cliente/login?passwordReset=1" className="mt-6 flex h-12 w-full items-center justify-center rounded-xl bg-blue-600 text-sm font-black text-white hover:bg-blue-700">Entrar na plataforma</Link>
             </div>
           ) : email ? (

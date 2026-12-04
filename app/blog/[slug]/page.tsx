@@ -30,7 +30,7 @@ type PageProps = {
 };
 
 const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br"
+  process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company"
 )
   .trim()
   .replace(/\/+$/, "");
@@ -204,7 +204,7 @@ export default async function BlogPostPage({ params }: PageProps) {
     dateModified: post.meta.updatedAt || post.meta.date,
     imageUrl: `${SITE_URL}/blog/${post.meta.slug}/opengraph-image`,
     authorName: post.meta.author,
-    publisherName: "ALTUM",
+    publisherName: "CYPRIAN",
     publisherUrl: SITE_URL,
     publisherLogoPath: "/logo-a.png",
   });

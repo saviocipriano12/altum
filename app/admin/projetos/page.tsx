@@ -174,7 +174,7 @@ export default function ProjetosPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-wide">Projetos</h1>
           <p className="text-sm text-slate-500">
-            Acompanhe todos os projetos em andamento na ALTUM por cliente, canal e escopo.
+            Acompanhe todos os projetos em andamento na CYPRIAN por cliente, canal e escopo.
           </p>
         </div>
 

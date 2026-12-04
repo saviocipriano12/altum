@@ -103,7 +103,7 @@ export default function ClienteEmpresaPage() {
     <div className="space-y-4">
       <SectionHeader
         title="Dados da empresa"
-        subtitle="Identidade do negocio, horario, responsavel e contexto que a Altum usa para operar melhor."
+        subtitle="Identidade do negocio, horario, responsavel e contexto que a Cyprian usa para operar melhor."
         action={
           <Link
             href="/cliente/painel/configuracoes"
@@ -158,7 +158,7 @@ export default function ClienteEmpresaPage() {
                 <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Fechamento do Dia Altum</p>
+                      <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Fechamento do Dia Cyprian</p>
                       <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">
                         Relatorio executivo enviado no WhatsApp do dono com resumo, alertas e plano para amanha.
                       </p>

@@ -16,7 +16,7 @@ import {
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Agencia",
   description:
-    "Pagina da Altum Agencia para servicos de presenca digital, captacao, lojas, landing pages, automacao e growth.",
+    "Pagina da Cyprian Agencia para servicos de presenca digital, captacao, lojas, landing pages, automacao e growth.",
   path: "/agencia",
 });
 
@@ -24,7 +24,7 @@ export default function AgenciaPage() {
   return (
     <SiteShell>
       <PageHero
-        eyebrow="Altum Agencia"
+        eyebrow="Cyprian Agencia"
         title="Sua presença digital também faz parte da venda."
         description="Sites, landing pages, lojas e campanhas para aproximar sua marca de quem precisa dela. Com atendimento e operação comercial conectados quando fizer sentido para o seu projeto."
         primaryAction={{

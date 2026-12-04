@@ -19,7 +19,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Automação Comercial com IA para Vendas e Follow-up",
   description:
-    "Automação comercial para qualificação, follow-up, distribuição, reativação e próximas ações com IA conectada ao CRM, canais e contexto da ALTUM.",
+    "Automação comercial para qualificação, follow-up, distribuição, reativação e próximas ações com IA conectada ao CRM, canais e contexto da CYPRIAN.",
   path: "/automacoes",
 });
 
@@ -60,7 +60,7 @@ const flow = [
   "Evento acontece",
   "Regra identifica contexto",
   "IA interpreta",
-  "Altum executa",
+  "Cyprian executa",
   "Equipe acompanha",
 ];
 
@@ -108,7 +108,7 @@ export default function AutomacoesPage() {
               Automatize o próximo passo — não apenas a próxima mensagem.
             </h1>
             <p className="mt-7 max-w-xl text-lg leading-8 text-slate-600">
-              A ALTUM conecta gatilhos, IA, CRM, conversas e tarefas para que
+              A CYPRIAN conecta gatilhos, IA, CRM, conversas e tarefas para que
               qualificação, follow-up, distribuição e reativação continuem
               acontecendo mesmo quando a equipe está ocupada.
             </p>
@@ -130,7 +130,7 @@ export default function AutomacoesPage() {
           <div className="overflow-hidden rounded-[1.6rem] border border-slate-200 bg-[#f4f8fc] p-2.5 shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
             <Image
               src="/images/platform/marketing/platform-ai-assistant.png"
-              alt="Automação comercial com IA na ALTUM"
+              alt="Automação comercial com IA na CYPRIAN"
               width={1586}
               height={992}
               priority
@@ -192,7 +192,7 @@ export default function AutomacoesPage() {
               Automação útil é a que move a oportunidade para frente.
             </h2>
             <p className="mt-6 text-lg leading-8 text-slate-600">
-              Em vez de criar sequências desconectadas do comercial, a ALTUM usa
+              Em vez de criar sequências desconectadas do comercial, a CYPRIAN usa
               o contexto do lead, do CRM e da conversa para decidir e executar
               ações ao longo do processo.
             </p>
@@ -247,7 +247,7 @@ export default function AutomacoesPage() {
           <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-white p-2.5 shadow-[0_20px_60px_rgba(20,20,20,0.08)]">
             <Image
               src="/images/platform/marketing/platform-crm-pipeline.png"
-              alt="CRM da ALTUM conectado às automações comerciais"
+              alt="CRM da CYPRIAN conectado às automações comerciais"
               width={1586}
               height={992}
               sizes="(min-width:1024px) 55vw, 96vw"
@@ -290,7 +290,7 @@ export default function AutomacoesPage() {
             Do gatilho ao resultado
           </p>
           <h2 className="mt-5 max-w-[19ch] text-[clamp(2.6rem,4.6vw,4rem)] font-semibold leading-[1.12] tracking-[-0.04em] text-[#292a2d]">
-            Mostre seu processo comercial e veja onde a ALTUM pode assumir o
+            Mostre seu processo comercial e veja onde a CYPRIAN pode assumir o
             trabalho repetitivo.
           </h2>
           <div className="mt-8 flex flex-wrap gap-3 text-sm text-slate-600">

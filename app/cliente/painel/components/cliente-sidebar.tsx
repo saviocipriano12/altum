@@ -179,7 +179,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                   {workspaceName}
                 </p>
                 <p className="truncate text-[11px] leading-tight text-[var(--cliente-text-soft)]">
-                  Altum Workspace
+                  Cyprian Workspace
                 </p>
               </div>
             ) : null}

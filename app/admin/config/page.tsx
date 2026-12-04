@@ -47,12 +47,12 @@ export default function ConfigPage() {
   const [integrations, setIntegrations] = useState<IntegrationStatus[]>([]);
 
   // ===== CAMPOS BASICOS =====
-  const [agencyName, setAgencyName] = useState("ALTUM");
+  const [agencyName, setAgencyName] = useState("CYPRIAN");
   const [responsavel, setResponsavel] = useState("Savio Cipriano");
   const [cnpj, setCnpj] = useState("");
   const [email, setEmail] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
-  const [siteBase, setSiteBase] = useState("https://altum.ag");
+  const [siteBase, setSiteBase] = useState("https://cyprian.company");
 
   // ===== BRANDING =====
   const [corPrimaria, setCorPrimaria] = useState("#2563eb"); // azul
@@ -61,7 +61,7 @@ export default function ConfigPage() {
 
   // ===== PROSPECCAO / SDR =====
   const [mensagemBoasVindas, setMensagemBoasVindas] = useState(
-    "Oi, tudo bem? Aqui e da ALTUM. Vi que sua empresa tem potencial pra crescer ainda mais com trafego e estrutura profissional. Posso te mandar uma ideia rapida do que eu faria pra voce?"
+    "Oi, tudo bem? Aqui e da CYPRIAN. Vi que sua empresa tem potencial pra crescer ainda mais com trafego e estrutura profissional. Posso te mandar uma ideia rapida do que eu faria pra voce?"
   );
   const [scriptPrimeiroContato, setScriptPrimeiroContato] = useState(
     "1) Que tipo de negocio voce atende?\n2) Hoje voce ja anuncia em algum canal (Google / Meta / outros)?\n3) Qual e o ticket medio do seu cliente?\n4) Qual resultado voce gostaria de atingir nos proximos 3 meses?"
@@ -83,12 +83,12 @@ export default function ConfigPage() {
         }
 
         const data = (await res.json()) as AltumConfigDoc;
-        setAgencyName(data.agencyName ?? "ALTUM");
+        setAgencyName(data.agencyName ?? "CYPRIAN");
         setResponsavel(data.responsavel ?? "Sávio Cipriano");
         setCnpj(data.cnpj ?? "");
         setEmail(data.email ?? "");
         setWhatsapp(data.whatsapp ?? "");
-        setSiteBase(data.siteBase ?? "https://altum.ag");
+        setSiteBase(data.siteBase ?? "https://cyprian.company");
 
         setCorPrimaria(data.corPrimaria ?? "#2563eb");
         setCorSecundaria(data.corSecundaria ?? "#f97316");
@@ -96,7 +96,7 @@ export default function ConfigPage() {
 
         setMensagemBoasVindas(
           data.mensagemBoasVindas ??
-            "Oi, tudo bem? Aqui é da ALTUM. Vi que sua empresa tem potencial pra crescer ainda mais com tráfego e estrutura profissional. Posso te mandar uma ideia rápida do que eu faria pra você?"
+            "Oi, tudo bem? Aqui é da CYPRIAN. Vi que sua empresa tem potencial pra crescer ainda mais com tráfego e estrutura profissional. Posso te mandar uma ideia rápida do que eu faria pra você?"
         );
         setScriptPrimeiroContato(
           data.scriptPrimeiroContato ??
@@ -109,7 +109,7 @@ export default function ConfigPage() {
           setMetaWabaTokenPlaceholder("***************");
         }
       } catch (err) {
-        console.error("Erro ao carregar config ALTUM:", err);
+        console.error("Erro ao carregar config CYPRIAN:", err);
       } finally {
         setLoading(false);
       }
@@ -163,7 +163,7 @@ export default function ConfigPage() {
         throw new Error(data?.error || "Falha ao salvar configuracoes.");
       }
     } catch (err) {
-      console.error("Erro ao salvar config ALTUM:", err);
+      console.error("Erro ao salvar config CYPRIAN:", err);
     } finally {
       setSaving(false);
     }
@@ -175,7 +175,7 @@ export default function ConfigPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-wide flex items-center gap-2">
             <Settings className="h-5 w-5 text-blue-700" />
-            Configuracoes da ALTUM
+            Configuracoes da CYPRIAN
           </h1>
           <p className="text-sm text-slate-500 max-w-xl">
             Central onde voce define identidade da agencia, mensagens padrao da
@@ -262,7 +262,7 @@ export default function ConfigPage() {
               <div>
                 <h2 className="text-sm font-semibold">Dados da agencia</h2>
                 <p className="text-xs text-slate-500">
-                  Informacoes basicas da ALTUM, usadas em propostas, contratos
+                  Informacoes basicas da CYPRIAN, usadas em propostas, contratos
                   e comunicacoes.
                 </p>
               </div>

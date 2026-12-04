@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { SiteShell } from "@/components/public/site-shell";
 
 export const metadata: Metadata = {
-  title: "Exclusao de Dados | ALTUM",
+  title: "Exclusao de Dados | CYPRIAN",
   description:
-    "Canal oficial da ALTUM para solicitacoes e comprovacao de exclusao de dados.",
+    "Canal oficial da CYPRIAN para solicitacoes e comprovacao de exclusao de dados.",
 };
 
 type PageProps = {
@@ -28,7 +28,7 @@ export default async function DataDeletionPage(props: PageProps) {
         <section className="mx-auto max-w-3xl px-4 py-16">
           <header className="mb-10 border-b border-slate-200 pb-6">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-400/80">
-              ALTUM - Dados e Privacidade
+              CYPRIAN - Dados e Privacidade
             </p>
             <h1 className="mt-3 text-3xl font-semibold sm:text-4xl">
               Exclusao de Dados
@@ -74,7 +74,7 @@ export default async function DataDeletionPage(props: PageProps) {
                 Prazo e retorno
               </h2>
               <p>
-                A ALTUM registra e processa pedidos de exclusao conforme LGPD. O
+                A CYPRIAN registra e processa pedidos de exclusao conforme LGPD. O
                 status da solicitacao e comunicado pelo canal oficial de
                 suporte.
               </p>

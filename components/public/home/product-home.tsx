@@ -23,7 +23,7 @@ import styles from "../public-site.module.css";
 
 export const homeFaq = [
   [
-    "O que a Altum reúne em uma plataforma?",
+    "O que a Cyprian reúne em uma plataforma?",
     "Conversas, clientes, oportunidades, pipeline, agenda, produtos, campanhas, relatórios e inteligência artificial. A disponibilidade dos recursos varia por plano e configuração.",
   ],
   [
@@ -97,7 +97,7 @@ export async function ProductHome() {
                 <i />
                 <i />
               </div>
-              <span>ALTUM · VISÃO DA OPERAÇÃO</span>
+              <span>CYPRIAN · VISÃO DA OPERAÇÃO</span>
               <span>Conversas. Clientes. Inteligência.</span>
             </div>
             <ProductPreview />
@@ -218,7 +218,7 @@ export async function ProductHome() {
           <PublicSectionHeading
             eyebrow="Da conversa ao resultado"
             title="Uma mensagem é só o começo."
-            description="A Altum mantém o contexto vivo entre atendimento, venda e acompanhamento."
+            description="A Cyprian mantém o contexto vivo entre atendimento, venda e acompanhamento."
           />
           <div className={styles.flowLayout}>
             <div className={styles.flowVisual}>
@@ -297,7 +297,7 @@ export async function ProductHome() {
         <div className={styles.container}>
           <PublicSectionHeading
             eyebrow="No ritmo da sua empresa"
-            title="Comece com estrutura. Cresça com a Altum."
+            title="Comece com estrutura. Cresça com a Cyprian."
             description="Escolha o plano para o seu momento. Veja limites, implantação e condições antes de começar."
           />
           <PricingPlans />

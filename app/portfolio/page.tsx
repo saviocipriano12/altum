@@ -9,7 +9,7 @@ import { buildMarketingMetadata } from "@/lib/public-site";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Portfólio",
   description:
-    "Explore projetos Altum e referências de design para lojas virtuais e sites institucionais.",
+    "Explore projetos Cyprian e referências de design para lojas virtuais e sites institucionais.",
   path: "/portfolio",
 });
 export default function PortfolioPage() {
@@ -23,7 +23,7 @@ export default function PortfolioPage() {
             <br />a história de cada negócio.
           </>
         }
-        description="Conheça projetos da Altum e referências de design, identificados em cada exemplo. Explore lojas virtuais e sites institucionais."
+        description="Conheça projetos da Cyprian e referências de design, identificados em cada exemplo. Explore lojas virtuais e sites institucionais."
       />
       <PublicPortfolio />
       <PublicCta

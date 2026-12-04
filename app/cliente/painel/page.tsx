@@ -734,7 +734,7 @@ export default function ClientePainelOverviewPage() {
           href: "/cliente/painel/campanhas",
         },
         {
-          label: "Assistente Altum",
+          label: "Assistente Cyprian",
           value: String(aiResponded),
           detail: `${handoffs} escalada(s) para humano`,
           href: "/cliente/painel/ia",
@@ -839,7 +839,7 @@ export default function ClientePainelOverviewPage() {
                 className="inline-flex min-h-9 max-sm:min-h-11 items-center gap-1.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 text-[13px] font-medium text-[var(--cliente-text)] hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)]"
               >
                 <Sparkles className="h-3.5 w-3.5 text-[var(--cliente-ai)]" />
-                Perguntar à Altum
+                Perguntar à Cyprian
               </Link>
             ) : null}
             <Link

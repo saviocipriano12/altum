@@ -29,16 +29,16 @@ const footerGroups = [
       ["Portfólio", "/portfolio"],
       ["Implantação", "/implantacao"],
       ["Conteúdos", "/blog"],
-      ["Agência Altum", "/agencia"],
+      ["Agência Cyprian", "/agencia"],
     ],
   },
   {
     title: "Vamos conversar",
     links: [
-      ["Sobre a Altum", "/sobre"],
+      ["Sobre a Cyprian", "/sobre"],
       ["Como escolher um CRM com IA", "/blog/como-escolher-crm-com-ia"],
       ["Agendar demonstração", "/contato?interest=demonstracao"],
-      ["Falar com a Altum", "/contato"],
+      ["Falar com a Cyprian", "/contato"],
       ["Entrar na plataforma", "/cliente/login"],
     ],
   },
@@ -71,7 +71,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
               href="/contato?interest=demonstracao"
               className={styles.button}
             >
-              Conhecer a Altum{" "}
+              Conhecer a Cyprian{" "}
               <span>
                 <ArrowRight size={18} />
               </span>
@@ -82,7 +82,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
               <Link
                 href="/"
                 className={styles.brand}
-                aria-label="Altum — início"
+                aria-label="Cyprian — início"
               >
                 <Image src="/logo-a.png" alt="" width={36} height={36} />
                 <span>
@@ -96,7 +96,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
               </p>
               <div
                 className={styles.footerSocials}
-                aria-label="Redes sociais da Altum"
+                aria-label="Redes sociais da Cyprian"
               >
                 {ALTUM_SOCIAL_PROFILES.map((profile) => (
                   <a
@@ -104,7 +104,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                     href={profile.href}
                     target="_blank"
                     rel="noopener noreferrer"
-                    aria-label={`${profile.name} da Altum — abre em nova aba`}
+                    aria-label={`${profile.name} da Cyprian — abre em nova aba`}
                   >
                     {profile.name} <ArrowRight size={12} aria-hidden="true" />
                   </a>
@@ -124,7 +124,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
           </div>
           <div className={styles.footerBottom}>
             <p>
-              © {new Date().getFullYear()} Altum. Todos os direitos reservados.
+              © {new Date().getFullYear()} Cyprian. Todos os direitos reservados.
             </p>
             <div>
               <Link href="/politica-de-privacidade">Privacidade</Link>

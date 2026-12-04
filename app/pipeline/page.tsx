@@ -18,7 +18,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Pipeline de Vendas: o que é, como funciona e como gerenciar",
   description:
-    "Entenda o que é pipeline de vendas e veja como acompanhar etapas, responsáveis, valores, tarefas e próximas ações com CRM e IA na ALTUM.",
+    "Entenda o que é pipeline de vendas e veja como acompanhar etapas, responsáveis, valores, tarefas e próximas ações com CRM e IA na CYPRIAN.",
   path: "/pipeline",
 });
 
@@ -79,7 +79,7 @@ const faqs = [
   {
     question: "Como a IA pode ajudar no pipeline de vendas?",
     answer:
-      "A IA pode apoiar qualificação, leitura de contexto, identificação de sinais, priorização e recomendação de próxima ação. Na ALTUM, esses sinais podem ficar ligados ao CRM, histórico, tarefas e oportunidade em vez de existir em uma ferramenta separada.",
+      "A IA pode apoiar qualificação, leitura de contexto, identificação de sinais, priorização e recomendação de próxima ação. Na CYPRIAN, esses sinais podem ficar ligados ao CRM, histórico, tarefas e oportunidade em vez de existir em uma ferramenta separada.",
   },
 ];
 
@@ -99,7 +99,7 @@ export default function PipelinePage() {
               avançar.
             </h1>
             <p className="mt-7 max-w-xl text-lg leading-8 text-slate-600">
-              O pipeline da ALTUM conecta oportunidade, responsável, valor,
+              O pipeline da CYPRIAN conecta oportunidade, responsável, valor,
               histórico e próxima ação ao mesmo contexto que começou na
               conversa.
             </p>
@@ -121,7 +121,7 @@ export default function PipelinePage() {
           <div className="overflow-hidden rounded-[1.6rem] border border-slate-200 bg-[#f4f8fc] p-2.5 shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
             <Image
               src="/images/platform/marketing/platform-crm-pipeline.png"
-              alt="Pipeline de vendas da ALTUM"
+              alt="Pipeline de vendas da CYPRIAN"
               width={1586}
               height={992}
               priority
@@ -207,7 +207,7 @@ export default function PipelinePage() {
               Oportunidade parada precisa virar sinal, não silêncio.
             </h2>
             <p className="mt-6 max-w-xl text-lg leading-8 text-slate-600">
-              A ALTUM conecta etapa e histórico a tarefas, follow-up e
+              A CYPRIAN conecta etapa e histórico a tarefas, follow-up e
               automações para que o time perceba a oportunidade antes que ela
               esfrie.
             </p>
@@ -229,7 +229,7 @@ export default function PipelinePage() {
           <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-white p-2.5 shadow-[0_20px_60px_rgba(20,20,20,0.08)]">
             <Image
               src="/images/platform/marketing/platform-dashboard.png"
-              alt="Visão comercial da ALTUM conectada ao pipeline"
+              alt="Visão comercial da CYPRIAN conectada ao pipeline"
               width={1586}
               height={992}
               sizes="(min-width:1024px) 55vw, 96vw"

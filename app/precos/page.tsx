@@ -11,7 +11,7 @@ import styles from "@/components/public/public-site.module.css";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Planos e preços do CRM com IA",
   description:
-    "Compare os planos Altum para atendimento, CRM, agenda e inteligência artificial. Confira limites, teste gratuito e implantação.",
+    "Compare os planos Cyprian para atendimento, CRM, agenda e inteligência artificial. Confira limites, teste gratuito e implantação.",
   path: "/precos",
 });
 const faq = [
@@ -40,7 +40,7 @@ export default function PrecosPage() {
   return (
     <SiteShell>
       <PublicHero
-        eyebrow="Planos Altum"
+        eyebrow="Planos Cyprian"
         breadcrumbs={[
           { name: "Início", href: "/" },
           { name: "Planos e preços", href: "/precos" },

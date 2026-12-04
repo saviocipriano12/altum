@@ -5,9 +5,9 @@ import { PublicHero } from "@/components/public/shared/public-sections";
 import { CommercialContactForm } from "@/components/public/commercial-contact-form";
 import { buildMarketingMetadata } from "@/lib/public-site";
 export const metadata: Metadata = buildMarketingMetadata({
-  title: "Fale com a Altum",
+  title: "Fale com a Cyprian",
   description:
-    "Agende uma demonstração da Altum aplicada ao seu cenário de atendimento, vendas e inteligência artificial.",
+    "Agende uma demonstração da Cyprian aplicada ao seu cenário de atendimento, vendas e inteligência artificial.",
   path: "/contato",
 });
 export default function ContatoPage() {
@@ -22,7 +22,7 @@ export default function ContatoPage() {
             com a sua operação.
           </>
         }
-        description="Conte como sua empresa atende e vende. Mostramos como a Altum pode conectar o que já acontece no seu dia a dia."
+        description="Conte como sua empresa atende e vende. Mostramos como a Cyprian pode conectar o que já acontece no seu dia a dia."
       />
       <Suspense
         fallback={

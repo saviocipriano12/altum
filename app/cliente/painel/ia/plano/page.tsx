@@ -130,14 +130,14 @@ function Setup({ tenantId }: { tenantId: string }) {
 
   return <>
     <div className="flex flex-wrap items-center gap-3">
-      <Link href="/cliente/painel/ia" className={button}>Voltar ao Assistente Altum</Link>
+      <Link href="/cliente/painel/ia" className={button}>Voltar ao Assistente Cyprian</Link>
       <button type="button" className={button} disabled={busy} onClick={() => void reload()}>Atualizar plano</button>
     </div>
     {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
     {notice ? <p role="status" className="text-sm font-semibold">{notice}</p> : null}
     {state ? <PanelCard className="space-y-3">
       <h2 className="text-lg font-bold">Aviso de transferência pelo WhatsApp</h2>
-      <p className="text-sm">Quando a Altum transferir uma conversa para esta pessoa, ela recebe o pedido do cliente e o link para atender.</p>
+      <p className="text-sm">Quando a Cyprian transferir uma conversa para esta pessoa, ela recebe o pedido do cliente e o link para atender.</p>
       <form onSubmit={(event) => { event.preventDefault(); void saveNotification(destination); }}>
         <fieldset disabled={busy} className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-3">

@@ -234,7 +234,7 @@ export default function ClienteSocialAutomationsPage() {
     <div className="space-y-4">
       <SectionHeader
         title="Respostas sociais"
-        subtitle="Controle como a Altum responde DMs, comentarios e novos seguidores sem perder contexto comercial."
+        subtitle="Controle como a Cyprian responde DMs, comentarios e novos seguidores sem perder contexto comercial."
         action={<StateBadge label={config.enabled ? "social ativo" : "social pausado"} tone={config.enabled ? "success" : "warning"} />}
       />
 
@@ -540,7 +540,7 @@ export default function ClienteSocialAutomationsPage() {
 
       <section className="grid gap-4 xl:grid-cols-[1.05fr_0.95fr]">
         <PanelCard className="p-5">
-              <CardTitle title="Historico recente" subtitle="Ultimas interacoes sociais processadas pela Altum." />
+              <CardTitle title="Historico recente" subtitle="Ultimas interacoes sociais processadas pela Cyprian." />
           <div className="mt-4 space-y-3">
             {logs.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-card-text-soft)]">

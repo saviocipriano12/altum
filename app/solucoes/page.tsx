@@ -12,7 +12,7 @@ import styles from "@/components/public/public-site.module.css";
 export const metadata = buildMarketingMetadata({
   title: "CRM com IA para empresas, clínicas e e-commerce",
   description:
-    "Encontre o fluxo da Altum para vendas por WhatsApp e Instagram, clínicas, serviços e lojas virtuais. Veja usos, condições e o que avaliar na demonstração.",
+    "Encontre o fluxo da Cyprian para vendas por WhatsApp e Instagram, clínicas, serviços e lojas virtuais. Veja usos, condições e o que avaliar na demonstração.",
   path: "/solucoes",
 });
 
@@ -20,7 +20,7 @@ export default function SolucoesPage() {
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "ItemList",
-    name: "Solucoes ALTUM",
+    name: "Solucoes CYPRIAN",
     itemListElement: publicSolutions.map((item, index) => ({
       "@type": "ListItem",
       position: index + 1,
@@ -32,7 +32,7 @@ export default function SolucoesPage() {
   return (
     <SiteShell>
       <PublicHero
-        eyebrow="Soluções Altum"
+        eyebrow="Soluções Cyprian"
         title="Um fluxo que faz sentido para a sua operação."
         description="A mesma plataforma conecta atendimento, clientes, oportunidades e IA. O processo, os canais e a configuração precisam acompanhar a forma como a sua empresa trabalha."
         breadcrumbs={[

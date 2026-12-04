@@ -265,7 +265,7 @@ export default function ClienteProdutosServicosPage() {
       <PageHeader
         eyebrow="Catálogo"
         title="Produtos, serviços e ofertas"
-        subtitle="Itens que a sua equipe e o Assistente Altum usam para tirar dúvidas, enviar mídia e recomendar vendas."
+        subtitle="Itens que a sua equipe e o Assistente Cyprian usam para tirar dúvidas, enviar mídia e recomendar vendas."
         actions={
           <>
             <Link

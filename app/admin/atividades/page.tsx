@@ -151,7 +151,7 @@ export default function AtividadesPage() {
           </h1>
           <p className="text-sm text-slate-500 max-w-xl">
             Organize follow-ups de leads, tarefas internas, reuniões e tudo que
-            precisa ser feito dentro da ALTUM.
+            precisa ser feito dentro da CYPRIAN.
           </p>
         </div>
 

@@ -153,7 +153,7 @@ export default function ClienteCrmPreviewPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">ALTUM CRM Lab</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">CYPRIAN CRM Lab</p>
             <h1 className="mt-1 text-2xl font-semibold text-slate-900">Comparativo de interface</h1>
             <p className="mt-1 text-sm text-slate-600">
               Três propostas para validar usabilidade: clean, hibrida e enterprise.
@@ -494,7 +494,7 @@ function EnterprisePreview({
               <LayoutGrid className="h-4 w-4" />
             </span>
             <div>
-              <p className="text-sm font-semibold">ALTUM Sales Workspace</p>
+              <p className="text-sm font-semibold">CYPRIAN Sales Workspace</p>
               <p className="text-xs text-slate-400">Visao enterprise com foco em operacao e previsibilidade.</p>
             </div>
           </div>
@@ -736,7 +736,7 @@ function HybridPreview({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Hybrid Workspace</p>
-              <h2 className="text-lg font-semibold text-slate-900">ALTUM CRM Operacional</h2>
+              <h2 className="text-lg font-semibold text-slate-900">CYPRIAN CRM Operacional</h2>
             </div>
             <div className="flex items-center gap-2">
               <button

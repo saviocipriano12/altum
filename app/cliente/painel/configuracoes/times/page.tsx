@@ -119,7 +119,7 @@ const CAPABILITY_OPTIONS = [
   { id: "edit_leads", label: "Editar clientes e oportunidades" },
   { id: "manage_pipeline", label: "Gerenciar o funil" },
   { id: "manage_commercial", label: "Gerenciar propostas e vendas" },
-  { id: "manage_ai", label: "Configurar o Assistente Altum" },
+  { id: "manage_ai", label: "Configurar o Assistente Cyprian" },
   { id: "manage_automations", label: "Gerenciar automações" },
   { id: "manage_channels", label: "Gerenciar canais da empresa" },
   { id: "manage_personal_channel", label: "Conectar o próprio WhatsApp" },

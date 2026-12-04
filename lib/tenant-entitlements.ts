@@ -61,7 +61,7 @@ export const TENANT_MODULE_CATALOG: readonly TenantModuleDefinition[] = [
     id: "ai",
     label: "Assistente com IA",
     shortLabel: "IA",
-    description: "Assistente Altum, respostas, análises, voz e contexto do negócio.",
+    description: "Assistente Cyprian, respostas, análises, voz e contexto do negócio.",
     category: "intelligence",
     dependencies: [],
   },

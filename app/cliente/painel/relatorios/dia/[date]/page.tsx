@@ -212,7 +212,7 @@ export default function ClienteDailyReportPage({ params }: { params: Promise<{ d
           <PanelCard tone="brand" className="p-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
-                <CardTitle title="Leitura da Altum" subtitle={report.summaryText} />
+                <CardTitle title="Leitura da Cyprian" subtitle={report.summaryText} />
                 <div className="mt-4 flex flex-wrap gap-2">
                   <StateBadge label={report.sendStatus === "sent" ? "enviado" : report.sendStatus === "failed" ? "falhou" : "nao enviado"} tone={statusTone} />
                   {report.ownerName ? <StateBadge label={report.ownerName} tone="info" /> : null}

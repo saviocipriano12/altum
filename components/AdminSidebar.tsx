@@ -50,7 +50,7 @@ export default function AdminSidebar({ collapsed, setCollapsed, mobileOpen, setM
   function menu(mobile: boolean) {
     const compact = collapsed && !mobile;
     return <><div className="flex h-16 shrink-0 items-center justify-between px-5">
-      <Link href={isAdmin ? "/admin/operacao" : "/admin/dashboard"} onClick={() => setMobileOpen(false)} aria-label="Altum — início" className="flex items-center gap-2.5">
+      <Link href={isAdmin ? "/admin/operacao" : "/admin/dashboard"} onClick={() => setMobileOpen(false)} aria-label="Cyprian — início" className="flex items-center gap-2.5">
         <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">A</span>
         {!compact && <span className="text-lg font-semibold tracking-tight text-slate-950">altum<span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 align-middle text-[10px] font-medium tracking-normal text-slate-500">admin</span></span>}
       </Link>

@@ -212,7 +212,7 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
       <ChevronDown className="h-5 w-5 shrink-0 transition group-open:rotate-180" />
     </summary>
     <div className="mt-3 border-t border-amber-300/30 pt-3">
-      <div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs text-slate-600 dark:text-slate-300">A Altum não continua sozinha quando falta prova ou autorização.</p>
+      <div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs text-slate-600 dark:text-slate-300">A Cyprian não continua sozinha quando falta prova ou autorização.</p>
         <button type="button" onClick={() => void load()} disabled={loading}
           className="inline-flex items-center gap-2 rounded-xl border border-amber-300/50 bg-white/70 px-3 py-2 text-xs font-bold disabled:opacity-50 dark:bg-slate-950/30">
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />Atualizar</button></div>
@@ -265,7 +265,7 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
           </div>
         </div> : reviewing === item.itemId ? <div className="mt-3 rounded-xl bg-slate-100/80 p-3 dark:bg-white/5">
           {item.kind === "fulfillment" ? <p className="mb-3 rounded-xl bg-blue-500/10 px-3 py-2 text-xs leading-5 text-blue-800 dark:text-blue-200">
-            Ao confirmar, a Altum registra esta etapa e prepara um aviso vinculado exatamente ao registro salvo.
+            Ao confirmar, a Cyprian registra esta etapa e prepara um aviso vinculado exatamente ao registro salvo.
             Propostas continuam como rascunho até o envio final pela equipe.
           </p> : null}
           {item.kind === "fulfillment" && item.fulfillmentKind === "appointment" ? <div className="mb-3 grid gap-2 sm:grid-cols-2">

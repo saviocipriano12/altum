@@ -222,7 +222,7 @@ export default function PipelinePage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-wide">Pipeline Comercial</h1>
           <p className="text-sm text-slate-500">
-            Visual completo das oportunidades da ALTUM, do primeiro contato ao fechamento.
+            Visual completo das oportunidades da CYPRIAN, do primeiro contato ao fechamento.
           </p>
         </div>
 

@@ -173,11 +173,11 @@ export function DiagnosticWizard() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs uppercase tracking-[0.28em] text-[#292a2d]">
-              Quiz estrategico Altum
+              Quiz estrategico Cyprian
             </p>
             <h2 className="mt-3 text-2xl font-semibold text-[#292a2d] md:text-3xl">
               Um diagnóstico rápido para entender sua operação e indicar o
-              melhor ponto de entrada na Altum.
+              melhor ponto de entrada na Cyprian.
             </h2>
           </div>
           <div className="rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-600">
@@ -235,12 +235,12 @@ export function DiagnosticWizard() {
 
         <aside className="border-t border-slate-200 bg-slate-50 px-6 py-6 lg:border-l lg:border-t-0">
           <p className="text-xs uppercase tracking-[0.22em] text-[#292a2d]">
-            Como isso entra na Altum
+            Como isso entra na Cyprian
           </p>
           <div className="mt-5 space-y-4">
             <SideCard
               title="Lead com contexto"
-              description="Nome, empresa, segmento, cargo, prazo e verba entram juntos no CRM da Altum."
+              description="Nome, empresa, segmento, cargo, prazo e verba entram juntos no CRM da Cyprian."
             />
             <SideCard
               title="Rota sugerida"
@@ -262,7 +262,7 @@ export function DiagnosticWizard() {
               Logica comercial
             </div>
             <p className="mt-4 text-sm leading-7 text-slate-600">
-              O cliente responde rapido. A Altum recebe o lead com contexto,
+              O cliente responde rapido. A Cyprian recebe o lead com contexto,
               rota sugerida e entrada da pagina ja registrada.
             </p>
           </div>
@@ -301,7 +301,7 @@ function StepRenderer({
       <StepLayout
         eyebrow="Etapa 1"
         title="Vamos comecar pelo basico para te atender do jeito certo."
-        description="Nada burocratico. Em poucos minutos a Altum ja entende quem esta do outro lado."
+        description="Nada burocratico. Em poucos minutos a Cyprian ja entende quem esta do outro lado."
         onBack={onBack}
         onNext={onNext}
         canContinue={canContinue}
@@ -332,7 +332,7 @@ function StepRenderer({
       <StepLayout
         eyebrow="Etapa 2"
         title="Agora me passa os melhores canais para seguirmos essa conversa."
-        description="Esses dados entram no CRM da Altum junto com o quiz, para o comercial nao precisar voltar ao zero."
+        description="Esses dados entram no CRM da Cyprian junto com o quiz, para o comercial nao precisar voltar ao zero."
         onBack={onBack}
         onNext={onNext}
         canContinue={canContinue}
@@ -370,7 +370,7 @@ function StepRenderer({
     return (
       <StepLayout
         eyebrow="Etapa 3"
-        title="Isso ajuda a Altum a entender o nivel da estrutura que faz sentido para voce."
+        title="Isso ajuda a Cyprian a entender o nivel da estrutura que faz sentido para voce."
         description="Aqui entram duas respostas rapidas. A ideia e ajustar a conversa para o seu momento real."
         onBack={onBack}
         onNext={onNext}
@@ -603,7 +603,7 @@ function ReviewStep({
       <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="rounded-[26px] border border-slate-200 bg-white p-5">
           <p className="text-xs uppercase tracking-[0.18em] text-[#292a2d]">
-            Resumo enviado para a Altum
+            Resumo enviado para a Cyprian
           </p>
           <div className="mt-5 grid gap-3 md:grid-cols-2">
             <SummaryItem label="Contato" value={contact.nome} />
@@ -628,7 +628,7 @@ function ReviewStep({
             Antes de enviar
           </p>
           <p className="mt-4 text-sm leading-7 text-slate-600">
-            Seu lead vai entrar na base da Altum com contexto, rota sugerida e
+            Seu lead vai entrar na base da Cyprian com contexto, rota sugerida e
             dados suficientes para o comercial agir sem retrabalho.
           </p>
           <p className="mt-4 text-xs leading-6 text-slate-600">{summary}</p>
@@ -681,7 +681,7 @@ function SuccessState({
     <div>
       <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-4 py-2 text-sm font-semibold text-emerald-200">
         <CheckCircle2 className="h-4 w-4" />
-        Lead salvo no CRM da Altum
+        Lead salvo no CRM da Cyprian
       </div>
 
       <h3 className="mt-5 text-3xl font-semibold text-[#292a2d] md:text-4xl">

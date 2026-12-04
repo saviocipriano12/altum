@@ -664,7 +664,7 @@ export default function ClientePortalAdminPage() {
             className="inline-flex items-center gap-2 rounded-xl border border-blue-400/20 bg-blue-500/10 px-3 py-2 text-sm font-medium text-blue-700 transition hover:bg-blue-500/20"
           >
             <Rocket className="h-4 w-4" />
-            Abrir painel como ALTUM
+            Abrir painel como CYPRIAN
           </Link>
         ) : null}
       </div>
@@ -989,7 +989,7 @@ export default function ClientePortalAdminPage() {
                     Leituras do tenant
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
-                    Resumo operacional para a ALTUM saber se o cliente esta pronto para operar no dia 1.
+                    Resumo operacional para a CYPRIAN saber se o cliente esta pronto para operar no dia 1.
                   </p>
                 </div>
                 {readinessInsights.length === 0 ? (
@@ -1047,7 +1047,7 @@ export default function ClientePortalAdminPage() {
             </h2>
 
             <p className="text-sm text-slate-500">
-              O primeiro convite sai como <span className="font-medium text-slate-900">client_admin</span>, para o cliente conseguir editar empresa, canais, operacao e usuarios sem depender da ALTUM.
+              O primeiro convite sai como <span className="font-medium text-slate-900">client_admin</span>, para o cliente conseguir editar empresa, canais, operacao e usuarios sem depender da CYPRIAN.
             </p>
 
             {!tenantSummary ? (
@@ -1121,7 +1121,7 @@ export default function ClientePortalAdminPage() {
             </h2>
 
             <p className="text-sm text-slate-500">
-              Aqui o admin define como a plataforma entra na conta do cliente: assinatura propria, acesso incluso pela agencia ou liberacao manual com total governanca da Altum.
+              Aqui o admin define como a plataforma entra na conta do cliente: assinatura propria, acesso incluso pela agencia ou liberacao manual com total governanca da Cyprian.
             </p>
 
             {billingNotice ? (

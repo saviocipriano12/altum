@@ -26,7 +26,7 @@ export default async function BlogPage() {
           { name: "Início", href: "/" },
           { name: "Guias e conteúdos", href: "/blog" },
         ]}
-        eyebrow="Conteúdos Altum"
+        eyebrow="Conteúdos Cyprian"
         title={
           <>
             Ideias que conectam.
@@ -41,7 +41,7 @@ export default async function BlogPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={toJsonLdScript(
           buildItemListSchema({
-            name: "Conteúdos Altum",
+            name: "Conteúdos Cyprian",
             description:
               "Artigos sobre atendimento, vendas e inteligência artificial.",
             url: `${SITE_URL}/blog`,

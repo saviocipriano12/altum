@@ -10,16 +10,16 @@ import { buildMarketingMetadata, SITE_URL } from "@/lib/public-site";
 import { toJsonLdScript } from "@/lib/schema";
 import styles from "@/components/public/public-site.module.css";
 export const metadata: Metadata = buildMarketingMetadata({
-  title: "Sobre a Altum",
+  title: "Sobre a Cyprian",
   description:
-    "Conheça a Altum, plataforma de operação comercial com IA que conecta atendimento, clientes, oportunidades e próximas ações.",
+    "Conheça a Cyprian, plataforma de operação comercial com IA que conecta atendimento, clientes, oportunidades e próximas ações.",
   path: "/sobre",
 });
 export default function SobrePage() {
   return (
     <SiteShell>
       <PublicHero
-        eyebrow="Sobre a Altum"
+        eyebrow="Sobre a Cyprian"
         title={
           <>
             Boas conversas abrem portas.
@@ -27,7 +27,7 @@ export default function SobrePage() {
             Uma boa operação mantém abertas.
           </>
         }
-        description="A Altum conecta atendimento, vendas e inteligência para o contexto continuar acompanhando cada oportunidade."
+        description="A Cyprian conecta atendimento, vendas e inteligência para o contexto continuar acompanhando cada oportunidade."
       />
       <section className={styles.section}>
         <div className={`${styles.container} ${styles.aboutIntro}`}>
@@ -37,12 +37,12 @@ export default function SobrePage() {
             </span>
           </div>
           <div data-reveal>
-            <p className={styles.eyebrow}>Por que a Altum existe</p>
+            <p className={styles.eyebrow}>Por que a Cyprian existe</p>
             <h2>Para a venda continuar depois da primeira mensagem.</h2>
             <p>
               Quando uma informação fica no WhatsApp, outra na planilha e outra
               com o vendedor, acompanhar o cliente vira um esforço extra. A
-              Altum aproxima essas partes em uma operação comercial com IA.
+              Cyprian aproxima essas partes em uma operação comercial com IA.
             </p>
             <p>
               Conversas, clientes, oportunidades e próxima ação compartilham
@@ -93,7 +93,7 @@ export default function SobrePage() {
         </div>
       </section>
       <PublicCta
-        title="Conheça a Altum no seu contexto."
+        title="Conheça a Cyprian no seu contexto."
         description="Conte como sua empresa atende e vende. Vamos mostrar onde a plataforma pode ajudar."
       />
       <script
@@ -102,11 +102,11 @@ export default function SobrePage() {
           "@context": "https://schema.org",
           "@type": "AboutPage",
           url: `${SITE_URL}/sobre`,
-          name: "Sobre a Altum",
+          name: "Sobre a Cyprian",
           about: {
             "@type": "Organization",
             "@id": `${SITE_URL}/#organization`,
-            name: "ALTUM",
+            name: "CYPRIAN",
             url: SITE_URL,
           },
         })}

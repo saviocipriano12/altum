@@ -173,7 +173,7 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
   {
     id: "assistente",
     href: "/cliente/painel/ia",
-    label: "Assistente Altum",
+    label: "Assistente Cyprian",
     shortLabel: "IA",
     icon: Bot,
     group: "intelligence",
@@ -199,7 +199,7 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
       },
       {
         href: "/cliente/painel/perguntar-altum",
-        label: "Perguntar à Altum",
+        label: "Perguntar à Cyprian",
         capability: "manage_ai",
       },
     ],

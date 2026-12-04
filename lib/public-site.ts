@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { PUBLIC_PLATFORM_PLANS } from "@/lib/public-platform-plans";
 
 export const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || "https://altumia.com.br"
+  process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company"
 )
   .trim()
   .replace(/\/+$/, "");
@@ -38,10 +38,10 @@ export function buildMarketingMetadata(input: {
       canonical: url,
     },
     openGraph: {
-      siteName: "Altum",
+      siteName: "Cyprian",
       locale: "pt_BR",
       type: "website",
-      title: `${input.title} | ALTUM`,
+      title: `${input.title} | CYPRIAN`,
       description: input.description,
       url,
       images: [
@@ -49,13 +49,13 @@ export function buildMarketingMetadata(input: {
           url: "/images/altum-social-card.png",
           width: 1200,
           height: 630,
-          alt: "ALTUM",
+          alt: "CYPRIAN",
         },
       ],
     },
     twitter: {
       card: "summary_large_image",
-      title: `${input.title} | ALTUM`,
+      title: `${input.title} | CYPRIAN`,
       description: input.description,
       images: ["/images/altum-social-card.png"],
     },
@@ -87,7 +87,7 @@ export const heroMetrics = [
 
 export const publicPathways = [
   {
-    title: "Altum Plataforma",
+    title: "Cyprian Plataforma",
     href: "/plataforma",
     eyebrow: "SaaS",
     description:
@@ -99,7 +99,7 @@ export const publicPathways = [
     ],
   },
   {
-    title: "Altum Agencia",
+    title: "Cyprian Agencia",
     href: "/agencia",
     eyebrow: "Execucao",
     description:
@@ -151,7 +151,7 @@ export const platformModules = [
       "Indicadores de operacao e receita com linguagem de negocio e decisao.",
   },
   {
-    title: "Assistente Altum",
+    title: "Assistente Cyprian",
     description:
       "IA para responder, sugerir proximos passos, organizar contexto e apoiar o time.",
   },
@@ -238,9 +238,9 @@ export const pricingPolicies = [
 
 export const faqItems = [
   {
-    question: "O que e a Altum?",
+    question: "O que e a Cyprian?",
     answer:
-      "A Altum e uma plataforma de operacao comercial com IA. Ela conecta conversas, clientes, oportunidades, agenda, campanhas e inteligencia aplicada no mesmo fluxo.",
+      "A Cyprian e uma plataforma de operacao comercial com IA. Ela conecta conversas, clientes, oportunidades, agenda, campanhas e inteligencia aplicada no mesmo fluxo.",
   },
   {
     question: "Posso contratar so a plataforma?",
@@ -263,7 +263,7 @@ export const faqItems = [
       "A mensalidade cobre a plataforma dentro dos limites do plano. Implantacao, adicionais contratados e tarifas oficiais de provedores como Meta e WhatsApp aparecem separadamente e sempre antes da confirmacao.",
   },
   {
-    question: "A Altum substitui meu WhatsApp e minhas planilhas?",
+    question: "A Cyprian substitui meu WhatsApp e minhas planilhas?",
     answer:
       "Ela conecta o atendimento ao CRM, ao funil e a agenda para que a operacao deixe de depender de conversas e controles espalhados.",
   },

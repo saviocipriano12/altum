@@ -37,7 +37,7 @@ type Message = {
 const INTRO_MESSAGE: Message = {
   id: "intro",
   role: "assistant",
-  title: "Perguntar a Altum",
+  title: "Perguntar a Cyprian",
   text: "Pergunte sobre tráfego, conversas, clientes, campanhas, agenda, vendas, retenção e IA. Eu leio os dados da conta e devolvo uma resposta prática para decidir o próximo passo.",
   sources: [{ collection: "leads" }, { collection: "chats" }, { collection: "kb_docs" }, { collection: "ai_logs" }],
 };
@@ -186,14 +186,14 @@ export default function PerguntarAltumPage() {
         }),
       });
       const payload = (await res.json()) as InsightResponse;
-      if (!res.ok) throw new Error(payload.error || "Falha ao perguntar para a Altum.");
+      if (!res.ok) throw new Error(payload.error || "Falha ao perguntar para a Cyprian.");
 
       setMessages((current) => [
         ...current,
         {
           id: `assistant_${Date.now()}`,
           role: "assistant",
-          title: payload.title || "Resposta da Altum",
+          title: payload.title || "Resposta da Cyprian",
           text: payload.answer || "Nao encontrei uma resposta clara com os dados atuais.",
           sources: payload.sources || [],
           metrics: payload.metrics || {},
@@ -205,7 +205,7 @@ export default function PerguntarAltumPage() {
         },
       ]);
     } catch (askError) {
-      setError(askError instanceof Error ? askError.message : "Falha ao perguntar para a Altum.");
+      setError(askError instanceof Error ? askError.message : "Falha ao perguntar para a Cyprian.");
     } finally {
       setLoading(false);
     }
@@ -228,14 +228,14 @@ export default function PerguntarAltumPage() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-3xl">
             <div className="flex flex-wrap gap-2">
-              <StateBadge label="Perguntar a Altum" tone="ai" />
+              <StateBadge label="Perguntar a Cyprian" tone="ai" />
               <StateBadge label="trafego, venda e retencao" tone="info" />
             </div>
             <h1 className="mt-4 text-2xl font-black leading-tight tracking-normal text-[var(--cliente-card-text)] md:text-3xl">
               Converse com a operacao e saia com uma acao.
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">
-              Use a Altum para entender prioridades, gargalos, campanhas, clientes parados e oportunidades que merecem atencao agora.
+              Use a Cyprian para entender prioridades, gargalos, campanhas, clientes parados e oportunidades que merecem atencao agora.
             </p>
           </div>
           <Link
@@ -281,7 +281,7 @@ export default function PerguntarAltumPage() {
                   <Bot className="h-5 w-5" />
                 </span>
                 <div>
-                  <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Altum</p>
+                  <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Cyprian</p>
                   <p className="text-sm text-[var(--cliente-card-text-muted)]">Analista comercial da sua operacao</p>
                 </div>
               </div>

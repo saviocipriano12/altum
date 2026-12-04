@@ -431,7 +431,7 @@ export default function PreviewV2Page() {
           <section className="grid gap-3 xl:grid-cols-[76px_minmax(0,1fr)]">
             <Glass className="sticky top-3 hidden h-[calc(100vh-1.5rem)] flex-col p-2 xl:flex">
               <div className="mb-2 rounded-xl border border-[color:var(--nx-border)] bg-[color:var(--nx-surface-2)] px-2 py-2 text-center">
-                <p className="text-[10px] font-semibold tracking-[0.2em] text-[color:var(--nx-text-soft)]">ALTUM</p>
+                <p className="text-[10px] font-semibold tracking-[0.2em] text-[color:var(--nx-text-soft)]">CYPRIAN</p>
               </div>
 
               <div className="space-y-1.5 overflow-y-auto">
@@ -493,7 +493,7 @@ export default function PreviewV2Page() {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-[260px] flex-1">
                     <p className="text-[11px] uppercase tracking-[0.18em] text-[color:var(--nx-text-muted)]">
-                      ALTUM NEXUS / MODO LIMPO
+                      CYPRIAN NEXUS / MODO LIMPO
                     </p>
                     <h1 className="mt-2 text-2xl font-semibold leading-tight lg:text-[2rem]">
                       Menos informacao na tela, mais clareza para decidir

@@ -1,6 +1,7 @@
 import "server-only";
 import { Resend } from "resend";
 import { FieldValue } from "firebase-admin/firestore";
+import { getSiteUrl } from "@/lib/schema";
 import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 
 export async function deliverSubscriptionReceipts(tenantId?: string) {
@@ -15,7 +16,7 @@ export async function deliverSubscriptionReceipts(tenantId?: string) {
       const user = await adminAuth.getUser(String(operation.actorId));
       if (!user.email) { await doc.ref.set({ emailStatus: "no_email" }, { merge: true }); continue; }
       const result = operation.result || {};
-      const text = `Recebemos o cancelamento da sua assinatura Altum.\nProtocolo: ${String(result.protocol || "")}\n${result.action === "refund_pending" ? "O estorno foi solicitado e depende da confirmacao do Asaas." : result.accessEndsAt ? `Seu periodo pago termina em ${String(result.accessEndsAt)}.` : "Seu acesso operacional foi encerrado."}\nA recorrencia foi encerrada no Asaas.\nConsulte sua assinatura em https://altumia.com.br/cliente/assinatura\nDuvidas: suporte.altum@gmail.com`;
+      const text = `Recebemos o cancelamento da sua assinatura Cyprian.\nProtocolo: ${String(result.protocol || "")}\n${result.action === "refund_pending" ? "O estorno foi solicitado e depende da confirmacao do Asaas." : result.accessEndsAt ? `Seu periodo pago termina em ${String(result.accessEndsAt)}.` : "Seu acesso operacional foi encerrado."}\nA recorrencia foi encerrada no Asaas.\nConsulte sua assinatura em ${getSiteUrl()}/cliente/assinatura\nDuvidas: suporte.altum@gmail.com`;
       // Resend guarantees idempotency for 24h; stop after that if a previous
       // attempt is ambiguous rather than silently sending a second receipt.
       const started = Number(operation.emailAttemptedAt || 0);
@@ -24,7 +25,7 @@ export async function deliverSubscriptionReceipts(tenantId?: string) {
       }
       if (!started) await doc.ref.set({ emailAttemptedAt: Date.now() }, { merge: true });
       const response = await resend.emails.send({ from: process.env.AUTH_EMAIL_FROM || "Altum <conta@altumia.com.br>",
-        to: user.email, replyTo: "suporte.altum@gmail.com", subject: "Cancelamento da assinatura Altum", text },
+        to: user.email, replyTo: "suporte.altum@gmail.com", subject: "Cancelamento da assinatura Cyprian", text },
         { idempotencyKey: `altum-billing-${doc.id}` });
       if (response.error) throw new Error("email_provider_failure");
       await doc.ref.set({ emailStatus: "sent", emailSentAt: FieldValue.serverTimestamp() }, { merge: true });

@@ -294,7 +294,7 @@ export default function PlaybookComercialPage() {
             <p className="text-xs uppercase tracking-wide text-blue-700">Preset por vertical</p>
             <h2 className="mt-1 text-sm font-semibold text-slate-900">Playbook base por tipo de negocio</h2>
             <p className="mt-2 max-w-3xl text-sm text-slate-700">
-              Use esse bloco para acelerar provisionamento da ALTUM. O preset injeta ofertas e scripts alinhados ao modo operacional do cliente.
+              Use esse bloco para acelerar provisionamento da CYPRIAN. O preset injeta ofertas e scripts alinhados ao modo operacional do cliente.
             </p>
           </div>
 

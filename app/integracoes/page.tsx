@@ -23,7 +23,7 @@ import styles from "@/components/public/public-site.module.css";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Integrações",
   description:
-    "Conecte WhatsApp, Instagram, mídia e e-commerce à operação comercial Altum. Conheça integrações e condições de disponibilidade.",
+    "Conecte WhatsApp, Instagram, mídia e e-commerce à operação comercial Cyprian. Conheça integrações e condições de disponibilidade.",
   path: "/integracoes",
 });
 const integrations = [
@@ -106,15 +106,15 @@ const faq = [
     "A implementação contempla autenticação, recebimento de atualizações e sincronização de dados de comércio, quando a loja e as permissões necessárias estão configuradas.",
   ],
   [
-    "A Altum integra com Google Calendar?",
-    "A Altum possui agenda interna. A integração completa com Google Calendar depende da disponibilidade e configuração do ambiente; não é uma conexão geral garantida.",
+    "A Cyprian integra com Google Calendar?",
+    "A Cyprian possui agenda interna. A integração completa com Google Calendar depende da disponibilidade e configuração do ambiente; não é uma conexão geral garantida.",
   ],
 ] as const;
 export default function IntegracoesPage() {
   return (
     <SiteShell>
       <PublicHero
-        eyebrow="Integrações Altum"
+        eyebrow="Integrações Cyprian"
         title={
           <>
             Suas ferramentas conectadas.

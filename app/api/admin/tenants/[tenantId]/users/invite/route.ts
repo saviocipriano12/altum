@@ -180,7 +180,7 @@ export async function POST(
 
     await batch.commit();
 
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://altum.ag";
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company";
     const inviteLink = await adminAuth.generatePasswordResetLink(email, {
       url: `${siteUrl}/cliente/login`,
     });

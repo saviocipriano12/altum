@@ -162,7 +162,7 @@ export default function PreviewV3Page() {
         <Panel className="p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-[11px] uppercase tracking-[0.18em] text-[color:var(--text-soft)]">ALTUM / OPTION D</p>
+              <p className="text-[11px] uppercase tracking-[0.18em] text-[color:var(--text-soft)]">CYPRIAN / OPTION D</p>
               <h1 className="mt-1 text-2xl font-semibold">Flowline Workspace</h1>
               <p className="mt-1 text-sm text-[color:var(--text-soft)]">Conceito totalmente novo: estrutura tradicional, limpa e objetiva.</p>
             </div>

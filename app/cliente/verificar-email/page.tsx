@@ -173,7 +173,7 @@ export default function VerificarEmailPage() {
 
           <ol className="mt-6 space-y-3 text-sm text-slate-600">
             {[
-              "Abra o e-mail enviado pela Altum.",
+              "Abra o e-mail enviado pela Cyprian.",
               "Clique em Verificar meu e-mail.",
               "Volte para esta pagina; o acesso sera liberado automaticamente.",
             ].map((step, index) => (
@@ -197,7 +197,7 @@ export default function VerificarEmailPage() {
 
           <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4">
             <p className="flex items-center gap-2 text-xs font-black text-slate-800"><Check className="h-4 w-4 text-emerald-600" /> Nao encontrou?</p>
-            <p className="mt-2 text-xs leading-5 text-slate-500">Pesquise por “Altum”, confira Spam, Lixo eletronico e a aba Promocoes. O link pode levar alguns minutos para chegar.</p>
+            <p className="mt-2 text-xs leading-5 text-slate-500">Pesquise por “Cyprian”, confira Spam, Lixo eletronico e a aba Promocoes. O link pode levar alguns minutos para chegar.</p>
           </div>
 
           <button onClick={() => void handleUseAnotherAccount()} className="mt-5 flex w-full items-center justify-center gap-2 text-xs font-semibold text-slate-500 hover:text-slate-900">

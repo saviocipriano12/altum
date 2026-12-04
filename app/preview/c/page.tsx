@@ -61,7 +61,7 @@ export default function PreviewC() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-[11px] uppercase tracking-[0.2em] text-[color:var(--text-soft)]">Modelo C</p>
-              <h1 className="mt-1 text-2xl font-semibold">Hibrido ALTUM</h1>
+              <h1 className="mt-1 text-2xl font-semibold">Hibrido CYPRIAN</h1>
               <p className="mt-1 text-sm text-[color:var(--text-soft)]">Visual moderno com estrutura operacional tradicional e simples.</p>
             </div>
 

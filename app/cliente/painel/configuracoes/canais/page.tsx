@@ -973,7 +973,7 @@ export default function ClienteCanaisPage() {
             else resolve();
           };
           const timeout = window.setTimeout(
-            () => finish(new Error("A Meta não carregou no navegador. Libere pop-ups e desative bloqueadores de anúncios para altumia.com.br.")),
+            () => finish(new Error("A Meta não carregou no navegador. Libere pop-ups e desative bloqueadores de anúncios para este site.")),
             12000
           );
           const existing = document.getElementById("meta-jssdk") as HTMLScriptElement | null;
@@ -1009,7 +1009,7 @@ export default function ClienteCanaisPage() {
         if (!payload || payload.type !== "WA_EMBEDDED_SIGNUP") return;
         if (payload.event === "ERROR") {
           const metaError = String((payload.data as { error_message?: unknown } | undefined)?.error_message || "").trim();
-          setError(metaError || "A Meta ainda não liberou a Altum para conectar números de outras empresas. Nossa habilitação como provedor está em análise.");
+          setError(metaError || "A Meta ainda não liberou a Cyprian para conectar números de outras empresas. Nossa habilitação como provedor está em análise.");
           finishLogin();
           return;
         }
@@ -1027,7 +1027,7 @@ export default function ClienteCanaisPage() {
       window.addEventListener("message", receiveSelection);
 
       const loginTimeout = window.setTimeout(() => {
-        setError("A janela da Meta não respondeu. Libere pop-ups para altumia.com.br e tente novamente.");
+        setError("A janela da Meta não respondeu. Libere pop-ups para este site e tente novamente.");
         finishLogin();
       }, 60000);
 
@@ -1113,12 +1113,12 @@ export default function ClienteCanaisPage() {
   async function deleteSelectedChannel() {
     if (!tenant?.tenantId || !selectedChannel?.id || !canManage) return;
     if (selectedChannel.source === "agency_env") {
-      setError("Este numero virtual da Altum nao pode ser excluido por aqui.");
+      setError("Este numero virtual da Cyprian nao pode ser excluido por aqui.");
       return;
     }
 
     const label = selectedChannel.displayName || selectedDefinition.label || "canal";
-    const confirmed = window.confirm(`Excluir ${label}? Essa acao remove o canal da Altum e nao pode ser desfeita.`);
+    const confirmed = window.confirm(`Excluir ${label}? Essa acao remove o canal da Cyprian e nao pode ser desfeita.`);
     if (!confirmed) return;
 
     setDeletingChannel(true);
@@ -1422,7 +1422,7 @@ export default function ClienteCanaisPage() {
       ) : null}
 
       <div className="rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-900">
-        Conecte os canais que movem sua operação. A Altum mostra o que está pronto para atender e deixa ajustes técnicos somente no avançado.
+        Conecte os canais que movem sua operação. A Cyprian mostra o que está pronto para atender e deixa ajustes técnicos somente no avançado.
       </div>
 
       <section className="space-y-3">
@@ -1505,7 +1505,7 @@ export default function ClienteCanaisPage() {
       <section className="space-y-5">
         <PanelCard className="settings-channels-catalog p-5 md:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <CardTitle title="Escolha o que deseja conectar" subtitle="Cada integracao passa a funcionar em toda a operacao da Altum." />
+            <CardTitle title="Escolha o que deseja conectar" subtitle="Cada integracao passa a funcionar em toda a operacao da Cyprian." />
             <div className="settings-channels-summary inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold">
               <CheckCircle2 className="h-3.5 w-3.5" />
               {configuredCount} {configuredCount === 1 ? "conectado" : "conectados"}
@@ -1716,7 +1716,7 @@ export default function ClienteCanaisPage() {
                       <BrandIcon id="meta" size="md" />
                       <div>
                         <p className="font-bold">Conexão oficial pela Meta</p>
-                        <p className="mt-1 max-w-xl text-sm leading-6 text-[var(--cliente-card-text-soft)]">O administrador entra na Meta, escolhe a conta do WhatsApp Business e confirma o número. IDs, tokens e webhooks são configurados pela Altum.</p>
+                        <p className="mt-1 max-w-xl text-sm leading-6 text-[var(--cliente-card-text-soft)]">O administrador entra na Meta, escolhe a conta do WhatsApp Business e confirma o número. IDs, tokens e webhooks são configurados pela Cyprian.</p>
                       </div>
                     </div>
                     <StateBadge label="Login seguro" tone="info" />
@@ -1748,7 +1748,7 @@ export default function ClienteCanaisPage() {
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-sm font-bold text-[var(--cliente-card-text)]">Configuração manual avançada</p>
-                        <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">Use apenas se o suporte Altum tiver fornecido os dados. Eles não são necessários na conexão por login.</p>
+                        <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">Use apenas se o suporte Cyprian tiver fornecido os dados. Eles não são necessários na conexão por login.</p>
                       </div>
                       <button type="button" onClick={() => setShowManualWhatsAppSetup(false)} className="text-xs font-semibold text-[var(--cliente-primary)]">Voltar ao login</button>
                     </div>
@@ -1810,7 +1810,7 @@ export default function ClienteCanaisPage() {
                 </div>
               ) : whatsAppForm.provider === "evolution" && managedEvolutionConfigured ? (
                 <div className="rounded-2xl border border-emerald-300/20 bg-emerald-500/10 p-3 text-sm text-emerald-50/85">
-                  Conexao por QR gerenciada pela Altum. Salve o canal e escaneie o codigo com seu WhatsApp.
+                  Conexao por QR gerenciada pela Cyprian. Salve o canal e escaneie o codigo com seu WhatsApp.
                 </div>
               ) : (
                 <Field
@@ -1826,7 +1826,7 @@ export default function ClienteCanaisPage() {
                 <div className="grid gap-3 md:grid-cols-2">
                   <Field label="Identificacao deste numero" value={whatsAppForm.sessionId} onChange={(value) => setWhatsAppForm((current) => ({ ...current, sessionId: value }))} placeholder="whatsapp-savio" disabled={!canManage} />
                   <div className="rounded-2xl border border-emerald-300/20 bg-emerald-500/10 p-3 text-xs leading-5 text-emerald-50/80">
-                    Depois de salvar, clique em Gerar QR. A Altum cria a instancia, configura os eventos e acompanha a conexao automaticamente.
+                    Depois de salvar, clique em Gerar QR. A Cyprian cria a instancia, configura os eventos e acompanha a conexao automaticamente.
                   </div>
                 </div>
               ) : whatsAppForm.provider !== "meta_whatsapp" ? (
@@ -1845,13 +1845,13 @@ export default function ClienteCanaisPage() {
               ) : null}
               {whatsAppForm.provider === "meta_whatsapp" ? (
                 <div className="rounded-2xl border border-blue-100 bg-blue-50 p-3 text-xs leading-5 text-blue-900">
-                  A Altum protege e configura automaticamente o token de verificação e o segredo do aplicativo. Nunca envie esses dados ao cliente.
+                  A Cyprian protege e configura automaticamente o token de verificação e o segredo do aplicativo. Nunca envie esses dados ao cliente.
                 </div>
               ) : (
                 <div className="rounded-2xl border border-emerald-300/20 bg-emerald-500/10 p-3 text-xs leading-5 text-emerald-50/80">
                   {whatsAppForm.provider === "evolution"
                     ? "Mensagens, midias, audios, respostas da IA e atendimento humano usarao esta mesma conexao."
-                    : "A conexao externa precisa aceitar envio de mensagens pela Altum para manter Conversas e Assistente no mesmo fluxo."}
+                    : "A conexao externa precisa aceitar envio de mensagens pela Cyprian para manter Conversas e Assistente no mesmo fluxo."}
                 </div>
               )}
 
@@ -1861,7 +1861,7 @@ export default function ClienteCanaisPage() {
                     <div>
                       <p className="text-sm font-semibold text-white">Sessao do WhatsApp</p>
                       <p className="mt-1 text-xs text-white/52">
-                        Monitore a conexao do numero e gere QR sem sair da Altum.
+                        Monitore a conexao do numero e gere QR sem sair da Cyprian.
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -2036,7 +2036,7 @@ export default function ClienteCanaisPage() {
               <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3">
                 <p className="text-[11px] uppercase tracking-[0.14em] text-white/45">Conexao gerenciada</p>
                 <p className="mt-2 text-xs text-white/62">
-                  A Altum cuida da conexao segura da plataforma. Quando conectar, campanhas, leads e conversoes passam a alimentar a operacao.
+                  A Cyprian cuida da conexao segura da plataforma. Quando conectar, campanhas, leads e conversoes passam a alimentar a operacao.
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {selectedDefinition.type === "google_ads" ? (
@@ -2147,12 +2147,12 @@ export default function ClienteCanaisPage() {
 
               {supportsMetaWebhook(selectedDefinition.type) ? (
                 <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3 text-xs text-white/58">
-                  Eventos da Meta serao recebidos pela Altum automaticamente quando a conexao estiver pronta.
+                  Eventos da Meta serao recebidos pela Cyprian automaticamente quando a conexao estiver pronta.
                 </div>
               ) : null}
               {selectedDefinition.type === "google_ads" ? (
                 <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3 text-xs text-white/58">
-                  A leitura de campanhas do Google Ads depende da conexao gerenciada da Altum estar ativa.
+                  A leitura de campanhas do Google Ads depende da conexao gerenciada da Cyprian estar ativa.
                 </div>
               ) : null}
 

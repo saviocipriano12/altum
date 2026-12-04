@@ -465,7 +465,7 @@ export default function AdvogadoGlobalPage() {
             <span>Labor • Civil • Corporate • Previdentiary</span>
           </div>
           <div>
-            <strong>ALTUM Demo</strong>
+            <strong>CYPRIAN Demo</strong>
             <span>Global-style legal landing page built for credibility and conversion.</span>
           </div>
         </div>

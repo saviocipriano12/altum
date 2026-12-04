@@ -18,7 +18,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Sistema de CRM com IA para Vendas e WhatsApp",
   description:
-    "Sistema de CRM para organizar leads, histórico, pipeline, tarefas, score, follow-up e próximas ações com IA e contexto comercial na ALTUM.",
+    "Sistema de CRM para organizar leads, histórico, pipeline, tarefas, score, follow-up e próximas ações com IA e contexto comercial na CYPRIAN.",
   path: "/crm",
 });
 
@@ -130,7 +130,7 @@ export default function CrmPage() {
           <div className="overflow-hidden rounded-[1.6rem] border border-slate-200 bg-[#f4f8fc] p-2.5 shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
             <Image
               src="/images/platform/marketing/platform-crm-pipeline.png"
-              alt="Sistema de CRM e pipeline de vendas da ALTUM"
+              alt="Sistema de CRM e pipeline de vendas da CYPRIAN"
               width={1586}
               height={992}
               priority
@@ -203,7 +203,7 @@ export default function CrmPage() {
               O lead não deveria recomeçar do zero a cada tela.
             </h2>
             <p className="mt-6 text-lg leading-8 text-slate-600">
-              Na ALTUM, atendimento, qualificação e gestão da oportunidade
+              Na CYPRIAN, atendimento, qualificação e gestão da oportunidade
               compartilham contexto. Isso transforma o CRM em parte ativa da
               venda, não apenas em uma base de cadastros.
             </p>
@@ -257,7 +257,7 @@ export default function CrmPage() {
           <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-white p-2.5 shadow-[0_20px_60px_rgba(20,20,20,0.08)]">
             <Image
               src="/images/platform/marketing/platform-conversations.png"
-              alt="Conversas conectadas ao contexto comercial na ALTUM"
+              alt="Conversas conectadas ao contexto comercial na CYPRIAN"
               width={1586}
               height={992}
               sizes="(min-width:1024px) 55vw, 96vw"

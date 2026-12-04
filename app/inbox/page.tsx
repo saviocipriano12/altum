@@ -18,7 +18,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Central de Atendimento Omnichannel para WhatsApp e Instagram",
   description:
-    "Central de atendimento omnichannel para WhatsApp, Instagram e equipe, conectada ao CRM, IA, responsáveis e histórico comercial na ALTUM.",
+    "Central de atendimento omnichannel para WhatsApp, Instagram e equipe, conectada ao CRM, IA, responsáveis e histórico comercial na CYPRIAN.",
   path: "/inbox",
 });
 
@@ -68,14 +68,14 @@ const faqs = [
       "Inbox unificada normalmente descreve a interface onde as conversas ficam reunidas. Uma central de atendimento vai além e organiza também responsáveis, filas, prioridade, histórico, integrações e continuidade do processo.",
   },
   {
-    question: "Quais canais podem entrar na central da ALTUM?",
+    question: "Quais canais podem entrar na central da CYPRIAN?",
     answer:
-      "Na implementação atual, a ALTUM possui conectores verificados para WhatsApp, Instagram e Facebook Messenger. A disponibilidade final depende da configuração e das credenciais de cada canal.",
+      "Na implementação atual, a CYPRIAN possui conectores verificados para WhatsApp, Instagram e Facebook Messenger. A disponibilidade final depende da configuração e das credenciais de cada canal.",
   },
   {
     question: "A central de atendimento pode ser integrada ao CRM?",
     answer:
-      "Sim. Na ALTUM, a conversa pode permanecer ligada ao lead e ao contexto comercial, permitindo continuidade para CRM, pipeline, tarefas, follow-up e outras ações do processo de vendas.",
+      "Sim. Na CYPRIAN, a conversa pode permanecer ligada ao lead e ao contexto comercial, permitindo continuidade para CRM, pipeline, tarefas, follow-up e outras ações do processo de vendas.",
   },
   {
     question: "IA pode participar do atendimento omnichannel?",
@@ -124,7 +124,7 @@ export default function InboxPage() {
           <div className="overflow-hidden rounded-[1.6rem] border border-slate-200 bg-[#f4f8fc] p-2.5 shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
             <Image
               src="/images/platform/marketing/platform-conversations.png"
-              alt="Central de atendimento omnichannel da ALTUM"
+              alt="Central de atendimento omnichannel da CYPRIAN"
               width={1586}
               height={992}
               priority
@@ -194,7 +194,7 @@ export default function InboxPage() {
               Responder rápido ajuda. Saber o que fazer depois vende mais.
             </h2>
             <p className="mt-6 text-lg leading-8 text-slate-600">
-              A central da ALTUM não termina na mensagem respondida. Ela conecta
+              A central da CYPRIAN não termina na mensagem respondida. Ela conecta
               atendimento ao cliente, oportunidade, responsável, prioridade e
               próxima ação.
             </p>
@@ -248,7 +248,7 @@ export default function InboxPage() {
           <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-white p-2.5 shadow-[0_20px_60px_rgba(20,20,20,0.08)]">
             <Image
               src="/images/platform/marketing/platform-crm-pipeline.png"
-              alt="Pipeline comercial conectado à central de atendimento da ALTUM"
+              alt="Pipeline comercial conectado à central de atendimento da CYPRIAN"
               width={1586}
               height={992}
               sizes="(min-width:1024px) 55vw, 96vw"

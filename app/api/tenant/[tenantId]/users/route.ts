@@ -125,7 +125,7 @@ function getSafeSiteUrl(req: Request) {
     }
   } catch {}
 
-  return "https://altum.ag";
+  return "https://cyprian.company";
 }
 
 function isValidEmail(value: string) {

@@ -26,7 +26,7 @@ type Props = {
 export function ClienteTopbar({}: Props) {
   const pathname = usePathname() || "/cliente/painel";
   const { tenant, hasCapability, hasModule } = useClienteTenant();
-  const workspaceName = tenant?.tenantName || tenant?.clientName || "Altum";
+  const workspaceName = tenant?.tenantName || tenant?.clientName || "Cyprian";
 
   const activeFamily = resolveActiveFamily(pathname);
   const subTabs = (activeFamily.subTabs || []).filter(
@@ -110,7 +110,7 @@ export function ClienteTopbar({}: Props) {
             <Link
               href="/cliente/painel/perguntar-altum"
               className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12px] font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
-              title="Perguntar à Altum"
+              title="Perguntar à Cyprian"
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--cliente-ai)]" />
               <span className="hidden 2xl:inline">Perguntar à IA</span>

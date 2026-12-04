@@ -179,7 +179,7 @@ export default function AdminSaasPage() {
       <section className="overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-5 bg-[linear-gradient(135deg,#0f172a,#172554_58%,#1d4ed8)] px-6 py-7 text-slate-900 md:flex-row md:items-end md:justify-between md:px-8">
           <div>
-            <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Altum · administracao</p>
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Cyprian · administracao</p>
             <h1 className="mt-2 text-3xl font-black tracking-tight">Operacao SaaS</h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-700">
               Empresas, receita, acesso e riscos comerciais em uma unica fila de decisao.
@@ -215,7 +215,7 @@ export default function AdminSaasPage() {
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.14em] text-blue-700">Clientes da plataforma</p>
             <h2 className="mt-1 text-xl font-black">Empresas, acessos e assinaturas</h2>
-            <p className="mt-1 text-sm text-slate-500">Inclui cadastros públicos, trials e clientes adicionados pela equipe Altum.</p>
+            <p className="mt-1 text-sm text-slate-500">Inclui cadastros públicos, trials e clientes adicionados pela equipe Cyprian.</p>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <label className="flex h-10 min-w-[260px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3">
@@ -302,7 +302,7 @@ export default function AdminSaasPage() {
             <QuickLink href="/admin/clientes" icon={Building2} title="Empresas e contratos" detail="modulos, limites, canais e usuarios" />
             <QuickLink href="/admin/financeiro" icon={CreditCard} title="Cobranca" detail="vencimentos, status e recebimentos" />
             <QuickLink href="/admin/ia" icon={Bot} title="IA da plataforma" detail="uso, custo, sinais e falhas" />
-            <QuickLink href="/admin/equipe" icon={Users} title="Equipe Altum" detail="papeis e acessos internos" />
+            <QuickLink href="/admin/equipe" icon={Users} title="Equipe Cyprian" detail="papeis e acessos internos" />
           </div>
         </aside>
       </section>

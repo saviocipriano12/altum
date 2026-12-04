@@ -164,7 +164,7 @@ export default function ImportarCatalogoPage() {
           <p className="mt-5 text-xs font-black uppercase tracking-[0.16em] text-[var(--cliente-success)]">Catálogo publicado</p>
           <h1 className="mt-2 text-3xl font-black tracking-tight text-[var(--cliente-card-text)]">{result.createdCount} oferta(s) pronta(s) para operar.</h1>
           <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">
-            Os itens já estão disponíveis em Produtos & Serviços e passam a compor o contexto comercial da Altum.
+            Os itens já estão disponíveis em Produtos & Serviços e passam a compor o contexto comercial da Cyprian.
           </p>
           {result.duplicateCount ? (
             <p className="mx-auto mt-4 max-w-xl rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
@@ -197,7 +197,7 @@ export default function ImportarCatalogoPage() {
               <span className="rounded-full bg-[var(--cliente-ai-soft)] px-3 py-1 text-xs font-black uppercase tracking-[0.12em] text-[var(--cliente-ai)]">Revisão antes de publicar</span>
             </div>
             <h1 className="mt-4 text-2xl font-black tracking-tight text-[var(--cliente-card-text)] md:text-3xl">Transforme seu arquivo em um catálogo comercial utilizável.</h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">A Altum identifica ofertas, preços e argumentos. Você revisa tudo e decide o que entra na operação.</p>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">A Cyprian identifica ofertas, preços e argumentos. Você revisa tudo e decide o que entra na operação.</p>
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
             <FlowStep number="1" label="Enviar" active={!preview} />
@@ -228,7 +228,7 @@ export default function ImportarCatalogoPage() {
             </button>
           </div>
           <aside className="rounded-[22px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-5 shadow-[var(--cliente-shadow-soft)]">
-            <p className="text-sm font-black text-[var(--cliente-card-text)]">O que a Altum prepara</p>
+            <p className="text-sm font-black text-[var(--cliente-card-text)]">O que a Cyprian prepara</p>
             <div className="mt-4 space-y-3">
               {["Produtos, serviços, planos e pacotes", "Preço e categoria", "Descrição e principais benefícios", "FAQ, objeções e indicação comercial", "Alertas do que precisa ser revisado"].map((label) => (
                 <div key={label} className="flex gap-3 text-sm text-[var(--cliente-card-text-muted)]"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--cliente-success)]" />{label}</div>

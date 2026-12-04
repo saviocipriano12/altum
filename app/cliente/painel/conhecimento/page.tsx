@@ -368,7 +368,7 @@ export default function ClienteConhecimentoPage() {
       <section className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(360px,0.75fr)]">
         <PanelCard className="p-5 md:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <CardTitle title="Biblioteca" subtitle="Tudo que sustenta as respostas e decisoes comerciais do Assistente Altum." />
+            <CardTitle title="Biblioteca" subtitle="Tudo que sustenta as respostas e decisoes comerciais do Assistente Cyprian." />
             <ClientTabs
               value={areaFilter}
               onChange={setAreaFilter}

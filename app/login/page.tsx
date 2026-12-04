@@ -142,7 +142,7 @@ export default function LoginPage() {
         <div className="text-center mb-10">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-white/5 text-[11px] text-white/60 mb-6 uppercase tracking-widest font-semibold">
             <ShieldCheck size={14} className="text-blue-400" />
-            Altum OS - Acesso Restrito
+            Cyprian OS - Acesso Restrito
           </div>
           <h1 className="text-4xl font-bold tracking-tight bg-gradient-to-b from-white to-white/60 bg-clip-text text-transparent">
             Bem-vindo
@@ -218,7 +218,7 @@ export default function LoginPage() {
         </div>
 
         <p className="text-center mt-8 text-[11px] text-white/20 uppercase tracking-[0.2em] font-medium">
-          Powered by Altum Infrastructure v1.0
+          Powered by Cyprian Infrastructure v1.0
         </p>
       </div>
     </div>

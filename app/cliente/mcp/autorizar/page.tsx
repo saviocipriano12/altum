@@ -87,9 +87,9 @@ export default function ClienteMcpAuthorizePage() {
           <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-white shadow-[0_18px_40px_-22px_rgba(124,58,237,0.9)]">
             <KeyRound className="h-5 w-5" />
           </span>
-          <h1 className="mt-5 text-2xl font-bold tracking-tight">Autorizar MCP da Altum</h1>
+          <h1 className="mt-5 text-2xl font-bold tracking-tight">Autorizar MCP da Cyprian</h1>
           <p className="mt-2 text-sm leading-6 text-slate-600">
-            {clientName} quer conectar ao tenant {tenant?.tenantName || "Altum"} para consultar dados autorizados e operar conforme a política definida em Configurações &gt; MCP.
+            {clientName} quer conectar ao tenant {tenant?.tenantName || "Cyprian"} para consultar dados autorizados e operar conforme a política definida em Configurações &gt; MCP.
           </p>
         </div>
 

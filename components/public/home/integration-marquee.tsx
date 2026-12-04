@@ -66,7 +66,7 @@ export function IntegrationMarquee() {
     <section
       ref={root}
       className={styles.integrationBand}
-      aria-label="Integrações da Altum"
+      aria-label="Integrações da Cyprian"
     >
       <div className={`${styles.container} ${styles.integrationIntro}`}>
         <div>

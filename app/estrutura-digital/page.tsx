@@ -17,7 +17,7 @@ import {
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Estrutura Digital",
   description:
-    "Oferta combinada da Altum para pagina, captacao, WhatsApp, IA, plataforma e implantacao trabalhando como uma unica operacao.",
+    "Oferta combinada da Cyprian para pagina, captacao, WhatsApp, IA, plataforma e implantacao trabalhando como uma unica operacao.",
   path: "/estrutura-digital",
 });
 
@@ -49,7 +49,7 @@ export default function EstruturaDigitalPage() {
   return (
     <SiteShell>
       <PageHero
-        eyebrow="Estrutura digital Altum"
+        eyebrow="Estrutura digital Cyprian"
         title="Sua presença digital e sua operação. Trabalhando juntas."
         description="Combine páginas, aquisição, WhatsApp e plataforma em um projeto preparado para a forma como sua empresa vende."
         primaryAction={{

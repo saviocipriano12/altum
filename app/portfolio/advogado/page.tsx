@@ -566,7 +566,7 @@ export default function AdvogadoPage() {
           </div>
           <div>
             Landing page demonstrativa criada pela{" "}
-            <span className="adv-altum-tag">ALTUM</span>
+            <span className="adv-altum-tag">CYPRIAN</span>
             <br />
             Sites • Google • WhatsApp • SEO Local
           </div>

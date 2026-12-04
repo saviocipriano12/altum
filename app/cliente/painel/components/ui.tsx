@@ -449,7 +449,7 @@ const BRAND_ICON_META: Record<
     className: "bg-[#0F9D58] text-white border-[#0F9D58]/30",
   },
   altum: {
-    label: "Altum",
+    label: "Cyprian",
     short: "A",
     className: "bg-[var(--cliente-primary)] text-white border-transparent",
   },

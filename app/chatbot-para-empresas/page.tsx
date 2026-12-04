@@ -4,7 +4,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 import { SiteShell } from "@/components/public/site-shell";
 
 const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br"
+  process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company"
 )
   .trim()
   .replace(/\/+$/, "");

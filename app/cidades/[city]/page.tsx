@@ -10,7 +10,7 @@ type PageProps = {
   }>;
 };
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br").trim().replace(/\/+$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company").trim().replace(/\/+$/, "");
 
 export const dynamicParams = false;
 
@@ -26,7 +26,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const canonical = `${SITE_URL}/cidades/${item.slug}`;
 
   return {
-    title: `Geracao de leads em ${item.city} (${item.state}) com IA e WhatsApp | ALTUM`,
+    title: `Geracao de leads em ${item.city} (${item.state}) com IA e WhatsApp | CYPRIAN`,
     description: `Operacao comercial para empresas em ${item.city}/${item.state} com IA, automacao e WhatsApp focados em demanda qualificada.`,
     robots: {
       index: false,
@@ -41,7 +41,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     },
     openGraph: {
       type: "website",
-      title: `Geracao de leads em ${item.city} (${item.state}) com IA e WhatsApp | ALTUM`,
+      title: `Geracao de leads em ${item.city} (${item.state}) com IA e WhatsApp | CYPRIAN`,
       description: `Modelo para ${item.localFocus} com landing pages, triagem inteligente e rotina comercial orientada por dados.`,
       url: canonical,
     },
@@ -63,7 +63,7 @@ export default async function CityPage({ params }: PageProps) {
     description: `${item.subtitle} Foco local em ${item.localFocus}.`,
     provider: {
       "@type": "Organization",
-      name: "ALTUM",
+      name: "CYPRIAN",
       url: SITE_URL,
     },
     areaServed: `${item.city}, ${item.state}, BR`,

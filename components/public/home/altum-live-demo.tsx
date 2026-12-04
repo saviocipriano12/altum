@@ -59,10 +59,10 @@ const views = [
     href: "/crm",
   },
   {
-    label: "Perguntar à Altum",
+    label: "Perguntar à Cyprian",
     icon: Sparkles,
     title: "Converse com a operação e saia com uma ação.",
-    text: "Pergunte sobre clientes, campanhas, conversas e vendas. Consulte prioridades, métricas e fontes em uma conversa com a Altum.",
+    text: "Pergunte sobre clientes, campanhas, conversas e vendas. Consulte prioridades, métricas e fontes em uma conversa com a Cyprian.",
     preview: "assistant",
     bullets: [
       "Perguntas prontas para começar",
@@ -85,7 +85,7 @@ const views = [
     href: "/plataforma",
   },
   {
-    label: "Assistente Altum",
+    label: "Assistente Cyprian",
     icon: Bot,
     title: "Conhecimento e regras para a IA atender melhor.",
     text: "Acompanhe a prontidão do assistente, organize ofertas e conhecimento e defina quando a equipe precisa assumir a conversa.",

@@ -283,7 +283,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
             <div className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
               <Layers3 className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
               <p className="text-sm leading-6 text-slate-600">
-                Fale com o administrador da conta ou com a Altum para incluir este módulo. Seus dados e os demais recursos continuam disponíveis normalmente.
+                Fale com o administrador da conta ou com a Cyprian para incluir este módulo. Seus dados e os demais recursos continuam disponíveis normalmente.
               </p>
             </div>
             <Link href="/cliente/painel" className="mt-5 inline-flex h-11 items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-bold text-white transition hover:bg-blue-700">

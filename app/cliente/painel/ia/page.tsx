@@ -292,7 +292,7 @@ export default function ClienteIaPage() {
       if (kbRes.ok) setKbDocs(kbPayload.items || []);
       if (logsRes.ok) setLogs(logsPayload.items || []);
     } catch {
-      setError("Falha ao carregar Assistente Altum.");
+      setError("Falha ao carregar Assistente Cyprian.");
     } finally {
       setLoading(false);
     }
@@ -367,7 +367,7 @@ export default function ClienteIaPage() {
         setError(payload.error || "Não foi possível salvar as configurações.");
         return;
       }
-      setSuccess("Configurações do Assistente Altum salvas.");
+      setSuccess("Configurações do Assistente Cyprian salvas.");
       await loadData();
     } catch {
       setError("Não foi possível salvar as configurações.");
@@ -663,7 +663,7 @@ export default function ClienteIaPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="Assistente Altum"
+        eyebrow="Assistente Cyprian"
         title={settings.agentName?.trim() ? `Assistente ${settings.agentName}` : "Configuração do Assistente"}
         subtitle="Defina em linguagem simples como sua IA atende, qualifica e vende — e teste ao vivo antes de colocar nos clientes."
         badge={
@@ -863,7 +863,7 @@ export default function ClienteIaPage() {
                   value={settings.agentName || ""}
                   disabled={!canManage}
                   onChange={(e) => setSettings((p) => ({ ...p, agentName: e.target.value }))}
-                  placeholder="Ex.: Sofia, Lucas, Atendimento Altum"
+                  placeholder="Ex.: Sofia, Lucas, Atendimento Cyprian"
                   className="client-input h-9 w-full rounded-[8px] border px-3 text-[16px] outline-none sm:text-[13px]"
                 />
               </div>

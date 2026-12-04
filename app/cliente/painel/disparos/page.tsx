@@ -1042,7 +1042,7 @@ export default function BulkMessagingPage() {
       setNotice(
         payload.replayed ? "Este disparo ja estava registrado. Nenhuma nova execucao foi criada."
           : editor.scheduledAt
-          ? `${payload.queued || 0} contatos agendados. A Altum processa a fila automaticamente minuto a minuto.`
+          ? `${payload.queued || 0} contatos agendados. A Cyprian processa a fila automaticamente minuto a minuto.`
           : `${payload.queued || 0} contatos colocados na fila em ${payload.jobs || 0} lote(s).`
       );
       if (!acknowledged) setNotice("Disparo confirmado. O navegador manteve a identificacao anterior; repetir consultara a mesma execucao.");
@@ -1515,7 +1515,7 @@ function CampaignOverview({
           <div className="max-w-2xl">
             <span className="client-keep-light-text inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-bold"><MessageCircle className="h-3.5 w-3.5" /> Operação comercial</span>
             <h2 className="client-keep-light-text mt-4 text-2xl font-black tracking-tight md:text-3xl">Toda campanha começa com uma conversa que vale a pena responder.</h2>
-            <p className="mt-3 text-sm leading-6 text-blue-100 md:text-base">Escolha o público, use um modelo aprovado e deixe a Altum organizar as respostas no seu funil.</p>
+            <p className="mt-3 text-sm leading-6 text-blue-100 md:text-base">Escolha o público, use um modelo aprovado e deixe a Cyprian organizar as respostas no seu funil.</p>
           </div>
           {canManage ? <button type="button" onClick={onCreate} className="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-extrabold text-blue-800 transition hover:-translate-y-0.5 hover:shadow-lg"><Plus className="h-4 w-4" /> Criar campanha</button> : null}
         </div>
@@ -1676,7 +1676,7 @@ function CampaignComposer({
             <div className="max-w-2xl">
               <p className="text-xs font-black uppercase tracking-[.16em] text-blue-600">Campanha WhatsApp</p>
               <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-950 md:text-3xl">Uma boa conversa começa com uma escolha simples.</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-600">Defina o público e a mensagem. A Altum cuida das proteções, da cadência e do registro das respostas.</p>
+              <p className="mt-2 text-sm leading-6 text-slate-600">Defina o público e a mensagem. A Cyprian cuida das proteções, da cadência e do registro das respostas.</p>
             </div>
             <div className="rounded-2xl border border-white/80 bg-white/80 px-4 py-3 shadow-sm">
               <p className="text-xs font-semibold text-slate-500">Seu WhatsApp</p>
@@ -1693,7 +1693,7 @@ function CampaignComposer({
         <div className="divide-y divide-[var(--cliente-border)]">
           <section className="px-5 py-7 md:px-8 md:py-8">
             <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-              <div><p className="text-xs font-black uppercase tracking-[.14em] text-blue-600">01 · Canal</p><h3 className="mt-1 text-xl font-extrabold text-slate-950">Por qual WhatsApp essa conversa vai acontecer?</h3><p className="mt-1 text-sm text-slate-600">A Altum adapta a campanha ao que cada número realmente pode fazer.</p></div>
+              <div><p className="text-xs font-black uppercase tracking-[.14em] text-blue-600">01 · Canal</p><h3 className="mt-1 text-xl font-extrabold text-slate-950">Por qual WhatsApp essa conversa vai acontecer?</h3><p className="mt-1 text-sm text-slate-600">A Cyprian adapta a campanha ao que cada número realmente pode fazer.</p></div>
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               {channels.map((channel) => {
@@ -1759,7 +1759,7 @@ function CampaignComposer({
 
 function ChannelHealthNotice({ capability, loading, error, templateCount }: { capability: ChannelCapability; loading: boolean; error: string; templateCount: number }) {
   if (capability.kind === "freeform") {
-    return <div className="mt-3 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800">Canal pronto para mensagem livre. A Altum aplica as proteções de envio antes de disparar.</div>;
+    return <div className="mt-3 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800">Canal pronto para mensagem livre. A Cyprian aplica as proteções de envio antes de disparar.</div>;
   }
   if (capability.kind === "unavailable") {
     return <a href="/cliente/painel/configuracoes/canais" className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800">Corrigir conexão deste número <ChevronRight className="h-4 w-4" /></a>;
@@ -1768,7 +1768,7 @@ function ChannelHealthNotice({ capability, loading, error, templateCount }: { ca
     return <div className="mt-3 flex items-center gap-2 rounded-xl bg-blue-50 px-4 py-3 text-sm font-semibold text-blue-800"><Loader2 className="h-4 w-4 animate-spin" /> Validando a conexão com a Meta e buscando os modelos aprovados…</div>;
   }
   if (error) {
-    return <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3"><p className="text-sm font-bold text-rose-800">A Altum não conseguiu validar os modelos deste número.</p><p className="mt-1 text-xs leading-5 text-rose-700">{error}</p><a href="/cliente/painel/configuracoes/canais" className="mt-2 inline-flex text-sm font-bold text-blue-700 underline underline-offset-4">Corrigir conexão Meta</a></div>;
+    return <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3"><p className="text-sm font-bold text-rose-800">A Cyprian não conseguiu validar os modelos deste número.</p><p className="mt-1 text-xs leading-5 text-rose-700">{error}</p><a href="/cliente/painel/configuracoes/canais" className="mt-2 inline-flex text-sm font-bold text-blue-700 underline underline-offset-4">Corrigir conexão Meta</a></div>;
   }
   if (!templateCount) {
     return <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">Este número está conectado, mas ainda não há modelos aprovados disponíveis para usar.</div>;
@@ -1786,7 +1786,7 @@ function PreflightResult({ preview }: { preview: Preview }) {
   ].filter((item) => item.value > 0);
   return (
     <div className={`mt-5 rounded-2xl border p-5 ${hasRecipients ? "border-emerald-200 bg-emerald-50/70" : "border-amber-200 bg-amber-50/70"}`}>
-      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className={`text-base font-extrabold ${hasRecipients ? "text-emerald-900" : "text-amber-900"}`}>{hasRecipients ? "Público conferido. Sua campanha está pronta." : "Nenhum contato apto foi encontrado."}</p><p className="mt-1 text-sm text-slate-600">A Altum checou o público antes de colocar qualquer mensagem na fila.</p></div><StateBadge label={hasRecipients ? "seguro para enviar" : "revise o público"} tone={hasRecipients ? "success" : "warning"} /></div>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className={`text-base font-extrabold ${hasRecipients ? "text-emerald-900" : "text-amber-900"}`}>{hasRecipients ? "Público conferido. Sua campanha está pronta." : "Nenhum contato apto foi encontrado."}</p><p className="mt-1 text-sm text-slate-600">A Cyprian checou o público antes de colocar qualquer mensagem na fila.</p></div><StateBadge label={hasRecipients ? "seguro para enviar" : "revise o público"} tone={hasRecipients ? "success" : "warning"} /></div>
       <div className="mt-4 grid gap-3 sm:grid-cols-3"><LaunchMetric label="Pessoas encontradas" value={preview.summary.matchedFilters} /><LaunchMetric label="Receberão esta campanha" value={preview.summary.estimatedSend} /><LaunchMetric label="Protegidas automaticamente" value={protectedCount} /></div>
       {protections.length ? <p className="mt-4 text-xs leading-5 text-slate-600">Não receberão agora: {protections.map((item) => `${item.value} ${item.label.toLowerCase()}`).join(" · ")}. Isso ajuda a preservar a saúde do número e a experiência dos contatos.</p> : null}
     </div>
@@ -1827,7 +1827,7 @@ function SenderStep({ channels, selectedId, onSelect }: { channels: Channel[]; s
                   <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{channel.phoneNumber || "Numero conectado"}</p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <StateBadge label={official ? "API oficial" : "WhatsApp normal"} tone={official ? "info" : "success"} />
-                    {agencyManaged ? <StateBadge label="Conta Altum" tone="neutral" /> : null}
+                    {agencyManaged ? <StateBadge label="Conta Cyprian" tone="neutral" /> : null}
                     <StateBadge label={ready ? "pronto" : "revisar conexao"} tone={ready ? "success" : "warning"} />
                   </div>
                 </div>
@@ -1874,7 +1874,7 @@ function AudienceStep({
   return (
     <div>
       <h3 className="text-lg font-bold text-[var(--cliente-card-text)]">Quem deve receber?</h3>
-      <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Escolha primeiro o motivo do contato. A Altum exclui automaticamente opt-out, telefone inválido e contatos recentes.</p>
+      <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Escolha primeiro o motivo do contato. A Cyprian exclui automaticamente opt-out, telefone inválido e contatos recentes.</p>
 
       <div className="mt-5">
         <div className="flex items-center justify-between gap-3">
@@ -1942,7 +1942,7 @@ function AudienceStep({
           <Field label="Agendar" hint="Deixe em branco para enviar agora"><input type="datetime-local" value={formatDateTimeLocal(editor.scheduledAt)} onChange={(event) => onChange({ scheduledAt: event.target.value ? new Date(event.target.value).toISOString() : null })} className="client-input" /></Field>
         </div>
       </details>
-      <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">O total de pessoas aptas é confirmado antes do envio. A Altum já protege contatos que não podem receber esta campanha.</p>
+      <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">O total de pessoas aptas é confirmado antes do envio. A Cyprian já protege contatos que não podem receber esta campanha.</p>
     </div>
   );
 }
@@ -2184,7 +2184,7 @@ function FlowBuilder({ flow, onChange }: { flow: AutomationFlow; onChange: (flow
       <div className="rounded-[18px] border border-violet-200 bg-violet-500/8 p-4">
         <p className="text-sm font-black text-[var(--cliente-card-text)]">Como a IA vai usar isso</p>
         <p className="mt-1 text-sm leading-6 text-[var(--cliente-card-text-soft)]">
-          Quando o lead responder, a Altum le este fluxo junto com a campanha. Os blocos viram orientacao pratica para decidir resposta, material,
+          Quando o lead responder, a Cyprian le este fluxo junto com a campanha. Os blocos viram orientacao pratica para decidir resposta, material,
           proximo passo, reuniao ou handoff humano.
         </p>
       </div>
@@ -2441,7 +2441,7 @@ function ContentStep({
             <span className="block text-sm font-semibold text-[var(--cliente-card-text)]">{uploading ? "Enviando arquivo..." : "Adicionar imagem, video ou documento"}</span>
             <span className="mt-1 block text-xs text-[var(--cliente-card-text-soft)]">
               {uploading && uploadProgress !== null
-                ? `${uploadProgress}% enviado pelo servidor seguro da Altum.`
+                ? `${uploadProgress}% enviado pelo servidor seguro da Cyprian.`
                 : "Upload seguro. Imagens ate 12 MB, videos ate 64 MB e documentos ate 24 MB."}
             </span>
           </span>
@@ -2473,7 +2473,7 @@ function AiFollowupEditor({ editor, onChange }: { editor: Campaign; onChange: (p
         <div>
           <p className="text-base font-extrabold text-[var(--cliente-card-text)]">O que acontece quando alguém responder?</p>
           <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
-            Opcional: prepare a Altum para continuar a conversa comercial.
+            Opcional: prepare a Cyprian para continuar a conversa comercial.
           </p>
         </div>
         <StateBadge label="configurar IA" tone="info" />
@@ -2493,7 +2493,7 @@ function AiFollowupEditor({ editor, onChange }: { editor: Campaign; onChange: (p
             value={editor.aiFollowup.exampleUrl}
             onChange={(event) => update({ exampleUrl: event.target.value })}
             className="client-input"
-            placeholder="https://altumia.com.br/portfolio/advogado3"
+            placeholder="https://cyprian.company/portfolio/advogado3"
           />
         </Field>
         <Field label="Nome do material" hint="Como a IA deve chamar o link">
@@ -2597,7 +2597,7 @@ function ReviewStep({ editor, channel, preview, riskLevel }: { editor: Campaign;
       ) : null}
       <div className={`mt-4 rounded-[18px] border p-4 ${riskLevel === "alto" ? "border-rose-300/40 bg-rose-500/8" : riskLevel === "medio" ? "border-amber-300/40 bg-amber-500/8" : "border-emerald-300/40 bg-emerald-500/8"}`}>
         <p className="text-sm font-bold text-[var(--cliente-card-text)]">Risco operacional: {riskLevel}</p>
-        <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Limite atual de {editor.maxRecipients} contatos. A Altum respeita opt-out, intervalo de campanha, telefones validos e o remetente selecionado.</p>
+        <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Limite atual de {editor.maxRecipients} contatos. A Cyprian respeita opt-out, intervalo de campanha, telefones validos e o remetente selecionado.</p>
       </div>
     </div>
   );

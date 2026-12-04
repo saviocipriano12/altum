@@ -129,7 +129,7 @@ export default function CadastroPage() {
     <main data-altum-surface="auth" className="px-4 py-8 text-slate-950 sm:py-12">
       <div className="mx-auto grid w-full max-w-5xl overflow-hidden rounded-[30px] border border-slate-200 bg-white shadow-[0_30px_100px_-50px_rgba(15,23,42,.45)] lg:grid-cols-[.9fr_1.1fr]">
         <section className="hidden bg-[linear-gradient(145deg,#0f172a,#172554_55%,#5b21b6)] p-10 text-white lg:block">
-          <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-bold"><ShieldCheck className="h-4 w-4" /> ALTUM segura desde o primeiro acesso</div>
+          <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-bold"><ShieldCheck className="h-4 w-4" /> CYPRIAN segura desde o primeiro acesso</div>
           <h1 className="mt-10 text-4xl font-black leading-tight">Sua operacao comercial com IA, pronta para testar.</h1>
           <p className="mt-5 text-sm leading-7 text-blue-100">Crie sua empresa sem depender do admin. Voce tera 7 dias gratuitos e so escolhe um plano ao final do teste.</p>
           <div className="mt-10 space-y-4 text-sm text-white/85">

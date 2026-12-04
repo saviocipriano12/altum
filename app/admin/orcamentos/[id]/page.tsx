@@ -615,7 +615,7 @@ export default function OrcamentoDetalhePage() {
               Proximas evolucoes (v10)
             </h2>
             <ul className="space-y-1 text-xs text-slate-500">
-              <li>- Gerar PDF da proposta (template ALTUM) com 1 clique.</li>
+              <li>- Gerar PDF da proposta (template CYPRIAN) com 1 clique.</li>
               <li>- Link publico de proposta (cliente assina/aprova).</li>
               <li>- Ao aprovar: criar projeto + recorrencia + automacoes.</li>
             </ul>

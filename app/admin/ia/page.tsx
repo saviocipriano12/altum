@@ -293,7 +293,7 @@ export default function AdminIAPage() {
       id: "boot",
       role: "assistant",
       content:
-        "Assistente ALTUM online. Eu respondo com dados internos e posso sugerir acoes operacionais com confirmacao.",
+        "Assistente CYPRIAN online. Eu respondo com dados internos e posso sugerir acoes operacionais com confirmacao.",
     },
   ]);
   const [pendingAction, setPendingAction] = useState<ProposedAction | null>(null);
@@ -526,7 +526,7 @@ export default function AdminIAPage() {
             </p>
             <h1 className="text-2xl md:text-3xl font-semibold flex items-center gap-2">
               <BrainCircuit className="h-7 w-7 text-blue-700" />
-              IA da ALTUM
+              IA da CYPRIAN
             </h1>
             <p className="text-sm text-slate-500 max-w-3xl">
               Responde com dados da plataforma e pode executar acoes com confirmacao.
@@ -788,7 +788,7 @@ export default function AdminIAPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-[11px] uppercase tracking-[0.14em] text-slate-500">Supervisao da ALTUM</p>
+              <p className="text-[11px] uppercase tracking-[0.14em] text-slate-500">Supervisao da CYPRIAN</p>
               <h2 className="mt-1 text-lg font-semibold text-slate-900">Tenants com mais sinais da IA</h2>
             </div>
             <div className="flex items-center gap-2">

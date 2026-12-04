@@ -43,7 +43,7 @@ export async function POST(req: Request) {
     }
 
     const actionCodeSettings = {
-      url: `${process.env.NEXT_PUBLIC_SITE_URL || "https://altum.ag"}/login`,
+      url: `${process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company"}/login`,
     };
     const inviteLink = await adminAuth.generatePasswordResetLink(email, actionCodeSettings);
 

@@ -400,7 +400,7 @@ export default function FinanceiroMasterPage() {
           <div className="flex items-center gap-4">
              <div className={cx("px-4 py-1.5 rounded-2xl text-[10px] font-black uppercase tracking-widest border",
                 isAdmin ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-blue-500/10 text-blue-700 border-blue-500/20")}>
-                {isAdmin ? "Gestão financeira" : "Consultor Altum"}
+                {isAdmin ? "Gestão financeira" : "Consultor Cyprian"}
              </div>
              <button aria-label={hideValues ? "Mostrar valores" : "Ocultar valores"} onClick={() => setHideValues(!hideValues)} className="text-slate-400 hover:text-slate-900 transition">
                 {hideValues ? <EyeOff size={18}/> : <Eye size={18}/>}

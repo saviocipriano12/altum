@@ -108,7 +108,7 @@ self.addEventListener("push", (event) => {
   if (!event.data) return;
 
   let payload = {
-    title: "ALTUM Cliente",
+    title: "CYPRIAN Cliente",
     body: "Nova atualizacao operacional disponivel.",
     tag: "altum-generic",
     url: "/cliente/painel",

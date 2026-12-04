@@ -244,7 +244,7 @@ export default function MissionsPage() {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-violet-600">
-            Altum Agent OS
+            Cyprian Agent OS
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
             Missões
@@ -411,7 +411,7 @@ export default function MissionsPage() {
                   setForm({ ...form, objective: e.target.value })
                 }
                 className="field min-h-24"
-                placeholder="O que a Altum deve atingir e como saberemos que funcionou?"
+                placeholder="O que a Cyprian deve atingir e como saberemos que funcionou?"
               />
             </Field>
             <Field label="Limites (um por linha)">
@@ -708,7 +708,7 @@ export default function MissionsPage() {
             <h3 className="mt-3 font-semibold">Nenhuma missão criada</h3>
             <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
               Comece por uma meta concreta. A recomendação é a primeira máquina
-              de receita da Altum.
+              de receita da Cyprian.
             </p>
           </div>
         )}
@@ -862,7 +862,7 @@ function MissionHistoryPanel({
         <div>
           <h2 className="font-semibold">Histórico verificável da missão</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Mudanças de missão, tarefa e execução registradas pela Altum.
+            Mudanças de missão, tarefa e execução registradas pela Cyprian.
           </p>
         </div>
         <button
@@ -1051,7 +1051,7 @@ function ReconciliationPanel({
         <div>
           <h2 className="font-semibold">Revisão de despachos interrompidos</h2>
           <p className="text-sm text-slate-500">
-            Dados da Altum não substituem a conferência do recibo persistente no
+            Dados da Cyprian não substituem a conferência do recibo persistente no
             OpenClaw.
           </p>
         </div>

@@ -201,7 +201,7 @@ function responseTimeLabel(minutes?: number, samples?: number) {
 export default function ClienteRelatoriosPage() {
   const { tenant } = useClienteTenant();
   const tenantId = tenant?.tenantId;
-  const workspaceName = tenant?.tenantName || tenant?.clientName || "Operacao Altum";
+  const workspaceName = tenant?.tenantName || tenant?.clientName || "Operacao Cyprian";
 
   const [metrics, setMetrics] = useState<MetricsSummaryPayload>({});
   const [leads, setLeads] = useState<LeadItem[]>([]);
@@ -368,7 +368,7 @@ export default function ClienteRelatoriosPage() {
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
-  <title>Relatorio Altum - ${escapeHtml(workspaceName)}</title>
+  <title>Relatorio Cyprian - ${escapeHtml(workspaceName)}</title>
   <style>
     *{box-sizing:border-box} body{font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Arial,sans-serif;margin:0;color:#13213a;background:#edf2f8}
     main{max-width:1120px;margin:32px auto;background:#fff;border:1px solid #dbe4f0;border-radius:26px;overflow:hidden;box-shadow:0 18px 56px rgba(30,41,59,.10)}
@@ -385,7 +385,7 @@ export default function ClienteRelatoriosPage() {
 </head>
 <body>
 <main>
-  <header class="hero"><div class="brand">Altum · inteligência comercial</div><h1>${escapeHtml(workspaceName)}</h1><p>Relatório executivo · gerado em ${escapeHtml(reportDateLabel())}</p></header>
+  <header class="hero"><div class="brand">Cyprian · inteligência comercial</div><h1>${escapeHtml(workspaceName)}</h1><p>Relatório executivo · gerado em ${escapeHtml(reportDateLabel())}</p></header>
   <div class="content">
     ${sectionSet.has("overview") ? `<section><h2>Resumo do período</h2><p class="section-note">Resultado comercial, geração de demanda e eficiência do funil.</p><div class="grid"><div class="card"><div class="label">Receita registrada</div><div class="value">${brl(paidRevenue)}</div></div><div class="card"><div class="label">Leads recebidos</div><div class="value">${totalLeads}</div></div><div class="card"><div class="label">Vendas ganhas</div><div class="value">${wonLeads}</div></div><div class="card"><div class="label">Conversão</div><div class="value">${pct(conversion)}</div></div></div><div class="attention">${reportAttention.map((item) => `<div>${escapeHtml(item)}</div>`).join("")}</div></section>` : ""}
     ${sectionSet.has("sellers") ? `<section><h2>Desempenho da equipe</h2><p class="section-note">Ranking baseado em vendas, carteira e velocidade de primeira resposta humana.</p><table><thead><tr><th>Responsável</th><th>Leads</th><th>Vendas</th><th>Conversão</th><th>Resposta média</th><th>Valor potencial</th></tr></thead><tbody>${sellerRows || "<tr><td colspan='6'>Sem vendedores atribuídos no período.</td></tr>"}</tbody></table></section>` : ""}
@@ -393,7 +393,7 @@ export default function ClienteRelatoriosPage() {
     ${sectionSet.has("conversations") ? `<section><h2>Saúde do atendimento</h2><div class="grid"><div class="card"><div class="label">Conversas ativas</div><div class="value">${activeChats}</div></div><div class="card"><div class="label">Aguardando resposta</div><div class="value">${num(operations.pendingChats)}</div></div><div class="card"><div class="label">Sem responsável</div><div class="value">${num(operations.unassignedChats)}</div></div><div class="card"><div class="label">Fora do prazo</div><div class="value">${num(operations.overdueChats)}</div></div></div></section>` : ""}
     ${sectionSet.has("leads") ? `<section><h2>Qualidade da carteira</h2><div class="lead-summary"><strong>${qualifiedLeads}</strong> lead(s) qualificado(s), <strong>${leads.filter((lead) => String(lead.heat || "").toLowerCase() === "quente").length}</strong> oportunidade(s) quente(s) e <strong>${brl(leads.reduce((sum, lead) => sum + num(lead.potentialValue), 0))}</strong> em valor potencial.</div></section>` : ""}
     ${sectionSet.has("funnel") ? `<section><h2>Funil comercial</h2><p class="section-note">Distribuição da carteira por etapa e valor potencial.</p><table><thead><tr><th>Etapa</th><th>Oportunidades</th><th>Valor potencial</th></tr></thead><tbody>${funnelRows || "<tr><td colspan='3'>Sem oportunidades no funil.</td></tr>"}</tbody></table></section>` : ""}
-    <footer class="footer"><span>Altum · operação comercial com IA</span><span>Dados sujeitos às integrações configuradas no período.</span></footer>
+    <footer class="footer"><span>Cyprian · operação comercial com IA</span><span>Dados sujeitos às integrações configuradas no período.</span></footer>
   </div>
 </main>
 </body>

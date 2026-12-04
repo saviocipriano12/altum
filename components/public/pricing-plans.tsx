@@ -134,7 +134,7 @@ export function PricingPlans({ comparison = false }: { comparison?: boolean }) {
         className={styles.pricingGrid}
         role="region"
         aria-roledescription="carrossel"
-        aria-label="Planos Altum — deslize ou use as setas para explorar"
+        aria-label="Planos Cyprian — deslize ou use as setas para explorar"
         tabIndex={0}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
@@ -192,7 +192,7 @@ export function PricingPlans({ comparison = false }: { comparison?: boolean }) {
             >
               {plan.checkoutEnabled && plan.trialEligible
                 ? "Testar grátis por 7 dias"
-                : "Falar com a Altum"}
+                : "Falar com a Cyprian"}
               <ArrowRight size={14} />
             </Link>
           </article>
@@ -228,7 +228,7 @@ export function PricingPlans({ comparison = false }: { comparison?: boolean }) {
             <h2>Compare a capacidade de cada operação.</h2>
             <p>
               Limites do catálogo atual. Para condições específicas, converse
-              com a Altum.
+              com a Cyprian.
             </p>
           </div>
           <div

@@ -1046,7 +1046,7 @@ export default function NovoProdutoServicoPage() {
                   />
                 </div>
                 <p className="text-xs leading-5 text-[var(--cliente-card-text-muted)]">
-                  A Altum so sugere uma venda adicional que esteja vinculada a uma oferta real. Nao ha recomendacao automatica por proximidade de preco ou categoria.
+                  A Cyprian so sugere uma venda adicional que esteja vinculada a uma oferta real. Nao ha recomendacao automatica por proximidade de preco ou categoria.
                 </p>
                 <div className="grid gap-3 md:grid-cols-2">
                   <Field label="Origem" value={form.source} onChange={(value) => updateForm("source", value)} placeholder="manual, shopify, vtex..." />

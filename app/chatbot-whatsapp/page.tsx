@@ -17,7 +17,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Chatbot WhatsApp com IA para Vendas e Atendimento",
   description:
-    "Chatbot para WhatsApp com IA, contexto comercial, qualificação e handoff humano. Entenda como funciona e veja como a ALTUM conecta conversa, CRM e vendas.",
+    "Chatbot para WhatsApp com IA, contexto comercial, qualificação e handoff humano. Entenda como funciona e veja como a CYPRIAN conecta conversa, CRM e vendas.",
   path: "/chatbot-whatsapp",
 });
 
@@ -30,7 +30,7 @@ const faqs = [
   {
     question: "Como ter um chatbot no WhatsApp da empresa?",
     answer:
-      "A empresa precisa conectar o WhatsApp a uma plataforma compatível, definir objetivos, conhecimento, regras de atendimento e momentos de transferência para humanos. Na ALTUM, o chatbot pode trabalhar conectado ao CRM, pipeline, qualificação e histórico comercial.",
+      "A empresa precisa conectar o WhatsApp a uma plataforma compatível, definir objetivos, conhecimento, regras de atendimento e momentos de transferência para humanos. Na CYPRIAN, o chatbot pode trabalhar conectado ao CRM, pipeline, qualificação e histórico comercial.",
   },
   {
     question: "Chatbot para WhatsApp pode vender?",
@@ -50,7 +50,7 @@ const faqs = [
   {
     question: "O chatbot substitui o vendedor ou atendente?",
     answer:
-      "Não precisa substituir. Na ALTUM, a automação pode cuidar de etapas repetitivas, triagem e organização de contexto, enquanto pessoas assumem quando existe negociação, exceção ou momento comercial que exige intervenção humana.",
+      "Não precisa substituir. Na CYPRIAN, a automação pode cuidar de etapas repetitivas, triagem e organização de contexto, enquanto pessoas assumem quando existe negociação, exceção ou momento comercial que exige intervenção humana.",
   },
 ];
 
@@ -102,7 +102,7 @@ export default function ChatbotWhatsappPage() {
             conversa robótica.
           </h1>
           <p className="mt-7 max-w-2xl text-lg leading-8 text-slate-600">
-            A ALTUM conecta chatbot, inteligência artificial, CRM e equipe
+            A CYPRIAN conecta chatbot, inteligência artificial, CRM e equipe
             humana para responder, qualificar e fazer a oportunidade continuar
             depois da primeira mensagem.
           </p>
@@ -177,7 +177,7 @@ export default function ChatbotWhatsappPage() {
               O chatbot é mais útil quando faz o comercial avançar.
             </h2>
             <p className="mt-6 text-lg leading-8 text-slate-600">
-              A ALTUM combina automação e IA com contexto comercial,
+              A CYPRIAN combina automação e IA com contexto comercial,
               conhecimento da empresa e transferência humana para reduzir
               tarefas repetitivas sem perder a oportunidade.
             </p>
@@ -273,7 +273,7 @@ export default function ChatbotWhatsappPage() {
             WhatsApp + IA + operação
           </p>
           <h2 className="mt-5 max-w-[19ch] text-[clamp(2.6rem,4.6vw,4rem)] font-semibold leading-[1.12] tracking-[-0.04em] text-[#292a2d]">
-            Veja como a ALTUM transforma atendimento automático em continuidade
+            Veja como a CYPRIAN transforma atendimento automático em continuidade
             comercial.
           </h2>
           <div className="mt-7 flex flex-wrap gap-5 text-sm font-semibold">

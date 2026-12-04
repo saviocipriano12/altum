@@ -460,7 +460,7 @@ const COMMERCIAL_WORKFLOW_COPY: Record<NonNullable<CommercialCaseView["workflow"
   label: string; description: string; tone: "success" | "warning" | "danger" | "info" | "ai" | "neutral";
 }> = {
   new: { label: "Novo atendimento", description: "Aguardando a definição do próximo responsável.", tone: "info" },
-  triage: { label: "Em análise", description: "A Altum está organizando o pedido e definindo o próximo passo.", tone: "ai" },
+  triage: { label: "Em análise", description: "A Cyprian está organizando o pedido e definindo o próximo passo.", tone: "ai" },
   awaiting_specialist: { label: "Consultando especialista", description: "Uma consulta interna está em andamento antes da resposta.", tone: "ai" },
   awaiting_customer: { label: "Aguardando cliente", description: "A última ação foi concluída e o próximo passo depende do cliente.", tone: "info" },
   awaiting_human: { label: "Aguardando equipe", description: "O atendimento está reservado para uma pessoa da equipe.", tone: "warning" },
@@ -1037,7 +1037,7 @@ function aiErrorStatusMessage(code: string, mode: "retrying" | "dead_letter") {
   const retrying = mode === "retrying";
   if (code === "quota_exceeded") {
     return retrying
-      ? "A IA atingiu o limite de uso atual. Revise o plano ou reduza o consumo no Assistente Altum."
+      ? "A IA atingiu o limite de uso atual. Revise o plano ou reduza o consumo no Assistente Cyprian."
       : "A IA pausou por limite de uso. Revise o plano e clique em Reprocessar ultima mensagem.";
   }
   if (code === "auth_invalid") {
@@ -1924,7 +1924,7 @@ function MessageBubble({
               <Bot className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" />
               <div className="min-w-0">
                 <p className={cn(!aiSummaryExpanded && "line-clamp-4 sm:line-clamp-none")}>
-                  <span className="font-semibold">Leitura da Altum:</span> {message.aiMultimodalSummary}
+                  <span className="font-semibold">Leitura da Cyprian:</span> {message.aiMultimodalSummary}
                 </p>
                 <button
                   type="button"
@@ -1946,7 +1946,7 @@ function MessageBubble({
             <p className="inbox-delivery-failure mt-2 text-xs text-[var(--cliente-danger)]">Falha de entrega: {humanizeDeliveryError(message.deliveryError)}</p>
           ) : null}
           {isAgent && outboundStatus === "confirmation_pending" ? (
-            <p className="inbox-delivery-notice mt-2 text-xs text-amber-700">Confirmando entrega. A Altum nao reenviara automaticamente para evitar duplicidade.</p>
+            <p className="inbox-delivery-notice mt-2 text-xs text-amber-700">Confirmando entrega. A Cyprian nao reenviara automaticamente para evitar duplicidade.</p>
           ) : null}
           {canOperate && onRetryOutbound && isAgent && message.outboundJobId && ["failed", "confirmation_pending"].includes(outboundStatus) ? (
             <button
@@ -2010,7 +2010,7 @@ function NoteCard({
             <div key={note.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
               <p className="text-sm leading-6 text-[var(--cliente-card-text)]">{note.text || "-"}</p>
               <div className="mt-2 flex items-center justify-between gap-3 text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-                <span>{note.authorName || "Time ALTUM"}</span>
+                <span>{note.authorName || "Time CYPRIAN"}</span>
                 <span>{formatDateTime(note.createdAt)}</span>
               </div>
             </div>
@@ -5270,7 +5270,7 @@ export default function ClienteInboxPage() {
     </section>
     {commercialHandoff ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
       {commercialHandoff.noticeStatus ? <p role="status" className={`${styles.hint} mb-2`}>{HANDOFF_NOTICE_COPY[commercialHandoff.noticeStatus]}</p> : null}
-      <h2>Passagem da Altum para a equipe</h2>
+      <h2>Passagem da Cyprian para a equipe</h2>
       {commercialHandoff.latestCustomerRequest ? <div className="mt-3">
         <p className={styles.hint}>Pedido que motivou a passagem</p>
         <p className="mt-1 whitespace-pre-wrap break-words font-medium">{commercialHandoff.latestCustomerRequest.text}</p>
@@ -5298,7 +5298,7 @@ export default function ClienteInboxPage() {
           {commercialHandoff.specialistChecks.length ? <div className="mt-3"><p className={styles.hint}>Consultas feitas</p><ul className="mt-1 space-y-1">{commercialHandoff.specialistChecks.map((check, index) =>
             <li key={`${check.roleId}-${index}`}>{check.roleId === "catalog" ? "Catálogo" : check.roleId === "knowledge" ? "Conhecimento da empresa" : check.roleId}: {check.status}</li>)}</ul></div> : null}
           {commercialHandoff.recentMessages.length ? <div className="mt-3"><p className={styles.hint}>Mensagens anteriores</p><ul className="mt-1 space-y-2">{commercialHandoff.recentMessages.map((message, index) =>
-            <li key={`${message.messageId}-${index}`}><strong>{message.kind === "customer_message" ? "Cliente" : message.kind === "human_message" ? "Equipe" : "Altum"}:</strong> {message.text}</li>)}</ul></div> : null}
+            <li key={`${message.messageId}-${index}`}><strong>{message.kind === "customer_message" ? "Cliente" : message.kind === "human_message" ? "Equipe" : "Cyprian"}:</strong> {message.text}</li>)}</ul></div> : null}
         </details> : null}
       {commercialHandoff.contextTruncated ? <p className={`${styles.hint} mt-2`}>Há mais histórico nesta conversa. Confira as mensagens antes de responder.</p> : null}
     </section> : commercialHandoffError ? <section className={styles.contextCard} role="status">
@@ -5835,7 +5835,7 @@ export default function ClienteInboxPage() {
                 <EmptyState
                   title={leadIdFromQuery ? "Este cliente ainda nao tem conversa" : "Nenhuma conversa encontrada"}
                   description={leadIdFromQuery
-                    ? "Envie a primeira mensagem por um WhatsApp conectado e continue todo o atendimento dentro da Altum."
+                    ? "Envie a primeira mensagem por um WhatsApp conectado e continue todo o atendimento dentro da Cyprian."
                     : "Ajuste os filtros ou aguarde novas entradas nos canais conectados."}
                   action={leadIdFromQuery && canOperate ? (
                     <form onSubmit={handleStartLeadConversation} className="mx-auto max-w-md space-y-2 text-left">
@@ -6190,7 +6190,7 @@ export default function ClienteInboxPage() {
                 disabled={!canOperate || isOffline || sending || sendingMedia || Boolean(messageText.trim())}
                 onUse={setMessageText} />
             ) : null}
-          {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" ? <aside className={styles.suggestion} aria-label="Sugestão da Altum"><div><strong><Bot size={15} /> Sugestão da Altum</strong><button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia || Boolean(messageText.trim()) || Boolean(mediaFiles.length)} onClick={() => setMessageText(current => current.trim() ? current : suggestedMessage)}>Usar rascunho</button></div><p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span></aside> : null}
+          {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" ? <aside className={styles.suggestion} aria-label="Sugestão da Cyprian"><div><strong><Bot size={15} /> Sugestão da Cyprian</strong><button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia || Boolean(messageText.trim()) || Boolean(mediaFiles.length)} onClick={() => setMessageText(current => current.trim() ? current : suggestedMessage)}>Usar rascunho</button></div><p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span></aside> : null}
           {selectedChatId ? <div className={styles.composerTabs} role="group" aria-label="Tipo de composição"><button type="button" aria-pressed={composerMode === "message"} onClick={() => setComposerMode("message")}>Mensagem</button><button type="button" aria-pressed={composerMode === "note"} onClick={() => setComposerMode("note")}>Nota interna</button></div> : null}
           {composerMode === "note" ? <form onSubmit={event => void handleCreateInternalNote(event)} className={styles.noteComposer}><p className={`${styles.hint} mb-2`}>Visível apenas para sua equipe. Não será enviada ao cliente.</p><textarea aria-label="Nota interna" value={internalNoteText} onChange={event => setInternalNoteText(event.target.value)} placeholder="Registrar contexto para a equipe…" disabled={!canOperate || savingNote} /><button type="submit" className={`${styles.primaryButton} mt-2`} disabled={!canOperate || savingNote || !internalNoteText.trim()}>{savingNote ? "Salvando…" : "Salvar nota interna"}</button></form> : <form
             onSubmit={(event) => (whatsappWindowClosed ? void handleSendTemplate(event) : handleComposerSubmit(event))}

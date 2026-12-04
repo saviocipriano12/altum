@@ -18,7 +18,7 @@ import { buildMarketingMetadata } from "@/lib/public-site";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "IA para Vendas, Qualificação e Atendimento Comercial",
   description:
-    "IA para vendas da ALTUM: responda, qualifique leads, extraia contexto, atualize o CRM, sugira próximas ações e faça handoff para a equipe.",
+    "IA para vendas da CYPRIAN: responda, qualifique leads, extraia contexto, atualize o CRM, sugira próximas ações e faça handoff para a equipe.",
   path: "/ia-para-vendas",
 });
 
@@ -78,7 +78,7 @@ export default function IaParaVendasPage() {
               mensagens.
             </h1>
             <p className="mt-7 max-w-xl text-lg leading-8 text-slate-600">
-              A ALTUM usa contexto, regras e sinais do CRM para responder,
+              A CYPRIAN usa contexto, regras e sinais do CRM para responder,
               qualificar, estruturar informações, sugerir próximas ações e
               transferir a conversa quando uma pessoa precisa entrar.
             </p>
@@ -100,7 +100,7 @@ export default function IaParaVendasPage() {
           <div className="overflow-hidden rounded-[1.6rem] border border-slate-200 bg-[#f4f8fc] p-2.5 shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
             <Image
               src="/images/platform/marketing/platform-ai-assistant.png"
-              alt="Assistente de inteligência artificial da ALTUM atuando na operação comercial"
+              alt="Assistente de inteligência artificial da CYPRIAN atuando na operação comercial"
               width={1586}
               height={992}
               priority
@@ -141,7 +141,7 @@ export default function IaParaVendasPage() {
             <p className="mt-6 text-lg leading-8 text-slate-600">
               Uma operação comercial precisa entender o lead, guardar
               informação, priorizar, executar rotinas e saber quando um humano
-              deve assumir. É nesse ciclo que a IA da ALTUM participa.
+              deve assumir. É nesse ciclo que a IA da CYPRIAN participa.
             </p>
           </div>
           <div className="mt-14 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -197,7 +197,7 @@ export default function IaParaVendasPage() {
           <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-white p-2.5 shadow-[0_20px_60px_rgba(20,20,20,0.08)]">
             <Image
               src="/images/platform/marketing/platform-crm-pipeline.png"
-              alt="CRM e pipeline recebendo contexto da IA da ALTUM"
+              alt="CRM e pipeline recebendo contexto da IA da CYPRIAN"
               width={1586}
               height={992}
               sizes="(min-width:1024px) 55vw, 96vw"
@@ -214,7 +214,7 @@ export default function IaParaVendasPage() {
             Veja a IA trabalhando com o CRM, o Inbox e o pipeline.
           </h2>
           <p className="mt-5 max-w-2xl text-lg leading-8 text-slate-600">
-            A melhor forma de entender a ALTUM é acompanhar uma conversa
+            A melhor forma de entender a CYPRIAN é acompanhar uma conversa
             entrando, sendo estruturada e avançando pela operação comercial.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">

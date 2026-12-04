@@ -44,7 +44,7 @@ type ItemListSchemaOptions = {
   itemUrls: string[];
 };
 
-const DEFAULT_SITE_URL = "https://altumia.com.br";
+const DEFAULT_SITE_URL = "https://cyprian.company";
 
 const normalizeSiteUrl = (value: string): string =>
   value.trim().replace(/\/+$/, "");
@@ -89,8 +89,8 @@ export const buildOrganizationSchema = (
     "@context": "https://schema.org",
     "@type": "Organization",
     "@id": `${siteUrl}/#organization`,
-    name: options.name ?? "ALTUM",
-    alternateName: "Altum — operação comercial com IA",
+    name: options.name ?? "CYPRIAN",
+    alternateName: "Cyprian — operação comercial com IA",
     url: siteUrl,
   };
 
@@ -112,7 +112,7 @@ export const buildWebSiteSchema = (options: WebSiteSchemaOptions = {}) => {
     "@type": "WebSite",
     "@id": `${siteUrl}/#website`,
     url: siteUrl,
-    name: options.name ?? "ALTUM",
+    name: options.name ?? "CYPRIAN",
     description:
       options.description ??
       "Plataforma de vendas e relacionamento com IA para centralizar atendimento, CRM, pipeline e automacoes.",
@@ -131,7 +131,7 @@ export const buildSoftwareApplicationSchema = (
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "@id": `${siteUrl}/#software`,
-    name: options.name ?? "ALTUM",
+    name: options.name ?? "CYPRIAN",
     url: siteUrl,
     description:
       options.description ??
@@ -165,20 +165,20 @@ export const buildArticleSchema = (options: ArticleSchemaOptions) => {
     dateModified: options.dateModified ?? options.datePublished,
     mainEntityOfPage: options.url,
     author: {
-      "@type": /^(?:(?:time|equipe)\s+)?altum$/i.test(
-        options.authorName ?? "Time ALTUM",
+      "@type": /^(?:(?:time|equipe)\s+)?(?:altum|cyprian)$/i.test(
+        options.authorName ?? "Time CYPRIAN",
       )
         ? "Organization"
         : "Person",
-      name: options.authorName ?? "Time ALTUM",
-      ...(/^(?:(?:time|equipe)\s+)?altum$/i.test(options.authorName ?? "Time ALTUM")
+      name: options.authorName ?? "Time CYPRIAN",
+      ...(/^(?:(?:time|equipe)\s+)?(?:altum|cyprian)$/i.test(options.authorName ?? "Time CYPRIAN")
         ? { url: `${publisherUrl}/sobre` }
         : {}),
     },
     publisher: {
       "@type": "Organization",
       "@id": `${publisherUrl}/#organization`,
-      name: options.publisherName ?? "ALTUM",
+      name: options.publisherName ?? "CYPRIAN",
       url: publisherUrl,
     },
   };

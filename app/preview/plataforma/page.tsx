@@ -536,7 +536,7 @@ export default function PlataformaPreviewPage() {
       <header className="sticky top-0 z-20 border-b border-[var(--p-border)] bg-[var(--p-panel)] backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1380px] flex-wrap items-center gap-3 px-4 py-3 lg:px-6">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--p-text-muted)]">ALTUM Platform Preview</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--p-text-muted)]">CYPRIAN Platform Preview</p>
             <p className="text-lg font-semibold">Padrao visual unificado</p>
           </div>
 
@@ -663,7 +663,7 @@ export default function PlataformaPreviewPage() {
               <div className="rounded-xl border border-[var(--p-border)] bg-[var(--p-panel)] p-4 shadow-[var(--p-shadow)] backdrop-blur-xl">
                 <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-[var(--p-border-strong)] bg-[var(--p-accent-soft)] px-3 py-1 text-xs font-medium text-[var(--p-accent)]">
                   <Sparkles className="h-3.5 w-3.5 text-[var(--p-accent)]" />
-                  Padrao de experiencia ALTUM
+                  Padrao de experiencia CYPRIAN
                 </div>
                 <div className="space-y-2">
                   {activeModule.highlights.map((highlight) => (

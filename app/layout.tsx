@@ -14,7 +14,7 @@ import {
 } from "@/lib/schema";
 import { TrackingScripts } from "@/components/analytics/TrackingScripts";
 
-const PUBLIC_SITE_URL = "https://altumia.com.br";
+const PUBLIC_SITE_URL = "https://cyprian.company";
 
 const manrope = Manrope({
   subsets: ["latin"],
@@ -24,13 +24,13 @@ const manrope = Manrope({
 
 export const metadata: Metadata = {
   metadataBase: new URL((process.env.NEXT_PUBLIC_SITE_URL || PUBLIC_SITE_URL).trim()),
-  applicationName: "ALTUM",
+  applicationName: "CYPRIAN",
   alternates: {
     canonical: "/",
   },
   title: {
-    default: "ALTUM | Plataforma de Vendas e Relacionamento com IA",
-    template: "%s | ALTUM",
+    default: "CYPRIAN | Plataforma de Vendas e Relacionamento com IA",
+    template: "%s | CYPRIAN",
   },
   description:
     "Centralize atendimento, CRM, pipeline, automacoes, follow-up e inteligencia artificial em uma unica operacao comercial.",
@@ -43,17 +43,17 @@ export const metadata: Metadata = {
     "pipeline de vendas",
   ],
   openGraph: {
-    title: "ALTUM | Plataforma de Vendas e Relacionamento com IA",
+    title: "CYPRIAN | Plataforma de Vendas e Relacionamento com IA",
     description:
       "Atendimento, CRM, pipeline, automacoes, follow-up e IA trabalhando juntos para transformar conversas em vendas.",
     url: "/",
-    siteName: "ALTUM",
+    siteName: "CYPRIAN",
     locale: "pt_BR",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "ALTUM | Plataforma de Vendas e Relacionamento com IA",
+    title: "CYPRIAN | Plataforma de Vendas e Relacionamento com IA",
     description:
       "Atendimento, CRM, pipeline, automacoes, follow-up e IA em uma unica operacao comercial.",
   },
@@ -78,19 +78,19 @@ export default function RootLayout({
   const siteUrl = getSiteUrl();
   const organizationSchema = buildOrganizationSchema({
     siteUrl,
-    name: "ALTUM",
+    name: "CYPRIAN",
     logoPath: process.env.NEXT_PUBLIC_SITE_LOGO_PATH ?? "/logo-a.png",
     socialLinks: getSocialLinksFromEnv(),
   });
   const websiteSchema = buildWebSiteSchema({
     siteUrl,
-    name: "ALTUM",
+    name: "CYPRIAN",
     description:
       "Plataforma de vendas e relacionamento com IA para centralizar atendimento, CRM, pipeline e automacoes.",
   });
   const softwareSchema = buildSoftwareApplicationSchema({
     siteUrl,
-    name: "ALTUM",
+    name: "CYPRIAN",
     description:
       "Plataforma de vendas e relacionamento com CRM, inbox, pipeline, automacoes, follow-up e inteligencia artificial.",
   });

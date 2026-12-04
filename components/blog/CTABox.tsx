@@ -21,7 +21,7 @@ export default function CTABox({ variant = "final" }: CTABoxProps) {
       <h3 className="mb-3 text-2xl font-bold">
         {isInline
           ? "Quer aplicar esse modelo na sua operação?"
-          : "Veja a Altum trabalhando no seu cenário comercial"}
+          : "Veja a Cyprian trabalhando no seu cenário comercial"}
       </h3>
       <p className="mb-5 max-w-2xl text-slate-600">
         {isInline

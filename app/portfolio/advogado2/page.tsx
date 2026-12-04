@@ -164,7 +164,7 @@ const faqs = [
   {
     question: "Esta página é uma demonstração?",
     answer:
-      "Sim. Esta é uma landing page demonstrativa criada pela Altum para mostrar um posicionamento premium e mais aderente ao mercado jurídico.",
+      "Sim. Esta é uma landing page demonstrativa criada pela Cyprian para mostrar um posicionamento premium e mais aderente ao mercado jurídico.",
   },
 ];
 
@@ -529,7 +529,7 @@ export default function AdvocaciaPremiumPage() {
             <span>Trabalhista • Civil • Empresarial • Previdenciário</span>
           </div>
           <div>
-            <strong>Demo Altum</strong>
+            <strong>Demo Cyprian</strong>
             <span>Landing page demonstrativa redesenhada com foco no mercado jurídico.</span>
           </div>
         </div>

@@ -17,7 +17,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Automação WhatsApp com IA para Vendas e Atendimento",
   description:
-    "Automação WhatsApp com IA para responder, qualificar, organizar contexto, acionar follow-ups e encaminhar oportunidades para o time comercial na ALTUM.",
+    "Automação WhatsApp com IA para responder, qualificar, organizar contexto, acionar follow-ups e encaminhar oportunidades para o time comercial na CYPRIAN.",
   path: "/ia-no-whatsapp",
 });
 
@@ -99,7 +99,7 @@ export default function IaNoWhatsappPage() {
             de venda.
           </h1>
           <p className="mt-7 max-w-2xl text-lg leading-8 text-slate-600">
-            A ALTUM conecta automação, inteligência artificial, CRM e equipe
+            A CYPRIAN conecta automação, inteligência artificial, CRM e equipe
             humana para que a conversa continue como qualificação, próxima ação,
             follow-up e oportunidade.
           </p>

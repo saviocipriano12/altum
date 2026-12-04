@@ -45,7 +45,7 @@ export function PublicHeader() {
           prefetch={false}
           href="/"
           className={styles.brand}
-          aria-label="Altum — página inicial"
+          aria-label="Cyprian — página inicial"
         >
           <Image src="/logo-a.png" alt="" width={34} height={34} preload />
           <span>
@@ -130,7 +130,7 @@ export function PublicHeader() {
               </Link>
             ))}
             <Link href="/sobre" prefetch={false} onClick={close}>
-              Sobre a Altum
+              Sobre a Cyprian
               <ArrowRight size={19} />
             </Link>
           </nav>

@@ -22,7 +22,7 @@ export function SocialSection() {
           <div>
             <p className={styles.eyebrow}>A conversa continua</p>
             <h2 id="altum-social-title">
-              A Altum também está
+              A Cyprian também está
               <br />
               <em>onde as ideias circulam.</em>
             </h2>

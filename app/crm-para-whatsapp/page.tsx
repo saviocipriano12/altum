@@ -18,7 +18,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "CRM para WhatsApp com IA, Pipeline e Follow-up",
   description:
-    "CRM para WhatsApp que conecta conversas, histórico, pipeline, IA, tarefas e follow-up. Entenda como funciona e veja a ALTUM em ação.",
+    "CRM para WhatsApp que conecta conversas, histórico, pipeline, IA, tarefas e follow-up. Entenda como funciona e veja a CYPRIAN em ação.",
   path: "/crm-para-whatsapp",
 });
 
@@ -75,7 +75,7 @@ const faqs = [
   {
     question: "Um CRM para WhatsApp pode usar inteligência artificial?",
     answer:
-      "Sim. Na ALTUM, a IA pode apoiar a leitura do contexto, identificar intenção e informações relevantes, ajudar na qualificação e sugerir a próxima ação, preservando a possibilidade de transferência para uma pessoa quando necessário.",
+      "Sim. Na CYPRIAN, a IA pode apoiar a leitura do contexto, identificar intenção e informações relevantes, ajudar na qualificação e sugerir a próxima ação, preservando a possibilidade de transferência para uma pessoa quando necessário.",
   },
   {
     question:
@@ -86,7 +86,7 @@ const faqs = [
   {
     question: "Como colocar CRM no WhatsApp da empresa?",
     answer:
-      "O primeiro passo é conectar o canal de WhatsApp a uma plataforma compatível e definir como contatos, responsáveis, etapas, tarefas e automações serão tratados. A ALTUM pode centralizar esse fluxo e conectar a conversa ao processo comercial da empresa.",
+      "O primeiro passo é conectar o canal de WhatsApp a uma plataforma compatível e definir como contatos, responsáveis, etapas, tarefas e automações serão tratados. A CYPRIAN pode centralizar esse fluxo e conectar a conversa ao processo comercial da empresa.",
   },
 ];
 
@@ -106,7 +106,7 @@ export default function CrmParaWhatsappPage() {
               tudo para outro lugar.
             </h1>
             <p className="mt-7 max-w-xl text-lg leading-8 text-slate-600">
-              A ALTUM conecta WhatsApp, CRM, IA, pipeline e follow-up para que o
+              A CYPRIAN conecta WhatsApp, CRM, IA, pipeline e follow-up para que o
               atendimento continue até a próxima ação e o fechamento.
             </p>
             <div className="mt-9 flex flex-col gap-3 sm:flex-row">
@@ -127,7 +127,7 @@ export default function CrmParaWhatsappPage() {
           <div className="overflow-hidden rounded-[1.6rem] border border-slate-200 bg-[#f4f8fc] p-2.5 shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
             <Image
               src="/images/platform/marketing/platform-conversations.png"
-              alt="WhatsApp conectado ao CRM da ALTUM"
+              alt="WhatsApp conectado ao CRM da CYPRIAN"
               width={1586}
               height={992}
               priority
@@ -200,7 +200,7 @@ export default function CrmParaWhatsappPage() {
             </h2>
             <p className="mt-6 text-lg leading-8 text-slate-600">
               Quando WhatsApp e CRM trabalham separados, histórico, prioridade e
-              próxima ação se perdem entre ferramentas. A ALTUM mantém a
+              próxima ação se perdem entre ferramentas. A CYPRIAN mantém a
               conversa dentro do processo comercial.
             </p>
           </div>
@@ -254,7 +254,7 @@ export default function CrmParaWhatsappPage() {
           <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-white p-2.5 shadow-[0_20px_60px_rgba(20,20,20,0.08)]">
             <Image
               src="/images/platform/marketing/platform-crm-pipeline.png"
-              alt="Pipeline conectado ao WhatsApp na ALTUM"
+              alt="Pipeline conectado ao WhatsApp na CYPRIAN"
               width={1586}
               height={992}
               sizes="(min-width:1024px) 55vw, 96vw"
@@ -296,7 +296,7 @@ export default function CrmParaWhatsappPage() {
             WhatsApp + CRM de verdade
           </p>
           <h2 className="mt-5 max-w-[19ch] text-[clamp(2.6rem,4.6vw,4rem)] font-semibold leading-[1.12] tracking-[-0.04em] text-[#292a2d]">
-            Veja como a ALTUM conecta atendimento e vendas no seu fluxo real.
+            Veja como a CYPRIAN conecta atendimento e vendas no seu fluxo real.
           </h2>
           <div className="mt-7 flex flex-wrap gap-5 text-sm font-semibold">
             <Link href="/inbox" className="text-[#292a2d]">

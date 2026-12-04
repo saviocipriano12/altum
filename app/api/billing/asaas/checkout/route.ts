@@ -51,7 +51,7 @@ export async function POST(req: Request) {
 
     const apiKey = clean(process.env.ASAAS_API_KEY, 500);
     const apiUrl = clean(process.env.ASAAS_API_URL, 300) || "https://api.asaas.com/v3";
-    const siteUrl = (clean(process.env.NEXT_PUBLIC_SITE_URL, 300) || "https://www.altumia.com.br").replace(/\/$/, "");
+    const siteUrl = (clean(process.env.NEXT_PUBLIC_SITE_URL, 300) || "https://cyprian.company").replace(/\/$/, "");
     if (!apiKey) return NextResponse.json({ error: "Checkout temporariamente indisponivel." }, { status: 503 });
 
     const tenantRef = adminDb.collection("tenants").doc(membership.tenantId);

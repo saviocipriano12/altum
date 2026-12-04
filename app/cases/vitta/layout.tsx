@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br").trim().replace(/\/+$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company").trim().replace(/\/+$/, "");
 
 export const metadata: Metadata = {
-  title: "Case Vitta Prime | ALTUM",
+  title: "Case Vitta Prime | CYPRIAN",
   description:
     "Case de landing page para nutraceuticos e emagrecimento com foco em posicionamento premium e conversao.",
   alternates: {
@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   },
   openGraph: {
     type: "article",
-    title: "Case Vitta Prime | ALTUM",
+    title: "Case Vitta Prime | CYPRIAN",
     description:
       "Exemplo de pagina premium para oferta de bem-estar e emagrecimento com narrativa orientada a resultados.",
     url: `${SITE_URL}/cases/vitta`,

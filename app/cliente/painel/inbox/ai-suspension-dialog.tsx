@@ -40,7 +40,7 @@ export function AiSuspensionDialog({ mode, busy, error, blockers, onDismiss, onC
           <h2 id="inbox-ai-suspension-title" className="text-lg font-bold">{pausing ? "Pausar respostas da IA" : "Reativar respostas da IA"}</h2>
           <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{pausing
             ? "As novas respostas ficam com a equipe. As conversas continuam sendo registradas."
-            : "A Altum verifica o plano e os canais antes de voltar a responder. As conversas que a equipe assumiu continuam com ela."}</p>
+            : "A Cyprian verifica o plano e os canais antes de voltar a responder. As conversas que a equipe assumiu continuam com ela."}</p>
         </div>
         {pausing ? <label className="block text-sm font-semibold">
           Motivo da pausa

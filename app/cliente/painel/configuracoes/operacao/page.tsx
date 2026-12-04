@@ -277,7 +277,7 @@ export default function ClienteOperacaoPage() {
 
                 <Toggle
                   title="Distribuir conversa automaticamente"
-                  description="Quando uma nova conversa chega, a Altum direciona para alguem da equipe conforme a regra atual."
+                  description="Quando uma nova conversa chega, a Cyprian direciona para alguem da equipe conforme a regra atual."
                   checked={form.autoAssignOnInbound}
                   disabled={!canManage}
                   onChange={(checked) => setForm((current) => ({ ...current, autoAssignOnInbound: checked }))}
@@ -309,7 +309,7 @@ export default function ClienteOperacaoPage() {
 
                 <Toggle
                   title="Usar outro atendente se precisar"
-                  description="Se nao houver alguem ideal para o canal, a Altum pode escolher outro atendente disponivel."
+                  description="Se nao houver alguem ideal para o canal, a Cyprian pode escolher outro atendente disponivel."
                   checked={form.fallbackToAnyAgent}
                   disabled={!canManage}
                   onChange={(checked) => setForm((current) => ({ ...current, fallbackToAnyAgent: checked }))}

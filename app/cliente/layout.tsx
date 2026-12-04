@@ -10,9 +10,9 @@ import "./mobile.css";
 import "./client-design-system.css";
 
 export const metadata: Metadata = {
-  title: "Portal do Cliente | ALTUM",
-  description: "Area autenticada para clientes ALTUM.",
-  appleWebApp: { capable: true, title: "Altum", statusBarStyle: "default" },
+  title: "Portal do Cliente | CYPRIAN",
+  description: "Area autenticada para clientes CYPRIAN.",
+  appleWebApp: { capable: true, title: "Cyprian", statusBarStyle: "default" },
   icons: { apple: "/pwa/apple-touch-icon.png" },
   robots: {
     index: false,

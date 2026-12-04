@@ -15,11 +15,11 @@ export function ClienteAppOpening() {
           <div className="absolute inset-0 scale-150 rounded-[28px] bg-blue-500/10 blur-2xl" />
           <div className="relative flex h-20 w-20 items-center justify-center rounded-[26px] border border-slate-200/80 bg-white p-3 shadow-[0_24px_60px_-30px_rgba(15,23,42,0.28)]">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/favicon.ico" alt="Altum" className="h-full w-full rounded-[18px] object-contain" />
+            <img src="/favicon.ico" alt="Cyprian" className="h-full w-full rounded-[18px] object-contain" />
           </div>
         </div>
 
-        <p className="mt-6 text-[11px] font-bold uppercase tracking-[0.18em] text-blue-700">Altum</p>
+        <p className="mt-6 text-[11px] font-bold uppercase tracking-[0.18em] text-blue-700">Cyprian</p>
         <h1 className="mt-2 text-2xl font-semibold tracking-[-0.03em] text-slate-950 sm:text-[1.75rem]">
           Sua operacao comercial
         </h1>

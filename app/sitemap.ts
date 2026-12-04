@@ -3,7 +3,7 @@ import { segmentPages } from "@/data/segment-pages";
 import { getAllBlogPosts } from "@/lib/blog";
 import { publicSolutions } from "@/lib/public-solutions";
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://altumia.com.br")
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company")
   .trim()
   .replace(/\/+$/, "");
 

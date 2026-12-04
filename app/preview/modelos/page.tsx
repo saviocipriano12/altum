@@ -15,7 +15,7 @@ const OPTIONS = [
   },
   {
     id: "c",
-    title: "Modelo C / Hibrido ALTUM",
+    title: "Modelo C / Hibrido CYPRIAN",
     subtitle: "Equilibrio entre inovacao visual e uso diario simples.",
     href: "/preview/c",
   },
@@ -25,7 +25,7 @@ export default function PreviewModelosPage() {
   return (
     <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100">
       <section className="mx-auto max-w-5xl">
-        <p className="text-xs uppercase tracking-[0.2em] text-slate-400">ALTUM / Preview</p>
+        <p className="text-xs uppercase tracking-[0.2em] text-slate-400">CYPRIAN / Preview</p>
         <h1 className="mt-2 text-3xl font-semibold">Escolha o modelo visual</h1>
         <p className="mt-2 text-sm text-slate-300">
           Compare os 3 caminhos de design antes de aplicar na plataforma real.

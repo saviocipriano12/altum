@@ -13,7 +13,7 @@ const CLIENT_ROUTE_ACCESS_RULES: Array<{ prefix: string; rule: ClientRouteAccess
   { prefix: "/cliente/painel/configuracoes/mcp", rule: { capability: "manage_settings", title: "Configuração avançada restrita", description: "Somente administradores podem configurar o acesso MCP da empresa." } },
   { prefix: "/cliente/painel/configuracoes/empresa", rule: { capability: "manage_settings", title: "Configuração da empresa restrita", description: "Somente administradores podem alterar os dados gerais da empresa." } },
   { prefix: "/cliente/painel/configuracoes/operacao", rule: { capability: "manage_settings", title: "Configuração operacional restrita", description: "Somente administradores podem alterar regras gerais da operação." } },
-  { prefix: "/cliente/painel/ia", rule: { capability: "manage_ai", title: "Assistente Altum restrito", description: "Seu perfil pode usar a operação liberada, mas não alterar o comportamento da IA." } },
+  { prefix: "/cliente/painel/ia", rule: { capability: "manage_ai", title: "Assistente Cyprian restrito", description: "Seu perfil pode usar a operação liberada, mas não alterar o comportamento da IA." } },
   { prefix: "/cliente/painel/handoffs", rule: { capability: "manage_ai", title: "Escaladas da IA restritas", description: "Seu perfil não pode alterar regras de escalada para atendimento humano." } },
   { prefix: "/cliente/painel/automacoes", rule: { capability: "manage_automations", title: "Automações restritas", description: "Seu perfil não pode criar ou alterar automações da empresa." } },
   { prefix: "/cliente/painel/logs", rule: { capability: "manage_settings", title: "Área técnica restrita", description: "Logs operacionais ficam disponíveis apenas para administradores e suporte técnico." } },

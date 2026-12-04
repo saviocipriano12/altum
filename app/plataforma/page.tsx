@@ -24,7 +24,7 @@ import styles from "@/components/public/public-site.module.css";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Plataforma de atendimento, CRM e vendas com IA",
   description:
-    "Conheça a Altum: conversas, clientes, oportunidades, agenda, campanhas, e-commerce, relatórios e IA em uma operação comercial conectada.",
+    "Conheça a Cyprian: conversas, clientes, oportunidades, agenda, campanhas, e-commerce, relatórios e IA em uma operação comercial conectada.",
   path: "/plataforma",
 });
 const features = [
@@ -55,7 +55,7 @@ const features = [
   {
     eyebrow: "Decidir com inteligência",
     title: "Pergunte. Entenda. Encontre onde agir.",
-    text: "O Assistente Altum apoia a operação com contexto do negócio. Use a IA para orientar respostas, resumir conversas e analisar prioridades da conta.",
+    text: "O Assistente Cyprian apoia a operação com contexto do negócio. Use a IA para orientar respostas, resumir conversas e analisar prioridades da conta.",
     preview: "assistant",
     bullets: [
       "Base de conhecimento do seu negócio",
@@ -73,7 +73,7 @@ export default function PlataformaPage() {
           { name: "Início", href: "/" },
           { name: "Plataforma", href: "/plataforma" },
         ]}
-        eyebrow="Altum Plataforma"
+        eyebrow="Cyprian Plataforma"
         title={
           <>
             O contexto acompanha a conversa.
@@ -189,7 +189,7 @@ export default function PlataformaPage() {
         items={[
           [
             "Preciso substituir todas as minhas ferramentas?",
-            "A Altum pode se conectar aos canais e plataformas disponíveis para sua operação. Avaliamos suas ferramentas para definir o que centralizar e o que integrar.",
+            "A Cyprian pode se conectar aos canais e plataformas disponíveis para sua operação. Avaliamos suas ferramentas para definir o que centralizar e o que integrar.",
           ],
           [
             "Como minha equipe começa a usar?",

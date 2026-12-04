@@ -18,7 +18,7 @@ export default async function OpenGraphImage({ params }: OgImageProps) {
   const { slug } = await params;
   const post = await getBlogPostBySlug(slug);
 
-  const title = post?.meta.title ?? "Blog ALTUM";
+  const title = post?.meta.title ?? "Blog CYPRIAN";
   const category = post?.meta.category ?? "blog";
 
   return new ImageResponse(
@@ -55,7 +55,7 @@ export default async function OpenGraphImage({ params }: OgImageProps) {
               backgroundColor: "#F56E0F",
             }}
           />
-          ALTUM
+          CYPRIAN
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "22px" }}>
@@ -96,7 +96,7 @@ export default async function OpenGraphImage({ params }: OgImageProps) {
           }}
         >
           <div>Engenharia de vendas com IA</div>
-          <div>altumia.com.br</div>
+          <div>cyprian.company</div>
         </div>
       </div>
     ),

@@ -75,7 +75,7 @@ const faqs = [
   {
     question: "Como a IA pode qualificar leads?",
     answer:
-      "A IA pode analisar conversas, identificar intenção, extrair informações, detectar campos ausentes e organizar sinais que apoiam a classificação da oportunidade. Na ALTUM, esses dados podem continuar no CRM e no pipeline em vez de ficar presos ao chat.",
+      "A IA pode analisar conversas, identificar intenção, extrair informações, detectar campos ausentes e organizar sinais que apoiam a classificação da oportunidade. Na CYPRIAN, esses dados podem continuar no CRM e no pipeline em vez de ficar presos ao chat.",
   },
   {
     question: "Quais dados podem ser usados para qualificar um lead?",
@@ -105,7 +105,7 @@ export default function QualificacaoDeLeadsComIaPage() {
               equipe perder tempo.
             </h1>
             <p className="mt-7 max-w-xl text-lg leading-8 text-slate-600">
-              A ALTUM entende conversa, extrai contexto, identifica intenção e
+              A CYPRIAN entende conversa, extrai contexto, identifica intenção e
               ajuda a transformar sinais em prioridade, CRM, pipeline e próxima
               ação.
             </p>
@@ -127,7 +127,7 @@ export default function QualificacaoDeLeadsComIaPage() {
           <div className="overflow-hidden rounded-[1.6rem] border border-slate-200 bg-[#f4f8fc] p-2.5 shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
             <Image
               src="/images/platform/marketing/platform-ai-assistant.png"
-              alt="IA da ALTUM qualificando oportunidades comerciais"
+              alt="IA da CYPRIAN qualificando oportunidades comerciais"
               width={1586}
               height={992}
               priority
@@ -202,7 +202,7 @@ export default function QualificacaoDeLeadsComIaPage() {
             </h2>
             <p className="mt-6 text-lg leading-8 text-slate-600">
               A conversa já contém sinais sobre necessidade, urgência, fit e
-              objeções. A ALTUM usa esse contexto para ajudar a operação a
+              objeções. A CYPRIAN usa esse contexto para ajudar a operação a
               chegar mais preparada à oportunidade.
             </p>
           </div>
@@ -256,7 +256,7 @@ export default function QualificacaoDeLeadsComIaPage() {
           <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-white p-2.5 shadow-[0_20px_60px_rgba(20,20,20,0.08)]">
             <Image
               src="/images/platform/marketing/platform-crm-pipeline.png"
-              alt="CRM da ALTUM recebendo contexto da qualificação com IA"
+              alt="CRM da CYPRIAN recebendo contexto da qualificação com IA"
               width={1586}
               height={992}
               sizes="(min-width:1024px) 55vw, 96vw"
@@ -299,7 +299,7 @@ export default function QualificacaoDeLeadsComIaPage() {
             IA aplicada à operação
           </p>
           <h2 className="mt-5 max-w-[19ch] text-[clamp(2.6rem,4.6vw,4rem)] font-semibold leading-[1.12] tracking-[-0.04em] text-[#292a2d]">
-            Veja como a ALTUM pode qualificar antes, priorizar melhor e entregar
+            Veja como a CYPRIAN pode qualificar antes, priorizar melhor e entregar
             mais contexto para sua equipe.
           </h2>
           <Link

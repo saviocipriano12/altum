@@ -1618,7 +1618,7 @@ export default function ClienteCrmPage() {
         description="Lista, funil e resposta comercial em uma rotina simples para usar no celular."
         assistantTitle="Prioridade comercial"
         assistantSubtitle="quem merece atencao agora"
-        assistantText="A Altum ajuda a puxar quem entrou hoje, quem precisa de resposta, o que esta em proposta e o que ficou sem responsavel."
+        assistantText="A Cyprian ajuda a puxar quem entrou hoje, quem precisa de resposta, o que esta em proposta e o que ficou sem responsavel."
         action={
           <>
             <CrmButton type="button" onClick={load} className="min-w-max">
@@ -2186,7 +2186,7 @@ export default function ClienteCrmPage() {
                   {selectedLead.telefone ? (
                     <Link href={`/cliente/painel/inbox?leadId=${encodeURIComponent(selectedLead.id)}`} className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95">
                       <MessageSquareText className="h-4 w-4" />
-                      Atender na Altum
+                      Atender na Cyprian
                     </Link>
                   ) : null}
                 </div>
@@ -2331,7 +2331,7 @@ export default function ClienteCrmPage() {
                 <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">{registeredActivity ? "Retorno registrado" : "Sugestão da Altum"}</p>
+                      <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">{registeredActivity ? "Retorno registrado" : "Sugestão da Cyprian"}</p>
                       <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedNextAction}</p>
                       {registeredActivity ? <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{formatCrmDate(registeredActivity.dueAt, "Sem prazo definido")} · {registeredActivity.ownerName || "Responsável não informado"}</p> : null}
                     </div>
@@ -2381,7 +2381,7 @@ export default function ClienteCrmPage() {
                   {!selectedJourney && (detail?.qualification?.nextAction || detail?.qualification?.label || selectedLead.qualification?.nextAction) ? (
                     <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] p-3">
                       <div className="flex items-center justify-between gap-3">
-                        <p className="text-xs font-black uppercase text-[var(--cliente-ai)]">Sugestao da Altum</p>
+                        <p className="text-xs font-black uppercase text-[var(--cliente-ai)]">Sugestao da Cyprian</p>
                         {detail?.qualification?.label ? <CrmBadge tone="purple">{detail.qualification.label}</CrmBadge> : null}
                       </div>
                       <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">
@@ -2478,7 +2478,7 @@ export default function ClienteCrmPage() {
                 </div>
 
                 <details key={`ai-evidence-${selectedLead.id}`} className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
-                  <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-ai)]">Análise e evidências da Altum</summary>
+                  <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-ai)]">Análise e evidências da Cyprian</summary>
                   <div className="mt-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -2784,7 +2784,7 @@ export default function ClienteCrmPage() {
                 className="inline-flex w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95"
               >
                 <MessageSquareText className="h-4 w-4" />
-                Atender na Altum
+                Atender na Cyprian
               </Link>
             ) : null}
 

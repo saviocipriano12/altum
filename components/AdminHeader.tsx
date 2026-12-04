@@ -14,7 +14,7 @@ export default function AdminHeader({ onOpenSidebar }: {
   const [open, setOpen] = useState(false);
   const current = filterAdminNavItems(isAdmin).sort((a, b) => b.href.length - a.href.length).find(item => pathname === item.href || pathname.startsWith(`${item.href}/`));
   const detail = current && pathname !== current.href;
-  const initials = (profile?.name || "Altum").split(" ").filter(Boolean).slice(0, 2).map(word => word[0]).join("").toUpperCase();
+  const initials = (profile?.name || "Cyprian").split(" ").filter(Boolean).slice(0, 2).map(word => word[0]).join("").toUpperCase();
   useEffect(() => {
     const close = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
     window.addEventListener("keydown", close);
@@ -26,7 +26,7 @@ export default function AdminHeader({ onOpenSidebar }: {
     </div>
     <div className="flex items-center gap-3"><button onClick={() => window.dispatchEvent(new CustomEvent("altum:command-open", { detail: { query: "" } }))} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-400 transition-colors hover:border-slate-300 hover:text-slate-700" aria-label="Buscar páginas e ações"><Search size={15} /><span className="hidden lg:inline">Buscar páginas e ações</span><kbd className="ml-8 hidden text-[10px] text-slate-400 lg:inline">Ctrl K</kbd></button>
       <div className="relative"><button aria-label="Menu da conta" aria-expanded={open} aria-controls="admin-account-menu" onClick={() => setOpen(!open)} className="flex items-center gap-2 rounded-lg p-1 text-xs font-medium text-slate-600 hover:bg-slate-50"><span className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-50 text-[11px] font-semibold text-indigo-700">{initials}</span><ChevronDown size={13} /></button>
-        {open && <><button tabIndex={-1} aria-label="Fechar menu da conta" className="fixed inset-0 z-30 cursor-default" onClick={() => setOpen(false)} /><div id="admin-account-menu" className="absolute right-0 top-12 z-40 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"><div className="border-b border-slate-100 p-3"><p className="truncate text-sm font-semibold text-slate-800">{profile?.name || "Equipe Altum"}</p><p className="mt-1 text-xs text-slate-500">{isAdmin ? "Administração Altum" : "Operação Altum"}</p></div><button className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-50" onClick={() => void signOutUser()}><LogOut size={15} />Sair da conta</button></div></>}
+        {open && <><button tabIndex={-1} aria-label="Fechar menu da conta" className="fixed inset-0 z-30 cursor-default" onClick={() => setOpen(false)} /><div id="admin-account-menu" className="absolute right-0 top-12 z-40 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"><div className="border-b border-slate-100 p-3"><p className="truncate text-sm font-semibold text-slate-800">{profile?.name || "Equipe Cyprian"}</p><p className="mt-1 text-xs text-slate-500">{isAdmin ? "Administração Cyprian" : "Operação Cyprian"}</p></div><button className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-50" onClick={() => void signOutUser()}><LogOut size={15} />Sair da conta</button></div></>}
       </div>
     </div>
   </header>;

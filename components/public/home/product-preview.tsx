@@ -42,8 +42,8 @@ const titles: Record<ProductView, string> = {
   conversations: "Conversas",
   pipeline: "Clientes & Oportunidades",
   agenda: "Agenda",
-  assistant: "Perguntar à Altum",
-  "ai-control": "Assistente Altum",
+  assistant: "Perguntar à Cyprian",
+  "ai-control": "Assistente Cyprian",
 };
 // Public fixtures only. Layouts reference the inspected client UI; no tenant data or APIs.
 const people = [
@@ -98,11 +98,11 @@ const nav: Array<{
   { icon: List, label: "Relatórios" },
   {
     icon: Sparkles,
-    label: "Perguntar à Altum",
+    label: "Perguntar à Cyprian",
     view: "assistant",
     group: "Inteligência",
   },
-  { icon: Bot, label: "Assistente Altum", view: "ai-control" },
+  { icon: Bot, label: "Assistente Cyprian", view: "ai-control" },
   { icon: Settings, label: "Configurações", group: "Conta" },
 ];
 function Avatar({ initials }: { initials: string }) {
@@ -154,20 +154,20 @@ export function ProductPreview({
   const stage = scene >= 2 ? "Proposta" : "Qualificação";
   return (
     <div ref={root} className={styles.faithfulDemo}>
-      <h2 className="sr-only">Demonstração ilustrativa da plataforma Altum</h2>
+      <h2 className="sr-only">Demonstração ilustrativa da plataforma Cyprian</h2>
       <div
         className={styles.preview}
         data-nosnippet
         data-product-view={view}
         role="img"
-        aria-label={`Demonstração ilustrativa: ${titles[view]}, baseada na interface da Altum, com dados fictícios`}
+        aria-label={`Demonstração ilustrativa: ${titles[view]}, baseada na interface da Cyprian, com dados fictícios`}
       >
         <div className={styles.faithfulShell}>
           <aside className={styles.faithfulSidebar} aria-hidden="true">
             <div className={styles.faithfulBrand}>
               <span>A</span>
               <div>
-                <strong>Altum</strong>
+                <strong>Cyprian</strong>
                 <small>Operação comercial com IA</small>
               </div>
               <ChevronLeft size={14} />
@@ -198,7 +198,7 @@ export function ProductPreview({
             </nav>
             <div className={styles.faithfulSupport}>
               <Headphones size={22} />
-              <strong>Entrar em contato com a Altum</strong>
+              <strong>Entrar em contato com a Cyprian</strong>
               <p>Suporte para ajudar na sua operação.</p>
               <span>Falar no WhatsApp</span>
             </div>
@@ -607,7 +607,7 @@ export function ProductPreview({
                   <div
                     className={`${styles.faithfulWorkspaceHero} ${styles.faithfulAiHero}`}
                   >
-                    <span>Perguntar à Altum · Tráfego, venda e retenção</span>
+                    <span>Perguntar à Cyprian · Tráfego, venda e retenção</span>
                     <h3>Converse com a operação e saia com uma ação.</h3>
                     <p>
                       Entenda prioridades, gargalos, campanhas e oportunidades
@@ -634,7 +634,7 @@ export function ProductPreview({
                   <div className={styles.faithfulAskGrid}>
                     <div className={styles.faithfulPanel}>
                       <h4>
-                        <Bot size={18} /> Altum{" "}
+                        <Bot size={18} /> Cyprian{" "}
                         <span>Analista comercial da sua operação</span>
                       </h4>
                       <p>
@@ -684,7 +684,7 @@ export function ProductPreview({
                 <>
                   <div className={styles.faithfulPanel}>
                     <h4>
-                      Assistente Altum <span>Assistente ativo</span>
+                      Assistente Cyprian <span>Assistente ativo</span>
                     </h4>
                     <div className={styles.faithfulSetupSteps}>
                       {[

@@ -78,7 +78,7 @@ const faqs = [
   {
     question: "Como CRM e IA ajudam no follow-up?",
     answer:
-      "O CRM mantém histórico, etapa, responsável e próxima ação organizados. A IA pode ajudar a resumir contexto, identificar prioridade e sugerir o próximo movimento. Na ALTUM, essas informações podem trabalhar juntas no mesmo fluxo comercial.",
+      "O CRM mantém histórico, etapa, responsável e próxima ação organizados. A IA pode ajudar a resumir contexto, identificar prioridade e sugerir o próximo movimento. Na CYPRIAN, essas informações podem trabalhar juntas no mesmo fluxo comercial.",
   },
 ];
 
@@ -97,7 +97,7 @@ export default function FollowUpPage() {
             novo.
           </h1>
           <p className="mt-7 max-w-2xl text-lg leading-8 text-slate-600">
-            A ALTUM conecta prazo, histórico, etapa, responsável e IA para
+            A CYPRIAN conecta prazo, histórico, etapa, responsável e IA para
             manter o acompanhamento comercial visível e transformar silêncio em
             próxima ação.
           </p>
@@ -209,7 +209,7 @@ export default function FollowUpPage() {
             <div className="mt-6 space-y-3">
               {[
                 "Oportunidade fica sem próxima ação",
-                "ALTUM identifica prazo ou condição",
+                "CYPRIAN identifica prazo ou condição",
                 "IA/contexto ajuda a priorizar",
                 "Tarefa ou retomada entra no fluxo",
                 "Equipe acompanha o resultado",

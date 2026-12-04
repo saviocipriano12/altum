@@ -278,7 +278,7 @@ export default function AdminAgencyCockpit() {
     () => [
       {
         label: "Transformar Maps em campanha",
-        detail: `${Math.max(metrics.totalLeads - pipeline.fechado - pipeline.perdido, 0)} leads podem virar audiencia da Altum.`,
+        detail: `${Math.max(metrics.totalLeads - pipeline.fechado - pipeline.perdido, 0)} leads podem virar audiencia da Cyprian.`,
         href: "/admin/prospeccao",
         icon: Target,
         tone: "blue" as const,
@@ -317,7 +317,7 @@ export default function AdminAgencyCockpit() {
   if (loading || loadError) return <div className="space-y-6"><h1 className="text-2xl font-semibold">Visão geral</h1>{loadError ? <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-700"><p>{loadError}</p><button className="mt-3 font-semibold underline" onClick={() => window.location.reload()}>Tentar novamente</button></div> : <p role="status" className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500">Carregando resultados da operação...</p>}</div>;
   return (
     <div className="mx-auto max-w-[1500px] space-y-6 pb-10">
-      <header className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-semibold tracking-tight">Visão geral</h1><p className="mt-1 text-sm text-slate-500">Resultados, prioridades e próximos compromissos da Altum.</p></div><div className="flex flex-wrap gap-2"><ActionButton href="/admin/atividades" icon={CalendarClock} label="Ver agenda" tone="soft" /><ActionButton href="/admin/prospeccao/gerar" icon={Rocket} label="Captar empresas" tone="primary" /></div></header>
+      <header className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-semibold tracking-tight">Visão geral</h1><p className="mt-1 text-sm text-slate-500">Resultados, prioridades e próximos compromissos da Cyprian.</p></div><div className="flex flex-wrap gap-2"><ActionButton href="/admin/atividades" icon={CalendarClock} label="Ver agenda" tone="soft" /><ActionButton href="/admin/prospeccao/gerar" icon={Rocket} label="Captar empresas" tone="primary" /></div></header>
 
       <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <MetricCard icon={UserPlus} label="Leads na agencia" value={String(metrics.totalLeads)} hint={`${metrics.leadsToday} captados hoje`} tone="blue" />
@@ -350,7 +350,7 @@ export default function AdminAgencyCockpit() {
         <div className="space-y-4">
           <SectionHeader
             eyebrow="IA operacional"
-            title="Sinais que pedem supervisao da Altum"
+            title="Sinais que pedem supervisao da Cyprian"
             actionHref="/admin/ia"
             actionLabel="Abrir IA"
           />

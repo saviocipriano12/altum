@@ -17,7 +17,7 @@ export default function DiagnosticoPage() {
       <PublicHero
         eyebrow="Diagnóstico comercial"
         title="Qual é o próximo passo da sua operação?"
-        description="Responda sobre a sua rotina para encontrar o caminho de entrada na Altum."
+        description="Responda sobre a sua rotina para encontrar o caminho de entrada na Cyprian."
       />
       <section className={styles.section}>
         <div className={styles.container}>

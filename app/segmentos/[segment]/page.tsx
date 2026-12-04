@@ -10,7 +10,7 @@ type PageProps = {
   }>;
 };
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br").trim().replace(/\/+$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company").trim().replace(/\/+$/, "");
 
 export const dynamicParams = false;
 
@@ -33,7 +33,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     },
     openGraph: {
       type: "website",
-      title: `${item.name}: IA e WhatsApp para vendas | ALTUM`,
+      title: `${item.name}: IA e WhatsApp para vendas | CYPRIAN`,
       description: `Modelo para ${item.name.toLowerCase()} com landing pages, IA na triagem e WhatsApp para gerar demanda qualificada.`,
       url: canonical,
     },
@@ -50,12 +50,12 @@ export default async function SegmentPage({ params }: PageProps) {
   const serviceSchema = {
     "@context": "https://schema.org",
     "@type": "Service",
-    name: `Solucao ALTUM para ${item.name}`,
+    name: `Solucao CYPRIAN para ${item.name}`,
     serviceType: "IA, automacao comercial e WhatsApp para geracao de leads",
     description: `${item.subtitle} Foco em ${item.leadFocus} e ${item.offerFocus}.`,
     provider: {
       "@type": "Organization",
-      name: "ALTUM",
+      name: "CYPRIAN",
       url: SITE_URL,
     },
     areaServed: "Brasil",

@@ -183,7 +183,7 @@ export default function ConceitosPreviewPage() {
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-3 px-4 py-3 lg:px-6">
           <div>
             <p className={`text-xs uppercase tracking-[0.2em] ${uiMode === "dark" ? "text-white/60" : "text-black/55"}`}>
-              ALTUM Concept Lab
+              CYPRIAN Concept Lab
             </p>
             <h1 className="text-lg font-semibold">4 Direcoes Revolucionarias</h1>
           </div>
@@ -191,7 +191,7 @@ export default function ConceitosPreviewPage() {
           <div className={`ml-auto inline-flex rounded-xl border p-1 ${uiMode === "dark" ? "border-white/10 bg-white/5" : "border-black/15 bg-black/[0.04]"}`}>
             <ConceptTab
               active={concept === "fusion-altum"}
-              label="Fusion ALTUM"
+              label="Fusion CYPRIAN"
               onClick={() => setConcept("fusion-altum")}
               uiMode={uiMode}
             />
@@ -452,7 +452,7 @@ function FusionAltum({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className={`text-xs uppercase tracking-[0.2em] ${dark ? "text-white/60" : "text-black/55"}`}>Fusion ALTUM</p>
+              <p className={`text-xs uppercase tracking-[0.2em] ${dark ? "text-white/60" : "text-black/55"}`}>Fusion CYPRIAN</p>
               <p className="text-xl font-semibold">NeoGlass + Command Center</p>
               <p className={`mt-1 text-sm ${dark ? "text-white/70" : "text-black/70"}`}>
                 Experiencia futurista, sofisticada e operacional para uso diario.
@@ -971,7 +971,7 @@ function RightPanel({
       <div className={`${wrapClass} motion-safe:transition-all motion-safe:duration-200`}>
         <h3 className="text-sm font-semibold">Frase do usuario ideal</h3>
         <p className={`mt-2 text-sm ${textClass}`}>
-          &quot;A ALTUM parece futurista, mas usar no dia a dia e simples e rapido.&quot;
+          &quot;A CYPRIAN parece futurista, mas usar no dia a dia e simples e rapido.&quot;
         </p>
       </div>
     </aside>

@@ -1093,8 +1093,8 @@ export default function ProspeccaoCRMPage() {
 
     const approved = confirm(
       bulkMode === "template"
-        ? `Enviar o template Meta "${templateName}" para ${leadIds.length} lead(s) pelo WhatsApp oficial da Altum?`
-        : `Enviar texto livre para ${leadIds.length} lead(s) pelo WhatsApp oficial da Altum?`
+        ? `Enviar o template Meta "${templateName}" para ${leadIds.length} lead(s) pelo WhatsApp oficial da Cyprian?`
+        : `Enviar texto livre para ${leadIds.length} lead(s) pelo WhatsApp oficial da Cyprian?`
     );
     if (!approved) return;
 
@@ -1222,7 +1222,7 @@ export default function ProspeccaoCRMPage() {
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-700">
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              {isAdmin ? "Admin Altum" : `Operador ${profile?.role?.toUpperCase() || "COMERCIAL"}`}
+              {isAdmin ? "Admin Cyprian" : `Operador ${profile?.role?.toUpperCase() || "COMERCIAL"}`}
             </div>
             <h1 className="mt-3 text-3xl font-semibold tracking-tight text-slate-950">
               Prospeccao ativa
@@ -1630,7 +1630,7 @@ export default function ProspeccaoCRMPage() {
                         Biblioteca Meta
                       </p>
                       <p className="mt-1 text-[11px] text-slate-500">
-                        Escolha um template aprovado do WABA da Altum.
+                        Escolha um template aprovado do WABA da Cyprian.
                       </p>
                     </div>
                     <button

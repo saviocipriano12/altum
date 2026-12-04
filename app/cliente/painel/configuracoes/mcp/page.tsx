@@ -135,7 +135,7 @@ const DEFAULT_ALLOWED_CLIENTS = CLIENTS.map((client) => client.id);
 const WRITE_MODES = [
   { id: "disabled", label: "Somente leitura", detail: "Consulta dados autorizados e nunca muda a plataforma." },
   { id: "approval_required", label: "Aprovar antes", detail: "O ChatGPT prepara a acao e um administrador revisa antes de executar." },
-  { id: "autonomous", label: "Acesso autonomo", detail: "O ChatGPT pode executar sem aprovacao na Altum, sempre limitado ao tenant e as permissoes do usuario." },
+  { id: "autonomous", label: "Acesso autonomo", detail: "O ChatGPT pode executar sem aprovacao na Cyprian, sempre limitado ao tenant e as permissoes do usuario." },
 ] as const;
 
 export default function ClienteMcpSettingsPage() {
@@ -344,7 +344,7 @@ export default function ClienteMcpSettingsPage() {
 
       <SectionHeader
         title="MCP"
-        subtitle="Conecte ChatGPT web, Claude, Codex e outros clientes MCP para consultar a operacao da Altum e preparar acoes supervisionadas."
+        subtitle="Conecte ChatGPT web, Claude, Codex e outros clientes MCP para consultar a operacao da Cyprian e preparar acoes supervisionadas."
         action={<StateBadge label={status?.capabilities?.remoteMcp === "ready_for_oauth_clients" ? "remoto pronto" : "configurar"} tone={status?.capabilities?.remoteMcp === "ready_for_oauth_clients" ? "success" : "warning"} />}
       />
 
@@ -476,7 +476,7 @@ export default function ClienteMcpSettingsPage() {
               title="Claude Desktop"
               badge="local"
               tone="info"
-              description="Use a configuracao JSON no arquivo do Claude Desktop apontando para o servidor local da Altum."
+              description="Use a configuracao JSON no arquivo do Claude Desktop apontando para o servidor local da Cyprian."
               command={status?.commands?.claudeDesktop}
               onCopy={copy}
             />
@@ -485,7 +485,7 @@ export default function ClienteMcpSettingsPage() {
               title="ChatGPT web"
               badge="remoto"
               tone="success"
-              description="Use esta URL no conector MCP/custom app do ChatGPT web. A autorizacao acontece por OAuth/PKCE dentro da Altum."
+              description="Use esta URL no conector MCP/custom app do ChatGPT web. A autorizacao acontece por OAuth/PKCE dentro da Cyprian."
               command={status?.commands?.chatgptWeb || status?.commands?.remoteServerUrl}
               onCopy={copy}
             />

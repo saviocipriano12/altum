@@ -27,11 +27,11 @@ function getPublicSiteUrl() {
     clean(process.env.NEXT_PUBLIC_SITE_URL, 500) ||
     clean(process.env.NEXT_PUBLIC_APP_URL, 500) ||
     clean(process.env.APP_URL, 500) ||
-    "https://www.altumia.com.br";
+    "https://cyprian.company";
 
   const parsed = new URL(configured);
   if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new AuthEmailConfigurationError("A URL publica da Altum e invalida.");
+    throw new AuthEmailConfigurationError("A URL publica da Cyprian e invalida.");
   }
   return parsed.origin;
 }
@@ -68,8 +68,8 @@ function renderEmail(input: { kind: AuthEmailKind; name?: string; actionUrl: str
   const isVerification = input.kind === "verification";
   const title = isVerification ? "Confirme seu e-mail" : "Crie uma nova senha";
   const description = isVerification
-    ? "Confirme que este e-mail pertence a voce para liberar o acesso seguro a plataforma Altum."
-    : "Recebemos uma solicitacao para redefinir a senha da sua conta Altum.";
+    ? "Confirme que este e-mail pertence a voce para liberar o acesso seguro a plataforma Cyprian."
+    : "Recebemos uma solicitacao para redefinir a senha da sua conta Cyprian.";
   const button = isVerification ? "Verificar meu e-mail" : "Redefinir minha senha";
   const expiry = isVerification
     ? "Se voce nao criou esta conta, ignore esta mensagem."
@@ -84,7 +84,7 @@ function renderEmail(input: { kind: AuthEmailKind; name?: string; actionUrl: str
     <tr><td align="center">
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden">
         <tr><td style="padding:28px 32px;background:linear-gradient(135deg,#0f172a,#172554 58%,#5b21b6);color:#ffffff">
-          <div style="font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#bfdbfe">Altum - Operacao comercial com IA</div>
+          <div style="font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#bfdbfe">Cyprian - Operacao comercial com IA</div>
           <h1 style="margin:16px 0 0;font-size:28px;line-height:1.2">${title}</h1>
         </td></tr>
         <tr><td style="padding:32px">
@@ -100,8 +100,8 @@ function renderEmail(input: { kind: AuthEmailKind; name?: string; actionUrl: str
   </table>
 </body></html>`;
 
-  const text = `${greeting}\n\n${description}\n\n${button}: ${input.actionUrl}\n\n${expiry}\n\nEquipe Altum`;
-  return { html, text, subject: isVerification ? "Confirme seu e-mail na Altum" : "Redefina sua senha da Altum" };
+  const text = `${greeting}\n\n${description}\n\n${button}: ${input.actionUrl}\n\n${expiry}\n\nEquipe Cyprian`;
+  return { html, text, subject: isVerification ? "Confirme seu e-mail na Cyprian" : "Redefina sua senha da Cyprian" };
 }
 
 async function deliverAuthEmail(input: { kind: AuthEmailKind; to: string; name?: string; actionUrl: string }) {

@@ -25,7 +25,7 @@ const SEEN_KEY = "altum_activation_center_seen_v1";
 const STEP_PRESENTATION = {
   profile_setup: {
     shortTitle: "Conte sobre sua empresa",
-    outcome: "A Altum adapta o funil, a linguagem e as sugestoes ao seu negocio.",
+    outcome: "A Cyprian adapta o funil, a linguagem e as sugestoes ao seu negocio.",
     icon: Building2,
     href: "/cliente/painel/onboarding",
     action: "Preencher operacao",
@@ -38,7 +38,7 @@ const STEP_PRESENTATION = {
     action: "Conectar canal",
   },
   ai_guardrails: {
-    shortTitle: "Prepare o Assistente Altum",
+    shortTitle: "Prepare o Assistente Cyprian",
     outcome: "Defina conhecimento, limites e quando chamar uma pessoa.",
     icon: Bot,
     href: "/cliente/painel/ia",
@@ -131,7 +131,7 @@ export function ClienteActivationCenter() {
                 <Sparkles className="h-5 w-5" />
               </span>
               <div>
-                <p className="text-[11px] font-black uppercase tracking-[0.14em] text-blue-600">Sua jornada na Altum</p>
+                <p className="text-[11px] font-black uppercase tracking-[0.14em] text-blue-600">Sua jornada na Cyprian</p>
                 <h2 className="mt-1 text-xl font-black">Coloque sua operacao para funcionar</h2>
                 <p className="mt-2 text-sm leading-5 text-[var(--cliente-text-muted)]">Avance no seu ritmo. O progresso vem das configuracoes reais da conta.</p>
               </div>

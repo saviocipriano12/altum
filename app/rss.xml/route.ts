@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAllBlogPosts } from "@/lib/blog";
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br").trim().replace(/\/+$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company").trim().replace(/\/+$/, "");
 
 const escapeXml = (value: string): string =>
   value
@@ -41,7 +41,7 @@ ${categories}
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
 <channel>
-<title>Blog ALTUM</title>
+<title>Blog CYPRIAN</title>
 <link>${SITE_URL}/blog</link>
 <description>Insights sobre IA, automacao comercial, WhatsApp e geracao de leads B2B.</description>
 <language>pt-BR</language>

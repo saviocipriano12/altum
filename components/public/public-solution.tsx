@@ -81,7 +81,7 @@ export function PublicSolutionPage({ solution }: { solution: PublicSolution }) {
         </div>
       </section>
       <PublicCta
-        title="Veja o seu processo dentro da Altum."
+        title="Veja o seu processo dentro da Cyprian."
         description="Apresente seus canais, sua equipe e um exemplo de atendimento. Vamos avaliar o fluxo e as configurações necessárias."
       />
     </SiteShell>

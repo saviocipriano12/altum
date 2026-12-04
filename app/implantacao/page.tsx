@@ -19,7 +19,7 @@ import styles from "@/components/public/public-site.module.css";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Implantação",
   description:
-    "Implantação assistida Altum para configurar equipe, canais, funil, catálogo e inteligência artificial e orientar seu time.",
+    "Implantação assistida Cyprian para configurar equipe, canais, funil, catálogo e inteligência artificial e orientar seu time.",
   path: "/implantacao",
 });
 const phases = [
@@ -58,7 +58,7 @@ export default function ImplantacaoPage() {
   return (
     <SiteShell>
       <PublicHero
-        eyebrow="Implantação Altum"
+        eyebrow="Implantação Cyprian"
         title={
           <>
             Uma plataforma conectada.

@@ -518,7 +518,7 @@ export default function ClienteIntegracoesPage() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <CardTitle
             title="Como os dados voltam para a venda"
-            subtitle="O caminho ideal e simples: campanha traz o lead, conversa registra contexto, venda fecha e a Altum prepara o retorno para relatorios e campanhas."
+            subtitle="O caminho ideal e simples: campanha traz o lead, conversa registra contexto, venda fecha e a Cyprian prepara o retorno para relatorios e campanhas."
           />
           <StateBadge label="trafego -> venda" tone="info" />
         </div>
@@ -560,7 +560,7 @@ export default function ClienteIntegracoesPage() {
       <section className="grid gap-4 xl:grid-cols-[0.95fr_1.05fr]">
         <PanelCard className="p-5 md:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div id="connect-store"><CardTitle title={shopifyConnectionId ? "Completar conexão da loja" : "Conectar loja"} subtitle="Autorize sua loja para acompanhar produtos, pedidos e clientes na Altum." /></div>
+            <div id="connect-store"><CardTitle title={shopifyConnectionId ? "Completar conexão da loja" : "Conectar loja"} subtitle="Autorize sua loja para acompanhar produtos, pedidos e clientes na Cyprian." /></div>
             <StateBadge label="loja" tone="info" />
           </div>
 
@@ -603,7 +603,7 @@ export default function ClienteIntegracoesPage() {
                 <p className="text-xs leading-5 text-[var(--cliente-card-text-soft)]">Cole o endereço do painel da sua loja. Você será levado à Shopify para aprovar o acesso.</p>
                 {loading ? <p className="text-xs text-[var(--cliente-card-text-soft)]">Verificando disponibilidade da conexão…</p> : !payload?.managedConnection?.shopify ? (
                   <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                    {payload ? "A conexão automática está em preparação pela Altum. Sua loja ainda não foi autorizada." : "Não foi possível verificar a conexão. Atualize a página ou solicite ajuda à Altum."}
+                    {payload ? "A conexão automática está em preparação pela Cyprian. Sua loja ainda não foi autorizada." : "Não foi possível verificar a conexão. Atualize a página ou solicite ajuda à Cyprian."}
                     <Link href="/contato" className="mt-2 block font-semibold underline">Solicitar ajuda para conectar</Link>
                   </div>
                 ) : null}
@@ -655,7 +655,7 @@ export default function ClienteIntegracoesPage() {
                   <div className="rounded-xl bg-[var(--cliente-card)] p-2 text-[var(--cliente-primary)] shadow-sm"><CheckCircle2 className="h-4 w-4" /></div>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Conexão automática recomendada</p>
-                    <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-muted)]">Autorize na plataforma. A Altum valida a conta, importa os primeiros dados e mantém a sincronização ativa.</p>
+                    <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-muted)]">Autorize na plataforma. A Cyprian valida a conta, importa os primeiros dados e mantém a sincronização ativa.</p>
                   </div>
                 </div>
                 <ClientActionButton
@@ -690,7 +690,7 @@ export default function ClienteIntegracoesPage() {
               </div>
             ) : null}
             {!["shopify", "nuvemshop", "woocommerce"].includes(form.provider) ? (
-              <p className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold leading-5 text-amber-800">{form.provider === "checkout_externo" ? "Use este conector quando a loja e o checkout forem plataformas diferentes. O checkout envia pedido, pagamento, itens e a atribuição recebida pela URL para a Altum por webhook assinado." : "Esta plataforma será conectada por webhook. A sincronização direta por API ainda não está disponível para este conector."}</p>
+              <p className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold leading-5 text-amber-800">{form.provider === "checkout_externo" ? "Use este conector quando a loja e o checkout forem plataformas diferentes. O checkout envia pedido, pagamento, itens e a atribuição recebida pela URL para a Cyprian por webhook assinado." : "Esta plataforma será conectada por webhook. A sincronização direta por API ainda não está disponível para este conector."}</p>
             ) : (
               <p className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold leading-5 text-emerald-800">Conexões por API são validadas, criptografadas e sincronizadas automaticamente.</p>
             )}
@@ -908,7 +908,7 @@ export default function ClienteIntegracoesPage() {
 
         <PanelCard className="p-5 md:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <CardTitle title="Como a Altum usa ecommerce" subtitle="A conexao da loja alimenta atendimento, rastreio, recuperacao e recompra." />
+            <CardTitle title="Como a Cyprian usa ecommerce" subtitle="A conexao da loja alimenta atendimento, rastreio, recuperacao e recompra." />
             <StateBadge label="operacao com IA" tone="ai" />
           </div>
           <div className="mt-5 grid gap-3 sm:grid-cols-2">
@@ -1066,11 +1066,11 @@ function ConnectionCard({
         </div>
 
         <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
-          Use estes dados apenas na configuracao tecnica da plataforma da loja para enviar produtos, pedidos, rastreio e carrinhos para a Altum.
+          Use estes dados apenas na configuracao tecnica da plataforma da loja para enviar produtos, pedidos, rastreio e carrinhos para a Cyprian.
         </p>
         {connection.provider === "checkout_externo" ? (
           <p className="mt-2 rounded-xl border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-primary-soft)] px-3 py-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
-            Para Yampi, Cartpanda, Appmax e similares: envie o token no header <strong>x-altum-webhook-token</strong>. A Altum reconhece eventos de pedido, pagamento, rastreio, carrinho e reembolso, inclusive quando o pedido vier dentro de <strong>data</strong>, <strong>payload</strong> ou <strong>resource</strong>.
+            Para Yampi, Cartpanda, Appmax e similares: envie o token no header <strong>x-altum-webhook-token</strong>. A Cyprian reconhece eventos de pedido, pagamento, rastreio, carrinho e reembolso, inclusive quando o pedido vier dentro de <strong>data</strong>, <strong>payload</strong> ou <strong>resource</strong>.
           </p>
         ) : null}
       </details>

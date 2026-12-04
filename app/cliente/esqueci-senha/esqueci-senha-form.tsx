@@ -33,7 +33,7 @@ export function EsqueciSenhaForm({ initialEmail }: { initialEmail: string }) {
   return (
     <main data-altum-surface="auth" className="flex min-h-screen flex-col items-center justify-center px-4 py-10 sm:px-6">
       <Link href="/" className="mb-6 inline-flex min-h-11 items-center gap-2 text-sm font-bold tracking-wider text-slate-950">
-        <ShieldCheck className="h-5 w-5 text-blue-600" /> ALTUM
+        <ShieldCheck className="h-5 w-5 text-blue-600" /> CYPRIAN
       </Link>
       <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
         <div className="mb-6">

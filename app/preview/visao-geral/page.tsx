@@ -53,7 +53,7 @@ export default function PreviewVisaoGeralPage() {
         <header className={`rounded-3xl border p-4 ${surfaceClass}`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className={`text-xs uppercase tracking-[0.18em] ${mutedClass}`}>ALTUM Preview</p>
+              <p className={`text-xs uppercase tracking-[0.18em] ${mutedClass}`}>CYPRIAN Preview</p>
               <h1 className="mt-1 text-2xl font-semibold tracking-tight">Visao Geral - Novo Padrao</h1>
               <p className={`mt-2 text-sm ${mutedClass}`}>Mistura NeoGlass + Command Center com leitura empresarial simples.</p>
             </div>

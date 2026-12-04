@@ -35,7 +35,7 @@ async function getForm(formId: string) {
     collectMessage: data.collectMessage !== false,
     fields: normalizeCaptureFields(data.fields),
     landing: normalizeCaptureLandingConfig(data.landing),
-    companyName: String(settings.name || "ALTUM Client Cloud"),
+    companyName: String(settings.name || "CYPRIAN Client Cloud"),
     niche: String(settings.niche || ""),
   };
 }
@@ -51,7 +51,7 @@ export default async function PublicFormPage({ params }: Props) {
       <div className="mx-auto flex min-h-screen max-w-6xl items-center px-4 py-10">
         <div className="grid w-full gap-6 lg:grid-cols-[1fr_520px]">
           <section className="rounded-[32px] border border-white/10 bg-[radial-gradient(circle_at_top,_rgba(59,130,246,0.15),_transparent_28%)] p-8">
-            <p className="text-[12px] font-bold italic tracking-widest text-white/78">ALTUM</p>
+            <p className="text-[12px] font-bold italic tracking-widest text-white/78">CYPRIAN</p>
             <div className="mt-6 inline-flex rounded-full border border-blue-300/25 bg-blue-500/10 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-blue-100">
               {form.landing.badge}
             </div>

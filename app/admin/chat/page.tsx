@@ -1808,7 +1808,7 @@ export default function ChatPage() {
                   <MessageSquare className="h-4 w-4 text-white" />
                 </div>
                 <div>
-                  <div className="text-sm font-bold text-white tracking-tight">ALTUM Chat</div>
+                  <div className="text-sm font-bold text-white tracking-tight">CYPRIAN Chat</div>
                   <div className="text-[10px] text-zinc-600">WhatsApp Business</div>
                 </div>
               </div>

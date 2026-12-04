@@ -312,7 +312,7 @@ export default function ClienteConfiguracoesPage() {
       href: "/cliente/painel/onboarding",
       icon: Rocket,
       title: "Implantação passo a passo",
-      detail: "Checklist guiado para revisar canais, ofertas, equipe e Assistente Altum.",
+      detail: "Checklist guiado para revisar canais, ofertas, equipe e Assistente Cyprian.",
       badge: `${onboardingPct}%`,
       tone: onboardingPct >= 80 ? ("success" as const) : ("warning" as const),
     },
@@ -416,7 +416,7 @@ export default function ClienteConfiguracoesPage() {
         <SectionHeader
           eyebrow="Conta"
           title="Empresa, assinatura e implantação"
-          subtitle="Dados cadastrais, gestão do seu plano Altum e roteiro inicial."
+          subtitle="Dados cadastrais, gestão do seu plano Cyprian e roteiro inicial."
         />
         <div className="grid gap-2.5 sm:grid-cols-3">
           {companyCards.map((card) => {

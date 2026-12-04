@@ -153,7 +153,7 @@ export default function ClienteLoginPage() {
   }
 
   return <main className="client-mobile-login flex flex-col items-center justify-center px-4 sm:px-6">
-    <Link href="/" className="mb-6 inline-flex min-h-11 items-center gap-2 text-sm font-bold tracking-wider text-slate-950"><ShieldCheck className="h-5 w-5 text-blue-600" /> ALTUM</Link>
+    <Link href="/" className="mb-6 inline-flex min-h-11 items-center gap-2 text-sm font-bold tracking-wider text-slate-950"><ShieldCheck className="h-5 w-5 text-blue-600" /> CYPRIAN</Link>
     <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
       <h1 className="text-2xl font-bold tracking-tight text-slate-950">Entre na sua conta</h1>
       <p className="mt-2 text-sm leading-6 text-slate-600">Suas conversas, clientes e próximos passos em um só lugar.</p>

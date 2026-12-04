@@ -15,7 +15,7 @@ type PageProps = {
 };
 
 const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br"
+  process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company"
 )
   .trim()
   .replace(/\/+$/, "");
@@ -85,7 +85,7 @@ export default async function VerticalPage({ params }: PageProps) {
 
   const faqs = [
     {
-      q: `Como a ALTUM ajuda ${page.name.toLowerCase()} a gerar mais leads qualificados?`,
+      q: `Como a CYPRIAN ajuda ${page.name.toLowerCase()} a gerar mais leads qualificados?`,
       a: `Combinamos landing pages orientadas a conversao, captacao segmentada e triagem automatica no WhatsApp para priorizar contatos com perfil real de compra.`,
     },
     {
@@ -107,7 +107,7 @@ export default async function VerticalPage({ params }: PageProps) {
     url: canonical,
     provider: {
       "@type": "Organization",
-      name: "ALTUM",
+      name: "CYPRIAN",
       url: SITE_URL,
     },
   };

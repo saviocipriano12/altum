@@ -17,7 +17,7 @@ import { buildFaqSchema, toJsonLdScript } from "@/lib/schema";
 export const metadata: Metadata = buildMarketingMetadata({
   title: "Automação Instagram com IA para Atendimento e Vendas",
   description:
-    "Automação de atendimento no Instagram com IA, CRM, triagem, contexto e handoff humano. Veja como a ALTUM conecta mensagens do Instagram ao processo comercial.",
+    "Automação de atendimento no Instagram com IA, CRM, triagem, contexto e handoff humano. Veja como a CYPRIAN conecta mensagens do Instagram ao processo comercial.",
   path: "/automacao-instagram",
 });
 
@@ -30,7 +30,7 @@ const faqs = [
   {
     question: "É possível integrar mensagens do Instagram ao CRM?",
     answer:
-      "Sim. Na ALTUM, o Instagram pode fazer parte da camada de conversas conectada ao CRM, permitindo que o contexto do contato continue disponível para qualificação, responsável, pipeline e próxima ação conforme a configuração da operação.",
+      "Sim. Na CYPRIAN, o Instagram pode fazer parte da camada de conversas conectada ao CRM, permitindo que o contexto do contato continue disponível para qualificação, responsável, pipeline e próxima ação conforme a configuração da operação.",
   },
   {
     question: "A automação do Instagram pode usar inteligência artificial?",
@@ -38,9 +38,9 @@ const faqs = [
       "Sim. A IA pode ajudar a interpretar contexto, identificar intenção, estruturar informações e orientar o próximo passo. A operação também pode definir limites e momentos em que uma pessoa deve assumir a conversa.",
   },
   {
-    question: "A ALTUM faz disparos ou campanhas automáticas pelo Instagram?",
+    question: "A CYPRIAN faz disparos ou campanhas automáticas pelo Instagram?",
     answer:
-      "A página descreve automação de atendimento e fluxo comercial conectados ao Instagram. Campanhas em massa não devem ser assumidas como recurso geral do Instagram na ALTUM; a disponibilidade depende do canal, das permissões e da implementação utilizada.",
+      "A página descreve automação de atendimento e fluxo comercial conectados ao Instagram. Campanhas em massa não devem ser assumidas como recurso geral do Instagram na CYPRIAN; a disponibilidade depende do canal, das permissões e da implementação utilizada.",
   },
 ];
 
@@ -92,7 +92,7 @@ export default function AutomacaoInstagramPage() {
             fila separada.
           </h1>
           <p className="mt-7 max-w-3xl text-lg leading-8 text-slate-600">
-            A ALTUM conecta Instagram, Inbox, CRM, IA e automações para que a
+            A CYPRIAN conecta Instagram, Inbox, CRM, IA e automações para que a
             conversa possa ser triada, organizada, qualificada e encaminhada sem
             perder o histórico.
           </p>
@@ -188,7 +188,7 @@ export default function AutomacaoInstagramPage() {
               Mensagem entra. Contexto continua.
             </h2>
             <p className="mt-6 max-w-xl text-lg leading-8 text-slate-600">
-              A ALTUM pode usar canal, histórico, intenção e regras para manter
+              A CYPRIAN pode usar canal, histórico, intenção e regras para manter
               a conversa ligada ao restante da operação.
             </p>
           </div>
@@ -251,7 +251,7 @@ export default function AutomacaoInstagramPage() {
             Instagram + operação comercial
           </p>
           <h2 className="mt-5 max-w-[19ch] text-[clamp(2.6rem,4.6vw,4rem)] font-semibold leading-[1.12] tracking-[-0.04em] text-[#292a2d]">
-            Veja como a ALTUM pode conectar suas mensagens do Instagram ao
+            Veja como a CYPRIAN pode conectar suas mensagens do Instagram ao
             restante da venda.
           </h2>
           <div className="mt-7 flex flex-wrap gap-5 text-sm font-semibold">

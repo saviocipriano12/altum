@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import SegmentosLanding from "@/components/segmentos/SegmentosLanding";
 import { verticals } from "@/lib/verticals";
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.altumia.com.br").trim().replace(/\/+$/, "");
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company").trim().replace(/\/+$/, "");
 
 export const metadata: Metadata = {
   title: "Segmentos",
@@ -12,7 +12,7 @@ export const metadata: Metadata = {
   },
   openGraph: {
     type: "website",
-    title: "Segmentos | ALTUM",
+    title: "Segmentos | CYPRIAN",
     description: "Veja como aplicamos captacao e qualificacao por segmento para gerar pipeline previsivel.",
     url: `${SITE_URL}/segmentos`,
   },
@@ -22,7 +22,7 @@ export default function SegmentosPage() {
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "ItemList",
-    name: "Segmentos ALTUM",
+    name: "Segmentos CYPRIAN",
     itemListElement: verticals.map((item, index) => ({
       "@type": "ListItem",
       position: index + 1,
@@ -34,7 +34,7 @@ export default function SegmentosPage() {
   return (
     <>
       <SegmentosLanding
-        sourceLabel="Segmentos ALTUM"
+        sourceLabel="Segmentos CYPRIAN"
         title="Segmentos com maior potencial para escalar vendas com IA"
         subtitle="Aplicamos o mesmo framework comercial em nichos diferentes, adaptando mensagem, fluxo de qualificacao e operacao de vendas."
       />

@@ -144,7 +144,7 @@ export function SectionHeader({
 }) {
   return (
     <PublicSectionHeading
-      eyebrow={eyebrow || "Conheça a Altum"}
+      eyebrow={eyebrow || "Conheça a Cyprian"}
       title={title}
       description={subtitle}
     />
@@ -316,7 +316,7 @@ export function PlatformStage() {
     { icon: Users, label: "Clientes & Oportunidades" },
     { icon: CalendarDays, label: "Agenda" },
     { icon: Megaphone, label: "Campanhas" },
-    { icon: Bot, label: "Assistente Altum" },
+    { icon: Bot, label: "Assistente Cyprian" },
   ];
 
   return (
@@ -403,7 +403,7 @@ export function PlatformStage() {
 
             <div className="rounded-[22px] border border-slate-200 bg-white p-5">
               <p className="text-sm font-semibold text-[#292a2d]">
-                Operacao Altum
+                Operacao Cyprian
               </p>
               <div className="mt-4 space-y-4 text-sm text-slate-600">
                 <div className="rounded-[16px] border border-slate-200 bg-slate-50 p-4">

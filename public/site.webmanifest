@@ -1,7 +1,7 @@
 {
   "id": "/cliente/painel",
-  "name": "Altum — Operação comercial",
-  "short_name": "Altum",
+  "name": "Cyprian — Operação comercial",
+  "short_name": "Cyprian",
   "description": "Acompanhe em tempo real a operacao comercial, atendimento e metricas da sua conta.",
   "start_url": "/cliente/painel",
   "scope": "/cliente/",

@@ -221,7 +221,7 @@ export default function ClientesPage() {
 
   async function handleDeleteClient(client: Client) {
     const confirmed = window.confirm(
-      `Excluir definitivamente a empresa "${client.name}"? A assinatura Asaas sera cancelada e os dados vinculados serao apagados da Altum.`
+      `Excluir definitivamente a empresa "${client.name}"? A assinatura Asaas sera cancelada e os dados vinculados serao apagados da Cyprian.`
     );
     if (!confirmed) return;
     const confirmation = window.prompt(`Para confirmar, digite exatamente: ${client.name}`);

@@ -98,7 +98,7 @@ export default function AgentsPage() {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-violet-600">
-            Altum Agent OS
+            Cyprian Agent OS
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
             Força de trabalho de IA

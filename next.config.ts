@@ -54,6 +54,12 @@ const nextConfig = {
         destination: "https://altumia.com.br/:path*",
         permanent: true,
       },
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "www.cyprian.company" }],
+        destination: "https://cyprian.company/:path*",
+        permanent: true,
+      },
     ];
   },
   async headers() {

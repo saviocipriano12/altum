@@ -17,7 +17,7 @@ const STEPS = [
   { title: "Crescimento", description: "Campanhas mostram de onde vieram os contatos e quais acoes geraram oportunidades e vendas.", route: "/cliente/painel/campanhas", action: "Abrir Campanhas", target: "campanhas" },
   { title: "Automacao do Instagram", description: "Escolha um objetivo, selecione posts ou reels, revise a mensagem, teste e publique a automacao.", route: "/cliente/painel/automacao-instagram", action: "Criar automacao", target: "instagram" },
   { title: "Resultados", description: "Relatorios transformam conversas, oportunidades e campanhas em decisoes praticas para a operacao.", route: "/cliente/painel/metricas", action: "Abrir Relatorios", target: "relatorios" },
-  { title: "Inteligencia aplicada", description: "Pergunte sobre o negocio ou prepare o Assistente Altum com conhecimento, limites e passagem para humanos.", route: "/cliente/painel/ia", action: "Preparar Assistente", target: "assistente" },
+  { title: "Inteligencia aplicada", description: "Pergunte sobre o negocio ou prepare o Assistente Cyprian com conhecimento, limites e passagem para humanos.", route: "/cliente/painel/ia", action: "Preparar Assistente", target: "assistente" },
   { title: "Configuracoes", description: "Gerencie empresa, equipe, canais, integracoes, operacao e faturamento sem misturar isso com o trabalho diario.", route: "/cliente/painel/configuracoes", action: "Abrir Configuracoes", target: "configuracoes" },
 ] as const;
 const MOBILE_STEPS = STEPS.filter((item) => item.target !== "activation-control");

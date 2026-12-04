@@ -318,7 +318,7 @@ function SmartScriptGenerator({ lead, onSend }: { lead: Lead, onSend: (msg: stri
 
   const script = useMemo(() => {
     const nome = lead.nome || "Tudo bem?";
-    const saudacao = `Ola ${nome}, aqui e o Savio da Altum.`;
+    const saudacao = `Ola ${nome}, aqui e o Savio da Cyprian.`;
 
     let dor = "";
     if (!lead.website) dor = "Vi que voces tem uma reputacao excelente na regiao, mas nao encontrei o site oficial para facilitar o agendamento/compra.";
@@ -430,7 +430,7 @@ function FinanceCheckoutModule({ lead, onSendMessage, onPaymentSuccess }: { lead
   // SINTONIA TOTAL: Formata e dispara no Chat
   const sendToWhatsApp = () => {
     if (!result) return;
-    let msg = `*ALTUM DIGITAL - PAGAMENTO*\n\n`;
+    let msg = `*CYPRIAN DIGITAL - PAGAMENTO*\n\n`;
     msg += `Ola ${lead.nome}! Para seguirmos com o seu projeto, aqui estao os detalhes para pagamento de *${moneyBR(amount)}*:\n\n`;
 
     if (method === "PIX") {
@@ -451,7 +451,7 @@ function FinanceCheckoutModule({ lead, onSendMessage, onPaymentSuccess }: { lead
 
       <div className="flex justify-between items-center mb-6 border-b border-slate-200 pb-4">
         <h3 className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
-            <ShieldCheck size={14} className="text-emerald-500"/> Checkout Master Altum
+            <ShieldCheck size={14} className="text-emerald-500"/> Checkout Master Cyprian
         </h3>
         <span className="text-[10px] bg-emerald-500/10 text-emerald-700 px-2 py-0.5 rounded-lg border border-emerald-500/20 font-bold tracking-tighter">API V3 ATIVA</span>
       </div>

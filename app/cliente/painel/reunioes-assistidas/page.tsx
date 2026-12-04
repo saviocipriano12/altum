@@ -201,10 +201,10 @@ function AssistedMeetingsComingSoon() {
             Em breve
           </span>
           <h1 className="mt-5 text-3xl font-black tracking-tight text-slate-950 sm:text-4xl">
-            Reuniões com IA estão chegando à Altum.
+            Reuniões com IA estão chegando à Cyprian.
           </h1>
           <p className="mx-auto mt-4 max-w-2xl text-base leading-7 text-slate-600 sm:text-lg">
-            Em breve, a Altum poderá acompanhar suas reuniões, organizar os pontos importantes e transformar cada conversa em próximos passos claros para sua equipe comercial.
+            Em breve, a Cyprian poderá acompanhar suas reuniões, organizar os pontos importantes e transformar cada conversa em próximos passos claros para sua equipe comercial.
           </p>
           <div className="mx-auto mt-8 grid max-w-2xl gap-3 text-left sm:grid-cols-3">
             {[
@@ -542,7 +542,7 @@ function AssistedMeetingsWorkspace() {
         description="Transforme conversa comercial em resumo, coaching, proximo passo e atualizacao real do CRM."
         assistantTitle="Copiloto comercial"
         assistantSubtitle="Depois da chamada"
-        assistantText="A Altum registra o que foi falado, identifica sinais de compra e deixa o vendedor com um roteiro claro para continuar."
+        assistantText="A Cyprian registra o que foi falado, identifica sinais de compra e deixa o vendedor com um roteiro claro para continuar."
         assistantBadge="novo"
         action={
           <>
@@ -608,7 +608,7 @@ function AssistedMeetingsWorkspace() {
           <CrmSectionTitle
             eyebrow="Nova analise"
             title="Gerar resumo e atualizar o lead"
-            description="Cole a transcricao da chamada ou anote os pontos principais. A Altum cria o documento e alimenta o CRM."
+            description="Cole a transcricao da chamada ou anote os pontos principais. A Cyprian cria o documento e alimenta o CRM."
           />
           <form onSubmit={submit} className="mt-5 space-y-4">
             <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
@@ -847,7 +847,7 @@ function InternalMeetingBotPanel({
       const payload = (await response.json().catch(() => ({}))) as { item?: MeetingBotSession; error?: string; detail?: string };
       if (!response.ok || !payload.item) throw new Error(payload.error || payload.detail || "Falha ao enviar o bot.");
       setSession(payload.item);
-      setMessage("Bot Altum enviado. Autorize a entrada dele na sala.");
+      setMessage("Bot Cyprian enviado. Autorize a entrada dele na sala.");
     } catch (startError) {
       setMessage(startError instanceof Error ? startError.message : "Falha ao enviar o bot.");
     } finally {
@@ -912,15 +912,15 @@ function InternalMeetingBotPanel({
     <CrmPanel className="border-indigo-200/80 bg-[linear-gradient(135deg,var(--cliente-card),var(--cliente-ai-soft))]">
       <CrmSectionTitle
         eyebrow="Teste interno"
-        title="Bot Altum para Google Meet e Zoom"
-        description="O bot entra como participante, grava o áudio na infraestrutura da Altum e usa a OpenAI apenas para transcrever depois da reunião."
+        title="Bot Cyprian para Google Meet e Zoom"
+        description="O bot entra como participante, grava o áudio na infraestrutura da Cyprian e usa a OpenAI apenas para transcrever depois da reunião."
         action={<CrmBadge tone={configured ? "green" : "orange"}>{configured ? "infraestrutura conectada" : "aguardando configuração"}</CrmBadge>}
       />
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
         <div className="min-w-0">
           <p className="truncate text-sm font-black text-[var(--cliente-card-text)]">{session?.meetingUrl || meetingUrl || "Informe um link do Meet ou Zoom"}</p>
           <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-            {session ? `Status: ${session.status || "solicitado"}` : "Disponível somente para testes da equipe Altum durante o lançamento."}
+            {session ? `Status: ${session.status || "solicitado"}` : "Disponível somente para testes da equipe Cyprian durante o lançamento."}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1028,8 +1028,8 @@ function LiveMeetingRoom({
                 </h2>
                 <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--cliente-card-text-soft)]">
                   {roomReady
-                    ? "Entre na sala, envie o convite para o lead e ative a escuta para a Altum transcrever, orientar e gerar o resumo final."
-                    : "A Altum cria a sala, ajuda o vendedor durante a conversa e salva tudo no lead quando a reuniao terminar."}
+                    ? "Entre na sala, envie o convite para o lead e ative a escuta para a Cyprian transcrever, orientar e gerar o resumo final."
+                    : "A Cyprian cria a sala, ajuda o vendedor durante a conversa e salva tudo no lead quando a reuniao terminar."}
                 </p>
                 {roomReady ? (
                   <div className="mt-4 flex min-w-0 items-center gap-2 rounded-[16px] border border-[var(--cliente-border)] bg-white/70 p-2">
@@ -1074,7 +1074,7 @@ function LiveMeetingRoom({
 
           <CrmSectionTitle
             eyebrow="Sala assistida"
-            title="Chamada de video dentro da Altum"
+            title="Chamada de video dentro da Cyprian"
             description="Use o microfone para capturar a conversa, peça direcionamento para a IA e gere o resumo final no lead ao terminar."
             action={
               <div className="flex flex-wrap gap-2">
@@ -1111,7 +1111,7 @@ function LiveMeetingRoom({
                 <div className="min-w-0">
                   <p className="truncate text-sm font-black text-white">Sala de video da reuniao</p>
                   <p className="truncate text-xs text-white/60">
-                    {activeRoomUrl ? "Entre por aqui e envie o link para o lead." : "Crie uma sala para iniciar a chamada sem sair da Altum."}
+                    {activeRoomUrl ? "Entre por aqui e envie o link para o lead." : "Crie uma sala para iniciar a chamada sem sair da Cyprian."}
                   </p>
                 </div>
               </div>
@@ -1119,7 +1119,7 @@ function LiveMeetingRoom({
             </div>
             {canEmbedRoom ? (
               <iframe
-                title="Sala de video Altum"
+                title="Sala de video Cyprian"
                 src={`${activeRoomUrl}#config.prejoinPageEnabled=true&config.disableDeepLinking=true`}
                 allow="camera; microphone; fullscreen; display-capture; clipboard-write"
                 allowFullScreen
@@ -1133,7 +1133,7 @@ function LiveMeetingRoom({
                 <div>
                   <p className="text-lg font-black text-white">Comece uma chamada</p>
                   <p className="mt-2 max-w-md text-sm leading-6 text-white/60">
-                    Crie uma sala de video da Altum, envie o link para o lead e clique em Ouvir reuniao para ativar o copiloto.
+                    Crie uma sala de video da Cyprian, envie o link para o lead e clique em Ouvir reuniao para ativar o copiloto.
                   </p>
                 </div>
                 <CrmButton type="button" tone="primary" onClick={createMeetingRoom}>

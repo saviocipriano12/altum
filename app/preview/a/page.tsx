@@ -53,7 +53,7 @@ export default function PreviewA() {
             <div className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 ring-1 ring-slate-700">
               <Sparkles className="h-4 w-4 text-slate-300" />
             </div>
-            <button className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400">ALTUM</button>
+            <button className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400">CYPRIAN</button>
           </div>
 
           <p className="mb-2 text-[10px] uppercase tracking-[0.18em] text-slate-500">Operacao</p>
@@ -103,7 +103,7 @@ export default function PreviewA() {
           <header className="rounded-3xl border border-slate-800 bg-[#0C1017] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Painel Altum</p>
+                <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Painel Cyprian</p>
                 <h1 className="text-lg font-semibold">Operacao comercial</h1>
               </div>
               <div className="flex items-center gap-2">

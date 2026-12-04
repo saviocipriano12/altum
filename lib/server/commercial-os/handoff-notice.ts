@@ -51,7 +51,7 @@ export async function prepareCommercialHandoffNotice(scope: NoticeScope & { chat
 }
 
 function conversationLink(job: DocumentData, noticeId: string) {
-  const base = process.env.ALTUM_PUBLIC_URL || process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || "https://altumia.com.br";
+  const base = process.env.ALTUM_PUBLIC_URL || process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || "https://cyprian.company";
   const url = new URL("/cliente/painel/inbox", base);
   if (url.protocol !== "https:" || url.username || url.password) throw new Error("invalid_handoff_public_url");
   url.searchParams.set("tenantId", job.tenantId);

@@ -79,7 +79,7 @@ function statusMessage(billing: BillingState | null) {
   if (billing.status === "cancel_scheduled") return `Cancelamento agendado. Seu acesso continua ate ${formatDate(billing.accessEndsAt)}.`;
   if (billing.status === "refund_pending") return "Seu estorno esta em processamento. O acesso sera encerrado quando o Asaas confirmar.";
   if (billing.status === "active" || billing.status === "paid") return "Sua assinatura esta ativa.";
-  if (billing.status === "cancelled" || billing.status === "blocked") return "Seu acesso operacional esta encerrado. Fale com a Altum para reativar sua assinatura.";
+  if (billing.status === "cancelled" || billing.status === "blocked") return "Seu acesso operacional esta encerrado. Fale com a Cyprian para reativar sua assinatura.";
   if (billing.status === "pending") return "Aguardando a confirmacao do pagamento pelo Asaas.";
   return `Seu teste gratuito termina em ${formatDate(billing.trialEndsAt)}.`;
 }
@@ -251,12 +251,12 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
     }
   }
 
-  const banner = accessReason ? "Seu acesso operacional esta pausado. Escolha um plano ou fale com a Altum para continuar." : statusMessage(billing);
+  const banner = accessReason ? "Seu acesso operacional esta pausado. Escolha um plano ou fale com a Cyprian para continuar." : statusMessage(billing);
 
   return (
     <main className="min-h-full rounded-[24px] bg-[var(--cliente-bg)] px-2 py-2 text-[var(--cliente-text)] sm:px-4 sm:py-4" data-tour-key="subscription-content">
       <div className="mx-auto max-w-6xl">
-        {accessReason ? <div className="mb-6 rounded-2xl border border-blue-200 bg-blue-50 p-5 text-slate-900"><h1 className="text-xl font-bold">Continue sua operacao com a Altum</h1><p className="mt-2 text-sm">Voce entrou na sua conta. Para voltar a atender e vender, regularize sua assinatura abaixo.</p><a href="mailto:suporte.altum@gmail.com" className="mt-3 inline-flex rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white">Falar com a Altum</a></div> : null}
+        {accessReason ? <div className="mb-6 rounded-2xl border border-blue-200 bg-blue-50 p-5 text-slate-900"><h1 className="text-xl font-bold">Continue sua operacao com a Cyprian</h1><p className="mt-2 text-sm">Voce entrou na sua conta. Para voltar a atender e vender, regularize sua assinatura abaixo.</p><a href="mailto:suporte.altum@gmail.com" className="mt-3 inline-flex rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white">Falar com a Cyprian</a></div> : null}
         <Link href="/cliente/painel" className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 hover:text-blue-700">
           <ArrowLeft className="h-4 w-4" /> Voltar ao painel
         </Link>
@@ -264,7 +264,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
           <span className="mx-auto inline-flex items-center gap-2 rounded-full bg-violet-100 px-3 py-1 text-xs font-black text-violet-700">
             <ShieldCheck className="h-4 w-4" /> Pagamento protegido pelo Asaas
           </span>
-          <h1 className="mt-5 text-4xl font-black tracking-tight">Sua assinatura ALTUM</h1>
+          <h1 className="mt-5 text-4xl font-black tracking-tight">Sua assinatura CYPRIAN</h1>
           <p className="mx-auto mt-3 max-w-2xl text-slate-600">Escolha um plano, acompanhe o pagamento e gerencie upgrade ou cancelamento em um unico lugar.</p>
         </div>
 
@@ -305,7 +305,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
                   {current ? <div className="mt-auto grid h-12 place-items-center rounded-xl bg-emerald-50 text-sm font-black text-emerald-700">Assinatura atual</div>
                     : upgrade ? <button onClick={() => void manageSubscription("upgrade", plan.id)} disabled={Boolean(submitting) || billing?.status === "cancel_scheduled"} className="mt-auto flex h-12 items-center justify-center gap-2 rounded-xl bg-violet-600 text-sm font-black text-white disabled:opacity-60">{submitting === plan.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Fazer upgrade</button>
                         : canSubscribe && plan.checkoutEnabled && plan.monthlyPrice ? <button onClick={() => requestCheckout(plan.id)} disabled={Boolean(submitting)} className="mt-auto flex h-12 items-center justify-center gap-2 rounded-xl bg-blue-600 text-sm font-black text-white disabled:opacity-60">{submitting === plan.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />} Assinar agora</button>
-                        : <a href="/contato?interest=estrutura_assistida" className="mt-auto grid h-12 place-items-center rounded-xl border border-slate-200 text-sm font-black text-slate-700">Falar com a Altum</a>}
+                        : <a href="/contato?interest=estrutura_assistida" className="mt-auto grid h-12 place-items-center rounded-xl border border-slate-200 text-sm font-black text-slate-700">Falar com a Cyprian</a>}
                 </article>
               );
             })}
@@ -356,7 +356,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
           <p className="font-black text-slate-800">Politica da assinatura</p>
           <p className="mt-1">Garantia comercial de reembolso da primeira mensalidade em ate 7 dias do primeiro pagamento, sem prejuizo dos direitos legais aplicaveis. Fora da garantia, o cancelamento interrompe a recorrencia e preserva o periodo pago restante. Pagamentos atrasados possuem 3 dias corridos de tolerancia antes do bloqueio.</p>
         </div>
-        <p className="mt-6 text-center text-xs text-slate-500">A ALTUM nao recebe nem armazena os dados do seu cartao. <Link href="/termos" className="font-semibold text-blue-700">Termos de uso</Link> e <Link href="/privacidade" className="font-semibold text-blue-700">privacidade</Link>. Plano atual: <strong>{activePlan?.name || billing?.planId || "nao contratado"}</strong>.</p>
+        <p className="mt-6 text-center text-xs text-slate-500">A CYPRIAN nao recebe nem armazena os dados do seu cartao. <Link href="/termos" className="font-semibold text-blue-700">Termos de uso</Link> e <Link href="/privacidade" className="font-semibold text-blue-700">privacidade</Link>. Plano atual: <strong>{activePlan?.name || billing?.planId || "nao contratado"}</strong>.</p>
       </div>
 
       {checkoutPlanId ? (

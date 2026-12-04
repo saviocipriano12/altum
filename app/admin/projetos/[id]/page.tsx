@@ -345,7 +345,7 @@ const [generatingRecurrence, setGeneratingRecurrence] = useState(false);
 
           <div className="flex items-center gap-1 text-emerald-700">
             <Layers className="h-4 w-4" />
-            <span>Projeto da ALTUM</span>
+            <span>Projeto da CYPRIAN</span>
           </div>
         </div>
       </div>

@@ -272,7 +272,7 @@ export default function ClienteHandoffsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="Assistente Altum"
+        eyebrow="Assistente Cyprian"
         title="Pediram atendimento humano"
         subtitle="Clientes que a IA encaminhou para sua equipe assumir, negociar ou destravar."
         actions={

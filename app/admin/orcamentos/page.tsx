@@ -196,7 +196,7 @@ export default function OrcamentosPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-wide">Orcamentos</h1>
           <p className="text-sm text-slate-500">
-            Central de propostas enviadas pela ALTUM: clientes, projetos, valores e status.
+            Central de propostas enviadas pela CYPRIAN: clientes, projetos, valores e status.
           </p>
         </div>
 

@@ -248,7 +248,7 @@ export default function ProdutoServicoDetalhePage() {
             </p>
           </div>
           <PanelCard className="p-5">
-            <CardTitle title="Saude da ficha" subtitle="O que falta para a Altum usar com mais seguranca." />
+            <CardTitle title="Saude da ficha" subtitle="O que falta para a Cyprian usar com mais seguranca." />
             <div className="mt-4 space-y-2">
               {checks.map((check) => (
                 <QualityRow key={check.label} done={check.done} label={check.label} />
@@ -261,7 +261,7 @@ export default function ProdutoServicoDetalhePage() {
       <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-4">
           <PanelCard className="p-5 md:p-6">
-            <CardTitle title="Leitura comercial" subtitle="Resumo para atendente, gestor e Assistente Altum." />
+            <CardTitle title="Leitura comercial" subtitle="Resumo para atendente, gestor e Assistente Cyprian." />
             <div className="mt-4 whitespace-pre-line rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-sm leading-7 text-[var(--cliente-card-text-muted)]">
               {item.content || "Sem descricao comercial cadastrada."}
             </div>
@@ -302,7 +302,7 @@ export default function ProdutoServicoDetalhePage() {
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]">
                 <Bot className="h-5 w-5" />
               </span>
-              <CardTitle title="Testar resposta da Altum" subtitle="Executa o mesmo motor da IA, sem enviar mensagem ao cliente." />
+              <CardTitle title="Testar resposta da Cyprian" subtitle="Executa o mesmo motor da IA, sem enviar mensagem ao cliente." />
             </div>
             <textarea
               value={testPrompt}

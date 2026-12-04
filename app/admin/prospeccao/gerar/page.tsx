@@ -730,7 +730,7 @@ export default function GerarLeadsPremiumPage() {
                 profile?.role === "agency_owner" ||
                 profile?.role === "agency_admin"
                   ? null
-                  : profile?.name || user?.displayName || "Time ALTUM",
+                  : profile?.name || user?.displayName || "Time CYPRIAN",
               nome: l.nome,
               endereco: l.endereco,
               telefone: cleanPhone,
