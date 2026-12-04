@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, ArrowRight, BarChart3, CheckCircle2, DollarSign, Images, Loader2, MousePointerClick, Pause, RefreshCw, Sparkles, Target } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -9,6 +10,7 @@ import { ClientActionButton, MetricCard, PanelCard, StateBadge } from "@/app/cli
 import { AdsOperatorNav } from "../components/ads-operator-nav";
 import { CampaignAiBox } from "../components/campaign-ai-box";
 import { MetaActionBuilder } from "../components/meta-action-builder";
+import { campaignOperatorRange, campaignRangeDates } from "@/lib/client-campaign-coverage";
 
 type Channel = { id: string; name: string; accountId: string; ready: boolean };
 type Row = { id: string; name: string; campaignId?: string; campaignName?: string; adSetId?: string; adSetName?: string; status: string; impressions: number; clicks: number; spend: number; leads: number; ctr: number; cpc: number; frequency: number; roas: number };
@@ -30,11 +32,14 @@ function performance(row: Row) {
 
 export default function MetaAdsOperatorPage() {
   const { tenant, hasCapability } = useClienteTenant();
+  const params = useSearchParams();
+  const incomingDays = campaignOperatorRange(params.get("dias"));
   const canSync = hasCapability("manage_channels");
   const canDraft = canSync && hasCapability("manage_settings");
   const [payload, setPayload] = useState<Payload | null>(null);
   const [channelId, setChannelId] = useState("");
-  const [rangeDays, setRangeDays] = useState(30);
+  const [rangeDays, setRangeDays] = useState<ReturnType<typeof campaignOperatorRange>>(incomingDays);
+  useEffect(() => { setRangeDays(incomingDays); }, [incomingDays]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [drafting, setDrafting] = useState("");
@@ -63,6 +68,8 @@ export default function MetaAdsOperatorPage() {
   const channel = payload?.channels.find((item) => item.id === channelId) || payload?.channels[0];
   const saved = payload?.reports.find((item) => item.channelId === channel?.id);
   const report = saved?.report || null;
+  const requestedDates = campaignRangeDates(rangeDays);
+  const otherPeriod = report && (report.from !== requestedDates.from || report.to !== requestedDates.to);
   const rows = report?.[tab] || [];
   const activeCampaigns = report?.campaigns.filter((item) => item.status === "ACTIVE").length || 0;
   const verdict = !report ? null : report.totals.spend > 0 && report.totals.leads === 0
@@ -107,7 +114,7 @@ export default function MetaAdsOperatorPage() {
 
   return (
     <div className="client-daily-page space-y-4">
-      <AdsOperatorNav active="meta" />
+      <AdsOperatorNav active="meta" days={rangeDays} tenantId={tenant?.tenantId} />
       <section className="rounded-[22px] border border-[#0866FF]/20 bg-[linear-gradient(135deg,color-mix(in_srgb,#0866FF_11%,var(--cliente-card)),var(--cliente-card)_65%,color-mix(in_srgb,#d62976_7%,var(--cliente-card)))] p-5 shadow-[var(--cliente-shadow-soft)]">
         <div className="flex flex-wrap items-start justify-between gap-5">
           <div className="max-w-2xl">
@@ -117,7 +124,7 @@ export default function MetaAdsOperatorPage() {
           </div>
           <div className="flex flex-wrap items-end gap-2">
             {payload?.channels.length ? <label className="text-[11px] font-bold text-[var(--cliente-card-text-soft)]">Conta<select value={channel?.id || ""} onChange={(event) => setChannelId(event.target.value)} className="mt-1 block rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold">{payload.channels.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.accountId}</option>)}</select></label> : null}
-            <label className="text-[11px] font-bold text-[var(--cliente-card-text-soft)]">Período<select value={rangeDays} onChange={(event) => setRangeDays(Number(event.target.value))} className="mt-1 block rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold"><option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option></select></label>
+            <label className="text-[11px] font-bold text-[var(--cliente-card-text-soft)]">Período<select aria-label="Período do Meta Ads" value={rangeDays} onChange={(event) => setRangeDays(campaignOperatorRange(event.target.value))} className="mt-1 block rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold"><option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option></select></label>
             <ClientActionButton tone="primary" disabled={!channel?.ready || !canSync || syncing} onClick={() => void sync()}>{syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}Atualizar dados</ClientActionButton>
           </div>
         </div>
@@ -125,6 +132,7 @@ export default function MetaAdsOperatorPage() {
 
       {error ? <div role="alert" className="rounded-2xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-700">{error}</div> : null}
       {notice ? <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-700">{notice}</div> : null}
+      {otherPeriod ? <p role="status" className="rounded-xl border border-[var(--cliente-border)] p-3 text-sm">Os números abaixo vêm do relatório salvo de {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")}. O período selecionado ainda não foi atualizado.</p> : null}
       {!payload?.channels.length ? <PanelCard tone="warning" className="p-6"><h2 className="font-bold">Conecte uma conta Meta Ads</h2><p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">A Cyprian precisa da conta conectada para consultar e gerenciar dados reais.</p><Link href="/cliente/painel/configuracoes/canais" className="mt-4 inline-flex items-center gap-2 text-sm font-bold text-[var(--cliente-primary)]">Abrir configurações <ArrowRight className="h-4 w-4" /></Link></PanelCard> : null}
       {channel && !report ? <PanelCard className="p-8 text-center"><Images className="mx-auto h-8 w-8 text-[#0866FF]" /><h2 className="mt-3 font-bold">Primeira leitura pendente</h2><p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">Atualize os dados para montar o diagnóstico desta conta.</p></PanelCard> : null}
 

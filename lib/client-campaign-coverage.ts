@@ -1,0 +1,60 @@
+export type CampaignRange = 7 | 30;
+export type CampaignProvider = "meta-ads" | "google-ads";
+
+export const campaignProviders = [
+  { id: "meta-ads", label: "Meta Ads" },
+  { id: "google-ads", label: "Google Ads" },
+] as const;
+
+export type CampaignAccountReport = {
+  channels: Array<{ id: string; accountId?: string; ready?: boolean }>;
+  reports: Array<{ channelId: string; generatedAt?: string | null; report?: {
+    accountId?: string; currency?: string; from?: string; to?: string; totals?: { spend?: number };
+  } | null }>;
+};
+
+export function campaignRangeDates(range: CampaignRange | 14, now = new Date()) {
+  return { from: new Date(now.getTime() - (range - 1) * 86_400_000).toISOString().slice(0, 10), to: now.toISOString().slice(0, 10) };
+}
+
+export function campaignCoverage(payload: CampaignAccountReport, dates: { from: string; to: string }) {
+  const accountCount = payload.channels.length;
+  const byCurrency = new Map<string, number>();
+  const reportsByChannel = new Map<string, CampaignAccountReport["reports"][number]>();
+  for (const report of payload.reports) {
+    const previous = reportsByChannel.get(report.channelId);
+    if (!previous || (report.generatedAt || "") > (previous.generatedAt || "")) reportsByChannel.set(report.channelId, report);
+  }
+  let covered = 0;
+  for (const account of payload.channels) {
+    const report = reportsByChannel.get(account.id)?.report;
+    const accountId = typeof account.accountId === "string" ? account.accountId.trim().replace(/^act_/i, "") : "";
+    const reportAccount = typeof report?.accountId === "string" ? report.accountId.trim().replace(/^act_/i, "") : "";
+    const currency = typeof report?.currency === "string" ? report.currency.toUpperCase() : "";
+    const spend = report?.totals?.spend;
+    if (!account.ready || !report || report.from !== dates.from || report.to !== dates.to || !accountId || accountId !== reportAccount
+      || !currency || !/^[A-Z]{3}$/.test(currency) || typeof spend !== "number" || !Number.isFinite(spend) || spend < 0) continue;
+    covered += 1;
+    byCurrency.set(currency, (byCurrency.get(currency) || 0) + spend);
+  }
+  return { accountCount, covered, accountsReady: payload.channels.filter(account => account.ready).length,
+    investment: Array.from(byCurrency).map(([currency, amount]) => ({ currency, amount })) };
+}
+
+export function acquisitionProvider(text: string): CampaignProvider | null {
+  const source = text.trim().toLowerCase();
+  if (["google ads", "google_ads", "google-ads", "google"].includes(source)) return "google-ads";
+  if (["meta ads", "meta_ads", "meta-ads", "facebook ads", "facebook_ads", "facebook-ads"].includes(source)) return "meta-ads";
+  return null;
+}
+
+export function campaignOperatorHref(provider: CampaignProvider, days: CampaignRange, tenantId?: string) {
+  const params = new URLSearchParams({ dias: String(days) });
+  if (tenantId) params.set("tenantId", tenantId);
+  return `/cliente/painel/campanhas/${provider}?${params}`;
+}
+
+export function campaignOperatorRange(value: string | null): CampaignRange | 14 {
+  const days = Number(value);
+  return days === 7 || days === 14 ? days : 30;
+}

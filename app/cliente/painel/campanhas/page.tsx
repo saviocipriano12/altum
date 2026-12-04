@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   FileInput,
   Instagram,
-  Loader2,
   MessageCircle,
   Plug,
   Plus,
@@ -13,6 +13,9 @@ import {
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { AcquisitionReport } from "./components/acquisition-report";
+import { campaignOperatorHref, campaignProviders, type CampaignRange } from "@/lib/client-campaign-coverage";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   ClientActionButton,
   EmptyState,
@@ -52,30 +55,6 @@ type RunItem = {
   };
 };
 
-type PaidCampaign = {
-  key: string;
-  label: string;
-  source?: string | null;
-  lastTouchLeads: number;
-  qualifiedLeads: number;
-  wonLeads: number;
-  meetings: number;
-  spend: number;
-  cpl: number;
-  costPerSale: number;
-};
-
-type MetricsSummary = {
-  traffic?: {
-    spend: number;
-    leads: number;
-    cpl: number;
-  };
-  commercialAttribution?: {
-    byCampaign?: PaidCampaign[];
-  };
-};
-
 type ConversionHealthResponse = {
   summary?: {
     total: number;
@@ -94,10 +73,6 @@ type CaptureFormsPayload = {
   }>;
 };
 
-function money(value?: number | null) {
-  return Number(value || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-}
-
 function formatDate(value?: string | null) {
   if (!value) return "—";
   const d = new Date(value);
@@ -107,9 +82,21 @@ function formatDate(value?: string | null) {
 }
 
 export default function ClienteCampanhasPage() {
+  const { tenant } = useClienteTenant();
+  return <CampaignWorkspace key={JSON.stringify([tenant?.tenantId, tenant?.userId])} />;
+}
+
+function CampaignWorkspace() {
   const { tenant, hasCapability } = useClienteTenant();
+  const params = useSearchParams();
+  const tenantId = tenant?.tenantId;
   const canManage = hasCapability("manage_automations");
   const canSyncCampaigns = hasCapability("manage_channels") || hasCapability("manage_automations");
+  const canDraftAds = hasCapability("manage_channels") && hasCapability("manage_settings");
+  const canReadMetrics = hasCapability("view_metrics");
+  const currentDays = params.get("dias") === "7" ? 7 : 30;
+  const [days, setDays] = useState<CampaignRange>(currentDays);
+  const [refreshCode, setRefreshCode] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [syncingCampaigns, setSyncingCampaigns] = useState(false);
@@ -117,65 +104,65 @@ export default function ClienteCampanhasPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [items, setItems] = useState<Campaign[]>([]);
   const [runs, setRuns] = useState<RunItem[]>([]);
-  const [metrics, setMetrics] = useState<MetricsSummary | null>(null);
+  const [outboundAvailable, setOutboundAvailable] = useState(false);
+  const [sourceErrors, setSourceErrors] = useState<string[]>([]);
   const [conversionHealth, setConversionHealth] = useState<ConversionHealthResponse | null>(null);
   const [formsPayload, setFormsPayload] = useState<CaptureFormsPayload | null>(null);
+  const loadRequest = useRef<AbortController | null>(null);
+  const syncRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => { setDays(currentDays); }, [currentDays]);
+
+  function selectDays(next: CampaignRange) {
+    setDays(next);
+    const url = new URL(window.location.href);
+    url.searchParams.set("dias", String(next));
+    window.history.replaceState(null, "", url);
+  }
 
   const loadData = useCallback(async () => {
-    if (!tenant?.tenantId) return;
+    if (!tenantId) return;
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
     setLoading(true);
-    setError(null);
-    try {
-      const campaignsRes = await authedFetch(`/api/tenant/${tenant.tenantId}/outbound-campaigns`);
-      const campaignsPayload = (await campaignsRes.json()) as {
-        items?: Campaign[];
-        runs?: RunItem[];
-        error?: string;
-      };
-      if (!campaignsRes.ok) {
-        setError(campaignsPayload.error || "Falha ao carregar campanhas.");
-        setItems([]);
-        setRuns([]);
-        return;
+    setSourceErrors([]);
+    const base = `/api/tenant/${encodeURIComponent(tenantId)}`;
+    const read = async <T,>(path: string, update: (payload: T) => void, source: string) => {
+      try {
+        const { response, payload } = await fetchInboxJson<T>(signal => authedFetch(base + path, {
+          signal: AbortSignal.any([signal, controller.signal]), cache: "no-store",
+        }), 15_000);
+        if (controller.signal.aborted) return;
+        if (!response.ok) throw new Error(source);
+        update(payload);
+      } catch {
+        if (!controller.signal.aborted) setSourceErrors(current => [...current, source]);
       }
-      setItems(campaignsPayload.items || []);
-      setRuns(campaignsPayload.runs || []);
-
-      void Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/metrics-summary?rangeDays=30`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/capture/forms`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/campaigns/conversions/health`),
-      ])
-        .then(async ([metricsRes, formsRes, healthRes]) => {
-          const [metricsData, formsData, healthData] = await Promise.all([
-            metricsRes.json().catch(() => null) as Promise<MetricsSummary | null>,
-            formsRes.json().catch(() => null) as Promise<CaptureFormsPayload | null>,
-            healthRes.json().catch(() => null) as Promise<ConversionHealthResponse | null>,
-          ]);
-          if (metricsRes.ok) setMetrics(metricsData);
-          if (formsRes.ok) setFormsPayload(formsData);
-          if (healthRes.ok) setConversionHealth(healthData);
-        })
-        .catch(() => undefined);
-    } catch {
-      setError("Falha ao carregar campanhas.");
-    } finally {
-      setLoading(false);
-    }
-  }, [tenant?.tenantId]);
+    };
+    const outbound = read<{ items?: Campaign[]; runs?: RunItem[] }>("/outbound-campaigns", payload => {
+      if (!Array.isArray(payload.items) || !Array.isArray(payload.runs)) throw new Error("WhatsApp");
+      setItems(payload.items);
+      setRuns(payload.runs);
+      setOutboundAvailable(true);
+    }, "disparos do WhatsApp").finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    await Promise.all([outbound,
+      read<CaptureFormsPayload>("/capture/forms", payload => {
+        if (!Array.isArray(payload.forms)) throw new Error("Formulários");
+        setFormsPayload(payload);
+      }, "formulários"),
+      read<ConversionHealthResponse>("/campaigns/conversions/health", payload => {
+        if (!payload.summary) throw new Error("Conversões");
+        setConversionHealth(payload);
+      }, "rastreamento"),
+    ]);
+  }, [tenantId]);
 
   useEffect(() => {
     void loadData();
+    return () => { loadRequest.current?.abort(); syncRequest.current?.abort(); };
   }, [loadData]);
 
-  const paidCampaigns = useMemo(
-    () => metrics?.commercialAttribution?.byCampaign || [],
-    [metrics?.commercialAttribution?.byCampaign]
-  );
-  const paidSales = useMemo(
-    () => paidCampaigns.reduce((sum, item) => sum + Number(item.wonLeads || 0), 0),
-    [paidCampaigns]
-  );
   const sentMessages = useMemo(
     () => items.reduce((sum, item) => sum + Number(item.lastRunSummary?.sent || 0), 0),
     [items]
@@ -190,27 +177,30 @@ export default function ClienteCampanhasPage() {
   );
 
   async function handleSyncPaidCampaigns() {
-    if (!tenant?.tenantId || !canSyncCampaigns) return;
+    if (!tenantId || !canSyncCampaigns || syncRequest.current) return;
+    const controller = new AbortController();
+    syncRequest.current = controller;
     setSyncingCampaigns(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/campaigns/sync`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ days: 30 }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string; synced?: number };
-      if (!res.ok) {
+      const { response, payload } = await fetchInboxJson<{ error?: string; synced?: number; failed?: number }>(signal => authedFetch(
+        `/api/tenant/${encodeURIComponent(tenantId)}/campaigns/sync`, { method: "POST", signal: AbortSignal.any([signal, controller.signal]),
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ days }) }), 45_000);
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
         setError(payload.error || "Falha ao sincronizar anúncios.");
         return;
       }
+      setRefreshCode(value => value + 1);
       await loadData();
-      setNotice(`Anúncios sincronizados (${payload.synced || 0} fonte(s) revisadas).`);
+      if (!controller.signal.aborted) setNotice(payload.failed ? `Sincronização parcial · ${payload.synced || 0} fontes atualizadas e ${payload.failed} com falha.`
+        : payload.synced ? `${payload.synced} fontes de anúncios atualizadas.` : "Nenhuma fonte de anúncios foi atualizada.");
     } catch {
-      setError("Falha ao sincronizar anúncios.");
+      if (!controller.signal.aborted) setError("Não foi possível confirmar a sincronização. Atualize os resultados para conferir as fontes disponíveis.");
     } finally {
-      setSyncingCampaigns(false);
+      syncRequest.current = null;
+      if (!controller.signal.aborted) setSyncingCampaigns(false);
     }
   }
 
@@ -221,10 +211,10 @@ export default function ClienteCampanhasPage() {
       <PageHeader
         eyebrow="Campanhas"
         title="Aquisição, anúncios e disparos"
-        subtitle="Acompanhe anúncios pagos, páginas de captura e disparos ativos de WhatsApp em uma única mesa."
+        subtitle="Consulte anúncios pagos, formulários de captação e disparos de WhatsApp."
         badge={
           <StateBadge
-            label={pixelReady ? "Conversões conectadas" : "Sem pixel ativo"}
+            label={pixelReady ? "Conversões conectadas" : conversionHealth ? "Conversões não configuradas" : "Conversões a confirmar"}
             tone={pixelReady ? "success" : "neutral"}
           />
         }
@@ -242,16 +232,13 @@ export default function ClienteCampanhasPage() {
               </ClientActionButton>
             ) : null}
 
-            {canManage ? (
-              <Link
-                href="/cliente/painel/disparos"
-                data-v4-solid=""
-                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--cliente-primary)] px-3 text-[12.5px] font-medium text-white transition hover:brightness-95"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Novo disparo WhatsApp
-              </Link>
-            ) : null}
+            {canManage || canDraftAds ? <details className="relative">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-lg bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-white"><Plus aria-hidden="true" className="h-4 w-4" /> Criar campanha</summary>
+              <div className="absolute right-0 z-20 mt-2 grid w-52 gap-1 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-md">
+                {canManage ? <Link href="/cliente/painel/disparos" className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">WhatsApp</Link> : null}
+                {canDraftAds ? campaignProviders.map(provider => <Link key={provider.id} href={campaignOperatorHref(provider.id, days, tenantId)} className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">{provider.label}</Link>) : null}
+              </div>
+            </details> : null}
           </>
         }
       />
@@ -259,42 +246,31 @@ export default function ClienteCampanhasPage() {
       <StatStrip
         items={[
           {
-            label: "Investimento (30d)",
-            value: money(metrics?.traffic?.spend || 0),
-            detail: metrics?.traffic?.cpl ? `CPL ${money(metrics.traffic.cpl)}` : undefined,
-            tone: "info",
-          },
-          {
-            label: "Leads de anúncios",
-            value: String(metrics?.traffic?.leads || 0),
-            tone: "success",
-          },
-          {
-            label: "Vendas das campanhas",
-            value: String(paidSales),
-            tone: paidSales > 0 ? "success" : "neutral",
-          },
-          {
             label: "Envios WhatsApp",
-            value: String(sentMessages),
-            detail: `${items.length} campanha(s)`,
+            value: outboundAvailable ? String(sentMessages) : "—",
+            detail: outboundAvailable ? "Última rodada de cada campanha" : undefined,
           },
           {
             label: "Formulários ativos",
-            value: String(activeForms),
-            detail: `${formSubmissions} entradas`,
+            value: formsPayload ? String(activeForms) : "—",
+            detail: formsPayload ? `${formSubmissions} entradas registradas` : undefined,
           },
         ]}
       />
 
+      {sourceErrors.length ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--cliente-border)] p-3 text-sm">
+        <p role="status">Não foi possível atualizar {sourceErrors.join(", ")}. Os dados já consultados continuam disponíveis.</p>
+        <ClientActionButton type="button" onClick={() => void loadData()}>Atualizar fontes</ClientActionButton>
+      </div> : null}
+
       {error ? (
-        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+        <div role="alert" className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
           {error}
         </div>
       ) : null}
 
       {notice ? (
-        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-success)_28%,var(--cliente-border))] bg-[var(--cliente-success-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+        <div role="status" className="rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
           {notice}
         </div>
       ) : null}
@@ -312,7 +288,7 @@ export default function ClienteCampanhasPage() {
               <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Reativar base e ofertas</p>
             </div>
           </div>
-          <StateBadge label={String(items.length)} tone="success" />
+          {outboundAvailable ? <StateBadge label={String(items.length)} tone="success" /> : null}
         </Link>
 
         <Link
@@ -326,7 +302,7 @@ export default function ClienteCampanhasPage() {
               <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Páginas de captura de leads</p>
             </div>
           </div>
-          <StateBadge label={String(activeForms)} tone="info" />
+          {formsPayload ? <StateBadge label={String(activeForms)} tone="info" /> : null}
         </Link>
 
         <Link
@@ -354,86 +330,13 @@ export default function ClienteCampanhasPage() {
               <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Conectar contas de anúncio</p>
             </div>
           </div>
-          <StateBadge label={pixelReady ? "Ativo" : "Conectar"} tone={pixelReady ? "success" : "warning"} />
+          <StateBadge label="Conexões" tone="neutral" />
         </Link>
       </div>
 
-      {loading ? (
-        <PanelCard className="flex items-center justify-center py-12">
-          <Loader2 className="h-5 w-5 animate-spin text-[var(--cliente-primary)]" />
-        </PanelCard>
-      ) : (
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-          {/* Tabela de Campanhas Pagas e UTMs */}
-          <PanelCard className="overflow-hidden p-0">
-            <div className="border-b border-[var(--cliente-border)] p-4">
-              <SectionHeader
-                eyebrow="Mídia paga & UTMs"
-                title="Retorno por campanha (30 dias)"
-                subtitle="Investimento cruzado com leads qualificados e vendas fechadas no CRM."
-              />
-            </div>
-
-            {paidCampaigns.length === 0 ? (
-              <div className="p-8">
-                <EmptyState
-                  title="Nenhuma campanha paga rastreada ainda"
-                  description="Conecte Meta Ads ou Google Ads ou use links com UTM nos seus anúncios para ver o retorno aqui."
-                  action={
-                    <Link
-                      href="/cliente/painel/configuracoes/integracoes"
-                      className="inline-flex h-8 items-center rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-[12.5px] font-medium text-[var(--cliente-card-text)]"
-                    >
-                      Conectar contas de anúncio
-                    </Link>
-                  }
-                />
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-[12.5px]">
-                  <thead>
-                    <tr className="border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--cliente-card-text-soft)]">
-                      <th className="px-4 py-2.5">Campanha</th>
-                      <th className="px-3 py-2.5 text-right">Gasto</th>
-                      <th className="px-3 py-2.5 text-right">Leads</th>
-                      <th className="px-3 py-2.5 text-right">Qualif.</th>
-                      <th className="px-3 py-2.5 text-right">Vendas</th>
-                      <th className="px-4 py-2.5 text-right">CPL</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--cliente-border)]">
-                    {paidCampaigns.slice(0, 12).map((campaign) => (
-                      <tr key={campaign.key} className="hover:bg-[var(--cliente-surface-muted)]">
-                        <td className="max-w-[240px] px-4 py-2.5">
-                          <p className="truncate font-semibold text-[var(--cliente-card-text)]">{campaign.label}</p>
-                          <p className="text-[11px] text-[var(--cliente-card-text-soft)]">
-                            {campaign.source || "UTM"}
-                          </p>
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-[var(--cliente-card-text-muted)]">
-                          {campaign.spend > 0 ? money(campaign.spend) : "—"}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-[var(--cliente-card-text)]">
-                          {campaign.lastTouchLeads}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-[var(--cliente-card-text-muted)]">
-                          {campaign.qualifiedLeads}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[var(--cliente-success)]">
-                          {campaign.wonLeads}
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums text-[var(--cliente-card-text-muted)]">
-                          {campaign.cpl > 0 ? money(campaign.cpl) : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </PanelCard>
-
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        {tenantId ? <AcquisitionReport tenantId={tenantId} canRead={canReadMetrics} canManage={canSyncCampaigns} days={days}
+          onDays={selectDays} refreshCode={refreshCode} /> : null}
           {/* Disparos recentes de WhatsApp */}
           <PanelCard className="overflow-hidden p-0">
             <div className="border-b border-[var(--cliente-border)] p-4">
@@ -452,7 +355,9 @@ export default function ClienteCampanhasPage() {
               />
             </div>
 
-            {runs.length === 0 ? (
+            {loading && !outboundAvailable ? <p role="status" className="p-5 text-sm">Carregando disparos…</p>
+              : !outboundAvailable ? <p className="p-5 text-sm">Não foi possível consultar os disparos.</p>
+              : runs.length === 0 ? (
               <div className="p-8">
                 <EmptyState
                   title="Nenhum disparo realizado"
@@ -492,8 +397,7 @@ export default function ClienteCampanhasPage() {
               </div>
             )}
           </PanelCard>
-        </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ArrowRight, BarChart3, Bot, CheckCircle2, Copy, DollarSign, ExternalLink, Loader2, MousePointerClick, RefreshCw, Search, Sparkles, Target } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -8,6 +9,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClientActionButton, MetricCard, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import { AdsOperatorNav } from "../components/ads-operator-nav";
 import { CampaignAiBox } from "../components/campaign-ai-box";
+import { campaignOperatorRange, campaignRangeDates } from "@/lib/client-campaign-coverage";
 
 type Channel = { id: string; name: string; accountId: string; status: string; connectionStatus: string; ready: boolean };
 type Recommendation = { id: string; type: string; severity: "high" | "medium" | "opportunity"; title: string; detail: string; evidence: string[]; campaignId?: string; campaignName?: string; nextAction?: { tool: string; arguments: Record<string, unknown> } };
@@ -29,11 +31,14 @@ function severityTone(value: Recommendation["severity"]): "danger" | "warning" |
 
 export default function GoogleAdsOperatorPage() {
   const { tenant, hasCapability } = useClienteTenant();
+  const params = useSearchParams();
+  const incomingDays = campaignOperatorRange(params.get("dias"));
   const canSync = hasCapability("manage_channels");
   const canDraft = canSync && hasCapability("manage_settings");
   const [payload, setPayload] = useState<Payload | null>(null);
   const [channelId, setChannelId] = useState("");
-  const [rangeDays, setRangeDays] = useState(30);
+  const [rangeDays, setRangeDays] = useState<ReturnType<typeof campaignOperatorRange>>(incomingDays);
+  useEffect(() => { setRangeDays(incomingDays); }, [incomingDays]);
   const [tab, setTab] = useState<Tab>("campaigns");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -67,6 +72,8 @@ export default function GoogleAdsOperatorPage() {
   const selectedChannel = payload?.channels.find((item) => item.id === channelId) || payload?.channels[0];
   const saved = payload?.reports.find((item) => item.channelId === selectedChannel?.id);
   const report = saved?.report || null;
+  const requestedDates = campaignRangeDates(rangeDays);
+  const otherPeriod = report && (report.from !== requestedDates.from || report.to !== requestedDates.to);
   const currency = report?.currency || "BRL";
 
   async function sync() {
@@ -132,13 +139,13 @@ export default function GoogleAdsOperatorPage() {
 
   if (loading) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-primary)]" /></div>;
   return <div className="client-daily-page space-y-4">
-    <AdsOperatorNav active="google" />
+    <AdsOperatorNav active="google" days={rangeDays} tenantId={tenant?.tenantId} />
     <section className="rounded-[22px] border border-[#4285F4]/20 bg-[linear-gradient(135deg,color-mix(in_srgb,#4285F4_11%,var(--cliente-card)),var(--cliente-card)_58%,color-mix(in_srgb,var(--cliente-ai)_8%,var(--cliente-card)))] p-5 shadow-[var(--cliente-shadow-soft)]">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-3xl"><div className="flex flex-wrap gap-2"><StateBadge label="Google Ads" tone="info" /><StateBadge label={selectedChannel?.ready ? "Conta pronta" : "Conexao pendente"} tone={selectedChannel?.ready ? "success" : "warning"} /><StateBadge label="Mudancas com aprovacao" tone="ai" /></div><h1 className="mt-3 text-2xl font-extrabold text-[var(--cliente-card-text)]">Operador de campanhas Google Ads</h1><p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">Veja campanha, busca, palavra-chave e anuncio no mesmo lugar. A Cyprian encontra oportunidades e prepara a acao para a IA, mantendo a aprovacao humana antes de alterar a conta.</p></div>
         <div className="flex flex-wrap items-center gap-2">
           {payload?.channels.length ? <select aria-label="Conta Google Ads" value={selectedChannel?.id || ""} onChange={(event) => setChannelId(event.target.value)} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2.5 text-xs font-bold text-[var(--cliente-card-text)]">{payload.channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name} · {channel.accountId || "sem ID"}</option>)}</select> : null}
-          <select aria-label="Periodo" value={rangeDays} onChange={(event) => setRangeDays(Number(event.target.value))} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2.5 text-xs font-bold text-[var(--cliente-card-text)]"><option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option></select>
+          <select aria-label="Período do Google Ads" value={rangeDays} onChange={(event) => setRangeDays(campaignOperatorRange(event.target.value))} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2.5 text-xs font-bold text-[var(--cliente-card-text)]"><option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option></select>
           <ClientActionButton tone="primary" onClick={() => void sync()} disabled={!selectedChannel?.ready || !canSync || syncing}>{syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Consultar Google</ClientActionButton>
         </div>
       </div>
@@ -146,6 +153,7 @@ export default function GoogleAdsOperatorPage() {
 
     {error ? <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
     {notice ? <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</div> : null}
+    {otherPeriod ? <p role="status" className="rounded-xl border border-[var(--cliente-border)] p-3 text-sm">Os números abaixo vêm do relatório salvo de {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")}. O período selecionado ainda não foi atualizado.</p> : null}
     {!payload?.channels.length ? <PanelCard tone="warning" className="p-6"><h2 className="font-bold">Conecte uma conta Google Ads</h2><p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">O operador precisa de uma conta ativa para consultar dados reais.</p><Link href="/cliente/painel/configuracoes/canais" className="mt-4 inline-flex items-center gap-2 text-sm font-bold text-[var(--cliente-primary)]">Abrir canais <ExternalLink className="h-4 w-4" /></Link></PanelCard> : null}
     {payload?.channels.length && !report ? <PanelCard className="p-8 text-center"><Search className="mx-auto h-8 w-8 text-[#4285F4]" /><h2 className="mt-3 text-lg font-bold">Primeira leitura pendente</h2><p className="mx-auto mt-2 max-w-xl text-sm text-[var(--cliente-card-text-muted)]">Clique em Consultar Google para gerar o primeiro diagnostico desta conta.</p></PanelCard> : null}
 
