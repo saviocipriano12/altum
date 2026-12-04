@@ -154,7 +154,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
         <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
         {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel" &&
           pathname !== "/cliente/painel/conta" && pathname !== "/cliente/painel/onboarding" &&
-          pathname !== CLIENT_SETTINGS_INDEX && pathname !== `${CLIENT_SETTINGS_INDEX}/empresa` &&
+          pathname !== CLIENT_SETTINGS_INDEX && pathname !== `${CLIENT_SETTINGS_INDEX}/empresa` && pathname !== `${CLIENT_SETTINGS_INDEX}/canais` &&
           !isInboxSurface && !isCustomerWorkspace} /> : null}
       </Suspense>
     </div>

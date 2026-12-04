@@ -2,34 +2,30 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
   ChevronDown,
   Link2,
   Loader2,
-  MessageSquareText,
-  Plus,
   RefreshCw,
   Save,
   Settings2,
   ShieldCheck,
-  Smartphone,
   Trash2,
-  UsersRound,
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
 import { inboxChannelReturnHref, rememberInboxChannelProviderReturn, takeInboxChannelProviderReturn } from "@/lib/inbox-channel-setup";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { ChannelDirectory } from "./channel-directory-view";
+import { channelCondition, channelInDirectory, channelType, type ChannelType } from "./channel-directory";
+import styles from "./channels.module.css";
 import {
   BrandIcon,
   type BrandIconId,
   CardTitle,
-  PanelCard,
-  SectionHeader,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 
@@ -101,22 +97,6 @@ type IntegrationPendingItem = {
   options: Array<{ id: string; label: string; description?: string; meta?: Record<string, string> }>;
 };
 
-type WhatsAppChannelResponse = {
-  channel?: {
-    id?: string;
-    provider?: string;
-    displayName?: string;
-    phoneNumber?: string;
-    phoneNumberId?: string;
-    wabaId?: string;
-    status?: string;
-    accessTokenMasked?: string;
-    verifyTokenMasked?: string;
-    appSecretMasked?: string;
-  } | null;
-  error?: string;
-};
-
 type EmbeddedSignupConfig = {
   appId: string;
   configId: string;
@@ -157,7 +137,7 @@ type ConversionHealthResponse = {
   error?: string;
 };
 
-type ConnectorType = "whatsapp" | "instagram" | "messenger" | "meta_ads" | "google_ads";
+type ConnectorType = ChannelType;
 
 type ConnectorDefinition = {
   type: ConnectorType;
@@ -189,7 +169,7 @@ const CONNECTORS: ConnectorDefinition[] = [
   {
     type: "whatsapp",
     label: "WhatsApp",
-    description: "Atendimento, vendas e automacoes.",
+    description: "Atendimento e vendas por mensagem.",
     provider: "meta_whatsapp",
     brand: "whatsapp",
     primaryLabel: "phoneNumberId",
@@ -199,7 +179,7 @@ const CONNECTORS: ConnectorDefinition[] = [
   {
     type: "instagram",
     label: "Instagram",
-    description: "Mensagens diretas e interacoes.",
+    description: "Mensagens diretas do Instagram.",
     provider: "meta_instagram",
     brand: "instagram",
     primaryLabel: "Instagram business ID",
@@ -209,7 +189,7 @@ const CONNECTORS: ConnectorDefinition[] = [
   {
     type: "messenger",
     label: "Facebook Messenger",
-    description: "Conversas da sua pagina.",
+    description: "Mensagens da sua página no Facebook.",
     provider: "facebook_messenger",
     brand: "messenger",
     primaryLabel: "Facebook page ID",
@@ -219,7 +199,7 @@ const CONNECTORS: ConnectorDefinition[] = [
   {
     type: "meta_ads",
     label: "Meta Ads",
-    description: "Leads e conversoes dos anuncios.",
+    description: "Leads e conversões dos anúncios da Meta.",
     provider: "meta_ads",
     brand: "meta",
     primaryLabel: "Ad account ID",
@@ -231,7 +211,7 @@ const CONNECTORS: ConnectorDefinition[] = [
   {
     type: "google_ads",
     label: "Google Ads",
-    description: "Campanhas, custos e conversoes.",
+    description: "Campanhas, custos e conversões.",
     provider: "google_ads",
     brand: "google",
     primaryLabel: "Customer ID",
@@ -241,6 +221,8 @@ const CONNECTORS: ConnectorDefinition[] = [
     metadataLabel: "Conversion action ID (opcional)",
   },
 ];
+
+const QR_DISPLAY_LIMIT_MS = 90_000;
 
 function toneForStatus(status?: string) {
   if (status === "active") return "success" as const;
@@ -406,27 +388,22 @@ const WHATSAPP_PROVIDER_OPTIONS = [
   {
     value: "meta_whatsapp",
     label: "Oficial Meta",
-    description: "Numero oficial para equipe, campanhas e templates.",
+    description: "Número oficial para a equipe e campanhas com modelos aprovados.",
     brand: "meta" as const,
   },
   {
     value: "evolution",
     label: "WhatsApp por QR",
-    description: "Conecte o WhatsApp que voce ja usa pelo QR Code.",
+    description: "Conecte pelo QR Code o WhatsApp que você já usa.",
     brand: "whatsapp" as const,
   },
   {
     value: "whatsapp_gateway",
-    label: "Conexao externa",
-    description: "Usar um provedor externo de WhatsApp ja existente na operacao.",
+    label: "Conexão externa",
+    description: "Use um provedor de WhatsApp que sua empresa já usa.",
     brand: "generic" as const,
   },
 ] as const;
-
-function whatsappProviderLabel(value?: string) {
-  const normalized = String(value || "meta_whatsapp").toLowerCase();
-  return WHATSAPP_PROVIDER_OPTIONS.find((option) => option.value === normalized)?.label || "WhatsApp";
-}
 
 function buildConnectorPlaybook(definition: ConnectorDefinition, channel: ChannelItem | null) {
   const inboxHref = `/cliente/painel/inbox?channel=${encodeURIComponent(definition.type)}`;
@@ -467,17 +444,34 @@ function buildConnectorPlaybook(definition: ConnectorDefinition, channel: Channe
   };
 }
 
+function emptyWhatsAppForm(provider = "meta_whatsapp") {
+  return {
+    channelId: "", provider, displayName: "WhatsApp", phoneNumber: "", phoneNumberId: "", wabaId: "",
+    gatewayEndpoint: "", sessionStatusEndpoint: "", qrCodeEndpoint: "", callEndpoint: "", sessionId: "",
+    accessToken: "", verifyToken: "", appSecret: "", status: "active",
+    channelScope: "shared" as "shared" | "personal", ownerUserId: "", distributionEnabled: true,
+  };
+}
+
 export default function ClienteCanaisPage() {
+  const { tenant } = useClienteTenant();
+  return tenant?.tenantId ? <TenantChannels key={tenant.tenantId} /> : null;
+}
+
+function TenantChannels() {
   const { tenant, hasCapability } = useClienteTenant();
   const searchParams = useSearchParams();
   const returnToConversation = inboxChannelReturnHref(tenant?.tenantId, searchParams);
   const requestedChannelId = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("channelId") : null;
-  const [focusedChannelId, setFocusedChannelId] = useState("");
-  const [handledChannelHint, setHandledChannelHint] = useState("");
+  const [directoryError, setDirectoryError] = useState(false);
+  const loadSequence = useRef(0);
+  const lastAccountButton = useRef<HTMLButtonElement | null>(null);
+  const [formKey, setFormKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
+  const [repairingConnections, setRepairingConnections] = useState(false);
   const [checkingConversions, setCheckingConversions] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [deletingChannel, setDeletingChannel] = useState(false);
@@ -490,7 +484,6 @@ export default function ClienteCanaisPage() {
   const [showManualWhatsAppSetup, setShowManualWhatsAppSetup] = useState(false);
   const [embeddedSignupLoading, setEmbeddedSignupLoading] = useState(false);
   const [embeddedSignupConfig, setEmbeddedSignupConfig] = useState<EmbeddedSignupConfig | null>(null);
-  const [selectedType, setSelectedType] = useState<ConnectorType>("whatsapp");
   const canManage = hasCapability("manage_channels");
 
   const [channels, setChannels] = useState<ChannelItem[]>([]);
@@ -504,29 +497,10 @@ export default function ClienteCanaisPage() {
     channelId: string;
     feedback: ReturnType<typeof whatsappSessionFeedback>;
     imageState: "loading" | "ready" | "failed";
+    expiresAt?: number;
   } | null>(null);
-  const [selectedWhatsAppChannelId, setSelectedWhatsAppChannelId] = useState("");
   const [whatsAppMasked, setWhatsAppMasked] = useState<{ access?: string; verify?: string; secret?: string }>({});
-  const [whatsAppForm, setWhatsAppForm] = useState({
-    channelId: "",
-    provider: "meta_whatsapp",
-    displayName: "WhatsApp",
-    phoneNumber: "",
-    phoneNumberId: "",
-    wabaId: "",
-    gatewayEndpoint: "",
-    sessionStatusEndpoint: "",
-    qrCodeEndpoint: "",
-    callEndpoint: "",
-    sessionId: "",
-    accessToken: "",
-    verifyToken: "",
-    appSecret: "",
-    status: "active",
-    channelScope: "shared" as "shared" | "personal",
-    ownerUserId: "",
-    distributionEnabled: true,
-  });
+  const [whatsAppForm, setWhatsAppForm] = useState(() => emptyWhatsAppForm());
   const [genericForm, setGenericForm] = useState({
     channelId: "",
     displayName: "",
@@ -543,113 +517,125 @@ export default function ClienteCanaisPage() {
     saleConversionActionId: "",
   });
 
-  const selectedDefinition = useMemo(
-    () => CONNECTORS.find((item) => item.type === selectedType) || CONNECTORS[0],
-    [selectedType]
-  );
-  const whatsAppChannels = useMemo(
-    () => channels.filter((item) => item.type === "whatsapp"),
-    [channels]
-  );
-  const selectedChannel = useMemo(() => {
-    if (selectedType === "whatsapp") {
-      return (
-        whatsAppChannels.find((item) => item.id === selectedWhatsAppChannelId) ||
-        whatsAppChannels[0] ||
-        null
-      );
-    }
-    return channels.find((item) => item.id === focusedChannelId && item.type === selectedType) ||
-      channels.find((item) => item.type === selectedType) || null;
-  }, [channels, focusedChannelId, selectedType, selectedWhatsAppChannelId, whatsAppChannels]);
-
+  const selectedChannel = channelInDirectory(channels, requestedChannelId || "");
+  const selectedCondition = selectedChannel ? channelCondition(selectedChannel) : null;
+  const needsPairing = selectedChannel?.connectionStatus === "qr_required" ||
+    selectedChannel?.connectionStatus === "disconnected" || selectedChannel?.connectionStatus === "offline" ||
+    Boolean(whatsAppSession?.feedback.qr) || whatsAppSession?.feedback.label === "QR expirado";
+  const newType = !requestedChannelId && tenant?.tenantId === searchParams.get("tenantId")
+    ? channelType(searchParams.get("connect")) : null;
+  const editorType = channelType(selectedChannel?.type) || newType;
+  const selectedType = editorType || "whatsapp";
+  const editorOpen = Boolean(editorType);
+  const selectedDefinition = CONNECTORS.find(item => item.type === selectedType) || CONNECTORS[0];
+  const selectionKey = editorOpen ? JSON.stringify([selectedType, selectedChannel?.id || ""]) : "";
+  const selectionPending = editorOpen && formKey !== selectionKey;
+  const operationBusy = saving || connecting || deletingChannel || disconnecting || embeddedSignupLoading || completingPending || repairingConnections;
+  const activeSelection = useRef(selectionKey);
+  useEffect(() => { activeSelection.current = selectionKey; }, [selectionKey]);
   useEffect(() => {
-    if (!requestedChannelId || handledChannelHint === requestedChannelId) return;
-    const channel = channels.find((item) => item.id === requestedChannelId);
-    const definition = CONNECTORS.find((item) => item.type === channel?.type);
-    if (!channel || !definition) return;
-    setSelectedType(definition.type);
-    if (definition.type === "whatsapp") setSelectedWhatsAppChannelId(channel.id || "");
-    else setFocusedChannelId(channel.id || "");
-    setHandledChannelHint(requestedChannelId);
-  }, [channels, handledChannelHint, requestedChannelId]);
+    const expiresAt = whatsAppSession?.expiresAt;
+    if (!expiresAt || !whatsAppSession?.feedback.qr) return;
+    const timer = window.setTimeout(() => {
+      setWhatsAppSession(current => current?.expiresAt === expiresAt ? {
+        ...current,
+        feedback: { label: "QR expirado", tone: "warning", message: "Gere outro QR Code para continuar.", qr: null },
+      } : current);
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [whatsAppSession?.expiresAt, whatsAppSession?.feedback.qr]);
 
-  useEffect(() => {
+  const refreshChannels = useCallback(async (signal?: AbortSignal) => {
     if (!tenant?.tenantId) return;
-
-    let mounted = true;
-
-    (async () => {
-      try {
-        setLoading(true);
-        setError(null);
-
-        const [channelsRes, whatsAppRes, conversionHealthRes, usersRes] = await Promise.all([
-          authedFetch(`/api/tenant/${tenant.tenantId}/channels`),
-          authedFetch(`/api/tenant/${tenant.tenantId}/channels/whatsapp`),
-          authedFetch(`/api/tenant/${tenant.tenantId}/campaigns/conversions/health`),
-          authedFetch(`/api/tenant/${tenant.tenantId}/users`),
-        ]);
-
-        const channelsData = (await channelsRes.json()) as ChannelsResponse;
-        const whatsAppData = (await whatsAppRes.json()) as WhatsAppChannelResponse;
-        const conversionHealthData = (await conversionHealthRes.json().catch(() => ({}))) as ConversionHealthResponse;
-        const usersData = (await usersRes.json().catch(() => ({}))) as { items?: TenantUserOption[] };
-
-        if (!mounted) return;
-
-        if (!channelsRes.ok) {
-          setError(channelsData.error || "Falha ao carregar canais.");
-        } else {
-          setChannels(channelsData.items || []);
-          const hasManagedEvolution = Boolean(channelsData.managedProviders?.evolution);
-          setManagedEvolutionConfigured(hasManagedEvolution);
-          const firstWhatsApp = (channelsData.items || []).find((item) => item.type === "whatsapp");
-          if (firstWhatsApp?.id) setSelectedWhatsAppChannelId((current) => current || firstWhatsApp.id || "");
-          if (!firstWhatsApp && hasManagedEvolution) {
-            setWhatsAppForm((current) => ({ ...current, provider: "evolution" }));
-          }
-        }
-
-        if (whatsAppRes.ok && whatsAppData.channel) {
-          setWhatsAppForm((current) => ({
-            ...current,
-            channelId: whatsAppData.channel?.id || current.channelId,
-            provider: whatsAppData.channel?.provider || current.provider,
-            displayName: whatsAppData.channel?.displayName || "WhatsApp",
-            phoneNumber: whatsAppData.channel?.phoneNumber || "",
-            phoneNumberId: whatsAppData.channel?.phoneNumberId || "",
-            wabaId: whatsAppData.channel?.wabaId || "",
-            status: whatsAppData.channel?.status || "active",
-          }));
-          setWhatsAppMasked({
-            access: whatsAppData.channel.accessTokenMasked || "",
-            verify: whatsAppData.channel.verifyTokenMasked || "",
-            secret: whatsAppData.channel.appSecretMasked || "",
-          });
-        }
-
-        if (conversionHealthRes.ok) {
-          setConversionHealth(conversionHealthData);
-        }
-        if (usersRes.ok) {
-          setTenantUsers((usersData.items || []).filter((item) => item.status !== "blocked"));
-        }
-      } catch {
-        if (!mounted) return;
-        setError("Falha ao carregar canais da conta.");
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    })();
-
-    return () => {
-      mounted = false;
-    };
+    const sequence = ++loadSequence.current;
+    const timeout = AbortSignal.timeout(20000);
+    try {
+      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/channels`, {
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const data = (await res.json()) as ChannelsResponse;
+      if (!res.ok || !Array.isArray(data.items)) throw new Error("Canal não disponível");
+      if (signal?.aborted || loadSequence.current !== sequence) return;
+      setChannels(data.items);
+      setManagedEvolutionConfigured(Boolean(data.managedProviders?.evolution));
+      setDirectoryError(false);
+      return data.items;
+    } catch {
+      if (!signal?.aborted && loadSequence.current === sequence) setDirectoryError(true);
+    } finally {
+      if (!signal?.aborted && loadSequence.current === sequence) setLoading(false);
+    }
   }, [tenant?.tenantId]);
 
   useEffect(() => {
-    if (!tenant?.tenantId || !canManage) return;
+    const controller = new AbortController();
+    void refreshChannels(controller.signal);
+    return () => controller.abort();
+  }, [refreshChannels]);
+
+  const showChannel = useCallback((type: ConnectorType | null, id = "", replaceUrl = false) => {
+    if (!tenant?.tenantId) return;
+    const url = new URL(window.location.href);
+    if (url.pathname !== "/cliente/painel/configuracoes/canais" ||
+        (url.searchParams.has("tenantId") && url.searchParams.get("tenantId") !== tenant.tenantId)) return;
+    activeSelection.current = type ? JSON.stringify([type, id]) : "";
+    url.searchParams.set("tenantId", tenant.tenantId);
+    url.searchParams.delete("channelId");
+    url.searchParams.delete("connect");
+    if (type && id) url.searchParams.set("channelId", id);
+    else if (type) url.searchParams.set("connect", type);
+    if (replaceUrl) window.history.replaceState(null, "", url);
+    else window.history.pushState(null, "", url);
+  }, [tenant?.tenantId]);
+
+  useEffect(() => {
+    if (!editorOpen) return;
+    const heading = document.getElementById("channel-detail-title");
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "nearest" });
+  }, [editorOpen, selectionKey]);
+
+  function openChannel(type: ConnectorType, id: string, button: HTMLButtonElement) {
+    lastAccountButton.current = button;
+    setError(null);
+    setNotice(null);
+    setWhatsAppSession(null);
+    showChannel(type, id);
+  }
+
+  function closeEditor() {
+    setError(null);
+    setNotice(null);
+    setWhatsAppSession(null);
+    showChannel(null, "", true);
+    window.requestAnimationFrame(() => {
+      const button = lastAccountButton.current;
+      if (button?.isConnected) button.focus();
+      else document.getElementById("channel-list-title")?.focus();
+    });
+  }
+
+  useEffect(() => {
+    if (!tenant?.tenantId || !canManage || !editorOpen || selectedType !== "whatsapp") return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/users`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+        });
+        const data = await res.json() as { items?: TenantUserOption[] };
+        if (!controller.signal.aborted && res.ok && Array.isArray(data.items)) {
+          setTenantUsers(data.items.filter(user => user.status !== "blocked"));
+        }
+      } catch {
+        // This list is used only to assign a personal number.
+      }
+    })();
+    return () => controller.abort();
+  }, [canManage, editorOpen, selectedType, tenant?.tenantId]);
+
+  useEffect(() => {
+    if (!tenant?.tenantId || !canManage || !editorOpen || selectedType !== "whatsapp") return;
 
     let active = true;
     void (async () => {
@@ -686,11 +672,18 @@ export default function ClienteCanaisPage() {
     return () => {
       active = false;
     };
-  }, [canManage, tenant?.tenantId]);
+  }, [canManage, editorOpen, selectedType, tenant?.tenantId]);
 
   useEffect(() => {
-    if (selectedType !== "whatsapp") return;
-    if (!selectedChannel) return;
+    if (!editorOpen || selectedType !== "whatsapp") return;
+    setShowManualWhatsAppSetup(false);
+    setFormKey(selectionKey);
+    if (!selectedChannel) {
+      setWhatsAppForm(emptyWhatsAppForm(managedEvolutionConfigured ? "evolution" : "meta_whatsapp"));
+      setWhatsAppMasked({});
+      setWhatsAppSession(null);
+      return;
+    }
     setWhatsAppForm((current) => ({
       ...current,
       channelId: selectedChannel.id || "",
@@ -720,10 +713,11 @@ export default function ClienteCanaisPage() {
     setWhatsAppSession((current) =>
       current?.channelId === selectedChannel.id ? current : null
     );
-  }, [selectedChannel, selectedType]);
+  }, [editorOpen, managedEvolutionConfigured, selectedChannel, selectedType, selectionKey]);
 
   useEffect(() => {
-    if (selectedType === "whatsapp") return;
+    if (!editorOpen || selectedType === "whatsapp") return;
+    setFormKey(selectionKey);
     const metadataKey = selectedDefinition.metadataKey || "";
     setGenericForm({
       channelId: selectedChannel?.id || "",
@@ -743,14 +737,16 @@ export default function ClienteCanaisPage() {
       meetingCompletedConversionActionId: selectedChannel?.metadata?.meetingCompletedConversionActionId || "",
       saleConversionActionId: selectedChannel?.metadata?.saleConversionActionId || "",
     });
-  }, [selectedChannel, selectedDefinition, selectedType]);
+  }, [editorOpen, selectedChannel, selectedDefinition, selectedType, selectionKey]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     const integration = url.searchParams.get("integration");
     const result = url.searchParams.get("result");
-    if (!integration || !result) return;
+    if (!integration || !result || !tenant?.tenantId) return;
+    const callbackTenantId = url.searchParams.get("tenantId");
+    if (callbackTenantId && callbackTenantId !== tenant.tenantId) return;
     if (tenant?.tenantId && tenant?.userId && url.searchParams.get("tenantId") === tenant.tenantId) {
       const chatId = takeInboxChannelProviderReturn(tenant.tenantId, tenant.userId);
       if (chatId && !url.searchParams.has("returnChatId")) url.searchParams.set("returnChatId", chatId);
@@ -758,23 +754,22 @@ export default function ClienteCanaisPage() {
 
     const message = url.searchParams.get("message");
     const warning = url.searchParams.get("warning");
-    const status = url.searchParams.get("status");
     if (result === "success") {
-      setNotice(
-        `${integration === "meta" ? "Meta" : "Google"} conectado${status ? ` (${connectionStatusLabel(status)})` : ""}.` +
-          (warning ? ` Aviso: ${warning}` : "")
-      );
-      if (tenant?.tenantId) {
-        void (async () => {
-          const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels`);
-          const data = (await res.json()) as ChannelsResponse;
-          if (res.ok) setChannels(data.items || []);
-        })();
-      }
+      const resultType = channelType(url.searchParams.get("channel"));
+      void (async () => {
+        const fresh = await refreshChannels();
+        const matches = fresh?.filter(item => item.type === resultType) || [];
+        if (!resultType || !callbackTenantId || !matches.length) {
+          setError("Não foi possível confirmar a autorização nesta empresa. Confira as contas cadastradas antes de tentar novamente.");
+          return;
+        }
+        setNotice(warning || "Autorização concluída. Confira na lista o que a conta já pode fazer.");
+        if (matches.length === 1 && matches[0].id) showChannel(resultType, matches[0].id, true);
+      })();
     } else {
       if (result === "select") {
         const pendingId = url.searchParams.get("pendingId");
-        const channel = url.searchParams.get("channel");
+        const type = channelType(url.searchParams.get("channel"));
         if (pendingId) {
           setLoadingPending(true);
           void (async () => {
@@ -784,26 +779,24 @@ export default function ClienteCanaisPage() {
                 error?: string;
                 item?: IntegrationPendingItem;
               };
-              if (!pendingRes.ok || !pendingData.item) {
-                setError(pendingData.error || "Falha ao carregar selecao de ativos.");
+              if (!pendingRes.ok || !pendingData.item || pendingData.item.tenantId !== tenant?.tenantId) {
+                setError(pendingData.error || "Não foi possível carregar as contas desta empresa.");
                 return;
               }
               setPendingSelection(pendingData.item);
               setPendingOptionId(pendingData.item.options[0]?.id || "");
-              if (channel) {
-                const normalized = channel as ConnectorType;
-                if (["instagram", "messenger", "meta_ads", "google_ads"].includes(normalized)) {
-                  setSelectedType(normalized);
-                }
-              }
-              setNotice("Selecione o ativo correto para concluir a conexao.");
+              const pendingType = type || channelType(pendingData.item.channelType);
+              if (pendingType) showChannel(pendingType, "", true);
+              setNotice("Escolha a conta para concluir a conexão.");
+            } catch {
+              setError("Não foi possível consultar as contas da autorização. Inicie a conexão novamente.");
             } finally {
               setLoadingPending(false);
             }
           })();
         }
       } else {
-        setError(`Falha na integracao ${integration}: ${message || "erro desconhecido"}.`);
+        setError(message ? `A conexão não foi concluída. ${message}` : "A conexão não foi concluída. Tente novamente quando estiver pronto.");
       }
     }
 
@@ -815,44 +808,15 @@ export default function ClienteCanaisPage() {
     url.searchParams.delete("channel");
     url.searchParams.delete("pendingId");
     window.history.replaceState(null, "", url);
-  }, [tenant?.tenantId, tenant?.userId]);
+  }, [refreshChannels, showChannel, tenant?.tenantId, tenant?.userId]);
 
-  const configuredCount = useMemo(() => {
-    const activeChannels = channels.filter((item) => item.status === "active").length;
-    return activeChannels + (channels.some((item) => item.type === "whatsapp") || !whatsAppForm.phoneNumberId ? 0 : 1);
-  }, [channels, whatsAppForm.phoneNumberId]);
-
-  const activeConnectors = useMemo(
-    () => channels.filter((item) => item.status === "active"),
-    [channels]
-  );
-  const channelOperations = useMemo(() => {
-    const items = channels.map((channel) => {
-      const type = String(channel.type || "");
-      const isConversationChannel = ["whatsapp", "instagram", "messenger"].includes(type);
-      const connectionStatus = channel.connectionStatus || channel.status || "draft";
-      const needsAttention =
-        channel.status !== "active" ||
-        ["error", "degraded", "reauth_required", "revoked"].includes(connectionStatus) ||
-        channel.serverReady === false ||
-        (isConversationChannel && (!channel.inboundReady || !channel.routingReady));
-      return { ...channel, needsAttention, isConversationChannel };
-    });
-    return items.sort((a, b) => Number(b.needsAttention) - Number(a.needsAttention));
-  }, [channels]);
-  const channelOverview = useMemo(() => ({
-    ready: channelOperations.filter((channel) => !channel.needsAttention && channel.status === "active").length,
-    attention: channelOperations.filter((channel) => channel.needsAttention).length,
-    openChats: channelOperations.reduce((total, channel) => total + Number(channel.openChatCount || 0), 0),
-    personal: channelOperations.filter((channel) => channel.type === "whatsapp" && channel.channelScope === "personal").length,
-  }), [channelOperations]);
   const selectedOperations = useMemo(() => ({
     chatCount: Number(selectedChannel?.chatCount || 0),
     openChatCount: Number(selectedChannel?.openChatCount || 0),
     lastActivityAt: selectedChannel?.lastActivityAt || null,
   }), [selectedChannel?.chatCount, selectedChannel?.lastActivityAt, selectedChannel?.openChatCount]);
   const isAdsConnector = selectedDefinition.type === "meta_ads" || selectedDefinition.type === "google_ads";
-  const selectedStatus = selectedChannel?.status || (selectedType === "whatsapp" ? whatsAppForm.status : "draft");
+  const selectedStatus = selectedChannel?.status || "draft";
   const selectedReadinessRows = useMemo(
     () =>
       buildConnectorOperationalRows({
@@ -897,26 +861,11 @@ export default function ClienteCanaisPage() {
 
   const refreshConversionHealth = useCallback(async () => {
     if (!tenant?.tenantId) return;
-    const res = await authedFetch(`/api/tenant/${tenant.tenantId}/campaigns/conversions/health`);
+    const res = await authedFetch(`/api/tenant/${tenant.tenantId}/campaigns/conversions/health`, { signal: AbortSignal.timeout(20000) });
     const data = (await res.json().catch(() => ({}))) as ConversionHealthResponse;
-    if (res.ok) setConversionHealth(data);
+    if (!res.ok) throw new Error("Diagnóstico indisponível");
+    setConversionHealth(data);
   }, [tenant?.tenantId]);
-
-  const refreshChannels = useCallback(async () => {
-    if (!tenant?.tenantId) return;
-    const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels`);
-    const data = (await res.json()) as ChannelsResponse;
-    if (res.ok) {
-      const items = data.items || [];
-      setChannels(items);
-      setManagedEvolutionConfigured(Boolean(data.managedProviders?.evolution));
-      setSelectedWhatsAppChannelId((current) => {
-        if (current && items.some((item) => item.id === current)) return current;
-        return items.find((item) => item.type === "whatsapp")?.id || "";
-      });
-    }
-    await refreshConversionHealth();
-  }, [refreshConversionHealth, tenant?.tenantId]);
 
   async function checkConversionHealth() {
     setCheckingConversions(true);
@@ -933,7 +882,15 @@ export default function ClienteCanaisPage() {
   }
 
   async function startManagedConnect(provider: "meta" | "google") {
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || operationBusy) return;
+    const accountsOfType = channels.filter(account => account.type === selectedType);
+    if (directoryError || accountsOfType.length > 1 || (!selectedChannel && accountsOfType.length > 0)) {
+      setError("Confira as contas já cadastradas antes de autorizar este serviço.");
+      return;
+    }
+    if (selectedChannel && !window.confirm(
+      `Vincular novamente ${selectedChannel.displayName || selectedDefinition.label}? Confira na autorização se a conta escolhida é a mesma.`
+    )) return;
     setConnecting(true);
     setError(null);
     setNotice(null);
@@ -965,7 +922,7 @@ export default function ClienteCanaisPage() {
   }
 
   async function startWhatsAppEmbeddedSignup() {
-    if (!tenant?.tenantId || !canManage || embeddedSignupLoading) return;
+    if (!tenant?.tenantId || !canManage || operationBusy) return;
     setEmbeddedSignupLoading(true);
     setError(null);
     setNotice(null);
@@ -1059,26 +1016,41 @@ export default function ClienteCanaisPage() {
       window.FB.login((response) => {
         void (async () => {
           try {
-          const code = String(response.authResponse?.code || "").trim();
-          for (let attempt = 0; !selection && attempt < 12; attempt += 1) {
-            await new Promise((resolve) => window.setTimeout(resolve, 250));
-          }
-          if (!code || !selection) {
-            setError("A conexão foi cancelada ou a Meta não retornou o número selecionado.");
-            return;
-          }
-          const completeResponse = await authedFetch("/api/integrations/whatsapp/embedded-signup", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "complete", tenantId: tenant.tenantId, code, ...selection }),
-          });
-          const complete = (await completeResponse.json().catch(() => ({}))) as { error?: string; displayName?: string; phoneNumber?: string };
-          if (!completeResponse.ok) {
-            setError(complete.error || "Não foi possível concluir a conexão oficial.");
-            return;
-          }
-          setNotice(`${complete.displayName || "WhatsApp"}${complete.phoneNumber ? ` (${complete.phoneNumber})` : ""} conectado com a Meta.`);
-          await refreshChannels();
+            const code = String(response.authResponse?.code || "").trim();
+            if (loginFinished) return;
+            if (!code) {
+              setError("A conexão com a Meta foi cancelada.");
+              return;
+            }
+            for (let attempt = 0; !selection && attempt < 12; attempt += 1) {
+              await new Promise((resolve) => window.setTimeout(resolve, 250));
+            }
+            if (loginFinished) return;
+            if (!selection) {
+              setError("A conexão foi cancelada ou a Meta não retornou o número selecionado.");
+              return;
+            }
+            if (selectedChannel?.phoneNumberId && selectedChannel.phoneNumberId !== selection.phoneNumberId) {
+              setError("A Meta retornou outro número. Escolha o número deste cadastro para reconectar ou adicione o novo número pela lista.");
+              return;
+            }
+            const completeResponse = await authedFetch("/api/integrations/whatsapp/embedded-signup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "complete", tenantId: tenant.tenantId, code, ...selection }),
+            });
+            const complete = (await completeResponse.json().catch(() => ({}))) as { error?: string; channelId?: string };
+            if (!completeResponse.ok) {
+              setError(complete.error || "Não foi possível concluir a conexão oficial.");
+              return;
+            }
+            const fresh = await refreshChannels();
+            if (complete.channelId && channelInDirectory(fresh || [], complete.channelId)) {
+              setNotice("Autorização concluída. Confira o que este número já pode fazer.");
+              showChannel("whatsapp", complete.channelId, true);
+            } else {
+              setError("Não foi possível confirmar o número na lista. Atualize os canais antes de autorizar novamente.");
+            }
           } catch (signupError) {
             setError(signupError instanceof Error ? signupError.message : "Falha ao concluir a conexão oficial.");
           } finally {
@@ -1098,7 +1070,10 @@ export default function ClienteCanaisPage() {
   }
 
   async function disconnectManagedChannel() {
-    if (!tenant?.tenantId || !selectedChannel?.id || !canManage || selectedType === "whatsapp") return;
+    if (!tenant?.tenantId || !selectedChannel?.id || !canManage || selectedType === "whatsapp" || operationBusy) return;
+    if (!window.confirm(
+      `Desconectar ${selectedChannel.displayName || selectedDefinition.label}? O uso deste canal na Cyprian fica pausado, e o cadastro permanece na lista para reconectar.`
+    )) return;
     setDisconnecting(true);
     setError(null);
     setNotice(null);
@@ -1106,7 +1081,7 @@ export default function ClienteCanaisPage() {
       const body = {
         channelId: selectedChannel.id,
         type: selectedType,
-        provider: selectedDefinition.provider,
+        provider: selectedChannel.provider || selectedDefinition.provider,
         displayName: selectedChannel.displayName || selectedDefinition.label,
         externalAccountId: selectedChannel.externalAccountId || "",
         status: "inactive",
@@ -1136,14 +1111,14 @@ export default function ClienteCanaisPage() {
   }
 
   async function deleteSelectedChannel() {
-    if (!tenant?.tenantId || !selectedChannel?.id || !canManage) return;
+    if (!tenant?.tenantId || !selectedChannel?.id || !canManage || operationBusy) return;
     if (selectedChannel.source === "agency_env") {
       setError("Este numero virtual da Cyprian nao pode ser excluido por aqui.");
       return;
     }
 
     const label = selectedChannel.displayName || selectedDefinition.label || "canal";
-    const confirmed = window.confirm(`Excluir ${label}? Essa acao remove o canal da Cyprian e nao pode ser desfeita.`);
+    const confirmed = window.confirm(`Remover ${label} da lista? O cadastro do canal é excluído. O histórico de conversas existente permanece armazenado.`);
     if (!confirmed) return;
 
     setDeletingChannel(true);
@@ -1161,24 +1136,9 @@ export default function ClienteCanaisPage() {
         return;
       }
 
-      if (selectedType === "whatsapp") {
-        setSelectedWhatsAppChannelId("");
-        setWhatsAppMasked({});
-        setWhatsAppForm((current) => ({
-          ...current,
-          channelId: "",
-          displayName: "WhatsApp",
-          phoneNumber: "",
-          phoneNumberId: "",
-          wabaId: "",
-          accessToken: "",
-          verifyToken: "",
-          appSecret: "",
-        }));
-      } else {
-        setGenericForm((current) => ({ ...current, channelId: "" }));
-      }
-      setNotice(`${label} excluido com sucesso.`);
+      setWhatsAppSession(null);
+      showChannel(null, "", true);
+      setNotice(`${label} removido da lista.`);
       await refreshChannels();
     } catch {
       setError("Falha ao excluir canal.");
@@ -1188,40 +1148,66 @@ export default function ClienteCanaisPage() {
   }
 
   async function testManagedChannelConnection() {
-    if (!tenant?.tenantId || !canManage || selectedType === "whatsapp") return;
+    if (!tenant?.tenantId || !canManage || !selectedChannel?.id || operationBusy || testingConnection) return;
+    const id = selectedChannel.id;
+    const target = selectionKey;
     setTestingConnection(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels/health?attemptRepair=1`);
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels/health`, { signal: AbortSignal.timeout(20000) });
       const data = (await res.json()) as {
         error?: string;
         items?: Array<{ channelId: string; type: string; ok: boolean; status: string; reason?: string }>;
       };
+      if (activeSelection.current !== target) return;
       if (!res.ok) {
         setError(data.error || "Falha ao testar conexao.");
         return;
       }
-      const item = (data.items || []).find((entry) => entry.type === selectedType);
+      const item = (data.items || []).find((entry) => entry.channelId === id);
       if (!item) {
         setNotice("Sem diagnostico para este conector ainda.");
       } else if (item.ok) {
-        setNotice(`${selectedDefinition.label} validado com sucesso (${connectionStatusLabel(item.status)}).`);
+        setNotice(`${selectedChannel.displayName || selectedDefinition.label}: ${connectionStatusLabel(item.status)}.`);
       } else {
         setError(item.reason || `Conexao com problema (${connectionStatusLabel(item.status)}).`);
       }
       await refreshChannels();
     } catch {
-      setError("Falha ao executar teste de conexao.");
+      if (activeSelection.current === target) setError("Não foi possível testar a conexão. Tente novamente.");
     } finally {
       setTestingConnection(false);
     }
   }
 
+  async function repairConnections() {
+    if (!tenant?.tenantId || !canManage || repairingConnections) return;
+    if (!window.confirm("Tentar reparar as conexões da empresa? A Cyprian vai verificar os serviços cadastrados e tentar renovar os vínculos disponíveis.")) return;
+    setRepairingConnections(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/channels/health?attemptRepair=1`, { signal: AbortSignal.timeout(25000) });
+      if (!response.ok) {
+        setError("Não foi possível concluir a revisão das conexões.");
+        return;
+      }
+      setNotice("Revisão concluída. Consulte a situação de cada conta na lista.");
+      await refreshChannels();
+    } catch {
+      setError("Não foi possível confirmar o reparo. Confira os canais antes de tentar novamente.");
+    } finally {
+      setRepairingConnections(false);
+    }
+  }
+
   async function checkWhatsAppSession(action: "status" | "qr") {
-    if (!tenant?.tenantId || !selectedChannel?.id || selectedType !== "whatsapp") return;
+    if (!tenant?.tenantId || !canManage || !selectedChannel?.id || selectedType !== "whatsapp" ||
+        operationBusy || checkingWhatsAppSession) return;
     const { tenantId } = tenant;
     const { id: channelId } = selectedChannel;
+    const target = selectionKey;
     setCheckingWhatsAppSession(true);
     setWhatsAppSession(null);
     setError(null);
@@ -1229,14 +1215,17 @@ export default function ClienteCanaisPage() {
 
     try {
       const res = await authedFetch(
-        `/api/tenant/${tenantId}/channels/${encodeURIComponent(channelId)}/whatsapp-session?action=${action}`
+        `/api/tenant/${tenantId}/channels/${encodeURIComponent(channelId)}/whatsapp-session?action=${action}`,
+        { signal: AbortSignal.timeout(22000) },
       );
       const data: unknown = await res.json().catch(() => undefined);
       const feedback = whatsappSessionFeedback(action, { ok: res.ok, data });
-      setWhatsAppSession({ tenantId, channelId, feedback, imageState: "loading" });
-      if (res.ok || (action === "status" && [409, 503].includes(res.status))) await refreshChannels().catch(() => undefined);
+      if (activeSelection.current !== target) return;
+      setWhatsAppSession({ tenantId, channelId, feedback, imageState: "loading",
+        expiresAt: feedback.qr ? Date.now() + QR_DISPLAY_LIMIT_MS : undefined });
+      if (res.ok || (action === "status" && [409, 503].includes(res.status))) await refreshChannels();
     } catch {
-      setWhatsAppSession({ tenantId, channelId, feedback: whatsappSessionFeedback(action, { ok: false }),
+      if (activeSelection.current === target) setWhatsAppSession({ tenantId, channelId, feedback: whatsappSessionFeedback(action, { ok: false }),
         imageState: "loading" });
     } finally {
       setCheckingWhatsAppSession(false);
@@ -1262,7 +1251,7 @@ export default function ClienteCanaisPage() {
           body: JSON.stringify({ selectionId: pendingOptionId }),
         }
       );
-      const data = (await res.json()) as { error?: string; status?: string; warning?: string };
+      const data = (await res.json()) as { error?: string; status?: string; warning?: string; channelId?: string };
       if (!res.ok) {
         setError(data.error || "Falha ao concluir selecao do ativo.");
         return;
@@ -1274,6 +1263,7 @@ export default function ClienteCanaisPage() {
           (data.warning ? ` Aviso: ${data.warning}` : "")
       );
       await refreshChannels();
+      if (data.channelId) showChannel(pendingSelection.channelType, data.channelId, true);
     } catch {
       setError("Falha ao concluir selecao do ativo.");
     } finally {
@@ -1283,7 +1273,7 @@ export default function ClienteCanaisPage() {
 
   async function onSubmitWhatsApp(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || selectionPending || directoryError || operationBusy) return;
 
     setSaving(true);
     setError(null);
@@ -1295,6 +1285,11 @@ export default function ClienteCanaisPage() {
       const hasAccessToken = Boolean(whatsAppForm.accessToken.trim() || (sameProvider && selectedChannel?.hasAccessToken));
       if (isOfficial && (!whatsAppForm.phoneNumberId.trim() || !whatsAppForm.wabaId.trim() || !hasAccessToken)) {
         setError("No modo oficial, informe o ID do número, o ID da conta WhatsApp e a credencial de acesso.");
+        return;
+      }
+      if (isOfficial && channels.some(item => item.type === "whatsapp" &&
+        item.id !== selectedChannel?.id && item.phoneNumberId === whatsAppForm.phoneNumberId.trim())) {
+        setError("Este número já está cadastrado. Abra a conta correspondente na lista para alterá-la.");
         return;
       }
       if (
@@ -1312,7 +1307,7 @@ export default function ClienteCanaisPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          channelId: whatsAppForm.channelId || undefined,
+          channelId: selectedChannel?.id || undefined,
           type: "whatsapp",
           provider: whatsAppForm.provider,
           displayName: whatsAppForm.displayName,
@@ -1343,7 +1338,6 @@ export default function ClienteCanaisPage() {
         return;
       }
 
-      setSelectedWhatsAppChannelId(data.channelId || "");
       setWhatsAppForm((current) => ({
         ...current,
         channelId: data.channelId || current.channelId,
@@ -1353,6 +1347,7 @@ export default function ClienteCanaisPage() {
       }));
       setNotice("Canal WhatsApp salvo com sucesso.");
       await refreshChannels();
+      if (data.channelId) showChannel("whatsapp", data.channelId, true);
     } catch {
       setError("Falha ao salvar configuracao do canal.");
     } finally {
@@ -1362,7 +1357,11 @@ export default function ClienteCanaisPage() {
 
   async function onSubmitGeneric(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || selectionPending || directoryError || operationBusy) return;
+    if (!selectedChannel && channels.some(item => item.type === selectedType)) {
+      setError("Este serviço já tem uma conta cadastrada. Abra o cadastro na lista para fazer alterações.");
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -1388,7 +1387,7 @@ export default function ClienteCanaisPage() {
       }
 
       const body = {
-        channelId: genericForm.channelId || undefined,
+        channelId: selectedChannel?.id || undefined,
         type: selectedDefinition.type,
         provider: selectedDefinition.provider,
         displayName: genericForm.displayName,
@@ -1405,18 +1404,15 @@ export default function ClienteCanaisPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as { error?: string; channelId?: string };
       if (!res.ok) {
         setError(data.error || "Falha ao salvar conector.");
         return;
       }
 
-      setGenericForm((current) => ({
-        ...current,
-        channelId: "",
-      }));
       setNotice(`${selectedDefinition.label} salvo com sucesso.`);
       await refreshChannels();
+      if (data.channelId) showChannel(selectedType, data.channelId, true);
     } catch {
       setError("Falha ao salvar conector.");
     } finally {
@@ -1424,351 +1420,135 @@ export default function ClienteCanaisPage() {
     }
   }
 
+  const providerOptions = (
+    <fieldset className={styles.methods}>
+      <legend>Método de conexão</legend>
+      {WHATSAPP_PROVIDER_OPTIONS.map(option => (
+        <label key={option.value}>
+          <input type="radio" name="whatsapp-provider" checked={whatsAppForm.provider === option.value}
+            disabled={!canManage || operationBusy}
+            onChange={() => {
+              setWhatsAppForm(current => ({ ...current, provider: option.value }));
+              setShowManualWhatsAppSetup(option.value !== "meta_whatsapp");
+            }} />
+          <span><strong>{option.label}</strong><small>{option.description}</small></span>
+        </label>
+      ))}
+    </fieldset>
+  );
+
   return (
-    <div className="settings-channels-refined settings-channels-saas client-daily-page space-y-5">
-      <SectionHeader
-        title="Canais e integracoes"
-        subtitle="Conecte os aplicativos que sua equipe usa para atender, captar leads e acompanhar vendas."
-        action={returnToConversation ? (
-          <Link
-            href={returnToConversation}
-            className="settings-channels-back inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Voltar à conversa
-          </Link>
-        ) : null}
-      />
-
-      {!canManage ? (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
-          Seu acesso e somente leitura para canais. Alteracoes exigem permissao de gestao.
-        </div>
+    <div className={styles.page}>
+      <header className={styles.header}>
+        {returnToConversation ? <Link href={returnToConversation} className={styles.textAction}>
+          <ArrowLeft size={16} aria-hidden="true" /> Voltar à conversa
+        </Link> : null}
+        <h1>Canais da empresa</h1>
+      </header>
+      {loadingPending ? <p className={styles.notice} role="status">Buscando as contas da autorização…</p> : null}
+      {error ? <p className={styles.error} role="alert">{error}</p> : null}
+      {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
+      {requestedChannelId && !editorOpen && !loading && !directoryError ? (
+        <p className={styles.notice} role="status">O canal solicitado está indisponível. Escolha uma conta da empresa.</p>
       ) : null}
-
-      <div className="rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-900">
-        Conecte os canais que movem sua operação. A Cyprian mostra o que está pronto para atender e deixa ajustes técnicos somente no avançado.
-      </div>
-
-      <section className="space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {[
-            { label: "Prontos para operar", value: channelOverview.ready, detail: "entrada e distribuição ativas", icon: CheckCircle2, tone: "text-emerald-700 bg-emerald-50 border-emerald-200" },
-            { label: "Precisam de atenção", value: channelOverview.attention, detail: "reconexão ou configuração", icon: AlertTriangle, tone: channelOverview.attention ? "text-amber-700 bg-amber-50 border-amber-200" : "text-slate-600 bg-slate-50 border-slate-200" },
-            { label: "Conversas abertas", value: channelOverview.openChats, detail: "em todos os canais", icon: MessageSquareText, tone: "text-blue-700 bg-blue-50 border-blue-200" },
-            { label: "Números pessoais", value: channelOverview.personal, detail: "vinculados a vendedores", icon: UsersRound, tone: "text-indigo-700 bg-indigo-50 border-indigo-200" },
-          ].map((metric) => {
-            const Icon = metric.icon;
-            return (
-              <div key={metric.label} className={`rounded-2xl border p-4 ${metric.tone}`}>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.12em] opacity-75">{metric.label}</p>
-                    <p className="mt-2 text-3xl font-black tracking-tight">{metric.value}</p>
-                    <p className="mt-1 text-xs opacity-70">{metric.detail}</p>
-                  </div>
-                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/70"><Icon className="h-5 w-5" /></span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <PanelCard className="overflow-hidden p-0">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--cliente-border)] px-5 py-4">
-            <CardTitle title="Operação por canal" subtitle="Saúde, uso, responsável e volume em uma única visão." />
-            <Link href="/cliente/painel/inbox" className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-3 py-2 text-xs font-bold text-white">
-              <MessageSquareText className="h-3.5 w-3.5" /> Abrir conversas
-            </Link>
-          </div>
-          {loading ? (
-            <div className="py-10 text-center text-[var(--cliente-card-text-soft)]"><Loader2 className="mx-auto h-5 w-5 animate-spin" /></div>
-          ) : channelOperations.length === 0 ? (
-            <div className="px-5 py-8 text-center">
-              <Smartphone className="mx-auto h-8 w-8 text-[var(--cliente-card-text-soft)]" />
-              <p className="mt-3 text-sm font-bold text-[var(--cliente-card-text)]">Nenhum canal conectado</p>
-              <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Comece pelo WhatsApp oficial da empresa ou pelo número pessoal de um vendedor.</p>
+      <div className={styles.workspace} data-editor={editorOpen || undefined}>
+        <ChannelDirectory accounts={channels} connectors={CONNECTORS} loading={loading} unavailable={directoryError}
+          selectedId={requestedChannelId || ""} newType={newType || null} expanded={editorOpen} canManage={canManage} busy={operationBusy}
+          onOpen={openChannel} onRetry={() => { setLoading(true); void refreshChannels(); }} />
+        {editorOpen ? <section className={`${styles.editor} settings-channels-refined`} aria-labelledby="channel-detail-title">
+          <button className={styles.textAction} type="button" onClick={closeEditor} disabled={operationBusy}>
+            <ArrowLeft size={16} aria-hidden="true" /> Lista de canais
+          </button>
+          <header className={styles.editorHeader}>
+            <BrandIcon id={selectedDefinition.brand} size="md" />
+            <div>
+              <h2 id="channel-detail-title" tabIndex={-1}>
+                {selectedChannel?.displayName || (selectedChannel ? selectedDefinition.label : `Adicionar ${selectedDefinition.label}`)}
+              </h2>
+              {selectedChannel ? <p>{selectedChannel.phoneNumber || selectedChannel.username || selectedChannel.externalAccountId || selectedDefinition.label}</p>
+                : <p>{selectedDefinition.description}</p>}
             </div>
-          ) : (
-            <div className="divide-y divide-[var(--cliente-border)]">
-              {channelOperations.map((channel) => {
-                const definition = CONNECTORS.find((item) => item.type === channel.type) || CONNECTORS[0];
-                const owner = channel.channelScope === "personal" ? channel.ownerUserName || "Vendedor não definido" : "Equipe da empresa";
-                return (
-                  <div key={channel.id || `${channel.type}_${channel.phoneNumberId || channel.externalAccountId}`} className="grid gap-4 px-5 py-4 transition hover:bg-[var(--cliente-surface-muted)] lg:grid-cols-[minmax(220px,1.3fr)_minmax(180px,1fr)_minmax(180px,1fr)_auto] lg:items-center">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <BrandIcon id={definition.brand} size="md" />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-[var(--cliente-card-text)]">{channel.displayName || definition.label}</p>
-                        <p className="mt-1 truncate text-xs text-[var(--cliente-card-text-soft)]">{channel.phoneNumber || channel.username || channel.externalAccountId || whatsappProviderLabel(channel.provider)}</p>
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">Responsável</p>
-                      <p className="mt-1 text-sm font-semibold text-[var(--cliente-card-text-muted)]">{owner}</p>
-                      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{channel.channelScope === "personal" ? "Número pessoal" : "Canal compartilhado"}</p>
-                    </div>
-                    <div>
-                      <div className="flex flex-wrap gap-2">
-                        <StateBadge label={channel.needsAttention ? "Revisar" : "Operando"} tone={channel.needsAttention ? "warning" : "success"} />
-                        <StateBadge label={`${Number(channel.openChatCount || 0)} abertas`} tone={Number(channel.openChatCount || 0) ? "info" : "neutral"} />
-                      </div>
-                      <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Última atividade: {formatDateTime(channel.lastActivityAt || channel.updatedAt)}</p>
-                    </div>
-                    <div className="flex flex-wrap gap-2 lg:justify-end">
-                      {channel.isConversationChannel ? <Link href={`/cliente/painel/inbox?channelAccount=${encodeURIComponent(channel.id || "")}`} className="rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2 text-xs font-bold text-[var(--cliente-card-text-muted)]">Ver conversas</Link> : null}
-                      <button type="button" onClick={() => { setSelectedType(definition.type); if (definition.type === "whatsapp") setSelectedWhatsAppChannelId(channel.id || ""); else setFocusedChannelId(channel.id || ""); }} className="rounded-xl bg-[var(--cliente-accent)] px-3 py-2 text-xs font-bold text-white">Gerenciar</button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </PanelCard>
-      </section>
-
-      <section className="space-y-5">
-        <PanelCard className="settings-channels-catalog p-5 md:p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <CardTitle title="Escolha o que deseja conectar" subtitle="Cada integracao passa a funcionar em toda a operacao da Cyprian." />
-            <div className="settings-channels-summary inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              {configuredCount} {configuredCount === 1 ? "conectado" : "conectados"}
-            </div>
-          </div>
-
-          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {CONNECTORS.map((connector) => {
-              const item = connector.type === "whatsapp"
-                ? {
-                    status: whatsAppChannels.some((channel) => channel.status === "active")
-                      ? "active"
-                      : whatsAppForm.phoneNumberId
-                        ? whatsAppForm.status
-                        : "draft",
-                  }
-                : channels.find((channel) => channel.type === connector.type);
-              const isSelected = connector.type === selectedType;
-
-              return (
-                <button
-                  key={connector.type}
-                  type="button"
-                  onClick={() => setSelectedType(connector.type)}
-                  className={`settings-channel-card group relative min-h-44 rounded-2xl border p-4 text-left transition ${
-                    isSelected
-                      ? "is-selected border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)]"
-                      : "border-[var(--cliente-border)] bg-white hover:bg-[var(--cliente-surface-muted)]"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <BrandIcon id={connector.brand} size="md" />
-                    <StateBadge
-                      label={
-                        connector.type === "whatsapp"
-                          ? statusLabel(item?.status)
-                          : connectionStatusLabel(item?.connectionStatus || item?.status)
-                      }
-                      tone={
-                        connector.type === "whatsapp"
-                          ? toneForStatus(item?.status)
-                          : toneForConnectionStatus(item?.connectionStatus || item?.status)
-                      }
-                    />
-                  </div>
-                  <p className="mt-4 text-sm font-bold text-white">{connector.label}</p>
-                  <p className="mt-1 text-xs leading-5 text-white/56">{connector.description}</p>
-                  {connector.type === "whatsapp" && whatsAppChannels.length ? (
-                    <p className="mt-3 text-xs font-medium text-emerald-100/80">
-                      {whatsAppChannels.length} numero(s) configurado(s)
-                    </p>
-                  ) : null}
-                  <span className="settings-channel-card-action absolute bottom-3.5 right-3.5 inline-flex h-7 w-7 items-center justify-center rounded-full border opacity-0 transition group-hover:opacity-100">
-                    <Plus className="h-3.5 w-3.5" />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <details className="settings-channels-overview group mt-5 rounded-2xl border border-white/10 bg-white/[0.03]">
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-semibold">
-              <span>Ver canais conectados e saude da operacao</span>
-              <ChevronDown className="h-4 w-4 transition group-open:rotate-180" />
-            </summary>
-            <div className="border-t border-white/10 p-4">
-              <div className="grid gap-3 md:grid-cols-3">
-                <MiniPanel title="Atendimento" value="WhatsApp, Instagram e Messenger alimentam Conversas." />
-                <MiniPanel title="Captacao" value="Meta Ads e Google Ads conectam origem, CPL e atribuicao." />
-                <MiniPanel title="Conversoes" value="Leads, reunioes e vendas voltam para os anuncios quando configurados." />
-              </div>
-
-          <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle title="Prontidao atual" subtitle="Leitura rapida dos canais que ja podem operar" />
-              <StateBadge label={`${activeConnectors.length} ativos`} tone="success" />
-            </div>
-            <div className="mt-4 space-y-2">
-              {activeConnectors.length === 0 ? (
-                <p className="text-sm text-white/52">Nenhum canal ativo ainda. Comece pelo WhatsApp e pelos canais de origem do lead.</p>
-              ) : (
-                activeConnectors.map((channel) => (
-                  <div key={channel.id || channel.type} className="flex items-center justify-between rounded-xl border border-white/10 bg-black/25 px-3 py-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">{CONNECTORS.find((item) => item.type === channel.type)?.label || channel.displayName || channel.type}</p>
-                      <p className="mt-1 text-xs text-white/48">
-                        atualizado {formatDateTime(channel.updatedAt)}{channel.lastSyncAt ? ` | campanhas ${formatDateTime(channel.lastSyncAt)}` : ""}
-                      </p>
-                      <p className="mt-1 text-xs text-white/40">
-                        {formatOperationalCount(channel.chatCount)} • {formatOperationalCount(channel.openChatCount, "abertas")} • ultima atividade {formatDateTime(channel.lastActivityAt)}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <StateBadge
-                        label={connectionStatusLabel(channel.connectionStatus || channel.status)}
-                        tone={toneForConnectionStatus(channel.connectionStatus || channel.status)}
-                      />
-                      {channel.hasAccessToken ? <StateBadge label="credencial OK" tone="info" /> : null}
-                      {channel.outboundReady ? <StateBadge label="envio pronto" tone="success" /> : null}
-                      {channel.inboundReady ? <StateBadge label="entrada pronta" tone="success" /> : null}
-                      {channel.syncReady ? <StateBadge label="campanhas OK" tone="success" /> : null}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-
-          <ConversionHealthPanel
-            health={conversionHealth}
-            loading={checkingConversions}
-            onRefresh={() => void checkConversionHealth()}
-          />
-            </div>
-          </details>
-        </PanelCard>
-
-        <PanelCard className="settings-channels-editor p-5 md:p-6">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <BrandIcon id={selectedDefinition.brand} size="lg" />
-              <CardTitle title={selectedDefinition.label} subtitle={selectedDefinition.description} />
-            </div>
-            <StateBadge
-              label={
-                selectedType === "whatsapp"
-                  ? statusLabel(selectedStatus)
-                  : connectionStatusLabel(selectedChannel?.connectionStatus || selectedStatus)
-              }
-              tone={
-                selectedType === "whatsapp"
-                  ? toneForStatus(selectedStatus)
-                  : toneForConnectionStatus(selectedChannel?.connectionStatus || selectedStatus)
-              }
-            />
-          </div>
-
-          {loading ? (
-            <div className="py-10 text-center text-white/60">
-              <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-            </div>
-          ) : selectedType === "whatsapp" ? (
+            {selectedCondition ? <StateBadge {...selectedCondition} /> : null}
+          </header>
+          {directoryError ? <p className={styles.notice}>Atualize a lista antes de alterar esta conta.</p>
+            : selectedChannel?.source === "agency_env" ? (
+            <p className={styles.notice}>Este número é gerenciado pela Cyprian. As alterações ficam disponíveis na conta que autorizou a conexão.</p>
+          ) : selectionPending || loading ? <p className={styles.notice} role="status">Abrindo o canal…</p>
+            : selectedType === "whatsapp" ? (
             <form onSubmit={onSubmitWhatsApp} className="mt-4 space-y-3">
-              <ConnectorDiagnostics
-                title="Diagnostico do WhatsApp"
-                rows={selectedReadinessRows}
-                summary={selectedPlaybook.summary}
-                links={selectedPlaybook.links}
-              />
-              {whatsAppChannels.length ? (
-                <label className="settings-channels-field block space-y-1">
-                  <span className="text-xs uppercase tracking-[0.14em] text-white/55">Numero configurado</span>
-                  <select
-                    value={selectedWhatsAppChannelId}
-                    onChange={(event) => setSelectedWhatsAppChannelId(event.target.value)}
-                    className="settings-channels-select w-full rounded-xl border border-white/12 bg-black/30 px-3 py-2.5 text-sm text-white outline-none transition focus:border-[var(--cliente-border-strong)] focus:bg-black/45"
-                  >
-                    {whatsAppChannels.map((channel) => (
-                      <option key={channel.id || channel.phoneNumberId} value={channel.id || ""}>
-                        {channel.displayName || "WhatsApp"} / {whatsappProviderLabel(channel.provider)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <div>
-                <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-bold text-[var(--cliente-card-text)]">Como você quer usar o WhatsApp?</p>
-                    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Escolha a conexão adequada à sua operação.</p>
-                  </div>
-                  <StateBadge label="Recomendado: Meta oficial" tone="success" />
-                </div>
-                <div className="grid gap-3 sm:grid-cols-3">
-                {WHATSAPP_PROVIDER_OPTIONS.map((option) => {
-                  const active = whatsAppForm.provider === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => {
-                        setWhatsAppForm((current) => ({ ...current, provider: option.value }));
-                        setShowManualWhatsAppSetup(option.value !== "meta_whatsapp");
-                      }}
-                      disabled={!canManage}
-                      className={`settings-whatsapp-provider rounded-2xl border p-3 text-left transition ${
-                        active
-                          ? "is-selected border-[var(--cliente-success)]/30 bg-[var(--cliente-success-soft)] text-[var(--cliente-card-text)]"
-                          : "border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)]"
-                      } disabled:opacity-60`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <BrandIcon id={option.brand} size="sm" />
-                        <div>
-                          <p className="text-sm font-semibold">{option.label}</p>
-                          <p className="mt-0.5 text-xs leading-5 opacity-75">{option.description}</p>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-                </div>
-              </div>
+              {!selectedChannel ? providerOptions : null}
               {whatsAppForm.provider === "meta_whatsapp" && !showManualWhatsAppSetup ? (
-                <div className="rounded-[20px] border border-[#0866FF]/20 bg-[linear-gradient(135deg,#f6f9ff,#eef4ff)] p-5 text-[var(--cliente-card-text)]">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div className="flex min-w-0 gap-3">
-                      <BrandIcon id="meta" size="md" />
-                      <div>
-                        <p className="font-bold">Conexão oficial pela Meta</p>
-                        <p className="mt-1 max-w-xl text-sm leading-6 text-[var(--cliente-card-text-soft)]">O administrador entra na Meta, escolhe a conta do WhatsApp Business e confirma o número. IDs, tokens e webhooks são configurados pela Cyprian.</p>
-                      </div>
-                    </div>
-                    <StateBadge label="Login seguro" tone="info" />
-                  </div>
-                  <div className="mt-4 grid gap-2 text-sm text-[var(--cliente-card-text-muted)] sm:grid-cols-3">
-                    <span className="rounded-xl border border-blue-100 bg-white/80 px-3 py-2">1. Entrar na Meta</span>
-                    <span className="rounded-xl border border-blue-100 bg-white/80 px-3 py-2">2. Escolher o número</span>
-                    <span className="rounded-xl border border-blue-100 bg-white/80 px-3 py-2">3. Começar a atender</span>
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-2">
+                <section className={styles.session} aria-labelledby="official-whatsapp-title">
+                  <h3 id="official-whatsapp-title">Conexão oficial pela Meta</h3>
+                  <p>Ao entrar na Meta, escolha sua conta do WhatsApp Business e confirme o número que quer usar na Cyprian.</p>
+                  <div className={styles.actions}>
                     <button
                       type="button"
                       onClick={() => void startWhatsAppEmbeddedSignup()}
-                      disabled={!canManage || embeddedSignupLoading}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[#0866FF] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#0758d9] disabled:opacity-60"
+                      disabled={!canManage || operationBusy}
+                      className={styles.primary}
                     >
                       {embeddedSignupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-                      Conectar com a Meta
+                      {selectedChannel?.provider === "meta_whatsapp" ? "Reconectar com a Meta" : "Conectar com a Meta"}
                     </button>
-                    <button type="button" onClick={() => setShowManualWhatsAppSetup(true)} className="rounded-xl border border-[var(--cliente-border)] bg-white px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)]">
+                    <button type="button" onClick={() => setShowManualWhatsAppSetup(true)} disabled={operationBusy} className={styles.secondary}>
                       Já tenho dados técnicos
                     </button>
                   </div>
-                </div>
+                </section>
               ) : null}
+              {selectedChannel?.id && selectedChannel.provider !== "meta_whatsapp" ? (
+                <section className={styles.session} aria-labelledby="whatsapp-pairing-title">
+                  <h3 id="whatsapp-pairing-title">{needsPairing ? "Pareamento deste número" : "Conexão deste número"}</h3>
+                  {needsPairing ? <p>No WhatsApp do número escolhido, abra Aparelhos conectados e toque em Conectar aparelho. Se estiver usando o mesmo celular, abra a Cyprian em outro aparelho para mostrar o QR Code.</p> : null}
+                  <div className={styles.actions}>
+                    <button type="button" className={needsPairing ? styles.primary : styles.secondary} onClick={() => void checkWhatsAppSession("qr")}
+                      disabled={!canManage || checkingWhatsAppSession || operationBusy}>
+                      {whatsAppSession?.feedback.label === "QR expirado" ? "Gerar outro QR Code" : "Gerar QR Code"}
+                    </button>
+                    <button type="button" className={needsPairing ? styles.secondary : styles.primary} onClick={() => void checkWhatsAppSession("status")}
+                      disabled={!canManage || checkingWhatsAppSession || operationBusy}>Verificar conexão</button>
+                  </div>
+                  {checkingWhatsAppSession ? <p role="status">Consultando a sessão…</p> : null}
+                  {whatsAppSession && whatsAppSession.tenantId === tenant?.tenantId && whatsAppSession.channelId === selectedChannel.id ? (
+                    <>
+                      <div role="status">
+                        <StateBadge label={whatsAppSession.feedback.label} tone={whatsAppSession.feedback.tone} />
+                        {whatsAppSession.feedback.message ? <p>{whatsAppSession.feedback.message}</p> : null}
+                        {whatsAppSession.feedback.qr?.kind === "image" ? <p>{
+                          whatsAppSession.imageState === "ready" ? "Depois de escanear, clique em Verificar conexão."
+                            : whatsAppSession.imageState === "failed" ? "A imagem não carregou. Gere outro QR Code."
+                            : "Carregando imagem…"
+                        }</p> : null}
+                      </div>
+                      {whatsAppSession.feedback.qr?.kind === "image" && whatsAppSession.imageState !== "failed" ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img className={styles.qr} src={whatsAppSession.feedback.qr.value} alt="QR Code do WhatsApp"
+                          onLoad={() => updateWhatsAppQrImage(whatsAppSession, "ready")}
+                          onError={() => updateWhatsAppQrImage(whatsAppSession, "failed")} />
+                      ) : whatsAppSession.feedback.qr?.kind === "text" ? (
+                        <pre className={styles.qrText}>{whatsAppSession.feedback.qr.value}</pre>
+                      ) : null}
+                    </>
+                  ) : null}
+                </section>
+              ) : null}
+              {selectedChannel ? <>
+                <ConnectorDiagnostics
+                  title="Diagnóstico do WhatsApp"
+                  rows={selectedReadinessRows}
+                  summary={selectedPlaybook.summary}
+                  links={selectedPlaybook.links}
+                />
+                <details className={styles.advanced}>
+                  <summary>Alterar método de conexão</summary>
+                  <div className="pt-2">{providerOptions}</div>
+                </details>
+              </> : null}
               {(whatsAppForm.provider !== "meta_whatsapp" || showManualWhatsAppSetup) ? (
-                <div className="space-y-3 rounded-[20px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
+                <details className={styles.advanced} open={!selectedChannel || showManualWhatsAppSetup || undefined}>
+                  <summary>Dados do número e configurações avançadas</summary>
+                  <div className="space-y-3 pt-2">
                   {whatsAppForm.provider === "meta_whatsapp" ? (
                     <div className="flex items-start justify-between gap-3">
                       <div>
@@ -1880,70 +1660,8 @@ export default function ClienteCanaisPage() {
                 </div>
               )}
 
-              {whatsAppForm.provider !== "meta_whatsapp" && selectedChannel?.id ? (
-                <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">Sessao do WhatsApp</p>
-                      <p className="mt-1 text-xs text-white/52">
-                        Monitore a conexao do numero e gere QR sem sair da Cyprian.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void checkWhatsAppSession("status")}
-                        disabled={checkingWhatsAppSession}
-                        className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08] disabled:opacity-60"
-                      >
-                        {checkingWhatsAppSession ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                        Status
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void checkWhatsAppSession("qr")}
-                        disabled={checkingWhatsAppSession}
-                        className="inline-flex items-center gap-2 rounded-xl border border-emerald-300/20 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-50 transition hover:bg-emerald-500/15 disabled:opacity-60"
-                      >
-                        Gerar QR
-                      </button>
-                    </div>
-                  </div>
-                  {whatsAppSession && whatsAppSession.tenantId === tenant?.tenantId &&
-                      whatsAppSession.channelId === selectedChannel.id ? (
-                    <div className="mt-3 rounded-xl border border-white/10 bg-black/25 p-3">
-                      <div className="flex flex-wrap items-center gap-2" role="status">
-                        <StateBadge label={whatsAppSession.feedback.label} tone={whatsAppSession.feedback.tone} />
-                        {whatsAppSession.feedback.message ? <span className="text-xs text-white/72">{whatsAppSession.feedback.message}</span> : null}
-                        {whatsAppSession.feedback.qr?.kind === "image" ? (
-                          <span className="text-xs text-white/72">
-                            {whatsAppSession.imageState === "ready" ? "Escaneie o QR em Aparelhos conectados no WhatsApp."
-                              : whatsAppSession.imageState === "failed" ? "A imagem do QR não carregou. Tente gerar novamente."
-                              : "Carregando a imagem do QR…"}
-                          </span>
-                        ) : null}
-                      </div>
-                      {whatsAppSession.feedback.qr?.kind === "image" && whatsAppSession.imageState !== "failed" ? (
-                          <div className="mt-3 inline-flex w-full max-w-72 rounded-2xl border border-[var(--cliente-border)] bg-white p-4 shadow-sm">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={whatsAppSession.feedback.qr.value}
-                              alt="QR do WhatsApp"
-                              className="aspect-square w-full object-contain [image-rendering:pixelated]"
-                              onLoad={() => updateWhatsAppQrImage(whatsAppSession, "ready")}
-                              onError={() => updateWhatsAppQrImage(whatsAppSession, "failed")}
-                            />
-                          </div>
-                      ) : whatsAppSession.feedback.qr?.kind === "text" ? (
-                        <pre className="mt-3 max-h-40 whitespace-pre-wrap break-all overflow-auto rounded-xl border border-white/10 bg-black/40 p-3 text-xs text-white/70">{whatsAppSession.feedback.qr.value}</pre>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
               <div className="flex flex-wrap gap-2">
-                <SaveButton saving={saving} label={whatsAppForm.channelId ? "Salvar numero" : "Adicionar WhatsApp"} disabled={!canManage} />
+                <SaveButton saving={saving} label={selectedChannel ? "Salvar número" : "Salvar e preparar pareamento"} disabled={!canManage} />
                 {selectedChannel?.id && selectedChannel.source !== "agency_env" ? (
                   <button
                     type="button"
@@ -1952,54 +1670,28 @@ export default function ClienteCanaisPage() {
                     className="inline-flex items-center gap-2 rounded-xl border border-rose-300/20 bg-rose-500/10 px-4 py-2 text-sm font-semibold text-rose-100 transition hover:bg-rose-500/15 disabled:opacity-60"
                   >
                     {deletingChannel ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                    Excluir numero
+                    Remover da lista
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedWhatsAppChannelId("");
-                    setWhatsAppMasked({});
-                    setWhatsAppForm({
-                      channelId: "",
-                      provider: managedEvolutionConfigured ? "evolution" : "meta_whatsapp",
-                      displayName: "WhatsApp",
-                      phoneNumber: "",
-                      phoneNumberId: "",
-                      wabaId: "",
-                      gatewayEndpoint: "",
-                      sessionStatusEndpoint: "",
-                      qrCodeEndpoint: "",
-                      callEndpoint: "",
-                      sessionId: "",
-                      accessToken: "",
-                      verifyToken: "",
-                      appSecret: "",
-                      status: "active",
-                      channelScope: "shared",
-                      ownerUserId: "",
-                      distributionEnabled: true,
-                    });
-                  }}
-                  className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-4 py-2 text-sm font-semibold text-white/72 transition hover:bg-white/[0.08]"
-                >
-                  Novo numero
-                </button>
               </div>
-                </div>
+                  </div>
+                </details>
               ) : null}
+              {selectedChannel?.provider === "meta_whatsapp" && <button type="button" className={styles.secondary}
+                onClick={() => void testManagedChannelConnection()} disabled={!canManage || testingConnection || operationBusy}>Testar conexão</button>}
               <div className="flex flex-wrap gap-2">
                 <Link
-                  href="/cliente/painel/inbox?channel=whatsapp"
+                  href={selectedChannel?.id ? `/cliente/painel/inbox?${new URLSearchParams({ tenantId: tenant?.tenantId || "", channelAccount: selectedChannel.id })}`
+                    : "/cliente/painel/inbox?channel=whatsapp"}
                   className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08]"
                 >
-                  Abrir no inbox
+                  Abrir Conversas
                 </Link>
                 <Link
                   href="/cliente/painel/metricas"
                   className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08]"
                 >
-                  Ver impacto nas metricas
+                  Ver métricas
                 </Link>
               </div>
             </form>
@@ -2011,11 +1703,6 @@ export default function ClienteCanaisPage() {
                 summary={selectedPlaybook.summary}
                 links={selectedPlaybook.links}
               />
-              {loadingPending ? (
-                <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3 text-xs text-white/65">
-                  Carregando ativos disponiveis...
-                </div>
-              ) : null}
               {pendingSelection && pendingSelection.channelType === selectedDefinition.type ? (
                 <div className="rounded-2xl border border-emerald-300/25 bg-emerald-500/10 p-3">
                   <p className="text-[11px] uppercase tracking-[0.14em] text-emerald-100/80">Selecione o ativo</p>
@@ -2055,6 +1742,8 @@ export default function ClienteCanaisPage() {
                       {completingPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
                       Confirmar ativo
                     </button>
+                    <button type="button" className={styles.secondary} disabled={completingPending}
+                      onClick={() => { setPendingSelection(null); setPendingOptionId(""); closeEditor(); }}>Cancelar seleção</button>
                   </div>
                 </div>
               ) : null}
@@ -2068,7 +1757,7 @@ export default function ClienteCanaisPage() {
                     <button
                       type="button"
                       onClick={() => void startManagedConnect("google")}
-                      disabled={connecting || !canManage}
+                      disabled={operationBusy || !canManage}
                       className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-[var(--cliente-accent)] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[var(--cliente-accent-strong)] disabled:opacity-60"
                     >
                       {connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
@@ -2078,7 +1767,7 @@ export default function ClienteCanaisPage() {
                     <button
                       type="button"
                       onClick={() => void startManagedConnect("meta")}
-                      disabled={connecting || !canManage}
+                      disabled={operationBusy || !canManage}
                       className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-[var(--cliente-accent)] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[var(--cliente-accent-strong)] disabled:opacity-60"
                     >
                       {connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
@@ -2088,16 +1777,16 @@ export default function ClienteCanaisPage() {
                   <button
                     type="button"
                     onClick={() => void testManagedChannelConnection()}
-                    disabled={testingConnection || !selectedChannel?.id || !canManage}
+                    disabled={testingConnection || operationBusy || !selectedChannel?.id || !canManage}
                     className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08] disabled:opacity-60"
                   >
                     {testingConnection ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-                    Testar conexao
+                    Testar conexão
                   </button>
                   <button
                     type="button"
                     onClick={() => void disconnectManagedChannel()}
-                    disabled={disconnecting || !selectedChannel?.id || !canManage}
+                    disabled={operationBusy || !selectedChannel?.id || !canManage}
                     className="inline-flex items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-100 transition hover:bg-rose-500/20 disabled:opacity-60"
                   >
                     {disconnecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <AlertTriangle className="h-3.5 w-3.5" />}
@@ -2105,6 +1794,9 @@ export default function ClienteCanaisPage() {
                   </button>
                 </div>
               </div>
+              <details className={styles.advanced}>
+                <summary>Configuração manual e dados da conta</summary>
+                <div className="space-y-3 pt-2">
               <Field label="Nome do conector" value={genericForm.displayName} onChange={(value) => setGenericForm((current) => ({ ...current, displayName: value }))} placeholder={selectedDefinition.label} required disabled={!canManage} />
               <Field label={selectedDefinition.primaryLabel} value={genericForm.externalAccountId} onChange={(value) => setGenericForm((current) => ({ ...current, externalAccountId: value }))} placeholder="ID externo do conector" required disabled={!canManage} />
               <Field label={selectedDefinition.secondaryLabel} value={genericForm.secondaryValue} onChange={(value) => setGenericForm((current) => ({ ...current, secondaryValue: value }))} placeholder="Referencia secundaria" disabled={!canManage} />
@@ -2197,10 +1889,12 @@ export default function ClienteCanaisPage() {
                     className="inline-flex items-center gap-2 rounded-xl border border-rose-300/20 bg-rose-500/10 px-4 py-2 text-sm font-semibold text-rose-100 transition hover:bg-rose-500/15 disabled:opacity-60"
                   >
                     {deletingChannel ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                    Excluir canal
+                    Remover da lista
                   </button>
                 ) : null}
               </div>
+                </div>
+              </details>
               <div className="flex flex-wrap gap-2">
                 {isAdsConnector ? (
                   <button
@@ -2217,32 +1911,28 @@ export default function ClienteCanaisPage() {
                   href={selectedDefinition.type === "meta_ads" || selectedDefinition.type === "google_ads" ? "/cliente/painel/crm" : `/cliente/painel/inbox?channel=${encodeURIComponent(selectedDefinition.type)}`}
                   className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08]"
                 >
-                  {selectedDefinition.type === "meta_ads" || selectedDefinition.type === "google_ads" ? "Abrir leads no CRM" : "Abrir no inbox"}
+                  {isAdsConnector ? "Abrir leads no CRM" : "Abrir Conversas"}
                 </Link>
                 <Link
                   href="/cliente/painel/metricas"
                   className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08]"
                 >
-                  Ver impacto nas metricas
+                  Ver métricas
                 </Link>
               </div>
             </form>
           )}
 
-          {error ? (
-            <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-100">
-              <AlertTriangle className="h-4 w-4" />
-              {error}
-            </div>
-          ) : null}
-          {notice ? (
-            <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-300/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100">
-              <ShieldCheck className="h-4 w-4" />
-              {notice}
-            </div>
-          ) : null}
-        </PanelCard>
-      </section>
+        </section> : null}
+      </div>
+      {canManage && (!editorOpen || isAdsConnector) ? <details className={styles.advanced}>
+        <summary>Conversões e diagnóstico dos anúncios</summary>
+        <section className="settings-channels-refined">
+          <ConversionHealthPanel health={conversionHealth} loading={checkingConversions} onRefresh={() => void checkConversionHealth()} />
+        </section>
+        <button type="button" className={styles.secondary} disabled={operationBusy}
+          onClick={() => void repairConnections()}>{repairingConnections ? "Verificando…" : "Tentar reparar conexões da empresa"}</button>
+      </details> : null}
     </div>
   );
 }
@@ -2354,7 +2044,7 @@ function ConnectorDiagnostics({
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-semibold">
         <span className="inline-flex items-center gap-2">
           <Settings2 className="h-4 w-4" />
-          Detalhes e diagnostico
+          Detalhes e diagnóstico
         </span>
         <ChevronDown className="h-4 w-4 transition group-open:rotate-180" />
       </summary>
