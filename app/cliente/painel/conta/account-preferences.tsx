@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { browserAlertSettingsEvent, isAlertPromptDismissed, updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { useClienteShell } from "../components/cliente-shell";
 import { CrmButton } from "../components/crm-workspace";
@@ -18,6 +19,7 @@ const permissionLabels: Record<Permission, string> = {
 };
 
 export function AccountPreferences() {
+  const { tenant } = useClienteTenant();
   const { theme, setTheme, density, setDensity } = useClienteShell();
   const [permission, setPermission] = useState<Permission>("checking");
   const [dismissed, setDismissed] = useState(false);
@@ -52,7 +54,8 @@ export function AccountPreferences() {
         await Notification.requestPermission();
         updateBrowserAlertSettings();
       } else {
-        const response = await authedFetch("/api/client-portal/push/test", { method: "POST", signal: AbortSignal.timeout(12_000) });
+        const response = await authedFetch(`/api/client-portal/push/test?tenantId=${encodeURIComponent(tenant?.tenantId || "")}`,
+          { method: "POST", signal: AbortSignal.timeout(12_000) });
         const payload = await response.json() as { result?: { sent?: number }; retryAfterSeconds?: number };
         if (response.status === 429) {
           setResult(`Tente novamente em ${payload.retryAfterSeconds || 60} segundos.`);

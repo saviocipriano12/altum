@@ -2,6 +2,7 @@
 
 import { readClientPreference, writeClientPreference, removeClientPreference } from "@/lib/client-storage";
 import { browserAlertSettingsEvent, isAlertPromptDismissed, updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
+import { workspaceNotificationTarget } from "@/lib/client-workspaces";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -159,6 +160,8 @@ function toSnapshot(payload: AutomationSummaryPayload): CriticalSnapshot {
 export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { showPermissionPrompt?: boolean }) {
   const { tenant } = useClienteTenant();
   const tenantId = tenant?.tenantId || "";
+  const pushPath = `/api/client-portal/push/subscription?tenantId=${encodeURIComponent(tenantId)}`;
+  const testPath = `/api/client-portal/push/test?tenantId=${encodeURIComponent(tenantId)}`;
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
   const [promptDismissed, setPromptDismissed] = useState(true);
   const [requesting, setRequesting] = useState(false);
@@ -210,7 +213,7 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
     }
 
     try {
-      const res = await authedFetch("/api/client-portal/push/subscription");
+      const res = await authedFetch(pushPath);
       const payload = (await res.json()) as {
         enabled?: boolean;
         publicKey?: string | null;
@@ -224,7 +227,7 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
       setPushPublicKey(null);
       setHasOwnServerSubscription(false);
     }
-  }, [tenantId]);
+  }, [pushPath, tenantId]);
 
   useEffect(() => {
     void loadPushStatus();
@@ -255,19 +258,19 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
       const previousEndpoint = readClientPreference(endpointKey) || "";
 
       const shouldSync = endpointRef.current !== endpoint || !hasOwnServerSubscription;
-      endpointRef.current = endpoint;
-
       if (shouldSync) {
-        const saveRes = await authedFetch("/api/client-portal/push/subscription", {
+        const saveRes = await authedFetch(pushPath, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ subscription: subscription.toJSON() }),
         });
-        if (saveRes.ok) setHasOwnServerSubscription(true);
+        if (!saveRes.ok) return;
+        endpointRef.current = endpoint;
+        setHasOwnServerSubscription(true);
       }
 
       if (previousEndpoint && previousEndpoint !== endpoint) {
-        await authedFetch("/api/client-portal/push/subscription", {
+        await authedFetch(pushPath, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ endpoint: previousEndpoint }),
@@ -278,15 +281,15 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
 
       const testKey = pushTestStorageKey(tenantId);
       if (readClientPreference(testKey) !== endpoint) {
-        await authedFetch("/api/client-portal/push/test", {
+        const response = await authedFetch(testPath, {
           method: "POST",
         });
-        writeClientPreference(testKey, endpoint);
+        if (response.ok) writeClientPreference(testKey, endpoint);
       }
     } catch (error) {
       console.warn("Falha ao sincronizar push do portal cliente:", error);
     }
-  }, [hasOwnServerSubscription, permission, pushEnabled, pushPublicKey, tenantId]);
+  }, [hasOwnServerSubscription, permission, pushEnabled, pushPublicKey, pushPath, tenantId, testPath]);
 
   const clearPushSubscription = useCallback(async () => {
     if (!tenantId) return;
@@ -302,7 +305,7 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
       if (subscription) await subscription.unsubscribe();
 
       if (endpoint) {
-        const response = await authedFetch("/api/client-portal/push/subscription", {
+        const response = await authedFetch(pushPath, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ endpoint }),
@@ -316,7 +319,7 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
     } catch (error) {
       console.warn("Falha ao limpar subscription push do portal cliente:", error);
     }
-  }, [tenantId]);
+  }, [pushPath, tenantId]);
 
   useEffect(() => {
     void syncPushSubscription();
@@ -389,7 +392,7 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
       if (useLocalFallback) {
         for (const item of notifications) {
           if (!canNotifyNow(tenantId, item.tag)) continue;
-          await showPortalNotification(item);
+          await showPortalNotification({ ...item, ...workspaceNotificationTarget(tenantId, item.tag, item.url) });
         }
       }
     }

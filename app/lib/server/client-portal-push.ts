@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { workspaceNotificationTarget } from "@/lib/client-workspaces";
 import {
   BrowserPushSubscription,
   sendWebPushNotification,
@@ -294,6 +295,7 @@ async function sendPushToSubscriptionRecords(
     subscription: BrowserPushSubscription;
   }>,
   input: {
+    tenantId: string;
     title: string;
     body: string;
     tag: string;
@@ -321,14 +323,14 @@ async function sendPushToSubscriptionRecords(
 
   const nowIso = new Date().toISOString();
 
+  const target = workspaceNotificationTarget(input.tenantId, input.tag, input.url);
   for (const item of deduped) {
     const result = await sendWebPushNotification({
       subscription: item.subscription,
       payload: {
         title: input.title,
         body: input.body,
-        tag: input.tag,
-        url: input.url,
+        ...target,
       },
       ttl: input.ttl,
     });

@@ -11,6 +11,7 @@ import Link from "next/link";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { useRouter, useSearchParams } from "next/navigation";
 import { getClientBillingRedirect } from "@/lib/client-billing-redirect";
+import { isWorkspaceChooserRoute, workspaceAccessRecoveryHref } from "@/lib/client-workspaces";
 import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { firebaseAuthErrorMessage } from "@/lib/firebase-auth-errors";
@@ -69,6 +70,7 @@ export default function ClienteLoginPage() {
         router.replace(`/cliente/verificar-email?email=${encodeURIComponent(user.email || "")}`);
         return;
       }
+      if (isWorkspaceChooserRoute(next)) { router.replace(next); return; }
 
       try {
         const res = await authedFetch(buildPortalEndpoint(), { signal: AbortSignal.timeout(20_000) });
@@ -78,6 +80,8 @@ export default function ClienteLoginPage() {
         };
         const billingHref = getClientBillingRedirect(payload, res.status, next);
         if (billingHref) { router.replace(billingHref); return; }
+        const recoveryHref = workspaceAccessRecoveryHref(res.status, payload.code, tenantId);
+        if (recoveryHref) { router.replace(recoveryHref); return; }
         if (res.ok && payload.portalUser?.tenantId) {
           router.push(buildPostLoginHref(payload.portalUser.tenantId));
           return;
@@ -91,7 +95,7 @@ export default function ClienteLoginPage() {
       clearTimeout(safetyTimer);
       unsub();
     };
-  }, [buildPortalEndpoint, buildPostLoginHref, next, router]);
+  }, [buildPortalEndpoint, buildPostLoginHref, next, router, tenantId]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -106,6 +110,7 @@ export default function ClienteLoginPage() {
         router.replace(`/cliente/verificar-email?email=${encodeURIComponent(credential.user.email || email)}`);
         return;
       }
+      if (isWorkspaceChooserRoute(next)) { router.replace(next); return; }
       const res = await authedFetch(buildPortalEndpoint(), { signal: AbortSignal.timeout(20_000) });
       const data = (await res.json()) as {
         error?: string; code?: string; tenantId?: string;
@@ -113,6 +118,8 @@ export default function ClienteLoginPage() {
       };
       const billingHref = getClientBillingRedirect(data, res.status, next);
       if (billingHref) { router.replace(billingHref); return; }
+      const recoveryHref = workspaceAccessRecoveryHref(res.status, data.code, tenantId);
+      if (recoveryHref) { router.replace(recoveryHref); return; }
       if (!res.ok) {
         setError(data.error || "Seu acesso ao portal ainda nao foi liberado.");
         return;
@@ -136,10 +143,13 @@ export default function ClienteLoginPage() {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: "select_account" });
       await signInWithPopup(auth, provider);
+      if (isWorkspaceChooserRoute(next)) { router.replace(next); return; }
       const res = await authedFetch(buildPortalEndpoint(), { signal: AbortSignal.timeout(20_000) });
       const data = (await res.json().catch(() => ({}))) as { portalUser?: { tenantId?: string }; code?: string; tenantId?: string };
       const billingHref = getClientBillingRedirect(data, res.status, next);
       if (billingHref) { router.replace(billingHref); return; }
+      const recoveryHref = workspaceAccessRecoveryHref(res.status, data.code, tenantId);
+      if (recoveryHref) { router.replace(recoveryHref); return; }
       if (res.ok && data.portalUser?.tenantId) {
         router.push(buildPostLoginHref(data.portalUser.tenantId));
         return;

@@ -15,7 +15,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const portalUser = await requirePortalRequestUser(req);
+    const portalUser = await requirePortalRequestUser(req, { tenantId: new URL(req.url).searchParams.get("tenantId") || undefined });
     const quota = await consumePortalPushTestQuota({
       tenantId: portalUser.tenantId,
       uid: portalUser.uid,

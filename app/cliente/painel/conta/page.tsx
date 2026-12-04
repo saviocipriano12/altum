@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ChevronRight, CreditCard, LockKeyhole, Settings2, UserRound } from "lucide-react";
+import { Building2, ChevronRight, CreditCard, LockKeyhole, Settings2, UserRound } from "lucide-react";
 import { useState } from "react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
+import { workspaceChooserHref } from "@/lib/client-workspaces";
 import { ChangePassword } from "./change-password";
 import { ChangeEmail } from "./change-email";
 import { EditProfile } from "./edit-profile";
@@ -84,6 +85,9 @@ export default function MinhaContaPage() {
             {section.key === "perfil" ? <EditProfile /> : section.key === "acesso" ? <AccessSettings /> : <AccountPreferences />}
           </section>
           <div className={styles.shortcuts} aria-label="Mais opções da conta">
+            <Link className={styles.shortcut} href={workspaceChooserHref(tenantId, sectionHref(section.key))}>
+              <Building2 size={18} aria-hidden="true" /><span>Trocar empresa</span>
+            </Link>
             {canManageBilling ? <Link className={styles.shortcut} href={tenantId
               ? `/cliente/painel/configuracoes/faturamento?tenantId=${encodeURIComponent(tenantId)}`
               : "/cliente/painel/configuracoes/faturamento"}>

@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { signOut } from "firebase/auth";
 import {
   ChevronsUpDown,
+  Building2,
   LogOut,
   UserRound,
   MoonStar,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
+import { workspaceChooserHref } from "@/lib/client-workspaces";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { ClientePersonalAvatar, useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
@@ -36,6 +38,7 @@ type Props = {
 
 export function ClienteSidebar({ isOpen, onClose }: Props) {
   const pathname = usePathname() || "/cliente/painel";
+  const query = useSearchParams().toString();
   const router = useRouter();
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const { profile } = useClientePersonalProfile();
@@ -412,6 +415,11 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                   onClick={() => { setAccountOpen(false); onClose(); }}
                   className="flex min-h-11 items-center gap-2 rounded-lg px-2.5 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]">
                   <UserRound size={16} aria-hidden="true" /> Perfil e preferências
+                </Link>
+                <Link href={workspaceChooserHref(tenant?.tenantId, pathname + (query ? `?${query}` : ""))}
+                  onClick={() => { setAccountOpen(false); onClose(); }}
+                  className="flex min-h-11 items-center gap-2 rounded-lg px-2.5 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]">
+                  <Building2 size={16} aria-hidden="true" /> Trocar empresa
                 </Link>
                 <button
                   type="button"

@@ -19,7 +19,7 @@ type Body = {
 
 export async function GET(req: Request) {
   try {
-    const portalUser = await requirePortalRequestUser(req);
+    const portalUser = await requirePortalRequestUser(req, { tenantId: new URL(req.url).searchParams.get("tenantId") || undefined });
     const subscriptions = await listPortalPushSubscriptionsByTenantAndUser(
       portalUser.tenantId,
       portalUser.uid
@@ -33,7 +33,7 @@ export async function GET(req: Request) {
       tenantId: portalUser.tenantId,
       hasOwnSubscription: ownCount > 0,
       ownSubscriptionCount: ownCount,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof PortalAuthError) {
       return NextResponse.json(
@@ -58,7 +58,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const portalUser = await requirePortalRequestUser(req);
+    const portalUser = await requirePortalRequestUser(req, { tenantId: new URL(req.url).searchParams.get("tenantId") || undefined });
     const body = (await req.json()) as Body;
     const normalized = normalizeBrowserPushSubscription(body.subscription);
     if (!normalized) {
@@ -97,7 +97,7 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
-    const portalUser = await requirePortalRequestUser(req);
+    const portalUser = await requirePortalRequestUser(req, { tenantId: new URL(req.url).searchParams.get("tenantId") || undefined });
     const body = (await req.json().catch(() => ({}))) as Body;
     const endpoint = String(body.endpoint || "").trim();
 

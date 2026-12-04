@@ -17,7 +17,7 @@ import {
 } from "@/lib/tenant-entitlements";
 import { getClientBillingRedirect } from "@/lib/client-billing-redirect";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
-import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
+import { forgetActiveWorkspace, readActiveWorkspace, workspaceAccessRecoveryHref, writeActiveWorkspace } from "@/lib/client-workspaces";
 
 type TenantSession = {
   userId: string;
@@ -69,10 +69,10 @@ type MeResponse = {
   };
 };
 
-const ACTIVE_TENANT_STORAGE_KEY = "altum-client-active-tenant";
 const PUBLIC_CLIENT_ROUTES = new Set([
   "/cliente/login",
   "/cliente/assinatura",
+  "/cliente/empresas",
   "/cliente/verificar-email",
   "/cliente/esqueci-senha",
   "/cliente/redefinir-senha",
@@ -149,10 +149,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
       }
 
       try {
-        const storedTenantId =
-          typeof window !== "undefined"
-            ? String(readClientPreference(ACTIVE_TENANT_STORAGE_KEY) || "").trim()
-            : "";
+        const storedTenantId = readActiveWorkspace(user.uid);
         const tenantHint = requestedTenantId || storedTenantId;
         if (
           cachedTenantSession &&
@@ -186,17 +183,15 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
           router.replace("/cliente/verificar-email");
           return;
         }
-        if (res.status === 403 && payload.code === "tenant_billing_blocked") {
-          setTenant(null);
-          router.replace("/cliente/assinatura?reason=billing_blocked");
-          return;
-        }
-
         if (!res.ok || !payload.portalUser?.tenantId) {
           cachedTenantSession = null;
           cachedTenantUserId = "";
           setTenant(null);
-          if (res.status === 401 || res.status === 403) router.replace(loginHrefRef.current);
+          const recoveryHref = workspaceAccessRecoveryHref(res.status, payload.code, tenantHint);
+          if (recoveryHref) {
+            if (tenantHint) forgetActiveWorkspace(user.uid, tenantHint);
+            router.replace(recoveryHref);
+          } else if (res.status === 401 || res.status === 403) router.replace(loginHrefRef.current);
           else setLoadError(true);
           return;
         }
@@ -226,9 +221,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
         cachedTenantSession = nextTenant;
         cachedTenantUserId = user.uid;
         setTenant(nextTenant);
-        if (typeof window !== "undefined" && nextTenant.tenantId) {
-          writeClientPreference(ACTIVE_TENANT_STORAGE_KEY, nextTenant.tenantId);
-        }
+        writeActiveWorkspace(user.uid, nextTenant.tenantId);
       } catch {
         if (!active || auth.currentUser?.uid !== user.uid) return;
         cachedTenantSession = null;
@@ -244,7 +237,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
   }, [isPublicClientRoute, requestedTenantId, retryCount, router]);
 
   if (isPublicClientRoute) return <>{children}</>;
-  if (loading) {
+  if (loading || (!loadError && requestedTenantId && tenant?.tenantId !== requestedTenantId)) {
     return <ClienteAppOpening />;
   }
 
@@ -322,7 +315,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
         getLimit: (limitId: TenantLimitId) => Number(tenant.entitlements?.limits?.[limitId] || 0),
       }}
     >
-      <div data-tenant-id={tenant.tenantId}>{children}</div>
+      <div key={JSON.stringify([tenant.userId, tenant.tenantId])} data-tenant-id={tenant.tenantId}>{children}</div>
     </ClienteTenantContext.Provider>
   );
 }

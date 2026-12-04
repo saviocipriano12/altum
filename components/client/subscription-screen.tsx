@@ -19,6 +19,7 @@ import { auth } from "@/firebaseConfig";
 import type { PlatformPlan, PlatformPlanId } from "@/lib/platform-plans";
 import { isPlanUpgrade } from "@/lib/platform-subscription-policy";
 import { billingDashboardHref } from "@/lib/client-billing-redirect";
+import { workspaceChooserHref } from "@/lib/client-workspaces";
 import styles from "./subscription.module.css";
 
 type BillingState = {
@@ -226,7 +227,8 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   if (accessReason) returnQuery.set("reason", accessReason);
   if (next) returnQuery.set("next", backHref);
   if (checkout) returnQuery.set("checkout", checkout);
-  loginParams.set("next", `/cliente/assinatura?${returnQuery}`);
+  const billingPath = `/cliente/assinatura?${returnQuery}`;
+  loginParams.set("next", billingPath);
   const loginHref = `/cliente/login?${loginParams}`;
 
   function rememberBillingReturn() {
@@ -384,6 +386,9 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
             <ArrowLeft size={16} aria-hidden="true" /> {next ? "Voltar à tarefa" : "Voltar ao painel"}
           </Link> : null}
           {signedIn && !suppliedTenantId ? <button type="button" onClick={() => void leaveAccount()} className={styles.textButton}>Sair da conta</button> : null}
+          {signedIn && !suppliedTenantId ? <Link href={workspaceChooserHref(billing?.tenantId || tenantId, billingPath)} className={styles.textButton}>
+            Trocar empresa
+          </Link> : null}
         </div>
         {!suppliedTenantId ? <ClienteHelp /> : null}
       </div> : null}

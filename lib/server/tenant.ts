@@ -238,7 +238,7 @@ function normalizeMembership(
   };
 }
 
-async function listMembershipsForUser(userId: string) {
+export async function listTenantMembershipsForUser(userId: string) {
   const normalizedUserId = userId.trim();
   if (!normalizedUserId) return [] as TenantMembership[];
 
@@ -307,11 +307,12 @@ export async function getTenantMembershipForUser(userId: string, tenantId: strin
   const compositeId = `${normalizedTenantId}_${normalizedUserId}`;
   const direct = await adminDb.collection("tenant_users").doc(compositeId).get();
   if (!direct.exists) return null;
-  return normalizeMembership(direct.id, direct.data() as Record<string, unknown>);
+  const membership = normalizeMembership(direct.id, direct.data() as Record<string, unknown>);
+  return membership?.userId === normalizedUserId && membership.tenantId === normalizedTenantId ? membership : null;
 }
 
 export async function getDefaultTenantMembershipForUser(userId: string) {
-  const memberships = await listMembershipsForUser(userId);
+  const memberships = await listTenantMembershipsForUser(userId);
   if (memberships.length === 0) return null;
 
   const active = memberships.filter((item) => item.status === "active");
@@ -348,7 +349,10 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
     const direct = await adminDb.collection("tenant_users").doc(compositeId).get();
     if (direct.exists) {
       const parsed = normalizeMembership(direct.id, direct.data() as Record<string, unknown>);
-      if (parsed && parsed.status === "active") {
+      if (parsed?.userId === normalizedUserId && parsed.tenantId === normalizedTenantId) {
+        if (parsed.status !== "active") {
+          throw new TenantAccessError("tenant_access_denied", "Usuario sem acesso a este tenant.");
+        }
         await assertTenantNotBillingBlocked(parsed);
         return parsed;
       }
