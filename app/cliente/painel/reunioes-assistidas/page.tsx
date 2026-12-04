@@ -31,11 +31,11 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { assistedMeetingContext, validMeetingUrl } from "@/lib/assisted-meeting-context";
 import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { PageHeader } from "@/app/cliente/painel/components/ui";
 import {
   CrmBadge,
   CrmButton,
   CrmEmpty,
-  CrmHero,
   CrmInput,
   CrmMetric,
   CrmNotice,
@@ -595,15 +595,10 @@ function AssistedMeetingsWorkspace({ appointmentId, leadId }: { appointmentId: s
 
   return (
     <CrmWorkspace className="assisted-meetings-refined min-w-0 [&_label]:min-w-0 [&_select]:w-full [&_select]:min-w-0 [&_select]:max-w-full [&_textarea]:w-full [&_textarea]:min-w-0 [&_textarea]:max-w-full [&_input:not([type=checkbox])]:w-full [&_input]:min-w-0 [&_input]:max-w-full">
-      <CrmHero
-        active="Reunioes IA"
-        title="Reunioes assistidas por IA, do preparo ao follow-up."
-        description="Transforme conversa comercial em resumo, coaching, proximo passo e atualizacao real do CRM."
-        assistantTitle="Copiloto comercial"
-        assistantSubtitle="Depois da chamada"
-        assistantText="A Cyprian registra o que foi falado, identifica sinais de compra e deixa o vendedor com um roteiro claro para continuar."
-        assistantBadge="novo"
-        action={
+      <PageHeader
+        title="Reuniões com IA"
+        subtitle="Prepare a chamada, registre o resumo e acompanhe os próximos passos na ficha do cliente."
+        actions={
           <>
             {canJoin ? <a href="#preparar-reuniao" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--cliente-primary)] px-4 text-sm font-bold text-white">
               <Video className="h-4 w-4" aria-hidden="true" /> Preparar reunião
@@ -617,14 +612,16 @@ function AssistedMeetingsWorkspace({ appointmentId, leadId }: { appointmentId: s
             </CrmButton>
           </>
         }
-      >
-        <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-4">
-          <CrmMetric label="Reunioes abertas" value={String(pendingAppointments.length)} detail="Aguardando analise ou conclusao" icon={Video} tone="blue" />
+      />
+      <details className="rounded-xl border border-[var(--cliente-border)] px-4">
+        <summary className="cursor-pointer py-3 text-sm font-semibold">Indicadores de reuniões</summary>
+        <div className="mb-3 grid min-w-0 grid-cols-2 gap-3 md:grid-cols-4">
+          <CrmMetric label="Reuniões abertas" value={String(pendingAppointments.length)} detail="Aguardando análise ou conclusão" icon={Video} tone="blue" />
           <CrmMetric label="Analisadas" value={String(completedSessions)} detail="Resumo salvo no CRM" icon={CheckCircle2} tone="green" />
           <CrmMetric label="Quentes" value={String(hotSessions)} detail="Sinais fortes de compra" icon={Sparkles} tone="orange" />
-          <CrmMetric label="Ultima analise" value={latest ? formatCrmDate(latest.createdAt) : "Nenhuma"} detail={latest?.leadName || "Sem reuniao analisada"} icon={ClipboardList} tone="purple" />
+          <CrmMetric label="Última análise" value={latest ? formatCrmDate(latest.createdAt) : "Nenhuma"} detail={latest?.leadName || "Sem reunião analisada"} icon={ClipboardList} tone="purple" />
         </div>
-      </CrmHero>
+      </details>
 
       {error ? <CrmNotice tone="red">{error}</CrmNotice> : null}
       {notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
@@ -675,16 +672,16 @@ function AssistedMeetingsWorkspace({ appointmentId, leadId }: { appointmentId: s
               onChange={(event) => setForm((current) => ({ ...current, title: event.target.value }))}
               placeholder={context.title || "Reunião comercial"} />
           </label>
-          <label className="space-y-1.5">
-            <span className="text-sm font-medium">Link da chamada</span>
-            <CrmInput value={context.meetingUrl} disabled={busy || !canCapture || listening}
+          <div className="space-y-1.5">
+            <label htmlFor="assisted-meeting-url" className="block text-sm font-medium">Link da chamada</label>
+            <CrmInput id="assisted-meeting-url" value={context.meetingUrl} disabled={busy || !canCapture || listening}
               onChange={(event) => setForm((current) => ({ ...current, meetingUrl: event.target.value }))}
               placeholder="https://…" inputMode="url" aria-invalid={invalidLink}
               aria-describedby={invalidLink ? "assisted-meeting-invalid-url" : undefined} />
             {invalidLink && <span id="assisted-meeting-invalid-url" className="block text-xs text-red-700 dark:text-red-300">
               Informe um endereço completo que comece com https:// ou http://.
             </span>}
-          </label>
+          </div>
         </div>
         <label className="block space-y-1.5">
           <span className="text-sm font-medium">Objetivo comercial</span>
