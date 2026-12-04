@@ -19,6 +19,7 @@ import {
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CardTitle, ClientActionButton, EmptyState, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
+import { catalogItemAvailability, catalogItemKind, catalogItemPrice, catalogItemSource, catalogKindLabels } from "@/lib/client-catalog-display";
 
 type CatalogKind = "produto" | "servico" | "plano" | "pacote" | "imovel";
 type Availability = "active" | "seasonal" | "paused";
@@ -47,6 +48,7 @@ type CatalogDoc = {
   mediaMimeType?: string | null;
   mediaSize?: number | null;
   mediaItems?: MediaItem[];
+  kind?: CatalogKind;
   serviceKey?: string | null;
   productName?: string | null;
   productCategory?: string | null;
@@ -63,31 +65,8 @@ type CatalogDoc = {
   crossSellOfferIds?: string[];
   priority?: number | null;
   availability?: Availability;
+  commercialReadiness?: { sellabilityReason?: string; sellable?: boolean };
 };
-
-function tagValue(tags: string[], prefix: string) {
-  const found = tags.find((tag) => tag.toLowerCase().startsWith(prefix));
-  return found ? found.slice(prefix.length).trim() : "";
-}
-
-function kindFromDoc(item: CatalogDoc): CatalogKind {
-  const kind = tagValue(item.tags || [], "tipo:");
-  if (kind === "servico" || kind === "plano" || kind === "pacote" || kind === "imovel") return kind;
-  return "produto";
-}
-
-function money(value?: number | null, currency = "BRL") {
-  if (typeof value !== "number") return "Sem preco";
-  return value.toLocaleString("pt-BR", { style: "currency", currency: currency || "BRL" });
-}
-
-function priceLabel(item: CatalogDoc) {
-  if (typeof item.priceFrom !== "number" && typeof item.priceTo !== "number") return "Sem preco";
-  if (typeof item.priceFrom === "number" && typeof item.priceTo === "number" && item.priceFrom !== item.priceTo) {
-    return `${money(item.priceFrom, item.currency || "BRL")} a ${money(item.priceTo, item.currency || "BRL")}`;
-  }
-  return money(item.priceFrom ?? item.priceTo ?? null, item.currency || "BRL");
-}
 
 function mediaLabel(type?: MediaType | null) {
   if (type === "image") return "Imagem";
@@ -128,7 +107,7 @@ function qualityChecks(item: CatalogDoc) {
     { label: "Descricao comercial", done: item.content.length > 160 },
     { label: "Material de apoio", done: materials.length > 0 },
     { label: "Pode enviar material", done: materials.some((media) => media.usage === "auto") },
-    { label: "Estoque confirmado", done: kindFromDoc(item) !== "produto" || typeof item.inventoryQuantity === "number" },
+    { label: "Estoque confirmado", done: catalogItemKind(item) !== "produto" || typeof item.inventoryQuantity === "number" },
     { label: "Venda adicional", done: Boolean((item.upsellOfferIds || []).length || (item.crossSellOfferIds || []).length || (item.upsellKeys || []).length || (item.crossSellKeys || []).length) },
   ];
 }
@@ -193,7 +172,9 @@ export default function ProdutoServicoDetalhePage() {
     );
   }
 
-  const kind = kindFromDoc(item);
+  const kind = catalogItemKind(item);
+  const availability = catalogItemAvailability(item);
+  const source = catalogItemSource(item);
   const upsellItems = (item.upsellOfferIds || []).map((id) => offerNameById.get(id)).filter((name): name is string => Boolean(name));
   const crossSellItems = (item.crossSellOfferIds || []).map((id) => offerNameById.get(id)).filter((name): name is string => Boolean(name));
 
@@ -236,25 +217,25 @@ export default function ProdutoServicoDetalhePage() {
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div>
             <div className="flex flex-wrap gap-2">
-              <StateBadge label={kind} tone={kind === "servico" ? "ai" : "success"} />
-              <StateBadge label={item.availability === "paused" ? "pausado" : "ativo"} tone={item.availability === "paused" ? "warning" : "success"} />
-              <StateBadge label={`${score}% pronto`} tone={score > 75 ? "success" : "warning"} />
+              <StateBadge label={catalogKindLabels[kind]} tone="neutral" />
+              <StateBadge label={availability.label} tone={availability.tone} />
             </div>
             <h1 className="mt-4 text-2xl font-black leading-tight tracking-normal text-[var(--cliente-card-text)] md:text-3xl">
               {item.productName || "Item sem nome"}
             </h1>
             <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">
-              {[item.productCategory, priceLabel(item), item.targetProfile].filter(Boolean).join(" | ")}
+              {[catalogItemPrice(item), item.productCategory, source.label].filter(Boolean).join(" · ")}
             </p>
+            {source.fromStore ? <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">Confirme o estoque na loja antes de combinar a entrega.</p> : null}
           </div>
-          <PanelCard className="p-5">
-            <CardTitle title="Saude da ficha" subtitle="O que falta para a Cyprian usar com mais seguranca." />
+          <details className="self-start rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+            <summary className="cursor-pointer text-sm font-semibold">Dados para o Assistente · {score}% preenchido</summary>
             <div className="mt-4 space-y-2">
               {checks.map((check) => (
                 <QualityRow key={check.label} done={check.done} label={check.label} />
               ))}
             </div>
-          </PanelCard>
+          </details>
         </div>
       </section>
 
@@ -266,11 +247,11 @@ export default function ProdutoServicoDetalhePage() {
               {item.content || "Sem descricao comercial cadastrada."}
             </div>
             <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-              <FactBox label="Preco" value={priceLabel(item)} />
-              <FactBox label="SKU" value={item.sku || "Nao informado"} />
+              <FactBox label="Preço" value={catalogItemPrice(item)} />
+              <FactBox label={item.sku ? "SKU" : "Código"} value={item.sku || item.serviceKey || "Não informado"} />
               <FactBox
                 label="Estoque"
-                value={kind === "produto" ? (typeof item.inventoryQuantity === "number" ? `${item.inventoryQuantity} unidade(s)` : "Confirmar antes de vender") : "Nao se aplica"}
+                value={kind === "produto" ? (typeof item.inventoryQuantity === "number" ? `${item.inventoryQuantity} un.` : "A confirmar") : "Não se aplica"}
               />
               <FactBox label="Conclusao" value={item.checkoutUrl ? "Link de compra pronto" : "Conducao manual"} />
             </div>
