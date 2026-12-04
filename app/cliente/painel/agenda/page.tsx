@@ -21,11 +21,14 @@ import {
 } from "lucide-react";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
 import { AppointmentTimeDialog } from "../components/appointment-time-dialog";
+import { FollowUpRescheduleDrawer } from "../components/follow-up-reschedule-drawer";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
+import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
+import { formatFollowUpTime } from "@/lib/follow-up-time";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   ClientActionButton,
@@ -235,6 +238,7 @@ function UnifiedAgendaWorkspace() {
     return requestedCreation === "return" ? "task" : requestedCreation === "appointment" ? "appointment" : null;
   });
   const [scheduleDraft, setScheduleDraft] = useState<AppointmentItem | null>(null);
+  const [postponingTask, setPostponingTask] = useState<FollowUpTask | null>(null);
   const [completedFollowUpPrompt, setCompletedFollowUpPrompt] = useState<{
     leadId: string;
     leadName: string;
@@ -506,23 +510,8 @@ function UnifiedAgendaWorkspace() {
     const nextStatus = task.status === "done" ? "pending" : "done";
 
     try {
-      const res = await authedFetch(
-        `/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(task.leadId)}/tasks/${encodeURIComponent(task.id)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            status: nextStatus,
-            expectedVersion: task.version,
-            expectedRevision: task.expectedRevision,
-          }),
-        }
-      );
-      if (!res.ok) {
-        const result = await res.json().catch(() => null);
-        if (res.status === 409) await loadAgenda();
-        throw new Error(typeof result?.error === "string" ? result.error : "Falha ao atualizar retorno.");
-      }
+      await updateFollowUp(tenant.tenantId, task, { status: nextStatus });
+      if (!active.current) return;
 
       if (nextStatus === "done") {
         setCompletedFollowUpPrompt({
@@ -532,6 +521,7 @@ function UnifiedAgendaWorkspace() {
       }
       await loadAgenda();
     } catch (err) {
+      if (err instanceof FollowUpUpdateError && err.status === 409) await loadAgenda();
       setError(err instanceof Error ? err.message : "Falha ao atualizar retorno.");
     } finally {
       writeLock.current = false;
@@ -915,6 +905,7 @@ function UnifiedAgendaWorkspace() {
                 hasAssistedMeetings={hasAssistedMeetings}
                 onAppointmentAction={handleAppointmentAction}
                 onToggleTask={toggleTaskStatus}
+                onPostponeTask={setPostponingTask}
                 recordHref={recordHref}
               />
             ) : statusFilter === "open" ? (
@@ -928,6 +919,7 @@ function UnifiedAgendaWorkspace() {
                   hasAssistedMeetings={hasAssistedMeetings}
                   onAppointmentAction={handleAppointmentAction}
                   onToggleTask={toggleTaskStatus}
+                  onPostponeTask={setPostponingTask}
                   recordHref={recordHref}
                   onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
                 />
@@ -940,6 +932,7 @@ function UnifiedAgendaWorkspace() {
                   hasAssistedMeetings={hasAssistedMeetings}
                   onAppointmentAction={handleAppointmentAction}
                   onToggleTask={toggleTaskStatus}
+                  onPostponeTask={setPostponingTask}
                   recordHref={recordHref}
                   onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
                 />
@@ -952,6 +945,7 @@ function UnifiedAgendaWorkspace() {
                   hasAssistedMeetings={hasAssistedMeetings}
                   onAppointmentAction={handleAppointmentAction}
                   onToggleTask={toggleTaskStatus}
+                  onPostponeTask={setPostponingTask}
                   recordHref={recordHref}
                   onOpenPostSale={canOpenPostSale ? openPostSaleConversation : undefined}
                 />
@@ -966,12 +960,23 @@ function UnifiedAgendaWorkspace() {
                 hasAssistedMeetings={hasAssistedMeetings}
                 onAppointmentAction={handleAppointmentAction}
                 onToggleTask={toggleTaskStatus}
+                onPostponeTask={setPostponingTask}
                 recordHref={recordHref}
               />
             )}
           </div>
         )}
       </div>
+
+      {canOperate && tenant?.tenantId && postponingTask && (
+        <FollowUpRescheduleDrawer key={postponingTask.id} tenantId={tenant.tenantId} task={postponingTask}
+          onClose={(refresh) => { setPostponingTask(null); if (refresh) void loadAgenda(); }}
+          onSaved={(dueAt) => {
+            setPostponingTask(null);
+            setNotice(`Retorno adiado para ${formatFollowUpTime(dueAt)}.`);
+            void loadAgenda();
+          }} />
+      )}
 
       {/* Create Appointment Slide-Over Drawer */}
       <CustomerProfileDrawer
@@ -1157,6 +1162,7 @@ function AgendaBucketSection({
   hasAssistedMeetings,
   onAppointmentAction,
   onToggleTask,
+  onPostponeTask,
   onOpenPostSale,
   recordHref,
 }: {
@@ -1168,6 +1174,7 @@ function AgendaBucketSection({
   hasAssistedMeetings: boolean;
   onAppointmentAction: (item: AppointmentItem, nextStatus: string) => Promise<void>;
   onToggleTask: (task: FollowUpTask) => Promise<void>;
+  onPostponeTask: (task: FollowUpTask) => void;
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
   recordHref: (page: "inbox" | "crm", leadId: string) => string;
 }) {
@@ -1299,7 +1306,7 @@ function AgendaBucketSection({
           }
 
           const task = entry.raw;
-          const isBusy = busyId === entry.id;
+          const isBusy = busyId === `task:${task.id}`;
 
           return (
             <article
@@ -1312,13 +1319,18 @@ function AgendaBucketSection({
                 </span>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-[var(--cliente-text)] tabular-nums">
+                      {formatCrmDate(task.dueAt, "Sem prazo")}
+                    </span>
+                    <StateBadge label={task.shopifyPostSale ? "Pós-entrega" : "Retorno"} tone="neutral" />
+                  </div>
+                  <div className="mt-1">
                     <p className="truncate text-[13.5px] font-semibold text-[var(--cliente-text)]">
                       {task.title || "Retorno comercial"}
                     </p>
-                    <StateBadge label={task.shopifyPostSale ? "Pós-entrega" : "Retorno"} tone="neutral" />
                   </div>
                   <p className="mt-0.5 truncate text-xs text-[var(--cliente-text-soft)] tabular-nums">
-                    {formatCrmDate(task.dueAt, "Sem horário")} · {task.lead?.nome || "Cliente"}
+                    {task.lead?.nome || "Cliente"}
                     {task.lead?.empresa ? ` (${task.lead.empresa})` : ""}
                     {task.lead?.owner ? ` · Resp: ${task.lead.owner}` : ""}
                   </p>
@@ -1348,11 +1360,17 @@ function AgendaBucketSection({
                 >
                   Ficha
                 </Link>
+                {canOperate && task.status === "pending" && (
+                  <CrmButton type="button" tone="secondary" disabled={Boolean(busyId)}
+                    onClick={() => onPostponeTask(task)} className="!min-h-11 sm:!min-h-8">
+                    Adiar
+                  </CrmButton>
+                )}
                 {canOperate ? (
                   <CrmButton
                     type="button"
                     tone={task.status === "done" ? "secondary" : "green"}
-                    disabled={isBusy}
+                    disabled={Boolean(busyId)}
                     onClick={() => void onToggleTask(task)}
                     className="!min-h-8 !px-2.5 !py-1 !text-xs"
                   >

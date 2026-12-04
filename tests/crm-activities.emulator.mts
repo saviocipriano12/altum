@@ -66,6 +66,33 @@ test("rescheduling edits the same activity without changing its completion statu
   assert.equal(row.title, "Ligar depois"); assert.equal(row.status, "done"); assert.equal(row.dueAt.toDate().toISOString(), "2026-10-23T14:00:00.000Z"); assert.equal(row.version, 1);
   assert.deepEqual(row.crmTaskIndex, { version: 1, state: "done", openRank: 1, dueOrder: Date.parse("2026-10-23T14:00:00Z"), issue: null });
 });
+test("repeating the same postponement after a lost response preserves later edits and creates one history entry", async () => {
+  const target = await lead("repeat-postponement");
+  const task = await seedTask(target.leadId, { dueAt: new Date("2026-10-22T16:00:00Z") });
+  const original = await task.get();
+  const context = taskContext(target.leadId, task.id);
+  const body = {
+    dueAt: "2026-10-26T16:00:00.000Z",
+    expectedVersion: 0,
+    expectedRevision: `${original.updateTime!.seconds}:${original.updateTime!.nanoseconds}`,
+  };
+  const saved = await update(request(body, "PATCH"), context);
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).taskId, task.id);
+  await task.update({ title: "Nota ajustada por outra pessoa" });
+  const beforeRetry = await task.get();
+  const repeated = await update(request(body, "PATCH"), context);
+  assert.equal(repeated.status, 200);
+  assert.equal((await repeated.json()).unchanged, true);
+  const competing = await update(request({ ...body, dueAt: "2026-10-27T16:00:00.000Z" }, "PATCH"), context);
+  assert.equal(competing.status, 409);
+  const after = await task.get();
+  assert.equal(after.get("title"), "Nota ajustada por outra pessoa");
+  assert.equal(after.get("dueAt").toDate().toISOString(), body.dueAt);
+  assert.equal(after.get("status"), "pending");
+  assert.ok(after.updateTime!.isEqual(beforeRetry.updateTime!));
+  assert.equal((await target.ref.collection("events").get()).size, 1);
+});
 test("concurrent stale edits cannot overwrite each other and duplicate completion stays harmless", async () => {
   const target = await lead("version"), task = await seedTask(target.leadId);
   const results = await Promise.all(["Primeira correcao", "Segunda correcao"].map(title => update(request({ title, expectedVersion: 0 }, "PATCH"), taskContext(target.leadId, task.id))));

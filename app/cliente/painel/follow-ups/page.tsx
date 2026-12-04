@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   CalendarPlus,
@@ -12,6 +12,7 @@ import {
   Search,
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { FollowUpRescheduleDrawer } from "@/app/cliente/painel/components/follow-up-reschedule-drawer";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   ClientActionButton,
@@ -33,16 +34,16 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 import { getPipelineStageLabel } from "@/lib/pipeline";
+import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
+import { formatFollowUpTime } from "@/lib/follow-up-time";
+import { FollowUpUpdateError, updateFollowUp, type EditableFollowUp } from "@/lib/follow-up-update";
+import { fetchInboxJson } from "@/lib/inbox-request";
 
-type FollowUpItem = {
-  id: string;
-  leadId: string;
+type FollowUpItem = EditableFollowUp & {
   title: string;
   type: string;
   priority: string;
   dynamicPriority?: string;
-  status: "pending" | "done";
-  dueAt?: unknown;
   overdue?: boolean;
   dueToday?: boolean;
   silenceHours?: number;
@@ -75,7 +76,7 @@ type FollowUpsResponse = {
 type ViewKey = "now" | "today" | "proposal" | "silent" | "all" | "done";
 
 function millis(value: unknown) {
-  return toCrmDate(value)?.getTime() || 0;
+  return toCrmDate(value)?.getTime() ?? Number.MAX_SAFE_INTEGER;
 }
 
 function isProposal(item: FollowUpItem) {
@@ -91,11 +92,20 @@ function isUrgent(item: FollowUpItem) {
 }
 
 export default function ClienteFollowUpsPage() {
+  const { tenant } = useClienteTenant();
+  const query = useSearchParams();
+  const scope = JSON.stringify([
+    tenant?.tenantId, tenant?.userId, tenant?.tenantRole, query.get("leadId"), query.get("taskId"),
+  ]);
+  return <FollowUpsWorkspace key={scope} />;
+}
+
+function FollowUpsWorkspace() {
   const { tenant, hasCapability } = useClienteTenant();
   const searchParams = useSearchParams();
   const canOperate = hasCapability("edit_leads");
-  const focusLeadId = searchParams.get("leadId") || "";
-  const focusTaskId = searchParams.get("taskId") || "";
+  const focusLeadId = commercialRecordId(searchParams.get("leadId")) || "";
+  const focusTaskId = commercialRecordId(searchParams.get("taskId")) || "";
 
   const [items, setItems] = useState<FollowUpItem[]>([]);
   const [summary, setSummary] = useState<FollowUpsResponse["summary"]>({});
@@ -106,33 +116,45 @@ export default function ClienteFollowUpsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [postponingTask, setPostponingTask] = useState<FollowUpItem | null>(null);
+  const lastLoad = useRef(0);
+  const active = useRef(false);
+  const writing = useRef(false);
 
   const loadData = useCallback(async () => {
-    if (!tenant?.tenantId) return;
+    if (!tenant?.tenantId || !active.current) return;
+    const attempt = ++lastLoad.current;
+    const isCurrent = () => active.current && attempt === lastLoad.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/follow-ups`);
-      const payload = (await res.json()) as FollowUpsResponse;
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao carregar retornos.");
-      setItems(payload.items || []);
+      const query = focusLeadId ? `?${new URLSearchParams({ leadId: focusLeadId })}` : "";
+      const { response, payload } = await fetchInboxJson<FollowUpsResponse>((signal) =>
+        authedFetch(`/api/tenant/${tenant.tenantId}/follow-ups${query}`, { signal }), 15_000);
+      if (!isCurrent()) return;
+      if (!response.ok || !Array.isArray(payload?.items)) throw new Error(payload?.error || "Falha ao carregar retornos.");
+      setItems(payload.items);
       setSummary(payload.summary || {});
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao carregar retornos.");
+      if (isCurrent()) setError(err instanceof Error ? err.message : "Falha ao carregar retornos.");
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [tenant?.tenantId]);
+  }, [focusLeadId, tenant?.tenantId]);
 
   useEffect(() => {
+    active.current = true;
     void loadData();
+    return () => { active.current = false; };
   }, [loadData]);
 
   useEffect(() => {
     if (loading || !focusTaskId) return;
-    window.requestAnimationFrame(() => {
-      document.getElementById(`task-${focusTaskId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const frame = window.requestAnimationFrame(() => {
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      document.getElementById(`task-${focusTaskId}`)?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [focusTaskId, loading]);
 
   const owners = useMemo(() => {
@@ -177,50 +199,24 @@ export default function ClienteFollowUpsPage() {
   }, [focusLeadId, items, owner, search, view]);
 
   async function toggleTask(item: FollowUpItem) {
-    if (!tenant?.tenantId || !item.leadId || !canOperate) return;
+    if (!tenant?.tenantId || !item.leadId || !canOperate || writing.current) return;
+    writing.current = true;
     setBusyTaskId(item.id);
     setError(null);
     setNotice(null);
     const nextStatus = item.status === "done" ? "pending" : "done";
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${item.leadId}/tasks/${item.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar retorno.");
+      await updateFollowUp(tenant.tenantId, item, { status: nextStatus });
+      if (!active.current) return;
       setNotice(nextStatus === "done" ? "Retorno concluído." : "Retorno reaberto.");
       await loadData();
     } catch (err) {
+      if (err instanceof FollowUpUpdateError && err.status === 409) await loadData();
+      if (!active.current) return;
       setError(err instanceof Error ? err.message : "Falha ao atualizar retorno.");
     } finally {
-      setBusyTaskId(null);
-    }
-  }
-
-  async function snoozeTask(item: FollowUpItem, daysAhead: number) {
-    if (!tenant?.tenantId || !item.leadId || !canOperate) return;
-    setBusyTaskId(item.id);
-    setError(null);
-    setNotice(null);
-    try {
-      const due = new Date();
-      due.setDate(due.getDate() + daysAhead);
-      due.setHours(10, 0, 0, 0);
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${item.leadId}/tasks/${item.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dueAt: due.toISOString() }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao reagendar retorno.");
-      setNotice(`Retorno reagendado para daqui a ${daysAhead} dia(s).`);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao reagendar retorno.");
-    } finally {
-      setBusyTaskId(null);
+      writing.current = false;
+      if (active.current) setBusyTaskId(null);
     }
   }
 
@@ -357,14 +353,20 @@ export default function ClienteFollowUpsPage() {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold tabular-nums text-[var(--cliente-text)]">{formatCrmDate(item.dueAt, "Sem prazo")}</span>
+                      <StateBadge
+                        label={item.status === "done" ? "Concluído" : item.overdue ? "Atrasado" : item.dueToday ? "Hoje" : "Retorno"}
+                        tone={item.overdue ? "danger" : item.dueToday ? "warning" : "neutral"}
+                      />
+                    </div>
+                    <p className="my-1.5 break-words text-[13px] font-semibold text-[var(--cliente-text)]">
+                      {item.title || "Retorno comercial"}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
                       <CrmAvatar
                         name={item.lead?.nome || "Contato"}
                         subtitle={item.lead?.empresa || item.lead?.telefone || "Cliente"}
                         size="sm"
-                      />
-                      <StateBadge
-                        label={item.overdue ? "Atrasado" : item.dueToday ? "Hoje" : "Retorno"}
-                        tone={item.overdue ? "danger" : item.dueToday ? "warning" : "neutral"}
                       />
                       {item.lead?.pipelineStage ? (
                         <StateBadge
@@ -378,45 +380,38 @@ export default function ClienteFollowUpsPage() {
                         </span>
                       ) : null}
                     </div>
-                    <p className="mt-1.5 text-[13px] font-medium text-[var(--cliente-text)]">
-                      {item.title || "Retorno comercial"} ·{" "}
-                      <span className="font-normal text-[var(--cliente-text-soft)] tabular-nums">
-                        {formatCrmDate(item.dueAt, "Sem prazo")}
-                      </span>
-                    </p>
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                     <Link
-                      href={`/cliente/painel/inbox?leadId=${encodeURIComponent(item.leadId)}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
+                      href={commercialHref("inbox", { tenantId: tenant?.tenantId, leadId: item.leadId })}
+                      className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" />
                       Chamar
                     </Link>
                     <Link
-                      href={`/cliente/painel/crm?leadId=${encodeURIComponent(item.leadId)}`}
-                      className="inline-flex h-8 items-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)]"
+                      href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: item.leadId })}
+                      className="inline-flex min-h-11 items-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       Ficha
                     </Link>
                     {canOperate && item.status === "pending" ? (
-                      <button
+                      <CrmButton
                         type="button"
-                        disabled={busyTaskId === item.id}
-                        onClick={() => void snoozeTask(item, 1)}
-                        className="inline-flex h-8 items-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2 text-xs font-medium text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
-                        title="Adiar para amanhã às 10h"
+                        disabled={Boolean(busyTaskId)}
+                        onClick={() => setPostponingTask(item)}
+                        className="!min-h-11 sm:!min-h-8 !px-2 text-xs"
                       >
-                        +1d
-                      </button>
+                        Adiar
+                      </CrmButton>
                     ) : null}
                     <CrmButton
                       type="button"
                       tone={item.status === "done" ? "secondary" : "green"}
-                      disabled={!canOperate || busyTaskId === item.id}
+                      disabled={!canOperate || Boolean(busyTaskId)}
                       onClick={() => void toggleTask(item)}
-                      className="!min-h-8 !px-2.5 !py-1 !text-xs"
+                      className="!min-h-11 sm:!min-h-8 !px-2.5 !py-1 !text-xs"
                     >
                       {busyTaskId === item.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -432,6 +427,15 @@ export default function ClienteFollowUpsPage() {
           )}
         </PanelCard>
       </div>
+      {canOperate && tenant?.tenantId && postponingTask && (
+        <FollowUpRescheduleDrawer key={postponingTask.id} tenantId={tenant.tenantId} task={postponingTask}
+          onClose={(refresh) => { setPostponingTask(null); if (refresh) void loadData(); }}
+          onSaved={(dueAt) => {
+            setPostponingTask(null);
+            setNotice(`Retorno adiado para ${formatFollowUpTime(dueAt)}.`);
+            void loadData();
+          }} />
+      )}
     </CrmWorkspace>
   );
 }
