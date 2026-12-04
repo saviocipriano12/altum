@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { adminAuth, adminDb } from "../app/lib/server/firebase-admin";
-import { POST as saveOnboarding } from "../app/api/tenant/[tenantId]/onboarding/route";
+import { GET as getOnboarding, POST as saveOnboarding } from "../app/api/tenant/[tenantId]/onboarding/route";
 import { POST as managePlan } from "../app/api/tenant/[tenantId]/onboarding/blueprint/route";
 
 assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
@@ -53,6 +53,15 @@ test("saving a draft preserves live data and applying requires the exact reviewe
 
     const saved = await saveOnboarding(send({ action: "save_draft", currentStep: 2, data: draft }), scope);
     assert.equal(saved.status, 200, await saved.clone().text());
+    assert.equal((await saved.json()).product.state.company.name, draft.company.name);
+    const reopened = await getOnboarding(new Request(`http://127.0.0.1/api/tenant/${tenantId}/onboarding`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    }), scope);
+    assert.equal(reopened.status, 200);
+    const resumed = (await reopened.json()).product.state;
+    assert.equal(resumed.company.name, draft.company.name);
+    assert.equal(resumed.currentStep, 2);
+    assert.equal(resumed.offer.summary, "");
     assert.equal((await settings.get()).get("onboarding.product.state.company.name"), draft.company.name);
     assert.equal((await settings.get()).get("businessContext.source"), "manual");
     assert.equal((await tenant.get()).get("name"), "Nome da empresa em uso");

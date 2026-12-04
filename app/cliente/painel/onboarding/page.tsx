@@ -140,7 +140,8 @@ export default function ClienteOnboardingPage() {
   const { tenant, hasCapability } = useClienteTenant();
   const router = useRouter();
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [saveMode, setSaveMode] = useState<"continue" | "leave" | null>(null);
+  const saving = saveMode !== null;
   const [preparing, setPreparing] = useState(false);
   const [interpreting, setInterpreting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -211,7 +212,7 @@ export default function ClienteOnboardingPage() {
       setError("Resuma os produtos ou servicos que sua empresa vende.");
       return false;
     }
-    setSaving(true);
+    setSaveMode(leave ? "leave" : "continue");
     setError(null);
     setNotice(null);
     try {
@@ -232,7 +233,7 @@ export default function ClienteOnboardingPage() {
       setError(saveError instanceof Error ? saveError.message : "Nao foi possivel salvar esta etapa.");
       return false;
     } finally {
-      setSaving(false);
+      setSaveMode(null);
     }
   }
 
@@ -372,8 +373,18 @@ export default function ClienteOnboardingPage() {
 
           <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5">
             <button type="button" onClick={() => changeStep(currentStep - 1)} disabled={currentStep === 1 || saving || preparing || interpreting} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"><ArrowLeft className="h-4 w-4" /> Voltar</button>
-            <button type="button" onClick={() => void persist(currentStep, true)} disabled={saving || preparing || interpreting} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--cliente-border)] px-4 text-sm font-semibold disabled:opacity-40">Salvar e sair</button>
-            {currentStep < 6 ? <button type="button" onClick={() => void persist(currentStep + 1)} disabled={saving || !canManage} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50">{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Salvar e continuar <ArrowRight className="h-4 w-4" /></button> : snapshot?.status === "ready" ? <Link href="/cliente/painel" className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700">Entrar na operacao <ArrowRight className="h-4 w-4" /></Link> : <Link href="/cliente/painel/go-live" className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700">Ver o que falta <ArrowRight className="h-4 w-4" /></Link>}
+            <button type="button" onClick={() => void persist(currentStep, true)} disabled={saving || preparing || interpreting} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--cliente-border)] px-4 text-sm font-semibold disabled:opacity-40">
+              {saveMode === "leave" ? "Salvando seu rascunho…" : "Salvar e sair"}
+            </button>
+            {currentStep < 6 ? (
+              <button type="button" onClick={() => void persist(currentStep + 1)} disabled={saving || preparing || interpreting} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+                {saveMode === "continue" ? "Salvando a etapa…" : "Salvar e continuar"} <ArrowRight className="size-4" aria-hidden="true" />
+              </button>
+            ) : snapshot.status === "ready" ? (
+              <Link href="/cliente/painel" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white hover:bg-indigo-700">Entrar na operação <ArrowRight className="size-4" aria-hidden="true" /></Link>
+            ) : (
+              <Link href="/cliente/painel/go-live" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 text-sm font-semibold text-indigo-700">Ver o que falta <ArrowRight className="size-4" aria-hidden="true" /></Link>
+            )}
           </div>
         </PanelCard>
       </div>

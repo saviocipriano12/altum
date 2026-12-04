@@ -130,8 +130,10 @@ async function getProductOnboardingSnapshot(tenantId: string) {
     adminDb.collection("kb_docs").where("tenantId", "==", tenantId).get(),
     adminDb.collection("ecommerce_connections").where("tenantId", "==", tenantId).limit(40).get(),
   ]);
-  const stored = normalizeProductOnboarding(record(settings?.onboarding).product);
-  const state = {
+  const product = record(record(settings?.onboarding).product);
+  const hasSavedState = Object.keys(record(product.state)).length > 0;
+  const stored = normalizeProductOnboarding(hasSavedState ? product.state : product);
+  const state = hasSavedState ? stored : {
     ...stored,
     company: {
       ...stored.company,
