@@ -1,4 +1,5 @@
 .home {
+  --home-inset: clamp(.85rem, 2.2vw, 1.65rem);
   display: grid;
   gap: clamp(.85rem, 1.7vw, 1.4rem);
   min-width: 0;
@@ -69,9 +70,19 @@
 
 .overview {
   display: grid;
-  align-items: stretch;
   min-width: 0;
-  gap: clamp(.85rem, 1.7vw, 1.4rem);
+  border: 1px solid var(--cliente-border);
+  border-radius: 1rem;
+  background: var(--cliente-card);
+}
+
+.workSection {
+  min-width: 0;
+  padding-block-end: .7rem;
+}
+
+.workSection + .workSection {
+  border-block-start: 1px solid var(--cliente-border);
 }
 
 .panel {
@@ -87,7 +98,7 @@
   align-items: center;
   justify-content: space-between;
   gap: .25rem .85rem;
-  padding: clamp(.9rem, 2vw, 1.35rem) clamp(.9rem, 2vw, 1.35rem) .85rem;
+  padding: 1.1rem var(--home-inset) .85rem;
 }
 
 .panelTitle {
@@ -98,50 +109,52 @@
   letter-spacing: -.025em;
 }
 
-.queueContent { padding: 0 clamp(.75rem, 1.8vw, 1.12rem) .55rem; }
-.appointments { padding: 0 .75rem .35rem; }
+.queueContent, .appointments { margin-inline: var(--home-inset); }
+.appointments { margin-block-end: .2rem; }
 
 .priorityFocus {
-  display: flex;
-  align-items: flex-start;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 1.1rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(.6rem, 1.6vw, 1rem);
   min-width: 0;
-  min-height: 8.5rem;
-  padding: clamp(.95rem, 2vw, 1.45rem);
-  border: 1px solid var(--cliente-border-subtle);
-  border-radius: .72rem;
+  padding: clamp(.8rem, 1.7vw, 1.25rem);
+  border-radius: .75rem;
   background: var(--cliente-surface-muted);
   color: var(--cliente-text);
   overflow-wrap: anywhere;
 }
 
-.priorityFocus[data-tone="danger"] { border-inline-start: 3px solid var(--cliente-danger); }
-.priorityFocus:hover { border-color: var(--cliente-primary); }
-.focusCopy { display: grid; justify-items: start; gap: .38rem; }
+.priorityFocus:hover { background: var(--cliente-surface-hover); }
+.priorityFocus:hover .focusAction { text-decoration: underline; text-underline-offset: .18em; }
+.focusIcon, .focusArrow {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: .65rem;
+}
+.focusIcon { background: var(--cliente-card); color: var(--cliente-text-muted); }
+.priorityFocus[data-tone="danger"] .focusIcon { background: var(--cliente-danger-soft); color: var(--cliente-danger); }
+.focusArrow {
+  background: var(--cliente-primary);
+  color: var(--cliente-on-primary, white);
+}
+.focusCopy { display: grid; justify-items: start; gap: .27rem; }
 .focusTitle {
-  font-size: clamp(1.35rem, 2.45vw, 2rem);
-  font-weight: 650;
+  font-size: clamp(1.1rem, 2.1vw, 1.65rem);
+  font-weight: 675;
   letter-spacing: -.036em;
   line-height: 1.12;
   text-wrap: pretty;
 }
 .focusDetail { font-size: .86rem; color: var(--cliente-text-muted); }
 .focusAction {
-  display: inline-flex;
-  align-items: center;
-  gap: .55rem;
-  min-height: 2.75rem;
-  padding: .5rem .82rem;
-  border-radius: .55rem;
-  background: var(--cliente-primary);
-  color: var(--cliente-on-primary, white);
+  color: var(--cliente-primary);
   font-size: .84rem;
   font-weight: 630;
 }
-.focusAction svg { flex-shrink: 0; }
-.priorityFocus + .actionList { margin-top: .4rem; }
+.priorityFocus + .actionList { margin-top: .3rem; }
 
 .actionList > li + li, .appointments > li + li { border-top: 1px solid var(--cliente-border-subtle); }
 .morePriorities { margin-top: .25rem; border-top: 1px solid var(--cliente-border); }
@@ -153,8 +166,8 @@
   grid-template-columns: 2rem minmax(0, 1fr) auto;
   align-items: center;
   gap: .65rem;
-  min-height: 3.65rem;
-  padding: .55rem .6rem;
+  min-height: 3.35rem;
+  padding: .45rem .45rem;
   border-radius: .5rem;
   color: var(--cliente-text);
 }
@@ -181,28 +194,24 @@
   display: flex;
   flex-wrap: wrap;
   gap: .15rem .5rem;
-  padding: .45rem .75rem;
-  border-top: 1px solid var(--cliente-border);
+  margin-inline: var(--home-inset);
+  padding-block-start: .45rem;
+  border-top: 1px solid var(--cliente-border-subtle);
 }
 
 .meetingLink {
   display: flex;
   align-items: center;
   gap: .7rem;
-  min-height: 3.65rem;
-  padding: .5rem .6rem;
+  min-height: 3.35rem;
+  padding: .45rem .25rem;
   border-radius: .5rem;
 }
 
 .meetingLink:hover { background: var(--cliente-surface-hover); }
 
 .agendaTime {
-  display: grid;
-  min-width: 3.1rem;
-  min-height: 2rem;
-  place-items: center;
-  border-radius: .42rem;
-  background: var(--cliente-surface-muted);
+  min-width: 2.7rem;
   color: var(--cliente-text);
   font-size: .8rem;
   font-weight: 650;
@@ -220,7 +229,7 @@
 .metric {
   flex: 1 1 8.25rem;
   min-width: 0;
-  padding: 0 clamp(.85rem, 2vw, 1.35rem);
+  padding: 0 var(--home-inset);
 }
 
 .metric dt { font-size: .76rem; font-weight: 580; color: var(--cliente-text-muted); }
@@ -234,7 +243,11 @@
 .home :is(a, button, summary):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
 
 @media (min-width: 58rem) {
-  .overview[data-has-agenda="true"] { grid-template-columns: minmax(0, 1.55fr) minmax(17rem, 1fr); }
+  .overview[data-has-agenda="true"] { grid-template-columns: minmax(0, 1.55fr) minmax(16.5rem, 1fr); }
+  .workSection + .workSection {
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--cliente-border);
+  }
   .metric { flex-basis: 9rem; }
 }
 
@@ -243,16 +256,28 @@
 }
 
 @media (max-width: 39rem) {
-  .pageHeader { align-items: flex-start; padding: .15rem 0 .7rem; }
+  .pageHeader { align-items: flex-start; padding: .15rem 0 .35rem; }
   .headerActions { flex-direction: column-reverse; align-items: flex-end; gap: .25rem; }
   .headerActions .timestamp { max-width: 8rem; text-align: right; font-size: .65rem; }
   .refreshButton { justify-content: center; min-width: 2.75rem; padding: .4rem; }
   .refreshButton > span { display: none; }
-  .panelHeader { padding: .85rem .85rem .6rem; }
-  .priorityFocus { padding: .88rem; }
+  .panelHeader { padding: .8rem var(--home-inset) .55rem; }
+  .priorityFocus { grid-template-columns: minmax(0, 1fr) auto; }
+  .focusIcon { display: none; }
+  .focusArrow { width: 2.15rem; height: 2.15rem; }
   .actionRow { grid-template-columns: 1.8rem minmax(0, 1fr) auto; gap: .5rem; padding: .5rem .4rem; }
   .actionIcon { height: 1.8rem; width: 1.8rem; }
   .actionStatus { flex-direction: column; align-items: flex-end; gap: .15rem; }
   .actionStatus > svg { width: .75rem; height: .75rem; }
-  .metricLink { min-height: 1.5rem; }
+  .metricsList { display: block; padding: 0 var(--home-inset); }
+  .metric {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    align-items: center;
+    gap: .65rem;
+    padding: .65rem 0;
+  }
+  .metric + .metric { border-block-start: 1px solid var(--cliente-border-subtle); }
+  .metric dd { margin-top: 0; text-align: end; }
+  .metricLink { min-height: 2.75rem; }
 }

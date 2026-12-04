@@ -71,12 +71,16 @@ const priorityActionLabels: Partial<Record<string, string>> = {
 function PriorityFocus({ item }: { item: HomePriority }) {
   return (
     <Link href={item.href} className={styles.priorityFocus} data-tone={item.tone}>
+      <span className={styles.focusIcon}>
+        {item.href.includes("/inbox") ? <MessageSquare size={19} aria-hidden="true" /> : <Clock3 size={19} aria-hidden="true" />}
+      </span>
       <span className={styles.focusCopy}>
         {item.badge ? <StateBadge label={item.badge} tone={item.tone} /> : null}
         <span className={styles.focusTitle}>{item.title}</span>
         {item.detail ? <span className={styles.focusDetail}>{item.detail}</span> : null}
+        <span className={styles.focusAction}>{priorityActionLabels[item.id] ?? "Ver detalhes"}</span>
       </span>
-      <span className={styles.focusAction}>{priorityActionLabels[item.id] ?? "Ver detalhes"}<ArrowRight size={17} aria-hidden="true" /></span>
+      <span className={styles.focusArrow}><ArrowRight size={18} aria-hidden="true" /></span>
     </Link>
   );
 }
@@ -114,7 +118,7 @@ export default function HomeToday({
       )}
 
       <div className={styles.overview} data-has-agenda={Boolean(agendaHref)}>
-        <section className={styles.panel} aria-labelledby="home-priorities">
+        <section className={styles.workSection} aria-labelledby="home-priorities">
           <div className={styles.panelHeader}>
             <h2 id="home-priorities" className={styles.panelTitle}>Precisa de atenção</h2>
             {priorities.length > 0 && <span className="text-sm text-[var(--cliente-text-muted)]">{priorities.length} {priorities.length === 1 ? "prioridade" : "prioridades"}</span>}
@@ -153,7 +157,7 @@ export default function HomeToday({
         </section>
 
         {agendaHref && (
-          <section className={styles.panel} aria-labelledby="home-agenda">
+          <section className={styles.workSection} aria-labelledby="home-agenda">
             <div className={styles.panelHeader}>
               <h2 id="home-agenda" className={styles.panelTitle}>Sua agenda</h2>
               {!unavailableSections.includes("Agenda") && scheduledToday > 0 ? <span className="text-sm text-[var(--cliente-text-muted)]">{scheduledToday} {scheduledToday === 1 ? "restante" : "restantes"} hoje</span> : null}
