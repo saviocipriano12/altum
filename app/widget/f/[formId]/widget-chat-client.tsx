@@ -1,12 +1,14 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Loader2, Send, ShieldCheck } from "lucide-react";
 import {
   isCaptureFieldVisible,
   type CaptureFieldDefinition,
 } from "@/lib/capture-form";
+import { CaptureField, DynamicField, ReturnToSite } from "@/components/public-capture-fields";
+import { fetchInboxJson } from "@/lib/inbox-request";
 
 type Props = {
   formId: string;
@@ -51,9 +53,11 @@ export default function WidgetChatClient({
 }: Props) {
   const searchParams = useSearchParams();
   const [booting, setBooting] = useState(true);
-  const [starting, setStarting] = useState(false);
+  const [intakeStatus, setIntakeStatus] = useState<"editing" | "sending" | "unconfirmed" | "closed">("editing");
+  const [questionIndex, setQuestionIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [uncertainReply, setUncertainReply] = useState(false);
   const [chatId, setChatId] = useState("");
   const [token, setToken] = useState("");
   const [messages, setMessages] = useState<MessageItem[]>([]);
@@ -66,6 +70,18 @@ export default function WidgetChatClient({
   });
   const [customFields, setCustomFields] = useState<Record<string, string | number | boolean>>({});
   const [reply, setReply] = useState("");
+  const questionPanel = useRef<HTMLFieldSetElement>(null);
+  const startRequest = useRef<AbortController | null>(null);
+  const messageRequest = useRef<AbortController | null>(null);
+  const pendingMessage = useRef<{ text: string; startedAt: number; knownIds: Set<string> } | null>(null);
+  const messagesEnd = useRef<HTMLDivElement>(null);
+  const messagesPanel = useRef<HTMLDivElement>(null);
+  const previousQuestion = useRef(0);
+
+  useEffect(() => () => {
+    startRequest.current?.abort();
+    messageRequest.current?.abort();
+  }, [formId]);
 
   useEffect(() => {
     try {
@@ -89,16 +105,40 @@ export default function WidgetChatClient({
   useEffect(() => {
     if (!chatId || !token) return;
 
-    let active = true;
+    const controller = new AbortController();
+    let loading = false;
 
     async function load() {
+      if (loading || controller.signal.aborted) return;
+      loading = true;
       try {
-        const res = await fetch(`/api/public/chats/${chatId}/messages?token=${encodeURIComponent(token)}`);
-        const payload = (await res.json()) as { items?: MessageItem[] };
-        if (!active) return;
-        if (res.ok) setMessages(payload.items || []);
+        const { response, payload } = await fetchInboxJson<{ items?: MessageItem[] }>(signal =>
+          fetch(`/api/public/chats/${encodeURIComponent(chatId)}/messages?token=${encodeURIComponent(token)}`, {
+            cache: "no-store", signal: AbortSignal.any([signal, controller.signal]),
+          }));
+        if (controller.signal.aborted) return;
+        if (response.ok && Array.isArray(payload.items)) {
+          setMessages(payload.items);
+          const previous = pendingMessage.current;
+          if (previous && payload.items.some(item => item.sender === "client" && item.text === previous.text &&
+            !previous.knownIds.has(item.id) && Date.parse(item.createdAt || "") >= previous.startedAt)) {
+            pendingMessage.current = null;
+            setReply("");
+            setUncertainReply(false);
+          }
+        } else if (response.status === 404) {
+          setChatId("");
+          setToken("");
+          setMessages([]);
+          pendingMessage.current = null;
+          setUncertainReply(false);
+          try { localStorage.removeItem(storageKey(formId)); } catch { /* Storage can be disabled inside an embed. */ }
+          setError("A conversa anterior não está mais disponível. Você pode iniciar outra.");
+        }
       } catch {
-        if (!active) return;
+        // A falha da consulta não altera as mensagens já apresentadas.
+      } finally {
+        loading = false;
       }
     }
 
@@ -108,26 +148,41 @@ export default function WidgetChatClient({
     }, 4000);
 
     return () => {
-      active = false;
+      controller.abort();
       window.clearInterval(interval);
     };
-  }, [chatId, token]);
+  }, [chatId, formId, token]);
 
   const hasConversation = useMemo(() => Boolean(chatId && token), [chatId, token]);
   const visibleFields = useMemo(
     () => fields.filter((field) => isCaptureFieldVisible(field, customFields)),
     [customFields, fields]
   );
-  const missingRequiredField = useMemo(
-    () =>
-      visibleFields.find((field) => {
-        if (!field.required) return false;
-        const value = customFields[field.id];
-        if (typeof value === "boolean") return value !== true;
-        return String(value ?? "").trim().length === 0;
-      }) || null,
-    [customFields, visibleFields]
-  );
+  const questions: Array<{ key: string; label: string; required: boolean; type?: string; autoComplete?: string; field?: CaptureFieldDefinition }> = [
+    { key: "nome", label: "Nome", required: true, autoComplete: "name" },
+    { key: "telefone", label: "Telefone", required: Boolean(requirePhone), type: "tel", autoComplete: "tel" },
+    { key: "email", label: "E-mail", required: Boolean(requireEmail), type: "email", autoComplete: "email" },
+    ...(collectCompany !== false ? [{ key: "empresa", label: "Empresa", required: false, autoComplete: "organization" }] : []),
+    ...visibleFields.map(field => ({ key: field.id, label: field.label, required: field.required, field })),
+    ...(collectMessage !== false ? [{ key: "mensagem", label: "Como podemos ajudar?", required: false }] : []),
+  ];
+  const index = Math.min(questionIndex, questions.length - 1);
+  const question = questions[index];
+  const lastQuestion = index === questions.length - 1;
+
+  useEffect(() => {
+    if (previousQuestion.current !== index) {
+      questionPanel.current?.querySelector<HTMLElement>("input, textarea, select, button")?.focus();
+    }
+    previousQuestion.current = index;
+  }, [index]);
+
+  useEffect(() => {
+    const panel = messagesPanel.current;
+    if (panel && (panel.scrollTop === 0 || panel.scrollHeight - panel.scrollTop - panel.clientHeight < 160)) {
+      messagesEnd.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [messages]);
   const attributionParams = useMemo(
     () => ({
       utmSource: searchParams.get("utm_source") || "",
@@ -143,132 +198,152 @@ export default function WidgetChatClient({
     [searchParams]
   );
 
-  async function startChat(event: FormEvent) {
+  async function advance(event: FormEvent) {
     event.preventDefault();
-    setStarting(true);
+    if (startRequest.current || intakeStatus !== "editing") return;
+    const value = question.field ? customFields[question.key] : identity[question.key as keyof typeof identity];
+    if (question.required && (typeof value === "boolean" ? !value : !String(value ?? "").trim())) {
+      setError(`Preencha ${question.label} para continuar.`);
+      questionPanel.current?.querySelector<HTMLElement>("input, textarea, select, button")?.focus();
+      return;
+    }
     setError(null);
+    if (!lastQuestion) {
+      setQuestionIndex(index + 1);
+      return;
+    }
 
+    const controller = new AbortController();
+    startRequest.current = controller;
+    setIntakeStatus("sending");
     try {
-      const res = await fetch(`/api/public/forms/${formId}/chat/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...identity, customFields, ...attributionParams }),
-      });
-      const payload = (await res.json()) as { error?: string; chatId?: string; token?: string };
-      if (!res.ok || !payload.chatId || !payload.token) {
+      const values = Object.fromEntries(visibleFields.map(field => [field.id, customFields[field.id]]));
+      const { response, payload } = await fetchInboxJson<{ error?: string; chatId?: string; token?: string }>(signal =>
+        fetch(`/api/public/forms/${encodeURIComponent(formId)}/chat/start`, {
+          method: "POST",
+          signal: AbortSignal.any([signal, controller.signal]),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...identity, customFields: values, ...attributionParams }),
+        }));
+      if (controller.signal.aborted) return;
+      if (response.status === 403 || response.status === 404) {
+        setIntakeStatus("closed");
+        return;
+      }
+      if (response.status >= 400 && response.status < 500) {
+        setIntakeStatus("editing");
         setError(payload.error || "Falha ao iniciar conversa.");
         return;
       }
+      if (!response.ok || !payload.chatId || !payload.token) throw new Error();
 
       setChatId(payload.chatId);
       setToken(payload.token);
-      window.localStorage.setItem(storageKey(formId), JSON.stringify({ chatId: payload.chatId, token: payload.token }));
+      try {
+        window.localStorage.setItem(storageKey(formId), JSON.stringify({ chatId: payload.chatId, token: payload.token }));
+      } catch { /* The conversation is available during this session. */ }
       setIdentity((current) => ({ ...current, mensagem: "" }));
+      setIntakeStatus("editing");
     } catch {
-      setError("Falha ao iniciar conversa.");
+      if (!controller.signal.aborted) setIntakeStatus("unconfirmed");
     } finally {
-      setStarting(false);
+      startRequest.current = null;
     }
   }
 
   async function sendMessage(event: FormEvent) {
     event.preventDefault();
-    if (!chatId || !token || !reply.trim()) return;
+    if (!chatId || !token || !reply.trim() || messageRequest.current || uncertainReply) return;
 
+    const controller = new AbortController();
+    messageRequest.current = controller;
+    const text = reply.trim();
+    pendingMessage.current = { text, startedAt: Date.now(), knownIds: new Set(messages.map(item => item.id)) };
     setSending(true);
     setError(null);
 
     try {
-      const res = await fetch(`/api/public/chats/${chatId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, text: reply.trim() }),
-      });
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
+      const { response, payload } = await fetchInboxJson<{ error?: string; ok?: boolean }>(signal =>
+        fetch(`/api/public/chats/${encodeURIComponent(chatId)}/messages`, {
+          method: "POST",
+          signal: AbortSignal.any([signal, controller.signal]),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token, text }),
+        }));
+      if (controller.signal.aborted) return;
+      if (response.status >= 400 && response.status < 500) {
+        pendingMessage.current = null;
         setError(payload.error || "Falha ao enviar mensagem.");
         return;
       }
-
+      if (!response.ok || !payload.ok) throw new Error();
+      pendingMessage.current = null;
       setReply("");
-      const refresh = await fetch(`/api/public/chats/${chatId}/messages?token=${encodeURIComponent(token)}`);
-      const refreshPayload = (await refresh.json()) as { items?: MessageItem[] };
-      if (refresh.ok) setMessages(refreshPayload.items || []);
     } catch {
-      setError("Falha ao enviar mensagem.");
+      if (!controller.signal.aborted && pendingMessage.current) setUncertainReply(true);
     } finally {
-      setSending(false);
+      messageRequest.current = null;
+      if (!controller.signal.aborted) setSending(false);
     }
   }
 
   if (booting) {
     return (
-      <div className="flex min-h-[640px] items-center justify-center rounded-[28px] border border-white/10 bg-[#101010]">
+      <div className="flex min-h-52 items-center justify-center rounded-[28px] border border-white/10 bg-[#101010]">
         <Loader2 className="h-6 w-6 animate-spin text-blue-300" />
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-[640px] flex-col rounded-[28px] border border-white/10 bg-[#101010]">
-      <div className="border-b border-white/10 px-5 py-4">
-        <p className="text-[11px] uppercase tracking-[0.16em] text-white/44">Site chat</p>
-        <h1 className="mt-2 text-lg font-semibold text-white">{title}</h1>
-        <p className="mt-1 text-sm text-white/56">{description}</p>
-        {greeting ? <p className="mt-2 text-xs text-white/42">{greeting}</p> : null}
-      </div>
+    <div className="flex min-h-0 w-full flex-col rounded-[24px] border border-white/10 bg-[#101010]">
+      <header className="border-b border-white/10 px-4 py-4">
+        <h1 className="text-lg font-semibold text-white">{title}</h1>
+        <p className="mt-1 text-sm text-white/75">{description}</p>
+        {greeting ? <p className="mt-2 text-sm text-white/65">{greeting}</p> : null}
+      </header>
 
       {!hasConversation ? (
-        <form onSubmit={startChat} className="space-y-3 p-5">
-          <Field label="Nome" value={identity.nome} onChange={(value) => setIdentity((current) => ({ ...current, nome: value }))} placeholder="Seu nome" required />
-          <Field label="Telefone" value={identity.telefone} onChange={(value) => setIdentity((current) => ({ ...current, telefone: value }))} placeholder="+55 11 99999-9999" required={Boolean(requirePhone)} />
-          <Field label="Email" type="email" value={identity.email} onChange={(value) => setIdentity((current) => ({ ...current, email: value }))} placeholder="voce@empresa.com" required={Boolean(requireEmail)} />
-          {collectCompany !== false ? (
-            <Field label="Empresa" value={identity.empresa} onChange={(value) => setIdentity((current) => ({ ...current, empresa: value }))} placeholder="Empresa" />
-          ) : null}
-          {visibleFields.map((field) => (
-            <DynamicWidgetField
-              key={field.id}
-              field={field}
-              value={customFields[field.id]}
-              onChange={(value) => setCustomFields((current) => ({ ...current, [field.id]: value }))}
-            />
-          ))}
-          {collectMessage !== false ? (
-            <label className="block space-y-1">
-              <span className="text-xs uppercase tracking-[0.14em] text-white/55">Mensagem</span>
-              <textarea
-                value={identity.mensagem}
-                onChange={(event) => setIdentity((current) => ({ ...current, mensagem: event.target.value }))}
-                className="min-h-[120px] w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
-                placeholder={greeting || "Digite sua mensagem para iniciar o atendimento."}
-              />
-            </label>
-          ) : null}
-
-          <button
-            type="submit"
-            disabled={
-              starting ||
-              !identity.nome.trim() ||
-              (Boolean(requireEmail) && !identity.email.trim()) ||
-              (Boolean(requirePhone) && !identity.telefone.trim()) ||
-              Boolean(missingRequiredField)
-            }
-            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:opacity-60"
-          >
-            {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-            {startLabel || "Iniciar conversa"}
-          </button>
-          {missingRequiredField ? (
-            <p className="text-xs text-amber-100">
-              Preencha o campo obrigatorio &quot;{missingRequiredField.label}&quot; para iniciar a conversa.
-            </p>
-          ) : null}
-        </form>
+        intakeStatus === "closed" || intakeStatus === "unconfirmed" ? (
+          <div role="status" className="space-y-3 p-4 text-sm">
+            <h2 className="font-semibold">{intakeStatus === "closed" ? "Chat indisponível" : "Conversa sem confirmação"}</h2>
+            <p>{intakeStatus === "closed" ? "O chat parou de receber contatos enquanto estava aberto." : "Seus dados continuam nesta página. Aguarde um retorno ou use outro canal do site antes de iniciar novamente."}</p>
+            <ReturnToSite referrer={attributionParams.referrer} />
+          </div>
+        ) : (
+          <form onSubmit={advance} className="min-w-0 space-y-4 p-4">
+            <p role="status" className="text-sm text-white/70">Pergunta {index + 1} de {questions.length}</p>
+            <fieldset ref={questionPanel} disabled={intakeStatus === "sending"} className="min-w-0">
+              {question.field ? (
+                <DynamicField field={question.field} value={customFields[question.key]}
+                  onChange={value => setCustomFields(current => ({ ...current, [question.key]: value }))} />
+              ) : question.key === "mensagem" ? (
+                <label className="block space-y-2">
+                  <span className="text-sm text-white/80">{question.label}</span>
+                  <textarea value={identity.mensagem} rows={4} onChange={event => setIdentity(current => ({ ...current, mensagem: event.target.value }))}
+                    className="w-full rounded-2xl border border-white/20 bg-black/30 px-3 py-3 text-base text-white focus-visible:outline-2 focus-visible:outline-blue-300" />
+                </label>
+              ) : (
+                <CaptureField label={question.label} type={question.type} required={question.required} autoComplete={question.autoComplete}
+                  value={identity[question.key as keyof typeof identity]}
+                  onChange={value => setIdentity(current => ({ ...current, [question.key]: value }))} />
+              )}
+            </fieldset>
+            <div className="flex flex-wrap gap-2">
+              {index > 0 ? <button type="button" disabled={intakeStatus === "sending"}
+                onClick={() => { setError(null); setQuestionIndex(index - 1); }}
+                className="min-h-11 rounded-xl border border-white/20 px-4 text-sm font-medium">Voltar</button> : null}
+              <button type="submit" disabled={intakeStatus === "sending"}
+                className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60">
+                {intakeStatus === "sending" ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : lastQuestion ? <ShieldCheck aria-hidden="true" className="h-4 w-4" /> : null}
+                {intakeStatus === "sending" ? "Iniciando…" : lastQuestion ? startLabel || "Iniciar conversa" : "Continuar"}
+              </button>
+            </div>
+          </form>
+        )
       ) : (
         <>
-          <div className="flex-1 space-y-2 overflow-y-auto p-5">
+          <div ref={messagesPanel} role="log" aria-label="Mensagens da conversa" className="max-h-[50dvh] flex-1 space-y-2 overflow-y-auto p-4">
             {messages.length === 0 ? (
               <p className="text-sm text-white/52">Conversa iniciada. Envie uma mensagem para continuar.</p>
             ) : (
@@ -288,18 +363,23 @@ export default function WidgetChatClient({
                 </div>
               ))
             )}
+            <div ref={messagesEnd} />
           </div>
 
+          {uncertainReply ? <p role="status" className="px-4 pt-3 text-sm text-white/75">O envio ficou sem confirmação. Confira se a mensagem aparece na conversa antes de enviar outra.</p> : null}
           <form onSubmit={sendMessage} className="flex gap-2 border-t border-white/10 p-4">
             <input
               value={reply}
               onChange={(event) => setReply(event.target.value)}
+              aria-label="Mensagem"
               placeholder="Digite sua mensagem"
-              className="flex-1 rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
+              disabled={sending || uncertainReply}
+              className="min-w-0 flex-1 rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
             />
             <button
               type="submit"
-              disabled={sending || !reply.trim()}
+              aria-label="Enviar mensagem"
+              disabled={sending || uncertainReply || !reply.trim()}
               className="inline-flex items-center justify-center rounded-2xl bg-blue-600 px-4 py-3 text-white transition hover:bg-blue-500 disabled:opacity-60"
             >
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -309,105 +389,10 @@ export default function WidgetChatClient({
       )}
 
       {error ? (
-        <div className="mx-5 mb-5 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
+        <div role="alert" className="mx-4 mb-4 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
           {error}
         </div>
       ) : null}
     </div>
-  );
-}
-
-function DynamicWidgetField({
-  field,
-  value,
-  onChange,
-}: {
-  field: CaptureFieldDefinition;
-  value: string | number | boolean | undefined;
-  onChange: (value: string | number | boolean) => void;
-}) {
-  if (field.type === "textarea") {
-    return (
-      <label className="block space-y-1">
-        <span className="text-xs uppercase tracking-[0.14em] text-white/55">{field.label}</span>
-        <textarea
-          value={String(value ?? "")}
-          onChange={(event) => onChange(event.target.value)}
-          className="min-h-[120px] w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
-          placeholder={field.placeholder}
-        />
-      </label>
-    );
-  }
-
-  if (field.type === "select") {
-    return (
-      <label className="block space-y-1">
-        <span className="text-xs uppercase tracking-[0.14em] text-white/55">{field.label}</span>
-        <select
-          value={String(value ?? "")}
-          onChange={(event) => onChange(event.target.value)}
-          className="w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none"
-        >
-          <option value="">Selecione</option>
-          {(field.options || []).map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-      </label>
-    );
-  }
-
-  if (field.type === "checkbox") {
-    return (
-      <button
-        type="button"
-        onClick={() => onChange(!(value === true))}
-        className={`rounded-2xl border p-4 text-left transition ${
-          value === true ? "border-blue-300/30 bg-blue-400/[0.08]" : "border-white/10 bg-white/[0.03]"
-        }`}
-      >
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-sm font-semibold text-white">{field.label}</p>
-          <ShieldCheck className={`h-4 w-4 ${value === true ? "text-emerald-200" : "text-white/30"}`} />
-        </div>
-      </button>
-    );
-  }
-
-  return (
-    <Field
-      label={field.label}
-      value={String(value ?? "")}
-      onChange={(nextValue) => onChange(field.type === "number" ? Number(nextValue || 0) : nextValue)}
-      placeholder={field.placeholder}
-      type={field.type === "date" ? "date" : field.type === "number" ? "number" : "text"}
-      required={field.required}
-    />
-  );
-}
-
-function Field(props: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  required?: boolean;
-  type?: string;
-}) {
-  return (
-    <label className="block space-y-1">
-      <span className="text-xs uppercase tracking-[0.14em] text-white/55">{props.label}</span>
-      <input
-        type={props.type || "text"}
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
-        placeholder={props.placeholder}
-        required={props.required}
-        className="w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
-      />
-    </label>
   );
 }

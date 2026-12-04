@@ -1,6 +1,8 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
+import { unstable_getResponseFromNextConfig } from 'next/experimental/testing/server';
 import { normalizeCaptureFields, groupCaptureFieldsByStep, isCaptureFieldVisible, normalizeCaptureFieldValue } from '../lib/capture-form.ts';
+import configuration from '../next.config.ts';
 
 test('capture form normalizes fields, steps and conditional visibility', () => {
   const fields = normalizeCaptureFields([
@@ -36,4 +38,21 @@ test('capture form normalizes values by field type', () => {
   assert.equal(normalizeCaptureFieldValue(numberField, 'abc'), null);
   assert.equal(normalizeCaptureFieldValue(checkboxField, true), true);
   assert.equal(normalizeCaptureFieldValue(checkboxField, 'true'), false);
+});
+
+test('only public embed and widget pages allow framing by another site', async () => {
+  const nextConfig = (configuration as typeof configuration & { default?: typeof configuration }).default ?? configuration;
+  for (const path of ['/embed/f/sample?utm_source=site', '/widget/f/sample']) {
+    const { headers } = await unstable_getResponseFromNextConfig({ url: `https://cyprian.company${path}`, nextConfig });
+    assert.equal(headers.get('x-frame-options'), null, path);
+    assert.match(headers.get('content-security-policy') ?? '', /frame-ancestors https: http:;/, path);
+    assert.match(headers.get('content-security-policy') ?? '', /form-action 'self'/, path);
+    assert.equal(headers.get('x-content-type-options'), 'nosniff', path);
+  }
+
+  for (const path of ['/', '/cliente/painel', '/admin', '/f/sample', '/embed/f/sample/extra', '/api/public/forms/sample/submit']) {
+    const { headers } = await unstable_getResponseFromNextConfig({ url: `https://cyprian.company${path}`, nextConfig });
+    assert.equal(headers.get('x-frame-options'), 'DENY', path);
+    assert.match(headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/, path);
+  }
 });

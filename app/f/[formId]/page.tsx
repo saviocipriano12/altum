@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizeCaptureFields } from "@/lib/capture-form";
-import { normalizeCaptureLandingConfig } from "@/lib/capture-landing";
+import { defaultCaptureLandingConfig, normalizeCaptureLandingConfig } from "@/lib/capture-landing";
 import PublicCaptureForm from "./public-capture-form";
 
 type Props = {
@@ -28,14 +28,14 @@ async function getForm(formId: string) {
     description: String(data.description || ""),
     successMessage: String(data.successMessage || "Lead recebido com sucesso."),
     submitLabel: String(data.submitLabel || "Enviar"),
-    widgetGreeting: String(data.widgetGreeting || "Digite sua mensagem para iniciar o atendimento."),
+    widgetGreeting: String(data.widgetGreeting || ""),
     requirePhone: Boolean(data.requirePhone),
     requireEmail: Boolean(data.requireEmail),
     collectCompany: data.collectCompany !== false,
     collectMessage: data.collectMessage !== false,
     fields: normalizeCaptureFields(data.fields),
     landing: normalizeCaptureLandingConfig(data.landing),
-    companyName: String(settings.name || "CYPRIAN Client Cloud"),
+    companyName: String(settings.name || "Fale com nossa equipe"),
     niche: String(settings.niche || ""),
   };
 }
@@ -45,27 +45,32 @@ export default async function PublicFormPage({ params }: Props) {
   const form = await getForm(formId);
 
   if (!form) notFound();
+  const defaults = defaultCaptureLandingConfig();
+  const metrics = form.landing.metrics.filter(metric => !defaults.metrics.some(item => item.label === metric.label && item.value === metric.value));
+  const customCardTitle = form.landing.formCardTitle !== defaults.formCardTitle;
+  const customCardDescription = form.landing.formCardDescription !== defaults.formCardDescription;
 
   return (
     <main className="min-h-screen bg-[#0b0b0b] text-white">
-      <div className="mx-auto flex min-h-screen max-w-6xl items-center px-4 py-10">
-        <div className="grid w-full gap-6 lg:grid-cols-[1fr_520px]">
-          <section className="rounded-[32px] border border-white/10 bg-[radial-gradient(circle_at_top,_rgba(59,130,246,0.15),_transparent_28%)] p-8">
+      <div className="mx-auto flex min-h-screen max-w-6xl items-center px-3 py-5 sm:px-4 sm:py-10">
+        <div className="grid min-w-0 w-full gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,520px)] lg:gap-6">
+          <section className="min-w-0 rounded-[24px] border border-white/10 bg-[radial-gradient(circle_at_top,_rgba(59,130,246,0.15),_transparent_28%)] p-4 [overflow-wrap:anywhere] sm:p-8">
             <p className="text-[12px] font-bold italic tracking-widest text-white/78">CYPRIAN</p>
-            <div className="mt-6 inline-flex rounded-full border border-blue-300/25 bg-blue-500/10 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-blue-100">
-              {form.landing.badge}
-            </div>
+            {form.landing.badge !== defaults.badge && <p className="mt-4 text-sm text-blue-100">{form.landing.badge}</p>}
             <h1 className="mt-5 max-w-xl text-4xl font-semibold tracking-tight text-white md:text-5xl">
               {form.landing.heroTitle || form.companyName}
             </h1>
             <p className="mt-4 max-w-2xl text-base leading-7 text-white/64">
-              {form.landing.heroDescription || form.description || "Preencha o formulario para entrar direto no funil comercial da operacao."}
+              {form.landing.heroDescription || form.description || "Preencha o formulário para receber um retorno."}
             </p>
-            <div className="mt-8 grid gap-3 md:grid-cols-3">
-              {form.landing.metrics.map((metric) => (
+            <a href="#formulario" className="mt-4 inline-flex min-h-11 items-center rounded-xl border border-white/30 px-4 text-sm font-semibold text-white lg:hidden">
+              Ir ao formulário
+            </a>
+            {metrics.length > 0 && <div className="mt-8 grid gap-3 md:grid-cols-3">
+              {metrics.map((metric) => (
                 <PublicInfo key={`${metric.label}_${metric.value}`} title={metric.label} value={metric.value} />
               ))}
-            </div>
+            </div>}
             {form.landing.highlights.length ? (
               <div className="mt-8 grid gap-3 md:grid-cols-2">
                 {form.landing.highlights.map((highlight) => (
@@ -91,25 +96,25 @@ export default async function PublicFormPage({ params }: Props) {
             {form.niche ? (
               <p className="mt-6 text-sm uppercase tracking-[0.14em] text-white/42">{form.niche}</p>
             ) : null}
-            <p className="mt-6 text-sm text-white/48">{form.landing.ctaNote}</p>
+            {form.landing.ctaNote !== defaults.ctaNote && <p className="mt-6 text-sm text-white/65">{form.landing.ctaNote}</p>}
             {form.landing.faq.length ? (
               <div className="mt-8 space-y-3">
-                <p className="text-[11px] uppercase tracking-[0.16em] text-white/42">FAQ rapido</p>
+                <h2 className="text-sm font-semibold text-white">Perguntas frequentes</h2>
                 {form.landing.faq.slice(0, 3).map((item) => (
-                  <div key={item.question} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-                    <p className="text-sm font-semibold text-white">{item.question}</p>
-                    <p className="mt-2 text-sm leading-6 text-white/62">{item.answer}</p>
-                  </div>
+                  <details key={item.question} className="rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-1">
+                    <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-white">{item.question}</summary>
+                    <p className="pb-3 text-sm leading-6 text-white/72">{item.answer}</p>
+                  </details>
                 ))}
               </div>
             ) : null}
           </section>
 
-          <section className="rounded-[32px] border border-white/10 bg-[#101010] p-6 shadow-[0_24px_80px_rgba(0,0,0,0.45)]">
-            <div className="mb-6 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-              <p className="text-[11px] uppercase tracking-[0.16em] text-white/42">{form.landing.formCardTitle}</p>
-              <p className="mt-2 text-sm leading-6 text-white/62">{form.landing.formCardDescription}</p>
-            </div>
+          <section id="formulario" tabIndex={-1} className="min-w-0 scroll-mt-4 rounded-[24px] border border-white/10 bg-[#101010] p-4 [overflow-wrap:anywhere] shadow-[0_24px_80px_rgba(0,0,0,0.45)] sm:p-6">
+            {(customCardTitle || customCardDescription) && <div className="mb-4">
+              {customCardTitle && <p className="text-sm font-semibold text-white">{form.landing.formCardTitle}</p>}
+              {customCardDescription && <p className="mt-1 text-sm leading-6 text-white/72">{form.landing.formCardDescription}</p>}
+            </div>}
             <PublicCaptureForm
               formId={form.id}
               title={form.title}

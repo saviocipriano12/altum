@@ -20,7 +20,7 @@ async function getForm(formId: string) {
     description: String(data.description || ""),
     successMessage: String(data.successMessage || "Lead recebido com sucesso."),
     submitLabel: String(data.submitLabel || "Enviar"),
-    widgetGreeting: String(data.widgetGreeting || "Digite sua mensagem para iniciar o atendimento."),
+    widgetGreeting: String(data.widgetGreeting || ""),
     requirePhone: Boolean(data.requirePhone),
     requireEmail: Boolean(data.requireEmail),
     collectCompany: data.collectCompany !== false,
@@ -36,8 +36,8 @@ export default async function EmbeddedFormPage({ params }: Props) {
   if (!form) notFound();
 
   return (
-    <main className="min-h-screen bg-transparent p-0 text-white">
-      <div className="rounded-[28px] border border-white/10 bg-[#101010] p-5 shadow-[0_24px_80px_rgba(0,0,0,0.45)]">
+    <main className="min-h-screen min-w-0 bg-transparent p-0 text-white">
+      <div className="min-w-0 rounded-[20px] border border-white/10 bg-[#101010] p-3 [overflow-wrap:anywhere] sm:p-5">
         <PublicCaptureForm
           formId={form.id}
           title={form.title}

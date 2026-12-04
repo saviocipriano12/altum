@@ -72,6 +72,19 @@ const nextConfig = {
       ? "'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://connect.facebook.net https://cdn.jsdelivr.net https://apis.google.com https://accounts.google.com"
       : "'self' 'unsafe-inline' https://www.googletagmanager.com https://connect.facebook.net https://cdn.jsdelivr.net https://apis.google.com https://accounts.google.com";
 
+    const contentSecurityPolicy = (frameAncestors: string) =>
+      "default-src 'self'; " +
+      `script-src ${scriptSrc}; ` +
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+      "img-src 'self' data: blob: https://images.unsplash.com https://www.facebook.com https://*.facebook.com https://*.fbcdn.net https://*.cdninstagram.com https://lookaside.fbsbx.com https://platform-lookaside.fbsbx.com https://www.google.com https://*.googleusercontent.com https://firebasestorage.googleapis.com https://storage.googleapis.com https://grainy-gradients.vercel.app; " +
+      "media-src 'self' data: blob: https://*.fbcdn.net https://*.cdninstagram.com https://firebasestorage.googleapis.com https://storage.googleapis.com; " +
+      "font-src 'self' https://fonts.gstatic.com data:; " +
+      "connect-src 'self' https://graph.facebook.com https://www.google-analytics.com https://*.google-analytics.com https://www.googleapis.com https://*.googleapis.com https://accounts.google.com https://googleads.googleapis.com https://api.openai.com https://*.firebaseio.com https://*.firebasedatabase.app https://*.firebaseapp.com https://typebot.io https://*.typebot.io" + qaConnect + "; " +
+      "frame-src 'self' https://meet.jit.si https://*.firebaseapp.com https://*.google.com https://accounts.google.com https://typebot.io https://*.typebot.io; " +
+      `frame-ancestors ${frameAncestors}; ` +
+      "base-uri 'self'; " +
+      "form-action 'self'";
+
     return [
       {
         source: "/covers/:path*",
@@ -101,7 +114,7 @@ const nextConfig = {
       {
         source: "/(.*)",
         headers: [
-          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: contentSecurityPolicy("'none'") },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-DNS-Prefetch-Control", value: "on" },
           { key: "Origin-Agent-Cluster", value: "?1" },
@@ -115,23 +128,17 @@ const nextConfig = {
             key: "Strict-Transport-Security",
             value: "max-age=31536000; includeSubDomains; preload",
           },
-          {
-            key: "Content-Security-Policy",
-            value:
-              "default-src 'self'; " +
-              `script-src ${scriptSrc}; ` +
-              "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-              "img-src 'self' data: blob: https://images.unsplash.com https://www.facebook.com https://*.facebook.com https://*.fbcdn.net https://*.cdninstagram.com https://lookaside.fbsbx.com https://platform-lookaside.fbsbx.com https://www.google.com https://*.googleusercontent.com https://firebasestorage.googleapis.com https://storage.googleapis.com https://grainy-gradients.vercel.app; " +
-              "media-src 'self' data: blob: https://*.fbcdn.net https://*.cdninstagram.com https://firebasestorage.googleapis.com https://storage.googleapis.com; " +
-              "font-src 'self' https://fonts.gstatic.com data:; " +
-              "connect-src 'self' https://graph.facebook.com https://www.google-analytics.com https://*.google-analytics.com https://www.googleapis.com https://*.googleapis.com https://accounts.google.com https://googleads.googleapis.com https://api.openai.com https://*.firebaseio.com https://*.firebasedatabase.app https://*.firebaseapp.com https://typebot.io https://*.typebot.io" + qaConnect + "; " +
-              "frame-src 'self' https://meet.jit.si https://*.firebaseapp.com https://*.google.com https://accounts.google.com https://typebot.io https://*.typebot.io; " +
-              "frame-ancestors 'none'; " +
-              "base-uri 'self'; " +
-              "form-action 'self'",
-          },
         ],
       },
+      {
+        // Public embeds are the only pages designed to run on customer sites.
+        source: "/((?!(?:embed|widget)/f/[^/]+/?$).*)",
+        headers: [{ key: "X-Frame-Options", value: "DENY" }],
+      },
+      ...["/embed/f/:formId", "/widget/f/:formId"].map((source) => ({
+        source,
+        headers: [{ key: "Content-Security-Policy", value: contentSecurityPolicy("https: http:") }],
+      })),
     ];
   },
   images: {

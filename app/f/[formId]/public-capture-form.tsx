@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Loader2, Send, ShieldCheck } from "lucide-react";
 import {
@@ -8,6 +8,8 @@ import {
   isCaptureFieldVisible,
   type CaptureFieldDefinition,
 } from "@/lib/capture-form";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import { CaptureField, DynamicField, ReturnToSite } from "@/components/public-capture-fields";
 
 type Props = {
   formId: string;
@@ -37,9 +39,8 @@ export default function PublicCaptureForm({
   fields = [],
 }: Props) {
   const searchParams = useSearchParams();
-  const [sending, setSending] = useState(false);
+  const [status, setStatus] = useState<"editing" | "sending" | "sent" | "unconfirmed" | "closed">("editing");
   const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState(false);
   const [form, setForm] = useState({
     nome: "",
     email: "",
@@ -49,6 +50,11 @@ export default function PublicCaptureForm({
   });
   const [customFields, setCustomFields] = useState<Record<string, string | number | boolean>>({});
   const [currentStep, setCurrentStep] = useState(1);
+  const request = useRef<AbortController | null>(null);
+  const formElement = useRef<HTMLFormElement>(null);
+  const stepHeading = useRef<HTMLParagraphElement>(null);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const previousStep = useRef(1);
 
   const utm = useMemo(
     () => ({
@@ -68,268 +74,160 @@ export default function PublicCaptureForm({
     () => fields.filter((field) => isCaptureFieldVisible(field, customFields)),
     [customFields, fields]
   );
-  const steps = useMemo(() => {
-    const groups = groupCaptureFieldsByStep(visibleFields);
-    return groups.length > 0 ? groups : [];
-  }, [visibleFields]);
+  const steps = useMemo(() => groupCaptureFieldsByStep(visibleFields), [visibleFields]);
   const totalSteps = Math.max(1, steps.length + 1);
-  const currentCustomStep = steps.find((item) => item.step === currentStep - 1);
+  const step = Math.min(currentStep, totalSteps);
+  const currentCustomStep = steps[step - 2];
 
-  function isBaseStepValid() {
-    return Boolean(
-      form.nome.trim() &&
-        (!requireEmail || form.email.trim()) &&
-        (!requirePhone || form.telefone.trim())
-    );
-  }
+  useEffect(() => () => request.current?.abort(), [formId]);
 
-  function isCurrentStepValid() {
-    if (currentStep === 1) return isBaseStepValid();
-    if (!currentCustomStep) return true;
-    return currentCustomStep.items.every((field) => {
-      if (!field.required) return true;
-      const value = customFields[field.id];
-      if (typeof value === "boolean") return value === true;
-      return String(value ?? "").trim().length > 0;
-    });
-  }
+  useEffect(() => {
+    if (previousStep.current !== step) stepHeading.current?.focus();
+    previousStep.current = step;
+  }, [step]);
 
-  async function handleSubmit(event: FormEvent) {
+  useEffect(() => {
+    if (status === "sent" || status === "closed") resultHeading.current?.focus();
+  }, [status]);
+
+  function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    setSending(true);
+    if (request.current || status !== "editing") return;
+    const missing = step === 1
+      ? [["nome", "Nome", form.nome, true], ["email", "E-mail", form.email, requireEmail], ["telefone", "Telefone", form.telefone, requirePhone]]
+        .find(([, , value, required]) => required && !String(value).trim())
+      : currentCustomStep?.items.filter(field => field.required).map(field => [field.id, field.label, customFields[field.id]])
+        .find(([, , value]) => typeof value === "boolean" ? !value : !String(value ?? "").trim());
+    if (missing) {
+      setError(`Preencha ${missing[1]} para continuar.`);
+      const field = Array.from(formElement.current?.querySelectorAll<HTMLElement>("[data-capture-field]") ?? [])
+        .find(element => element.dataset.captureField === missing[0]);
+      field?.focus();
+      return;
+    }
+    if (step < totalSteps) {
+      setError(null);
+      setCurrentStep(step + 1);
+      return;
+    }
+    void send();
+  }
+
+  async function send() {
+    if (request.current || status !== "editing") return;
+    if (!formElement.current?.reportValidity()) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setStatus("sending");
     setError(null);
 
     try {
-      const res = await fetch(`/api/public/forms/${formId}/submit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          customFields,
-          ...utm,
-        }),
-      });
-
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao enviar formulario.");
+      const values = Object.fromEntries(visibleFields.map(field => [field.id, customFields[field.id]]));
+      const { response, payload } = await fetchInboxJson<{ ok?: boolean; error?: string }>(signal =>
+        fetch(`/api/public/forms/${encodeURIComponent(formId)}/submit`, {
+          method: "POST", signal: AbortSignal.any([signal, controller.signal]),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...form, customFields: values, ...utm }),
+        }));
+      if (controller.signal.aborted) return;
+      if (response.status === 404 || response.status === 403) {
+        setStatus("closed");
         return;
       }
-
-      setSent(true);
+      if (response.status >= 400 && response.status < 500) {
+        setStatus("editing");
+        setError(payload.error || "Revise os dados antes de enviar.");
+        return;
+      }
+      if (!response.ok || !payload.ok) throw new Error();
+      setStatus("sent");
       setForm({ nome: "", email: "", telefone: "", empresa: "", mensagem: "" });
       setCustomFields({});
-      setCurrentStep(1);
     } catch {
-      setError("Falha ao enviar formulario.");
+      if (!controller.signal.aborted) setStatus("unconfirmed");
     } finally {
-      setSending(false);
+      request.current = null;
     }
   }
 
-  if (sent) {
+  if (status === "sent" || status === "closed") {
     return (
-      <div className="flex min-h-[520px] flex-col items-center justify-center text-center">
+      <div className="flex min-h-48 flex-col items-center justify-center py-6 text-center">
         <div className="inline-flex rounded-full border border-emerald-300/25 bg-emerald-500/10 p-3 text-emerald-100">
           <ShieldCheck className="h-6 w-6" />
         </div>
-        <h2 className="mt-5 text-2xl font-semibold text-white">Recebemos seu contato</h2>
-        <p className="mt-3 max-w-md text-sm leading-6 text-white/62">{successMessage}</p>
+        <h2 ref={resultHeading} tabIndex={-1} className="mt-4 text-2xl font-semibold text-white">
+          {status === "sent" ? "Recebemos seu contato" : "Formulário indisponível"}
+        </h2>
+        <p className="mt-3 max-w-md text-sm leading-6 text-white/62">
+          {status === "sent" ? successMessage : "O formulário parou de receber envios enquanto estava aberto."}
+        </p>
+        <ReturnToSite referrer={utm.referrer} />
       </div>
     );
   }
 
   return (
     <div>
-      <p className="text-[12px] uppercase tracking-[0.16em] text-white/42">Formulario publico</p>
       <h2 className="mt-3 text-2xl font-semibold tracking-tight text-white">{title}</h2>
       <p className="mt-2 text-sm leading-6 text-white/58">
-        {description || "Preencha os dados abaixo para entrar no fluxo comercial desta operacao."}
+        {description || "Preencha seus dados para receber um retorno."}
       </p>
       {widgetGreeting ? <p className="mt-2 text-xs text-white/42">{widgetGreeting}</p> : null}
 
-      <form onSubmit={handleSubmit} className="mt-6 space-y-3">
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-3 py-3 text-xs text-white/58">
-          <span>Etapa {currentStep} de {totalSteps}</span>
-          <span>{currentStep === 1 ? "Dados principais" : "Qualificacao"}</span>
-        </div>
-
-        {currentStep === 1 ? (
-          <>
-            <Field label="Nome" value={form.nome} onChange={(value) => setForm((current) => ({ ...current, nome: value }))} placeholder="Seu nome" required />
-            <Field label="Telefone" value={form.telefone} onChange={(value) => setForm((current) => ({ ...current, telefone: value }))} placeholder="+55 11 99999-9999" required={Boolean(requirePhone)} />
-            <Field label="Email" type="email" value={form.email} onChange={(value) => setForm((current) => ({ ...current, email: value }))} placeholder="voce@empresa.com" required={Boolean(requireEmail)} />
-            {collectCompany !== false ? (
-              <Field label="Empresa" value={form.empresa} onChange={(value) => setForm((current) => ({ ...current, empresa: value }))} placeholder="Nome da empresa" />
-            ) : null}
-            {collectMessage !== false ? (
-              <label className="block space-y-1">
-                <span className="text-xs uppercase tracking-[0.14em] text-white/55">Mensagem</span>
-                <textarea
-                  value={form.mensagem}
-                  onChange={(event) => setForm((current) => ({ ...current, mensagem: event.target.value }))}
-                  placeholder="Conte um pouco do seu momento, objetivo ou demanda."
-                  className="min-h-[120px] w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
-                />
-              </label>
-            ) : null}
-          </>
-        ) : (
-          currentCustomStep?.items.map((field) => (
-            <DynamicField
-              key={field.id}
-              field={field}
-              value={customFields[field.id]}
-              onChange={(value) => setCustomFields((current) => ({ ...current, [field.id]: value }))}
-            />
-          ))
-        )}
-
-        <div className="flex flex-wrap gap-2">
-          {currentStep > 1 ? (
-            <button
-              type="button"
-              onClick={() => setCurrentStep((current) => Math.max(1, current - 1))}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl border border-white/12 bg-white/[0.04] px-4 py-3 text-sm font-semibold text-white/82 transition hover:bg-white/[0.08]"
-            >
-              Voltar
-            </button>
-          ) : null}
-
-          {currentStep < totalSteps ? (
-            <button
-              type="button"
-              onClick={() => setCurrentStep((current) => Math.min(totalSteps, current + 1))}
-              disabled={!isCurrentStepValid()}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:opacity-60"
-            >
-              Proxima etapa
-            </button>
+      <form ref={formElement} onSubmit={handleSubmit} className="mt-4 space-y-3">
+        {totalSteps > 1 ? <p ref={stepHeading} tabIndex={-1} className="text-sm font-medium text-white/72">
+          Etapa {step} de {totalSteps} · {step === 1 ? "Seus dados" : "Sobre o contato"}
+        </p> : null}
+        <fieldset disabled={status === "sending" || status === "unconfirmed"} className="min-w-0 space-y-3">
+          {step === 1 ? (
+            <>
+              <CaptureField label="Nome" fieldKey="nome" autoComplete="name" value={form.nome} onChange={(value) => setForm((current) => ({ ...current, nome: value }))} placeholder="Seu nome" required />
+              <CaptureField label="Telefone" fieldKey="telefone" autoComplete="tel" type="tel" value={form.telefone} onChange={(value) => setForm((current) => ({ ...current, telefone: value }))} placeholder="+55 11 99999-9999" required={Boolean(requirePhone)} />
+              <CaptureField label="E-mail" fieldKey="email" autoComplete="email" type="email" value={form.email} onChange={(value) => setForm((current) => ({ ...current, email: value }))} placeholder="voce@empresa.com" required={Boolean(requireEmail)} />
+              {collectCompany !== false ? (
+                <CaptureField label="Empresa" autoComplete="organization" value={form.empresa} onChange={(value) => setForm((current) => ({ ...current, empresa: value }))} placeholder="Nome da empresa" />
+              ) : null}
+              {collectMessage !== false ? (
+                <label className="block space-y-1">
+                  <span className="text-xs uppercase tracking-[0.14em] text-white/55">Mensagem</span>
+                  <textarea
+                    value={form.mensagem}
+                    onChange={(event) => setForm((current) => ({ ...current, mensagem: event.target.value }))}
+                    placeholder="Conte um pouco do seu momento, objetivo ou demanda."
+                    className="min-h-[120px] w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
+                  />
+                </label>
+              ) : null}
+            </>
           ) : (
-            <button
-              type="submit"
-              disabled={sending || !isCurrentStepValid()}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:opacity-60"
-            >
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {submitLabel || "Enviar"}
-            </button>
+            currentCustomStep?.items.map((field) => (
+              <DynamicField
+                key={field.id}
+                field={field}
+                value={customFields[field.id]}
+                onChange={(value) => setCustomFields((current) => ({ ...current, [field.id]: value }))}
+              />
+            ))
           )}
-        </div>
+        </fieldset>
+        {error ? <p role="alert" className="rounded-xl border border-rose-300/25 bg-rose-500/10 p-3 text-sm text-rose-100">{error}</p> : null}
+        {status === "unconfirmed" ? <div className="space-y-2 rounded-xl border border-white/15 p-3 text-sm">
+          <p role="status">O envio ficou sem confirmação. Seus dados continuam aqui. Aguarde o retorno ou use outro canal de atendimento do site.</p>
+          <ReturnToSite referrer={utm.referrer} />
+        </div> : <div className="flex flex-wrap gap-2">
+          {step > 1 ? <button type="button" disabled={status === "sending"}
+            onClick={() => { setError(null); setCurrentStep(step - 1); }}
+            className="inline-flex min-h-11 flex-1 items-center justify-center rounded-2xl border border-white/12 px-4 text-sm font-semibold text-white/82">
+            Voltar
+          </button> : null}
+          <button type="submit" disabled={status === "sending"}
+            className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60">
+            {status === "sending" ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : step === totalSteps ? <Send aria-hidden="true" className="h-4 w-4" /> : null}
+            {status === "sending" ? "Enviando…" : step < totalSteps ? "Próxima etapa" : submitLabel || "Enviar"}
+          </button>
+        </div>}
       </form>
-
-      {error ? (
-        <div className="mt-4 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
-          {error}
-        </div>
-      ) : null}
     </div>
-  );
-}
-
-function DynamicField({
-  field,
-  value,
-  onChange,
-}: {
-  field: CaptureFieldDefinition;
-  value: string | number | boolean | undefined;
-  onChange: (value: string | number | boolean) => void;
-}) {
-  const commonLabel = (
-    <span className="text-xs uppercase tracking-[0.14em] text-white/55">
-      {field.label}
-      {field.required ? " *" : ""}
-    </span>
-  );
-
-  if (field.type === "textarea") {
-    return (
-      <label className="block space-y-1">
-        {commonLabel}
-        <textarea
-          value={String(value ?? "")}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={field.placeholder}
-          className="min-h-[120px] w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
-        />
-        {field.helperText ? <p className="text-xs text-white/42">{field.helperText}</p> : null}
-      </label>
-    );
-  }
-
-  if (field.type === "select") {
-    return (
-      <label className="block space-y-1">
-        {commonLabel}
-        <select
-          value={String(value ?? "")}
-          onChange={(event) => onChange(event.target.value)}
-          className="w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none"
-        >
-          <option value="">Selecione</option>
-          {(field.options || []).map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-        {field.helperText ? <p className="text-xs text-white/42">{field.helperText}</p> : null}
-      </label>
-    );
-  }
-
-  if (field.type === "checkbox") {
-    return (
-      <button
-        type="button"
-        onClick={() => onChange(!(value === true))}
-        className={`rounded-2xl border p-4 text-left transition ${
-          value === true ? "border-blue-300/30 bg-blue-400/[0.08]" : "border-white/10 bg-white/[0.03]"
-        }`}
-      >
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold text-white">{field.label}</p>
-            {field.helperText ? <p className="mt-2 text-xs leading-5 text-white/56">{field.helperText}</p> : null}
-          </div>
-          <ShieldCheck className={`h-4 w-4 ${value === true ? "text-emerald-200" : "text-white/30"}`} />
-        </div>
-      </button>
-    );
-  }
-
-  return (
-    <Field
-      label={field.label}
-      value={String(value ?? "")}
-      onChange={(nextValue) => onChange(field.type === "number" ? Number(nextValue || 0) : nextValue)}
-      placeholder={field.placeholder}
-      type={field.type === "date" ? "date" : field.type === "number" ? "number" : "text"}
-      required={field.required}
-    />
-  );
-}
-
-function Field(props: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  required?: boolean;
-  type?: string;
-}) {
-  return (
-    <label className="block space-y-1">
-      <span className="text-xs uppercase tracking-[0.14em] text-white/55">{props.label}</span>
-      <input
-        type={props.type || "text"}
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
-        placeholder={props.placeholder}
-        required={props.required}
-        className="w-full rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
-      />
-    </label>
   );
 }
