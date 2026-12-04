@@ -13,10 +13,12 @@ type CustomerProfileDrawerProps = {
   status?: string;
   statusTone?: CrmTone;
   headerActions?: ReactNode;
+  headerSummary?: ReactNode;
   tabs?: ReactNode;
   meta?: ReactNode;
   footer?: ReactNode;
   width?: "md" | "lg";
+  scrollKey?: string;
   children: ReactNode;
 };
 
@@ -29,19 +31,26 @@ export function CustomerProfileDrawer({
   status,
   statusTone = "blue",
   headerActions,
+  headerSummary,
   tabs,
   meta,
   footer,
   width = "lg",
+  scrollKey,
   children,
 }: CustomerProfileDrawerProps) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    if (open && scrollKey) contentRef.current?.scrollTo({ top: 0 });
+  }, [open, scrollKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -59,9 +68,9 @@ export function CustomerProfileDrawer({
 
       const focusable = Array.from(
         drawerRef.current?.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
         ) || []
-      );
+      ).filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0);
       if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
@@ -94,8 +103,9 @@ export function CustomerProfileDrawer({
       <button
         type="button"
         onClick={onClose}
+        tabIndex={-1}
+        aria-hidden="true"
         className="client-drawer-backdrop absolute inset-0 bg-slate-950/35 backdrop-blur-[2px]"
-        aria-label="Fechar ficha"
       />
 
       <aside
@@ -121,17 +131,18 @@ export function CustomerProfileDrawer({
               ref={closeButtonRef}
               type="button"
               onClick={onClose}
-              className="inline-flex h-8 w-8 max-sm:h-10 max-sm:w-10 shrink-0 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-card-text)]"
+              className="inline-flex h-9 w-9 max-sm:h-11 max-sm:w-11 shrink-0 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-card-text)]"
               aria-label="Fechar painel"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
+          {headerSummary ? <div className="mt-3">{headerSummary}</div> : null}
           {tabs ? <div className="mt-3">{tabs}</div> : null}
         </header>
 
-        <div className="client-scrollbar min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+        <div ref={contentRef} className="client-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">
           {meta ? <div className="mb-3.5">{meta}</div> : null}
           {children}
         </div>

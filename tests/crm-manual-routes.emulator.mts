@@ -7,7 +7,7 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBL
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
 const { POST: moveStage } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/stage/route.ts");
-const { PATCH: editLead } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/route.ts");
+const { GET: readLead, PATCH: editLead } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/route.ts");
 const tenantId = `qa_crm_route_${Date.now()}_${randomUUID().slice(0, 8)}`, otherTenantId = `${tenantId}_other`, uid = `${tenantId}_agent`;
 const originalFetch = globalThis.fetch;
 let token: string;
@@ -98,6 +98,31 @@ test("a move confirmed against a previous stage returns the current stage withou
   const afterMove = await ref.get();
   assert.ok(afterMove.updateTime!.isEqual(beforeMove.updateTime!));
   assert.equal((await ref.collection("events").get()).size, 0);
+});
+
+test("editing a previous profile revision preserves the newer edit without writing an event", async () => {
+  const input = await fixture("stale_profile", uid);
+  const ref = adminDb.collection("leads").doc(input.leadId);
+  const read = () => readLead(new Request("http://127.0.0.1/qa-crm?view=edit", { headers: { authorization: `Bearer ${token}` } }), input);
+  const original = await read();
+  assert.equal(original.status, 200);
+  const oldRevision = (await original.json()).editRevision;
+  assert.equal(typeof oldRevision, "string");
+
+  await ref.update({ empresa: "Empresa atual", notes: "Observação da outra edição" });
+  const latest = await ref.get();
+  const denied = await editLead(request({ empresa: "Empresa anterior", expectedRevision: oldRevision }, "PATCH"), input);
+  assert.equal(denied.status, 409);
+  assert.equal((await denied.json()).code, "lead_update_conflict");
+  assert.ok((await ref.get()).updateTime!.isEqual(latest.updateTime!));
+  assert.equal((await ref.collection("events").get()).size, 0);
+
+  const freshRevision = (await (await read()).json()).editRevision;
+  const saved = await editLead(request({ empresa: "Empresa revisada", expectedRevision: freshRevision }, "PATCH"), input);
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const savedLead = (await ref.get()).data()!;
+  assert.equal(savedLead.empresa, "Empresa revisada");
+  assert.equal(savedLead.notes, "Observação da outra edição");
 });
 
 test("authenticated own-lead stage and profile routes persist human ownership and ignore forged ownership metadata", async () => {

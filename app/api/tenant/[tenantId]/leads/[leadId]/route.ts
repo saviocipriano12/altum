@@ -56,6 +56,7 @@ type RelatedChatItem = Record<string, unknown> & {
 };
 
 type Body = {
+  expectedRevision?: string;
   nome?: string;
   email?: string;
   telefone?: string;
@@ -141,6 +142,10 @@ async function getLeadRef(tenantId: string, leadId: string) {
   }
 
   return { leadRef, lead, version: leadSnap.updateTime!, generation: commercialCrmGeneration(leadSnap) };
+}
+
+function leadRevision(version: { seconds: number; nanoseconds: number }) {
+  return `${version.seconds}:${version.nanoseconds}`;
 }
 
 async function listNotes(tenantId: string, leadId: string) {
@@ -347,12 +352,21 @@ export async function GET(
     await assertTenantModule(tenantId, "crm");
     assertTenantRole(membership, "client_viewer");
 
-    const { lead, generation } = await getLeadRef(tenantId, leadId);
+    const { lead, generation, version } = await getLeadRef(tenantId, leadId);
     assertAssignedCommercialRecordAccess(membership, user.uid, lead);
-    if (new URL(req.url).searchParams.get("view") === "compact") {
+    const view = new URL(req.url).searchParams.get("view");
+    if (view === "compact") {
       return NextResponse.json({ ok: true, tenantId, lead: {
         id: leadId, nome: lead.nome, empresa: lead.empresa, owner: lead.owner, ownerId: lead.ownerId,
         stage: lead.stage, pipelineStage: lead.pipelineStage,
+      } });
+    }
+    if (view === "edit") {
+      assertTenantCapability(membership, "edit_leads");
+      return NextResponse.json({ ok: true, editRevision: leadRevision(version), lead: {
+        id: leadId, nome: lead.nome, empresa: lead.empresa, email: lead.email, telefone: lead.telefone,
+        origem: lead.origem, channel: lead.channel, priority: lead.priority, heat: lead.heat,
+        potentialValue: commercialPotentialValue(lead), notes: lead.notes,
       } });
     }
     const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields] = await Promise.all([
@@ -433,6 +447,9 @@ export async function PATCH(
     const { lead, version } = await getLeadRef(tenantId, leadId);
     assertAssignedCommercialRecordAccess(membership, user.uid, lead);
     const body = (await req.json()) as Body;
+    if (body.expectedRevision !== undefined && body.expectedRevision !== leadRevision(version)) {
+      return NextResponse.json({ error: "A ficha mudou durante o salvamento. Confira as alterações e tente novamente.", code: "lead_update_conflict" }, { status: 409 });
+    }
     const previousStage = normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado");
 
     const patch: Record<string, unknown> = {

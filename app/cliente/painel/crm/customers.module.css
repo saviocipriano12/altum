@@ -211,6 +211,51 @@
 .workspace :is(button, a, summary, select, input):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
 .rowLink:focus-visible { outline-offset: -3px !important; }
 
+.profilePanel { min-width: 0; box-shadow: none; }
+.profileHeader { display: grid; gap: .7rem; border-bottom: 1px solid var(--cliente-border); padding: .9rem; }
+.profileOverview { display: grid; gap: .65rem; }
+.profileMeta { display: flex; flex-wrap: wrap; gap: .3rem .7rem; color: var(--cliente-card-text-muted); font-size: .78rem; }
+.profileMeta span:first-child { color: var(--cliente-card-text); font-weight: 590; }
+.profileMeta span { overflow-wrap: anywhere; }
+.profileNext { display: grid; gap: .16rem; border-inline-start: 2px solid var(--cliente-primary); padding-inline-start: .6rem; }
+.profileNext p, .profileNext span { color: var(--cliente-card-text-muted); font-size: .75rem; }
+.profileNext strong { display: -webkit-box; overflow: hidden; color: var(--cliente-card-text); font-size: .88rem; font-weight: 625; line-height: 1.35; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.profileTabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .2rem; border: 1px solid var(--cliente-border); border-radius: .55rem; padding: .18rem; background: var(--cliente-surface-muted); }
+.profileTabs button { min-height: 2.3rem; border-radius: .4rem; color: var(--cliente-card-text-muted); font-size: .81rem; }
+.profileTabs button[aria-pressed="true"] { background: var(--cliente-card); color: var(--cliente-card-text); font-weight: 620; box-shadow: var(--cliente-shadow-soft); }
+.desktopProfileScroll { max-height: min(39rem, max(12rem, calc(100dvh - 19.5rem))); overflow-y: auto; overscroll-behavior: contain; padding: .9rem; }
+.profileContent, .profileContent > section { display: grid; min-width: 0; gap: .85rem; }
+.profileContent > section[hidden] { display: none; }
+.profileActions, .profileHeadingLine { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.profileHeadingLine { justify-content: space-between; }
+.profileHeader .profileHeadingLine { flex-wrap: nowrap; }
+.profileHeadingLine > :first-child { min-width: 0; }
+.profileTitle { color: var(--cliente-card-text); font-size: .95rem; font-weight: 630; }
+.profileMuted { color: var(--cliente-card-text-muted); font-size: .82rem; }
+.profileFeedback { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem; background: var(--cliente-warning-soft); border-radius: .5rem; padding: .6rem; font-size: .82rem; overflow-wrap: anywhere; }
+.profileDisclosure { min-width: 0; border: 1px solid var(--cliente-border); border-radius: .55rem; padding: 0 .65rem; background: var(--cliente-card); }
+.profileDisclosure[open] { padding-bottom: .65rem; }
+.profileDisclosure summary { padding-block: .68rem; cursor: pointer; font-size: .83rem; font-weight: 590; }
+.profileDataGroup { display: grid; gap: .65rem; min-width: 0; border-bottom: 1px solid var(--cliente-border); padding-bottom: .8rem; }
+.profileDataGroup dl { display: grid; gap: .48rem; font-size: .82rem; }
+.profileDataGroup dl > div { display: grid; grid-template-columns: minmax(5.8rem, 1fr) minmax(0, 1.7fr); gap: .45rem; }
+.profileDataGroup dt { color: var(--cliente-card-text-muted); }
+.profileDataGroup dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+.profileNote { display: grid; gap: .4rem; justify-items: start; }
+.profileNote label { font-size: .82rem; font-weight: 550; }
+.profileNote textarea { width: 100%; }
+.profileInput { display: grid; min-width: 0; gap: .35rem; font-size: .8rem; font-weight: 550; }
+.profileInput :is(input, select, textarea) { min-width: 0; width: 100%; }
+.historyDate { margin-bottom: .25rem; color: var(--cliente-card-text-muted); font-size: .75rem; font-weight: 600; }
+.historyList li { border-inline-start: 1px solid var(--cliente-border); padding: .5rem .6rem; font-size: .82rem; }
+.historyEntryTitle { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .55rem; }
+.historyEntryTitle time, .historyList li p { color: var(--cliente-card-text-muted); }
+.historyList li p { margin-top: .3rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+@media (max-width: 767px) {
+  .profileTabs button { min-height: 2.75rem; }
+}
+
 @container (min-width: 46rem) {
   .workflowBar { grid-template-columns: minmax(0, 1fr) minmax(12rem, 21rem) auto auto; }
   .coverage { grid-column: 1; grid-row: 1; justify-content: flex-start; }

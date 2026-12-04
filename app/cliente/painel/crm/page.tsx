@@ -18,7 +18,6 @@ import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/cli
 import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -70,10 +69,18 @@ import {
 import { getPipelineStageLabel as resolvePipelineStageLabel, normalizePipelineStageId, type PipelineStageDefinition } from "@/lib/pipeline";
 import { CrmStageEditor } from "./crm-stage-editor";
 import { crmPipelineStageOptions } from "@/lib/crm-pipeline-view";
+import { RelationshipHistory } from "./relationship-history";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
 import { deriveEcommerceOrderJourney, type EcommerceOrderJourneyState } from "@/lib/ecommerce-journey";
 import { inferClientAccessProfile } from "@/lib/client-access-profiles";
 import styles from "./customers.module.css";
+
+const profileSections = [
+  { id: "summary", label: "Resumo" },
+  { id: "history", label: "Histórico" },
+  { id: "data", label: "Dados" },
+] as const;
+type ProfileSection = (typeof profileSections)[number]["id"];
 
 const ECOMMERCE_JOURNEY_LABELS: Record<EcommerceOrderJourneyState, string> = {
   order_created: "Aguardando pagamento",
@@ -304,6 +311,7 @@ type LeadItem = Partial<CommercialRecordIdentity> & {
 
 type LeadDetailPayload = {
   lead: LeadItem;
+  editRevision?: string;
   commercialCaseFields?: CommercialCrmFieldGroup[];
   notes?: LeadNote[];
   tasks?: LeadTask[];
@@ -462,17 +470,29 @@ const EMPTY_LEAD_FORM = {
   notes: "",
 };
 
-const heatOptions = ["frio", "morno", "quente"];
-const priorityOptions = ["low", "medium", "high"];
-const wonStageIds = new Set(["ganho", "won", "closed_won"]);
+type LeadForm = typeof EMPTY_LEAD_FORM;
+const leadFieldLabels: Record<keyof LeadForm, string> = {
+  nome: "Nome", email: "E-mail", telefone: "Telefone", empresa: "Empresa", origem: "Origem", channel: "Canal",
+  priority: "Prioridade", heat: "Temperatura", potentialValue: "Valor previsto", notes: "Observações",
+};
 
-function heatTone(value?: string) {
-  const normalized = String(value || "").toLowerCase();
-  if (normalized === "quente") return "red" as const;
-  if (normalized === "morno") return "orange" as const;
-  if (normalized === "frio") return "neutral" as const;
-  return "blue" as const;
+function leadEditValues(lead: LeadItem): LeadForm {
+  return {
+    nome: lead.nome || "",
+    email: lead.email || "",
+    telefone: lead.telefone || "",
+    empresa: lead.empresa || "",
+    origem: lead.origem || "",
+    channel: lead.channel || "",
+    priority: lead.priority || "medium",
+    heat: lead.heat || "morno",
+    potentialValue: typeof lead.potentialValue === "number" ? String(lead.potentialValue) : "",
+    notes: lead.notes || "",
+  };
 }
+
+const heatOptions = ["frio", "morno", "quente"];
+const wonStageIds = new Set(["ganho", "won", "closed_won"]);
 
 function normalizeStage(lead: LeadItem) {
   return normalizePipelineStageId(lead.pipelineStage || lead.stage || "captado");
@@ -742,8 +762,9 @@ export default function ClienteCrmPage() {
   const stageActor = `${tenant?.tenantId ?? ""}:${tenant?.userId ?? ""}`;
   const activeStageActor = useRef(stageActor);
   activeStageActor.current = stageActor;
-  const [nextRegisteredActivity, setNextRegisteredActivity] = useState<CommercialActivity | null>(null);
-  const [savingNote, setSavingNote] = useState(false);
+  const [nextRegisteredActivity, setNextRegisteredActivity] = useState<{ scope: string; activity: CommercialActivity | null } | null>(null);
+  const [savingNoteScope, setSavingNoteScope] = useState<string | null>(null);
+  const noteRequest = useRef<string | null>(null);
   const [savingLead, setSavingLead] = useState(false);
   const [savingQuickFollowUp, setSavingQuickFollowUp] = useState(false);
   const quickFollowUpPending = useRef(false);
@@ -753,9 +774,12 @@ export default function ClienteCrmPage() {
   const [distributingLeads, setDistributingLeads] = useState(false);
   const [sellerOptions, setSellerOptions] = useState<Array<{ id: string; name: string; presence: SellerPresence; lastSeenAt?: unknown }>>([]);
   const [assignmentSellerId, setAssignmentSellerId] = useState("");
-  const [showLeadDrawer, setShowLeadDrawer] = useState(false);
+  const [showLeadProfile, setShowLeadProfile] = useState(Boolean(leadFromQuery));
+  const [profileSection, setProfileSection] = useState<ProfileSection>("summary");
+  const profileTrigger = useRef<HTMLButtonElement | null>(null);
   const [isDesktopCrmViewport, setIsDesktopCrmViewport] = useState(false);
-  const [showDesktopDetails, setShowDesktopDetails] = useState(Boolean(leadFromQuery));
+  const showDesktopDetails = showLeadProfile && isDesktopCrmViewport;
+  const showLeadDrawer = showLeadProfile && !isDesktopCrmViewport;
   const boardRef = useRef<HTMLDivElement>(null);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -766,14 +790,20 @@ export default function ClienteCrmPage() {
   const assignmentRequest = useRef<{signature: string; key: string} | null>(null);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [nextStage, setNextStage] = useState("captado");
-  const [noteText, setNoteText] = useState("");
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
+  const profileNeedsDetail = showLeadProfile || editing || (isDesktopCrmViewport && view === "analytics");
   const [reviewingQualification, setReviewingQualification] = useState(false);
   const [creatingLead, setCreatingLead] = useState(false);
   const [leadForm, setLeadForm] = useState({ ...EMPTY_LEAD_FORM });
+  const editSnapshot = useRef<{ scope: string; values: LeadForm } | null>(null);
+  const editRequest = useRef(false);
+  const [editConflicts, setEditConflicts] = useState<Array<{ field: keyof LeadForm; currentValue: string }>>([]);
   const [newLeadForm, setNewLeadForm] = useState({ ...EMPTY_LEAD_FORM, pipelineStage: "captado" });
   const detailRequests = useRef(new CrmDetailRequests());
   const detailScope = crmDetailScope(tenant?.tenantId, tenant?.userId, selectedLeadId);
+  const noteText = noteDrafts[detailScope] || "";
+  const savingNote = savingNoteScope === detailScope;
   const detail = detailRecord?.requestScope === detailScope ? detailRecord : null;
   const currentDetailScope = useRef(detailScope);
   currentDetailScope.current = detailScope;
@@ -991,15 +1021,9 @@ export default function ClienteCrmPage() {
   }, [canManageAssignments, loadSellerOptions]);
 
   useEffect(() => {
-    if (!leadFromQuery) {
-      setShowLeadDrawer(false);
-      setShowDesktopDetails(false);
-      return;
-    }
-    setSelectedLeadId(leadFromQuery);
-    const showDrawer = window.matchMedia("(max-width: 1279px)").matches;
-    setShowLeadDrawer(showDrawer);
-    setShowDesktopDetails(!showDrawer);
+    setShowLeadProfile(Boolean(leadFromQuery));
+    if (leadFromQuery) setSelectedLeadId(leadFromQuery);
+    setProfileSection("summary");
   }, [leadFromQuery]);
 
   useEffect(() => {
@@ -1011,15 +1035,15 @@ export default function ClienteCrmPage() {
   }, []);
 
   useEffect(() => {
-    if (!selectedLeadId) setShowLeadDrawer(false);
+    if (!selectedLeadId) setShowLeadProfile(false);
   }, [selectedLeadId]);
 
   useEffect(() => {
-    loadDetail(selectedLeadId);
-  }, [loadDetail, selectedLeadId]);
+    if (profileNeedsDetail) void loadDetail(selectedLeadId);
+  }, [loadDetail, profileNeedsDetail, selectedLeadId]);
 
   useEffect(() => {
-    if (!tenant?.tenantId || !selectedLeadId) return;
+    if (!profileNeedsDetail || !tenant?.tenantId || !selectedLeadId) return;
     const scope = detailScope;
     const requests = detailRequests.current;
     const refresh = () => {
@@ -1034,13 +1058,9 @@ export default function ClienteCrmPage() {
       document.removeEventListener("visibilitychange", refresh);
       requests.cancelScope(scope);
     };
-  }, [detailScope, loadDetail, selectedLeadId, tenant?.tenantId]);
+  }, [detailScope, loadDetail, profileNeedsDetail, selectedLeadId, tenant?.tenantId]);
 
   const selectedLead = useMemo(() => detail?.lead?.id === selectedLeadId ? detail.lead : leads.find((lead) => lead.id === selectedLeadId) || null, [detail?.lead, leads, selectedLeadId]);
-  const detailSyncMessage = editing || reviewingQualification ? "Atualizações pausadas durante a edição" : detailSync?.scope === detailScope && detailSync.failed
-    ? "Não foi possível atualizar a ficha. Tentaremos novamente."
-    : detailSync?.scope === detailScope && detailSync.checkedAt
-      ? `Conferido às ${new Date(detailSync.checkedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "Carregando ficha…";
 
   useEffect(() => {
     if (!selectedLead) return;
@@ -1049,23 +1069,8 @@ export default function ClienteCrmPage() {
     const incoming = { id: selectedLead.id, stage };
     setNextStage(current => reconcileCrmStageDraft(current, prior, incoming));
     previousStageRecord.current = incoming;
-    if (editing) {
-      if (prior && prior.id !== incoming.id) setEditing(false);
-      return;
-    }
-    setLeadForm({
-      nome: selectedLead.nome || "",
-      email: selectedLead.email || "",
-      telefone: selectedLead.telefone || "",
-      empresa: selectedLead.empresa || "",
-      origem: selectedLead.origem || "",
-      channel: selectedLead.channel || "",
-      priority: selectedLead.priority || "medium",
-      heat: selectedLead.heat || "morno",
-      potentialValue: typeof selectedLead.potentialValue === "number" ? String(selectedLead.potentialValue) : "",
-      notes: selectedLead.notes || "",
-    });
-  }, [selectedLead, editing]);
+    if (editing && editSnapshot.current?.scope !== detailScope) setEditing(false);
+  }, [selectedLead, editing, detailScope]);
 
   const stageOptions = useMemo(() => {
     return crmPipelineStageOptions(stages, leads.map(normalizeStage));
@@ -1245,18 +1250,18 @@ export default function ClienteCrmPage() {
     window.history.replaceState(null, "", url);
   }
 
-  function selectLead(leadId: string) {
+  function selectLead(leadId: string, trigger?: HTMLButtonElement) {
+    profileTrigger.current = trigger || null;
     setSelectedLeadId(leadId);
-    const showDrawer = window.matchMedia("(max-width: 1279px)").matches;
-    setShowLeadDrawer(showDrawer);
-    setShowDesktopDetails(!showDrawer);
+    setShowLeadProfile(true);
+    setProfileSection("summary");
     replaceLeadQuery(leadId);
   }
 
   function closeLeadDetails() {
-    setShowLeadDrawer(false);
-    setShowDesktopDetails(false);
+    setShowLeadProfile(false);
     replaceLeadQuery(null);
+    window.requestAnimationFrame(() => profileTrigger.current?.focus());
   }
 
   function clearFilters() {
@@ -1327,26 +1332,67 @@ export default function ClienteCrmPage() {
     }
   }
 
+  function openLeadEditor() {
+    if (!selectedLead || !canOperate) return;
+    const values = leadEditValues(selectedLead);
+    editSnapshot.current = { scope: detailScope, values };
+    setLeadForm(values);
+    setEditConflicts([]);
+    setError(null);
+    setEditing(true);
+  }
+
+  function resolveEditConflict(field: keyof LeadForm, currentValue: string, keepDraft: boolean) {
+    const snapshot = editSnapshot.current;
+    if (!snapshot || snapshot.scope !== detailScope) return;
+    editSnapshot.current = { ...snapshot, values: { ...snapshot.values, [field]: currentValue } };
+    if (!keepDraft) setLeadForm(form => ({ ...form, [field]: currentValue }));
+    setEditConflicts(conflicts => conflicts.filter(conflict => conflict.field !== field));
+  }
+
   async function saveLead(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !selectedLeadId || !canOperate) return;
+    const snapshot = editSnapshot.current;
+    if (!tenant?.tenantId || !selectedLeadId || !canOperate || snapshot?.scope !== detailScope || editRequest.current || editConflicts.length) return;
+    const fields = (Object.keys(leadForm) as Array<keyof LeadForm>).filter(field => leadForm[field] !== snapshot.values[field]);
+    if (!fields.length) { setEditing(false); return; }
+    const path = `/api/tenant/${tenant.tenantId}/leads/${selectedLeadId}`;
+    const isCurrent = () => currentDetailScope.current === snapshot.scope && editSnapshot.current === snapshot;
+    editRequest.current = true;
     setSavingLead(true);
     setError(null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${selectedLeadId}`, {
+      const currentResponse = await authedFetch(`${path}?view=edit`);
+      const current = (await currentResponse.json().catch(() => null)) as LeadDetailPayload | null;
+      if (!isCurrent()) return;
+      if (!currentResponse.ok || current?.lead?.id !== selectedLeadId || !current.editRevision) {
+        throw new Error(current?.error || "Não foi possível conferir a versão atual da ficha. Sua edição foi mantida.");
+      }
+      const values = leadEditValues(current.lead);
+      const conflicts = fields.filter(field => values[field] !== snapshot.values[field] && values[field] !== leadForm[field]);
+      if (conflicts.length > 0) {
+        setEditConflicts(conflicts.map(field => ({ field, currentValue: values[field] })));
+        return;
+      }
+      const changes = Object.fromEntries(fields.map(field => [field,
+        field === "potentialValue" ? leadForm.potentialValue.trim() ? Number(leadForm.potentialValue) : null : leadForm[field],
+      ]));
+      const res = await authedFetch(path, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...leadForm, potentialValue: leadForm.potentialValue.trim() ? Number(leadForm.potentialValue) : null }),
+        body: JSON.stringify({ ...changes, expectedRevision: current.editRevision }),
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!isCurrent()) return;
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao salvar contato.");
       setNotice("Contato atualizado.");
       setEditing(false);
       await load();
       await loadDetail(selectedLeadId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao salvar contato.");
+      if (isCurrent()) setError(err instanceof Error ? err.message : "Falha ao salvar contato.");
     } finally {
+      editRequest.current = false;
       setSavingLead(false);
     }
   }
@@ -1400,8 +1446,10 @@ export default function ClienteCrmPage() {
 
   async function createNote(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !selectedLeadId || !noteText.trim() || !canOperate) return;
-    setSavingNote(true);
+    if (!tenant?.tenantId || !selectedLeadId || !noteText.trim() || !canOperate || noteRequest.current) return;
+    const scope = detailScope;
+    noteRequest.current = scope;
+    setSavingNoteScope(scope);
     setError(null);
     try {
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${selectedLeadId}/notes`, {
@@ -1411,13 +1459,20 @@ export default function ClienteCrmPage() {
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao salvar nota.");
-      setNoteText("");
-      setNotice("Nota salva.");
-      await loadDetail(selectedLeadId);
+      setNoteDrafts(current => {
+        const remaining = { ...current };
+        delete remaining[scope];
+        return remaining;
+      });
+      if (scope === currentDetailScope.current) {
+        setNotice("Nota salva.");
+        await loadDetail(selectedLeadId);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao salvar nota.");
+      if (scope === currentDetailScope.current) setError(err instanceof Error ? err.message : "Falha ao salvar nota.");
     } finally {
-      setSavingNote(false);
+      noteRequest.current = null;
+      setSavingNoteScope(null);
     }
   }
 
@@ -1508,13 +1563,14 @@ export default function ClienteCrmPage() {
   }
 
   const selectedJourney = detail?.salesJourney || selectedLead?.salesJourney || null;
-  const registeredActivity = nextRegisteredActivity?.leadId === selectedLead?.id ? nextRegisteredActivity : null;
+  const registeredActivity = nextRegisteredActivity?.scope === detailScope ? nextRegisteredActivity.activity : null;
   const selectedNextAction =
-    registeredActivity?.title || selectedJourney?.actionLabel || (cleanCrmText(selectedLead?.aiNextAction)
+    registeredActivity?.title || (selectedLead && hasModule("inbox") && leadNeedsResponse(selectedLead) ? "Responder ao cliente" : null) ||
+    selectedJourney?.actionLabel || (cleanCrmText(selectedLead?.aiNextAction)
       ? formatAiAction(selectedLead?.aiNextAction)
       : detail?.qualification?.nextAction ||
         selectedLead?.qualification?.nextAction ||
-        (detail?.stagePolicy?.slaBreached ? "Retomar contato agora: este cliente esta sem retorno." : "Definir proxima acao comercial."));
+        (detail?.stagePolicy?.slaBreached ? "Retomar o contato" : "Definir o próximo passo"));
   const selectedOrigin = [selectedLead?.origem, selectedLead?.channel].filter(Boolean).join(" / ") || "Origem nao registrada";
   const selectedAttribution = useMemo(() => resolveLeadAttribution(selectedLead), [selectedLead]);
   const selectedAiEvidence = useMemo(() => resolveLeadAiEvidence(selectedLead), [selectedLead]);
@@ -1737,6 +1793,522 @@ export default function ClienteCrmPage() {
     </div>
               ) : null;
 
+  const profileTabs = (
+    <nav className={styles.profileTabs} aria-label="Seções da ficha">
+      {profileSections.map(section => (
+        <button key={section.id} type="button" aria-pressed={profileSection === section.id}
+          aria-controls={`crm-profile-${section.id}`} onClick={() => setProfileSection(section.id)}>
+          {section.label}
+        </button>
+      ))}
+    </nav>
+  );
+  const profileOwner = selectedLead?.owner || detail?.stagePolicy?.ownerName || "Sem responsável";
+  const profileSubtitle = selectedLead?.empresa || selectedLead?.opportunityTitle;
+  const profileSummary = selectedLead ? (
+    <div className={styles.profileOverview}>
+      <div className={styles.profileMeta}>
+        <span>{getPipelineStageLabel(normalizeStage(selectedLead))}</span>
+        <span>{profileOwner}</span>
+      </div>
+      <div className={styles.profileNext}>
+        <p>{registeredActivity ? "Próximo retorno" : "Próximo passo"}</p>
+        <strong>{selectedNextAction}</strong>
+        {registeredActivity?.dueAt ? <span>{formatCrmDate(registeredActivity.dueAt)}</span> : null}
+      </div>
+    </div>
+  ) : null;
+  const profileContent = selectedLead && profileNeedsDetail ? (
+    <div key={detailScope} className={styles.profileContent}>
+      {detailSync?.scope === detailScope && detailSync.failed ? (
+        <div role="status" className={styles.profileFeedback}>
+          <span>Não foi possível atualizar a ficha.</span>
+          <CrmButton type="button" onClick={() => { setError(null); void loadDetail(selectedLead.id); }}>Tentar novamente</CrmButton>
+        </div>
+      ) : detailLoading && !detail ? <p role="status" className={styles.profileMuted}>Carregando ficha…</p> : null}
+      {showLeadDrawer && error ? <p role="alert" className={styles.profileFeedback}>{error}</p> : null}
+      {showLeadDrawer && notice ? <p role="status" className={styles.profileMuted}>{notice}</p> : null}
+
+      <section id="crm-profile-summary" aria-label="Resumo" hidden={profileSection !== "summary"}>
+        <div className={styles.profileActions}>
+          {hasModule("inbox") ? (
+            <CrmLinkButton href={leadDestination("inbox", selectedLead.id)} tone="primary">
+              <MessageSquareText size={15} aria-hidden="true" />
+              {selectedLead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Abrir conversa"}
+            </CrmLinkButton>
+          ) : null}
+          <CrmLinkButton href={leadDestination("proposals", selectedLead.id, { create: canManageProposals ? "proposal" : undefined })}>
+            {canManageProposals ? "Criar proposta" : "Ver propostas"}
+          </CrmLinkButton>
+        </div>
+        {selectedJourney ? (
+          <details className={styles.profileDisclosure}>
+            <summary>Como conduzir a conversa</summary>
+            <div className="mt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <CrmBadge tone="purple">{selectedJourney.lifecycleLabel}</CrmBadge>
+              <CrmBadge tone="blue">{selectedJourney.motionLabel}</CrmBadge>
+              <CrmBadge tone={selectedJourney.urgency === "now" || selectedJourney.urgency === "today" ? "orange" : "neutral"}>
+                {selectedJourney.urgency === "now" ? "agora" : selectedJourney.urgency === "today" ? "hoje" : selectedJourney.urgency === "waiting" ? "aguardando" : "programar"}
+              </CrmBadge>
+            </div>
+            <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.reason}</p>
+            <p className="mt-3 text-xs font-black text-[var(--cliente-ai)]">Como abordar</p>
+            <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedJourney.messageBrief}</p>
+            <div className="mt-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+              <p className="text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.suggestedMessage}</p>
+              <CrmButton
+                type="button"
+                tone="secondary"
+                className="mt-2"
+                onClick={() => navigator.clipboard.writeText(selectedJourney.suggestedMessage).then(() => setNotice("Mensagem sugerida copiada."))}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copiar sugestao
+              </CrmButton>
+            </div>
+            {selectedJourney.requiresTemplate ? (
+              <p className="mt-2 text-xs font-bold text-orange-700">WhatsApp fora da janela de atendimento: use um template aprovado.</p>
+            ) : selectedJourney.dueAt && selectedJourney.urgency !== "now" ? (
+              <p className="mt-2 text-[11px] text-[var(--cliente-card-text-muted)]">Momento recomendado: {formatCrmDate(selectedJourney.dueAt)}</p>
+            ) : null}
+          </div>
+        </details>
+        ) : null}
+        <details className={styles.profileDisclosure}>
+          <summary>Retornos</summary>
+          <div className="space-y-3">
+            <CrmLinkButton href={leadDestination("agenda", selectedLead.id, { create: canOperate ? "return" : undefined })}>
+              {canOperate ? "Agendar retorno" : "Ver agenda"}
+            </CrmLinkButton>
+            {quickFollowUp}
+            <CommercialActivities key={detailScope} leadId={selectedLead.id} leads={[selectedLead]}
+              onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={activity => setNextRegisteredActivity({ scope: detailScope, activity })} />
+          </div>
+        </details>
+        {appointmentCard}
+        {postSaleCard}
+        {selectedOrders.length || selectedCustomerOrders || selectedEcommerceActions.length ? (
+          <details className={styles.profileDisclosure}>
+            <summary>Compras e ações de pós-venda</summary>
+            <div className="mt-3 space-y-3">
+              {selectedOrders.length || selectedCustomerOrders ? (
+          <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-success)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-success)_8%,var(--cliente-card)),var(--cliente-card))] p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-black uppercase text-[var(--cliente-success)]">Compras e receita</p>
+                <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">
+                  {selectedCustomerOrders} pedido(s) no historico deste cliente
+                </p>
+              </div>
+              <CrmBadge tone="green">LTV {formatCrmMoney(selectedCustomerLtv)}</CrmBadge>
+            </div>
+            <p className="mt-2 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">
+              Receita confirmada na loja. Pedidos pendentes e estornos integrais nao entram no LTV.
+            </p>
+            <div className="mt-4 space-y-2">
+              {selectedOrders.slice(0, 3).map((order) => (
+                <div key={order.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">
+                        Pedido {order.orderNumber || order.id.slice(-8)}
+                      </p>
+                      <p className="mt-1 truncate text-[11px] text-[var(--cliente-card-text-soft)]">
+                        {(order.purchasedProductNames || []).join(", ") || order.provider || "E-commerce"}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-xs font-black text-[var(--cliente-card-text)]">{formatCrmMoney(order.totalPrice)}</span>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <CrmBadge tone={ecommerceJourneyTone(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}>
+                      {ecommerceJourneyLabel(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}
+                    </CrmBadge>
+                    {order.trackingCode ? <CrmBadge tone="blue">rastreio {order.trackingCode}</CrmBadge> : null}
+                    <span className="text-[11px] text-[var(--cliente-card-text-muted)]">
+                      {formatCrmDate(order.orderedAt || order.updatedAt || order.createdAt, "sem data")}
+                    </span>
+                  </div>
+                  {order.trackingUrl?.startsWith("https://") ? (
+                    <a
+                      href={order.trackingUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 inline-flex text-xs font-black text-[var(--cliente-primary)] hover:underline"
+                    >
+                      Acompanhar entrega
+                    </a>
+                  ) : null}
+                  {ecommerceJourneyState(order.journeyState, order.paymentStatus, order.fulfillmentStatus) === "order_created" && order.checkoutUrl?.startsWith("https://") ? (
+                    <a
+                      href={order.checkoutUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 inline-flex text-xs font-black text-[var(--cliente-primary)] hover:underline"
+                    >
+                      Abrir checkout do pedido
+                    </a>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+            {selectedRecommendedOffer ? (
+              <div className="mt-3 rounded-[14px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_26%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-black uppercase tracking-wide text-[var(--cliente-ai)]">Proxima oferta</p>
+                    <p className="mt-1 text-sm font-black text-[var(--cliente-card-text)]">{selectedRecommendedOffer}</p>
+                    <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{selectedRecommendationRelation}. A IA e o vendedor recebem esta sugestao apenas apos a entrega.</p>
+                  </div>
+                  <CrmBadge tone="purple">catalogo</CrmBadge>
+                </div>
+                {selectedRecommendedOfferUrl.startsWith("https://") ? (
+                  <a
+                    href={selectedRecommendedOfferUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 inline-flex text-xs font-black text-[var(--cliente-ai)] hover:underline"
+                  >
+                    Abrir oferta recomendada
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {selectedEcommerceActions.some((action) => action.status === "pending" || action.status === "sent") ? (
+          <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_7%,var(--cliente-card)),var(--cliente-card))] p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-black uppercase text-[var(--cliente-primary)]">Fila de pos-venda</p>
+                <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">Acoes prontas para esta relacao</p>
+              </div>
+              <CrmBadge tone="blue">{selectedEcommerceActions.filter((action) => action.status === "pending" || action.status === "sent").length} pendente(s)</CrmBadge>
+            </div>
+            <div className="mt-4 space-y-2">
+              {selectedEcommerceActions
+                .filter((action) => action.status === "pending" || action.status === "sent")
+                .slice(0, 4)
+                .map((action) => (
+                  <div key={action.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-[var(--cliente-card-text)]">{action.title || ecommerceActionLabel(action.type)}</p>
+                        <p className="mt-1 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">{action.detail || "Revise o contexto antes de concluir a acao."}</p>
+                      </div>
+                      <CrmBadge tone={action.status === "sent" ? "green" : "orange"}>{action.status === "sent" ? "enviado" : "aguardando"}</CrmBadge>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Link
+                        href={leadDestination("inbox", selectedLead.id)}
+                        className="inline-flex items-center rounded-lg border border-[var(--cliente-border)] px-2.5 py-1.5 text-[11px] font-black text-[var(--cliente-card-text)] hover:bg-[var(--cliente-panel-soft)]"
+                      >
+                        Abrir conversa
+                      </Link>
+                      <button
+                        type="button"
+                        disabled={!canOperate || updatingEcommerceActionId === action.id}
+                        onClick={() => void updateEcommerceAction(action.id, "done")}
+                        className="inline-flex items-center rounded-lg bg-[var(--cliente-success)] px-2.5 py-1.5 text-[11px] font-black text-white disabled:opacity-55"
+                      >
+                        {updatingEcommerceActionId === action.id ? "Salvando..." : "Concluir"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canOperate || updatingEcommerceActionId === action.id}
+                        onClick={() => void updateEcommerceAction(action.id, "dismissed")}
+                        className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
+                      >
+                        Ignorar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        ) : null}
+            </div>
+          </details>
+        ) : null}
+      </section>
+
+      <section id="crm-profile-history" aria-label="Histórico" hidden={profileSection !== "history"}>
+        <h3 className={styles.profileTitle}>Histórico de relacionamento</h3>
+        {canOperate ? (
+          <form onSubmit={createNote} className={styles.profileNote}>
+            <label htmlFor="crm-profile-note">Nota interna</label>
+            <CrmTextarea id="crm-profile-note" value={noteText}
+              onChange={event => setNoteDrafts(current => ({ ...current, [detailScope]: event.target.value }))}
+              disabled={savingNote} maxLength={1600} rows={3} />
+            <CrmButton type="submit" disabled={Boolean(savingNoteScope) || !noteText.trim()}>
+              {savingNote ? "Salvando nota…" : "Salvar nota"}
+            </CrmButton>
+          </form>
+        ) : null}
+        {detail ? <RelationshipHistory events={selectedTimeline} notes={detail.notes || []} /> : null}
+        {hasModule("inbox") && (selectedConversationSummary || detail?.relatedChats?.length) ? (
+          <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">Conversas vinculadas</p>
+            <CrmBadge tone="blue">{selectedConversationCount === undefined ? "Resumo indisponível" : `${selectedConversationCount} conversa(s)`}</CrmBadge>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <SalesFact label="Pendentes" value={String(selectedConversationSummary?.pending ?? "—")} />
+            <SalesFact label="Resolvidas" value={String(selectedConversationSummary?.resolved ?? "—")} />
+            <SalesFact label="Alta prioridade" value={String(selectedConversationSummary?.highPriority ?? "—")} />
+            <SalesFact label="Última interação" value={formatCrmDate(selectedConversationSummary?.lastInteractionAt, "sem data")} />
+          </div>
+          {detail?.relatedChats?.length ? (
+            <div className="mt-3 space-y-2">
+              {detail.relatedChats.slice(0, 3).map((chat) => (
+                <Link
+                  key={chat.id}
+                  href={leadDestination("inbox", selectedLead.id, { chatId: chat.id })}
+                  className="block rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 transition hover:bg-[var(--cliente-panel-soft)]"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{chat.contactName || chat.contactPhone || "Conversa"}</p>
+                    {chat.unreadCount ? <CrmBadge tone="green">{chat.unreadCount} novas</CrmBadge> : null}
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{chat.lastMessage || chat.channel || "Abrir historico"}</p>
+                  <p className="mt-1 text-[11px] text-[var(--cliente-card-text-muted)]">{formatCrmDate(chat.lastMessageTime, "sem data")}</p>
+                </Link>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        ) : null}
+        {(selectedDocuments.length) ? (
+          <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">Documentos vinculados</p>
+              <CrmBadge tone="neutral">{selectedDocuments.length + selectedTimeline.length}</CrmBadge>
+            </div>
+            {selectedDocuments.length ? (
+              <div className="mt-4 space-y-2">
+                {selectedDocuments.slice(0, 3).map((document) => (
+                  <div key={document.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{getLeadDocumentTitle(document)}</p>
+                        <p className="mt-1 text-[11px] font-bold text-[var(--cliente-card-text-muted)]">
+                          {formatLeadDocumentType(document.type)} | {formatCrmDate(document.updatedAt || document.createdAt, "sem data")}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyLeadDocument(document)}
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] hover:text-[var(--cliente-card-text)]"
+                        aria-label="Copiar documento da IA"
+                        title="Copiar documento"
+                      >
+                        <Copy className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <p className="mt-2 line-clamp-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{getLeadDocumentSummary(document)}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+      </section>
+
+      <section id="crm-profile-data" aria-label="Dados" hidden={profileSection !== "data"}>
+        <section className={styles.profileDataGroup}>
+          <div className={styles.profileHeadingLine}>
+            <h3 className={styles.profileTitle}>Pessoa</h3>
+            {canOperate ? <CrmButton type="button" onClick={openLeadEditor}>Editar ficha</CrmButton> : null}
+          </div>
+          <dl><div><dt>Nome</dt><dd>{selectedLead.nome || "Não informado"}</dd></div>
+            <div><dt>Telefone</dt><dd>{selectedLead.telefone || "Não informado"}</dd></div>
+            <div><dt>E-mail</dt><dd>{selectedLead.email || "Não informado"}</dd></div></dl>
+        </section>
+        <section className={styles.profileDataGroup}>
+          <h3 className={styles.profileTitle}>Empresa</h3>
+          <dl><div><dt>Nome</dt><dd>{selectedLead.empresa || "Não informado"}</dd></div></dl>
+        </section>
+        <section className={styles.profileDataGroup}>
+          <h3 className={styles.profileTitle}>Oportunidade</h3>
+          <dl><div><dt>Nome</dt><dd>{selectedLead.opportunityTitle || "Não informado"}</dd></div>
+            <div><dt>Valor</dt><dd>{typeof selectedLead.potentialValue === "number" ? formatCrmMoney(selectedLead.potentialValue) : "Não informado"}</dd></div>
+            <div><dt>Etapa</dt><dd>{getPipelineStageLabel(normalizeStage(selectedLead))}</dd></div>
+            <div><dt>Responsável</dt><dd>{profileOwner}</dd></div>
+            {selectedLead.notes ? <div><dt>Observações</dt><dd>{selectedLead.notes}</dd></div> : null}
+            {selectedLead.heat ? <div><dt>Temperatura</dt><dd>{selectedLead.heat}</dd></div> : null}
+            {typeof (selectedLead.score ?? detail?.qualification?.score) === "number" ? (
+              <div><dt>Pontuação</dt><dd>{selectedLead.score ?? detail?.qualification?.score}</dd></div>
+            ) : null}</dl>
+          {canMoveStage ? <details className={styles.profileDisclosure}><summary>Mudar etapa</summary>{stageControl}</details> : null}
+          {canManageAssignments ? (
+          <div className="mt-3 border-t border-[var(--cliente-border)] pt-3">
+            <label className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]" htmlFor="lead-owner-select">
+              Trocar responsável
+            </label>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <CrmSelect
+                id="lead-owner-select"
+                value={sellerOptions.some((seller) => seller.id === selectedLead.ownerId) ? selectedLead.ownerId : ""}
+                onChange={(event) => {
+                  const sellerId = event.target.value;
+                  if (sellerId) void distributeLeads("specific", [selectedLead.id], sellerId);
+                }}
+                disabled={distributingLeads || !sellerOptions.length}
+              >
+                <option value="">{sellerOptions.length ? "Selecione o vendedor" : "Nenhum vendedor ativo"}</option>
+                {sellerOptions.map((seller) => <option key={seller.id} value={seller.id}>{seller.name} • {presenceLabel(seller.presence)}</option>)}
+              </CrmSelect>
+              {selectedLead.ownerId || selectedLead.owner ? (
+                <button
+                  type="button"
+                  onClick={() => void distributeLeads("unassign", [selectedLead.id])}
+                  disabled={distributingLeads}
+                  className="shrink-0 rounded-[12px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
+                >
+                  Remover
+                </button>
+              ) : null}
+              {distributingLeads ? <Loader2 className="mt-3 h-4 w-4 shrink-0 animate-spin text-[var(--cliente-primary)]" /> : null}
+            </div>
+            <p className="mt-2 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">
+              Apenas vendedores ativos aparecem aqui. A conversa vinculada acompanha a alteração.
+            </p>
+          </div>
+        ) : null}
+        </section>
+        {tenant?.tenantId ? <OpportunityConversationFields key={detailScope} groups={detail?.commercialCaseFields}
+          tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} onRefresh={() => loadDetail(selectedLead.id)} /> : null}
+        <details key={`attribution-${selectedLead.id}`} className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-card)] p-4">
+          <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-card-text)]">Origem e campanha</summary>
+          <div className="mt-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-black uppercase text-[var(--cliente-primary)]">Origem e campanha</p>
+              <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedAttribution.campaign}</p>
+            </div>
+            <CrmBadge tone={selectedAttribution.clickId === "Registrado" ? "green" : "orange"}>
+              {selectedAttribution.clickId === "Registrado" ? "click rastreado" : "sem click id"}
+            </CrmBadge>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <SalesFact label="Fonte" value={selectedAttribution.source} />
+            <SalesFact label="Meio" value={selectedAttribution.medium} />
+            <SalesFact label="Primeiro toque" value={selectedAttribution.firstTouchLabel} />
+            <SalesFact label="Ultimo toque" value={selectedAttribution.lastTouchLabel} />
+          </div>
+          <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+            Criativo/conteudo: {selectedAttribution.content}. Essa leitura alimenta campanhas e relatorios quando UTMs, gclid ou fbclid chegam corretamente.
+          </p>
+          </div>
+        </details>
+        <details className={styles.profileDisclosure}>
+          <summary>Contexto e análise comercial</summary>
+          <div className="mt-3 space-y-3">
+            <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_22%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_10%,var(--cliente-card)),var(--cliente-card))] p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="flex items-center gap-2 text-xs font-black uppercase text-[var(--cliente-primary)]">
+                <FileText className="h-3.5 w-3.5" />
+                Resumo comercial
+              </p>
+              <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">
+                {selectedCommercialDossier?.title || selectedLead.aiRecommendedOffer || "Contexto da negociação"}
+              </p>
+              <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
+                {selectedCommercialDossier?.sellerBrief || selectedCommercialDossier?.summary || selectedLead.aiLeadSummary || "Sem resumo comercial consolidado ainda."}
+              </p>
+            </div>
+            <CrmBadge>{selectedCommercialDossier?.triggerLabel || (selectedCommercialDossier?.sellerBrief || selectedCommercialDossier?.summary || selectedLead.aiLeadSummary ? "Resumo registrado" : "Sem resumo")}</CrmBadge>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <SalesFact label="Objetivo" value={selectedCommercialDossier?.objective || "Não identificado"} />
+            <SalesFact label="Oferta" value={selectedCommercialDossier?.recommendedOffer || selectedLead.aiRecommendedOffer || "Não identificada"} />
+            <SalesFact label="Proximo passo" value={formatAiAction(selectedCommercialDossier?.nextAction || selectedLead.aiNextAction)} />
+            <SalesFact label="Atualizado" value={formatCrmDate(selectedCommercialDossier?.updatedAt, "Sem data registrada")} />
+          </div>
+          {(selectedCommercialDossier?.diagnosis || selectedCommercialDossier?.personalizedPlan || selectedCommercialDossier?.sellerNextMove) ? (
+            <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">
+              <p className="text-[10px] font-black uppercase text-[var(--cliente-ai)]">Plano da IA</p>
+              {selectedCommercialDossier?.diagnosis ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Diagnostico:</span> {selectedCommercialDossier.diagnosis}</p> : null}
+              {selectedCommercialDossier?.personalizedPlan ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Plano:</span> {selectedCommercialDossier.personalizedPlan}</p> : null}
+              {selectedCommercialDossier?.sellerNextMove ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Vendedor:</span> {selectedCommercialDossier.sellerNextMove}</p> : null}
+            </div>
+          ) : null}
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div>
+              <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Dores</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {(selectedCommercialDossier?.painPoints || []).slice(0, 4).map((item) => (
+                  <CrmBadge key={item} tone="orange">{item}</CrmBadge>
+                ))}
+                {!(selectedCommercialDossier?.painPoints || []).length ? <CrmBadge>Não identificadas</CrmBadge> : null}
+              </div>
+            </div>
+            <div>
+              <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Perguntas pendentes</p>
+              <div className="mt-2 space-y-1">
+                {(selectedCommercialDossier?.questionsToAsk || []).slice(0, 3).map((item) => (
+                  <p key={item} className="text-xs leading-5 text-[var(--cliente-card-text-soft)]">- {item}</p>
+                ))}
+                {!(selectedCommercialDossier?.questionsToAsk || []).length ? <p className="text-xs text-[var(--cliente-card-text-soft)]">Nenhuma pergunta critica pendente.</p> : null}
+              </div>
+            </div>
+          </div>
+          {(selectedCommercialDossier?.talkingPoints || []).length ? (
+            <div className="mt-4 space-y-2">
+              <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Roteiro recomendado</p>
+              {(selectedCommercialDossier?.talkingPoints || []).slice(0, 4).map((item) => (
+                <p key={item} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs leading-5 text-[var(--cliente-card-text)]">
+                  {item}
+                </p>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        <details key={`ai-evidence-${selectedLead.id}`} className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
+          <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-ai)]">Análise e evidências da Cyprian</summary>
+          <div className="mt-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="flex items-center gap-2 text-xs font-black uppercase text-[var(--cliente-ai)]">
+                <Bot className="h-3.5 w-3.5" />
+                IA aplicada
+              </p>
+              <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{formatAiAction(selectedLead.aiNextAction)}</p>
+            </div>
+            <CrmBadge tone={getTemperatureTone(selectedLead.aiCommercialTemperature)}>{formatTemperature(selectedLead.aiCommercialTemperature)}</CrmBadge>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <SalesFact label="Oferta" value={selectedLead.aiRecommendedOffer || "Nao definida"} />
+            <SalesFact label="Objetivo IA" value={selectedLead.aiResponseGoal || "Nao definido"} />
+            <SalesFact label="Confianca" value={typeof selectedLead.aiPlannerConfidence === "number" ? `${Math.round(selectedLead.aiPlannerConfidence * 100)}%` : "--"} />
+            <SalesFact label="Captura" value={selectedLead.aiCaptureChecklist ? "Em andamento" : "Sem checklist"} />
+          </div>
+          {selectedAiEvidence.length ? (
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              {selectedAiEvidence.slice(0, 4).map((item) => (
+                <CommercialEvidenceFact key={item.label} fact={item} />
+              ))}
+            </div>
+          ) : null}
+          <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} />
+          <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
+          {tenant?.tenantId && canOperate ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}
+          {tenant?.tenantId ? <CommercialQualificationReview key={`${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
+            onSaved={() => { void loadDetail(selectedLead.id); }} onEditingChange={setReviewingQualification} /> : null}
+          {selectedLead.aiLeadSummary ? <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedLead.aiLeadSummary}</p> : null}
+          </div>
+        </details>
+          </div>
+        </details>
+      </section>
+    </div>
+  ) : null;
+
+
   return (
     <>
       <CrmWorkspace className={styles.workspace}>
@@ -1753,7 +2325,7 @@ export default function ClienteCrmPage() {
           ) : <CrmBadge tone="neutral">Somente leitura</CrmBadge>}
         </div>
       </header>
-      {commercialBack && (commercialBack.page !== "inbox" || hasModule("inbox")) ? (
+      {commercialBack && (commercialBack.page !== "inbox" || (hasModule("inbox") && (!showLeadProfile || profileSection !== "summary" || selectedLead?.id !== leadFromQuery))) ? (
         <CrmLinkButton href={commercialBack.href} tone="green">{commercialBack.label}</CrmLinkButton>
       ) : null}
 
@@ -1797,7 +2369,7 @@ export default function ClienteCrmPage() {
         </div>
       ) : null}
 
-      <section className={`grid gap-4 ${isDesktopCrmViewport && (showDesktopDetails || view === "analytics") ? "xl:grid-cols-[minmax(0,1fr)_360px]" : "grid-cols-1"}`}>
+      <section className={`grid items-start gap-4 ${isDesktopCrmViewport && (showDesktopDetails || view === "analytics") ? "xl:grid-cols-[minmax(0,1fr)_360px]" : "grid-cols-1"}`}>
         <CrmPanel padded={false} className={`@container ${styles.listPanel}`}>
           <div className={styles.toolbar}>
             <div className={styles.workflowBar}>
@@ -1929,7 +2501,7 @@ export default function ClienteCrmPage() {
                   <div key={lead.id} className={styles.tableRow} data-active={active}>
                     {choosingContacts ? <input type="checkbox" className={styles.rowCheckbox} checked={selectedLeadIds.includes(lead.id)}
                       onChange={() => toggleLeadSelection(lead.id)} aria-label={`Selecionar ${lead.nome || "contato"}`} /> : null}
-                    <button type="button" onClick={() => selectLead(lead.id)} className={styles.rowLink} aria-current={active ? "true" : undefined}>
+                    <button type="button" onClick={event => selectLead(lead.id, event.currentTarget)} className={styles.rowLink} aria-current={active ? "true" : undefined}>
                       <span className={styles.rowName}>
                         <CrmAvatar name={lead.nome} photoUrl={leadPhotoUrl(lead)}
                           subtitle={[lead.opportunityTitle, lead.empresa || lead.telefone || lead.email].filter(Boolean).join(" · ")} />
@@ -1950,7 +2522,7 @@ export default function ClienteCrmPage() {
             <>
               {priorityLead ? (
                 <div className="border-b border-[var(--cliente-border)] px-4 py-2">
-                  <CrmButton type="button" onClick={() => selectLead(priorityLead.id)}>
+                  <CrmButton type="button" onClick={event => selectLead(priorityLead.id, event.currentTarget)}>
                     Prazo vencido · {priorityLead.nome || "Abrir oportunidade"}
                   </CrmButton>
                 </div>
@@ -2024,7 +2596,7 @@ export default function ClienteCrmPage() {
                                     <GripVertical size={16} aria-hidden="true" />
                                   </span>
                                 ) : null}
-                                <button type="button" aria-current={active ? "true" : undefined} onClick={() => selectLead(lead.id)}
+                                <button type="button" aria-current={active ? "true" : undefined} onClick={event => selectLead(lead.id, event.currentTarget)}
                                   className={styles.boardLead} data-draggable={canMoveStage}>
                                   <CrmAvatar name={lead.nome} subtitle={lead.opportunityTitle || lead.empresa || lead.telefone || lead.email}
                                     photoUrl={leadPhotoUrl(lead)} size="sm" />
@@ -2099,7 +2671,7 @@ export default function ClienteCrmPage() {
           ) : null}
         </CrmPanel>
 
-        {isDesktopCrmViewport && (showDesktopDetails || view === "analytics") ? <aside className="space-y-4 xl:sticky xl:top-[132px] xl:self-start">
+        {isDesktopCrmViewport && (showDesktopDetails || view === "analytics") ? <aside aria-label="Ficha do cliente" className="space-y-4 xl:sticky xl:top-[132px] xl:self-start">
           {view === "analytics" ? (
             <CrmPanel>
               <CrmSectionTitle eyebrow="Gestao" title="Ranking de vendedores" description="Vendas, carteira, pendencias e tempo de primeira resposta por responsavel." />
@@ -2134,536 +2706,23 @@ export default function ClienteCrmPage() {
             </CrmPanel>
           ) : null}
 
-          <CrmPanel>
-            <CrmSectionTitle
-              title="Ficha do cliente"
-              action={view !== "analytics" ? (
-                <CrmButton type="button" aria-label="Fechar ficha do cliente" onClick={closeLeadDetails} className="!min-h-9 !px-2.5">
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </CrmButton>
-              ) : null}
-            />
-            {selectedLead ? <p role="status" className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">
-              {detailSyncMessage}
-            </p> : null}
-            {selectedLead ? (
-              <div className="mt-5 space-y-4">
-                {tenant?.tenantId ? <OpportunityConversationFields key={detailScope} groups={detail?.commercialCaseFields}
-                  tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} onRefresh={() => loadDetail(selectedLead.id)} /> : null}
-                <div className="rounded-[20px] border border-[var(--cliente-border)] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--cliente-primary)_8%,var(--cliente-card)),var(--cliente-card))] p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <CrmAvatar
-                      name={selectedLead.nome}
-                      subtitle={[selectedLead.opportunityTitle, selectedLead.empresa || selectedLead.email || selectedLead.telefone].filter(Boolean).join(" · ")}
-                      size="lg"
-                      photoUrl={leadPhotoUrl(selectedLead)}
-                    />
-                    <div className="flex flex-wrap gap-2">
-                      <CrmBadge tone="blue">{getPipelineStageLabel(normalizeStage(selectedLead))}</CrmBadge>
-                      {selectedLead.heat ? <CrmBadge tone={heatTone(selectedLead.heat)}>{selectedLead.heat}</CrmBadge> : null}
-                      {detail?.stagePolicy?.slaBreached ? <CrmBadge tone="orange">sem retorno</CrmBadge> : null}
-                    </div>
-                  </div>
-
-                  <div className="mt-4 grid grid-cols-2 gap-2">
-                    <SalesFact label="Valor" value={formatCrmMoney(selectedLead.potentialValue)} />
-                    <SalesFact label="Score" value={String(selectedLead.score ?? detail?.qualification?.score ?? "--")} />
-                    <SalesFact label="Responsavel" value={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsavel"} />
-                    <SalesFact label="Origem" value={selectedOrigin} />
-                  </div>
-
-                  {canManageAssignments ? (
-                    <div className="mt-4 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
-                      <label className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]" htmlFor="lead-owner-select">
-                        Trocar responsável
-                      </label>
-                      <div className="mt-2 flex gap-2">
-                        <CrmSelect
-                          id="lead-owner-select"
-                          value={sellerOptions.some((seller) => seller.id === selectedLead.ownerId) ? selectedLead.ownerId : ""}
-                          onChange={(event) => {
-                            const sellerId = event.target.value;
-                            if (sellerId) void distributeLeads("specific", [selectedLead.id], sellerId);
-                          }}
-                          disabled={distributingLeads || !sellerOptions.length}
-                        >
-                          <option value="">{sellerOptions.length ? "Selecione o vendedor" : "Nenhum vendedor ativo"}</option>
-                          {sellerOptions.map((seller) => <option key={seller.id} value={seller.id}>{seller.name} • {presenceLabel(seller.presence)}</option>)}
-                        </CrmSelect>
-                        {selectedLead.ownerId || selectedLead.owner ? (
-                          <button
-                            type="button"
-                            onClick={() => void distributeLeads("unassign", [selectedLead.id])}
-                            disabled={distributingLeads}
-                            className="shrink-0 rounded-[12px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
-                          >
-                            Remover
-                          </button>
-                        ) : null}
-                        {distributingLeads ? <Loader2 className="mt-3 h-4 w-4 shrink-0 animate-spin text-[var(--cliente-primary)]" /> : null}
-                      </div>
-                      <p className="mt-2 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">
-                        Apenas vendedores ativos aparecem aqui. A conversa vinculada acompanha a alteração.
-                      </p>
-                    </div>
-                  ) : null}
-
-                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                    <Link href={leadDestination("inbox", selectedLead.id)} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                      {selectedLead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Conversa"}
-                    </Link>
-                    <Link href={leadDestination("proposals", selectedLead.id, { create: canManageProposals ? "proposal" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                      {canManageProposals ? "Criar proposta" : "Ver propostas"}
-                    </Link>
-                    <Link href={leadDestination("agenda", selectedLead.id, { create: canOperate ? "return" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-xs font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                      {canOperate ? "Agendar retorno" : "Ver agenda"}
-                    </Link>
-                    <CrmButton type="button" onClick={() => setEditing(true)} disabled={!canOperate}>Editar</CrmButton>
-                  </div>
-
-                  {selectedLead.telefone ? (
-                    <Link href={leadDestination("inbox", selectedLead.id)} className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95">
-                      <MessageSquareText className="h-4 w-4" />
-                      Atender na Cyprian
-                    </Link>
-                  ) : null}
-                </div>
-
-                {!showLeadDrawer && postSaleCard}
-
-                {selectedOrders.length || selectedCustomerOrders ? (
-                  <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-success)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-success)_8%,var(--cliente-card)),var(--cliente-card))] p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-black uppercase text-[var(--cliente-success)]">Compras e receita</p>
-                        <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">
-                          {selectedCustomerOrders} pedido(s) no historico deste cliente
-                        </p>
-                      </div>
-                      <CrmBadge tone="green">LTV {formatCrmMoney(selectedCustomerLtv)}</CrmBadge>
-                    </div>
-                    <p className="mt-2 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">
-                      Receita confirmada na loja. Pedidos pendentes e estornos integrais nao entram no LTV.
-                    </p>
-                    <div className="mt-4 space-y-2">
-                      {selectedOrders.slice(0, 3).map((order) => (
-                        <div key={order.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">
-                                Pedido {order.orderNumber || order.id.slice(-8)}
-                              </p>
-                              <p className="mt-1 truncate text-[11px] text-[var(--cliente-card-text-soft)]">
-                                {(order.purchasedProductNames || []).join(", ") || order.provider || "E-commerce"}
-                              </p>
-                            </div>
-                            <span className="shrink-0 text-xs font-black text-[var(--cliente-card-text)]">{formatCrmMoney(order.totalPrice)}</span>
-                          </div>
-                          <div className="mt-3 flex flex-wrap items-center gap-2">
-                            <CrmBadge tone={ecommerceJourneyTone(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}>
-                              {ecommerceJourneyLabel(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}
-                            </CrmBadge>
-                            {order.trackingCode ? <CrmBadge tone="blue">rastreio {order.trackingCode}</CrmBadge> : null}
-                            <span className="text-[11px] text-[var(--cliente-card-text-muted)]">
-                              {formatCrmDate(order.orderedAt || order.updatedAt || order.createdAt, "sem data")}
-                            </span>
-                          </div>
-                          {order.trackingUrl?.startsWith("https://") ? (
-                            <a
-                              href={order.trackingUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="mt-3 inline-flex text-xs font-black text-[var(--cliente-primary)] hover:underline"
-                            >
-                              Acompanhar entrega
-                            </a>
-                          ) : null}
-                          {ecommerceJourneyState(order.journeyState, order.paymentStatus, order.fulfillmentStatus) === "order_created" && order.checkoutUrl?.startsWith("https://") ? (
-                            <a
-                              href={order.checkoutUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="mt-3 inline-flex text-xs font-black text-[var(--cliente-primary)] hover:underline"
-                            >
-                              Abrir checkout do pedido
-                            </a>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                    {selectedRecommendedOffer ? (
-                      <div className="mt-3 rounded-[14px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_26%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <p className="text-[11px] font-black uppercase tracking-wide text-[var(--cliente-ai)]">Proxima oferta</p>
-                            <p className="mt-1 text-sm font-black text-[var(--cliente-card-text)]">{selectedRecommendedOffer}</p>
-                            <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{selectedRecommendationRelation}. A IA e o vendedor recebem esta sugestao apenas apos a entrega.</p>
-                          </div>
-                          <CrmBadge tone="purple">catalogo</CrmBadge>
-                        </div>
-                        {selectedRecommendedOfferUrl.startsWith("https://") ? (
-                          <a
-                            href={selectedRecommendedOfferUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="mt-3 inline-flex text-xs font-black text-[var(--cliente-ai)] hover:underline"
-                          >
-                            Abrir oferta recomendada
-                          </a>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {selectedEcommerceActions.some((action) => action.status === "pending" || action.status === "sent") ? (
-                  <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_7%,var(--cliente-card)),var(--cliente-card))] p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-black uppercase text-[var(--cliente-primary)]">Fila de pos-venda</p>
-                        <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">Acoes prontas para esta relacao</p>
-                      </div>
-                      <CrmBadge tone="blue">{selectedEcommerceActions.filter((action) => action.status === "pending" || action.status === "sent").length} pendente(s)</CrmBadge>
-                    </div>
-                    <div className="mt-4 space-y-2">
-                      {selectedEcommerceActions
-                        .filter((action) => action.status === "pending" || action.status === "sent")
-                        .slice(0, 4)
-                        .map((action) => (
-                          <div key={action.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="text-xs font-black text-[var(--cliente-card-text)]">{action.title || ecommerceActionLabel(action.type)}</p>
-                                <p className="mt-1 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">{action.detail || "Revise o contexto antes de concluir a acao."}</p>
-                              </div>
-                              <CrmBadge tone={action.status === "sent" ? "green" : "orange"}>{action.status === "sent" ? "enviado" : "aguardando"}</CrmBadge>
-                            </div>
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              <Link
-                                href={leadDestination("inbox", selectedLead.id)}
-                                className="inline-flex items-center rounded-lg border border-[var(--cliente-border)] px-2.5 py-1.5 text-[11px] font-black text-[var(--cliente-card-text)] hover:bg-[var(--cliente-panel-soft)]"
-                              >
-                                Abrir conversa
-                              </Link>
-                              <button
-                                type="button"
-                                disabled={!canOperate || updatingEcommerceActionId === action.id}
-                                onClick={() => void updateEcommerceAction(action.id, "done")}
-                                className="inline-flex items-center rounded-lg bg-[var(--cliente-success)] px-2.5 py-1.5 text-[11px] font-black text-white disabled:opacity-55"
-                              >
-                                {updatingEcommerceActionId === action.id ? "Salvando..." : "Concluir"}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canOperate || updatingEcommerceActionId === action.id}
-                                onClick={() => void updateEcommerceAction(action.id, "dismissed")}
-                                className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-panel-soft)] disabled:opacity-55"
-                              >
-                                Ignorar
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">{registeredActivity ? "Retorno registrado" : "Sugestão da Cyprian"}</p>
-                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedNextAction}</p>
-                      {registeredActivity ? <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{formatCrmDate(registeredActivity.dueAt, "Sem prazo definido")} · {registeredActivity.ownerName || "Responsável não informado"}</p> : null}
-                    </div>
-                    <CrmBadge tone={registeredActivity ? "blue" : detail?.stagePolicy?.slaBreached ? "orange" : "purple"}>{registeredActivity ? "Registrado na Agenda" : detail?.stagePolicy?.slaBreached ? "agir hoje" : "sugestão"}</CrmBadge>
-                  </div>
-                  {quickFollowUp}
-                  {selectedJourney ? (
-                    <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] p-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CrmBadge tone="purple">{selectedJourney.lifecycleLabel}</CrmBadge>
-                        <CrmBadge tone="blue">{selectedJourney.motionLabel}</CrmBadge>
-                        <CrmBadge tone={selectedJourney.urgency === "now" || selectedJourney.urgency === "today" ? "orange" : "neutral"}>
-                          {selectedJourney.urgency === "now" ? "agora" : selectedJourney.urgency === "today" ? "hoje" : selectedJourney.urgency === "waiting" ? "aguardando" : "programar"}
-                        </CrmBadge>
-                      </div>
-                      <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.reason}</p>
-                      <p className="mt-3 text-xs font-black text-[var(--cliente-ai)]">Como abordar</p>
-                      <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedJourney.messageBrief}</p>
-                      <div className="mt-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
-                        <p className="text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.suggestedMessage}</p>
-                        <CrmButton
-                          type="button"
-                          tone="secondary"
-                          className="mt-2"
-                          onClick={() => navigator.clipboard.writeText(selectedJourney.suggestedMessage).then(() => setNotice("Mensagem sugerida copiada."))}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          Copiar sugestao
-                        </CrmButton>
-                      </div>
-                      {selectedJourney.requiresTemplate ? (
-                        <p className="mt-2 text-xs font-bold text-orange-700">WhatsApp fora da janela de atendimento: use um template aprovado.</p>
-                      ) : selectedJourney.dueAt && selectedJourney.urgency !== "now" ? (
-                        <p className="mt-2 text-[11px] text-[var(--cliente-card-text-muted)]">Momento recomendado: {formatCrmDate(selectedJourney.dueAt)}</p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {!showLeadDrawer && stageControl}
-                  {!selectedJourney && (detail?.qualification?.nextAction || detail?.qualification?.label || selectedLead.qualification?.nextAction) ? (
-                    <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] p-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <p className="text-xs font-black uppercase text-[var(--cliente-ai)]">Sugestao da Cyprian</p>
-                        {detail?.qualification?.label ? <CrmBadge tone="purple">{detail.qualification.label}</CrmBadge> : null}
-                      </div>
-                      <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">
-                        {detail?.qualification?.nextAction || selectedLead.qualification?.nextAction || "Revise o contexto e defina o proximo passo comercial."}
-                      </p>
-                    </div>
-                  ) : null}
-                </div>
-
-                <details key={`attribution-${selectedLead.id}`} className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-card)] p-4">
-                  <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-card-text)]">Origem e campanha</summary>
-                  <div className="mt-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-black uppercase text-[var(--cliente-primary)]">Origem e campanha</p>
-                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedAttribution.campaign}</p>
-                    </div>
-                    <CrmBadge tone={selectedAttribution.clickId === "Registrado" ? "green" : "orange"}>
-                      {selectedAttribution.clickId === "Registrado" ? "click rastreado" : "sem click id"}
-                    </CrmBadge>
-                  </div>
-                  <div className="mt-4 grid grid-cols-2 gap-2">
-                    <SalesFact label="Fonte" value={selectedAttribution.source} />
-                    <SalesFact label="Meio" value={selectedAttribution.medium} />
-                    <SalesFact label="Primeiro toque" value={selectedAttribution.firstTouchLabel} />
-                    <SalesFact label="Ultimo toque" value={selectedAttribution.lastTouchLabel} />
-                  </div>
-                  <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
-                    Criativo/conteudo: {selectedAttribution.content}. Essa leitura alimenta campanhas e relatorios quando UTMs, gclid ou fbclid chegam corretamente.
-                  </p>
-                  </div>
-                </details>
-
-                <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_22%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_10%,var(--cliente-card)),var(--cliente-card))] p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-2 text-xs font-black uppercase text-[var(--cliente-primary)]">
-                        <FileText className="h-3.5 w-3.5" />
-                        Resumo comercial
-                      </p>
-                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">
-                        {selectedCommercialDossier?.title || selectedLead.aiRecommendedOffer || "Contexto da negociação"}
-                      </p>
-                      <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
-                        {selectedCommercialDossier?.sellerBrief || selectedCommercialDossier?.summary || selectedLead.aiLeadSummary || "Sem resumo comercial consolidado ainda."}
-                      </p>
-                    </div>
-                    <CrmBadge>{selectedCommercialDossier?.triggerLabel || (selectedCommercialDossier?.sellerBrief || selectedCommercialDossier?.summary || selectedLead.aiLeadSummary ? "Resumo registrado" : "Sem resumo")}</CrmBadge>
-                  </div>
-                  <div className="mt-4 grid grid-cols-2 gap-2">
-                    <SalesFact label="Objetivo" value={selectedCommercialDossier?.objective || "Não identificado"} />
-                    <SalesFact label="Oferta" value={selectedCommercialDossier?.recommendedOffer || selectedLead.aiRecommendedOffer || "Não identificada"} />
-                    <SalesFact label="Proximo passo" value={formatAiAction(selectedCommercialDossier?.nextAction || selectedLead.aiNextAction)} />
-                    <SalesFact label="Atualizado" value={formatCrmDate(selectedCommercialDossier?.updatedAt, "Sem data registrada")} />
-                  </div>
-                  {(selectedCommercialDossier?.diagnosis || selectedCommercialDossier?.personalizedPlan || selectedCommercialDossier?.sellerNextMove) ? (
-                    <div className="mt-4 rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">
-                      <p className="text-[10px] font-black uppercase text-[var(--cliente-ai)]">Plano da IA</p>
-                      {selectedCommercialDossier?.diagnosis ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Diagnostico:</span> {selectedCommercialDossier.diagnosis}</p> : null}
-                      {selectedCommercialDossier?.personalizedPlan ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Plano:</span> {selectedCommercialDossier.personalizedPlan}</p> : null}
-                      {selectedCommercialDossier?.sellerNextMove ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]"><span className="font-black">Vendedor:</span> {selectedCommercialDossier.sellerNextMove}</p> : null}
-                    </div>
-                  ) : null}
-                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Dores</p>
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {(selectedCommercialDossier?.painPoints || []).slice(0, 4).map((item) => (
-                          <CrmBadge key={item} tone="orange">{item}</CrmBadge>
-                        ))}
-                        {!(selectedCommercialDossier?.painPoints || []).length ? <CrmBadge>Não identificadas</CrmBadge> : null}
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Perguntas pendentes</p>
-                      <div className="mt-2 space-y-1">
-                        {(selectedCommercialDossier?.questionsToAsk || []).slice(0, 3).map((item) => (
-                          <p key={item} className="text-xs leading-5 text-[var(--cliente-card-text-soft)]">- {item}</p>
-                        ))}
-                        {!(selectedCommercialDossier?.questionsToAsk || []).length ? <p className="text-xs text-[var(--cliente-card-text-soft)]">Nenhuma pergunta critica pendente.</p> : null}
-                      </div>
-                    </div>
-                  </div>
-                  {(selectedCommercialDossier?.talkingPoints || []).length ? (
-                    <div className="mt-4 space-y-2">
-                      <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Roteiro recomendado</p>
-                      {(selectedCommercialDossier?.talkingPoints || []).slice(0, 4).map((item) => (
-                        <p key={item} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs leading-5 text-[var(--cliente-card-text)]">
-                          {item}
-                        </p>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-
-                <details key={`ai-evidence-${selectedLead.id}`} className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
-                  <summary className="cursor-pointer text-sm font-semibold text-[var(--cliente-ai)]">Análise e evidências da Cyprian</summary>
-                  <div className="mt-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-2 text-xs font-black uppercase text-[var(--cliente-ai)]">
-                        <Bot className="h-3.5 w-3.5" />
-                        IA aplicada
-                      </p>
-                      <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{formatAiAction(selectedLead.aiNextAction)}</p>
-                    </div>
-                    <CrmBadge tone={getTemperatureTone(selectedLead.aiCommercialTemperature)}>{formatTemperature(selectedLead.aiCommercialTemperature)}</CrmBadge>
-                  </div>
-                  <div className="mt-4 grid grid-cols-2 gap-2">
-                    <SalesFact label="Oferta" value={selectedLead.aiRecommendedOffer || "Nao definida"} />
-                    <SalesFact label="Objetivo IA" value={selectedLead.aiResponseGoal || "Nao definido"} />
-                    <SalesFact label="Confianca" value={typeof selectedLead.aiPlannerConfidence === "number" ? `${Math.round(selectedLead.aiPlannerConfidence * 100)}%` : "--"} />
-                    <SalesFact label="Captura" value={selectedLead.aiCaptureChecklist ? "Em andamento" : "Sem checklist"} />
-                  </div>
-                  {selectedAiEvidence.length ? (
-                    <div className="mt-4 grid grid-cols-2 gap-2">
-                      {selectedAiEvidence.slice(0, 4).map((item) => (
-                        <CommercialEvidenceFact key={item.label} fact={item} />
-                      ))}
-                    </div>
-                  ) : null}
-                  <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} />
-                  <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
-                  {tenant?.tenantId && canOperate && isDesktopCrmViewport ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}
-                  {tenant?.tenantId && isDesktopCrmViewport ? <CommercialQualificationReview key={`${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
-                    onSaved={() => { void loadDetail(selectedLead.id); }} onEditingChange={setReviewingQualification} /> : null}
-                  {selectedLead.aiLeadSummary ? <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedLead.aiLeadSummary}</p> : null}
-                  </div>
-                </details>
-
-                <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">Atendimento e agenda</p>
-                    <CrmBadge tone="blue">{selectedConversationCount === undefined ? "Resumo indisponível" : `${selectedConversationCount} conversa(s)`}</CrmBadge>
-                  </div>
-                  <div className="mt-4 grid grid-cols-2 gap-2">
-                    <SalesFact label="Pendentes" value={String(selectedConversationSummary?.pending ?? "—")} />
-                    <SalesFact label="Resolvidas" value={String(selectedConversationSummary?.resolved ?? "—")} />
-                    <SalesFact label="Alta prioridade" value={String(selectedConversationSummary?.highPriority ?? "—")} />
-                    <SalesFact label="Ultima interacao" value={formatCrmDate(selectedConversationSummary?.lastInteractionAt, "sem data")} />
-                  </div>
-                  {!showLeadDrawer && appointmentCard}
-                  {detail?.relatedChats?.length ? (
-                    <div className="mt-3 space-y-2">
-                      {detail.relatedChats.slice(0, 3).map((chat) => (
-                        <Link
-                          key={chat.id}
-                          href={leadDestination("inbox", selectedLead.id, { chatId: chat.id })}
-                          className="block rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 transition hover:bg-[var(--cliente-panel-soft)]"
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{chat.contactName || chat.contactPhone || "Conversa"}</p>
-                            {chat.unreadCount ? <CrmBadge tone="green">{chat.unreadCount} novas</CrmBadge> : null}
-                          </div>
-                          <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{chat.lastMessage || chat.channel || "Abrir historico"}</p>
-                          <p className="mt-1 text-[11px] text-[var(--cliente-card-text-muted)]">{formatCrmDate(chat.lastMessageTime, "sem data")}</p>
-                        </Link>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-
-                {(selectedDocuments.length || selectedTimeline.length) ? (
-                  <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="text-xs font-black uppercase text-[var(--cliente-card-text-soft)]">Documentos e historico</p>
-                      <CrmBadge tone="neutral">{selectedDocuments.length + selectedTimeline.length}</CrmBadge>
-                    </div>
-                    {selectedDocuments.length ? (
-                      <div className="mt-4 space-y-2">
-                        {selectedDocuments.slice(0, 3).map((document) => (
-                          <div key={document.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{getLeadDocumentTitle(document)}</p>
-                                <p className="mt-1 text-[11px] font-bold text-[var(--cliente-card-text-muted)]">
-                                  {formatLeadDocumentType(document.type)} | {formatCrmDate(document.updatedAt || document.createdAt, "sem data")}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => copyLeadDocument(document)}
-                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] hover:text-[var(--cliente-card-text)]"
-                                aria-label="Copiar documento da IA"
-                                title="Copiar documento"
-                              >
-                                <Copy className="h-4 w-4" />
-                              </button>
-                            </div>
-                            <p className="mt-2 line-clamp-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{getLeadDocumentSummary(document)}</p>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                    {selectedTimeline.length ? (
-                      <div className="mt-4 space-y-2">
-                        {selectedTimeline.slice(0, 5).map((event) => (
-                          <div key={event.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="text-xs font-black text-[var(--cliente-card-text)]">{event.title || event.type || "Evento"}</p>
-                              <span className="shrink-0 text-[10px] font-bold text-[var(--cliente-card-text-muted)]">{formatCrmDate(event.createdAt, "--")}</span>
-                            </div>
-                            {event.detail ? <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{event.detail}</p> : null}
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div className="mt-5"><CrmEmpty title="Selecione um cliente" /></div>
-            )}
-          </CrmPanel>
-
-          <CrmPanel>
-            <CrmSectionTitle eyebrow="Rotina" title="Atividades e pendencias" description="Registre proxima acao, acompanhe tarefas abertas e deixe observacoes da negociacao." />
-            {detailLoading ? <div className="mt-4"><CrmEmpty title="Carregando ficha" /></div> : null}
-            {selectedLead ? (
-              <div className="mt-4 space-y-4">
-                {!showLeadDrawer ? <CommercialActivities key={selectedLead.id} leadId={selectedLead.id} leads={[selectedLead]} onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={setNextRegisteredActivity} /> : null}
-                <form onSubmit={createNote} className="space-y-2">
-                  <CrmTextarea value={noteText} onChange={(event) => setNoteText(event.target.value)} disabled={!canOperate} placeholder="Adicionar nota interna" rows={3} className="w-full" />
-                  <CrmButton type="submit" disabled={!canOperate || savingNote || !noteText.trim()} className="w-full">
-                    {savingNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                    Salvar nota
+          <CrmPanel padded={false} className={styles.profilePanel}>
+            <header className={styles.profileHeader}>
+              <div className={styles.profileHeadingLine}>
+                {selectedLead ? <CrmAvatar name={selectedLead.nome} subtitle={profileSubtitle}
+                  photoUrl={leadPhotoUrl(selectedLead)} size="md" /> : <h2 className={styles.profileTitle}>Ficha do cliente</h2>}
+                {view !== "analytics" ? (
+                  <CrmButton type="button" aria-label="Fechar ficha do cliente" onClick={closeLeadDetails} className="!min-h-9 !px-2.5">
+                    <X className="h-4 w-4" aria-hidden="true" />
                   </CrmButton>
-                </form>
-                <div className="space-y-2">
-                  {(detail?.notes || []).slice(0, 3).map((note) => (
-                    <div key={note.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                      <p className="text-xs text-[var(--cliente-card-text)]">{note.text || "-"}</p>
-                      <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{formatCrmDate(note.createdAt)}</p>
-                    </div>
-                  ))}
-                </div>
+                ) : null}
               </div>
-          ) : null}
-
-        </CrmPanel>
-
-          <CrmPanel>
-            <CrmSectionTitle eyebrow="Base" title="Importar contatos" />
-            <form onSubmit={importLeadBase} className="mt-4 space-y-3">
-              <input type="file" accept=".csv,text/csv" disabled={!canOperate} onChange={(event) => setImportFile(event.target.files?.[0] || null)} className="block w-full rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm text-[var(--cliente-card-text)]" />
-              <CrmButton type="submit" tone="primary" disabled={!canOperate || importing || !importFile} className="w-full">
-                {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                Importar base
-              </CrmButton>
-            </form>
+              {profileSummary}
+              {selectedLead ? profileTabs : null}
+            </header>
+            <div className={styles.desktopProfileScroll}>
+              {profileContent || <CrmEmpty title={detailLoading ? "Carregando ficha" : "Selecione um cliente"} />}
+            </div>
           </CrmPanel>
         </aside> : null}
       </section>
@@ -2737,6 +2796,18 @@ export default function ClienteCrmPage() {
               </div>
             </details>
           ) : null}
+          {canOperate ? (
+            <details className={styles.profileDisclosure}>
+              <summary>Importar contatos</summary>
+            <form onSubmit={importLeadBase} className="mt-4 space-y-3">
+              <input type="file" accept=".csv,text/csv" disabled={!canOperate} onChange={(event) => setImportFile(event.target.files?.[0] || null)} className="block w-full rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm text-[var(--cliente-card-text)]" />
+              <CrmButton type="submit" tone="primary" disabled={!canOperate || importing || !importFile} className="w-full">
+                {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                Importar base
+              </CrmButton>
+            </form>
+            </details>
+          ) : null}
           <nav className={`${styles.rowActions} mt-2`} aria-label="Atalhos da carteira">
             <CrmLinkButton href={commercialHref("proposals", { tenantId: tenant?.tenantId })}>Propostas</CrmLinkButton>
             <CrmLinkButton href={commercialHref("agenda", { tenantId: tenant?.tenantId })}>Agenda</CrmLinkButton>
@@ -2799,7 +2870,7 @@ export default function ClienteCrmPage() {
 
       <CustomerProfileDrawer
         open={editing && Boolean(selectedLead)}
-        onClose={() => setEditing(false)}
+        onClose={() => { if (!savingLead) setEditing(false); }}
         title={selectedLead?.nome || "Contato"}
         subtitle={[selectedLead?.opportunityTitle, selectedLead?.empresa || selectedLead?.telefone || selectedLead?.email].filter(Boolean).join(" · ")}
         photoUrl={leadPhotoUrl(selectedLead)}
@@ -2815,224 +2886,69 @@ export default function ClienteCrmPage() {
           ) : null
         }
         footer={
-          <CrmButton form="lead-edit-form" type="submit" tone="primary" disabled={!canOperate || savingLead} className="w-full">
+          <CrmButton form="lead-edit-form" type="submit" tone="primary" disabled={!canOperate || savingLead || editConflicts.length > 0} className="w-full">
             {savingLead ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             Salvar contato
           </CrmButton>
         }
       >
         <form id="lead-edit-form" onSubmit={saveLead} className="space-y-5">
+          {error ? <p role="alert" className={styles.profileFeedback}>{error}</p> : null}
+          {editConflicts.length ? (
+            <section className="space-y-3" aria-label="Alterações para revisar">
+              <p role="alert" className={styles.profileFeedback}>A ficha mudou enquanto você editava. Escolha o que manter em cada campo.</p>
+              {editConflicts.map(({ field, currentValue }) => (
+                <section key={field} className={styles.profileDataGroup} aria-label={leadFieldLabels[field]}>
+                  <h3 className={styles.profileTitle}>{leadFieldLabels[field]}</h3>
+                  <dl>
+                    <div><dt>Valor atual</dt><dd>{currentValue || "Em branco"}</dd></div>
+                    <div><dt>Sua edição</dt><dd>{leadForm[field] || "Em branco"}</dd></div>
+                  </dl>
+                  <div className={styles.profileActions}>
+                    <CrmButton type="button" onClick={() => resolveEditConflict(field, currentValue, false)}>Usar valor atual</CrmButton>
+                    <CrmButton type="button" onClick={() => resolveEditConflict(field, currentValue, true)}>Manter minha edição</CrmButton>
+                  </div>
+                </section>
+              ))}
+            </section>
+          ) : null}
           <div className="space-y-3">
-            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Dados principais</p>
-            <CrmInput value={leadForm.nome} onChange={(event) => setLeadForm((current) => ({ ...current, nome: event.target.value }))} disabled={!canOperate} placeholder="Nome" className="w-full" />
-            <CrmInput value={leadForm.empresa} onChange={(event) => setLeadForm((current) => ({ ...current, empresa: event.target.value }))} disabled={!canOperate} placeholder="Empresa" className="w-full" />
-            <div className="grid grid-cols-2 gap-3">
-              <CrmInput value={leadForm.telefone} onChange={(event) => setLeadForm((current) => ({ ...current, telefone: event.target.value }))} disabled={!canOperate} placeholder="Telefone" className="w-full" />
-              <CrmInput value={leadForm.email} onChange={(event) => setLeadForm((current) => ({ ...current, email: event.target.value }))} disabled={!canOperate} placeholder="E-mail" className="w-full" />
+            <h3 className={styles.profileTitle}>Contato</h3>
+            <label className={styles.profileInput}>Nome<CrmInput autoComplete="name" value={leadForm.nome} onChange={(event) => setLeadForm((current) => ({ ...current, nome: event.target.value }))} disabled={!canOperate || savingLead} /></label>
+            <label className={styles.profileInput}>Empresa<CrmInput autoComplete="organization" value={leadForm.empresa} onChange={(event) => setLeadForm((current) => ({ ...current, empresa: event.target.value }))} disabled={!canOperate || savingLead} /></label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className={styles.profileInput}>Telefone<CrmInput inputMode="tel" autoComplete="tel" value={leadForm.telefone} onChange={(event) => setLeadForm((current) => ({ ...current, telefone: event.target.value }))} disabled={!canOperate || savingLead} /></label>
+              <label className={styles.profileInput}>E-mail<CrmInput inputMode="email" autoComplete="email" value={leadForm.email} onChange={(event) => setLeadForm((current) => ({ ...current, email: event.target.value }))} disabled={!canOperate || savingLead} /></label>
             </div>
           </div>
 
           <div className="space-y-3">
-            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Leitura comercial</p>
-            <div className="grid grid-cols-2 gap-3">
-              <CrmSelect value={leadForm.priority} onChange={(event) => setLeadForm((current) => ({ ...current, priority: event.target.value }))} disabled={!canOperate}>
-                {priorityOptions.map((item) => <option key={item} value={item}>{item}</option>)}
-              </CrmSelect>
-              <CrmSelect value={leadForm.heat} onChange={(event) => setLeadForm((current) => ({ ...current, heat: event.target.value }))} disabled={!canOperate}>
+            <h3 className={styles.profileTitle}>Oportunidade</h3>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className={styles.profileInput}>Prioridade<CrmSelect value={leadForm.priority} onChange={(event) => setLeadForm((current) => ({ ...current, priority: event.target.value }))} disabled={!canOperate || savingLead}>
+                <option value="low">Baixa</option><option value="medium">Média</option><option value="high">Alta</option>
+              </CrmSelect></label>
+              <label className={styles.profileInput}>Temperatura<CrmSelect value={leadForm.heat} onChange={(event) => setLeadForm((current) => ({ ...current, heat: event.target.value }))} disabled={!canOperate || savingLead}>
                 {heatOptions.map((item) => <option key={item} value={item}>{item}</option>)}
-              </CrmSelect>
+              </CrmSelect></label>
             </div>
-            <CrmInput type="number" value={leadForm.potentialValue} onChange={(event) => setLeadForm((current) => ({ ...current, potentialValue: event.target.value }))} disabled={!canOperate} placeholder="Valor potencial" className="w-full" />
-          </div>
-
-          <div className="space-y-3">
-            <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Observacoes</p>
-            <CrmTextarea value={leadForm.notes} onChange={(event) => setLeadForm((current) => ({ ...current, notes: event.target.value }))} disabled={!canOperate} placeholder="Resumo comercial, contexto e acordos" rows={6} className="w-full" />
+            <label className={styles.profileInput}>Valor previsto<CrmInput type="number" min={0} step="0.01" inputMode="decimal" value={leadForm.potentialValue} onChange={(event) => setLeadForm((current) => ({ ...current, potentialValue: event.target.value }))} disabled={!canOperate || savingLead} /></label>
+            <label className={styles.profileInput}>Observações<CrmTextarea value={leadForm.notes} onChange={(event) => setLeadForm((current) => ({ ...current, notes: event.target.value }))} disabled={!canOperate || savingLead} rows={5} /></label>
           </div>
         </form>
       </CustomerProfileDrawer>
 
       <CustomerProfileDrawer
-        open={showLeadDrawer && Boolean(selectedLead)}
+        open={showLeadDrawer && !editing}
         onClose={closeLeadDetails}
-        title={selectedLead?.nome || "Contato"}
-        subtitle={[selectedLead?.opportunityTitle, selectedLead?.empresa || selectedLead?.telefone || selectedLead?.email].filter(Boolean).join(" · ")}
+        title={selectedLead?.nome || "Ficha do cliente"}
+        subtitle={profileSubtitle}
         photoUrl={leadPhotoUrl(selectedLead)}
-        status={selectedLead ? getPipelineStageLabel(normalizeStage(selectedLead)) : undefined}
-        meta={
-          selectedLead ? (
-            <div className="grid grid-cols-2 gap-2">
-              <SalesFact label="Valor" value={formatCrmMoney(selectedLead.potentialValue)} />
-              <SalesFact label="Origem" value={selectedOrigin} />
-              <SalesFact label="Responsavel" value={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsavel"} />
-              <SalesFact label="Score" value={String(selectedLead.score ?? detail?.qualification?.score ?? "--")} />
-            </div>
-          ) : null
-        }
+        headerSummary={profileSummary}
+        tabs={selectedLead ? profileTabs : undefined}
+        scrollKey={detailScope + ":" + profileSection}
       >
-        {showLeadDrawer && selectedLead ? (
-          <div className="space-y-4">
-            <p role="status" className="text-xs text-[var(--cliente-card-text-soft)]">{detailSyncMessage}</p>
-            {error ? <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p> : null}
-            {postSaleCard}
-            {selectedOrders.length ? <details className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
-              <summary className="cursor-pointer text-sm font-bold">Pedidos vinculados</summary>
-              <ul className="mt-3 space-y-3">
-                {selectedOrders.map(order => <li key={order.id} className="min-w-0 border-t border-[var(--cliente-border)] pt-3 text-sm">
-                  <p className="break-words font-semibold">Pedido {order.orderNumber || order.id.slice(-8)}</p>
-                  <p className="mt-1 break-words text-xs text-[var(--cliente-card-text-soft)]">
-                    {ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(order)]} · {formatCrmDate(order.orderedAt || order.updatedAt || order.createdAt)}
-                  </p>
-                  {order.trackingUrl?.startsWith("https://") ? <CrmLinkButton href={order.trackingUrl} target="_blank" className="mt-2">Acompanhar entrega</CrmLinkButton> : null}
-                </li>)}
-              </ul>
-            </details> : null}
-            {canMoveStage ? stageControl : null}
-            {tenant?.tenantId ? <OpportunityConversationFields key={detailScope} groups={detail?.commercialCaseFields}
-              tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} onRefresh={() => loadDetail(selectedLead.id)} /> : null}
-            <div className="grid gap-2 sm:grid-cols-2">
-              <Link href={leadDestination("inbox", selectedLead.id)} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                {selectedLead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Conversa"}
-              </Link>
-              <Link href={leadDestination("proposals", selectedLead.id, { create: canManageProposals ? "proposal" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                {canManageProposals ? "Criar proposta" : "Ver propostas"}
-              </Link>
-              <Link href={leadDestination("agenda", selectedLead.id, { create: canOperate ? "return" : undefined })} className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]">
-                {canOperate ? "Agendar retorno" : "Ver agenda"}
-              </Link>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowLeadDrawer(false);
-                  setEditing(true);
-                }}
-                className="inline-flex items-center justify-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-panel-soft)]"
-              >
-                Editar ficha
-              </button>
-            </div>
-
-            {selectedLead.telefone ? (
-              <Link
-                href={leadDestination("inbox", selectedLead.id)}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--cliente-success)] px-4 py-3 text-sm font-black text-white transition hover:brightness-95"
-              >
-                <MessageSquareText className="h-4 w-4" />
-                Atender na Cyprian
-              </Link>
-            ) : null}
-
-            <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-              <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Proxima acao</p>
-              <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{selectedNextAction}</p>
-              {selectedLead.aiLeadSummary ? <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedLead.aiLeadSummary}</p> : null}
-            </div>
-
-            <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-card)] p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-[10px] font-black uppercase text-[var(--cliente-primary)]">Origem e campanha</p>
-                  <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">{selectedAttribution.campaign}</p>
-                  <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{selectedAttribution.source}</p>
-                </div>
-                <CrmBadge tone={selectedAttribution.clickId === "Registrado" ? "green" : "orange"}>
-                  {selectedAttribution.clickId === "Registrado" ? "click rastreado" : "sem click id"}
-                </CrmBadge>
-              </div>
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <SalesFact label="Meio" value={selectedAttribution.medium} />
-                <SalesFact label="Criativo" value={selectedAttribution.content} />
-                <SalesFact label="Primeiro toque" value={selectedAttribution.firstTouchLabel} />
-                <SalesFact label="Ultimo toque" value={selectedAttribution.lastTouchLabel} />
-              </div>
-            </div>
-
-            <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_20%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-[10px] font-black uppercase text-[var(--cliente-ai)]">IA aplicada</p>
-                <CrmBadge tone={getTemperatureTone(selectedLead.aiCommercialTemperature)}>{formatTemperature(selectedLead.aiCommercialTemperature)}</CrmBadge>
-              </div>
-              <p className="mt-2 text-sm font-bold leading-6 text-[var(--cliente-card-text)]">{formatAiAction(selectedLead.aiNextAction)}</p>
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <SalesFact label="Oferta" value={selectedLead.aiRecommendedOffer || "Nao definida"} />
-                <SalesFact label="Objetivo" value={selectedLead.aiResponseGoal || "Nao definido"} />
-                <SalesFact label="Confianca" value={typeof selectedLead.aiPlannerConfidence === "number" ? `${Math.round(selectedLead.aiPlannerConfidence * 100)}%` : "--"} />
-                <SalesFact label="Captura" value={selectedLead.aiCaptureChecklist ? "Em andamento" : "Sem checklist"} />
-              </div>
-              {selectedAiEvidence.length ? (
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  {selectedAiEvidence.slice(0, 4).map((item) => (
-                    <CommercialEvidenceFact key={item.label} fact={item} />
-                  ))}
-                </div>
-              ) : null}
-              <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} />
-              <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
-              {tenant?.tenantId && canOperate && !isDesktopCrmViewport ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}
-              {tenant?.tenantId && !isDesktopCrmViewport ? <CommercialQualificationReview key={`${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
-                onSaved={() => { void loadDetail(selectedLead.id); }} onEditingChange={setReviewingQualification} /> : null}
-            </div>
-
-            <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Atendimento e agenda</p>
-                <CrmBadge tone="blue">{selectedConversationCount === undefined ? "Resumo indisponível" : `${selectedConversationCount} conversa(s)`}</CrmBadge>
-              </div>
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <SalesFact label="Pendentes" value={String(selectedConversationSummary?.pending ?? "—")} />
-                <SalesFact label="Resolvidas" value={String(selectedConversationSummary?.resolved ?? "—")} />
-                <SalesFact label="Alta prioridade" value={String(selectedConversationSummary?.highPriority ?? "—")} />
-                <SalesFact label="Ultima interacao" value={formatCrmDate(selectedConversationSummary?.lastInteractionAt, "sem data")} />
-              </div>
-              {quickFollowUp}
-              {appointmentCard}
-            </div>
-
-            {(selectedCommercialDossier?.painPoints?.length || selectedCommercialDossier?.questionsToAsk?.length || selectedDocuments.length || selectedTimeline.length) ? (
-              <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
-                <p className="text-[10px] font-black uppercase text-[var(--cliente-card-text-soft)]">Contexto de venda</p>
-                {selectedCommercialDossier?.painPoints?.length ? (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {selectedCommercialDossier.painPoints.slice(0, 4).map((item) => (
-                      <CrmBadge key={item} tone="orange">{item}</CrmBadge>
-                    ))}
-                  </div>
-                ) : null}
-                {selectedCommercialDossier?.questionsToAsk?.length ? (
-                  <div className="mt-3 space-y-1">
-                    {selectedCommercialDossier.questionsToAsk.slice(0, 3).map((item) => (
-                      <p key={item} className="text-xs leading-5 text-[var(--cliente-card-text-soft)]">- {item}</p>
-                    ))}
-                  </div>
-                ) : null}
-                {selectedDocuments.length ? (
-                  <div className="mt-4 space-y-2">
-                    {selectedDocuments.slice(0, 2).map((document) => (
-                      <div key={document.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">{getLeadDocumentTitle(document)}</p>
-                            <p className="mt-1 text-[11px] text-[var(--cliente-card-text-muted)]">{formatLeadDocumentType(document.type)}</p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => copyLeadDocument(document)}
-                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[var(--cliente-border)] text-[var(--cliente-card-text-soft)] transition hover:bg-[var(--cliente-panel-soft)] hover:text-[var(--cliente-card-text)]"
-                            aria-label="Copiar documento da IA"
-                          >
-                            <Copy className="h-4 w-4" />
-                          </button>
-                        </div>
-                        <p className="mt-2 line-clamp-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{getLeadDocumentSummary(document)}</p>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-            <CommercialActivities key={selectedLead.id} leadId={selectedLead.id} leads={[selectedLead]} onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={setNextRegisteredActivity} />
-          </div>
-        ) : null}
+        {showLeadDrawer ? profileContent || <CrmEmpty title={detailLoading ? "Carregando ficha" : "Cliente indisponível"} /> : null}
       </CustomerProfileDrawer>
       </CrmWorkspace>
     </>
