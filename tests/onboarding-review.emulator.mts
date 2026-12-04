@@ -58,13 +58,21 @@ test("saving a draft preserves live data and applying requires the exact reviewe
       headers: { Authorization: `Bearer ${idToken}` },
     }), scope);
     assert.equal(reopened.status, 200);
-    const resumed = (await reopened.json()).product.state;
+    const reopenedProduct = (await reopened.json()).product;
+    const resumed = reopenedProduct.state;
     assert.equal(resumed.company.name, draft.company.name);
     assert.equal(resumed.currentStep, 2);
     assert.equal(resumed.offer.summary, "");
     assert.equal((await settings.get()).get("onboarding.product.state.company.name"), draft.company.name);
     assert.equal((await settings.get()).get("businessContext.source"), "manual");
     assert.equal((await tenant.get()).get("name"), "Nome da empresa em uso");
+    const compact = await getOnboarding(new Request(`http://127.0.0.1/api/tenant/${tenantId}/onboarding?view=setup`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    }), scope);
+    const compactPayload = await compact.json();
+    assert.equal(compact.status, 200);
+    assert.equal(compactPayload.onboarding, undefined);
+    assert.equal(compactPayload.product.revision, reopenedProduct.revision);
 
     const unreviewed = await managePlan(send({ action: "apply", data: input }), scope);
     assert.equal(unreviewed.status, 409);
@@ -89,6 +97,48 @@ test("saving a draft preserves live data and applying requires the exact reviewe
     assert.equal(repeated.status, 200);
     assert.deepEqual((await repeated.json()).applied, result);
     assert.equal((await adminDb.collection("audit_logs").where("tenantId", "==", tenantId).get()).size, 1);
+
+    const edited = { ...revised, currentStep: 6, company: { ...revised.company, website: "https://new.example" } };
+    const stored = await (await saveOnboarding(send({
+      action: "save_draft", currentStep: 6, data: edited, expectedRevision: reopenedProduct.revision,
+    }), scope)).json();
+    assert.equal(stored.product.hasPendingDraft, true);
+    assert.equal((await tenant.get()).get("name"), "Nome da empresa em uso");
+    const preview = await (await managePlan(send({
+      action: "preview", onboarding: true, data: edited, expectedRevision: stored.product.revision,
+    }), scope)).json();
+    assert.equal(preview.draftRevision, stored.product.revision);
+
+    const anotherTab = { ...edited, company: { ...edited.company, website: "https://revised.example" } };
+    const savedElsewhere = await (await saveOnboarding(send({
+      action: "save_draft", currentStep: 6, data: anotherTab, expectedRevision: preview.draftRevision,
+    }), scope)).json();
+    assert.notEqual(savedElsewhere.product.revision, preview.draftRevision);
+    const staleSave = await saveOnboarding(send({
+      action: "save_draft", currentStep: 1, data: edited, expectedRevision: preview.draftRevision,
+    }), scope);
+    assert.equal(staleSave.status, 409);
+    assert.equal((await staleSave.json()).code, "draft_changed");
+    const outdatedApply = await managePlan(send({
+      action: "apply", onboarding: true, data: edited, reviewedFingerprint: preview.blueprint.fingerprint, reviewedRevision: preview.draftRevision,
+    }), scope);
+    assert.equal(outdatedApply.status, 409);
+    assert.equal((await tenant.get()).get("website"), undefined);
+
+    const latest = await (await managePlan(send({
+      action: "preview", onboarding: true, data: anotherTab, expectedRevision: savedElsewhere.product.revision,
+    }), scope)).json();
+    assert.equal(latest.blueprint.fingerprint, preview.blueprint.fingerprint, "website is a reviewable answer even when the suggested plan is unchanged");
+    const applyBody = { action: "apply", onboarding: true, data: anotherTab, reviewedFingerprint: latest.blueprint.fingerprint, reviewedRevision: latest.draftRevision };
+    const applications = await Promise.all([managePlan(send(applyBody), scope), managePlan(send(applyBody), scope)]);
+    assert.deepEqual(applications.map(response => response.status), [200, 200]);
+    const outcomes = await Promise.all(applications.map(response => response.json()));
+    assert.deepEqual(outcomes[0], outcomes[1]);
+    assert.equal(outcomes[0].applied.pipelinePreserved, true);
+    assert.deepEqual((await pipeline.get()).get("stages"), manualStages);
+    assert.equal((await tenant.get()).get("website"), "https://revised.example");
+    assert.equal((await settings.get()).get("onboarding.product.hasPendingDraft"), false);
+    assert.equal((await adminDb.collection("audit_logs").where("tenantId", "==", tenantId).get()).size, 2);
   } finally {
     const generated = await Promise.all(["automations", "kb_docs", "audit_logs"].map((collection) => adminDb.collection(collection).where("tenantId", "==", tenantId).get()));
     await Promise.allSettled([

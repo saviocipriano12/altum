@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -173,6 +174,7 @@ type AutomationSummaryPayload = {
 };
 
 type ReadinessPayload = {
+  setup?: { status: "not_started" | "in_progress" | "ready" };
   summary?: {
     pilotReady?: boolean;
     readinessScore?: number;
@@ -308,6 +310,7 @@ export default function ClientePainelOverviewPage() {
 }
 
 function CommercialOverview() {
+  const searchParams = useSearchParams();
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const canViewTeam =
     hasCapability("view_team_records") ||
@@ -712,6 +715,8 @@ function CommercialOverview() {
     if (item.id.startsWith("blocker-")) return canConfigure;
     return showCrm;
   }).map(item => ({ ...item, href: visit(item.href) }));
+  const setupInProgress = readiness.setup?.status === "in_progress";
+  const showSetup = canConfigure && readiness.setup?.status !== "ready" && (setupInProgress || searchParams.get("welcome") === "1");
   const datedMeetings = appointments.flatMap(appointment => {
     const start = toDate(appointment.startAt);
     if (!start || ["draft", "completed", "canceled", "cancelled", "no_show"].includes(appointment.status || "")) return [];
@@ -785,6 +790,7 @@ function CommercialOverview() {
         meetings={meetings}
         scheduledToday={scheduledToday}
         metrics={visibleStats}
+        setup={showSetup ? { href: visit("/cliente/painel/onboarding"), resumed: setupInProgress } : undefined}
       />
       {canAskAltum && (
         <Link href={visit("/cliente/painel/perguntar-altum")} className="inline-flex min-h-11 items-center gap-2 self-start justify-self-start rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 text-sm font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]">

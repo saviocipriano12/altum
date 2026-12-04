@@ -39,6 +39,7 @@ type Props = {
   meetings: UpcomingMeeting[];
   scheduledToday: number;
   metrics: HomeMetric[];
+  setup?: { href: string; resumed: boolean };
 };
 
 function PriorityLink({ item }: { item: HomePriority }) {
@@ -87,7 +88,7 @@ function PriorityFocus({ item }: { item: HomePriority }) {
 
 export default function HomeToday({
   workspaceName, canViewTeam, metricsScope, today, lastUpdated, refreshing, unavailableSections, onRefresh,
-  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, meetings, scheduledToday, metrics,
+  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, meetings, scheduledToday, metrics, setup,
 }: Props) {
   const [firstPriority, ...otherPriorities] = priorities;
 
@@ -109,6 +110,13 @@ export default function HomeToday({
           </button>
         </div>
       </header>
+
+      {setup && <Link href={setup.href} className={styles.setupLink}>
+        <span><strong>{setup.resumed ? "Continuar preparação" : "Preparar minha empresa"}</strong>
+          <span>{setup.resumed ? "Retome as respostas salvas para revisar e aplicar o plano." : "Conte o que sua empresa vende e revise a estrutura inicial."}</span>
+        </span>
+        <ArrowRight size={19} aria-hidden="true" />
+      </Link>}
 
       {unavailableSections.length > 0 && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-warning-soft)] px-4 py-2 text-sm text-[var(--cliente-text)]">

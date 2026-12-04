@@ -7,7 +7,7 @@ import { assertTenantAccess, assertTenantCapability, getTenantSettings, TenantAc
 import { applyBusinessProfileStarterKit } from "@/lib/server/business-profile-provisioning";
 import { getBusinessProfile, normalizeBusinessProfileId } from "@/lib/business-profiles";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
-import { inferSalesMotion } from "@/lib/sales-journey";
+import { normalizeProductOnboarding, onboardingContentRevision, onboardingProfilePatch, savedOnboardingRevision } from "@/lib/server/product-onboarding";
 
 type Body = {
   stepId?: string;
@@ -15,6 +15,7 @@ type Body = {
   action?: "save" | "save_draft" | "prepare";
   currentStep?: number;
   data?: unknown;
+  expectedRevision?: string | null;
 };
 
 const MANUAL_STEP_IDS = new Set(["team_enablement", "incident_runbook_ack", "handoff_drill"]);
@@ -26,72 +27,6 @@ function clean(value: unknown, max = 80) {
 
 function record(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-function cleanLines(value: unknown, maxItems = 12, maxLength = 180) {
-  const items = Array.isArray(value) ? value : typeof value === "string" ? value.split(/\n|;/) : [];
-  return items.map((item) => clean(item, maxLength)).filter(Boolean).slice(0, maxItems);
-}
-
-function normalizeProductOnboarding(value: unknown) {
-  const data = record(value);
-  const company = record(data.company);
-  const offer = record(data.offer);
-  const sales = record(data.sales);
-  const imports = record(data.imports);
-  const offeringType = clean(offer.offeringType, 20).toLowerCase();
-  const serviceStyle = clean(sales.serviceStyle, 30).toLowerCase();
-  const salesMotion = clean(sales.salesMotion, 30).toLowerCase();
-  const normalizedSalesMotion = ["consultative", "appointment", "store_visit", "assisted_purchase", "direct_checkout", "digital_delivery"].includes(salesMotion)
-    ? salesMotion
-    : inferSalesMotion({
-        lead: {},
-        settings: {
-          niche: company.segment,
-          businessProfileId: company.businessProfileId,
-          businessContext: { company, offer, sales },
-        },
-      });
-  return {
-    currentStep: Math.max(1, Math.min(6, Number(data.currentStep || 1))),
-    company: {
-      name: clean(company.name, 180),
-      segment: clean(company.segment, 120),
-      location: clean(company.location, 240),
-      website: clean(company.website, 300),
-      instagram: clean(company.instagram, 120),
-      description: clean(company.description, 1200),
-      audience: clean(company.audience, 500),
-      businessHours: clean(company.businessHours, 300),
-      toneOfVoice: clean(company.toneOfVoice, 180),
-      businessProfileId: normalizeBusinessProfileId(company.businessProfileId),
-    },
-    offer: {
-      offeringType: offeringType === "products" || offeringType === "services" || offeringType === "both" ? offeringType : "both",
-      summary: clean(offer.summary, 1000),
-      paymentMethods: clean(offer.paymentMethods, 500),
-      deliveryPolicy: clean(offer.deliveryPolicy, 700),
-      exchangePolicy: clean(offer.exchangePolicy, 700),
-      warrantyPolicy: clean(offer.warrantyPolicy, 700),
-    },
-    sales: {
-      salesMotion: normalizedSalesMotion,
-      operationNarrative: clean(sales.operationNarrative, 2400),
-      salesCycle: clean(sales.salesCycle, 80),
-      averageTicket: clean(sales.averageTicket, 80),
-      leadSources: cleanLines(sales.leadSources, 12, 100),
-      serviceStyle: serviceStyle === "human" || serviceStyle === "ai_assisted" || serviceStyle === "ai_first" ? serviceStyle : "ai_assisted",
-      goals: cleanLines(sales.goals, 8, 180),
-      commonQuestions: cleanLines(sales.commonQuestions, 20, 300),
-      specialRules: cleanLines(sales.specialRules, 20, 300),
-    },
-    imports: {
-      spreadsheet: imports.spreadsheet === true,
-      catalog: imports.catalog === true,
-      website: imports.website === true,
-      ecommerce: imports.ecommerce === true,
-    },
-  };
 }
 
 function faqContent(lines: string[], fallbacks: string[]) {
@@ -132,7 +67,13 @@ async function getProductOnboardingSnapshot(tenantId: string) {
   ]);
   const product = record(record(settings?.onboarding).product);
   const hasSavedState = Object.keys(record(product.state)).length > 0;
-  const stored = normalizeProductOnboarding(hasSavedState ? product.state : product);
+  const published = record(settings?.businessContext);
+  const stored = normalizeProductOnboarding(hasSavedState ? product.state : {
+    ...product,
+    company: { ...record(published.company), ...record(product.company) },
+    offer: { ...record(published.offer), ...record(product.offer) },
+    sales: { ...record(published.sales), ...record(product.sales) },
+  });
   const state = hasSavedState ? stored : {
     ...stored,
     company: {
@@ -156,11 +97,15 @@ async function getProductOnboardingSnapshot(tenantId: string) {
     };
   });
   const kbItems = kbSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
+  const blueprint = record(settings?.businessBlueprint);
+  const revision = savedOnboardingRevision(product.state);
   return {
     state,
+    revision,
+    hasPendingDraft: product.hasPendingDraft === true,
     status: clean(record(record(settings?.onboarding).product).status, 40) || "in_progress",
     preparedAt: record(record(settings?.onboarding).product).preparedAt || null,
-    blueprint: record(settings?.businessBlueprint),
+    blueprint: { ...blueprint, draftRevision: blueprint.draftRevision === revision ? blueprint.draftRevision : null },
     modules: entitlements.modules,
     channels,
     commerceConnections: commerceSnap.docs.map((doc) => {
@@ -187,6 +132,9 @@ export async function GET(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     await assertTenantAccess(user.uid, tenantId);
+    if (new URL(req.url).searchParams.get("view") === "setup") {
+      return NextResponse.json({ ok: true, tenantId, product: await getProductOnboardingSnapshot(tenantId) });
+    }
     const [snapshot, product] = await Promise.all([
       getTenantReadinessSnapshot(tenantId),
       getProductOnboardingSnapshot(tenantId),
@@ -225,15 +173,23 @@ export async function POST(
     const body = (await req.json().catch(() => ({}))) as Body;
     if (body.action === "save_draft") {
       const state = normalizeProductOnboarding({ ...record(body.data), currentStep: body.currentStep });
-      await adminDb.collection("tenant_settings").doc(tenantId).set({
-        onboarding: { product: {
-          state,
-          updatedAt: FieldValue.serverTimestamp(),
-          updatedBy: user.uid,
-          updatedByName: user.name,
-        } },
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
+      const ref = adminDb.collection("tenant_settings").doc(tenantId);
+      const written = await adminDb.runTransaction(async (transaction) => {
+        const current = await transaction.get(ref);
+        const revision = savedOnboardingRevision(current.get("onboarding.product.state"));
+        const nextRevision = onboardingContentRevision(state);
+        if (body.expectedRevision !== undefined && revision !== body.expectedRevision && revision !== nextRevision) return false;
+        const hasPendingDraft = current.get("onboarding.product.status") === "ready" &&
+          (current.get("businessBlueprint.appliedRevision")
+            ? current.get("businessBlueprint.appliedRevision") !== nextRevision
+            : Boolean(current.get("onboarding.product.hasPendingDraft")) || (revision !== null && revision !== nextRevision));
+        transaction.set(ref, { onboarding: { product: {
+          state, hasPendingDraft,
+          updatedAt: FieldValue.serverTimestamp(), updatedBy: user.uid, updatedByName: user.name,
+        } }, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        return true;
+      });
+      if (!written) return NextResponse.json({ code: "draft_changed", error: "O rascunho mudou em outra aba. Confira a versão salva antes de continuar." }, { status: 409 });
       return NextResponse.json({ ok: true, tenantId, product: await getProductOnboardingSnapshot(tenantId) });
     }
     if (body.action === "save" || body.action === "prepare") {
@@ -249,35 +205,10 @@ export async function POST(
         );
       }
 
-      const businessContext = {
-        version: 1,
-        source: "product_onboarding",
-        company: {
-          name: state.company.name,
-          segment: state.company.segment,
-          location: state.company.location,
-          website: state.company.website,
-          instagram: state.company.instagram,
-          description: state.company.description,
-          audience: state.company.audience,
-          businessHours: state.company.businessHours,
-          toneOfVoice: state.company.toneOfVoice,
-        },
-        offer: { ...state.offer },
-        sales: { ...state.sales },
-        updatedAt: FieldValue.serverTimestamp(),
-        updatedBy: user.uid,
-      };
-
+      const profilePatch = onboardingProfilePatch(state, user.uid, user.name);
       const basePatch: Record<string, unknown> = {
+        ...profilePatch.settings,
         tenantId,
-        name: state.company.name,
-        niche: state.company.segment,
-        location: state.company.location,
-        website: state.company.website,
-        businessHours: state.company.businessHours,
-        businessProfileId: state.company.businessProfileId,
-        businessContext,
         onboarding: {
           product: {
             state,
@@ -288,20 +219,10 @@ export async function POST(
             updatedByName: user.name,
           },
         },
-        updatedAt: FieldValue.serverTimestamp(),
-        updatedBy: user.uid,
-        updatedByName: user.name,
       };
       await Promise.all([
         adminDb.collection("tenant_settings").doc(tenantId).set(basePatch, { merge: true }),
-        adminDb.collection("tenants").doc(tenantId).set({
-          name: state.company.name,
-          niche: state.company.segment,
-          location: state.company.location,
-          website: state.company.website,
-          businessProfileId: state.company.businessProfileId,
-          updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true }),
+        adminDb.collection("tenants").doc(tenantId).set(profilePatch.tenant, { merge: true }),
       ]);
 
       if (body.action === "save") {

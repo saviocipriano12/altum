@@ -164,6 +164,7 @@ export type TenantOnboardingProgress = {
 
 export type TenantReadinessSnapshot = {
   tenantId: string;
+  setup: { status: "not_started" | "in_progress" | "ready" };
   settings: {
     name: string;
     niche: string;
@@ -417,6 +418,9 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     settings?.onboarding && typeof settings.onboarding === "object"
       ? (settings.onboarding as Record<string, unknown>)
       : {};
+  const productSetup = onboardingSettings.product as { status?: string; hasPendingDraft?: boolean; state?: unknown } | undefined;
+  const setupStatus = productSetup?.status === "ready" && !productSetup.hasPendingDraft ? "ready"
+    : productSetup?.state && typeof productSetup.state === "object" ? "in_progress" : "not_started";
   const aiOperatingProfile = parseAiOperatingProfile(aiSettings.operatingProfile);
   const guardrails = parseGuardrails(aiSettings.guardrails);
   const storedValidation = parseGoLiveValidation(settings?.goLive);
@@ -1351,6 +1355,7 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
 
   return {
     tenantId,
+    setup: { status: setupStatus },
     settings: {
       name: clean(settings?.name, 180),
       niche: clean(settings?.niche, 120),

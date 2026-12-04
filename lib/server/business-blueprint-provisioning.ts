@@ -2,6 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import type { BusinessBlueprint } from "@/lib/business-blueprint";
 import { normalizeAutomationDoc } from "@/lib/server/automations";
+import { onboardingProfilePatch, savedOnboardingRevision, type ProductOnboardingState } from "@/lib/server/product-onboarding";
 
 function safeId(value: string, max = 120) {
   return value.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, max);
@@ -23,6 +24,7 @@ export async function applyBusinessBlueprint(input: {
   actorId: string;
   actorName: string;
   expectedDraftFingerprint?: string;
+  draft?: { state: ProductOnboardingState; revision: string };
 }) {
   const tenantKey = safeId(input.tenantId);
   const pipelineRef = adminDb.collection("pipeline").doc(input.tenantId);
@@ -34,8 +36,15 @@ export async function applyBusinessBlueprint(input: {
       if (settings.get("businessBlueprint.draftFingerprint") !== input.expectedDraftFingerprint) {
         throw new BlueprintReviewRequiredError("O plano em revisão mudou. Veja a prévia atualizada antes de aplicar.");
       }
+      const draftRevision = settings.get("businessBlueprint.draftRevision");
+      if (input.draft ? (input.draft.revision !== draftRevision ||
+        input.draft.revision !== savedOnboardingRevision(settings.get("onboarding.product.state"))) : Boolean(draftRevision)) {
+        throw new BlueprintReviewRequiredError("O rascunho mudou depois da revisão. Gere uma nova prévia antes de aplicar.");
+      }
       const previous = settings.get("businessBlueprint.appliedResult") as ProvisioningResult | undefined;
-      if (previous && settings.get("businessBlueprint.fingerprint") === input.expectedDraftFingerprint && settings.get("onboarding.product.status") === "ready") {
+      if (previous && settings.get("businessBlueprint.fingerprint") === input.expectedDraftFingerprint &&
+        (!input.draft || settings.get("businessBlueprint.appliedRevision") === input.draft.revision) &&
+        settings.get("onboarding.product.status") === "ready") {
         return previous;
       }
     }
@@ -111,11 +120,15 @@ export async function applyBusinessBlueprint(input: {
       knowledgeDocsCreated: knowledgeDocs.length,
     };
 
+    const profilePatch = input.draft ? onboardingProfilePatch(input.draft.state, input.actorId, input.actorName) : null;
+    if (profilePatch) batch.set(adminDb.collection("tenants").doc(input.tenantId), profilePatch.tenant, { merge: true });
     batch.set(settingsRef, {
+      ...profilePatch?.settings,
       businessBlueprint: {
         status: "active",
         active: input.blueprint,
         fingerprint: input.blueprint.fingerprint,
+        appliedRevision: input.draft?.revision ?? FieldValue.delete(),
         appliedResult: result,
         appliedAt: FieldValue.serverTimestamp(),
         appliedBy: input.actorId,
@@ -126,7 +139,7 @@ export async function applyBusinessBlueprint(input: {
         leadFields: input.blueprint.qualificationFields.map((item) => item.id),
         updatedFromBlueprintAt: FieldValue.serverTimestamp(),
       },
-      onboarding: { product: { status: "ready", preparedAt: FieldValue.serverTimestamp(), preparedBy: input.actorId, preparedByName: input.actorName } },
+      onboarding: { product: { status: "ready", hasPendingDraft: false, preparedAt: FieldValue.serverTimestamp(), preparedBy: input.actorId, preparedByName: input.actorName } },
       updatedAt: FieldValue.serverTimestamp(),
     }, { merge: true });
 

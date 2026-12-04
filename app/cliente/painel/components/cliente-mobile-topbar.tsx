@@ -20,7 +20,7 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
 
   const activeFamily = resolveActiveFamily(pathname);
   const pageLabel = isRouteMatch(pathname, "/cliente/painel/comercial") ? "Propostas e cobranças" : activeFamily.shortLabel || activeFamily.label;
-  const subTabs = (activeFamily.subTabs || []).filter(
+  const subTabs = (pathname === "/cliente/painel/onboarding" ? [] : activeFamily.subTabs ?? []).filter(
     (tab) =>
       (!tab.capability || hasCapability(tab.capability)) &&
       (!tab.module || hasModule(tab.module))

@@ -2,7 +2,10 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { usePathname } from "next/navigation";
+import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
+import { ArrowLeft } from "lucide-react";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteBottomNav } from "@/app/cliente/painel/components/cliente-bottom-nav";
 import { ClienteSidebar } from "@/app/cliente/painel/components/cliente-sidebar";
 import { ClienteShellProvider, useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
@@ -31,6 +34,17 @@ const ClienteCriticalNotifications = dynamic(
   () => import("@/app/cliente/components/cliente-critical-notifications").then((mod) => mod.ClienteCriticalNotifications),
   { ssr: false }
 );
+
+function SetupReturnLink() {
+  const search = useSearchParams();
+  const { tenant, hasCapability } = useClienteTenant();
+  if (search.get("from") !== "onboarding" || !tenant?.tenantId || !hasCapability("manage_settings")) return null;
+  const query = new URLSearchParams({ tenantId: tenant.tenantId });
+  return <Link href={`/cliente/painel/onboarding?${query}`}
+    className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-[var(--cliente-primary)] hover:bg-[var(--cliente-surface-hover)]">
+    <ArrowLeft size={16} aria-hidden="true" /> Voltar à preparação
+  </Link>;
+}
 
 function ClientAppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -94,6 +108,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       <div className="relative lg:pl-[var(--cliente-sidebar-width)]">
         <main id="client-main" tabIndex={-1} className={`min-h-[100dvh] min-w-0 ${mainPaddingClass}`}>
           <ClienteTrialBanner />
+          <Suspense fallback={null}><SetupReturnLink /></Suspense>
           <div
             data-tour-key="page-content"
             className={`client-route-stage ${
@@ -108,7 +123,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       <Suspense fallback={null}>
         <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
         {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel" &&
-          pathname !== "/cliente/painel/conta" && !isInboxSurface && !isCustomerWorkspace} /> : null}
+          pathname !== "/cliente/painel/conta" && pathname !== "/cliente/painel/onboarding" && !isInboxSurface && !isCustomerWorkspace} /> : null}
       </Suspense>
     </div>
   );

@@ -2727,7 +2727,7 @@ export default function ClienteCrmPage() {
         </aside> : null}
       </section>
 
-      <details className={styles.secondaryPanel}>
+      <details className={styles.secondaryPanel} open={searchParams.get("acao") === "importar" || undefined}>
         <summary><ChevronDown size={15} aria-hidden="true" /> Resumo e gestão da carteira</summary>
         <div className={styles.secondaryBody}>
           <div className="grid grid-cols-2 gap-2">
@@ -2797,7 +2797,7 @@ export default function ClienteCrmPage() {
             </details>
           ) : null}
           {canOperate ? (
-            <details className={styles.profileDisclosure}>
+            <details id="crm-importar" className={styles.profileDisclosure} open={searchParams.get("acao") === "importar" || undefined}>
               <summary>Importar contatos</summary>
             <form onSubmit={importLeadBase} className="mt-4 space-y-3">
               <input type="file" accept=".csv,text/csv" disabled={!canOperate} onChange={(event) => setImportFile(event.target.files?.[0] || null)} className="block w-full rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm text-[var(--cliente-card-text)]" />

@@ -130,7 +130,7 @@ test("product onboarding persists nested state and recognizes commerce connectio
   );
 
   assert.match(route, /onboarding:\s*\{\s*product:\s*\{/);
-  assert.doesNotMatch(route, /["'`]onboarding\.product\./);
+  assert.doesNotMatch(route, /["'`]onboarding\.product\.[^"'`]+["'`]\s*:/);
   assert.match(route, /collection\("ecommerce_connections"\)/);
   assert.match(route, /commerceConnections:/);
 });
@@ -141,10 +141,11 @@ test("guided onboarding distinguishes operational readiness from form completion
     "utf8"
   );
 
-  assert.match(page, /setOperationalProgress\(payload\.onboarding \|\| null\)/);
-  assert.match(page, /operationalProgress\?\.progressPct \?\? formProgress/);
-  assert.match(page, /Prontidao operacional/);
-  assert.match(page, /Roteiro atual: etapa/);
+  assert.match(page, /view=setup/);
+  assert.match(page, /Etapa \{currentStep\} de \{steps\.length\}/);
+  assert.match(page, /snapshot\?\.status === "ready"/);
+  assert.match(page, /Conectar primeiro canal/);
+  assert.doesNotMatch(page, /onboarding\?\.progressPct/);
 });
 
 test("dashboard labels unassigned chat work without presenting it as the CRM owner backlog", () => {
@@ -162,9 +163,10 @@ test("product onboarding builds one organizational memory for CRM and AI", () =>
     join(process.cwd(), "app/api/tenant/[tenantId]/onboarding/route.ts"),
     "utf8"
   );
-  const page = readFileSync(join(process.cwd(), "app/cliente/painel/onboarding/page.tsx"), "utf8");
+  const product = readFileSync(join(process.cwd(), "lib/server/product-onboarding.ts"), "utf8");
+  const fields = readFileSync(join(process.cwd(), "app/cliente/painel/onboarding/onboarding-fields.tsx"), "utf8");
 
-  assert.match(route, /businessContext/);
+  assert.match(product, /businessContext/);
   assert.match(route, /commercialBrain/);
   assert.match(route, /onboarding_\$\{safeTenant\}_politicas/);
   assert.match(route, /onboarding_\$\{safeTenant\}_vendas/);
@@ -172,9 +174,9 @@ test("product onboarding builds one organizational memory for CRM and AI", () =>
   assert.match(route, /before:/);
   assert.match(route, /after:/);
   assert.doesNotMatch(route, /Resposta: validar com a equipe comercial/);
-  assert.match(page, /Perguntas e respostas frequentes/);
-  assert.match(page, /Regras especiais/);
-  assert.match(page, /Formas de pagamento/);
+  assert.match(fields, /Perguntas frequentes/);
+  assert.match(fields, /Regras especiais/);
+  assert.match(fields, /Formas de pagamento/);
 });
 
 test("product onboarding does not let a legacy generic profile mask the active AI profile", () => {

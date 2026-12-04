@@ -76,6 +76,22 @@
   background: var(--cliente-card);
 }
 
+.setupLink {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .8rem;
+  min-height: 3.2rem;
+  padding: .75rem var(--home-inset);
+  border: 1px solid var(--cliente-border);
+  border-radius: .75rem;
+  background: var(--cliente-card);
+}
+.setupLink strong { display: block; font-size: .92rem; font-weight: 660; }
+.setupLink span span { display: block; margin-top: .18rem; color: var(--cliente-text-muted); font-size: .84rem; }
+.setupLink svg { flex-shrink: 0; color: var(--cliente-primary); }
+.setupLink:hover { background: var(--cliente-surface-hover); }
+
 .workSection {
   min-width: 0;
   padding-block-end: .7rem;
