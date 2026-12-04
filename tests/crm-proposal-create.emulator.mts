@@ -2,11 +2,12 @@ import test, { before, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { catalogProposalDraft } from "../lib/client-catalog-proposal.ts";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
-const { POST: create } = await import("../app/api/tenant/[tenantId]/budgets/route.ts");
+const { GET: list, POST: create } = await import("../app/api/tenant/[tenantId]/budgets/route.ts");
 const tenantId = `qa_proposal_create_${Date.now()}`, uid = `${tenantId}_agent`;
 let token = ""; const originalFetch = globalThis.fetch;
 globalThis.fetch = (url, init) => {
@@ -61,6 +62,36 @@ test("a draft proposal does not rewrite the lead or its timestamp", async () => 
   const input = await fixture("draft"), before = await input.ref.get();
   assert.equal((await create(request(input.leadId, "Rascunho"), context())).status, 200);
   assert.ok((await input.ref.get()).updateTime!.isEqual(before.updateTime!));
+});
+
+test("a proposal keeps its reviewed total and conditions after the catalog price changes", async () => {
+  const { leadId } = await fixture("catalog-snapshot");
+  const id = `${tenantId}_offer`;
+  const offer = { id, tenantId, type: "catalog", productName: "Mesa de demonstração", priceFrom: 0, currency: "BRL", paymentConditions: "Retirada sem custo" };
+  const catalogRef = adminDb.collection("kb_docs").doc(id);
+  await catalogRef.set(offer);
+  try {
+    const draft = catalogProposalDraft({ ...(await catalogRef.get()).data(), id, type: "catalog" });
+    const response = await create(request(leadId, "Enviado", true, "qa-catalog-price-snapshot-2026", {
+      titulo: draft.name, valorTotal: Number(draft.amount), resumo: draft.scope,
+    }), context());
+    assert.equal(response.status, 200);
+    const { id: budgetId } = await response.json();
+
+    await catalogRef.update({ priceFrom: 249.9, paymentConditions: "50% de entrada" });
+    const current = catalogProposalDraft({ ...(await catalogRef.get()).data(), id, type: "catalog" });
+    assert.equal(current.amount, "249.9");
+    const reader = new Request("http://127.0.0.1/qa-proposal", { headers: { authorization: `Bearer ${token}` } });
+    const collection = await list(reader, context());
+    assert.equal(collection.status, 200);
+    const { items } = await collection.json() as { items: Array<{ id: string; valorTotal: number; resumo: string }> };
+    const stored = items.find(item => item.id === budgetId);
+    assert.equal(stored?.valorTotal, 0);
+    assert.equal(stored?.resumo, draft.scope);
+    assert.match(stored?.resumo || "", /Retirada sem custo/);
+  } finally {
+    await catalogRef.delete();
+  }
 });
 test("a configured automatic proposal stage records its cause without claiming manual authorship", async () => {
   const input = await fixture("advance", false, true), response = await create(request(input.leadId), context()); assert.equal(response.status, 200);

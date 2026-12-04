@@ -25,7 +25,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { catalogFormPriceValue, parseCatalogFormPrice, parseCatalogFormStock } from "@/lib/client-catalog-input";
 import { CatalogBatch } from "./catalog-batch";
 import { catalogSkuKey } from "@/lib/client-catalog-batch";
-import { catalogItemKind, catalogKindLabels } from "@/lib/client-catalog-display";
+import { catalogItemKind, catalogItemSource, catalogKindLabels } from "@/lib/client-catalog-display";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   CardTitle,
@@ -280,14 +280,14 @@ function formFromDoc(item: CatalogDoc): FormState {
   };
 }
 
-function tagsFromForm(form: FormState) {
+function tagsFromForm(form: FormState, integratedOrigin?: { label: string; markers: string[] }) {
   return unique([
     "catalogo",
     `tipo:${form.kind}`,
-    `origem:${form.source || "manual"}`,
+    ...(integratedOrigin ? integratedOrigin.markers : [`origem:${form.source || "manual"}`]),
     form.category ? `categoria:${form.category}` : "",
     form.mediaType ? `midia:${form.mediaType}` : "",
-    ...parseList(form.extraTags),
+    ...parseList(form.extraTags).filter(tag => !integratedOrigin || !tag.toLocaleLowerCase("pt-BR").startsWith("origem:")),
   ]);
 }
 
@@ -395,6 +395,12 @@ function normalizeMediaItems(items: MediaItem[]) {
 }
 
 export default function NovoProdutoServicoPage() {
+  const params = useSearchParams();
+  const { tenant } = useClienteTenant();
+  return <CatalogOfferEditor key={JSON.stringify([tenant?.tenantId, tenant?.userId, params.get("docId")])} />;
+}
+
+function CatalogOfferEditor() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { tenant, hasCapability } = useClienteTenant();
@@ -410,6 +416,9 @@ export default function NovoProdutoServicoPage() {
   const [form, setForm] = useState<FormState>(() => ({ ...EMPTY_FORM, kind: initialKind }));
   const [requestedKind, setRequestedKind] = useState<CatalogKind | null>(null);
   const [catalogOffers, setCatalogOffers] = useState<CatalogDoc[]>([]);
+  const [integratedOrigin, setIntegratedOrigin] = useState<{ label: string; markers: string[] }>();
+  const [cannotEdit, setCannotEdit] = useState(false);
+  const editRequest = useRef<AbortController | null>(null);
   const originalSku = useRef("");
   const writePending = useRef(false);
 
@@ -418,20 +427,36 @@ export default function NovoProdutoServicoPage() {
   const isProperty = form.kind === "imovel";
 
   const loadDoc = useCallback(async () => {
-    if (!tenant?.tenantId || !docId) return;
+    const tenantId = tenant?.tenantId;
+    if (!tenantId || !docId) return;
+    editRequest.current?.abort();
+    const controller = new AbortController();
+    editRequest.current = controller;
 
     try {
       setLoading(true);
       setError(null);
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/kb-docs`);
-      const payload = (await res.json()) as { items?: CatalogDoc[]; error?: string };
-      if (!res.ok) throw new Error(payload.error || "Falha ao carregar item.");
-      const items = payload.items || [];
+      const { response, payload } = await fetchInboxJson<{ items?: CatalogDoc[]; tenantId?: string; error?: string }>(signal => authedFetch(
+        `/api/tenant/${encodeURIComponent(tenantId)}/kb-docs`, { signal: AbortSignal.any([signal, controller.signal]), cache: "no-store" }), 15_000);
+      if (controller.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload.items) || (payload.tenantId && payload.tenantId !== tenantId)) {
+        throw new Error(payload.error || "Não foi possível carregar a oferta.");
+      }
+      const items = payload.items;
       const offers = items.filter((item) => item.type === "catalog");
       setCatalogOffers(offers);
       const found = items.find((item) => item.id === docId && item.type === "catalog");
-      if (!found) throw new Error("Item nao encontrado no catalogo.");
+      if (!found) throw new Error("A consulta atual do catálogo não encontrou esta oferta.");
       const nextForm = formFromDoc(found);
+      const source = catalogItemSource(found);
+      setIntegratedOrigin(source.fromStore ? {
+        label: source.label,
+        markers: (found.tags || []).filter(tag => {
+          const key = tag.toLocaleLowerCase("pt-BR");
+          return key === "ecommerce" || key === source.label.toLocaleLowerCase("pt-BR") || key.startsWith("origem:");
+        }),
+      } : undefined);
+      setCannotEdit(false);
       originalSku.current = catalogSkuKey(nextForm.sku);
       setRequestedKind(null);
       setForm({
@@ -440,14 +465,18 @@ export default function NovoProdutoServicoPage() {
         crossSellOfferIds: nextForm.crossSellOfferIds.length ? nextForm.crossSellOfferIds : legacyRelationIds(found.crossSellKeys, offers, found.id),
       });
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar item.");
+      if (!controller.signal.aborted) {
+        setCannotEdit(true);
+        setError(loadError instanceof Error ? loadError.message : "Não foi possível carregar a oferta.");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [docId, tenant?.tenantId]);
 
   useEffect(() => {
     void loadDoc();
+    return () => editRequest.current?.abort();
   }, [loadDoc]);
 
   useEffect(() => {
@@ -585,7 +614,7 @@ export default function NovoProdutoServicoPage() {
 
   async function submitCatalog(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canManage || writePending.current || requestedKind) return;
+    if (!tenant?.tenantId || !canManage || writePending.current || requestedKind || cannotEdit) return;
     if (!form.name.trim()) {
       setError("Informe o nome do produto ou servico.");
       return;
@@ -638,7 +667,7 @@ export default function NovoProdutoServicoPage() {
         body: JSON.stringify({
           type: "catalog",
           content: buildContent(form),
-          tags: tagsFromForm(form),
+          tags: tagsFromForm(form, integratedOrigin),
           mediaUrl: form.mediaUrl.trim() || null,
           mediaType: form.mediaType || null,
           mediaTitle: form.mediaTitle.trim() || null,
@@ -713,6 +742,14 @@ export default function NovoProdutoServicoPage() {
     );
   }
 
+  if (cannotEdit) {
+    return <div className="client-daily-page"><EmptyState title="Não foi possível abrir a oferta" description={error || "Volte ao catálogo ou tente consultar a ficha novamente."}
+      action={<div className="flex flex-wrap items-center gap-3">
+        <Link href="/cliente/painel/produtos-servicos" className="inline-flex min-h-11 items-center font-semibold underline">Voltar ao catálogo</Link>
+        <ClientActionButton type="button" onClick={() => void loadDoc()}>Tentar de novo</ClientActionButton>
+      </div>} /></div>;
+  }
+
   return (
     <div className="produtos-refined client-daily-page space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -767,6 +804,9 @@ export default function NovoProdutoServicoPage() {
               ) : null}
 
               <FormSection icon={Info} title="Ficha comercial" description="Preencha os dados que a equipe consulta durante a venda.">
+                {integratedOrigin ? <p className="rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 text-sm">
+                  Altere preço e estoque na {integratedOrigin.label} para atualizar os dados que chegam pela integração.
+                </p> : null}
                 <div className="grid gap-3 md:grid-cols-2">
                   <SelectField label="Tipo de oferta" value={form.kind} onChange={value => chooseKind(value as CatalogKind)}
                     options={Object.entries(catalogKindLabels).map(([value, label]) => ({ value, label }))} />
@@ -949,7 +989,8 @@ export default function NovoProdutoServicoPage() {
                   A Cyprian so sugere uma venda adicional que esteja vinculada a uma oferta real. Nao ha recomendacao automatica por proximidade de preco ou categoria.
                 </p>
                 <div className="grid gap-3 md:grid-cols-2">
-                  <Field label="Origem" value={form.source} onChange={(value) => updateForm("source", value)} placeholder="manual, shopify, vtex..." />
+                  {integratedOrigin ? <dl className="text-sm"><dt className="text-xs text-[var(--cliente-card-text-soft)]">Origem</dt><dd className="mt-1 font-semibold">{integratedOrigin.label}</dd></dl>
+                    : <Field label="Origem" value={form.source} onChange={(value) => updateForm("source", value)} placeholder="Ex.: cadastro manual" />}
                   <Field label="Tags extras" value={form.extraTags} onChange={(value) => updateForm("extraTags", value)} placeholder="whatsapp, recorrencia, premium" />
                 </div>
               </FormSection>

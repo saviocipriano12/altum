@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bot,
@@ -13,6 +13,7 @@ import {
   ImageIcon,
   Loader2,
   Package,
+  Plus,
   Send,
   Video,
 } from "lucide-react";
@@ -20,6 +21,11 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CardTitle, ClientActionButton, EmptyState, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import { catalogItemAvailability, catalogItemKind, catalogItemPrice, catalogItemSource, catalogKindLabels } from "@/lib/client-catalog-display";
+import { catalogBrowseContext, catalogBrowseHref, catalogProposalHref, type CatalogBrowseContext } from "@/lib/client-catalog-navigation";
+import { catalogOfferConditions } from "@/lib/client-catalog-proposal";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { normalizeCommercialOfferUrl } from "@/lib/commercial-offer";
+import { fetchInboxJson } from "@/lib/inbox-request";
 
 type CatalogKind = "produto" | "servico" | "plano" | "pacote" | "imovel";
 type Availability = "active" | "seasonal" | "paused";
@@ -65,6 +71,12 @@ type CatalogDoc = {
   crossSellOfferIds?: string[];
   priority?: number | null;
   availability?: Availability;
+  description?: string | null;
+  paymentConditions?: string | null;
+  stockDelivery?: string | null;
+  duration?: string | null;
+  schedulingRules?: string | null;
+  warranty?: string | null;
   commercialReadiness?: { sellabilityReason?: string; sellable?: boolean };
 };
 
@@ -103,8 +115,8 @@ function qualityChecks(item: CatalogDoc) {
   const materials = mediaItemsFromDoc(item);
   return [
     { label: "Nome claro", done: Boolean(item.productName) },
-    { label: "Publico ideal", done: Boolean(item.targetProfile) },
-    { label: "Descricao comercial", done: item.content.length > 160 },
+    { label: "Público ideal", done: Boolean(item.targetProfile) },
+    { label: "Descrição comercial", done: (item.description || item.content || "").length > 160 },
     { label: "Material de apoio", done: materials.length > 0 },
     { label: "Pode enviar material", done: materials.some((media) => media.usage === "auto") },
     { label: "Estoque confirmado", done: catalogItemKind(item) !== "produto" || typeof item.inventoryQuantity === "number" },
@@ -114,41 +126,61 @@ function qualityChecks(item: CatalogDoc) {
 
 export default function ProdutoServicoDetalhePage() {
   const params = useParams<{ docId: string }>();
-  const { tenant, hasCapability } = useClienteTenant();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const query = useSearchParams();
+  const { tenant } = useClienteTenant();
+  const docId = commercialRecordId(params?.docId) || "";
+  return <OfferDetails key={JSON.stringify([tenant?.tenantId, tenant?.userId, docId])} docId={docId} browse={catalogBrowseContext(query)} />;
+}
+
+function OfferDetails({ docId, browse }: { docId: string; browse: CatalogBrowseContext }) {
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const tenantId = tenant?.tenantId;
+  const [loading, setLoading] = useState(Boolean(docId));
+  const [loadError, setLoadError] = useState<{ type: "missing" | "request"; message: string } | null>(null);
   const [item, setItem] = useState<CatalogDoc | null>(null);
   const [catalogItems, setCatalogItems] = useState<CatalogDoc[]>([]);
-  const [testPrompt, setTestPrompt] = useState("Cliente perguntou preco e pediu uma foto antes de decidir.");
+  const [testPrompt, setTestPrompt] = useState("Cliente perguntou o preço e pediu uma foto antes de decidir.");
   const [testAnswer, setTestAnswer] = useState("");
+  const [testError, setTestError] = useState("");
   const [runningTest, setRunningTest] = useState(false);
+  const readRequest = useRef<AbortController | null>(null);
+  const aiRequest = useRef<AbortController | null>(null);
 
   const canManage = hasCapability("manage_ai");
-  const docId = String(params?.docId || "");
+  const canTestAssistant = canManage && hasModule("ai");
+  const canPropose = hasCapability("manage_commercial");
+  const backHref = catalogBrowseHref(tenantId, browse);
 
   const loadData = useCallback(async () => {
-    if (!tenant?.tenantId || !docId) return;
+    if (!tenantId || !docId) return;
+    readRequest.current?.abort();
+    const request = new AbortController();
+    readRequest.current = request;
 
     try {
       setLoading(true);
-      setError(null);
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/kb-docs`);
-      const payload = (await res.json()) as { items?: CatalogDoc[]; error?: string };
-      if (!res.ok) throw new Error(payload.error || "Falha ao carregar ficha.");
-      const items = payload.items || [];
+      setLoadError(null);
+      const { response, payload } = await fetchInboxJson<{ items?: CatalogDoc[]; tenantId?: string; error?: string }>(signal => authedFetch(
+        `/api/tenant/${encodeURIComponent(tenantId)}/kb-docs`, { signal: AbortSignal.any([request.signal, signal]), cache: "no-store" }), 15_000);
+      if (request.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload.items) || (payload.tenantId && payload.tenantId !== tenantId)) {
+        throw new Error(payload.error || "Não foi possível consultar o catálogo.");
+      }
+      const items = payload.items;
       setCatalogItems(items.filter((doc) => doc.type === "catalog"));
       const found = items.find((doc) => doc.id === docId && doc.type === "catalog");
-      if (!found) throw new Error("Item nao encontrado no catalogo.");
-      setItem(found);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar ficha.");
+      setItem(found || null);
+      if (!found) setLoadError({ type: "missing", message: "A consulta atual do catálogo não encontrou esta oferta." });
+    } catch (error) {
+      if (!request.signal.aborted) setLoadError({ type: "request", message: error instanceof Error ? error.message : "Não foi possível carregar a ficha." });
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
-  }, [docId, tenant?.tenantId]);
+  }, [docId, tenantId]);
 
   useEffect(() => {
     void loadData();
+    return () => { readRequest.current?.abort(); aiRequest.current?.abort(); };
   }, [loadData]);
 
   const mediaItems = useMemo(() => (item ? mediaItemsFromDoc(item) : []), [item]);
@@ -158,16 +190,21 @@ export default function ProdutoServicoDetalhePage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-[45vh] items-center justify-center text-[var(--cliente-card-text-soft)]">
-        <Loader2 className="h-5 w-5 animate-spin text-[var(--cliente-accent)]" />
+      <div className="client-daily-page space-y-4"><Link href={backHref} className="inline-flex min-h-11 items-center text-sm font-semibold">Voltar ao catálogo</Link>
+        <p role="status" className="flex min-h-[35vh] items-center justify-center gap-2 text-sm"><Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" /> Carregando oferta…</p>
       </div>
     );
   }
 
-  if (error || !item) {
+  if (loadError || !item) {
     return (
       <div className="client-daily-page">
-        <EmptyState title="Ficha nao encontrada" description={error || "Este item nao esta disponivel."} />
+        <EmptyState title={loadError?.type === "request" ? "Não foi possível abrir a ficha" : "Oferta indisponível"}
+          description={loadError?.message || "Confira o endereço ou volte ao catálogo."}
+          action={<div className="flex flex-wrap items-center gap-3">
+            <Link href={backHref} className="inline-flex min-h-11 items-center font-semibold underline">Voltar ao catálogo</Link>
+            {loadError?.type === "request" ? <ClientActionButton type="button" onClick={() => void loadData()}>Tentar de novo</ClientActionButton> : null}
+          </div>} />
       </div>
     );
   }
@@ -175,131 +212,131 @@ export default function ProdutoServicoDetalhePage() {
   const kind = catalogItemKind(item);
   const availability = catalogItemAvailability(item);
   const source = catalogItemSource(item);
+  const conditions = catalogOfferConditions(item);
+  const checkout = normalizeCommercialOfferUrl(item.checkoutUrl);
+  const proposalHref = canPropose && tenantId ? catalogProposalHref(tenantId, item.id, browse) : null;
   const upsellItems = (item.upsellOfferIds || []).map((id) => offerNameById.get(id)).filter((name): name is string => Boolean(name));
   const crossSellItems = (item.crossSellOfferIds || []).map((id) => offerNameById.get(id)).filter((name): name is string => Boolean(name));
 
   async function runRealPreview() {
-    if (!tenant?.tenantId || !testPrompt.trim()) return;
+    if (!tenantId || !testPrompt.trim() || aiRequest.current) return;
+    const request = new AbortController();
+    aiRequest.current = request;
     setRunningTest(true);
-    setError(null);
+    setTestError("");
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/ai-preview`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: testPrompt.trim() }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string; preview?: { responseText?: string } };
-      if (!res.ok || !payload.preview?.responseText) throw new Error(payload.error || "A IA nao gerou uma resposta para este teste.");
+      const { response, payload } = await fetchInboxJson<{ error?: string; preview?: { responseText?: string } }>(signal => authedFetch(
+        `/api/tenant/${encodeURIComponent(tenantId)}/ai-preview`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: testPrompt.trim() }), signal: AbortSignal.any([request.signal, signal]) }), 30_000);
+      if (request.signal.aborted) return;
+      if (!response.ok || !payload.preview?.responseText) throw new Error(payload.error || "O Assistente não gerou uma resposta para este teste.");
       setTestAnswer(payload.preview.responseText);
     } catch (previewError) {
-      setError(previewError instanceof Error ? previewError.message : "Falha ao testar a resposta da IA.");
+      if (!request.signal.aborted) setTestError(previewError instanceof Error ? previewError.message : "Falha ao testar a resposta do Assistente.");
     } finally {
-      setRunningTest(false);
+      aiRequest.current = null;
+      if (!request.signal.aborted) setRunningTest(false);
     }
   }
 
   return (
-    <div className="produtos-refined client-daily-page space-y-4">
+    <div className={`produtos-refined client-daily-page space-y-4 ${proposalHref ? "pb-16 md:pb-0" : ""}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link href="/cliente/painel/produtos-servicos" className="inline-flex items-center gap-2 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-bold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-hover)]">
-          <ArrowLeft className="h-4 w-4" />
-          Catalogo
+        <Link href={backHref} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-sm font-semibold hover:bg-[var(--cliente-surface-hover)]">
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Voltar ao catálogo
         </Link>
-        {canManage ? (
-          <Link href={`/cliente/painel/produtos-servicos/novo?docId=${item.id}`} className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--cliente-primary)] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[var(--cliente-primary-hover)]">
-            <Edit3 className="h-4 w-4" />
-            Editar ficha
-          </Link>
-        ) : null}
+        <div className="flex flex-wrap gap-2">
+          {canManage ? <Link href={`/cliente/painel/produtos-servicos/novo?docId=${encodeURIComponent(item.id)}${tenantId ? `&tenantId=${encodeURIComponent(tenantId)}` : ""}`}
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-sm font-semibold hover:bg-[var(--cliente-surface-hover)]">
+            <Edit3 className="h-4 w-4" aria-hidden="true" /> Editar ficha
+          </Link> : null}
+          {proposalHref ? <Link href={proposalHref} className="fixed inset-x-3 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--cliente-primary)] px-4 text-sm font-semibold text-white shadow-md hover:bg-[var(--cliente-primary-hover)] md:static md:shadow-none">
+            <Plus className="h-4 w-4" aria-hidden="true" /> Criar proposta
+          </Link> : null}
+        </div>
       </div>
 
-      <section className="overflow-hidden rounded-[22px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_20%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_12%,var(--cliente-card)),var(--cliente-card)_52%,color-mix(in_srgb,var(--cliente-success)_8%,var(--cliente-card)))] p-4 shadow-[var(--cliente-shadow-soft)] md:p-5">
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <section className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 md:p-5">
+        <div className="grid gap-4">
           <div>
             <div className="flex flex-wrap gap-2">
               <StateBadge label={catalogKindLabels[kind]} tone="neutral" />
               <StateBadge label={availability.label} tone={availability.tone} />
             </div>
-            <h1 className="mt-4 text-2xl font-black leading-tight tracking-normal text-[var(--cliente-card-text)] md:text-3xl">
+            <h1 className="mt-3 break-words text-2xl font-bold leading-tight text-[var(--cliente-card-text)] md:text-3xl">
               {item.productName || "Item sem nome"}
             </h1>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">
-              {[catalogItemPrice(item), item.productCategory, source.label].filter(Boolean).join(" · ")}
-            </p>
-            {source.fromStore ? <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">Confirme o estoque na loja antes de combinar a entrega.</p> : null}
+            <p className="mt-2 text-lg font-semibold tabular-nums">{catalogItemPrice(item)}</p>
+            <p className="mt-1 break-words text-sm text-[var(--cliente-card-text-muted)]">{[item.productCategory, source.label].filter(Boolean).join(" · ")}</p>
+            {source.fromStore ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">Edite preço e estoque na loja de origem para atualizar os dados sincronizados.</p> : null}
           </div>
-          <details className="self-start rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
-            <summary className="cursor-pointer text-sm font-semibold">Dados para o Assistente · {score}% preenchido</summary>
-            <div className="mt-4 space-y-2">
-              {checks.map((check) => (
-                <QualityRow key={check.label} done={check.done} label={check.label} />
-              ))}
-            </div>
-          </details>
         </div>
       </section>
 
       <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <PanelCard className="p-5 md:p-6">
-            <CardTitle title="Leitura comercial" subtitle="Resumo para atendente, gestor e Assistente Cyprian." />
-            <div className="mt-4 whitespace-pre-line rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-sm leading-7 text-[var(--cliente-card-text-muted)]">
-              {item.content || "Sem descricao comercial cadastrada."}
-            </div>
-            <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-              <FactBox label="Preço" value={catalogItemPrice(item)} />
+            <CardTitle title="Condições de venda" />
+            <dl className="mt-3 grid gap-2 sm:grid-cols-2">
               <FactBox label={item.sku ? "SKU" : "Código"} value={item.sku || item.serviceKey || "Não informado"} />
-              <FactBox
-                label="Estoque"
-                value={kind === "produto" ? (typeof item.inventoryQuantity === "number" ? `${item.inventoryQuantity} un.` : "A confirmar") : "Não se aplica"}
-              />
-              <FactBox label="Conclusao" value={item.checkoutUrl ? "Link de compra pronto" : "Conducao manual"} />
-            </div>
-            {item.checkoutUrl ? (
-              <a href={item.checkoutUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 rounded-[14px] border border-[color:color-mix(in_srgb,var(--cliente-success)_24%,var(--cliente-border))] bg-[var(--cliente-success-soft)] px-3 py-2 text-sm font-bold text-[var(--cliente-success)]">
-                Abrir link de compra ou contratacao
+              {kind === "produto" ? <FactBox label="Estoque" value={typeof item.inventoryQuantity === "number" ? `${item.inventoryQuantity} un.` : "A confirmar"} /> : null}
+              {conditions.map(({ label, value }) => <FactBox key={label} label={label} value={value} />)}
+            </dl>
+            {checkout ? (
+              <a href={checkout} target="_blank" rel="noreferrer" className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-semibold">
+                Abrir link de compra ou contratação
                 <ExternalLink className="h-4 w-4" />
               </a>
             ) : null}
           </PanelCard>
-
           <PanelCard className="p-5 md:p-6">
-            <CardTitle title="Materiais de apoio" subtitle="Arquivos que podem ser usados no atendimento e em propostas." />
-            <div className="mt-4 grid gap-3 md:grid-cols-2">
+            <CardTitle title="Descrição comercial" />
+            <p className="mt-3 whitespace-pre-line break-words text-sm leading-6 text-[var(--cliente-card-text-muted)]">
+              {item.description || item.content || "Sem descrição cadastrada."}
+            </p>
+          </PanelCard>
+        </div>
+        <aside className="min-w-0 space-y-4">
+          <PanelCard className="p-5 md:p-6">
+            <CardTitle title="Materiais de apoio" />
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
               {mediaItems.length ? (
                 mediaItems.map((media, index) => (
                   <MaterialCard key={`${media.mediaUrl}_${index}`} media={media} main={index === 0} />
                 ))
               ) : (
-                <EmptyState title="Sem materiais" description="Adicione imagem, video ou documento na edicao da ficha." />
+                <p className="text-sm text-[var(--cliente-card-text-muted)]">Esta oferta ainda não tem materiais.</p>
               )}
             </div>
           </PanelCard>
-        </div>
-
-        <aside className="space-y-4 xl:sticky xl:top-24 xl:self-start">
-          <PanelCard tone="ai" className="p-5">
+          <details className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+            <summary className="cursor-pointer text-sm font-semibold">Dados para o Assistente · {score}% preenchido</summary>
+            <div className="mt-3 space-y-2">{checks.map(check => <QualityRow key={check.label} done={check.done} label={check.label} />)}</div>
+          </details>
+          {canTestAssistant ? <details className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+            <summary className="cursor-pointer text-sm font-semibold">Testar resposta da Cyprian</summary>
             <div className="flex items-start gap-3">
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,transparent)] bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]">
                 <Bot className="h-5 w-5" />
               </span>
-              <CardTitle title="Testar resposta da Cyprian" subtitle="Executa o mesmo motor da IA, sem enviar mensagem ao cliente." />
+              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Simule uma pergunta para ver a resposta do Assistente.</p>
             </div>
             <textarea
+              aria-label="Pergunta para testar o Assistente"
               value={testPrompt}
               onChange={(event) => setTestPrompt(event.target.value)}
               rows={4}
               className="client-input mt-4 w-full resize-y rounded-[18px] border px-3 py-3 text-sm leading-6 outline-none"
-              placeholder="Ex: cliente pediu preco, garantia e uma foto"
+              placeholder="Ex.: o cliente pediu preço e garantia"
             />
             <ClientActionButton type="button" tone="ai" className="mt-3 w-full" disabled={runningTest || !testPrompt.trim()} onClick={() => void runRealPreview()}>
               {runningTest ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {runningTest ? "Testando motor real" : "Testar motor real"}
+              {runningTest ? "Testando…" : "Testar resposta"}
             </ClientActionButton>
-            <div className="mt-4 whitespace-pre-line rounded-[22px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_18%,var(--cliente-border))] bg-[var(--cliente-card)] p-4 text-sm leading-6 text-[var(--cliente-card-text-muted)]">
-              {testAnswer || "Escreva uma pergunta e rode o teste. O resultado usa as configuracoes e a base real desta empresa."}
-            </div>
-          </PanelCard>
+            {testError ? <p role="alert" className="mt-3 text-sm text-[var(--cliente-danger)]">{testError}</p> : null}
+            {testAnswer ? <p role="status" className="mt-3 whitespace-pre-line break-words text-sm leading-6">{testAnswer}</p> : null}
+          </details> : null}
 
           <PanelCard className="p-5">
             <CardTitle title="Venda adicional" subtitle="Caminhos para aumentar ticket sem forcar a conversa." />
@@ -328,15 +365,20 @@ function QualityRow({ done, label }: { done: boolean; label: string }) {
 function FactBox({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3">
-      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">{label}</p>
-      <p className="mt-1 text-sm font-bold text-[var(--cliente-card-text)]">{value}</p>
+      <dt className="text-xs font-medium text-[var(--cliente-card-text-soft)]">{label}</dt>
+      <dd className="mt-1 whitespace-pre-line break-words text-sm font-semibold text-[var(--cliente-card-text)]">{value}</dd>
     </div>
   );
 }
 
 function MaterialCard({ media, main }: { media: MediaItem; main: boolean }) {
+  const url = normalizeCommercialOfferUrl(media.mediaUrl);
+  if (!url) return <div className="rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
+    <p className="break-words font-semibold">{media.mediaTitle || mediaLabel(media.mediaType)}</p>
+    <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Link do material indisponível.</p>
+  </div>;
   return (
-    <a href={media.mediaUrl} target="_blank" rel="noreferrer" className="group block rounded-[20px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 transition hover:-translate-y-0.5 hover:border-[color:color-mix(in_srgb,var(--cliente-primary)_28%,var(--cliente-border))] hover:bg-[var(--cliente-surface-hover)]">
+    <a href={url} target="_blank" rel="noreferrer" className="group block min-h-11 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 hover:bg-[var(--cliente-surface-hover)]">
       <div className="flex items-start gap-3">
         <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_18%,var(--cliente-border))] bg-[var(--cliente-primary-soft)] text-[var(--cliente-primary)]">
           <MaterialIcon type={media.mediaType} />

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
@@ -21,6 +22,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { catalogItemAvailability, catalogItemKind, catalogItemPrice, catalogItemSource, catalogKindLabels, catalogTextMatch } from "@/lib/client-catalog-display";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { activityDateIso } from "@/lib/crm-activity";
+import { catalogBrowseContext, catalogDetailHref, type CatalogBrowseContext } from "@/lib/client-catalog-navigation";
 import {
   ClientTabs,
   EmptyState,
@@ -142,10 +144,12 @@ function mediaIcon(type?: MediaType | null) {
 
 export default function ClienteProdutosServicosPage() {
   const { tenant } = useClienteTenant();
-  return <ClientCatalog key={JSON.stringify([tenant?.tenantId, tenant?.userId])} />;
+  const params = useSearchParams();
+  const context = catalogBrowseContext(params);
+  return <ClientCatalog key={JSON.stringify([tenant?.tenantId, tenant?.userId, context])} initialContext={context} />;
 }
 
-function ClientCatalog() {
+function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContext }) {
   const { tenant, hasCapability } = useClienteTenant();
   const canManage = hasCapability("manage_ai");
 
@@ -155,10 +159,10 @@ function ClientCatalog() {
   const [notice, setNotice] = useState<string | null>(null);
   const [docs, setDocs] = useState<CatalogDoc[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialContext.search);
   const deferredSearch = useDeferredValue(search);
-  const [kindFilter, setKindFilter] = useState<CatalogKind | "all">("all");
-  const [availabilityFilter, setAvailabilityFilter] = useState("all");
+  const [kindFilter, setKindFilter] = useState<CatalogKind | "all">(initialContext.kind);
+  const [availabilityFilter, setAvailabilityFilter] = useState(initialContext.availability);
   const [visibleCount, setVisibleCount] = useState(40);
   const inFlight = useRef<AbortController | null>(null);
 
@@ -376,6 +380,7 @@ function ClientCatalog() {
               const updated = source.fromStore ? activityDateIso(item.updatedAt) : null;
               const description = compactContent(item.content || "");
               const name = item.productName || "Oferta sem nome";
+              const detailHref = catalogDetailHref(tenant?.tenantId, item.id, { search, kind: kindFilter, availability: availabilityFilter });
 
               return (
                 <article
@@ -390,7 +395,7 @@ function ClientCatalog() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Link
-                          href={`/cliente/painel/produtos-servicos/${item.id}`}
+                          href={detailHref}
                           className="min-w-0 break-words text-sm font-semibold text-[var(--cliente-card-text)] hover:text-[var(--cliente-primary)]"
                         >
                           {name}
@@ -443,7 +448,7 @@ function ClientCatalog() {
                       ) : null}
 
                       <Link
-                        href={`/cliente/painel/produtos-servicos/${item.id}`}
+                        href={detailHref}
                         aria-label={`Ver detalhes de ${name}`}
                         className={`${itemActionClass} px-2.5 text-xs font-medium`}
                       >
