@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { EmailAuthProvider, reauthenticateWithCredential, updatePassword, type User } from "firebase/auth";
 import { auth } from "@/firebaseConfig";
 import { clientPasswordChecks } from "@/lib/client-password-checks";
@@ -8,22 +8,24 @@ import { getFirebaseAuthErrorCode } from "@/lib/firebase-auth-errors";
 
 const fieldClass = "mt-1 min-h-11 w-full rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base";
 
-export function ChangePassword({ user }: { user: User }) {
-  const [open, setOpen] = useState(false);
+export function ChangePassword({ user, open, setOpen }: { user: User; open: boolean; setOpen: (value: boolean) => void }) {
   const [saving, setSaving] = useState(false);
   const [visible, setVisible] = useState(false);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const pending = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const formOpen = useRef(open);
   const formId = useId();
   const passwordType = visible ? "text" : "password";
+
+  useEffect(() => { formOpen.current = open; }, [open]);
 
   function closeForm() {
     setOpen(false);
     setVisible(false);
     setError("");
-    requestAnimationFrame(() => trigger.current?.focus());
+    if (formOpen.current) requestAnimationFrame(() => trigger.current?.focus());
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -60,7 +62,7 @@ export function ChangePassword({ user }: { user: User }) {
         setError("A senha atual está incorreta.");
       } else if (code === "auth/network-request-failed") {
         setError(confirmed
-          ? "Não foi possível confirmar a alteração. Confira seu acesso com a nova senha ou use a recuperação por e-mail."
+          ? "A alteração pode ter sido concluída. Use a redefinição por e-mail para recuperar o acesso com segurança."
           : "Sem conexão para conferir a senha atual. Tente novamente.");
       } else if (code === "auth/too-many-requests") {
         setError("Muitas tentativas. Aguarde alguns minutos e tente novamente.");
@@ -76,13 +78,16 @@ export function ChangePassword({ user }: { user: User }) {
   }
 
   return (
-    <div className="mt-4 border-t border-[var(--cliente-border)] pt-3">
+    <div>
       <button ref={trigger} type="button" aria-expanded={open} aria-controls={open ? formId : undefined}
-        className="inline-flex min-h-11 items-center rounded-lg bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-white disabled:opacity-60"
+        className="inline-flex min-h-11 items-center rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-medium disabled:opacity-60"
         disabled={saving} onClick={() => { if (open) closeForm(); else { setResult(""); setOpen(true); } }}>
         Alterar senha
       </button>
-      {result && <p role="status" className="mt-2 text-sm">{result}</p>}
+      {result && <div role="status" className="mt-2 text-sm">
+        <p>{result}</p>
+        <p className="text-[var(--cliente-text-muted)]">Use a nova senha se precisar entrar novamente.</p>
+      </div>}
       {open && <form id={formId} onSubmit={submit} className="mt-4 max-w-md space-y-4">
         <label className="block text-sm font-medium">
           Senha atual

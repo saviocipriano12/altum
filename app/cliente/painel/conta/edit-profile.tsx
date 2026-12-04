@@ -11,10 +11,16 @@ import {
   normalizePersonalName,
   type ClientPersonalProfile,
 } from "@/lib/client-personal-profile";
+import styles from "./account.module.css";
 
 type PhotoChoice = "keep" | "replace" | "remove";
+type EditMode = "name" | "photo";
 const buttonClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold disabled:opacity-60";
 const outlineClass = `${buttonClass} border border-[var(--cliente-border)] hover:bg-[var(--cliente-surface-hover)]`;
+const roleLabels: Partial<Record<string, string>> = {
+  client_owner: "Responsável pela empresa", client_admin: "Administrador",
+  client_agent: "Atendente", client_viewer: "Somente leitura",
+};
 
 function renderCrop(canvas: HTMLCanvasElement, image: HTMLImageElement, zoom: number, horizontal: number, vertical: number) {
   const context = canvas.getContext("2d");
@@ -37,8 +43,9 @@ function cropBlob(canvas: HTMLCanvasElement | null) {
   });
 }
 
-function ProfileForm({ base, onSaved, onCancel }: {
+function ProfileForm({ base, mode, onSaved, onCancel }: {
   base: ClientPersonalProfile;
+  mode: EditMode;
   onSaved: (profile: ClientPersonalProfile, reloaded?: boolean) => void;
   onCancel: () => void;
 }) {
@@ -54,6 +61,7 @@ function ProfileForm({ base, onSaved, onCancel }: {
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState<ClientPersonalProfile | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const inFlight = useRef(false);
   const selected = useRef(0);
@@ -63,8 +71,9 @@ function ProfileForm({ base, onSaved, onCancel }: {
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
+    if (mode === "photo") photoInput.current?.focus();
     return () => element?.close();
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     if (canvas.current && source && photoChoice === "replace") renderCrop(canvas.current, source, zoom, horizontal, vertical);
@@ -154,7 +163,7 @@ function ProfileForm({ base, onSaved, onCancel }: {
   }
 
   return <dialog ref={dialog} aria-labelledby="profile-editor-title" onCancel={(event) => { event.preventDefault(); cancelEdit(); }}
-    className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 text-[var(--cliente-text)] shadow-xl backdrop:bg-slate-950/50 sm:p-6">
+    className="m-auto max-h-[100dvh] w-full max-w-xl overflow-y-auto border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))] text-[var(--cliente-text)] shadow-xl backdrop:bg-slate-950/50 max-sm:h-[100dvh] sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100%-2rem)] sm:rounded-2xl sm:p-6">
     <h3 id="profile-editor-title" className="text-lg font-semibold">Editar perfil</h3>
     <form className="mt-4 grid gap-4" onSubmit={save}>
     <label className="grid gap-1 text-sm font-medium">
@@ -179,7 +188,12 @@ function ProfileForm({ base, onSaved, onCancel }: {
       )}
       <label className="grid gap-1 text-sm">
         Escolher foto
-        <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void choosePhoto(event)}
+        <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void choosePhoto(event)}
+          className="min-h-11 max-w-full rounded-lg text-sm file:mr-2 file:min-h-11 file:rounded-lg file:border-0 file:bg-[var(--cliente-panel-soft)] file:px-3 file:font-medium" />
+      </label>
+      <label className="grid gap-1 text-sm sm:hidden">
+        Tirar foto
+        <input type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={(event) => void choosePhoto(event)}
           className="min-h-11 max-w-full rounded-lg text-sm file:mr-2 file:min-h-11 file:rounded-lg file:border-0 file:bg-[var(--cliente-panel-soft)] file:px-3 file:font-medium" />
       </label>
       {preparing && <p role="status" className="text-sm">Preparando prévia…</p>}
@@ -193,7 +207,7 @@ function ProfileForm({ base, onSaved, onCancel }: {
       if (window.confirm("Carregar o perfil atualizado e descartar as alterações desta edição?")) onSaved(conflict, true);
     }}>Carregar perfil atualizado</button>}
     <div className="flex flex-wrap gap-2">
-      <button type="submit" disabled={!dirty || saving || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-white`}>
+      <button type="submit" disabled={!dirty || !cleanName || saving || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-white`}>
         {saving ? "Salvando…" : "Salvar perfil"}
       </button>
       <button type="button" disabled={saving} onClick={cancelEdit} className={outlineClass}>Cancelar edição</button>
@@ -205,34 +219,46 @@ function ProfileForm({ base, onSaved, onCancel }: {
 export function EditProfile() {
   const { tenant } = useClienteTenant();
   const { profile, error, retry, setProfile } = useClientePersonalProfile();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<EditMode | null>(null);
   const [result, setResult] = useState("");
   const editButton = useRef<HTMLButtonElement>(null);
   const workspace = tenant?.tenantName || tenant?.clientName;
+  const role = tenant?.tenantRole ? roleLabels[tenant.tenantRole] : undefined;
   const name = profile?.name || tenant?.userName || "Usuário";
 
   function closeEditor() {
-    setEditing(false);
+    setEditing(null);
     requestAnimationFrame(() => editButton.current?.focus());
   }
 
-  return <>
-    {workspace && <p className="mt-1 text-sm text-[var(--cliente-text-muted)]">{workspace}</p>}
-      <div className="mt-4 flex items-center gap-3">
+  function edit(mode: EditMode, button: HTMLButtonElement) {
+    editButton.current = button;
+    setResult("");
+    setEditing(mode);
+  }
+
+  return <div className={styles.profile}>
+      <div className={styles.profileIdentity}>
         <ClientePersonalAvatar name={name} image={profile?.avatar ?? null} size="large" />
-        <p className="min-w-0 break-words font-medium">{name}</p>
+        <p className={styles.profileName}>{name}</p>
       </div>
-      {profile ? <button ref={editButton} type="button" aria-haspopup="dialog" className={`${outlineClass} mt-3`} onClick={() => { setResult(""); setEditing(true); }}>Editar perfil</button>
-        : error ? <div className="mt-3 text-sm"><p role="status">Não foi possível abrir a edição do perfil.</p>
+      {workspace || role ? <dl className={styles.fields}>
+        {workspace ? <div><dt>Empresa</dt><dd>{workspace}</dd></div> : null}
+        {role ? <div><dt>Seu acesso</dt><dd>{role}</dd></div> : null}
+      </dl> : null}
+      {profile ? <div className={styles.actions}>
+        <button type="button" aria-haspopup="dialog" className={outlineClass} onClick={event => edit("name", event.currentTarget)}>Editar perfil</button>
+        <button type="button" aria-haspopup="dialog" className={outlineClass} onClick={event => edit("photo", event.currentTarget)}>Trocar foto</button>
+      </div> : error ? <div className="text-sm"><p role="status">Não foi possível abrir a edição do perfil.</p>
           <button type="button" onClick={retry} className={`${outlineClass} mt-2`}>Tentar novamente</button>
-        </div> : <p role="status" className="mt-3 text-sm">Carregando opções do perfil…</p>}
-      {result && <p role="status" className="mt-2 text-sm">{result}</p>}
+        </div> : <p role="status" className="text-sm">Carregando opções do perfil…</p>}
+      {result && <p role="status" className="text-sm">{result}</p>}
     {editing && profile && (
-      <ProfileForm base={profile} onCancel={closeEditor} onSaved={(updated, reloaded) => {
+      <ProfileForm base={profile} mode={editing} onCancel={closeEditor} onSaved={(updated, reloaded) => {
         setResult(reloaded ? "Dados do perfil recarregados." : "Perfil atualizado.");
         setProfile(updated);
         closeEditor();
       }} />
     )}
-  </>;
+  </div>;
 }

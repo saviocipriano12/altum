@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   EmailAuthProvider, GoogleAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup, reload,
@@ -45,23 +45,33 @@ function emailError(caught: unknown) {
   }
 }
 
-export function ChangeEmail({ user, initialEmail, tenantId }: { user: User; initialEmail: string; tenantId?: string }) {
+export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
+  user: User; initialEmail: string; tenantId?: string; open: boolean; setOpen: (value: boolean) => void;
+}) {
   const searchParams = useSearchParams();
   const cameFromConfirmation = searchParams.get("emailChanged") === "1";
   const [email, setEmail] = useState(user.email || initialEmail);
   const [candidate, setCandidate] = useState("");
   const [pending, setPending] = useState<PendingEmail | null>(null);
-  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   const returnHandled = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const formOpen = useRef(open);
+  const formId = useId();
   const usesPassword = user.providerData.some((provider) => provider.providerId === "password");
   const usesGoogle = user.providerData.some((provider) => provider.providerId === "google.com");
   const cacheKey = `cyprian-email-pending:${user.uid}`;
 
   useEffect(() => { setPending(readPending(cacheKey)); }, [cacheKey]);
+  useEffect(() => { formOpen.current = open; }, [open]);
+
+  function closeForm() {
+    setOpen(false);
+    if (formOpen.current) requestAnimationFrame(() => trigger.current?.focus());
+  }
 
   async function confirmCurrentAddress({ reconcile, showUnchanged }: { reconcile: boolean; showUnchanged: boolean }) {
     await reload(user);
@@ -133,7 +143,7 @@ export function ChangeEmail({ user, initialEmail, tenantId }: { user: User; init
       const sent = { destination, previous };
       setPending(sent);
       cachePending(cacheKey, sent);
-      setOpen(false);
+      closeForm();
       setStatus("Link enviado. Abra a mensagem no novo endereço para confirmar a troca.");
     } catch (caught) {
       setError(emailError(caught));
@@ -143,9 +153,9 @@ export function ChangeEmail({ user, initialEmail, tenantId }: { user: User; init
     }
   }
 
-  return <div className="mt-3">
+  return <div>
     <dl className="text-sm">
-      <dt className="text-[var(--cliente-text-soft)]">E-mail da conta</dt>
+      <dt className="text-[var(--cliente-text-soft)]">Endereço usado para entrar</dt>
       <dd className="break-words font-medium">{email || "Não disponível"}</dd>
     </dl>
     {pending && <div className="mt-3 rounded-lg bg-[var(--cliente-panel-soft)] p-3 text-sm">
@@ -153,12 +163,16 @@ export function ChangeEmail({ user, initialEmail, tenantId }: { user: User; init
       <p className="mt-1 text-[var(--cliente-text-muted)]">Entre com o endereço atual até confirmar o novo. Se você desistir, deixe o link expirar.</p>
       <button type="button" disabled={busy} onClick={() => void checkStatus()} className={`${buttonClass} mt-2`}>Conferir e-mail</button>
     </div>}
-    {(usesPassword || usesGoogle) && email && !open && (
-      <button type="button" className={`${buttonClass} mt-3`} onClick={() => { setError(""); setStatus(""); setCandidate(pending?.destination || ""); setOpen(true); }}>
+    {(usesPassword || usesGoogle) && email && (
+      <button ref={trigger} type="button" aria-expanded={open} aria-controls={open ? formId : undefined}
+        className={`${buttonClass} mt-3`} onClick={() => {
+          if (open) { closeForm(); setError(""); return; }
+          setError(""); setStatus(""); setCandidate(pending?.destination || ""); setOpen(true);
+        }} disabled={busy}>
         {pending ? "Solicitar outro link" : "Alterar e-mail"}
       </button>
     )}
-    {open && <form className="mt-4 grid max-w-md gap-3" onSubmit={sendRequest}>
+    {open && <form id={formId} className="mt-4 grid max-w-md gap-3" onSubmit={sendRequest}>
       <label className="text-sm font-medium">Novo e-mail<input value={candidate} onChange={(event) => setCandidate(event.target.value)} type="email" autoComplete="email" inputMode="email"
         autoCapitalize="none" spellCheck={false} maxLength={254} required disabled={busy} className={inputClass} /></label>
       {usesPassword && <label className="text-sm font-medium">Confirme sua senha atual<input name="currentPassword" type="password" autoComplete="current-password" required disabled={busy} className={inputClass} /></label>}
@@ -166,7 +180,7 @@ export function ChangeEmail({ user, initialEmail, tenantId }: { user: User; init
         <button type="submit" disabled={busy} className={`${buttonClass} bg-[var(--cliente-primary)] text-white`}>
           {busy ? "Enviando…" : usesPassword ? "Enviar link de confirmação" : "Confirmar pelo Google e enviar link"}
         </button>
-        <button type="button" disabled={busy} onClick={() => { setOpen(false); setError(""); }} className={buttonClass}>Cancelar</button>
+        <button type="button" disabled={busy} onClick={() => { closeForm(); setError(""); }} className={buttonClass}>Cancelar</button>
       </div>
     </form>}
     {status && <p role="status" className="mt-2 text-sm">{status}</p>}

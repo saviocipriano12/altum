@@ -1,68 +1,98 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { ChevronRight, CreditCard, LockKeyhole, Settings2, UserRound } from "lucide-react";
+import { useState } from "react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
-import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { auth } from "@/firebaseConfig";
 import { ChangePassword } from "./change-password";
 import { ChangeEmail } from "./change-email";
 import { EditProfile } from "./edit-profile";
+import { AccountPreferences } from "./account-preferences";
+import styles from "./account.module.css";
 
-const selectClass = "mt-2 min-h-11 w-full rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base text-[var(--cliente-text)]";
+const sections = [
+  { key: "perfil", title: "Perfil", Icon: UserRound },
+  { key: "acesso", title: "Acesso", Icon: LockKeyhole },
+  { key: "preferencias", title: "Preferências", Icon: Settings2 },
+] as const;
+
+function AccessSettings() {
+  const { tenant } = useClienteTenant();
+  const user = auth.currentUser?.uid === tenant?.userId ? auth.currentUser : null;
+  const email = user?.email || tenant?.userEmail || "";
+  const usesPassword = user?.providerData.some(provider => provider.providerId === "password");
+  const usesGoogle = user?.providerData.some(provider => provider.providerId === "google.com");
+  const [activeForm, setActiveForm] = useState<"email" | "password" | null>(null);
+  const recoveryHref = email ? `/cliente/esqueci-senha?email=${encodeURIComponent(email)}` : "/cliente/esqueci-senha";
+
+  return (
+    <div className={styles.groups}>
+      <section className={styles.group} aria-labelledby="client-email">
+        <h3 id="client-email">E-mail</h3>
+        {user ? <ChangeEmail key={user.uid} user={user} initialEmail={email} tenantId={tenant?.tenantId}
+          open={activeForm === "email"} setOpen={value => setActiveForm(current => value ? "email" : current === "email" ? null : current)} /> :
+          <dl className={styles.fields}><div><dt>E-mail da conta</dt><dd>{email || "Indisponível neste momento"}</dd></div></dl>}
+      </section>
+      <section className={styles.group} aria-labelledby="client-password">
+        <h3 id="client-password">Senha</h3>
+        {user && usesPassword ? <>
+          <ChangePassword key={user.uid} user={user} open={activeForm === "password"}
+            setOpen={value => setActiveForm(current => value ? "password" : current === "password" ? null : current)} />
+          <Link href={recoveryHref} className={styles.textLink}>Redefinir senha por e-mail</Link>
+        </> : user ? <p>{usesGoogle ? "Você entra com o Google. Para mudar sua senha, acesse a segurança da sua Conta do Google."
+          : "A senha é gerenciada pelo provedor que você usa para entrar."}</p> : <p>As opções de acesso estarão disponíveis quando a sessão for confirmada.</p>}
+      </section>
+    </div>
+  );
+}
 
 export default function MinhaContaPage() {
   const { tenant } = useClienteTenant();
-  const { theme, setTheme, density, setDensity } = useClienteShell();
-  const user = auth.currentUser?.uid === tenant?.userId ? auth.currentUser : null;
-  const email = user?.email || tenant?.userEmail;
-  const usesPassword = user?.providerData.some((provider) => provider.providerId === "password");
-  const recoveryHref = email
-    ? `/cliente/esqueci-senha?email=${encodeURIComponent(email)}`
-    : "/cliente/esqueci-senha";
-  const sectionClass = "rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 sm:p-5";
+  const search = useSearchParams();
+  const section = sections.find(entry => entry.key === search.get("secao")) ??
+    (search.get("emailChanged") === "1" ? sections[1] : sections[0]);
+  const titleId = section.key === "perfil" ? "client-profile" : `client-${section.key}`;
+  const tenantId = tenant?.tenantId;
+  const canManageBilling = tenant?.tenantRole === "client_owner" || tenant?.tenantRole === "client_admin";
+  function sectionHref(key: string) {
+    const query = new URLSearchParams({ secao: key });
+    if (tenantId) query.set("tenantId", tenantId);
+    return `/cliente/painel/conta?${query}`;
+  }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5">
-      <header>
-        <h1 className="text-2xl font-semibold">Minha conta</h1>
-        <p className="mt-1 text-sm text-[var(--cliente-text-muted)]">Dados da sua conta e preferências deste dispositivo.</p>
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <h1>Minha conta</h1>
       </header>
-      <section className={sectionClass} aria-labelledby="client-profile">
-        <h2 id="client-profile" className="text-base font-semibold">Perfil</h2>
-        <EditProfile />
-      </section>
-      <section className={sectionClass} aria-labelledby="client-access">
-        <h2 id="client-access" className="text-base font-semibold">Acesso</h2>
-        {user ? <ChangeEmail key={user.uid} user={user} initialEmail={email || ""} tenantId={tenant?.tenantId} /> : <dl className="mt-3 text-sm">
-          <dt className="text-[var(--cliente-text-soft)]">E-mail da conta</dt>
-          <dd className="break-words">{email || "Não disponível"}</dd>
-        </dl>}
-        {user && usesPassword && <ChangePassword user={user} />}
-        <Link href={recoveryHref} className="mt-3 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--cliente-primary)] underline underline-offset-4">
-          Solicitar redefinição de senha por e-mail
-        </Link>
-      </section>
-      <section className={sectionClass} aria-labelledby="client-preferences">
-        <h2 id="client-preferences" className="text-base font-semibold">Preferências</h2>
-        <div className="mt-3 grid gap-4 sm:grid-cols-2">
-          <label className="text-sm font-medium">
-            Aparência
-            <select className={selectClass} value={theme} onChange={(event) => setTheme(event.target.value === "dark" ? "dark" : "light")}>
-              <option value="light">Clara</option>
-              <option value="dark">Escura</option>
-            </select>
-          </label>
-          <label className="text-sm font-medium">
-            Espaçamento
-            <select className={selectClass} value={density} onChange={(event) => setDensity(event.target.value === "compact" ? "compact" : "comfortable")}>
-              <option value="comfortable">Confortável</option>
-              <option value="compact">Compacto</option>
-            </select>
-          </label>
+      <div className={styles.layout}>
+        <nav className={styles.navigation} aria-label="Configurações da sua conta">
+          <ul>
+            {sections.map(({ key, title, Icon }) => <li key={key}>
+              <Link href={sectionHref(key)} aria-current={section.key === key ? "page" : undefined}>
+                <Icon size={17} aria-hidden="true" /><span>{title}</span>
+              </Link>
+            </li>)}
+          </ul>
+        </nav>
+        <div className={styles.content}>
+          <section className={styles.panel} aria-labelledby={titleId}>
+            <h2 id={titleId}>{section.title}</h2>
+            {section.key === "perfil" ? <EditProfile /> : section.key === "acesso" ? <AccessSettings /> : <AccountPreferences />}
+          </section>
+          <div className={styles.shortcuts} aria-label="Mais opções da conta">
+            {canManageBilling ? <Link className={styles.shortcut} href={tenantId
+              ? `/cliente/painel/configuracoes/faturamento?tenantId=${encodeURIComponent(tenantId)}`
+              : "/cliente/painel/configuracoes/faturamento"}>
+              <CreditCard size={18} aria-hidden="true" /><span>Plano e faturamento</span><ChevronRight size={16} aria-hidden="true" />
+            </Link> : null}
+            <ClienteHelp label="Falar com suporte" />
+          </div>
         </div>
-      </section>
-      <div className={sectionClass}><ClienteHelp /></div>
+      </div>
     </div>
   );
 }

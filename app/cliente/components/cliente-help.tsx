@@ -1,57 +1,91 @@
 "use client";
 
-import { useId, useRef } from "react";
-import { CircleHelp, Mail, MessageCircle, X } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { ArrowLeft, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, X } from "lucide-react";
+import styles from "./cliente-help.module.css";
 
 const supportMessage = "Olá, preciso de ajuda com a plataforma Cyprian.";
 const whatsappUrl = `https://wa.me/5531972545430?text=${encodeURIComponent(supportMessage)}`;
+const supportPhone = "+55 31 97254-5430";
 export const SUPPORT_EMAIL = "suporte.altum@gmail.com";
 
-export function ClienteHelp({ compact = false }: { compact?: boolean }) {
+export function ClienteHelp({ compact = false, label = "Ajuda" }: { compact?: boolean; label?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
   const titleId = useId();
+  const [copyStatus, setCopyStatus] = useState("");
+
+  async function copy(value: string, field: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyStatus(`${field} copiado.`);
+    } catch {
+      setCopyStatus("Não foi possível copiar automaticamente. Selecione o contato para copiá-lo.");
+    }
+  }
 
   return (
     <>
       <button
+        ref={launcher}
         type="button"
         aria-haspopup="dialog"
-        aria-label="Ajuda"
-        title="Ajuda"
-        onClick={() => dialog.current?.showModal()}
+        aria-label={label}
+        title={label}
+        onClick={() => { setCopyStatus(""); if (!dialog.current?.open) dialog.current?.showModal(); }}
         className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-lg text-sm font-medium text-[var(--cliente-text-muted,#334155)] hover:bg-[var(--cliente-surface-hover,#f1f5f9)] ${compact ? "min-w-11" : "px-3"}`}
       >
         <CircleHelp size={18} aria-hidden="true" />
-        {!compact && "Ajuda"}
+        {!compact && label}
       </button>
       <dialog
         ref={dialog}
         aria-labelledby={titleId}
-        className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-2xl border border-[var(--cliente-border,#cbd5e1)] bg-[var(--cliente-card,#fff)] p-5 text-[var(--cliente-text,#0f172a)] shadow-xl backdrop:bg-slate-950/50 sm:p-6"
+        onClose={() => launcher.current?.focus()}
+        className={styles.dialog}
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 id={titleId} className="text-lg font-semibold">Ajuda da Cyprian</h2>
-          <button type="button" onClick={() => dialog.current?.close()} aria-label="Fechar ajuda"
-            className="grid size-11 shrink-0 place-items-center rounded-lg hover:bg-[var(--cliente-surface-hover,#f1f5f9)]">
-            <X size={20} aria-hidden="true" />
+        <header className={styles.header}>
+          <h2 id={titleId}>Ajuda da Cyprian</h2>
+          <button type="button" onClick={() => dialog.current?.close()} aria-label="Fechar ajuda" autoFocus className={styles.close}>
+            <X size={20} className={styles.desktopIcon} aria-hidden="true" />
+            <span className={styles.mobileBack}><ArrowLeft size={17} aria-hidden="true" /> Voltar</span>
           </button>
+        </header>
+        <div className={styles.body}>
+          <section className={styles.contacts} aria-labelledby={`${titleId}-support`}>
+            <h3 id={`${titleId}-support`}>Falar com suporte</h3>
+            <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" className={styles.whatsapp}>
+              <MessageCircle size={18} aria-hidden="true" /> Abrir WhatsApp <ArrowUpRight size={15} aria-hidden="true" />
+            </a>
+            <p>O WhatsApp abrirá em outra aba. Envie a mensagem por lá para iniciar o atendimento.</p>
+            <div className={styles.contact}>
+              <span>{supportPhone}</span><button type="button" onClick={() => void copy(supportPhone, "Número")} aria-label="Copiar número do suporte">
+                <Copy size={16} aria-hidden="true" /> Copiar
+              </button>
+            </div>
+            <div className={styles.contact}>
+              <a href={`mailto:${SUPPORT_EMAIL}?subject=Ajuda%20com%20a%20Cyprian`}>
+                <Mail size={16} aria-hidden="true" /> {SUPPORT_EMAIL}
+              </a>
+              <button type="button" onClick={() => void copy(SUPPORT_EMAIL, "E-mail")} aria-label="Copiar e-mail do suporte">
+                <Copy size={16} aria-hidden="true" /> Copiar
+              </button>
+            </div>
+            <p role="status" hidden={!copyStatus}>{copyStatus}</p>
+          </section>
+          <section className={styles.guides} aria-labelledby={`${titleId}-guides`}>
+            <h3 id={`${titleId}-guides`}>Dúvidas rápidas</h3>
+            <details><summary>Onde mudo meus dados de acesso?</summary>
+              <p>Abra Minha conta e entre em Acesso. Para trocar o e-mail, confirme o link recebido no novo endereço.</p>
+            </details>
+            <details><summary>Como conecto um canal?</summary>
+              <p>Em Configurações, abra Canais de atendimento e escolha o canal. A tela indica se falta conexão ou permissão.</p>
+            </details>
+            <details><summary>Onde vejo as cobranças da Cyprian?</summary>
+              <p>Abra Plano e faturamento em Configurações. Se o item estiver indisponível no seu menu, fale com quem administra a assinatura na sua empresa.</p>
+            </details>
+          </section>
         </div>
-        <p className="mb-4 text-sm text-[var(--cliente-text-muted,#334155)]">
-          Fale com nossa equipe. Inclua uma descrição do problema e o nome da tela.
-        </p>
-        <div className="grid gap-2">
-          <a href={whatsappUrl} target="_blank" rel="noopener noreferrer"
-            className="flex min-h-11 items-center gap-3 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">
-            <MessageCircle size={18} aria-hidden="true" /> Abrir WhatsApp em nova aba
-          </a>
-          <a href={`mailto:${SUPPORT_EMAIL}?subject=Ajuda%20com%20a%20Cyprian`}
-            className="flex min-h-11 items-center gap-3 rounded-lg border border-[var(--cliente-border,#cbd5e1)] px-3 py-2 text-sm font-semibold hover:bg-[var(--cliente-surface-hover,#f1f5f9)]">
-            <Mail size={18} aria-hidden="true" /> Abrir aplicativo de e-mail
-          </a>
-        </div>
-        <p className="mt-4 break-words text-sm text-[var(--cliente-text-muted,#334155)]">
-          {SUPPORT_EMAIL}
-        </p>
       </dialog>
     </>
   );

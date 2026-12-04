@@ -1,6 +1,7 @@
 "use client";
 
 import { readClientPreference, writeClientPreference, removeClientPreference } from "@/lib/client-storage";
+import { browserAlertSettingsEvent, isAlertPromptDismissed, updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -35,7 +36,6 @@ type CriticalSnapshot = {
   aiRiskLevel: "stable" | "warning" | "high";
 };
 
-const DISMISS_PROMPT_KEY = "altum-client-notify-prompt-dismissed";
 const SNAPSHOT_KEY_PREFIX = "altum-client-notify-snapshot";
 const TEST_SENT_KEY_PREFIX = "altum-client-push-test-sent";
 const ENDPOINT_KEY_PREFIX = "altum-client-push-endpoint";
@@ -176,8 +176,20 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
       return;
     }
 
-    setPermission(Notification.permission);
-    setPromptDismissed(readClientPreference(DISMISS_PROMPT_KEY) === "true");
+    function refresh(event?: Event) {
+      setPermission(Notification.permission);
+      const changed = event instanceof CustomEvent ? event.detail : undefined;
+      setPromptDismissed(typeof changed === "boolean" ? changed : isAlertPromptDismissed());
+    }
+    refresh();
+    window.addEventListener(browserAlertSettingsEvent, refresh);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(browserAlertSettingsEvent, refresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", refresh);
+    };
   }, []);
 
   useEffect(() => {
@@ -286,26 +298,16 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
       if (!registration.pushManager) return;
 
       const subscription = await registration.pushManager.getSubscription();
-      if (!subscription) {
-        await authedFetch("/api/client-portal/push/subscription", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        });
-        endpointRef.current = "";
-        setHasOwnServerSubscription(false);
-        return;
-      }
-
-      const endpoint = String(subscription.endpoint || "");
-      await subscription.unsubscribe();
+      const endpoint = String(subscription?.endpoint || readClientPreference(endpointStorageKey(tenantId)) || "");
+      if (subscription) await subscription.unsubscribe();
 
       if (endpoint) {
-        await authedFetch("/api/client-portal/push/subscription", {
+        const response = await authedFetch("/api/client-portal/push/subscription", {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ endpoint }),
         });
+        if (!response.ok) return;
       }
 
       removeClientPreference(endpointStorageKey(tenantId));
@@ -414,10 +416,7 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
   }, [permission, promptDismissed, tenantId]);
 
   function dismissPrompt() {
-    if (typeof window !== "undefined") {
-      writeClientPreference(DISMISS_PROMPT_KEY, "true");
-    }
-    setPromptDismissed(true);
+    updateBrowserAlertSettings(true);
   }
 
   async function requestPermission() {
@@ -428,12 +427,9 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
     try {
       const result = await Notification.requestPermission();
       setPermission(result);
-      if (result !== "default") {
-        dismissPrompt();
-      }
-      if (result === "granted") {
-        await syncPushSubscription();
-      }
+      updateBrowserAlertSettings(result === "default" ? undefined : true);
+    } catch {
+      updateBrowserAlertSettings();
     } finally {
       setRequesting(false);
     }

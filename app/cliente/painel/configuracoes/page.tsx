@@ -13,7 +13,6 @@ import {
   Plug,
   PlugZap,
   Rocket,
-  Send,
   ShieldCheck,
   Shuffle,
   Terminal,
@@ -80,12 +79,6 @@ type ReadinessPayload = {
   error?: string;
 };
 
-type PushSubscriptionPayload = {
-  enabled?: boolean;
-  hasOwnSubscription?: boolean;
-  error?: string;
-};
-
 export default function ClienteConfiguracoesPage() {
   const { tenant, hasCapability } = useClienteTenant();
   const canManageUsers = hasCapability("manage_users") || hasCapability("manage_settings");
@@ -98,24 +91,8 @@ export default function ClienteConfiguracoesPage() {
   const [channels, setChannels] = useState<ChannelsPayload["items"]>([]);
   const [readiness, setReadiness] = useState<ReadinessPayload | null>(null);
 
-  const [pushStatus, setPushStatus] = useState<PushSubscriptionPayload>({});
-  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">(
-    "unsupported"
-  );
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushNotice, setPushNotice] = useState<string | null>(null);
   const [goLiveBusy, setGoLiveBusy] = useState(false);
   const [goLiveNotice, setGoLiveNotice] = useState<string | null>(null);
-
-  const loadPushStatus = useCallback(async () => {
-    try {
-      const res = await authedFetch("/api/client-portal/push/subscription");
-      const payload = (await res.json()) as PushSubscriptionPayload;
-      if (res.ok) setPushStatus(payload);
-    } catch {
-      // Silencioso
-    }
-  }, []);
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -144,65 +121,16 @@ export default function ClienteConfiguracoesPage() {
         })
         .catch(() => undefined);
 
-      await loadPushStatus();
     } catch {
       setError("Falha ao carregar configurações.");
     } finally {
       setLoading(false);
     }
-  }, [loadPushStatus, tenant?.tenantId]);
+  }, [tenant?.tenantId]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !("Notification" in window)) {
-      setNotificationPermission("unsupported");
-      return;
-    }
-    setNotificationPermission(Notification.permission);
-  }, []);
-
-  async function handleEnableNotifications() {
-    if (typeof window === "undefined" || !("Notification" in window)) return;
-    setPushBusy(true);
-    setPushNotice(null);
-    try {
-      const result = await Notification.requestPermission();
-      setNotificationPermission(result);
-      setPushNotice(
-        result === "granted"
-          ? "Notificações ativadas neste navegador."
-          : "Permissão não concedida no navegador."
-      );
-      await loadPushStatus();
-    } finally {
-      setPushBusy(false);
-    }
-  }
-
-  async function handleSendPushTest() {
-    setPushBusy(true);
-    setPushNotice(null);
-    try {
-      const res = await authedFetch("/api/client-portal/push/test", { method: "POST" });
-      const payload = (await res.json()) as { error?: string; result?: { sent?: number } };
-      if (!res.ok) {
-        setPushNotice(payload.error || "Falha ao testar notificação.");
-        return;
-      }
-      setPushNotice(
-        (payload.result?.sent || 0) > 0
-          ? "Notificação de teste enviada para este dispositivo!"
-          : "Ative as notificações primeiro neste navegador."
-      );
-    } catch {
-      setPushNotice("Falha ao testar notificação.");
-    } finally {
-      setPushBusy(false);
-    }
-  }
 
   async function handleValidateGoLive() {
     if (!tenant?.tenantId) return;
@@ -449,45 +377,13 @@ export default function ClienteConfiguracoesPage() {
           <SectionHeader
             eyebrow="Seu dispositivo"
             title="Alertas no navegador"
-            subtitle="Receba avisos quando novos clientes chamarem ou pedirem atendimento humano."
+            subtitle="Controle as permissões e teste os alertas da sua conta."
           />
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
-            <div className="flex items-center gap-2.5">
-              <Bell className="h-4 w-4 text-[var(--cliente-primary)]" />
-              <span className="text-[12.5px] font-medium text-[var(--cliente-card-text)]">
-                {notificationPermission === "granted" && pushStatus.hasOwnSubscription
-                  ? "Notificações ativas neste dispositivo"
-                  : notificationPermission === "denied"
-                    ? "Bloqueado nas permissões do navegador"
-                    : "Notificações desativadas neste navegador"}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {notificationPermission !== "granted" && notificationPermission !== "unsupported" ? (
-                <ClientActionButton
-                  type="button"
-                  variant="primary"
-                  disabled={pushBusy}
-                  onClick={() => void handleEnableNotifications()}
-                >
-                  Ativar alertas
-                </ClientActionButton>
-              ) : null}
-              <ClientActionButton
-                type="button"
-                variant="secondary"
-                disabled={pushBusy}
-                onClick={() => void handleSendPushTest()}
-              >
-                <Send className="h-3.5 w-3.5" />
-                Testar
-              </ClientActionButton>
-            </div>
-          </div>
-          {pushNotice ? (
-            <p className="mt-2 text-[12px] text-[var(--cliente-card-text-soft)]">{pushNotice}</p>
-          ) : null}
+          <Link href={tenant?.tenantId ? `/cliente/painel/conta?secao=preferencias&tenantId=${encodeURIComponent(tenant.tenantId)}`
+            : "/cliente/painel/conta?secao=preferencias"}
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]">
+            <Bell size={16} aria-hidden="true" /> Abrir preferências de avisos
+          </Link>
         </PanelCard>
 
         {canManageSettings ? (

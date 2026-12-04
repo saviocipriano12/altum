@@ -40,8 +40,8 @@ export async function POST(req: Request) {
     const result = await sendCriticalPushToTenantUser({
       tenantId: portalUser.tenantId,
       uid: portalUser.uid,
-      title: "Teste de alerta ALTUM",
-      body: "Push configurado com sucesso no portal do cliente.",
+      title: "Teste de alerta da Cyprian",
+      body: "Este dispositivo recebeu o alerta de teste.",
       tag: "push_test",
       url: "/cliente/painel",
       ttl: 60,
