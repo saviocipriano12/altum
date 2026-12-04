@@ -1,218 +1,410 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, Check, Copy, DollarSign, Globe2, KeyRound, Loader2, RefreshCw, Save, ShieldCheck, TrendingUp, Users } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, Copy, DollarSign, Globe2, Loader2, RefreshCw, ShieldCheck, Users } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import { CardTitle, MetricCard, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
+import { ClientActionButton, MetricCard, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import {
+  trackingDomains, trackingInstallationState, trackingInstallCode, trackingInstructions, type TrackingConfiguration,
+} from "@/lib/client-tracking-setup";
 import { AdsOperatorNav } from "../components/ads-operator-nav";
 
-type TrackingPayload = {
-  config: {
-    enabled: boolean;
-    publicWriteKey: string;
-    allowedDomains: string[];
-    consentMode: "required" | "implicit";
-    lastEventAt?: string | null;
-    lastEventName?: string;
-  };
-  summary: { total: number; pageViews: number; conversions: number; sales: number; refunds: number; revenue: number };
-  events: Array<{ id: string; name: string; occurredAt?: string | null; path: string; value: number; currency: string; source: string; campaign: string }>;
+type TrackingEvent = {
+  id: string; name: string; occurredAt?: string | null; path: string; value: number; currency: string; source: string; campaign: string;
 };
-
-type RevenueGraphPayload = {
+type TrackingPayload = { config: TrackingConfiguration; events: TrackingEvent[] };
+type TrackingDraft = { domains: string; enabled: boolean; consentMode: TrackingConfiguration["consentMode"] };
+type RevenueGraph = {
   scope: "team" | "own";
   incomplete?: boolean;
-  totals: { visitors: number; sessions: number; pageViews: number; leads: number; conversations: number; qualified: number; meetings: number; proposals: number; won: number; customers: number; revenue: number; potentialValue: number; spend: number; roas: number };
+  totals: { visitors: number; pageViews: number; leads: number; qualified: number; won: number; customers: number; revenue: number; potentialValue: number; spend: number; roas: number };
   stages: Array<{ id: string; label: string; value: number; conversionFromPrevious: number | null }>;
-  campaigns: Array<{ key: string; source: string; campaign: string; visitors: number; leads: number; qualified: number; meetings: number; proposals: number; won: number; customers: number; revenue: number; spend: number; roas: number; leadToSaleRate: number }>;
+  campaigns: Array<{ key: string; source: string; campaign: string; leads: number; qualified: number; won: number; revenue: number; spend: number; roas: number }>;
   coverage: { leadsInCohort: number; trackedEvents: number; linkedTrackedEvents: number };
 };
+type Range = 7 | 30 | 90;
 
-const eventLabels: Record<string, string> = {
-  page_view: "Pagina visitada",
-  cta_clicked: "Botao clicado",
-  whatsapp_clicked: "Clique no WhatsApp",
-  form_started: "Formulario iniciado",
-  form_submitted: "Formulario enviado",
-  product_viewed: "Produto visualizado",
-  checkout_started: "Checkout iniciado",
-  purchase_completed: "Venda concluida",
-  purchase_refunded: "Venda estornada",
+const labels: Record<string, string> = {
+  page_view: "Página visitada", cta_clicked: "Botão clicado", whatsapp_clicked: "Clique no WhatsApp",
+  form_started: "Formulário iniciado", form_submitted: "Formulário enviado", product_viewed: "Produto visualizado",
+  checkout_started: "Checkout iniciado", purchase_completed: "Venda concluída", purchase_refunded: "Venda estornada",
 };
+const emptyDraft: TrackingDraft = { domains: "", enabled: false, consentMode: "required" };
 
-function money(value: number) {
-  return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+function formatDate(value?: string | null) {
+  const date = value ? new Date(value) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toLocaleString("pt-BR") : "Horário indisponível";
+}
+
+function money(value: number, currency = "BRL") {
+  return Number.isFinite(value) && /^[A-Z]{3}$/.test(currency)
+    ? value.toLocaleString("pt-BR", { style: "currency", currency }) : "—";
+}
+
+async function readResource<T>(path: string, controller: AbortController, fallback: string) {
+  const { response, payload } = await fetchInboxJson<T & { error?: string }>(signal =>
+    authedFetch(path, { signal: AbortSignal.any([signal, controller.signal]), cache: "no-store" }));
+  if (!response.ok) throw new Error(payload.error || fallback);
+  return payload;
 }
 
 export default function RastreamentoPage() {
   const { tenant, hasCapability } = useClienteTenant();
-  const canManage = hasCapability("manage_settings");
-  const [payload, setPayload] = useState<TrackingPayload | null>(null);
-  const [graph, setGraph] = useState<RevenueGraphPayload | null>(null);
-  const [rangeDays, setRangeDays] = useState(30);
-  const [domains, setDomains] = useState("");
-  const [enabled, setEnabled] = useState(false);
-  const [consentMode, setConsentMode] = useState<"required" | "implicit">("required");
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  if (!tenant?.tenantId) return null;
+  return <TrackingSetup key={tenant.tenantId} tenantId={tenant.tenantId} canManage={hasCapability("manage_settings")} />;
+}
 
-  const load = useCallback(async (quiet = false) => {
-    if (!tenant?.tenantId) return;
-    if (!quiet) setLoading(true);
+function TrackingSetup({ tenantId, canManage }: { tenantId: string; canManage: boolean }) {
+  const base = "/api/tenant/" + encodeURIComponent(tenantId) + "/growth";
+  const [tracking, setTracking] = useState<TrackingPayload | null>(null);
+  const [trackingLoading, setTrackingLoading] = useState(true);
+  const [trackingError, setTrackingError] = useState<string | null>(null);
+  const [graph, setGraph] = useState<{ days: Range; data: RevenueGraph } | null>(null);
+  const [graphError, setGraphError] = useState<string | null>(null);
+  const [graphLoading, setGraphLoading] = useState(true);
+  const [range, setRange] = useState<Range>(30);
+  const [edited, setEdited] = useState<TrackingDraft | null>(null);
+  const [changing, setChanging] = useState<"save" | "rotate" | null>(null);
+  const [confirmRotation, setConfirmRotation] = useState(false);
+  const [needsKeyCheck, setNeedsKeyCheck] = useState(false);
+  const [rotationMarker, setRotationMarker] = useState<string | null>(null);
+  const [writeError, setWriteError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const reads = useRef<{ tracking?: AbortController; graph?: AbortController }>({});
+  const write = useRef<AbortController | null>(null);
+  const pendingRotation = useRef<{ key: string; lastEventAt: string } | null>(null);
+  const config = tracking?.config;
+  const draft = edited ?? (config ? {
+    domains: config.allowedDomains.join("\n"), enabled: config.enabled, consentMode: config.consentMode,
+  } : emptyDraft);
+
+  const loadTracking = useCallback(async () => {
+    reads.current.tracking?.abort();
+    const controller = new AbortController();
+    reads.current.tracking = controller;
+    setTrackingLoading(true);
+    setTrackingError(null);
     try {
-      const [response, graphResponse] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/growth/tracking`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/growth/revenue-graph?rangeDays=${rangeDays}`),
-      ]);
-      const [data, graphData] = await Promise.all([
-        response.json() as Promise<TrackingPayload & { error?: string }>,
-        graphResponse.json() as Promise<RevenueGraphPayload & { error?: string }>,
-      ]);
-      if (!response.ok) throw new Error(data.error || "Falha ao carregar o rastreamento.");
-      if (!graphResponse.ok) throw new Error(graphData.error || "Falha ao carregar a jornada de receita.");
-      setPayload(data);
-      setGraph(graphData);
-      setDomains(data.config.allowedDomains.join("\n"));
-      setEnabled(data.config.enabled);
-      setConsentMode(data.config.consentMode);
-      setError(null);
+      const data = await readResource<TrackingPayload>(base + "/tracking", controller, "Falha ao verificar a coleta.");
+      if (controller.signal.aborted) return;
+      if (!data.config || !Array.isArray(data.config.allowedDomains) || !Array.isArray(data.events)) {
+        throw new Error("A resposta do rastreamento ficou incompleta.");
+      }
+      setTracking(data);
+      setNeedsKeyCheck(false);
+      if (pendingRotation.current) {
+        if (data.config.publicWriteKey && data.config.publicWriteKey !== pendingRotation.current.key) {
+          setRotationMarker(pendingRotation.current.lastEventAt);
+          setFeedback("A chave já foi trocada. Substitua o código nos sites e verifique um novo evento.");
+          setWriteError(null);
+          pendingRotation.current = null;
+        } else {
+          setFeedback("A consulta ainda mostra a chave anterior. Confira de novo antes de decidir a troca.");
+        }
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Falha ao carregar o rastreamento.");
+      if (!controller.signal.aborted) setTrackingError(cause instanceof Error ? cause.message : "Falha ao verificar a coleta.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setTrackingLoading(false);
     }
-  }, [rangeDays, tenant?.tenantId]);
+  }, [base]);
 
-  useEffect(() => { void load(); }, [load]);
-
-  const snippet = useMemo(() => {
-    if (!payload?.config.publicWriteKey || typeof window === "undefined") return "Salve a configuracao para gerar o codigo.";
-    return `<script async src="${window.location.origin}/cyprian-tracker.js" data-key="${payload.config.publicWriteKey}" data-consent-mode="${consentMode}"></script>`;
-  }, [consentMode, payload?.config.publicWriteKey]);
-
-  async function save() {
-    if (!tenant?.tenantId || !canManage) return;
-    setSaving(true); setError(null); setNotice(null);
+  const loadGraph = useCallback(async () => {
+    reads.current.graph?.abort();
+    const controller = new AbortController();
+    reads.current.graph = controller;
+    setGraphLoading(true);
+    setGraphError(null);
     try {
-      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/growth/tracking`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled, consentMode, allowedDomains: domains.split(/[\n,]/).map((item) => item.trim()).filter(Boolean) }),
-      });
-      const data = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(data.error || "Falha ao salvar.");
-      await load(true);
-      setNotice("Rastreamento salvo. O novo codigo ja pode ser instalado no site.");
+      const data = await readResource<RevenueGraph>(base + "/revenue-graph?rangeDays=" + range, controller, "Falha ao consultar a atribuição.");
+      if (controller.signal.aborted) return;
+      if (!data.totals || !data.coverage || !Array.isArray(data.stages) || !Array.isArray(data.campaigns)) {
+        throw new Error("O relatório de atribuição ficou incompleto.");
+      }
+      setGraph({ days: range, data });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Falha ao salvar.");
-    } finally { setSaving(false); }
-  }
+      if (!controller.signal.aborted) {
+        setGraph(null);
+        setGraphError(cause instanceof Error ? cause.message : "Falha ao consultar a atribuição.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setGraphLoading(false);
+    }
+  }, [base, range]);
 
-  async function rotateKey() {
-    if (!tenant?.tenantId || !canManage) return;
-    setSaving(true); setError(null); setNotice(null);
+  useEffect(() => {
+    const active = reads.current;
+    void loadTracking();
+    return () => { active.tracking?.abort(); write.current?.abort(); };
+  }, [loadTracking]);
+
+  useEffect(() => {
+    const active = reads.current;
+    void loadGraph();
+    return () => active.graph?.abort();
+  }, [loadGraph]);
+
+  async function updateSetup(action: "save" | "rotate") {
+    if (!canManage || !config || write.current || needsKeyCheck || (action === "rotate" && !confirmRotation)) return;
+    const domains = trackingDomains(draft.domains);
+    if (action === "save" && draft.enabled && !domains.length) {
+      setWriteError("Informe pelo menos um domínio para ativar a coleta.");
+      return;
+    }
+    if (action === "save" && domains.length > 20) {
+      setWriteError("Selecione até 20 domínios para salvar.");
+      return;
+    }
+
+    const controller = new AbortController();
+    write.current = controller;
+    reads.current.tracking?.abort();
+    setTrackingLoading(false);
+    setChanging(action);
+    setWriteError(null);
+    setFeedback(null);
+    if (action === "rotate") pendingRotation.current = { key: config.publicWriteKey, lastEventAt: config.lastEventAt || "" };
+    let rejected = false;
     try {
-      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/growth/tracking`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "rotate_key" }),
-      });
-      const data = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(data.error || "Falha ao trocar a chave.");
-      await load(true);
-      setNotice("Chave trocada. Atualize o codigo nos sites instalados.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Falha ao trocar a chave."); }
-    finally { setSaving(false); }
+      const { response, payload } = await fetchInboxJson<{
+        ok?: boolean; error?: string; config?: TrackingConfiguration; publicWriteKey?: string;
+      }>(signal => authedFetch(base + "/tracking", {
+        method: action === "save" ? "PATCH" : "POST",
+        signal: AbortSignal.any([signal, controller.signal]),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(action === "save"
+          ? { enabled: draft.enabled, consentMode: draft.consentMode, allowedDomains: domains }
+          : { action: "rotate_key" }),
+      }));
+      if (controller.signal.aborted) return;
+      if (response.status >= 400 && response.status < 500) {
+        rejected = true;
+        if (action === "rotate") pendingRotation.current = null;
+        throw new Error(payload.error || "A configuração foi recusada.");
+      }
+      if (!response.ok || !payload.ok) throw new Error();
+      if (action === "rotate") {
+        const key = payload.publicWriteKey;
+        if (!key || key === config.publicWriteKey) throw new Error();
+        setTracking(current => current && { ...current, config: { ...current.config, publicWriteKey: key } });
+        setRotationMarker(config.lastEventAt || "");
+        pendingRotation.current = null;
+        setConfirmRotation(false);
+        setFeedback("Chave trocada. Substitua o código já instalado e verifique um novo evento.");
+      } else {
+        const saved = payload.config;
+        if (!saved?.publicWriteKey || !Array.isArray(saved.allowedDomains)) throw new Error();
+        setTracking(current => current && { ...current, config: { ...current.config, ...saved } });
+        setEdited(null);
+        setFeedback("Configuração salva. O código abaixo usa as opções salvas.");
+      }
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      if (rejected) setWriteError(cause instanceof Error ? cause.message : "A configuração foi recusada.");
+      else {
+        setNeedsKeyCheck(true);
+        setConfirmRotation(false);
+        setWriteError("A confirmação se perdeu. Verifique a instalação antes de repetir a alteração.");
+      }
+    } finally {
+      write.current = null;
+      if (!controller.signal.aborted) setChanging(null);
+    }
   }
 
-  async function copySnippet() {
-    await navigator.clipboard.writeText(snippet);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+  const activeGraph = graph?.days === range ? graph.data : null;
+  const snippet = typeof window === "undefined" || needsKeyCheck ? "" : trackingInstallCode(window.location.origin, config);
+  const latest = tracking?.events[0];
+  const waitingAfterRotation = Boolean(rotationMarker !== null && (config?.lastEventAt || "") === rotationMarker);
+  const health = trackingInstallationState(config);
+  const healthTitle = trackingError ? "Verificação indisponível" : waitingAfterRotation
+    ? "Aguardando evento com o código novo" : trackingLoading && !tracking ? "Consultando a coleta…" : health.title;
+
+  async function copy(value: string, confirmation: string) {
+    if (!value || needsKeyCheck) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback(confirmation);
+    } catch {
+      setFeedback("A cópia automática falhou. Selecione o código exibido para copiar.");
+    }
   }
 
-  if (loading) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-primary)]" /></div>;
-  const config = payload?.config;
-  return (
-    <div className="client-daily-page space-y-4">
-      <AdsOperatorNav active="tracking" />
-      <section className="rounded-[22px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_20%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_12%,var(--cliente-card)),var(--cliente-card)_60%,color-mix(in_srgb,var(--cliente-ai)_8%,var(--cliente-card)))] p-5 shadow-[var(--cliente-shadow-soft)]">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div><div className="flex gap-2"><StateBadge label="Cyprian Tracking" tone="info" /><StateBadge label={config?.enabled ? "Coleta ativa" : "Coleta pausada"} tone={config?.enabled ? "success" : "warning"} /></div><h1 className="mt-3 text-2xl font-extrabold text-[var(--cliente-card-text)]">Do clique ate a receita.</h1><p className="mt-2 max-w-2xl text-sm text-[var(--cliente-card-text-muted)]">Instale uma vez para a Cyprian entender origem, navegacao, conversao e venda sem depender apenas dos paineis de anuncios.</p></div>
-          <div className="flex items-center gap-2"><select value={rangeDays} onChange={(event) => setRangeDays(Number(event.target.value))} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold"><option value={7}>7 dias</option><option value={30}>30 dias</option><option value={90}>90 dias</option></select><button type="button" onClick={() => void load(true)} className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-xs font-bold"><RefreshCw className="h-4 w-4" /> Atualizar</button></div>
-        </div>
-      </section>
-
-      {error ? <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
-      {notice ? <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</div> : null}
-
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard label="Visitantes" value={String(graph?.totals.visitors || 0)} icon={Globe2} trend={`${graph?.totals.pageViews || 0} paginas vistas`} tone="brand" />
-        <MetricCard label="Leads adquiridos" value={String(graph?.totals.leads || 0)} icon={Users} trend={`${graph?.totals.qualified || 0} qualificados`} tone="success" />
-        <MetricCard label="Vendas ganhas" value={String(graph?.totals.won || 0)} icon={ShieldCheck} trend={`${graph?.totals.customers || 0} com pagamento`} tone="ai" />
-        <MetricCard label="Receita atribuida" value={money(graph?.totals.revenue || 0)} icon={DollarSign} trend={`ROAS ${Number(graph?.totals.roas || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}x`} tone="brand" />
-      </section>
-
-      <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <PanelCard className="p-5 md:p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3"><CardTitle title="Jornada ate a receita" subtitle={`Leads captados nos ultimos ${rangeDays} dias e o resultado comercial atual dessa entrada.`} /><div className="flex gap-2"><StateBadge label={graph?.scope === "team" ? "Toda a empresa" : "Minha carteira"} tone="info" />{graph?.incomplete ? <StateBadge label="Amostra parcial" tone="warning" /> : null}</div></div>
-          <div className="mt-5 grid gap-2 md:grid-cols-4">
-            {(graph?.stages || []).map((stage, index) => {
-              const largest = Math.max(0, ...(graph?.stages || []).map((item) => item.value));
-              const width = largest && stage.value ? Math.max(8, Math.min(100, (stage.value / largest) * 100)) : 0;
-              return <div key={stage.id} className="relative overflow-hidden rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3"><div className="absolute inset-y-0 left-0 bg-[color:color-mix(in_srgb,var(--cliente-primary)_10%,transparent)]" style={{ width: `${width}%` }} /><div className="relative"><p className="text-[11px] font-bold uppercase tracking-wide text-[var(--cliente-card-text-soft)]">{stage.label}</p><p className="mt-1 text-xl font-black text-[var(--cliente-card-text)]">{stage.value}</p><p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{index === 0 ? "Inicio observado" : stage.conversionFromPrevious == null ? "Sem base anterior" : `${stage.conversionFromPrevious}% da etapa anterior`}</p></div></div>;
-            })}
-          </div>
-          <div className="mt-4 flex flex-wrap gap-2 text-xs text-[var(--cliente-card-text-soft)]"><span>{graph?.coverage.trackedEvents || 0} eventos observados</span><span>•</span><span>{graph?.coverage.linkedTrackedEvents || 0} ligados diretamente a leads</span><span>•</span><span>{graph?.coverage.leadsInCohort || 0} leads na coorte</span></div>
-        </PanelCard>
-
-        <PanelCard className="p-5 md:p-6">
-          <CardTitle title="Resultado financeiro" subtitle="Receita paga ligada aos leads adquiridos no periodo." />
-          <div className="mt-5 rounded-2xl bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-success)_14%,var(--cliente-card)),var(--cliente-card))] p-5"><div className="flex items-center gap-3"><span className="rounded-xl bg-[var(--cliente-success-soft)] p-2.5 text-[var(--cliente-success)]"><TrendingUp className="h-5 w-5" /></span><div><p className="text-xs font-bold text-[var(--cliente-card-text-soft)]">Receita recebida</p><p className="text-2xl font-black text-[var(--cliente-card-text)]">{money(graph?.totals.revenue || 0)}</p></div></div><div className="mt-4 grid grid-cols-2 gap-3"><div><p className="text-xs text-[var(--cliente-card-text-soft)]">Investimento</p><p className="font-black">{money(graph?.totals.spend || 0)}</p></div><div><p className="text-xs text-[var(--cliente-card-text-soft)]">Valor potencial</p><p className="font-black">{money(graph?.totals.potentialValue || 0)}</p></div></div></div>
-        </PanelCard>
-      </section>
-
-      <PanelCard className="p-5 md:p-6">
-        <CardTitle title="Campanhas que viraram negocio" subtitle="Compare investimento, qualidade comercial e receita atribuida." />
-        <div className="mt-4 overflow-x-auto"><div className="min-w-[820px]"><div className="grid grid-cols-[minmax(220px,1.5fr)_90px_90px_90px_110px_110px] gap-3 border-b border-[var(--cliente-border)] px-3 pb-2 text-[11px] font-bold uppercase text-[var(--cliente-card-text-soft)]"><span>Origem e campanha</span><span>Leads</span><span>Qualificados</span><span>Vendas</span><span>Receita</span><span>ROAS</span></div>{graph?.campaigns.length ? graph.campaigns.slice(0, 12).map((campaign) => <div key={campaign.key} className="grid grid-cols-[minmax(220px,1.5fr)_90px_90px_90px_110px_110px] items-center gap-3 border-b border-[var(--cliente-border)] px-3 py-3 text-sm last:border-0"><div className="min-w-0"><p className="truncate font-bold text-[var(--cliente-card-text)]">{campaign.campaign}</p><p className="text-xs text-[var(--cliente-card-text-soft)]">{campaign.source}</p></div><span>{campaign.leads}</span><span>{campaign.qualified}</span><span>{campaign.won}</span><span className="font-bold">{money(campaign.revenue)}</span><span className="font-bold text-[var(--cliente-primary)]">{campaign.roas.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}x</span></div>) : <div className="py-10 text-center text-sm text-[var(--cliente-card-text-soft)]">Ainda nao existem campanhas ou origens suficientes para comparar.</div>}</div></div>
-      </PanelCard>
-
-      <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_390px]">
-        <PanelCard className="p-5 md:p-6">
-          <CardTitle title="Configurar coleta" subtitle="Autorize apenas os dominios que pertencem a esta empresa." />
-          <label className="mt-5 block text-xs font-bold text-[var(--cliente-card-text-muted)]">Dominios permitidos</label>
-          <textarea value={domains} onChange={(event) => setDomains(event.target.value)} disabled={!canManage} rows={4} placeholder="minhaempresa.com.br" className="mt-2 w-full rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm outline-none focus:border-[var(--cliente-primary)]" />
-          <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Um dominio por linha. Subdominios tambem serao aceitos.</p>
-          <div className="mt-5 grid gap-3 md:grid-cols-2">
-            <label className="rounded-xl border border-[var(--cliente-border)] p-4"><span className="flex items-center justify-between gap-3 text-sm font-bold">Ativar coleta<input type="checkbox" checked={enabled} disabled={!canManage} onChange={(event) => setEnabled(event.target.checked)} className="h-4 w-4" /></span><span className="mt-1 block text-xs text-[var(--cliente-card-text-soft)]">Comeca a receber eventos dos dominios acima.</span></label>
-            <label className="rounded-xl border border-[var(--cliente-border)] p-4"><span className="text-sm font-bold">Consentimento</span><select value={consentMode} disabled={!canManage} onChange={(event) => setConsentMode(event.target.value as "required" | "implicit")} className="mt-2 w-full rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 text-sm"><option value="required">Aguardar consentimento</option><option value="implicit">Coletar ao carregar</option></select></label>
-          </div>
-          {canManage ? <button type="button" onClick={() => void save()} disabled={saving} className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-primary)] px-4 py-2.5 text-sm font-bold text-white disabled:opacity-60">{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Salvar e gerar codigo</button> : null}
-        </PanelCard>
-
-        <PanelCard className="p-5">
-          <CardTitle title="Saude da instalacao" subtitle="A confirmacao aparece assim que o primeiro evento chegar." />
-          <div className="mt-4 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4"><div className="flex items-center gap-3"><Activity className={config?.lastEventAt ? "h-5 w-5 text-[var(--cliente-success)]" : "h-5 w-5 text-[var(--cliente-warning)]"} /><div><p className="text-sm font-bold">{config?.lastEventAt ? "Dados chegando" : "Aguardando primeiro acesso"}</p><p className="text-xs text-[var(--cliente-card-text-soft)]">{config?.lastEventAt ? new Date(config.lastEventAt).toLocaleString("pt-BR") : "Instale o codigo e abra o site."}</p></div></div></div>
-          <div className="mt-3 flex items-center gap-2 text-xs text-[var(--cliente-card-text-soft)]"><KeyRound className="h-4 w-4" /> Chave publica {config?.publicWriteKey ? "criada" : "pendente"}</div>
-          {canManage && config?.publicWriteKey ? <button type="button" onClick={() => void rotateKey()} disabled={saving} className="mt-4 text-xs font-bold text-[var(--cliente-primary)]">Trocar chave de instalacao</button> : null}
-        </PanelCard>
-      </section>
-
-      <PanelCard className="p-5 md:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3"><CardTitle title="Instalar no site" subtitle="Cole antes do fechamento da tag </body> em todas as paginas." /><button type="button" onClick={() => void copySnippet()} disabled={!config?.publicWriteKey} className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] px-3 py-2 text-xs font-bold disabled:opacity-50">{copied ? <Check className="h-4 w-4 text-[var(--cliente-success)]" /> : <Copy className="h-4 w-4" />}{copied ? "Copiado" : "Copiar codigo"}</button></div>
-        <pre className="mt-4 overflow-x-auto rounded-xl bg-slate-950 p-4 text-xs leading-6 text-slate-100"><code>{snippet}</code></pre>
-        {consentMode === "required" ? <p className="mt-3 text-xs text-[var(--cliente-card-text-soft)]">Quando o visitante aceitar o rastreamento, execute <code className="rounded bg-[var(--cliente-surface-muted)] px-1.5 py-1">Cyprian.consent(&quot;granted&quot;)</code>. Se recusar, use <code className="rounded bg-[var(--cliente-surface-muted)] px-1.5 py-1">Cyprian.consent(&quot;denied&quot;)</code>.</p> : null}
-        <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Para checkout externo, marque o link com <code className="rounded bg-[var(--cliente-surface-muted)] px-1.5 py-1">data-cyprian-checkout</code>. Com o rastreamento ativo para o visitante, a Cyprian passa identificadores anônimos e a origem da visita. O checkout registra a compra pelo conector ou webhook.</p>
-      </PanelCard>
-
-      <PanelCard className="p-5 md:p-6">
-        <CardTitle title="Eventos recebidos" subtitle="Use esta lista para validar a instalacao e acompanhar a jornada real." />
-        <div className="mt-4 divide-y divide-[var(--cliente-border)]">
-          {payload?.events.length ? payload.events.map((event) => <div key={event.id} className="grid gap-2 py-3 text-sm md:grid-cols-[200px_1fr_180px_150px]"><div><p className="font-bold text-[var(--cliente-card-text)]">{eventLabels[event.name] || event.name}</p><p className="text-xs text-[var(--cliente-card-text-soft)]">{event.occurredAt ? new Date(event.occurredAt).toLocaleString("pt-BR") : "--"}</p></div><p className="truncate text-[var(--cliente-card-text-muted)]">{event.path || "Pagina nao informada"}</p><p className="truncate text-xs text-[var(--cliente-card-text-soft)]">{event.campaign || event.source || "Acesso direto"}</p><p className="text-right font-bold">{event.value > 0 ? money(event.value) : "--"}</p></div>) : <div className="py-10 text-center text-sm text-[var(--cliente-card-text-soft)]">Nenhum evento recebido ainda.</div>}
-        </div>
-      </PanelCard>
+  return <div className="client-daily-page min-w-0 space-y-4">
+    <AdsOperatorNav active="tracking" tenantId={tenantId} days={range === 7 ? 7 : 30} />
+    <div>
+      <h1 className="text-2xl font-semibold">Rastreamento e atribuição</h1>
+      <nav aria-label="Etapas do rastreamento" className="mt-2 flex flex-wrap gap-3">
+        <a href="#instalar" className="inline-flex min-h-11 items-center text-sm font-medium underline">Instalar</a>
+        <a href="#verificar" className="inline-flex min-h-11 items-center text-sm font-medium underline">Verificar</a>
+        <a href="#acompanhar" className="inline-flex min-h-11 items-center text-sm font-medium underline">Acompanhar</a>
+      </nav>
     </div>
-  );
+    {feedback ? <p role="status" className="rounded-xl border border-[var(--cliente-border)] p-3 text-sm">{feedback}</p> : null}
+    {writeError ? <p role="alert" className="rounded-xl border border-[var(--cliente-border)] p-3 text-sm">{writeError}</p> : null}
+
+    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(300px,0.65fr)]">
+      <div id="verificar" className="min-w-0 scroll-mt-24 lg:order-2">
+        <PanelCard className="p-4">
+          <h2 className="text-lg font-semibold">Verificar instalação</h2>
+          <div className="mt-3 flex items-center gap-2">
+            <Activity aria-hidden="true" className="h-5 w-5 shrink-0" />
+            <p role="status" className="font-semibold">{healthTitle}</p>
+          </div>
+          {trackingError ? <p className="mt-2 text-sm">{trackingError}</p> : null}
+          {latest ? <dl className="mt-3 grid gap-2 text-sm">
+            <div><dt className="text-[var(--cliente-card-text-muted)]">Último evento registrado</dt><dd>{labels[latest.name] || latest.name} · {formatDate(latest.occurredAt)}</dd></div>
+            <div className="[overflow-wrap:anywhere]"><dt className="text-[var(--cliente-card-text-muted)]">Origem</dt><dd>{[latest.source, latest.campaign].filter(Boolean).join(" · ") || "Origem não informada"}</dd></div>
+            {latest.path ? <div className="[overflow-wrap:anywhere]"><dt className="text-[var(--cliente-card-text-muted)]">Página</dt><dd>{latest.path}</dd></div> : null}
+          </dl> : config?.lastEventAt ? <p className="mt-2 text-sm">Último registro em {formatDate(config.lastEventAt)}.</p> : null}
+          {config?.enabled && (!health.ready || waitingAfterRotation) ? <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">
+            {config.consentMode === "required" ? "O código aguarda o consentimento do visitante. Para testar, abra uma página do site e autorize a medição no aviso do site." : "Para testar, abra uma página do domínio autorizado."}
+            {" "}A lista mostra os eventos recebidos pela Cyprian.
+          </p> : null}
+          <ClientActionButton type="button" className="mt-3" onClick={() => void loadTracking()} disabled={trackingLoading || Boolean(changing)}>
+            <RefreshCw aria-hidden="true" className={"h-4 w-4" + (trackingLoading ? " animate-spin" : "")} />
+            {trackingLoading ? "Verificando…" : "Verificar novamente"}
+          </ClientActionButton>
+        </PanelCard>
+      </div>
+
+      <div id="instalar" className="min-w-0 scroll-mt-24 lg:order-1">
+        <PanelCard className="p-4">
+          <h2 className="text-lg font-semibold">Instalar no site</h2>
+          {config && canManage ? <div className="mt-3 grid gap-3">
+            <label className="text-sm font-medium">Domínios permitidos
+              <textarea aria-label="Domínios permitidos" value={draft.domains} disabled={Boolean(changing) || needsKeyCheck} rows={3}
+                onChange={event => setEdited({ ...draft, domains: event.target.value })}
+                placeholder="minhaempresa.com.br" className="client-input mt-1 block w-full rounded-lg border p-2" />
+            </label>
+            <p className="text-xs text-[var(--cliente-card-text-muted)]">Informe um domínio por linha. Os subdomínios também são aceitos.</p>
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" checked={draft.enabled} disabled={Boolean(changing) || needsKeyCheck} onChange={event => setEdited({ ...draft, enabled: event.target.checked })} /> Ativar coleta
+            </label>
+            <label className="text-sm font-medium">Quando coletar
+              <select aria-label="Quando coletar" value={draft.consentMode} disabled={Boolean(changing) || needsKeyCheck}
+                onChange={event => setEdited({ ...draft, consentMode: event.target.value === "implicit" ? "implicit" : "required" })}
+                className="client-input mt-1 block min-h-11 w-full rounded-lg border px-2">
+                <option value="required">Após o consentimento no site</option>
+                <option value="implicit">Ao carregar o site</option>
+              </select>
+            </label>
+            <div><ClientActionButton type="button" tone="primary" onClick={() => void updateSetup("save")}
+              disabled={Boolean(changing) || needsKeyCheck || Boolean(config.publicWriteKey && !edited)}>
+              {changing === "save" ? <><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Salvando…</> : "Salvar configuração"}
+            </ClientActionButton></div>
+          </div> : config ? <p className="mt-2 text-sm">Peça a um administrador para configurar a coleta ou ajustar os domínios.</p> : null}
+
+          {snippet && config ? <div className="mt-4 space-y-3 border-t border-[var(--cliente-border)] pt-4">
+            <p className="text-sm">Instale uma vez antes de <code>&lt;/body&gt;</code>, no modelo usado pelas páginas do site.</p>
+            {edited ? <p className="text-sm font-medium">O código usa a configuração salva. Salve as mudanças antes de instalar outra versão.</p> : null}
+            <div className="flex flex-wrap gap-2">
+              <ClientActionButton type="button" disabled={needsKeyCheck || Boolean(changing)} onClick={() => void copy(snippet, "Código de instalação copiado.")}>
+                <Copy aria-hidden="true" className="h-4 w-4" /> Copiar código
+              </ClientActionButton>
+              <ClientActionButton type="button" disabled={needsKeyCheck || Boolean(changing)} onClick={() => void copy(trackingInstructions(config, snippet), "Instruções de instalação copiadas.")}>
+                Copiar instruções
+              </ClientActionButton>
+            </div>
+            <details className="rounded-lg border border-[var(--cliente-border)] p-3">
+              <summary className="cursor-pointer text-sm font-semibold">Código e instruções técnicas</summary>
+              <pre className="mt-2 whitespace-pre-wrap break-all rounded-lg bg-[var(--cliente-surface-muted)] p-3 text-xs"><code>{snippet}</code></pre>
+              {config.consentMode === "required" ? <p className="mt-3 text-sm">Na aceitação do visitante, chame <code>Cyprian.consent(&quot;granted&quot;)</code>. Na recusa, chame <code>Cyprian.consent(&quot;denied&quot;)</code>.</p> : null}
+              <p className="mt-3 break-words text-sm">Para checkout externo, use <code>data-cyprian-checkout</code> no link. O conector ou webhook registra a compra com os identificadores da visita quando a medição estiver ativa.</p>
+            </details>
+            {canManage ? <div>
+              <ClientActionButton type="button" aria-expanded={confirmRotation} onClick={() => setConfirmRotation(current => !current)}
+                disabled={needsKeyCheck || Boolean(changing)}>
+                {confirmRotation ? "Cancelar troca" : "Trocar chave de instalação"}
+              </ClientActionButton>
+              {confirmRotation ? <div className="mt-2 space-y-2">
+                <p className="text-sm">Quando a chave mudar, substitua o código em cada site instalado para continuar recebendo eventos.</p>
+                <ClientActionButton type="button" tone="danger" onClick={() => void updateSetup("rotate")} disabled={Boolean(changing) || needsKeyCheck}>
+                  {changing === "rotate" ? "Trocando chave…" : "Confirmar troca de chave"}
+                </ClientActionButton>
+              </div> : null}
+            </div> : null}
+          </div> : config ? <p className="mt-3 text-sm">{needsKeyCheck
+            ? "Verifique a instalação para conferir o código válido."
+            : "A configuração salva gera o código para instalação."}</p> : null}
+        </PanelCard>
+      </div>
+    </div>
+
+    <div id="acompanhar" className="space-y-4 scroll-mt-24">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <h2 className="text-lg font-semibold">Acompanhar atribuição</h2>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="text-sm font-medium">Período <select aria-label="Período da atribuição" className="client-input min-h-11 rounded-lg border px-2"
+            value={range} onChange={event => setRange(event.target.value === "7" ? 7 : event.target.value === "90" ? 90 : 30)}>
+            <option value={7}>Últimos 7 dias</option><option value={30}>Últimos 30 dias</option><option value={90}>Últimos 90 dias</option>
+          </select></label>
+          <ClientActionButton type="button" onClick={() => void loadGraph()} disabled={graphLoading}>Atualizar atribuição</ClientActionButton>
+        </div>
+      </div>
+      {graphError ? <p role="alert" className="text-sm">{graphError}</p> : null}
+      {graphLoading ? <p role="status" className="text-sm">Consultando a atribuição do período…</p> : null}
+      {activeGraph ? <RevenueSummary graph={activeGraph} range={range} /> : null}
+    </div>
+
+    <PanelCard className="p-4">
+      <h2 className="text-lg font-semibold">Eventos recebidos</h2>
+      {tracking?.events.length ? <ul className="mt-2 divide-y divide-[var(--cliente-border)]">
+        {tracking.events.map(event => <li key={event.id} className="grid min-w-0 gap-1 py-3 text-sm md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <div><p className="font-semibold">{labels[event.name] || event.name}</p><p className="text-xs text-[var(--cliente-card-text-muted)]">{formatDate(event.occurredAt)}</p></div>
+          <p className="[overflow-wrap:anywhere]">{event.path || "Página não informada"}</p>
+          <p className="[overflow-wrap:anywhere]">{[event.source, event.campaign].filter(Boolean).join(" · ") || "Origem não informada"}</p>
+          <p className="font-medium">{event.value !== 0 ? money(event.value, event.currency) : "—"}</p>
+        </li>)}
+      </ul> : tracking && !trackingLoading ? <p className="mt-2 text-sm">Nenhum evento recebido na consulta atual.</p> : null}
+    </PanelCard>
+  </div>;
+}
+
+function RevenueSummary({ graph, range }: { graph: RevenueGraph; range: Range }) {
+  const largest = Math.max(0, ...graph.stages.map(stage => stage.value));
+  const totals = graph.totals;
+  return <>
+    <div className="flex flex-wrap gap-2">
+      <StateBadge label={graph.scope === "team" ? "Toda a empresa" : "Minha carteira"} tone="info" />
+      {graph.incomplete ? <StateBadge label="Amostra parcial" tone="warning" /> : null}
+    </div>
+    {graph.incomplete ? <p role="status" className="text-sm">Este relatório cobre parte dos registros. Compare os valores considerando essa cobertura.</p> : null}
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <MetricCard label="Visitantes observados" value={String(totals.visitors)} icon={Globe2} trend={totals.pageViews + " páginas vistas"} />
+      <MetricCard label="Leads adquiridos" value={String(totals.leads)} icon={Users} trend={totals.qualified + " qualificados"} />
+      <MetricCard label="Vendas ganhas" value={String(totals.won)} icon={ShieldCheck} trend={totals.customers + " com pagamento"} />
+      <MetricCard label="Receita atribuída" value={money(totals.revenue)} icon={DollarSign}
+        trend={totals.spend > 0 ? "Retorno " + totals.roas.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + "x" : "Retorno a confirmar"} />
+    </div>
+    <PanelCard className="p-4">
+      <h3 className="font-semibold">Jornada até a receita</h3>
+      <p className="mt-1 text-sm">Leads adquiridos nos últimos {range} dias e o resultado comercial dessa entrada.</p>
+      <ol className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {graph.stages.map((stage, index) => <li key={stage.id} className="rounded-lg border border-[var(--cliente-border)] p-3">
+          <p className="text-sm">{stage.label}</p>
+          <p className="my-1 text-xl font-semibold">{stage.value}</p>
+          <div aria-hidden="true" className="h-1 rounded bg-[var(--cliente-surface-muted)]"><div className="h-1 rounded bg-[var(--cliente-primary)]"
+            style={{ width: (largest ? Math.min(100, (stage.value / largest) * 100) : 0) + "%" }} /></div>
+          <p className="mt-2 text-xs text-[var(--cliente-card-text-muted)]">
+            {index === 0 ? "Início observado" : stage.conversionFromPrevious == null ? "Sem base anterior" : stage.conversionFromPrevious + "% da etapa anterior"}
+          </p>
+        </li>)}
+      </ol>
+      <p className="mt-3 text-sm">{graph.coverage.linkedTrackedEvents} de {graph.coverage.trackedEvents} eventos ligados a {graph.coverage.leadsInCohort} leads do recorte.</p>
+      <p className="mt-2 text-sm">Investimento {money(totals.spend)} · Valor potencial {money(totals.potentialValue)}</p>
+    </PanelCard>
+    <PanelCard className="p-4">
+      <h3 className="font-semibold">Receita por campanha</h3>
+      {graph.campaigns.length ? <ul className="mt-2 divide-y divide-[var(--cliente-border)]">
+        {graph.campaigns.slice(0, 12).map(item => <li key={item.key} className="grid gap-2 py-3 text-sm md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <div className="[overflow-wrap:anywhere]"><p className="font-semibold">{item.campaign}</p><p className="text-xs">{item.source}</p></div>
+          <p>{item.leads} leads · {item.qualified} qualificados · {item.won} vendas</p>
+          <p><strong>{money(item.revenue)}</strong>{item.spend > 0 ? " · retorno " + item.roas.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + "x" : ""}</p>
+        </li>)}
+      </ul> : <p className="mt-2 text-sm">O recorte ainda não tem origens suficientes para comparar campanhas.</p>}
+    </PanelCard>
+  </>;
 }
