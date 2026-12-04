@@ -149,19 +149,26 @@ export function CrmTabs({ active }: { active: CrmRouteLabel }) {
           const returnTo = searchParams.get("returnTo");
           if (returnTo) query.set("returnTo", returnTo);
         }
-        if (item.label === "Funil") query.delete("view");
+        if (item.label === "Funil") query.set("view", "pipeline");
         if (item.label === "Lista") query.set("view", "list");
         const href = `${item.href}${query.size ? `?${query}` : ""}`;
         const Icon = item.icon;
         const isActive = active === item.label;
+        const changesView = isCrmView && isCrmPage;
 
         return (
           <Link
             key={item.label}
             href={href}
             aria-current={isActive ? "page" : undefined}
-            scroll={!isCrmView || !isCrmPage}
-            className={`inline-flex min-h-8 max-sm:min-h-10 min-w-max items-center justify-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition ${
+            prefetch={changesView ? false : undefined}
+            scroll={!changesView}
+            onNavigate={changesView ? (event) => {
+              event.preventDefault();
+              const current = window.location.pathname + window.location.search;
+              if (current !== href) window.history.pushState(null, "", href);
+            } : undefined}
+            className={`inline-flex min-h-8 max-sm:min-h-11 min-w-max items-center justify-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition ${
               isActive
                 ? "bg-[var(--cliente-card)] font-semibold text-[var(--cliente-text)] shadow-[var(--cliente-shadow-soft)]"
                 : "font-medium text-[var(--cliente-text-soft)] hover:text-[var(--cliente-text)]"

@@ -446,7 +446,7 @@ export async function generateDailyReport(input: {
       id: "stage_focus",
       title: `Destravar etapa ${topStage[0]}`,
       description: `${topStage[1]} oportunidade(s) ativas estao concentradas nessa etapa.`,
-      href: "/cliente/painel/pipeline",
+      href: "/cliente/painel/crm?view=pipeline",
       tone: "info",
     });
   }

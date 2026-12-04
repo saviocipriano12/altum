@@ -84,11 +84,19 @@ try {
   await alpha.goto(`${crm}?tenantId=${tenant}`, { timeout });
   const { authorization } = await (await ownRequest).allHeaders();
   assert.ok(authorization);
+  await alpha.getByRole("button", { name: /Contato QA alpha 1/ }).first().waitFor();
+  assert.equal(await alpha.getByRole("link", { name: "Lista", exact: true }).getAttribute("aria-current"), "page");
+  await alpha.getByRole("link", { name: "Funil", exact: true }).tap();
+  await alpha.waitForURL((url) => url.searchParams.get("view") === "pipeline", { waitUntil: "commit" });
   await alpha.getByRole("region", { name: "Colunas do funil" }).waitFor();
   assert.equal(await alpha.getByRole("link", { name: "Funil", exact: true }).getAttribute("aria-current"), "page");
   await verifyViewport(alpha);
 
   await alpha.getByRole("link", { name: "Lista", exact: true }).tap();
+  await alpha.waitForURL((url) => url.searchParams.get("view") === "list", { waitUntil: "commit" });
+  await alpha.goBack({ waitUntil: "commit" });
+  await alpha.waitForURL((url) => url.searchParams.get("view") === "pipeline", { waitUntil: "commit" });
+  await alpha.goForward({ waitUntil: "commit" });
   await alpha.waitForURL((url) => url.searchParams.get("view") === "list", { waitUntil: "commit" });
   const row = alpha.getByRole("button", { name: /Contato QA alpha 1/ }).first();
   await row.waitFor();
@@ -123,7 +131,7 @@ try {
   const forbidden = await alpha.request.get(`${origin}/api/tenant/qa-altum-beta/leads?limit=10`, { headers: { authorization } });
   assert.equal(forbidden.status(), 403);
   await alpha.goto(`${origin}/cliente/painel/pipeline?tenantId=${tenant}&view=list&leadId=${lead}`, { timeout });
-  await alpha.waitForURL((url) => url.pathname.endsWith("/crm") && !url.searchParams.has("view") &&
+  await alpha.waitForURL((url) => url.pathname.endsWith("/crm") && url.searchParams.get("view") === "pipeline" &&
     url.searchParams.get("tenantId") === tenant && url.searchParams.get("leadId") === lead, { waitUntil: "commit" });
   await drawer.waitFor();
   if (withConversationFields) await drawer.getByText(revisedSize, { exact: true }).waitFor();
@@ -132,6 +140,9 @@ try {
 
   const beta = await login("beta", { width: 360, height: 640 });
   await beta.goto(crm, { timeout });
+  await beta.getByRole("button", { name: /Contato QA beta 1/ }).first().waitFor();
+  assert.equal(await beta.getByRole("link", { name: "Lista", exact: true }).getAttribute("aria-current"), "page");
+  await beta.getByRole("link", { name: "Funil", exact: true }).tap();
   await beta.getByRole("region", { name: "Colunas do funil" }).waitFor();
   await beta.getByRole("button", { name: /Contato QA beta 1/ }).first().waitFor();
   assert.equal(await beta.getByText(/Contato QA alpha 1/).count(), 0);
@@ -146,6 +157,9 @@ try {
   console.log("CRM 360 px: Funil, Lista e ficha da segunda empresa passaram.");
 
   const desktop = await login("alpha", { width: 1440, height: 900 }, false);
+  await desktop.goto(`${crm}?tenantId=${tenant}`, { timeout });
+  await desktop.getByRole("region", { name: "Colunas do funil" }).waitFor();
+  assert.equal(await desktop.getByRole("link", { name: "Funil", exact: true }).getAttribute("aria-current"), "page");
   await desktop.goto(`${crm}?tenantId=${tenant}&view=list&leadId=${lead}`, { timeout });
   await desktop.getByRole("button", { name: "Fechar ficha do cliente" }).click();
   await desktop.waitForURL((url) => !url.searchParams.has("leadId") && url.searchParams.get("view") === "list" &&

@@ -661,7 +661,7 @@ export default function ClientePainelOverviewPage() {
         id: "stale",
         title: `${staleOpportunities.length} negócio(s) sem avanço há 7+ dias`,
         detail: "Defina próxima ação ou atualize a etapa no funil.",
-        href: "/cliente/painel/pipeline",
+        href: "/cliente/painel/crm?view=pipeline",
         badge: "Funil",
         tone: "info",
       });
@@ -696,7 +696,7 @@ export default function ClientePainelOverviewPage() {
           label: "Em negociação",
           value: openPipelineValue > 0 ? brl(openPipelineValue) : String(activeLeads),
           detail: `${activeLeads} oportunidade(s) ativa(s)`,
-          href: "/cliente/painel/pipeline",
+          href: "/cliente/painel/crm?view=pipeline",
         },
         {
           label: "Fila de conversas",
@@ -1182,7 +1182,7 @@ export default function ClientePainelOverviewPage() {
                 Distribuição do funil
               </h2>
               <Link
-                href="/cliente/painel/pipeline"
+                href="/cliente/painel/crm?view=pipeline"
                 className="text-xs font-medium text-[var(--cliente-primary)] hover:underline"
               >
                 Abrir Kanban →
@@ -1194,7 +1194,7 @@ export default function ClientePainelOverviewPage() {
                 {funnelStages.map((stage) => (
                   <Link
                     key={stage.id}
-                    href="/cliente/painel/pipeline"
+                    href="/cliente/painel/crm?view=pipeline"
                     className="block space-y-1 rounded-[6px] p-1 -mx-1 hover:bg-[var(--cliente-surface-hover)]"
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">

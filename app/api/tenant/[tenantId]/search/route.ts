@@ -16,7 +16,7 @@ const MODULES: Array<{ id: string; label: string; path: string; description: str
   { id: "clientes", label: "Clientes & Oportunidades", path: "/cliente/painel/crm", description: "Lista, funil e relacionamento comercial", module: "crm" },
   { id: "followups", label: "Agenda - Tarefas", path: "/cliente/painel/follow-ups", description: "Tarefas e proximos passos", module: "automation" },
   { id: "agenda", label: "Agenda", path: "/cliente/painel/agenda", description: "Compromissos e reunioes", module: "crm" },
-  { id: "pipeline", label: "Clientes & Oportunidades - Kanban", path: "/cliente/painel/pipeline", description: "Funil e gargalos comerciais", module: "crm" },
+  { id: "pipeline", label: "Funil de oportunidades", path: "/cliente/painel/crm?view=pipeline", description: "Etapas e gargalos comerciais", module: "crm" },
   { id: "comercial", label: "Clientes & Oportunidades - Propostas", path: "/cliente/painel/comercial", description: "Propostas e financeiro comercial", module: "crm" },
   { id: "produtos_servicos", label: "Produtos & Servicos", path: "/cliente/painel/produtos-servicos", description: "Ofertas, argumentos, duvidas e upsell", module: "commerce" },
   { id: "captacao", label: "Campanhas - Captacao", path: "/cliente/painel/captacao", description: "Formularios e entrada de leads", module: "marketing" },

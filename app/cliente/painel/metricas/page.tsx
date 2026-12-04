@@ -376,7 +376,7 @@ export default function ClienteMetricasPage() {
             subtitle="Volume e valor acumulado em cada etapa do funil comercial."
             action={
               <Link
-                href="/cliente/painel/pipeline"
+                href="/cliente/painel/crm?view=pipeline"
                 className="text-[12px] font-medium text-[var(--cliente-primary)] hover:underline"
               >
                 Abrir Kanban

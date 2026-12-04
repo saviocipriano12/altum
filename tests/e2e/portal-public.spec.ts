@@ -35,7 +35,7 @@ test("login help opens a focused dialog and preserves the form", async ({ page }
 
 test("the old pipeline reaches the CRM before the login guard", async ({ page, request }) => {
   const legacy = "/cliente/painel/pipeline?view=list&tenantId=qa-lab&leadId=qa-lead&tag=a&tag=b";
-  const crm = "/cliente/painel/crm?tenantId=qa-lab&leadId=qa-lead&tag=a&tag=b";
+  const crm = "/cliente/painel/crm?tenantId=qa-lab&leadId=qa-lead&tag=a&tag=b&view=pipeline";
   const response = await request.get(legacy, { maxRedirects: 0 });
   expect(response.status()).toBe(307);
   expect(response.headers().location).toBe(crm);

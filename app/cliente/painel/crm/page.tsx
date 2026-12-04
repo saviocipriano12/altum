@@ -12,7 +12,7 @@ import { CommercialReadNotice } from "@/components/client/commercial-read-notice
 import { CommercialReadReview } from "@/components/client/commercial-read-review";
 import { CrmDetailRequests, crmDetailScope, reconcileCrmStageDraft } from "@/lib/crm-detail-refresh";
 import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
-import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
@@ -419,6 +419,22 @@ function presenceLabel(value: SellerPresence) {
 }
 
 type ViewKey = "list" | "pipeline" | "analytics";
+
+const phoneMediaQuery = "(max-width: 767px)";
+
+function observePhoneViewport(onChange: () => void) {
+  const media = window.matchMedia(phoneMediaQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function isPhoneViewport() {
+  return window.matchMedia(phoneMediaQuery).matches;
+}
+
+function defaultServerPhoneViewport() {
+  return false;
+}
 const CRM_PAGE_SIZE = 80;
 type FocusFilter = "all" | "today" | "needs_response" | "proposal" | "no_owner" | "hot";
 
@@ -644,7 +660,10 @@ export default function ClienteCrmPage() {
   const searchParams = useSearchParams();
   const leadFromQuery = searchParams.get("leadId");
   const viewFromQuery = searchParams.get("view");
-  const view: ViewKey = viewFromQuery === "list" || viewFromQuery === "analytics" ? viewFromQuery : "pipeline";
+  const phoneViewport = useSyncExternalStore(observePhoneViewport, isPhoneViewport, defaultServerPhoneViewport);
+  const view: ViewKey = viewFromQuery === "list" || viewFromQuery === "pipeline" || viewFromQuery === "analytics"
+    ? viewFromQuery
+    : phoneViewport ? "list" : "pipeline";
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const canOperate = hasCapability("edit_leads");
   const canManageProposals = hasCapability("manage_commercial");
@@ -1629,7 +1648,7 @@ export default function ClienteCrmPage() {
         compact
         active={view === "pipeline" ? "Funil" : "Lista"}
         title="Clientes & Oportunidades"
-        description="Lista, funil e resposta comercial em uma rotina simples para usar no celular."
+        description="Veja quem precisa de atenção e acompanhe cada negociação."
         assistantTitle="Prioridade comercial"
         assistantSubtitle="quem merece atencao agora"
         assistantText="A Cyprian ajuda a puxar quem entrou hoje, quem precisa de resposta, o que esta em proposta e o que ficou sem responsavel."

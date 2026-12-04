@@ -7,7 +7,7 @@ const oldPipeline = "http://localhost/cliente/painel/pipeline";
 test("the old pipeline URL opens the canonical CRM", () => {
   const response = GET(new Request(oldPipeline));
   assert.equal(response.status, 307);
-  assert.equal(response.headers.get("location"), "/cliente/painel/crm");
+  assert.equal(response.headers.get("location"), "/cliente/painel/crm?view=pipeline");
 });
 
 test("old pipeline links retain the company, selected lead and repeated filters", () => {
@@ -15,6 +15,6 @@ test("old pipeline links retain the company, selected lead and repeated filters"
   assert.equal(response.status, 307);
   assert.equal(
     response.headers.get("location"),
-    "/cliente/painel/crm?tenantId=demo&leadId=lead+A&tag=a&tag=b",
+    "/cliente/painel/crm?tenantId=demo&leadId=lead+A&tag=a&tag=b&view=pipeline",
   );
 });
