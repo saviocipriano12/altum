@@ -87,6 +87,7 @@
 }
 .actions > div { flex: 1 1 10rem; }
 .status, .error { font-size: .85rem; overflow-wrap: anywhere; }
+.actions > div:has(p:empty) { display: none; }
 .status { color: var(--cliente-text-muted); }
 .error { color: color-mix(in srgb, var(--cliente-danger) 68%, var(--cliente-text)); }
 .primary, .secondary {
@@ -101,6 +102,7 @@
   font-weight: 610;
 }
 .primary { background: var(--cliente-primary); color: var(--cliente-on-primary, white); }
+.actions .primary { margin-inline-start: auto; }
 .primary:disabled { opacity: .55; }
 .primary:hover:enabled { background: var(--cliente-primary-hover); }
 .secondary { border: 1px solid var(--cliente-border); }
@@ -117,6 +119,18 @@
   .reportLayout { grid-template-columns: minmax(0, 1fr) minmax(0, .78fr); }
   .preview { grid-column: 2; grid-row: 1; }
   .reportFields { grid-column: 1; grid-row: 1; }
+}
+
+@media (max-width: 39.9375rem) {
+  .preview dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .15rem .55rem; }
+  .actions {
+    position: sticky;
+    z-index: 5;
+    bottom: calc(3.6rem + env(safe-area-inset-bottom));
+    border-radius: 0 0 .79rem .79rem;
+    background: var(--cliente-card);
+  }
+  .field :is(input, select, textarea) { scroll-margin-block-end: calc(7rem + env(safe-area-inset-bottom)); }
 }
 
 @media (max-width: 25rem) {
