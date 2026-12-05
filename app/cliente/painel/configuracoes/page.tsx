@@ -59,8 +59,8 @@ const destinations: Destination[] = [
     detail: "Confira o que falta para liberar a operação.", searchTerms: "prontidão validação diagnóstico checklist ativar aprovação", icon: ShieldCheck },
   { section: "ferramentas-avancadas", href: "/cliente/painel/configuracoes/lixeira", title: "Lixeira",
     detail: "Consulte e restaure itens excluídos.", searchTerms: "excluir restaurar recuperar apagar removidos", icon: Trash2, capability: "manage_settings" },
-  { section: "ferramentas-avancadas", href: "/cliente/painel/configuracoes/mcp", title: "Conectores MCP",
-    detail: "Gerencie conexões com assistentes externos.", searchTerms: "api protocolo chatgpt claude oauth autorização", icon: Plug },
+  { section: "ferramentas-avancadas", href: "/cliente/painel/configuracoes/mcp", title: "Assistentes externos",
+    detail: "Conecte aplicativos e gerencie suas autorizações.", searchTerms: "api mcp protocolo chatgpt claude codex cursor oauth autorização", icon: Plug },
   { section: "ferramentas-avancadas", href: "/cliente/painel/logs", title: "Histórico técnico",
     detail: "Consulte eventos e diagnósticos da operação.", searchTerms: "logs auditoria falhas integração desenvolvedor", icon: Terminal },
 ];
