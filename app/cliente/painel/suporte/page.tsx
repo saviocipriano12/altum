@@ -1,0 +1,235 @@
+"use client";
+
+import Link from "next/link";
+import { ArrowLeft, ArrowRight, Send, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { auth } from "@/firebaseConfig";
+import { authedFetch } from "@/app/lib/authed-fetch";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
+import { PageHeader, PanelCard } from "@/app/cliente/painel/components/ui";
+import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
+import { workspaceReturnHref } from "@/lib/client-workspaces";
+import { isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
+
+const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
+  profile: { path: "/cliente/painel/conta?secao=perfil", label: "Abrir perfil" },
+  access: { path: "/cliente/painel/conta?secao=acesso", label: "Abrir acesso" },
+  channels: { path: "/cliente/painel/configuracoes/canais", label: "Abrir canais da empresa" },
+  personal_channel: { path: "/cliente/painel/configuracoes/meu-whatsapp", label: "Abrir Meu WhatsApp" },
+  billing: { path: "/cliente/painel/configuracoes/faturamento", label: "Abrir plano e faturamento" },
+  notifications: { path: "/cliente/painel/conta?secao=preferencias", label: "Abrir preferências" },
+};
+
+type Turn = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  destination?: SupportDestination;
+  topic?: SupportTopic;
+};
+
+function readConversation(key: string): Turn[] {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(key) || "null");
+    if (!Array.isArray(saved)) return [];
+    return saved.filter((turn) => turn && typeof turn.id === "string" && typeof turn.text === "string" &&
+      (turn.role === "user" || turn.role === "assistant")).slice(-16);
+  } catch {
+    return [];
+  }
+}
+
+function SupportConversation({ tenantId, userId }: { tenantId: string; userId: string }) {
+  const profile = useClientePersonalProfile();
+  const storageKey = JSON.stringify(["cyprian-support", tenantId, userId]);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [restored, setRestored] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [pending, setPending] = useState("");
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const end = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setTurns(readConversation(storageKey));
+    setRestored(true);
+    return () => request.current?.abort();
+  }, [storageKey]);
+
+  useEffect(() => {
+    if (!restored) return;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(turns.map((turn) => ({ ...turn, text: redactSupportText(turn.text) }))));
+    } catch { /* The current conversation still works when storage is unavailable. */ }
+    if (turns.length) end.current?.scrollIntoView({ block: "nearest" });
+  }, [restored, storageKey, turns]);
+
+  function append(role: Turn["role"], text: string, reply?: SupportReply) {
+    setTurns((current) => [...current, {
+      id: crypto.randomUUID(), role, text, destination: reply?.destination, topic: reply?.topic,
+    }].slice(-16));
+  }
+
+  async function checkChannels(personal: boolean, target: SupportChannel | undefined, signal: AbortSignal) {
+    const { response, payload } = await fetchInboxJson<{ items?: InboxConnectChannel[] }>((deadline) =>
+      authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/channels`, { signal: AbortSignal.any([signal, deadline]) }), 15_000);
+    if (!response.ok || !Array.isArray(payload.items)) {
+      return "Não consegui consultar a conexão agora. Abra a tela de canais para conferir ou tente novamente.";
+    }
+    const visible = personal
+      ? payload.items.filter((channel) => channel.type === "whatsapp" && channel.channelScope === "personal" && channel.ownerUserId === userId)
+      : payload.items.filter((channel) => channel.channelScope !== "personal");
+    const status = inboxChannelStatus(target ? visible.filter((channel) => channel.type === target) : visible);
+    const label = target ? { whatsapp: "WhatsApp", instagram: "Instagram", messenger: "Messenger" }[target] : "canal de atendimento";
+    if (status === "empty") return `Não encontrei um cadastro para ${label}. Abra a tela do canal para concluir a conexão.`;
+    if (status === "waiting") return "A Cyprian aguarda a conexão de um canal. Abra Canais para retomar a confirmação ou o pareamento.";
+    if (status === "needs_attention") return "Os canais encontrados precisam de revisão. Abra Canais para identificar qual conexão requer atenção.";
+    return `A Cyprian registra uma conexão ativa em ${label}. Se as mensagens continuam sem chegar, confira o número ou a conta vinculada na tela do canal.`;
+  }
+
+  async function renameProfile(name: string, signal: AbortSignal) {
+    const current = profile.profile;
+    if (!current) {
+      return "Não consegui confirmar a versão atual do seu perfil. Abra o perfil para conferir antes de trocar o nome.";
+    }
+    const form = new FormData();
+    form.set("name", name);
+    form.set("revision", String(current.revision));
+    form.set("photoOperation", "keep");
+    const { response, payload } = await fetchInboxJson<ClientPersonalProfile & { error?: string; profile?: ClientPersonalProfile }>((deadline) =>
+      authedFetch(profile.endpoint, { method: "PATCH", body: form, signal: AbortSignal.any([signal, deadline]) }), 15_000);
+    if (signal.aborted || auth.currentUser?.uid !== userId) return "";
+    if (response.status === 409 && payload.profile) {
+      profile.setProfile(payload.profile);
+      return "Seu perfil mudou em outra aba ou aparelho. Confira o nome atual antes de solicitar a alteração novamente.";
+    }
+    if (!response.ok || payload.name !== name) {
+      return "Não consegui confirmar a alteração do nome. Confira o perfil antes de tentar novamente.";
+    }
+    profile.setProfile(payload);
+    return current.name === name ? `Seu nome de exibição já é ${name}.` : `Seu nome de exibição agora é ${name}.`;
+  }
+
+  async function send(value: string) {
+    const text = value.trim();
+    if (!text || request.current || auth.currentUser?.uid !== userId) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    request.current = controller;
+    setError("");
+    setPending("Consultando a Cyprian…");
+    try {
+      const previousTopic = [...turns].reverse().find((turn) => isSupportTopic(turn.topic))?.topic;
+      const { response, payload } = await fetchInboxJson<SupportReply & { error?: string }>((deadline) =>
+        authedFetch(`/api/client-portal/support?tenantId=${encodeURIComponent(tenantId)}`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: text, previousTopic }), signal: AbortSignal.any([signal, deadline]),
+        }), 25_000);
+      if (signal.aborted || auth.currentUser?.uid !== userId) return;
+      if (!response.ok || !payload.text) {
+        setError(payload.error || "Não conseguimos responder agora. Tente novamente.");
+        setQuestion(text);
+        return;
+      }
+      append("user", redactSupportText(text));
+      setQuestion("");
+      if (!payload.action) {
+        append("assistant", payload.text, payload);
+        return;
+      }
+      setPending(payload.text);
+      let result: string;
+      try {
+        result = payload.action.kind === "rename_profile"
+          ? await renameProfile(payload.action.name, signal)
+          : await checkChannels(payload.action.personal, payload.action.channel, signal);
+      } catch {
+        result = payload.action.kind === "rename_profile"
+          ? "A conexão caiu antes da confirmação. Confira o nome em Minha conta."
+          : "A consulta aos canais ficou indisponível. Abra a tela de canais ou tente novamente.";
+      }
+      if (!signal.aborted && auth.currentUser?.uid === userId && result) append("assistant", result, {
+        ...payload, destination: payload.action.kind === "rename_profile" ? "profile" : payload.destination,
+      });
+    } catch {
+      if (!signal.aborted) {
+        setError("A resposta demorou. Sua mensagem continua disponível para tentar novamente.");
+        setQuestion(text);
+      }
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        if (!signal.aborted) setPending("");
+      }
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void send(question);
+  }
+
+  return (
+    <div className="mx-auto grid max-w-3xl gap-4">
+      <Link href={workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel"}
+        className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg text-sm font-medium text-[var(--cliente-primary)]">
+        <ArrowLeft size={16} aria-hidden="true" /> Voltar ao Início
+      </Link>
+      <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com suporte" subject="Assistente de suporte" />} />
+      <PanelCard className="grid overflow-hidden">
+        <div role="log" aria-label="Conversa com o suporte" aria-live="polite"
+          className="grid min-h-52 max-h-[min(46dvh,32rem)] auto-rows-max items-start gap-3 overflow-y-auto overscroll-contain p-4 sm:p-5">
+          <div className="flex items-start gap-2.5">
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]"><Sparkles size={16} aria-hidden="true" /></span>
+            <p className="min-w-0 rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm">Como posso ajudar com a Cyprian?</p>
+          </div>
+          {!turns.length && !pending && <div className="flex flex-wrap gap-2">
+            {["Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações"].map((suggestion) => (
+              <button key={suggestion} type="button" onClick={() => void send(suggestion)} className="min-h-11 rounded-xl border border-[var(--cliente-border)] px-3 text-left text-sm hover:bg-[var(--cliente-surface-hover)]">
+                {suggestion}
+              </button>
+            ))}
+          </div>}
+          {turns.map((turn) => {
+            const destination = turn.destination && Object.hasOwn(DESTINATIONS, turn.destination) ? DESTINATIONS[turn.destination] : null;
+            return <div key={turn.id} className={`w-fit max-w-[90%] break-words rounded-xl px-3 py-2.5 text-sm ${turn.role === "user"
+              ? "justify-self-end bg-[var(--cliente-primary-soft)]" : "bg-[var(--cliente-surface-muted)]"}`}>
+              <span className="sr-only">{turn.role === "user" ? "Você: " : "Cyprian: "}</span>
+              <p className="whitespace-pre-wrap">{turn.text}</p>
+              {destination && <Link href={workspaceReturnHref(destination.path, tenantId) || destination.path}
+                className="mt-1 inline-flex min-h-11 items-center gap-1.5 font-semibold text-[var(--cliente-primary)]">
+                {destination.label} <ArrowRight size={15} aria-hidden="true" />
+              </Link>}
+            </div>;
+          })}
+          {pending && <p className="text-sm text-[var(--cliente-text-muted)]" role="status">{pending}</p>}
+          <div ref={end} aria-hidden="true" />
+        </div>
+        <form onSubmit={submit} className="grid gap-2 border-t border-[var(--cliente-border)] p-3 sm:p-4">
+          {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
+          <div className="flex items-end gap-2">
+            <label className="min-w-0 flex-1">
+              <span className="sr-only">Mensagem para o suporte</span>
+              <textarea value={question} onChange={(event) => setQuestion(event.target.value)} rows={2}
+                placeholder="Conte o que aconteceu" maxLength={SUPPORT_MESSAGE_LIMIT} disabled={Boolean(pending)}
+                className="block min-h-12 w-full resize-none rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-base focus-visible:outline-[var(--cliente-primary)]" />
+            </label>
+            <button type="submit" disabled={!question.trim() || Boolean(pending)} aria-label="Enviar ao suporte"
+              className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)] disabled:opacity-50">
+              <Send size={18} aria-hidden="true" />
+            </button>
+          </div>
+        </form>
+      </PanelCard>
+    </div>
+  );
+}
+
+export default function ClientSupportPage() {
+  const { tenant } = useClienteTenant();
+  return tenant ? <SupportConversation key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId} userId={tenant.userId} /> : null;
+}

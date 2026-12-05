@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { createContext, useContext, useId, useRef, useState } from "react";
 import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
-import { ArrowLeft, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, Sparkles, X } from "lucide-react";
 import styles from "./cliente-help.module.css";
 
 const supportMessage = "Olá, preciso de ajuda com a plataforma Cyprian.";
@@ -50,6 +50,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
   const whatsappUrl = `https://wa.me/${supportPhone.replace(/\D/g, "")}?text=${encodeURIComponent(message)}`;
   const emailUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(topic || "Ajuda com a Cyprian")}&body=${encodeURIComponent(message)}`;
   const accountHref = helpDestination(workspace, "/cliente/painel/conta", "secao=acesso");
+  const assistantHref = helpDestination(workspace, "/cliente/painel/suporte");
   const channelsHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/canais`);
   const personalHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/meu-whatsapp`);
   const billingHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/faturamento`);
@@ -111,6 +112,11 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
           </button>
         </header>
         {open && <div className={styles.body}>
+          {assistantHref && <Link href={assistantHref} onClick={() => dialog.current?.close()}
+            className="flex min-h-12 items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-ai-soft)] px-3 text-sm font-semibold text-[var(--cliente-ai)]">
+            <Sparkles size={18} aria-hidden="true" /> Conversar com o assistente de suporte
+            <ArrowRight size={16} className="ml-auto shrink-0" aria-hidden="true" />
+          </Link>}
           <section className={styles.contacts} aria-labelledby={`${titleId}-support`}>
             <h3 id={`${titleId}-support`}>Falar com suporte</h3>
             {topic && <p className={styles.topic}>{topic}</p>}
