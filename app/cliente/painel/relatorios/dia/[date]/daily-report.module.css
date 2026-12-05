@@ -1,0 +1,51 @@
+.header, .dateBar, .dateButtons, .sendHeader, .feedback, .actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem .75rem;
+}
+
+.header, .sendHeader { justify-content: space-between; }
+.sendHeader h2 { scroll-margin-top: 5rem; }
+.header h1 { font-size: clamp(1.65rem, 4vw, 2.2rem); line-height: 1.16; letter-spacing: -.04em; font-weight: 650; }
+.header h1, .panel h2, .dialog h2 { overflow-wrap: anywhere; }
+.panel h2, .dialog h2 { font-size: 1rem; font-weight: 650; }
+.back, .settings { display: inline-flex; min-height: 2.75rem; align-items: center; gap: .38rem; font-size: .875rem; font-weight: 600; }
+.back { color: var(--cliente-card-text-muted); }
+.back:hover, .settings:hover { text-decoration: underline; }
+
+.dateBar p, .feedback { font-size: .875rem; color: var(--cliente-card-text-muted); }
+.dateBar input { min-height: 2.75rem; min-width: 0; max-width: 100%; padding-inline: .65rem; border: 1px solid var(--cliente-border); border-radius: .65rem; font-size: 1rem; }
+.dateButtons { flex-wrap: nowrap; gap: .25rem; }
+.dateButtons button { display: grid; place-items: center; min-width: 2.75rem; min-height: 2.75rem; padding-inline: .52rem; border: 1px solid var(--cliente-border); border-radius: .65rem; background: var(--cliente-card); cursor: pointer; font-size: .875rem; }
+.dateButtons button:hover { background: var(--cliente-surface-hover); }
+.dateButtons button[aria-pressed="true"] { background: var(--cliente-selection-soft); border-color: var(--cliente-selection); }
+.dateButtons button:disabled { opacity: .45; cursor: default; }
+
+.metrics, .columns { display: grid; gap: .65rem; }
+.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.metrics :global(.client-metric-value) { overflow-wrap: anywhere; }
+.panel, .fold, .error { min-width: 0; padding: .9rem 1rem; overflow-wrap: anywhere; }
+.fold, .error { border: 1px solid var(--cliente-border); border-radius: .85rem; }
+.fold { background: var(--cliente-card); }
+.fold summary, .preview summary { min-height: 2.25rem; padding-block: .4rem; cursor: pointer; font-size: .875rem; font-weight: 650; }
+.error { background: var(--cliente-danger-soft); font-size: .875rem; }
+
+.actionList { margin-top: .5rem; }
+.actionList li + li { border-top: 1px solid var(--cliente-border); }
+.actionList a { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding-block: .65rem; font-size: .875rem; }
+.actionList a:hover strong { text-decoration: underline; }
+.actionList a > svg { flex: 0 0 auto; }
+.actionList strong { display: block; }
+.actionList strong + span { color: var(--cliente-card-text-muted); }
+
+.preview { margin-block: .55rem; }
+.message { white-space: pre-wrap; padding: .7rem; border-radius: .7rem; background: var(--cliente-surface-muted); color: var(--cliente-card-text-muted); font-size: .875rem; }
+.dialog { width: min(27rem, calc(100% - 1.5rem)); max-height: calc(100dvh - 1.5rem); margin: auto; border: 1px solid var(--cliente-border); border-radius: .85rem; padding: 1rem; background: var(--cliente-card); color: var(--cliente-card-text); }
+.dialog::backdrop { background: rgba(0, 0, 0, .42); }
+.dialog p { margin-top: .6rem; font-size: .875rem; }
+.dialog .actions { justify-content: flex-end; margin-top: 1rem; }
+
+@media (min-width: 640px) { .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 900px) { .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1024px) { .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

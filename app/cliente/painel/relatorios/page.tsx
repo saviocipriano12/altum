@@ -23,6 +23,7 @@ import {
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { dailyReportHref, todayForDailyReport } from "@/lib/client-daily-report";
 import { commercialReportRange, commercialReportSummary, reportNumber, reportPercent, type CommercialReportRange } from "@/lib/client-report-summary";
 import styles from "./commercial-reports.module.css";
 
@@ -371,7 +372,7 @@ function CommercialReports() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const dailyHref = `/cliente/painel/relatorios/dia/${agendaDateKey(new Date())}${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ""}`;
+  const dailyHref = dailyReportHref(tenantId, String(range), todayForDailyReport(new Date()));
   const reportPending = !metrics && !currentError;
   const queueHref = tenantId ? `/cliente/painel/inbox?tenantId=${encodeURIComponent(tenantId)}` : "/cliente/painel/inbox";
   const canOpenCampaigns = hasModule("marketing") && hasCapability("view_team_records");

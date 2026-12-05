@@ -457,11 +457,11 @@ export async function generateDailyReport(input: {
     : "Sem alerta critico no fechamento.";
   const planText = tomorrowPlan.slice(0, 3).map((item) => item.title).join("; ");
   const summaryText =
-    `Hoje: ${chatsTouched.length} conversas, ${newLeads.length + submissionsToday.length} leads, ` +
+    `Em ${formatDatePt(dateKey)}, a operação registrou ${chatsTouched.length} conversas, ${newLeads.length + submissionsToday.length} leads, ` +
     `${budgetsToday.length} propostas, ${doneTasksToday.length} tarefas feitas e ${aiResponses + botMessages} acoes da IA.`;
 
   const whatsappText = [
-    `Fechamento do dia Altum - ${formatDatePt(dateKey)}`,
+    `Fechamento do dia Cyprian - ${formatDatePt(dateKey)}`,
     "",
     summaryText,
     "",

@@ -1,316 +1,395 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Bot, CalendarDays, CheckCircle2, Loader2, MessageSquare, RefreshCw, Send, Target } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { use, useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Loader2, RefreshCw, Send } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import { CardTitle, MetricCard, PanelCard, SectionHeader, StateBadge } from "@/app/cliente/painel/components/ui";
+import { ClientActionButton, MetricCard, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
+import { addAgendaDays, agendaDateKey, parseAgendaDate } from "@/lib/agenda-calendar";
+import {
+  dailyReportAttempt, dailyReportDate, dailyReportHref, dailyReportSendError, dailyReportTimestamp,
+  readDailyReportAttempt, reconcileDailyReportAttempt, todayForDailyReport, type DailyReportAttempt,
+} from "@/lib/client-daily-report";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import styles from "./daily-report.module.css";
 
 type Tone = "success" | "warning" | "danger" | "info" | "neutral" | "ai";
-
+type ReportAction = { id: string; title: string; description: string; href: string; tone: Tone };
 type DailyReport = {
+  tenantId?: string;
   dateKey: string;
-  title: string;
+  timezone?: string;
   summaryText: string;
   whatsappText: string;
   ownerPhone?: string;
   ownerName?: string;
-  reportUrl?: string;
   sendStatus?: "not_sent" | "sent" | "failed";
   sendError?: string;
   sentAt?: unknown;
-  metrics?: Array<{
-    id: string;
-    label: string;
-    value: number;
-    detail?: string;
-    tone: Tone;
-  }>;
+  updatedAt?: unknown;
+  metrics?: Array<{ id: string; label: string; value: number; detail?: string; tone: Tone }>;
   highlights?: string[];
-  alerts?: Array<{
-    id: string;
-    title: string;
-    description: string;
-    href: string;
-    tone: Tone;
-  }>;
-  tomorrowPlan?: Array<{
-    id: string;
-    title: string;
-    description: string;
-    href: string;
-    tone: Tone;
-  }>;
+  alerts?: ReportAction[];
+  tomorrowPlan?: ReportAction[];
 };
+type ReportResponse = {
+  ok?: boolean;
+  tenantId?: string;
+  report?: DailyReport;
+  result?: { sent?: boolean; skipped?: boolean; reason?: string; error?: string; report?: DailyReport };
+};
+type Operation = "read" | "refresh" | "send";
 
-function metricIcon(id: string) {
-  if (id.includes("conversation")) return MessageSquare;
-  if (id.includes("lead") || id.includes("stage")) return Target;
-  if (id.includes("task")) return CheckCircle2;
-  if (id.includes("ai")) return Bot;
-  return CalendarDays;
+function displayDate(date: string) {
+  return date.split("-").reverse().join("/");
 }
 
-function metricTone(tone: Tone) {
-  if (tone === "success" || tone === "warning" || tone === "danger" || tone === "ai") return tone;
-  return "neutral";
+function displaySentAt(value: string, timezone?: string) {
+  const date = new Date(value);
+  const options: Intl.DateTimeFormatOptions = { dateStyle: "short", timeStyle: "short" };
+  try {
+    return date.toLocaleString("pt-BR", { ...options, timeZone: timezone });
+  } catch {
+    return date.toLocaleString("pt-BR", options);
+  }
 }
 
-function formatDate(dateKey: string) {
-  const [year, month, day] = dateKey.split("-");
-  if (!year || !month || !day) return dateKey;
-  return `${day}/${month}/${year}`;
+function displayTimezone(timezone: string) {
+  return timezone === "America/Sao_Paulo" ? "Horário de Brasília" : timezone.replaceAll("_", " ");
+}
+
+function readRequest<T>(endpoint: string, controller: AbortController, options?: RequestInit) {
+  return fetchInboxJson<T>(signal => authedFetch(endpoint, {
+    ...options, signal: AbortSignal.any([signal, controller.signal]), cache: "no-store",
+  }), 20_000);
 }
 
 export default function ClienteDailyReportPage({ params }: { params: Promise<{ date: string }> }) {
+  const { date } = use(params);
+  const { tenant } = useClienteTenant();
+  return <DailyReportWorkspace dateKey={dailyReportDate(date)} key={JSON.stringify([tenant?.tenantId, tenant?.userId, tenant?.tenantRole, date])} />;
+}
+
+function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
   const { tenant, hasCapability } = useClienteTenant();
-  const [dateKey, setDateKey] = useState("");
-  const [report, setReport] = useState<DailyReport | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const canSend = hasCapability("manage_settings");
+  const router = useRouter();
+  const search = useSearchParams();
+  const tenantId = tenant?.tenantId;
+  const range = search.get("rangeDays");
+  const canSend = hasCapability("manage_settings") && hasCapability("view_metrics");
+  const [report, setReport] = useState<DailyReport>();
+  const [busy, setBusy] = useState<Operation | null>("read");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState<DailyReportAttempt | null>(null);
+  const [reviewed, setReviewed] = useState(false);
+  const [override, setOverride] = useState(false);
+  const foreground = useRef<AbortController | null>(null);
+  const attemptRef = useRef<DailyReportAttempt | null>(null);
+  const storageUnavailable = useRef(false);
+  const confirmation = useRef<HTMLDialogElement>(null);
+  const attemptKey = JSON.stringify(["cyprian:daily-report-send:v1", tenantId, dateKey]);
+
+  const run = useCallback(async (mode: Operation, shown?: DailyReport, allowUnknown = false) => {
+    if (!tenantId || !dateKey || foreground.current || (mode === "send" && !canSend)) return;
+    const controller = new AbortController();
+    foreground.current = controller;
+    const alive = () => !controller.signal.aborted;
+    const endpoint = "/api/tenant/" + encodeURIComponent(tenantId) + "/daily-reports";
+    const readEndpoint = endpoint + "?dateKey=" + encodeURIComponent(dateKey);
+    setBusy(mode);
+    setError("");
+    setNotice("");
+
+    function storedAttempt() {
+      if (storageUnavailable.current) return attemptRef.current;
+      try { return readDailyReportAttempt(window.localStorage.getItem(attemptKey)); }
+      catch { return attemptRef.current; }
+    }
+
+    function remember(attempt: DailyReportAttempt | null, expected?: DailyReportAttempt) {
+      if (!attempt && expected) {
+        const latest = storedAttempt();
+        if (latest && latest.id !== expected.id) {
+          if (alive()) setPending(latest);
+          return;
+        }
+      }
+      attemptRef.current = attempt;
+      try {
+        if (attempt) window.localStorage.setItem(attemptKey, JSON.stringify(attempt));
+        else window.localStorage.removeItem(attemptKey);
+      } catch { storageUnavailable.current = true; }
+      if (alive()) setPending(attempt);
+    }
+
+    function matches(payload: ReportResponse, row?: DailyReport): row is DailyReport {
+      return Boolean(row?.dateKey === dateKey && (!payload.tenantId || payload.tenantId === tenantId) && (!row.tenantId || row.tenantId === tenantId));
+    }
+
+    async function consult() {
+      const { response, payload } = await readRequest<ReportResponse>(readEndpoint, controller);
+      if (!alive()) return;
+      if (!response.ok || !payload || !matches(payload, payload.report)) {
+        if (response.status === 401 || response.status === 403) setReport(undefined);
+        throw new Error("Não foi possível consultar o fechamento.");
+      }
+      setReport(payload.report);
+      return payload.report;
+    }
+
+    async function sendOrRefresh() {
+      const stored = storedAttempt();
+      if (stored && mode === "refresh") {
+        setPending(stored);
+        setError("Confira o envio anterior antes de atualizar o fechamento.");
+        return;
+      }
+
+      let previous = shown;
+      let started: DailyReportAttempt | undefined;
+      if (mode === "send") {
+        previous = await consult();
+        if (!alive() || !previous) return;
+        const priorSend = dailyReportAttempt(previous).sent;
+        const shownSend = shown ? dailyReportAttempt(shown).sent : null;
+        if (priorSend !== shownSend || (previous.sendStatus === "sent" && shown?.sendStatus !== "sent")) {
+          if (stored && reconcileDailyReportAttempt(stored, previous) === "sent") remember(null, stored);
+          setNotice("A situação do envio mudou. Confira o fechamento antes de continuar.");
+          return;
+        }
+        if (stored && !allowUnknown) {
+          setPending(stored);
+          setReviewed(false);
+          return;
+        }
+        started = { ...dailyReportAttempt(previous), id: globalThis.crypto?.randomUUID?.() || String(Date.now()) };
+        remember(started);
+        setReviewed(false);
+      }
+
+      const { response, payload } = await readRequest<ReportResponse>(endpoint, controller, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(mode === "send" ? { dateKey, send: true } : { dateKey }),
+      });
+      if (!alive()) return;
+      if (mode === "refresh") {
+        if (!response.ok || !payload || !matches(payload, payload.report)) throw new Error("Não foi possível atualizar o fechamento.");
+        setReport({ ...payload.report, sentAt: payload.report.sentAt ?? previous?.sentAt });
+        setNotice("Fechamento atualizado.");
+        return;
+      }
+
+      const result = payload?.result;
+      const returnedReport = result?.report;
+      const hasMatchingResult = payload && matches(payload, returnedReport);
+      if (response.ok && result?.sent === true && hasMatchingResult && returnedReport) {
+        remember(null, started);
+        setReport({ ...returnedReport, sendStatus: "sent", sendError: undefined });
+        setNotice("Resumo enviado pelo WhatsApp.");
+        return;
+      }
+      if ((response.ok || response.status === 422) && hasMatchingResult && (result?.skipped || result?.sent === false)) {
+        remember(null, started);
+        const message = dailyReportSendError(result.reason || result.error);
+        setError(message);
+        if (previous && result.reason !== "daily_report_disabled") {
+          setReport({ ...previous, sendStatus: "failed", sendError: result.reason || result.error || message });
+        }
+        return;
+      }
+      if ([400, 401, 403, 404].includes(response.status)) {
+        remember(null, started);
+        if (response.status === 401 || response.status === 403) setReport(undefined);
+        setError("O envio não foi autorizado para esta empresa e data.");
+        return;
+      }
+      throw new Error("O envio ainda precisa ser conferido.");
+    }
+
+    try {
+      if (mode === "read") {
+        const stored = storedAttempt();
+        setPending(stored);
+        const current = await consult();
+        if (stored && current) {
+          const outcome = reconcileDailyReportAttempt(stored, current);
+          if (outcome === "unknown") setReviewed(true);
+          else {
+            remember(null, stored);
+            if (outcome === "sent") setNotice("Envio confirmado no histórico do fechamento.");
+            if (outcome === "failed") setError(dailyReportSendError(current.sendError));
+          }
+        }
+      } else if (navigator.locks) {
+        await navigator.locks.request(attemptKey, { ifAvailable: true }, async lock => {
+          if (!alive()) return;
+          if (!lock) setNotice("Outra aba está atualizando ou enviando este fechamento.");
+          else await sendOrRefresh();
+        });
+      } else {
+        await sendOrRefresh();
+      }
+    } catch (cause) {
+      if (alive()) {
+        const message = cause instanceof Error ? cause.message : "";
+        setError(mode === "send" && attemptRef.current
+          ? "Não foi possível confirmar o envio. Consulte a situação antes de reenviar."
+          : message || "Não foi possível concluir a operação.");
+      }
+    } finally {
+      if (foreground.current === controller) {
+        foreground.current = null;
+        if (alive()) setBusy(null);
+      }
+    }
+  }, [attemptKey, canSend, dateKey, tenantId]);
 
   useEffect(() => {
-    let mounted = true;
-    params.then((value) => {
-      if (!mounted) return;
-      setDateKey(value.date || "");
-    });
+    if (dateKey && tenantId) void run("read");
     return () => {
-      mounted = false;
+      foreground.current?.abort();
+      foreground.current = null;
     };
-  }, [params]);
+  }, [dateKey, run, tenantId]);
 
-  const loadReport = useCallback(async () => {
-    if (!tenant?.tenantId || !dateKey) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/daily-reports?dateKey=${encodeURIComponent(dateKey)}`);
-      const payload = (await res.json()) as { report?: DailyReport; error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao carregar fechamento do dia.");
-        return;
-      }
-      setReport(payload.report || null);
-    } catch {
-      setError("Falha ao carregar fechamento do dia.");
-    } finally {
-      setLoading(false);
-    }
-  }, [dateKey, tenant?.tenantId]);
+  const today = todayForDailyReport(new Date(), report?.timezone);
+  const selectedDate = parseAgendaDate(dateKey);
+  const lastSent = dailyReportTimestamp(report?.sentAt);
+  const wasSent = Boolean(lastSent || report?.sendStatus === "sent");
+  const reportFailed = report?.sendStatus === "failed";
+  const contactEnd = report?.ownerPhone?.replace(/\D/g, "").slice(-4);
+  const canOpenSettings = tenantId && hasCapability("manage_settings");
+  const settingsHref = "/cliente/painel/configuracoes/empresa?" + new URLSearchParams({ tenantId: tenantId ?? "", secao: "resumo" });
 
-  useEffect(() => {
-    void loadReport();
-  }, [loadReport]);
-
-  async function regenerate() {
-    if (!tenant?.tenantId || !dateKey) return;
-    setLoading(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/daily-reports`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dateKey }),
-      });
-      const payload = (await res.json()) as { report?: DailyReport; error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao regerar fechamento.");
-        return;
-      }
-      setReport(payload.report || null);
-      setNotice("Fechamento atualizado com os dados mais recentes.");
-    } catch {
-      setError("Falha ao regerar fechamento.");
-    } finally {
-      setLoading(false);
-    }
+  function moveTo(day: string) {
+    const next = dailyReportDate(day);
+    if (next && next !== dateKey) router.push(dailyReportHref(tenantId, range, next));
   }
 
-  async function sendWhatsapp() {
-    if (!tenant?.tenantId || !dateKey || !canSend) return;
-    setSending(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/daily-reports`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dateKey, send: true }),
-      });
-      const payload = (await res.json()) as { result?: { report?: DailyReport; error?: string; reason?: string }; error?: string };
-      if (!res.ok || payload.result?.error || payload.result?.reason) {
-        setError(payload.result?.error || payload.result?.reason || payload.error || "Falha ao enviar WhatsApp.");
-        await loadReport();
-        return;
-      }
-      await loadReport();
-      setNotice("Fechamento enviado para o WhatsApp do dono.");
-    } catch {
-      setError("Falha ao enviar WhatsApp.");
-    } finally {
-      setSending(false);
-    }
+  function prepareSend(allowUncertain = false) {
+    setOverride(allowUncertain);
+    confirmation.current?.showModal();
   }
-
-  const statusTone = useMemo<Tone>(() => {
-    if (report?.sendStatus === "sent") return "success";
-    if (report?.sendStatus === "failed") return "danger";
-    return "neutral";
-  }, [report?.sendStatus]);
 
   return (
-    <div className="client-daily-page space-y-5">
-      <SectionHeader
-        title={report?.title || `Fechamento do dia - ${formatDate(dateKey)}`}
-        subtitle="Resumo executivo da operacao comercial, alertas e plano para o proximo dia."
-        action={
-          <div className="flex flex-wrap gap-2">
-            <Link
-              href="/cliente/painel/metricas"
-              className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-text-muted)] transition hover:bg-[var(--cliente-surface-hover)]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Relatorios
-            </Link>
-            <button
-              type="button"
-              onClick={() => void regenerate()}
-              disabled={loading}
-              className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-text-muted)] transition hover:bg-[var(--cliente-surface-hover)] disabled:opacity-60"
-            >
-              {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              Atualizar
-            </button>
-            <button
-              type="button"
-              onClick={() => void sendWhatsapp()}
-              disabled={sending || !canSend}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-3 py-2 text-xs font-semibold text-white transition hover:brightness-95 disabled:opacity-60"
-            >
-              {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-              Enviar WhatsApp
-            </button>
-          </div>
-        }
-      />
+    <div className={"client-daily-page space-y-4 pb-10 " + styles.page}>
+      <header className={styles.header}>
+        <div>
+          <Link href={dailyReportHref(tenantId, range)} className={styles.back}><ArrowLeft size={16} aria-hidden="true" /> Relatórios</Link>
+          <h1>Fechamento do dia</h1>
+        </div>
+        {report ? <div className={styles.actions}>
+          <ClientActionButton type="button" disabled={Boolean(busy) || Boolean(pending)} onClick={() => void run("refresh", report)}>
+            <RefreshCw size={16} aria-hidden="true" /> Atualizar dados
+          </ClientActionButton>
+          <a href="#envio-whatsapp" className={styles.settings}>Ir para envio</a>
+        </div> : null}
+      </header>
 
-      {error ? <div className="rounded-2xl border border-red-300/40 bg-red-500/10 px-4 py-3 text-sm text-red-700">{error}</div> : null}
-      {notice ? <div className="rounded-2xl border border-emerald-300/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700">{notice}</div> : null}
+      <div className={styles.dateBar}>
+        <div className={styles.dateButtons} aria-label="Navegação por data" role="group">
+          <button type="button" aria-label="Dia anterior" disabled={!selectedDate} onClick={() => selectedDate && moveTo(agendaDateKey(addAgendaDays(selectedDate, -1)))}>
+            <ChevronLeft size={19} aria-hidden="true" />
+          </button>
+          <button type="button" aria-pressed={dateKey === today} onClick={() => moveTo(today)}>Hoje</button>
+          <button type="button" aria-label="Dia seguinte" disabled={!selectedDate} onClick={() => selectedDate && moveTo(agendaDateKey(addAgendaDays(selectedDate, 1)))}>
+            <ChevronRight size={19} aria-hidden="true" />
+          </button>
+        </div>
+        <input type="date" aria-label="Data do fechamento" className="client-input" value={dateKey ?? ""} onChange={event => moveTo(event.target.value)} />
+        <p aria-live="polite">{dateKey ? displayDate(dateKey) : "Selecione uma data"}{report?.timezone ? " · " + displayTimezone(report.timezone) : ""}</p>
+      </div>
 
-      {loading && !report ? (
-        <PanelCard className="p-8 text-center text-[var(--cliente-card-text-muted)]">
-          <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+      {!dateKey ? <PanelCard className={styles.panel}>
+        <p role="alert">A data deste endereço é inválida. Escolha uma data no calendário ou abra o fechamento de hoje.</p>
+      </PanelCard> : null}
+      {dateKey && busy ? <p role="status" className={styles.feedback}>
+        <Loader2 size={16} aria-hidden="true" className="animate-spin" />
+        {busy === "send" ? "Enviando resumo…" : busy === "refresh" ? "Atualizando fechamento…" : "Consultando fechamento…"}
+      </p> : null}
+      {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+      {notice ? <p role="status" className={styles.feedback}>{notice}</p> : null}
+      {dateKey && !report && !busy && error ? <ClientActionButton type="button" onClick={() => void run("read")}>Tentar novamente</ClientActionButton> : null}
+
+      {report ? <>
+        <PanelCard className={styles.panel}>
+          <h2>Resumo</h2>
+          <p className="mt-2 text-sm leading-6 text-[var(--cliente-card-text-muted)]">{report.summaryText}</p>
         </PanelCard>
-      ) : report ? (
-        <>
-          <PanelCard tone="brand" className="p-5">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <CardTitle title="Leitura da Cyprian" subtitle={report.summaryText} />
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <StateBadge label={report.sendStatus === "sent" ? "enviado" : report.sendStatus === "failed" ? "falhou" : "nao enviado"} tone={statusTone} />
-                  {report.ownerName ? <StateBadge label={report.ownerName} tone="info" /> : null}
-                  {report.ownerPhone ? <StateBadge label={report.ownerPhone} tone="success" /> : null}
-                </div>
-              </div>
-              {report.sendError ? (
-                <div className="max-w-md rounded-2xl border border-red-300/35 bg-red-500/10 px-4 py-3 text-sm text-red-700">
-                  {report.sendError}
-                </div>
-              ) : null}
-            </div>
+        {report.metrics?.length ? <section aria-label="Indicadores do dia" className={styles.metrics}>
+          {report.metrics.map(metric => <MetricCard key={metric.id} label={metric.label} value={metric.value.toLocaleString("pt-BR")} trend={metric.detail}
+            tone={metric.tone === "ai" ? "ai" : "neutral"} />)}
+        </section> : null}
+        <div className={styles.columns}>
+          <PanelCard className={styles.panel}>
+            <h2>Pontos de atenção</h2>
+            <ActionList items={report.alerts ?? []} empty="Sem alertas críticos no fechamento." />
           </PanelCard>
+          <PanelCard className={styles.panel}>
+            <h2>Plano para o próximo dia</h2>
+            <ActionList items={report.tomorrowPlan ?? []} empty="Sem ações pendentes para o próximo dia." />
+          </PanelCard>
+        </div>
+        {report.highlights?.length ? <details className={styles.fold}>
+          <summary>Destaques do dia</summary>
+          <ul className="mt-2 grid gap-2">{report.highlights.map((text, index) => <li key={index} className="text-sm">{text}</li>)}</ul>
+        </details> : null}
 
-          <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {(report.metrics || []).map((metric) => {
-              const Icon = metricIcon(metric.id);
-              return (
-                <MetricCard
-                  key={metric.id}
-                  label={metric.label}
-                  value={String(metric.value)}
-                  trend={metric.detail || ""}
-                  icon={Icon}
-                  tone={metricTone(metric.tone)}
-                />
-              );
-            })}
-          </section>
+        <PanelCard className={styles.panel}>
+          <div className={styles.sendHeader}>
+            <h2 id="envio-whatsapp" tabIndex={-1}>Envio por WhatsApp</h2>
+            <StateBadge label={pending ? "Envio a conferir" : reportFailed ? "Última tentativa falhou" : wasSent ? "Enviado" : "Ainda não enviado"}
+              tone={pending ? "warning" : reportFailed ? "danger" : wasSent ? "success" : "neutral"} />
+          </div>
+          {lastSent ? <p className="mt-2 text-sm">Último envio registrado em {displaySentAt(lastSent, report.timezone)}.</p> : null}
+          {reportFailed && !error ? <p className="mt-2 text-sm">{dailyReportSendError(report.sendError)}</p> : null}
+          {canSend && (report.ownerName || contactEnd) ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
+            Destino neste fechamento · {[report.ownerName, contactEnd ? "final " + contactEnd : ""].filter(Boolean).join(" · ")}
+          </p> : null}
+          <details className={styles.preview}>
+            <summary>Prévia da mensagem</summary>
+            <p className={styles.message}>{report.whatsappText}</p>
+          </details>
+          <div className={styles.actions}>
+            {pending ? <ClientActionButton type="button" onClick={() => void run("read")} disabled={Boolean(busy)}>Conferir envio</ClientActionButton> : null}
+            {canSend && (!pending || reviewed) ? <ClientActionButton type="button" tone={!pending ? "primary" : "secondary"}
+              disabled={Boolean(busy)} onClick={() => prepareSend(Boolean(pending))}>
+              <Send size={15} aria-hidden="true" /> {pending ? "Preparar novo envio" : wasSent ? "Reenviar resumo" : "Enviar resumo"}
+            </ClientActionButton> : null}
+            {canOpenSettings ? <Link href={settingsHref} className={styles.settings}>Configurar envio</Link> : null}
+          </div>
+          {pending ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">A confirmação da tentativa anterior ainda está pendente. Confira a situação ou confirme o recebimento com o responsável.</p> : null}
+          {!canSend ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">O envio está disponível para quem gerencia as configurações da empresa.</p> : null}
+        </PanelCard>
+      </> : null}
 
-          <section className="grid gap-4 xl:grid-cols-[0.95fr_1.05fr]">
-            <PanelCard className="p-5">
-              <CardTitle title="Destaques do dia" subtitle="O que aconteceu na operacao." />
-              <div className="mt-4 space-y-3">
-                {(report.highlights || []).map((item) => (
-                  <div key={item} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-3 text-sm text-[var(--cliente-card-text-muted)]">
-                    {item}
-                  </div>
-                ))}
-              </div>
-            </PanelCard>
-
-            <PanelCard className="p-5">
-              <CardTitle title="Mensagem do WhatsApp" subtitle="Previa do resumo enviado ao dono." />
-              <pre className="mt-4 whitespace-pre-wrap rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-sm leading-6 text-[var(--cliente-card-text-muted)]">
-                {report.whatsappText}
-              </pre>
-            </PanelCard>
-          </section>
-
-          <section className="grid gap-4 xl:grid-cols-2">
-            <PanelCard className="p-5">
-              <CardTitle title="Pontos de atencao" subtitle="Riscos que pedem acao." />
-              <ActionList items={report.alerts || []} empty="Sem alerta critico no fechamento." />
-            </PanelCard>
-            <PanelCard className="p-5">
-              <CardTitle title="Plano para amanha" subtitle="Acoes recomendadas para abrir o proximo dia." />
-              <ActionList items={report.tomorrowPlan || []} empty="Sem plano pendente para amanha." />
-            </PanelCard>
-          </section>
-        </>
-      ) : null}
+      <dialog className={styles.dialog} ref={confirmation} aria-labelledby="daily-send-title">
+        <h2 id="daily-send-title">{wasSent || override ? "Confirmar novo envio" : "Enviar resumo pelo WhatsApp"}</h2>
+        <p>O resumo de {dateKey ? displayDate(dateKey) : "hoje"} será enviado ao responsável configurado pela empresa.</p>
+        {override ? <p>Como a tentativa anterior segue sem confirmação, um novo envio pode chegar em duplicidade. Confira com o responsável antes de continuar.</p> : null}
+        <div className={styles.actions}>
+          <ClientActionButton type="button" onClick={() => confirmation.current?.close()}>Cancelar</ClientActionButton>
+          <ClientActionButton type="button" tone="primary" onClick={() => {
+            confirmation.current?.close();
+            void run("send", report, override);
+          }}>Confirmar envio</ClientActionButton>
+        </div>
+      </dialog>
     </div>
   );
 }
 
-function ActionList({
-  items,
-  empty,
-}: {
-  items: Array<{ id: string; title: string; description: string; href: string; tone: Tone }>;
-  empty: string;
-}) {
-  if (!items.length) {
-    return (
-      <div className="mt-4 rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-5 text-sm text-[var(--cliente-card-text-muted)]">
-        {empty}
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-4 space-y-3">
-      {items.map((item) => (
-        <Link
-          key={item.id}
-          href={item.href}
-          className="block rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-3 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{item.title}</p>
-              <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{item.description}</p>
-            </div>
-            <StateBadge label={item.tone === "danger" ? "risco" : item.tone === "warning" ? "atencao" : "acao"} tone={item.tone} />
-          </div>
-        </Link>
-      ))}
-    </div>
-  );
+function ActionList({ items, empty }: { items: ReportAction[]; empty: string }) {
+  if (!items.length) return <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{empty}</p>;
+  return <ul className={styles.actionList}>
+    {items.map(item => <li key={item.id}>
+      <Link href={item.href}>
+        <span><strong>{item.title}</strong><span>{item.description}</span></span>
+        <ChevronRight size={17} aria-hidden="true" />
+      </Link>
+    </li>)}
+  </ul>;
 }
