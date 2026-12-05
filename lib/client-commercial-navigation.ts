@@ -14,9 +14,9 @@ type UrlParams = URLSearchParams | { toString: () => string };
 const BASE = "https://cyprian.invalid";
 const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
-  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "queue", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
+  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
   crm: [...COMMON, "view"],
-  agenda: [...COMMON, "appointmentId", "view", "calendar", "date"],
+  agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab"],
   followUps: [...COMMON],
 };
@@ -67,6 +67,7 @@ function readReturn(raw: string | null | undefined, tenantId?: string) {
       if (page === "agenda" && param === "calendar" && !agendaCalendarMode(value)) continue;
       if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (page === "proposals" && param === "tab" && value !== "finance") continue;
+      if (param === "resumeQueue" && value !== "1") continue;
       if (value && value.length <= 300) search.set(param, value);
     }
     if (tenantId) search.set("tenantId", tenantId);
@@ -87,7 +88,8 @@ export function commercialHref(page: CommercialPage, input: {
   leadId?: string | null;
   chatId?: string | null;
   appointmentId?: string | null;
-  view?: "list" | "pipeline" | "analytics" | "appointments" | "returns";
+  taskId?: string | null;
+  view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue";
   calendar?: AgendaCalendarMode;
   date?: string;
   salesTab?: CommercialSalesTab;
@@ -95,24 +97,25 @@ export function commercialHref(page: CommercialPage, input: {
   returnTo?: string | null;
 } = {}) {
   const search = new URLSearchParams();
-  const { tenantId } = input;
+  const { tenantId, view, calendar, date, create, salesTab } = input;
   const leadId = commercialRecordId(input.leadId);
   const chatId = commercialRecordId(input.chatId);
   const appointmentId = commercialRecordId(input.appointmentId);
+  const recordId = appointmentId || commercialRecordId(input.taskId);
   if (tenantId) search.set("tenantId", tenantId);
   if (leadId) search.set("leadId", leadId);
   if (page === "inbox" && chatId) search.set("chatId", chatId);
   if (page === "agenda") {
-    if (appointmentId) search.set("appointmentId", appointmentId);
-    if (input.calendar) search.set("calendar", input.calendar);
-    if (input.date && parseAgendaDate(input.date)) search.set("date", input.date);
+    if (recordId) search.set(appointmentId ? "appointmentId" : "taskId", recordId);
+    if (calendar) search.set("calendar", calendar);
+    if (date && parseAgendaDate(date)) search.set("date", date);
   }
-  if (input.view && PARAMS[page].includes("view")) search.set("view", input.view);
-  if (page === "agenda" && !appointmentId && (input.create === "appointment" || (leadId && input.create === "return"))) {
-    search.set("create", input.create);
+  if (view && PARAMS[page].includes("view")) search.set("view", view);
+  if (page === "agenda" && !recordId && (create === "appointment" || (leadId && create === "return"))) search.set("create", create);
+  if (page === "proposals") {
+    if (leadId && create === "proposal") search.set("create", create);
+    else if (salesTab === "finance") search.set("tab", "finance");
   }
-  if (page === "proposals" && leadId && input.create === "proposal") search.set("create", input.create);
-  if (page === "proposals" && input.salesTab === "finance" && !search.has("create")) search.set("tab", "finance");
 
   const origin = leadId && tenantId && readReturn(input.returnTo, tenantId);
   if (origin && origin.page !== page) {
@@ -138,5 +141,37 @@ export function commercialConversationOrigin(params: UrlParams, tenantId: string
   }
   current.set("tenantId", tenantId);
   current.set("chatId", chatId);
+  current.set("resumeQueue", "1");
   return readReturn(appendQuery(PATHS.inbox, current), tenantId)?.href ?? null;
+}
+
+type InboxQueueState = { search: string; unreadOnly: boolean; waitingCustomerOnly: boolean };
+type QueueStorage = Pick<Storage, "getItem" | "setItem">;
+
+function inboxQueueReturnKey(tenantId: string, userId: string) {
+  return JSON.stringify(["cyprian-inbox-queue", tenantId, userId]);
+}
+
+export function rememberInboxQueue(tenantId: string, userId: string, chatId: string, state: InboxQueueState, storage?: QueueStorage) {
+  try {
+    (storage ?? sessionStorage).setItem(inboxQueueReturnKey(tenantId, userId), JSON.stringify({
+      chatId, search: state.search.slice(0, 120), unreadOnly: state.unreadOnly, waitingCustomerOnly: state.waitingCustomerOnly,
+    }));
+  } catch { /* Navigation also works when tab storage is unavailable. */ }
+}
+
+export function readInboxQueue(tenantId: string, userId: string, chatId: string, storage?: QueueStorage): InboxQueueState | null {
+  try {
+    const saved = JSON.parse((storage ?? sessionStorage).getItem(inboxQueueReturnKey(tenantId, userId)) || "null");
+    return saved?.chatId === chatId && typeof saved.search === "string" ? {
+      search: saved.search.slice(0, 120), unreadOnly: saved.unreadOnly === true, waitingCustomerOnly: saved.waitingCustomerOnly === true,
+    } : null;
+  } catch { return null; }
+}
+
+export function closeConversationMessage(current: URL, chatId: string, messageId: string) {
+  const url = new URL(current.href);
+  if (url.pathname !== PATHS.inbox || url.searchParams.get("chatId") !== chatId || url.searchParams.get("messageId") !== messageId) return null;
+  for (const field of ["messageId", "messageRevision", "messageGeneration"]) url.searchParams.delete(field);
+  return url.pathname + url.search + url.hash;
 }

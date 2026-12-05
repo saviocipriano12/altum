@@ -1805,17 +1805,21 @@ export default function ClienteCrmPage() {
   );
   const profileOwner = selectedLead?.owner || detail?.stagePolicy?.ownerName || "Sem responsável";
   const profileSubtitle = selectedLead?.empresa || selectedLead?.opportunityTitle;
-  const profileSummary = selectedLead ? (
+  const profileBack = hasModule("inbox") && selectedLeadId === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack : null;
+  const profileSummary = selectedLead || profileBack ? (
     <div className={styles.profileOverview}>
-      <div className={styles.profileMeta}>
-        <span>{getPipelineStageLabel(normalizeStage(selectedLead))}</span>
-        <span>{profileOwner}</span>
-      </div>
-      <div className={styles.profileNext}>
-        <p>{registeredActivity ? "Próximo retorno" : "Próximo passo"}</p>
-        <strong>{selectedNextAction}</strong>
-        {registeredActivity?.dueAt ? <span>{formatCrmDate(registeredActivity.dueAt)}</span> : null}
-      </div>
+      {profileBack && <CrmLinkButton href={profileBack.href}>{profileBack.label}</CrmLinkButton>}
+      {selectedLead && <>
+        <div className={styles.profileMeta}>
+          <span>{getPipelineStageLabel(normalizeStage(selectedLead))}</span>
+          <span>{profileOwner}</span>
+        </div>
+        <div className={styles.profileNext}>
+          <p>{registeredActivity ? "Próximo retorno" : "Próximo passo"}</p>
+          <strong>{selectedNextAction}</strong>
+          {registeredActivity?.dueAt ? <span>{formatCrmDate(registeredActivity.dueAt)}</span> : null}
+        </div>
+      </>}
     </div>
   ) : null;
   const profileContent = selectedLead && profileNeedsDetail ? (
@@ -1831,12 +1835,11 @@ export default function ClienteCrmPage() {
 
       <section id="crm-profile-summary" aria-label="Resumo" hidden={profileSection !== "summary"}>
         <div className={styles.profileActions}>
-          {hasModule("inbox") ? (
+          {hasModule("inbox") && !profileBack && (
             <CrmLinkButton href={leadDestination("inbox", selectedLead.id)} tone="primary">
-              <MessageSquareText size={15} aria-hidden="true" />
-              {selectedLead.id === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack.label : "Abrir conversa"}
+              <MessageSquareText size={15} aria-hidden="true" /> Abrir conversa
             </CrmLinkButton>
-          ) : null}
+          )}
           <CrmLinkButton href={leadDestination("proposals", selectedLead.id, { create: canManageProposals ? "proposal" : undefined })}>
             {canManageProposals ? "Criar proposta" : "Ver propostas"}
           </CrmLinkButton>
@@ -2290,11 +2293,11 @@ export default function ClienteCrmPage() {
           {selectedAiEvidence.length ? (
             <div className="mt-4 grid grid-cols-2 gap-2">
               {selectedAiEvidence.slice(0, 4).map((item) => (
-                <CommercialEvidenceFact key={item.label} fact={item} />
+                <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant?.tenantId} />
               ))}
             </div>
           ) : null}
-          <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} />
+          <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} tenantId={tenant?.tenantId} />
           <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
           {tenant?.tenantId && canOperate ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}
           {tenant?.tenantId ? <CommercialQualificationReview key={`${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
@@ -2325,7 +2328,7 @@ export default function ClienteCrmPage() {
           ) : <CrmBadge tone="neutral">Somente leitura</CrmBadge>}
         </div>
       </header>
-      {commercialBack && (commercialBack.page !== "inbox" || (hasModule("inbox") && (!showLeadProfile || profileSection !== "summary" || selectedLead?.id !== leadFromQuery))) ? (
+      {commercialBack && (commercialBack.page !== "inbox" || (hasModule("inbox") && (!showLeadProfile || !profileBack))) ? (
         <CrmLinkButton href={commercialBack.href}>{commercialBack.label}</CrmLinkButton>
       ) : null}
 

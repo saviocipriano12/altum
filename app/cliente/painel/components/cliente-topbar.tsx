@@ -7,15 +7,12 @@ import { usePathname } from "next/navigation";
 import { Search, Sparkles } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
+import { workspaceReturnHref } from "@/lib/client-workspaces";
 import {
   isRouteMatch,
   resolveActiveFamily,
 } from "@/app/cliente/painel/components/cliente-navigation";
 
-const ClienteGlobalSearch = dynamic(
-  () => import("@/app/cliente/painel/components/cliente-global-search").then((mod) => mod.ClienteGlobalSearch),
-  { ssr: false, loading: () => null }
-);
 const ClienteNotifications = dynamic(
   () => import("@/app/cliente/painel/components/cliente-notifications").then((mod) => mod.ClienteNotifications),
   { ssr: false, loading: () => null }
@@ -68,7 +65,7 @@ export function ClienteTopbar() {
                   return (
                     <Link
                       key={tab.href}
-                      href={tab.href}
+                      href={workspaceReturnHref(tab.href, tenant?.tenantId) || tab.href}
                       aria-current={active ? "page" : undefined}
                       className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition ${
                         active
@@ -87,26 +84,17 @@ export function ClienteTopbar() {
 
         {/* Right Controls: Search + Copilot + Notifications */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {!isInbox ? (
-            <>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new Event("altum:cliente-command-open"))}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12px] font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)] 2xl:hidden"
-                title="Buscar ou navegar (Ctrl+K)"
-              >
-                <Search className="h-3.5 w-3.5" />
-                <span className="text-[11px] text-[var(--cliente-text-soft)]">⌘K</span>
-              </button>
-              <div className="hidden 2xl:block">
-                <ClienteGlobalSearch />
-              </div>
-            </>
-          ) : null}
+          <button type="button" onClick={event => window.dispatchEvent(new CustomEvent("altum:cliente-command-open", { detail: event.currentTarget }))}
+            aria-label="Buscar na Cyprian" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K /"
+            className="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] 2xl:min-w-44">
+            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="hidden 2xl:inline">Buscar</span>
+            <kbd aria-hidden="true" className="ml-auto hidden text-[11px] text-[var(--cliente-text-soft)] xl:inline">/</kbd>
+          </button>
 
           {canAskCyprian && !pathname.startsWith(BUSINESS_ASK_PATH) ? (
             <Link
-              href={BUSINESS_ASK_PATH}
+              href={workspaceReturnHref(BUSINESS_ASK_PATH, tenant?.tenantId) || BUSINESS_ASK_PATH}
               className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12px] font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
               title="Perguntar à Cyprian"
             >

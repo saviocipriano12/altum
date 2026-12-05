@@ -5,6 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { CalendarDays, LayoutGrid, MessageSquare, Menu, Users } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
+import { workspaceReturnHref } from "@/lib/client-workspaces";
 
 type BottomItem = {
   href: string;
@@ -42,7 +43,7 @@ function isActive(pathname: string, href: string, matches: string[] = []) {
 export function ClienteBottomNav({ onOpenMenu, menuOpen }: { onOpenMenu: () => void; menuOpen: boolean }) {
   const pathname = usePathname() || "/cliente/painel";
   const searchParams = useSearchParams();
-  const { hasModule } = useClienteTenant();
+  const { tenant, hasModule } = useClienteTenant();
 
   const chatOpenOnMobile = pathname.startsWith("/cliente/painel/inbox") && Boolean(searchParams.get("chatId"));
   if (chatOpenOnMobile) return null;
@@ -66,7 +67,7 @@ export function ClienteBottomNav({ onOpenMenu, menuOpen }: { onOpenMenu: () => v
           return (
             <li key={item.href}>
               <Link
-                href={item.href}
+                href={workspaceReturnHref(item.href, tenant?.tenantId) || item.href}
                 aria-current={active ? "page" : undefined}
                 className={`flex min-h-[52px] flex-col items-center justify-center rounded-[8px] px-1 py-1 text-[11px] transition ${
                   active

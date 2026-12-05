@@ -11,15 +11,14 @@ import { ClienteSidebar } from "@/app/cliente/painel/components/cliente-sidebar"
 import { ClienteShellProvider, useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { ClienteMobileTopbar } from "@/app/cliente/painel/components/cliente-mobile-topbar";
 import { ClienteTopbar } from "@/app/cliente/painel/components/cliente-topbar";
+import { ClienteSearchDialog } from "@/app/cliente/painel/components/cliente-search-dialog";
+import { ClienteHelpWorkspace } from "@/app/cliente/components/cliente-help";
 import { ClienteTrialBanner } from "@/app/cliente/components/cliente-trial-banner";
 import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/cliente-personal-profile";
 import { CLIENT_SETTINGS_INDEX, canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
 import { inboxChannelReturnHref } from "@/lib/inbox-channel-setup";
+import { InboxDraftSessionProvider } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
 
-const ClienteCommandPalette = dynamic(
-  () => import("@/app/cliente/painel/components/cliente-command-palette").then((mod) => mod.ClienteCommandPalette),
-  { ssr: false }
-);
 const ClientePresenceHeartbeat = dynamic(
   () => import("@/app/cliente/painel/components/cliente-presence-heartbeat").then((mod) => mod.ClientePresenceHeartbeat),
   { ssr: false }
@@ -83,6 +82,13 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const [enhancementsReady, setEnhancementsReady] = useState(false);
   const pathname = usePathname() || "/cliente/painel";
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const helpWorkspace = tenant ? {
+    tenantId: tenant.tenantId, pathname,
+    companyChannels: hasCapability("manage_channels"),
+    personalWhatsApp: hasModule("whatsapp") && hasCapability("manage_personal_channel"),
+    billing: tenant.tenantRole === "client_owner" || tenant.tenantRole === "client_admin",
+  } : null;
   const { density } = useClienteShell();
   const compact = density === "compact";
 
@@ -117,6 +123,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   return (
+    <ClienteHelpWorkspace.Provider value={helpWorkspace}>
     <div
       data-client-area={clientArea}
       className="relative min-h-[100dvh] overflow-x-clip bg-[var(--cliente-bg)] pb-[env(safe-area-inset-bottom)] text-[var(--cliente-text)] [font-family:var(--cliente-font-family)]"
@@ -127,7 +134,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       <div className="hidden lg:block">
         <ClienteTopbar />
       </div>
-      <ClienteCommandPalette />
+      <ClienteSearchDialog />
       {enhancementsReady ? (
         <>
           <ClientePresenceHeartbeat />
@@ -146,7 +153,9 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
               isFullWidthSurface ? "mx-0 max-w-none" : "mx-auto max-w-[1440px]"
             } ${compact ? "space-y-3" : "space-y-4"}`}
           >
-            {children}
+            <InboxDraftSessionProvider key={JSON.stringify([tenant?.tenantId, tenant?.userId, hasCapability("respond_inbox")])}>
+              {children}
+            </InboxDraftSessionProvider>
           </div>
         </main>
       </div>
@@ -162,6 +171,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
           !isInboxSurface && !isCustomerWorkspace} /> : null}
       </Suspense>
     </div>
+    </ClienteHelpWorkspace.Provider>
   );
 }
 

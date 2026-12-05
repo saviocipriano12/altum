@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesTab, commercialSalesTabHref } from "../lib/client-commercial-navigation.ts";
+import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesTab, commercialSalesTabHref } from "../lib/client-commercial-navigation.ts";
 
 test("the agenda return restores its selected calendar date and ignores invalid preferences", () => {
   const leadId = "lead-a";
@@ -101,4 +101,22 @@ test("the customer record returns to the associated sales tab with a safe fallba
   customer.set("returnTo", charges.replace("tab=finance", "tab=invalid"));
   assert.equal(normalizedHref(commercialReturn(customer, tenantId, leadId)!.href), normalizedHref(commercialHref("proposals", { tenantId, leadId })));
   assert.equal(query(commercialHref("proposals", { tenantId, leadId, salesTab: "finance", create: "proposal" })).has("tab"), false);
+});
+
+test("queue context is kept in the tab and scoped to the actor and exact conversation", () => {
+  const data = new Map<string, string>();
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
+  const state = { search: "cliente de teste", unreadOnly: true, waitingCustomerOnly: false };
+  rememberInboxQueue(tenantId, "user-a", "chat-a", state, storage);
+  assert.deepEqual(readInboxQueue(tenantId, "user-a", "chat-a", storage), state);
+  assert.equal(readInboxQueue(tenantId, "user-a", "chat-b", storage), null);
+  assert.equal(readInboxQueue(tenantId, "user-b", "chat-a", storage), null);
+  assert.equal(readInboxQueue("other", "user-a", "chat-a", storage), null);
+  assert.equal(query(commercialConversationOrigin(new URLSearchParams(), tenantId, "chat-a")!).get("resumeQueue"), "1");
+});
+
+test("closing the referenced message preserves the Inbox destination and its filters", () => {
+  const url = new URL("/cliente/painel/inbox?chatId=a&messageId=b&messageRevision=2&resumeQueue=1#thread", "https://cyprian.invalid");
+  assert.equal(closeConversationMessage(url, "a", "b"), "/cliente/painel/inbox?chatId=a&resumeQueue=1#thread");
+  assert.equal(closeConversationMessage(url, "a", "old"), null);
 });

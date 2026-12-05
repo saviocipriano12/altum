@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowUpRight, CircleHelp, CreditCard, RefreshCw } from "lucide-react";
-import { ClienteHelp, SUPPORT_EMAIL } from "@/app/cliente/components/cliente-help";
+import { ArrowUpRight, CreditCard, RefreshCw } from "lucide-react";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { canPaySubscriptionCharge, fiscalLabel, PAID_STATUSES, paymentLabel } from "@/lib/subscription-lifecycle";
 import styles from "./subscription.module.css";
 
@@ -157,7 +157,8 @@ export function SubscriptionOverview({
           </div> : null}
         </li>)}</ul> : <p className={styles.muted}>{!invoicesAvailable ? "Não foi possível consultar as notas agora."
           : fiscalStatus === "not_configured" ? "A emissão fiscal ainda não está ativa para esta assinatura." : "Nenhuma nota fiscal disponível."}</p>}
-        <a href={`mailto:${SUPPORT_EMAIL}?subject=Nota%20fiscal%20Cyprian`} className={styles.textButton}><CircleHelp size={16} aria-hidden="true" /> Ajuda com nota fiscal</a>
+        <ClienteHelp label="Ajuda com nota fiscal" subject="Nota fiscal da assinatura Cyprian"
+          guidance="Informe a empresa e qual nota você precisa consultar." />
       </section>
     </div> : null}
     {activity.length ? <section className={styles.panel} aria-labelledby="subscription-activity-title">

@@ -5,6 +5,7 @@ import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { Menu, Search } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { workspaceReturnHref } from "@/lib/client-workspaces";
 import {
   isRouteMatch,
   resolveActiveFamily,
@@ -14,7 +15,7 @@ type Props = { onOpenMenu: () => void };
 
 export function ClienteMobileTopbar({ onOpenMenu }: Props) {
   const pathname = usePathname() || "/cliente/painel";
-  const { hasCapability, hasModule } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
 
   if (pathname.startsWith("/cliente/painel/inbox")) return null;
 
@@ -47,9 +48,10 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
 
         <button
           type="button"
-          onClick={() => window.dispatchEvent(new Event("altum:cliente-command-open"))}
+          onClick={event => window.dispatchEvent(new CustomEvent("altum:cliente-command-open", { detail: event.currentTarget }))}
           className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[8px] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
-          aria-label="Buscar"
+          aria-label="Buscar na Cyprian"
+          aria-haspopup="dialog"
         >
           <Search className="h-4.5 w-4.5" />
         </button>
@@ -66,7 +68,7 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
             return (
               <Link
                 key={tab.href}
-                href={tab.href}
+                href={workspaceReturnHref(tab.href, tenant?.tenantId) || tab.href}
                 aria-current={active ? "page" : undefined}
                 className={`inline-flex min-h-[34px] items-center whitespace-nowrap rounded-[6px] px-2.5 text-xs transition ${
                   active

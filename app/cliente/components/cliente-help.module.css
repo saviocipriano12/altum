@@ -26,3 +26,6 @@
   .desktopIcon { display: none; }
   .mobileBack { display: flex; align-items: center; gap: .35rem; }
 }
+
+.body .topic { color: var(--cliente-text, #0f172a); font-weight: 600; }
+.shortcut { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.75rem; margin: 0 .65rem .2rem 0; color: var(--cliente-primary, #202020); font-size: .83rem; font-weight: 600; text-decoration: underline; text-underline-offset: .18em; }

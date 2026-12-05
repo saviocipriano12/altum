@@ -1,4 +1,5 @@
 import { normalizePostSaleDraftProof, samePostSaleDraftProof, type PostSaleDraftProof } from "./post-sale-draft-proof";
+import type { InboxMediaAttempt } from "./inbox-upload";
 
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type InboxDraft = {
@@ -17,6 +18,12 @@ export function inboxDraftKey(tenantId: string, userId: string, conversationId: 
 /** Local drafts never enqueue or resend a message automatically. */
 export class InboxDraftStore {
   private memory = new Map<string, InboxDraft>();
+  private listeners = new Set<(key: string, draft: InboxDraft, persisted: boolean) => void>();
+
+  subscribe(listener: (key: string, draft: InboxDraft, persisted: boolean) => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
   constructor(private storage: DraftStorage, private now = () => Date.now()) {}
 
   read(key: string): InboxDraft {
@@ -42,11 +49,13 @@ export class InboxDraftStore {
 
   private save(key: string, draft: InboxDraft) {
     this.memory.set(key, draft);
+    let persisted = true;
     try {
       if (!draft.text && !draft.attempt) this.storage.removeItem(key);
       else this.storage.setItem(key, JSON.stringify(draft));
-      return true;
-    } catch { return false; }
+    } catch { persisted = false; }
+    this.listeners.forEach((listener) => listener(key, draft, persisted));
+    return persisted;
   }
 
   setText(key: string, text: string, proof?: PostSaleDraftProof) {
@@ -93,4 +102,39 @@ export class InboxDraftStore {
     const persisted = this.save(key, { version: 1, text: "", updatedAt: this.now() });
     return { applied: true, moved: true, persisted };
   }
+}
+
+export type QueuedMedia = { id: string; file: File; previewUrl: string; caption?: string; recorded?: true; attempt?: InboxMediaAttempt };
+type MediaDraft = { files: QueuedMedia[]; transfer?: { sending: boolean; progress: number; error?: string } };
+
+export const emptyInboxMediaDraft: MediaDraft = { files: [] };
+
+export function createInboxMediaDraftStore() {
+  const drafts = new Map<string, MediaDraft>();
+  const listeners = new Set<() => void>();
+  const inFlight = new Map<string, symbol>();
+  return {
+    inFlight,
+    read: (key: string) => drafts.get(key) ?? emptyInboxMediaDraft,
+    hasFiles() {
+      for (const draft of drafts.values()) if (draft.files.length) return true;
+      return false;
+    },
+    write(key: string, draft: MediaDraft) {
+      if (draft.files.length || draft.transfer) drafts.set(key, draft);
+      else drafts.delete(key);
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    clear() {
+      for (const { files } of drafts.values()) {
+        for (const file of files) if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
+      }
+      drafts.clear();
+      inFlight.clear();
+    },
+  };
 }

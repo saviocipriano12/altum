@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
-import { workspaceChooserHref } from "@/lib/client-workspaces";
+import { workspaceChooserHref, workspaceReturnHref } from "@/lib/client-workspaces";
 import { canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
 import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -63,6 +63,15 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
   const canManageSettings = hasCapability("manage_settings");
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Operação";
   const operatorName = profile?.name || tenant?.userName || "Operador";
+
+  function openSearch(trigger: HTMLButtonElement) {
+    onClose();
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new CustomEvent("altum:cliente-command-open", {
+        detail: isDesktop ? trigger : document.activeElement,
+      }));
+    });
+  }
 
   useEffect(() => {
     if (!isOpen || isDesktop) return;
@@ -189,7 +198,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
           }`}
         >
           <Link
-            href="/cliente/painel"
+            href={workspaceReturnHref("/cliente/painel", tenant?.tenantId) || "/cliente/painel"}
             onClick={onClose}
             className={`flex min-w-0 items-center gap-2.5 rounded-[7px] py-1 transition hover:opacity-90 ${
               compactMode ? "justify-center" : ""
@@ -252,12 +261,10 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  onClose();
-                  window.dispatchEvent(new Event("altum:cliente-command-open"));
-                }}
+                onClick={event => openSearch(event.currentTarget)}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-text-soft)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)]"
                 aria-label="Abrir busca rápida"
+                aria-haspopup="dialog"
                 title="Buscar (⌘K)"
               >
                 <Search className="h-3.5 w-3.5" />
@@ -266,10 +273,8 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
           ) : (
             <button
               type="button"
-              onClick={() => {
-                onClose();
-                window.dispatchEvent(new Event("altum:cliente-command-open"));
-              }}
+              onClick={event => openSearch(event.currentTarget)}
+              aria-haspopup="dialog"
               className="flex h-8 w-full items-center justify-between gap-2 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12.5px] text-[var(--cliente-text-soft)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-text)]"
             >
               <span className="flex items-center gap-2 truncate">
@@ -308,7 +313,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                   return (
                     <Link
                       key={item.id}
-                      href={item.href}
+                      href={workspaceReturnHref(item.href, tenant?.tenantId) || item.href}
                       prefetch
                       onClick={onClose}
                       aria-current={active ? "page" : undefined}
@@ -416,7 +421,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
               </div>
 
               <div className="py-1 space-y-0.5">
-                <Link href="/cliente/painel/conta"
+                <Link href={workspaceReturnHref("/cliente/painel/conta", tenant?.tenantId) || "/cliente/painel/conta"}
                   onClick={() => { setAccountOpen(false); onClose(); }}
                   className="flex min-h-11 items-center gap-2 rounded-lg px-2.5 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]">
                   <UserRound size={16} aria-hidden="true" /> Perfil e preferências

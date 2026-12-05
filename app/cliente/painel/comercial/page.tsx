@@ -278,6 +278,7 @@ export default function ClienteComercialPage() {
 function CommercialWorkspace() {
   const searchParams = useSearchParams();
   const leadFromQuery = commercialRecordId(searchParams.get("leadId")) || "";
+  const recordFromQuery = commercialRecordId(searchParams.get("recordId"));
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const tenantId = tenant?.tenantId;
   const canOperate = hasCapability("manage_commercial");
@@ -292,9 +293,12 @@ function CommercialWorkspace() {
   const [finance, setFinance] = useState<FinanceItem[]>([]);
   const [chargeActions, setChargeActions] = useState<CommercialChargeAction[]>([]);
   const activeTab = shouldOpenProposal ? "proposals" : commercialSalesTab(searchParams.get("tab"));
+  const routeHasRecord = Boolean(recordFromQuery && !shouldOpenProposal && (activeTab === "proposals" ? budgets : finance)
+    .some(item => item.id === recordFromQuery && (!leadFromQuery || item.leadId === leadFromQuery)));
   const [drawerMode, setDrawerMode] = useState<DrawerMode>(shouldOpenProposal ? "proposal" : "none");
   const [recordSelection, setSelectedRecord] = useState<SelectedRecord | null>(null);
   const selectedRecord = recordSelection?.kind === activeTab ? recordSelection : null;
+  const openedSearchResult = useRef("");
   const activeWorkspace = useRef(true);
   const [wide, setWide] = useState(false);
   const [review, setReview] = useState<CommercialReview | null>(null);
@@ -398,6 +402,22 @@ function CommercialWorkspace() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!recordFromQuery || shouldOpenProposal) {
+      openedSearchResult.current = "";
+      return;
+    }
+    const key = JSON.stringify([activeTab, recordFromQuery]);
+    if (openedSearchResult.current === key) return;
+    if (!routeHasRecord) {
+      setSelectedRecord(null);
+      return;
+    }
+    openedSearchResult.current = key;
+    detailTrigger.current = null;
+    setSelectedRecord({ kind: activeTab, id: recordFromQuery });
+  }, [activeTab, recordFromQuery, routeHasRecord, shouldOpenProposal]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1280px)");
@@ -800,12 +820,25 @@ function CommercialWorkspace() {
 
   function selectRecord(kind: ActiveTab, id: string, trigger?: HTMLButtonElement) {
     if (trigger) detailTrigger.current = trigger;
+    clearSearchRecord();
     setSelectedRecord({ kind, id });
   }
 
+  function clearSearchRecord() {
+    const current = new URL(window.location.href);
+    if (!recordFromQuery || current.searchParams.get("recordId") !== recordFromQuery) return;
+    current.searchParams.delete("recordId");
+    window.history.replaceState(null, "", current);
+  }
+
   function closeRecord() {
+    const id = selectedRecord?.id;
+    clearSearchRecord();
     setSelectedRecord(null);
-    window.requestAnimationFrame(() => detailTrigger.current?.focus());
+    window.requestAnimationFrame(() => {
+      const trigger = detailTrigger.current || (id ? document.querySelector<HTMLButtonElement>(`[data-sale-record="${CSS.escape(id)}"]`) : null);
+      trigger?.focus();
+    });
   }
 
   function setActiveTab(tab: ActiveTab, addHistory = false) {
@@ -814,8 +847,10 @@ function CommercialWorkspace() {
     if ((commercialRecordId(current.searchParams.get("leadId")) || "") !== leadFromQuery) return;
     const selectedTenant = current.searchParams.get("tenantId");
     if (selectedTenant && selectedTenant !== tenantId) return;
+    const previous = current.pathname + current.search + current.hash;
+    current.searchParams.delete("recordId");
     const href = commercialSalesTabHref(current, tab);
-    if (!href || href === current.pathname + current.search + current.hash) return;
+    if (!href || href === previous) return;
     if (addHistory) window.history.pushState(null, "", href);
     else window.history.replaceState(null, "", href);
   }
@@ -1019,6 +1054,8 @@ function CommercialWorkspace() {
 
       {catalogBackHref && drawerMode !== "proposal" ? <CrmLinkButton href={catalogBackHref}>Voltar à ficha da oferta</CrmLinkButton> : null}
       {failedSources.length ? <div role="status"><CrmNotice tone="red">Falha ao carregar: {failedSources.join(", ")}. <button type="button" className="underline" onClick={() => void load()}>Tentar novamente</button></CrmNotice></div> : null}
+      {recordFromQuery && !shouldOpenProposal && !routeHasRecord && !loading && !failedSources.includes(activeTab === "proposals" ? "propostas" : "lançamentos") ?
+        <div role="status"><CrmNotice>O registro da busca não apareceu nesta consulta. Confira as opções disponíveis na lista.</CrmNotice></div> : null}
       {error ? <div role="alert"><CrmNotice tone="red">{error}</CrmNotice></div> : null}
       {notice ? <div role="status"><CrmNotice tone="green">{notice}</CrmNotice></div> : null}
 
@@ -1088,6 +1125,7 @@ function CommercialWorkspace() {
           </div>
           {rows.length ? <div>
             {rows.map(row => <button key={row.id} type="button" className={styles.row}
+              data-sale-record={row.id}
               aria-current={selectedRecord?.kind === activeTab && selectedRecord.id === row.id ? "true" : undefined}
               onClick={event => selectRecord(activeTab, row.id, event.currentTarget)}>
               <span className={styles.recordName}><strong>{row.name}</strong>{row.caption ? <small>{row.caption}</small> : null}</span>

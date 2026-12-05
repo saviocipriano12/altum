@@ -72,7 +72,7 @@ export function AgendaCalendar({
             items={[
               { value: "day", label: "Dia" },
               { value: "week", label: "Semana" },
-              { value: "list", label: "Lista completa" },
+              { value: "list", label: "Lista" },
             ]}
           />
         </fieldset>

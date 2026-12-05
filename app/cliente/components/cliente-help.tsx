@@ -1,29 +1,76 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import Link from "next/link";
+import { createContext, useContext, useId, useRef, useState } from "react";
+import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
 import { ArrowLeft, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, X } from "lucide-react";
 import styles from "./cliente-help.module.css";
 
 const supportMessage = "Olá, preciso de ajuda com a plataforma Cyprian.";
 const supportPhone = "+55 31 97254-5430";
-export const SUPPORT_EMAIL = "suporte.altum@gmail.com";
+const SUPPORT_EMAIL = "suporte.altum@gmail.com";
+type HelpWorkspace = {
+  tenantId: string; pathname: string; companyChannels: boolean; personalWhatsApp: boolean; billing: boolean;
+};
+
+export const ClienteHelpWorkspace = createContext<HelpWorkspace | null>(null);
+
+function helpDestination(workspace: HelpWorkspace | null, path: string, query?: string) {
+  if (!workspace || !query && workspace.pathname === path) return null;
+  const params = new URLSearchParams(query);
+  params.set("tenantId", workspace.tenantId);
+  return path + "?" + params;
+}
+
+function HelpShortcut({ href, children }: { href: string | null; children: string }) {
+  return href && <Link href={href} target="_blank" rel="noopener noreferrer" prefetch={false}
+    className={styles.shortcut} aria-label={children + " em outra aba"}>
+    {children} <ArrowUpRight size={15} aria-hidden="true" />
+  </Link>;
+}
 
 export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidance }: {
   compact?: boolean; label?: string; subject?: string; guidance?: string;
 }) {
+  const workspace = useContext(ClienteHelpWorkspace);
   const dialog = useRef<HTMLDialogElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
+  const phone = useRef<HTMLSpanElement>(null);
+  const email = useRef<HTMLAnchorElement>(null);
+  const copySequence = useRef(0);
   const titleId = useId();
+  const [open, setOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
-  const message = subject ? `Olá, preciso de ajuda com este assunto. ${subject}.` : supportMessage;
-  const whatsappUrl = `https://wa.me/5531972545430?text=${encodeURIComponent(message)}`;
+  const path = workspace?.pathname || "";
+  const topic = subject || (path.startsWith("/cliente/painel/inbox") ? "Conversas"
+    : path.endsWith("/canais") || path.endsWith("/meu-whatsapp") ? "Conexão de canais"
+    : path.endsWith("/faturamento") || path.endsWith("/assinatura") ? "Plano e faturamento"
+    : path.endsWith("/conta") ? "Minha conta" : "");
+  const message = topic ? `${supportMessage}\n${topic}.` : supportMessage;
+  const whatsappUrl = `https://wa.me/${supportPhone.replace(/\D/g, "")}?text=${encodeURIComponent(message)}`;
+  const emailUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(topic || "Ajuda com a Cyprian")}&body=${encodeURIComponent(message)}`;
+  const accountHref = helpDestination(workspace, "/cliente/painel/conta", "secao=acesso");
+  const channelsHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/canais`);
+  const personalHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/meu-whatsapp`);
+  const billingHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/faturamento`);
 
-  async function copy(value: string, field: string) {
+  async function copy(value: string, field: string, fallback: HTMLElement | null) {
+    const attempt = ++copySequence.current;
     try {
       await navigator.clipboard.writeText(value);
-      setCopyStatus(`${field} copiado.`);
+      if (attempt === copySequence.current) setCopyStatus(`${field} copiado.`);
     } catch {
-      setCopyStatus("Não foi possível copiar automaticamente. Selecione o contato para copiá-lo.");
+      if (attempt !== copySequence.current) return;
+      const selection = window.getSelection();
+      if (fallback && selection) {
+        const range = document.createRange();
+        range.selectNodeContents(fallback);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        setCopyStatus("Contato selecionado. Use o comando Copiar do seu dispositivo.");
+      } else {
+        setCopyStatus("Selecione o contato para copiar.");
+      }
     }
   }
 
@@ -35,7 +82,12 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
         aria-haspopup="dialog"
         aria-label={label}
         title={label}
-        onClick={() => { setCopyStatus(""); if (!dialog.current?.open) dialog.current?.showModal(); }}
+        onClick={() => {
+          if (dialog.current?.open) return;
+          setCopyStatus("");
+          dialog.current?.showModal();
+          setOpen(true);
+        }}
         className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-lg text-sm font-medium text-[var(--cliente-text-muted,#334155)] hover:bg-[var(--cliente-surface-hover,#f1f5f9)] ${compact ? "min-w-11" : "px-3"}`}
       >
         <CircleHelp size={18} aria-hidden="true" />
@@ -44,7 +96,11 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
       <dialog
         ref={dialog}
         aria-labelledby={titleId}
-        onClose={() => launcher.current?.focus()}
+        onClose={() => {
+          copySequence.current += 1;
+          setOpen(false);
+          launcher.current?.focus({ preventScroll: true });
+        }}
         className={styles.dialog}
       >
         <header className={styles.header}>
@@ -54,42 +110,51 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
             <span className={styles.mobileBack}><ArrowLeft size={17} aria-hidden="true" /> Voltar</span>
           </button>
         </header>
-        <div className={styles.body}>
+        {open && <div className={styles.body}>
           <section className={styles.contacts} aria-labelledby={`${titleId}-support`}>
             <h3 id={`${titleId}-support`}>Falar com suporte</h3>
+            {topic && <p className={styles.topic}>{topic}</p>}
             {guidance ? <p>{guidance}</p> : null}
             <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" className={styles.whatsapp}>
               <MessageCircle size={18} aria-hidden="true" /> Abrir WhatsApp <ArrowUpRight size={15} aria-hidden="true" />
             </a>
-            <p>O WhatsApp abrirá em outra aba. Envie a mensagem por lá para iniciar o atendimento.</p>
+            <p>Envie a mensagem no WhatsApp para iniciar o atendimento.</p>
             <div className={styles.contact}>
-              <span>{supportPhone}</span><button type="button" onClick={() => void copy(supportPhone, "Número")} aria-label="Copiar número do suporte">
+              <span ref={phone}>{supportPhone}</span><button type="button" onClick={() => void copy(supportPhone, "Número", phone.current)} aria-label="Copiar número do suporte">
                 <Copy size={16} aria-hidden="true" /> Copiar
               </button>
             </div>
             <div className={styles.contact}>
-              <a href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject || "Ajuda com a Cyprian")}`}>
+              <a ref={email} href={emailUrl}>
                 <Mail size={16} aria-hidden="true" /> {SUPPORT_EMAIL}
               </a>
-              <button type="button" onClick={() => void copy(SUPPORT_EMAIL, "E-mail")} aria-label="Copiar e-mail do suporte">
+              <button type="button" onClick={() => void copy(SUPPORT_EMAIL, "E-mail", email.current)} aria-label="Copiar e-mail do suporte">
                 <Copy size={16} aria-hidden="true" /> Copiar
               </button>
             </div>
-            <p role="status" hidden={!copyStatus}>{copyStatus}</p>
+            <p role="status" className={copyStatus ? undefined : "sr-only"}>{copyStatus}</p>
           </section>
           <section className={styles.guides} aria-labelledby={`${titleId}-guides`}>
             <h3 id={`${titleId}-guides`}>Dúvidas rápidas</h3>
             <details><summary>Onde mudo meus dados de acesso?</summary>
-              <p>Abra Minha conta e entre em Acesso. Para trocar o e-mail, confirme o link recebido no novo endereço.</p>
+              <p>Em Minha conta, abra Acesso para trocar a senha ou o e-mail. A troca de e-mail pede confirmação no novo endereço.</p>
+              <HelpShortcut href={accountHref}>Abrir Acesso</HelpShortcut>
             </details>
             <details><summary>Como conecto um canal?</summary>
-              <p>Em Configurações, abra Canais de atendimento e escolha o canal. A tela indica se falta conexão ou permissão.</p>
+              <p>{workspace && !workspace.companyChannels && !workspace.personalWhatsApp
+                ? "Peça a quem administra a empresa para revisar a conexão ou liberar seu acesso."
+                : "A tela do canal mostra o que falta para concluir a conexão."}</p>
+              {workspace?.companyChannels && <HelpShortcut href={channelsHref}>Abrir Canais da empresa</HelpShortcut>}
+              {workspace?.personalWhatsApp && <HelpShortcut href={personalHref}>Abrir Meu WhatsApp</HelpShortcut>}
             </details>
             <details><summary>Onde vejo as cobranças da Cyprian?</summary>
-              <p>Abra Plano e faturamento em Configurações. Se o item estiver indisponível no seu menu, fale com quem administra a assinatura na sua empresa.</p>
+              <p>{workspace && !workspace.billing
+                ? "Peça a quem administra a assinatura para consultar as cobranças e a forma de pagamento."
+                : "Em Plano e faturamento, consulte as cobranças e a seção Forma de pagamento."}</p>
+              {workspace?.billing && <HelpShortcut href={billingHref}>Abrir Plano e faturamento</HelpShortcut>}
             </details>
           </section>
-        </div>
+        </div>}
       </dialog>
     </>
   );
