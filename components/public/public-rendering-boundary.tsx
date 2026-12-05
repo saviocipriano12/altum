@@ -9,7 +9,6 @@ const AuthProvider = lazy(() =>
 );
 
 // Marketing pages must render on the server without waiting for Firebase.
-// Every other route keeps the existing authentication provider and loading flow.
 const publicRoots = new Set([
   "agencia",
   "automacao-com-ia",
@@ -47,10 +46,11 @@ const publicRoots = new Set([
 
 export function PublicRenderingBoundary({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const isPublic = pathname === "/" || publicRoots.has(pathname.split("/")[1]);
-  return isPublic ? (
-    children
-  ) : (
+  const root = pathname.split("/")[1];
+  // The client portal checks access through its own workspace guard.
+  if (root === "cliente" || pathname === "/" || publicRoots.has(root)) return children;
+
+  return (
     <Suspense fallback={null}>
       <AuthProvider>{children}</AuthProvider>
     </Suspense>
