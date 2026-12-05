@@ -1,12 +1,12 @@
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhone } from "@/app/lib/server/phone";
 import type { ChatDispatchActor } from "@/lib/server/chat-dispatch";
 import type { WhatsAppTemplateHeaderMedia } from "@/app/lib/server/whatsapp-channel";
-import { evaluateWhatsAppBulkCompliance, hasWhatsAppOptOut, readTimestampMs } from "@/lib/server/whatsapp-compliance";
+import { evaluateWhatsAppBulkCompliance, readTimestampMs } from "@/lib/server/whatsapp-compliance";
 import { buildOutboundJobSchedule } from "@/lib/server/outbound-scheduling";
 import { matchesGrowthSegmentCondition, normalizeGrowthSegmentConditions, type GrowthSegmentCondition } from "@/lib/server/growth/segment-engine";
-import { admitCampaignRun, campaignBatchMatchesPlan, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
+import { admitCampaignRun, campaignBatchMatchesPlan, CampaignReviewChangedError, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
 import { deliverCampaignRecipient } from "@/lib/server/campaign-recipient-delivery";
 import { campaignDeliveryId, CampaignRecipientBlockedError, CampaignRecipientPendingError, type CampaignPayload } from "@/lib/server/campaign-recipient-contract";
 import { createChatOutboundFingerprint } from "@/lib/server/chat-outbound-idempotency";
@@ -676,59 +676,10 @@ async function loadGrowthSegmentForCampaign(tenantId: string, segmentId?: string
   return { match: match as "all" | "any", conditions: normalizeGrowthSegmentConditions(definition.conditions) };
 }
 
-function summarizeAudience(input: {
-  totalLeads: number;
-  matchedFilters: number;
-  maxRecipients: number;
-  selected: OutboundLeadRow[];
-}) {
-  let estimatedSend = 0;
-  let blockedByConsent = 0;
-  let blockedByFrequency = 0;
-  let missingPhone = 0;
-
-  for (const lead of input.selected) {
-    const compliance = evaluateWhatsAppBulkCompliance(lead.data);
-    if (!compliance.allowed && compliance.code === "opt_out") {
-      blockedByConsent += 1;
-      continue;
-    }
-
-    const phone = normalizePhone(clean(lead.data.telefone, 40));
-    if (!phone) {
-      missingPhone += 1;
-      continue;
-    }
-
-    if (!compliance.allowed) {
-      blockedByFrequency += 1;
-      continue;
-    }
-
-    estimatedSend += 1;
-  }
-
-  const summary: OutboundAudienceSummary = {
-    totalLeads: input.totalLeads,
-    matchedFilters: input.matchedFilters,
-    selectedByLimit: input.selected.length,
-    maxRecipients: input.maxRecipients,
-    estimatedSend,
-    blockedByConsent,
-    blockedByFrequency,
-    missingPhone,
-    truncatedByLimit: input.matchedFilters > input.selected.length,
-  };
-
-  return summary;
-}
-
-export async function previewOutboundCampaign(input: { tenantId: string; campaignId: string }) {
-  const { campaign } = await loadCampaignContext(input);
-
+async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVersion: Timestamp) {
   const [leads, growthSegment] = await Promise.all([
-    loadOutboundAudienceLeads(input.tenantId),
-    loadGrowthSegmentForCampaign(input.tenantId, campaign.filters.growthSegmentId),
+    loadOutboundAudienceLeads(campaign.tenantId),
+    loadGrowthSegmentForCampaign(campaign.tenantId, campaign.filters.growthSegmentId),
   ]);
   const audience = buildAudienceSelection({
     leads,
@@ -736,28 +687,68 @@ export async function previewOutboundCampaign(input: { tenantId: string; campaig
     maxRecipients: campaign.maxRecipients,
     growthSegment,
   });
-  const summary = summarizeAudience({
+  const nowMs = Date.now();
+  const selected = audience.selected.map(item => ({
+    ...item,
+    phone: normalizePhone(clean(item.data.telefone, 40)),
+    compliance: evaluateWhatsAppBulkCompliance(item.data, { nowMs }),
+  }));
+  const eligiblePhones = new Map<string, string>();
+  let blockedByConsent = 0;
+  let blockedByFrequency = 0;
+  let missingPhone = 0;
+
+  for (const { id, phone, compliance } of selected) {
+    if (compliance.code === "opt_out") blockedByConsent += 1;
+    else if (!phone) missingPhone += 1;
+    else if (!compliance.allowed) blockedByFrequency += 1;
+    else eligiblePhones.set(id, phone);
+  }
+
+  const summary: OutboundAudienceSummary = {
     totalLeads: leads.length,
     matchedFilters: audience.filtered.length,
+    selectedByLimit: selected.length,
     maxRecipients: campaign.maxRecipients,
-    selected: audience.selected,
-  });
+    estimatedSend: eligiblePhones.size,
+    blockedByConsent,
+    blockedByFrequency,
+    missingPhone,
+    truncatedByLimit: audience.filtered.length > selected.length,
+  };
 
-  const sample = audience.selected.slice(0, 12).map((item) => ({
+  const reviewToken = createChatOutboundFingerprint([
+    "campaign-audience-review-v1", campaign.tenantId, campaign.id,
+    campaignVersion.seconds, campaignVersion.nanoseconds, summary.matchedFilters,
+    selected.map(({ id, phone, compliance }) => [id, phone, compliance.code]),
+  ]);
+  return { selected, eligiblePhones, summary, reviewToken };
+}
+
+export async function previewOutboundCampaign(input: { tenantId: string; campaignId: string }) {
+  const { campaign, campaignVersion } = await loadCampaignContext(input);
+  const { selected, summary, reviewToken } = await loadCampaignAudience(campaign, campaignVersion);
+
+  const sample = selected.slice(0, 12).map((item) => ({
     leadId: item.id,
     nome: clean(item.data.nome, 160) || "Lead",
-    telefone: normalizePhone(clean(item.data.telefone, 40)),
+    telefone: item.phone,
     stage: clean(item.data.pipelineStage, 80) || clean(item.data.stage, 80),
     origem: readLeadSource(item.data),
-    blockedByConsent: hasWhatsAppOptOut(item.data),
-    blockedByFrequency: evaluateWhatsAppBulkCompliance(item.data).code === "frequency_cap",
+    blockedByConsent: item.compliance.code === "opt_out",
+    blockedByFrequency: item.compliance.code === "frequency_cap",
   }));
 
   return {
     campaign,
     summary,
     sample,
+    reviewToken,
   };
+}
+
+function recipientPhoneFingerprint(tenantId: string, leadId: string, phone: string) {
+  return createChatOutboundFingerprint(["campaign-reviewed-phone-v1", tenantId, leadId, phone]);
 }
 
 export async function dispatchOutboundCampaign(input: {
@@ -784,8 +775,9 @@ export async function dispatchOutboundCampaign(input: {
     throw new Error("A campanha precisa de uma mensagem para ser enviada.");
   }
 
-  const allowed = new Set(plan.jobs.flatMap(job => job.leadIds));
-  if (input.leadIds.some(id => typeof id !== "string" || !allowed.has(id)) || new Set(input.leadIds).size !== input.leadIds.length) throw new Error("Lote contem destinatarios fora do manifesto aceito.");
+  const reviewedPhones = new Map(plan.jobs.flatMap(job => job.leadIds)
+    .map((id, index) => [id, plan.recipientPhoneFingerprints?.[index]] as const));
+  if (input.leadIds.some(id => typeof id !== "string" || !reviewedPhones.has(id)) || new Set(input.leadIds).size !== input.leadIds.length) throw new Error("Lote contem destinatarios fora do manifesto aceito.");
   const snapshots = await Promise.all(input.leadIds.map(id => adminDb.collection("leads").doc(id).get()));
   const matchedLeads = snapshots.map(doc => ({ id: doc.id, data: doc.data()?.tenantId === input.tenantId ? doc.data()! : null }));
 
@@ -802,6 +794,10 @@ export async function dispatchOutboundCampaign(input: {
       if (!item.data) throw new CampaignRecipientBlockedError("Contato removido ou fora da empresa.", "recipient_unavailable");
       const phone = normalizePhone(clean(item.data.telefone, 40));
       if (!phone) throw new CampaignRecipientBlockedError("Contato sem telefone valido.", "recipient_unavailable");
+      const reviewedPhone = reviewedPhones.get(item.id);
+      if (reviewedPhone && reviewedPhone !== recipientPhoneFingerprint(input.tenantId, item.id, phone)) {
+        throw new CampaignRecipientBlockedError("O telefone do contato mudou após a revisão.", "recipient_unavailable");
+      }
       const renderedBodyParams = interpolateBodyParams(campaign.bodyParams, item.data);
       const renderedMessage =
         campaign.deliveryMode === "template"
@@ -878,8 +874,12 @@ async function planOutboundCampaign(input: {
   tenantId: string;
   campaignId: string;
   scheduledAt?: Date | null;
+  reviewToken?: string | null;
 }) {
+  if (!input.reviewToken) throw new CampaignReviewChangedError("Rode a simulação e revise os destinatários antes de confirmar.");
   const { campaign, campaignVersion } = await loadCampaignContext(input);
+  const { summary, eligiblePhones, reviewToken } = await loadCampaignAudience(campaign, campaignVersion);
+  if (reviewToken !== input.reviewToken) throw new CampaignReviewChangedError();
   if (!campaign.channelId) throw new Error("Escolha o numero remetente antes de agendar.");
   if (campaign.deliveryMode === "template" && !campaign.templateName.trim()) {
     throw new Error("Escolha um template Meta aprovado.");
@@ -888,21 +888,7 @@ async function planOutboundCampaign(input: {
     throw new Error("Escreva a mensagem do disparo.");
   }
 
-  const [leads, growthSegment] = await Promise.all([
-    loadOutboundAudienceLeads(input.tenantId),
-    loadGrowthSegmentForCampaign(input.tenantId, campaign.filters.growthSegmentId),
-  ]);
-  const audience = buildAudienceSelection({
-    leads,
-    filters: campaign.filters,
-    maxRecipients: campaign.maxRecipients,
-    growthSegment,
-  });
-  const eligible = audience.selected.filter((item) => {
-    const compliance = evaluateWhatsAppBulkCompliance(item.data);
-    return compliance.allowed && Boolean(normalizePhone(clean(item.data.telefone, 40)));
-  });
-  if (!eligible.length) throw new Error("Nenhum contato apto para receber este disparo.");
+  if (!eligiblePhones.size) throw new Error("Nenhum contato apto para receber este disparo.");
 
   const baseDate =
     input.scheduledAt ||
@@ -910,7 +896,7 @@ async function planOutboundCampaign(input: {
     new Date();
   const safeBaseDate = Number.isNaN(baseDate.getTime()) ? new Date() : baseDate;
   const jobs = buildOutboundJobSchedule({
-    leadIds: eligible.map((item) => item.id),
+    leadIds: Array.from(eligiblePhones.keys()),
     sendRatePerMinute: campaign.sendRatePerMinute,
     startsAt: safeBaseDate,
   });
@@ -918,15 +904,17 @@ async function planOutboundCampaign(input: {
   return {
     campaign,
     campaignVersion,
-    queued: eligible.length,
+    queued: eligiblePhones.size,
     jobs: jobs.map(job => ({ leadIds: job.leadIds, dueAt: job.dueAt.toISOString() })),
+    recipientPhoneFingerprints: jobs.flatMap(job => job.leadIds.map(id =>
+      recipientPhoneFingerprint(input.tenantId, id, eligiblePhones.get(id)!))),
     scheduledAt: safeBaseDate.toISOString(),
     summary: {
       sent: 0,
-      skipped: audience.selected.length - eligible.length,
+      skipped: summary.selectedByLimit - eligiblePhones.size,
       failed: 0,
-      totalMatched: audience.filtered.length,
-      selectedByLimit: audience.selected.length,
+      totalMatched: summary.matchedFilters,
+      selectedByLimit: summary.selectedByLimit,
     },
   };
 }
@@ -934,6 +922,7 @@ async function planOutboundCampaign(input: {
 export async function enqueueOutboundCampaign(input: {
   tenantId: string; campaignId: string; actor: ChatDispatchActor;
   scheduledAt?: Date | null; clientRequestId?: string | null;
+  reviewToken?: string | null;
 }) {
   return admitCampaignRun({ ...input, plan: () => planOutboundCampaign(input) });
 }

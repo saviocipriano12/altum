@@ -7,7 +7,17 @@ export type CampaignRunPlan = {
   campaign: OutboundCampaignRecord; campaignVersion: Timestamp; queued: number;
   scheduledAt: string; summary: { sent: number; skipped: number; failed: number; totalMatched: number; selectedByLimit: number };
   jobs: Array<{ leadIds: string[]; dueAt: string }>;
+  // Older accepted runs predate number verification. New plans align one fingerprint per lead in job order.
+  recipientPhoneFingerprints?: string[];
 };
+export class CampaignReviewChangedError extends Error {
+  readonly code = "CAMPAIGN_REVIEW_CHANGED";
+
+  constructor(message = "A campanha ou o público mudou. Rode a simulação novamente e revise os destinatários antes de confirmar.") {
+    super(message);
+    this.name = "CampaignReviewChangedError";
+  }
+}
 const hash = (value: unknown) => createChatOutboundFingerprint([value]);
 function validPlan(plan: CampaignRunPlan) {
   if (!plan || !Array.isArray(plan.jobs) || !plan.jobs.length || plan.jobs.length > 500 || !Number.isInteger(plan.queued) || plan.queued < 1 || plan.queued > 500) return false;
@@ -18,6 +28,9 @@ function validPlan(plan: CampaignRunPlan) {
       typeof job.dueAt !== "string" || Number.isNaN(new Date(job.dueAt).getTime())) return false;
     leads.push(...job.leadIds);
   }
+  const phones = plan.recipientPhoneFingerprints;
+  if (phones !== undefined && (!Array.isArray(phones) || phones.length !== leads.length ||
+    phones.some(phone => typeof phone !== "string" || !/^[a-f0-9]{64}$/.test(phone)))) return false;
   return leads.length === plan.queued && new Set(leads).size === plan.queued && !Number.isNaN(new Date(plan.scheduledAt).getTime());
 }
 async function settleChunk(operations: Promise<unknown>[]) {
@@ -69,7 +82,7 @@ export async function admitCampaignRun(input: {
         }
         if (activeRunId === runId) throw new Error("Execucao vinculada foi removida. Nao sera recriada automaticamente.");
       }
-      if (!campaign.updateTime?.isEqual(proposed.campaignVersion)) throw new Error("A campanha mudou durante a preparacao. Atualize antes de tentar novamente.");
+      if (!campaign.updateTime?.isEqual(proposed.campaignVersion)) throw new CampaignReviewChangedError();
       const scheduled = new Date(proposed.scheduledAt), status = scheduled.getTime() > Date.now() + 15_000 ? "scheduled" : "queued";
       tx.create(runRef, { tenantId: input.tenantId, campaignId: input.campaignId, campaignName: proposed.campaign.name,
         channel: "whatsapp", status, scheduledAt: scheduled, totalJobs: proposed.jobs.length, completedJobs: 0,

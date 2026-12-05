@@ -4,8 +4,9 @@ import { readFile } from "node:fs/promises";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
-const { admitCampaignRun } = await import("../lib/server/campaign-run-admission.ts");
-const { normalizeOutboundCampaign, enqueueOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
+const { admitCampaignRun, CampaignReviewChangedError } = await import("../lib/server/campaign-run-admission.ts");
+const { normalizeOutboundCampaign, enqueueOutboundCampaign, previewOutboundCampaign, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
+const { campaignDeliveryId } = await import("../lib/server/campaign-recipient-contract.ts");
 const tenantId = `qa_campaign_admission_${Date.now()}`;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
@@ -122,8 +123,65 @@ test("public enqueue uses the durable planner and a retry never needs a second a
   const { input, ref } = await fixture("integration", 1);
   await ref.update({ maxRecipients: 1 });
   await adminDb.collection("leads").doc(`${input.campaignId}_lead`).set({ tenantId, telefone: "5511000000080", nome: "QA", createdAt: new Date() });
-  const first = await enqueueOutboundCampaign(input); const second = await enqueueOutboundCampaign(input);
+  const { reviewToken } = await previewOutboundCampaign(input);
+  const first = await enqueueOutboundCampaign({ ...input, reviewToken });
+  await ref.update({ messageTemplate: "Outra versão" });
+  const second = await enqueueOutboundCampaign(input);
   assert.equal(second.runId, first.runId); assert.equal(second.replayed, true);
+});
+
+test("review protects recipients outside the preview sample and changes to the campaign", async () => {
+  const { input, ref } = await fixture("review-full-audience", 14);
+  await ref.update({ filters: { stageIds: ["review-full-audience"] } });
+  const recipients = Array.from({ length: 14 }, (_, index) => adminDb.collection("leads").doc(`${input.campaignId}-${String(index).padStart(2, "0")}`));
+  await Promise.all(recipients.map((lead, index) => lead.set({
+    tenantId, telefone: `55110000001${String(index).padStart(2, "0")}`, pipelineStage: "review-full-audience",
+  })));
+
+  await assert.rejects(enqueueOutboundCampaign(input), CampaignReviewChangedError);
+  const reviewed = await previewOutboundCampaign(input);
+  assert.equal(reviewed.sample.length, 12);
+  const outsideSample = recipients.find(lead => !reviewed.sample.some(item => item.leadId === lead.id));
+  assert.ok(outsideSample);
+  await outsideSample.update({ telefone: "5511000000199" });
+
+  const updated = await previewOutboundCampaign(input);
+  assert.deepEqual(updated.sample, reviewed.sample);
+  assert.deepEqual(updated.summary, reviewed.summary);
+  assert.notEqual(updated.reviewToken, reviewed.reviewToken);
+  await assert.rejects(enqueueOutboundCampaign({ ...input, reviewToken: reviewed.reviewToken }), CampaignReviewChangedError);
+  await ref.update({ messageTemplate: "Outra mensagem" });
+  await assert.rejects(enqueueOutboundCampaign({ ...input, reviewToken: updated.reviewToken }), CampaignReviewChangedError);
+
+  const runs = await adminDb.collection("outbound_campaign_runs").where("campaignId", "==", input.campaignId).get();
+  const jobs = await adminDb.collection("outbound_campaign_jobs").where("campaignId", "==", input.campaignId).get();
+  assert.equal(runs.size, 0);
+  assert.equal(jobs.size, 0);
+  const latest = await previewOutboundCampaign(input);
+  const confirmed = await enqueueOutboundCampaign({ ...input, reviewToken: latest.reviewToken });
+  assert.equal(confirmed.queued, 14);
+});
+
+test("a scheduled recipient whose number changes is skipped before a delivery is created", async () => {
+  const { input, ref } = await fixture("review-phone-changed", 1);
+  const lead = adminDb.collection("leads").doc(`${input.campaignId}_lead`);
+  await ref.update({ filters: { stageIds: ["review-phone-changed"] } });
+  await lead.set({ tenantId, telefone: "+55 (11) 00000-0180", pipelineStage: "review-phone-changed" });
+  const reviewed = await previewOutboundCampaign(input);
+  await lead.update({ telefone: "5511000000180" });
+  const confirmed = await enqueueOutboundCampaign({ ...input, reviewToken: reviewed.reviewToken });
+  const jobs = await jobsFor(confirmed.runId);
+  const batch = jobs.docs[0];
+  assert.deepEqual(batch.data().leadIds, [lead.id]);
+  await lead.update({ telefone: "5511000000190" });
+
+  const result = await dispatchOutboundCampaign({ ...input, runId: confirmed.runId, leadIds: [lead.id], batchJobId: batch.id });
+  assert.equal(result.summary.skipped, 1);
+  assert.equal(result.summary.sent, 0);
+  assert.equal(result.summary.failed, 0);
+  assert.match(result.errors[0].message, /telefone do contato mudou/);
+  const delivery = adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, confirmed.runId, lead.id));
+  assert.equal((await delivery.get()).exists, false);
 });
 
 test("empty campaign job cannot expand into a broadcast to all leads", async () => {
@@ -140,6 +198,7 @@ test("API and existing screen preserve a request key and do not redispatch on re
   assert.match(api, /clientRequestId: body.clientRequestId/); assert.match(api, /&& !result.replayed/);
   assert.match(api, /runId: result.runId/);
   assert.match(screen, /getCampaignDispatchAttempt\(window.localStorage/); assert.match(screen, /clientRequestId: attempt.id/);
+  assert.match(api, /reviewToken: body.reviewToken/); assert.match(screen, /reviewToken: preview.reviewToken/);
 });
 
 for (const corruption of ["manifest", "inactive", "foreign"] as const) test(`campaign worker refuses ${corruption} run before dispatch`, async () => {

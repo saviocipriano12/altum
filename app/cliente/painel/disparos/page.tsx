@@ -167,6 +167,7 @@ type Campaign = {
 };
 
 type Preview = {
+  reviewToken: string;
   summary: {
     totalLeads: number;
     matchedFilters: number;
@@ -185,7 +186,6 @@ type ReviewedDispatch = {
   campaignId: string;
   draft: string;
   saved: string;
-  audience: string;
 };
 
 type Run = {
@@ -524,12 +524,6 @@ function draftSignature(campaign: Campaign) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return value;
     return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
   });
-}
-
-function audienceSignature(preview: Preview) {
-  return JSON.stringify([Object.entries(preview.summary).filter(([key]) => key !== "totalLeads").sort(([left], [right]) => left.localeCompare(right)),
-    preview.sample.map(item => [item.leadId, item.telefone, item.blockedByConsent, item.blockedByFrequency]),
-  ]);
 }
 
 function isOfficialChannel(channel?: Channel | null) {
@@ -1056,10 +1050,11 @@ export default function BulkMessagingPage() {
       method: "POST", signal: AbortSignal.timeout(25000),
     });
     const payload = (await response.json()) as Preview & { tenantId?: string; campaignId?: string; campaign?: Partial<Campaign>; error?: string };
-    if (!response.ok || !payload.summary || !payload.campaign || payload.tenantId !== tenantId || payload.campaignId !== campaignId) {
+    if (!response.ok || !payload.summary || !payload.campaign || payload.tenantId !== tenantId || payload.campaignId !== campaignId ||
+      typeof payload.reviewToken !== "string" || !/^[a-f0-9]{64}$/.test(payload.reviewToken)) {
       throw new Error(payload.error || "Não foi possível conferir a campanha e o público.");
     }
-    return { campaign: hydrateCampaign({ ...payload.campaign, id: campaignId }), preview: { summary: payload.summary, sample: payload.sample || [] } };
+    return { campaign: hydrateCampaign({ ...payload.campaign, id: campaignId }), preview: { summary: payload.summary, sample: payload.sample || [], reviewToken: payload.reviewToken } };
   }
 
   function applyReviewedAudience(result: Awaited<ReturnType<typeof loadPreview>>) {
@@ -1071,7 +1066,7 @@ export default function BulkMessagingPage() {
     setSelectedId(result.campaign.id);
     setEditor(result.campaign);
     setPreview(result.preview);
-    setReview({ campaignId: result.campaign.id, draft: signature, saved: signature, audience: audienceSignature(result.preview) });
+    setReview({ campaignId: result.campaign.id, draft: signature, saved: signature });
   }
 
   async function save() {
@@ -1124,7 +1119,7 @@ export default function BulkMessagingPage() {
   }
 
   async function dispatch() {
-    if (!tenant?.tenantId || !editor.id || !reviewed || !review || !confirming || !canManage || working || action.current) return;
+    if (!tenant?.tenantId || !editor.id || !reviewed || !review || !preview || !confirming || !canManage || working || action.current) return;
     if (invalidSetup) { setError(invalidSetup); setConfirming(false); return; }
     const tenantId = tenant.tenantId;
     action.current = true;
@@ -1159,7 +1154,7 @@ export default function BulkMessagingPage() {
         setPreview(null);
         throw new Error("A configuração mudou ou o horário já passou. Revise antes de enviar.");
       }
-      if (draftSignature(fresh.campaign) !== review.saved || audienceSignature(fresh.preview) !== review.audience) {
+      if (draftSignature(fresh.campaign) !== review.saved || fresh.preview.reviewToken !== preview.reviewToken) {
         applyReviewedAudience(fresh);
         setNotice("");
         throw new Error("A campanha ou o público mudou. Confira a nova simulação e confirme novamente.");
@@ -1169,19 +1164,25 @@ export default function BulkMessagingPage() {
       const scope = [tenantId, tenant.userId, editor.id];
       const attempt = getCampaignDispatchAttempt(window.localStorage, scope, editor.scheduledAt || null, () => crypto.randomUUID());
       let response: Response;
-      let payload: { tenantId?: string; campaignId?: string; runId?: string; replayed?: boolean; queued?: number; error?: string };
+      let payload: { tenantId?: string; campaignId?: string; runId?: string; replayed?: boolean; queued?: number; error?: string; code?: string };
       try {
         response = await authedFetch("/api/tenant/" + tenantId + "/outbound-campaigns/" + editor.id + "/dispatch", {
           method: "POST",
           signal: AbortSignal.timeout(25000),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scheduledAt: attempt.scheduledAt, clientRequestId: attempt.id }),
+          body: JSON.stringify({ scheduledAt: attempt.scheduledAt, clientRequestId: attempt.id, reviewToken: preview.reviewToken }),
         });
         payload = await response.json();
       } catch {
         throw new Error("O envio ficou sem confirmação. Confira os resultados da campanha ou repita a confirmação para consultar a mesma tentativa.");
       }
-      if (!response.ok) throw new Error(payload.error || "Falha ao iniciar disparo.");
+      if (!response.ok) {
+        if (response.status === 409 && payload.code === "CAMPAIGN_REVIEW_CHANGED") {
+          setPreview(null);
+          setReview(null);
+        }
+        throw new Error(payload.error || "Falha ao iniciar disparo.");
+      }
       if (typeof payload.runId !== "string" || !payload.runId || payload.tenantId !== tenantId || payload.campaignId !== editor.id) {
         throw new Error("A confirmação ficou incompleta. Uma nova tentativa usará a mesma identificação.");
       }

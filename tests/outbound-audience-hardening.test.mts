@@ -19,10 +19,12 @@ test("outbound campaigns support behavioral audiences instead of only imported l
 
 test("preview, queue and execution all enforce WhatsApp campaign frequency", async () => {
   const campaigns = await source("lib/server/outbound-campaigns.ts");
+  const recipientContract = await source("lib/server/campaign-recipient-contract.ts");
 
   assert.match(campaigns, /evaluateWhatsAppBulkCompliance/);
   assert.match(campaigns, /blockedByFrequency/);
-  assert.match(campaigns, /const compliance = evaluateWhatsAppBulkCompliance\(item\.data\);/);
-  assert.match(campaigns, /return compliance\.allowed && Boolean\(normalizePhone/);
+  assert.match(campaigns, /export async function previewOutboundCampaign[\s\S]*?await loadCampaignAudience\(/);
+  assert.match(campaigns, /async function planOutboundCampaign[\s\S]*?await loadCampaignAudience\(/);
+  assert.match(recipientContract, /evaluateWhatsAppBulkCompliance\(/);
 });
 

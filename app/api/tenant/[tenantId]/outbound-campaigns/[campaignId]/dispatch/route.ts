@@ -10,6 +10,7 @@ import {
   processOutboundCampaignJobs,
 } from "@/lib/server/outbound-campaigns";
 import { resolveImmediateOutboundProcessLimit } from "@/lib/server/outbound-scheduling";
+import { CampaignReviewChangedError } from "@/lib/server/campaign-run-admission";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { ChatOutboundIdempotencyError, ChatOutboundRequestIdError } from "@/lib/server/chat-outbound-idempotency";
 
@@ -25,8 +26,9 @@ export async function POST(
     assertTenantCapability(membership, "manage_automations");
 
     const raw = await req.text();
-    const body = (raw.trim() ? JSON.parse(raw) : {}) as { scheduledAt?: unknown; clientRequestId?: string | null };
-    if (!body || typeof body !== "object" || Array.isArray(body) || (body.scheduledAt != null && typeof body.scheduledAt !== "string")) {
+    const body = (raw.trim() ? JSON.parse(raw) : {}) as { scheduledAt?: unknown; clientRequestId?: string | null; reviewToken?: string | null };
+    if (!body || typeof body !== "object" || Array.isArray(body) || (body.scheduledAt != null && typeof body.scheduledAt !== "string") ||
+      (body.reviewToken != null && (typeof body.reviewToken !== "string" || !/^[a-f0-9]{64}$/.test(body.reviewToken)))) {
       return NextResponse.json({ error: "Dados de disparo invalidos." }, { status: 400 });
     }
     const scheduledAt =
@@ -43,6 +45,7 @@ export async function POST(
       actor: { id: user.uid, name: user.name },
       scheduledAt,
       clientRequestId: body.clientRequestId,
+      reviewToken: body.reviewToken,
     });
     if (new Date(result.scheduledAt).getTime() <= Date.now() && !result.replayed) {
       await processOutboundCampaignJobs({
@@ -55,7 +58,7 @@ export async function POST(
     return NextResponse.json({ ok: true, tenantId, campaignId, ...result });
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof ChatOutboundRequestIdError) return NextResponse.json({ error: "Dados de disparo invalidos." }, { status: 400 });
-    if (error instanceof ChatOutboundIdempotencyError) return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
+    if (error instanceof ChatOutboundIdempotencyError || error instanceof CampaignReviewChangedError) return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }
