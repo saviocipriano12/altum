@@ -2,12 +2,14 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Layers3, LockKeyhole } from "lucide-react";
-import { onAuthStateChanged } from "firebase/auth";
+import { onAuthStateChanged, type User } from "firebase/auth";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { auth } from "@/firebaseConfig";
 import { ClienteAppOpening } from "@/app/cliente/components/cliente-app-opening";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
+import accessStyles from "@/app/cliente/components/client-access.module.css";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   getTenantModuleForClientPath,
   TENANT_MODULE_CATALOG,
@@ -15,10 +17,10 @@ import {
   type TenantLimitId,
   type TenantModuleId,
 } from "@/lib/tenant-entitlements";
-import { getClientBillingRedirect } from "@/lib/client-billing-redirect";
+import { billingDashboardHref, getClientBillingRedirect } from "@/lib/client-billing-redirect";
 import { CLIENT_MCP_CONSENT_PATH, clientLoginHref, clientVerificationHref } from "@/lib/client-access";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
-import { forgetActiveWorkspace, readActiveWorkspace, workspaceAccessRecoveryHref, writeActiveWorkspace } from "@/lib/client-workspaces";
+import { forgetActiveWorkspace, readActiveWorkspace, workspaceAccessRecoveryHref, workspaceChooserHref, writeActiveWorkspace } from "@/lib/client-workspaces";
 
 type TenantSession = {
   userId: string;
@@ -80,8 +82,20 @@ const PUBLIC_CLIENT_ROUTES = new Set([
   "/cliente/acao-email",
 ]);
 
+type AccessFailure = "authentication" | "connection" | "workspace" | "blocked";
+const SESSION_REFRESH_MS = 60_000;
 let cachedTenantSession: TenantSession | null = null;
-let cachedTenantUserId = "";
+let verifiedTenantAt = 0;
+
+function clearTenantSession() {
+  cachedTenantSession = null;
+  verifiedTenantAt = 0;
+}
+
+function matchingTenantSession(userId: string | undefined, tenantHint: string) {
+  return cachedTenantSession && cachedTenantSession.userId === userId &&
+    (!tenantHint || tenantHint === cachedTenantSession.tenantId) ? cachedTenantSession : null;
+}
 
 const ClienteTenantContext = createContext<{
   tenant: TenantSession | null;
@@ -108,12 +122,15 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const [loading, setLoading] = useState(() => !cachedTenantSession);
-  const [tenant, setTenant] = useState<TenantSession | null>(() => cachedTenantSession);
-  const [loadError, setLoadError] = useState(false);
+  const requestedTenantId = String(searchParams.get("tenantId") || "").trim();
+  const [tenant, setTenant] = useState<TenantSession | null>(() => {
+    const uid = auth.currentUser?.uid;
+    return matchingTenantSession(uid, requestedTenantId || (uid ? readActiveWorkspace(uid) : ""));
+  });
+  const [loading, setLoading] = useState(() => !tenant);
+  const [loadError, setLoadError] = useState<AccessFailure | null>(null);
   const [consentWorkspaceUnavailable, setConsentWorkspaceUnavailable] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-  const requestedTenantId = String(searchParams.get("tenantId") || "").trim();
   const currentQuery = searchParams.toString();
   const isPublicClientRoute = PUBLIC_CLIENT_ROUTES.has(pathname);
   const isConsent = pathname === CLIENT_MCP_CONSENT_PATH;
@@ -136,88 +153,116 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
     }
 
     let active = true;
-    const controller = new AbortController();
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        cachedTenantSession = null;
-        cachedTenantUserId = "";
+    let request: AbortController | null = null;
+    let authResolved = false;
+    let lastFailure: AccessFailure | null = null;
+    const authTimer = window.setTimeout(() => {
+      if (active && !authResolved) {
         setTenant(null);
+        setLoadError("authentication");
         setLoading(false);
-        router.replace(loginHrefRef.current);
-        return;
       }
+    }, 12_000);
+    const currentHint = (user: User) => requestedTenantId || readActiveWorkspace(user.uid);
+    const currentPath = () => window.location.pathname + window.location.search + window.location.hash;
 
-      try {
-        setConsentWorkspaceUnavailable(false);
-        const storedTenantId = readActiveWorkspace(user.uid);
-        const tenantHint = requestedTenantId || storedTenantId;
-        if (
-          !isConsent && cachedTenantSession &&
-          cachedTenantUserId === user.uid &&
-          (!tenantHint || tenantHint === cachedTenantSession.tenantId)
-        ) {
-          setTenant(cachedTenantSession);
-          setLoading(false);
-          return;
-        }
+    function discardSession() {
+      clearTenantSession();
+      setTenant(null);
+    }
 
+    function fail(kind: AccessFailure) {
+      discardSession();
+      lastFailure = kind;
+      setLoadError(kind);
+    }
+
+    async function confirmAccess(user: User, background: boolean) {
+      request?.abort();
+      const run = new AbortController();
+      request = run;
+      const isCurrent = () => active && request === run && !run.signal.aborted && auth.currentUser?.uid === user.uid;
+      const tenantHint = currentHint(user);
+      if (!background) {
         setLoading(true);
-        setLoadError(false);
+        setLoadError(null);
+        setConsentWorkspaceUnavailable(false);
+      }
+      try {
         const endpoint = tenantHint
           ? `/api/client-portal/me?tenantId=${encodeURIComponent(tenantHint)}`
           : "/api/client-portal/me";
-        const res = await authedFetch(endpoint, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]) });
-        const payload = (await res.json()) as MeResponse;
-        if (!active || auth.currentUser?.uid !== user.uid) return;
+        const { response, payload } = await fetchInboxJson<MeResponse>(signal =>
+          authedFetch(endpoint, { signal: AbortSignal.any([signal, run.signal]), cache: "no-store" }), 20_000);
+        if (!isCurrent()) return;
 
-        const billingHref = getClientBillingRedirect(payload, res.status, window.location.pathname + window.location.search + window.location.hash);
+        if (tenantHint && payload.tenantId && payload.tenantId !== tenantHint) {
+          if (isConsent) {
+            setTenant(null);
+            setConsentWorkspaceUnavailable(true);
+          } else {
+            fail("workspace");
+          }
+          return;
+        }
+        const billingHref = getClientBillingRedirect(payload, response.status, currentPath());
         if (billingHref) {
           if (isConsent) {
             setTenant(null);
             setConsentWorkspaceUnavailable(true);
-            return;
+          } else {
+            discardSession();
+            router.replace(billingHref);
           }
-          cachedTenantSession = null;
-          cachedTenantUserId = "";
-          setTenant(null);
-          router.replace(billingHref);
           return;
         }
-        if (res.status === 403 && payload.code === "email_not_verified") {
-          setTenant(null);
-          router.replace(clientVerificationHref(window.location.pathname + window.location.search + window.location.hash, tenantHint));
+        if (response.status === 403 && payload.code === "email_not_verified") {
+          discardSession();
+          router.replace(clientVerificationHref(currentPath(), tenantHint));
           return;
         }
-        if (isConsent && (res.status === 403 ||
-          (res.ok && requestedTenantId && payload.portalUser?.tenantId !== requestedTenantId))) {
+        const returnedTenant = payload.portalUser?.tenantId;
+        const differentCompany = Boolean(tenantHint && returnedTenant !== tenantHint);
+        if (isConsent && (response.status === 403 || (response.ok && differentCompany))) {
           setTenant(null);
           setConsentWorkspaceUnavailable(true);
           return;
         }
-        if (!res.ok || !payload.portalUser?.tenantId) {
-          cachedTenantSession = null;
-          cachedTenantUserId = "";
-          setTenant(null);
-          const recoveryHref = workspaceAccessRecoveryHref(res.status, payload.code, tenantHint);
+        if (!response.ok) {
+          if (response.status >= 500 && background) {
+            lastFailure = "connection";
+            return;
+          }
+          const recoveryHref = workspaceAccessRecoveryHref(response.status, payload.code, tenantHint);
           if (recoveryHref) {
+            discardSession();
             if (tenantHint) forgetActiveWorkspace(user.uid, tenantHint);
             router.replace(recoveryHref);
-          } else if (res.status === 401 || res.status === 403) router.replace(loginHrefRef.current);
-          else setLoadError(true);
+          } else if (response.status === 401) {
+            discardSession();
+            router.replace(loginHrefRef.current);
+          } else {
+            fail(response.status === 403 ? "blocked" : "connection");
+          }
+          return;
+        }
+        const portalUser = payload.portalUser;
+        if (!portalUser?.tenantId || differentCompany) {
+          fail("workspace");
           return;
         }
 
         const nextTenant: TenantSession = {
           userId: user.uid,
-          tenantId: payload.portalUser.tenantId,
-          tenantName: payload.portalUser.tenantName,
-          tenantRole: payload.portalUser.tenantRole,
-          capabilities: payload.portalUser.capabilities || [],
-          entitlements: payload.portalUser.entitlements,
-          clientId: payload.portalUser.clientId,
-          clientName: payload.portalUser.clientName,
-          userName: payload.portalUser.name,
-          userEmail: payload.portalUser.email,
+          tenantId: portalUser.tenantId,
+          tenantName: portalUser.tenantName,
+          tenantRole: portalUser.tenantRole,
+          capabilities: portalUser.capabilities || [],
+          entitlements: portalUser.entitlements,
+          clientId: portalUser.clientId,
+          clientName: portalUser.clientName,
+          userName: portalUser.name,
+          userEmail: portalUser.email,
           billingStatus: payload.billing?.status,
           billingProvider: payload.billing?.provider,
           platformPlan: payload.billing?.planId,
@@ -229,93 +274,117 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
           subscriptionId: payload.billing?.subscriptionId,
         };
 
-        cachedTenantSession = nextTenant;
-        cachedTenantUserId = user.uid;
+        lastFailure = null;
+        if (!isConsent) {
+          cachedTenantSession = nextTenant;
+          verifiedTenantAt = Date.now();
+          writeActiveWorkspace(user.uid, nextTenant.tenantId);
+        }
         setTenant(nextTenant);
-        if (!isConsent) writeActiveWorkspace(user.uid, nextTenant.tenantId);
       } catch {
-        if (!active || auth.currentUser?.uid !== user.uid) return;
-        cachedTenantSession = null;
-        cachedTenantUserId = "";
-        setTenant(null);
-        setLoadError(true);
+        if (!isCurrent()) return;
+        if (background) lastFailure = "connection";
+        else fail("connection");
       } finally {
-        if (active) setLoading(false);
+        if (isCurrent()) {
+          request = null;
+          setLoading(false);
+        }
+      }
+    }
+
+    const unsub = onAuthStateChanged(auth, user => {
+      if (!active) return;
+      authResolved = true;
+      window.clearTimeout(authTimer);
+      request?.abort();
+      request = null;
+      if (!user) {
+        discardSession();
+        setLoading(false);
+        router.replace(loginHrefRef.current);
+        return;
+      }
+
+      const previous = !isConsent && retryCount === 0 ? matchingTenantSession(user.uid, currentHint(user)) : null;
+      if (previous) {
+        setTenant(previous);
+        setLoadError(null);
+        setLoading(false);
+        if (Date.now() - verifiedTenantAt >= SESSION_REFRESH_MS) void confirmAccess(user, true);
+      } else {
+        setTenant(null);
+        void confirmAccess(user, false);
       }
     });
 
-    return () => { active = false; controller.abort(); unsub(); };
+    function refreshOnResume() {
+      const user = auth.currentUser;
+      if (!user || !authResolved || request || isConsent || document.visibilityState !== "visible" || navigator.onLine === false) return;
+      const previous = matchingTenantSession(user.uid, currentHint(user));
+      if (previous && Date.now() - verifiedTenantAt >= SESSION_REFRESH_MS) void confirmAccess(user, true);
+      else if (!previous && lastFailure === "connection") void confirmAccess(user, false);
+    }
+    document.addEventListener("visibilitychange", refreshOnResume);
+    window.addEventListener("online", refreshOnResume);
+    return () => {
+      active = false;
+      window.clearTimeout(authTimer);
+      request?.abort();
+      unsub();
+      document.removeEventListener("visibilitychange", refreshOnResume);
+      window.removeEventListener("online", refreshOnResume);
+    };
   }, [isConsent, isPublicClientRoute, requestedTenantId, retryCount, router]);
+
+  function retryAccess() {
+    setLoading(true);
+    setLoadError(null);
+    setRetryCount(value => value + 1);
+  }
 
   if (isPublicClientRoute) return <>{children}</>;
   if (isConsent && consentWorkspaceUnavailable && !loading && auth.currentUser) return <>{children}</>;
-  if (loading || (!loadError && requestedTenantId && tenant?.tenantId !== requestedTenantId)) {
+
+  if (loadError) {
+    const messages: Record<AccessFailure, [string, string]> = {
+      authentication: ["Sua sessão está demorando para abrir", "Tente novamente ou volte ao login para continuar."],
+      connection: ["Não foi possível abrir sua conta", "Confira a conexão e tente novamente. Ao voltar ao login, a Cyprian lembra onde você estava."],
+      workspace: ["Não foi possível confirmar esta empresa", "Tente novamente ou escolha a empresa em que você quer trabalhar."],
+      blocked: ["Acesso à conta indisponível", "Confirme se entrou com o e-mail do convite ou peça a quem administra a empresa para revisar seu acesso."],
+    };
+    const [title, description] = messages[loadError];
+    return <ClientAccessShell title={title} description={description}>
+      <div className={accessStyles.stack}>
+        {loadError !== "blocked" && <button type="button" onClick={retryAccess} className={accessStyles.primary}>Tentar novamente</button>}
+        {loadError === "workspace" && <Link href={workspaceChooserHref()} className={accessStyles.secondary}>Escolher empresa</Link>}
+        <Link href={buildClienteLoginHref()} className={accessStyles.secondary}>Voltar ao login</Link>
+      </div>
+    </ClientAccessShell>;
+  }
+
+  if (loading || !tenant || tenant.userId !== auth.currentUser?.uid ||
+    (requestedTenantId && tenant.tenantId !== requestedTenantId)) {
     return <ClienteAppOpening />;
   }
 
-  if (loadError) return <main className="grid min-h-[100dvh] place-items-center bg-[#f4f6f9] p-5 text-slate-950">
-    <section role="alert" className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6">
-      <h1 className="text-xl font-bold">Não conseguimos carregar sua conta</h1>
-      <p className="mt-3 text-sm leading-6 text-slate-600">Confira sua conexão e tente novamente. Você não precisa digitar sua senha outra vez.</p>
-      <button onClick={() => { setLoading(true); setLoadError(false); setRetryCount(value => value + 1); }} className="mt-5 min-h-11 w-full rounded-xl bg-blue-600 px-4 font-semibold text-white">Tentar novamente</button>
-      <Link href="/cliente/login" className="mt-4 block py-2 text-center text-sm font-semibold text-blue-700">Voltar ao login</Link>
-    </section>
-  </main>;
-  if (!tenant) return <ClienteAppOpening />;
-
   const requiredModule = getTenantModuleForClientPath(pathname);
   const moduleAvailable = !requiredModule || Boolean(tenant.entitlements?.modules?.[requiredModule]);
-  const moduleDefinition = requiredModule
-    ? TENANT_MODULE_CATALOG.find((definition) => definition.id === requiredModule)
-    : null;
   const routeAccessRule = getClientRouteAccessRule(pathname);
-  const hasRouteAccess = !routeAccessRule || Boolean((tenant.capabilities || []).includes(routeAccessRule.capability));
+  const deniedRoute = routeAccessRule && !tenant.capabilities?.includes(routeAccessRule.capability) ? routeAccessRule : null;
+  if (!moduleAvailable || deniedRoute) {
+    const moduleDefinition = TENANT_MODULE_CATALOG.find(item => item.id === requiredModule);
+    const title = !moduleAvailable ? "Recurso fora do plano" : deniedRoute?.title || "Acesso restrito";
+    const description = !moduleAvailable
+      ? `${moduleDefinition?.label || "Este recurso"} precisa ser habilitado no plano de ${tenant.tenantName || "sua empresa"}.`
+      : deniedRoute?.description;
 
-  if (!moduleAvailable) {
-    return (
-      <div className="min-h-screen bg-[#F6F8FB] px-5 py-12 text-slate-950">
-        <div className="mx-auto max-w-xl overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_28px_90px_-48px_rgba(15,23,42,0.45)]">
-          <div className="border-b border-slate-200 bg-[linear-gradient(135deg,#EFF6FF,#EEF2FF)] p-6">
-            <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-[0_18px_36px_-20px_rgba(37,99,235,0.9)]">
-              <LockKeyhole className="h-5 w-5" />
-            </span>
-            <h1 className="mt-5 text-2xl font-bold tracking-tight">Módulo não disponível neste contrato</h1>
-            <p className="mt-2 text-sm leading-6 text-slate-600">
-              {moduleDefinition?.label || "Este recurso"} não faz parte da oferta ativa de {tenant.tenantName || "sua empresa"}.
-            </p>
-          </div>
-          <div className="p-6">
-            <div className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <Layers3 className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
-              <p className="text-sm leading-6 text-slate-600">
-                Fale com o administrador da conta ou com a Cyprian para incluir este módulo. Seus dados e os demais recursos continuam disponíveis normalmente.
-              </p>
-            </div>
-            <Link href="/cliente/painel" className="mt-5 inline-flex h-11 items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-bold text-white transition hover:bg-blue-700">
-              Voltar ao início
-            </Link>
-          </div>
-        </div>
+    return <ClientAccessShell title={title} description={description}>
+      <div className={accessStyles.stack}>
+        <Link href={billingDashboardHref(null, tenant.tenantId)} className={accessStyles.primary}>Voltar ao início</Link>
+        <button type="button" onClick={retryAccess} className={accessStyles.secondary}>Conferir acesso</button>
       </div>
-    );
-  }
-
-  if (!hasRouteAccess && routeAccessRule) {
-    return (
-      <div className="min-h-screen bg-[#F6F8FB] px-5 py-12 text-slate-950">
-        <div className="mx-auto max-w-xl overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_28px_90px_-48px_rgba(15,23,42,0.45)]">
-          <div className="border-b border-slate-200 bg-[linear-gradient(135deg,#EFF6FF,#F5F3FF)] p-6">
-            <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white"><LockKeyhole className="h-5 w-5" /></span>
-            <h1 className="mt-5 text-2xl font-bold tracking-tight">{routeAccessRule.title}</h1>
-            <p className="mt-2 text-sm leading-6 text-slate-600">{routeAccessRule.description}</p>
-          </div>
-          <div className="p-6">
-            <p className="text-sm leading-6 text-slate-600">Peça ao administrador de {tenant.tenantName || "sua empresa"} para alterar seu perfil ou liberar essa responsabilidade.</p>
-            <Link href="/cliente/painel" className="mt-5 inline-flex h-11 items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-bold text-white transition hover:bg-blue-700">Voltar ao início</Link>
-          </div>
-        </div>
-      </div>
-    );
+    </ClientAccessShell>;
   }
 
   return (
