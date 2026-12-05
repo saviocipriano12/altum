@@ -1,5 +1,6 @@
 import { after, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
+import { createHash } from "node:crypto";
+import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { enqueueIncomingMessageJob, processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
 import { runLeadAutomations } from "@/lib/server/automations";
@@ -7,10 +8,12 @@ import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } fro
 import { getTenantSettings } from "@/lib/server/tenant";
 import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
+import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
 
 type Body = {
   token?: string;
   text?: string;
+  requestId?: string;
 };
 
 function clean(value: unknown, max = 4000) {
@@ -58,7 +61,8 @@ export async function GET(
 ) {
   try {
     const { chatId } = await context.params;
-    const token = new URL(req.url).searchParams.get("token") || "";
+    const params = new URL(req.url).searchParams;
+    const token = params.get("token") || "";
     if (!token.trim()) {
       return NextResponse.json({ error: "Token obrigatorio." }, { status: 400 });
     }
@@ -68,14 +72,25 @@ export async function GET(
       return NextResponse.json({ error: "Chat nao encontrado." }, { status: 404 });
     }
 
-    const messagesSnap = await adminDb
+    const before = params.get("before");
+    const cursor = before ? decodeConversationCursor(before) : null;
+    if (before && !cursor) return NextResponse.json({ error: "Histórico indisponível para esse ponto." }, { status: 400 });
+    const pageSize = params.get("limit") === "40" ? 40 : 120;
+    const query = adminDb
       .collection("messages")
       .where("tenantId", "==", chat.data.tenantId)
       .where("chatId", "==", chatId)
-      .limit(120)
-      .get();
+      .orderBy("createdAt", "desc")
+      .orderBy(FieldPath.documentId(), "desc");
+    const page = cursor ? query.startAfter(
+      cursor.version === 2 ? new Timestamp(cursor.seconds, cursor.nanoseconds) : Timestamp.fromMillis(cursor.timestampMs),
+      cursor.documentId,
+    ) : query;
+    const { docs } = await page.limit(pageSize + 1).get();
+    const rows = docs.slice(0, pageSize);
+    const oldest = rows.at(-1);
 
-    const items = messagesSnap.docs
+    const items = rows.reverse()
       .filter((doc) => doc.data().tenantId === chat.data.tenantId && doc.data().chatId === chatId)
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
@@ -84,11 +99,15 @@ export async function GET(
           sender: String(data.sender || "system"),
           text: String(data.text || ""),
           createdAt: toIso(data.createdAt),
+          ...(data.sender === "client" && typeof data.siteClientRequestId === "string" && data.siteProcessingQueuedAt
+            ? { requestId: data.siteClientRequestId } : {}),
         };
-      })
-      .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+      });
 
-    return NextResponse.json({ ok: true, chatId, items });
+    return NextResponse.json({
+      ok: true, chatId, items,
+      olderCursor: docs.length > pageSize && oldest ? encodeConversationCursor(oldest.get("createdAt"), oldest.id) : null,
+    });
   } catch (error) {
     console.error("Erro ao listar mensagens publicas:", error);
     return NextResponse.json({ error: "Falha ao carregar mensagens." }, { status: 500 });
@@ -104,6 +123,7 @@ export async function POST(
     const body = (await req.json()) as Body;
     const token = clean(body.token, 240);
     const text = clean(body.text, 4000);
+    const requestId = body.requestId;
 
     await assertPublicRateLimit(req, { scope: "public_chat_message", subject: `${chatId}:${token}`, limit: 30, windowMs: 10 * 60 * 1000 });
 
@@ -113,6 +133,9 @@ export async function POST(
     if (!text) {
       return NextResponse.json({ error: "Campo obrigatorio: text." }, { status: 400 });
     }
+    if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-z0-9-]{24,48}$/i.test(requestId))) {
+      return NextResponse.json({ error: "Identificação de mensagem inválida." }, { status: 400 });
+    }
 
     const chat = await getChat(chatId, token);
     if (!chat) {
@@ -121,12 +144,23 @@ export async function POST(
     const tenantId = String(chat.data.tenantId || "");
     const tenantSettings = await getTenantSettings(tenantId);
     const slaMinutes = resolveFirstResponseSlaMinutes(tenantSettings as Record<string, unknown> | null);
-    const inboundAssignee = chat.data.assignedTo || chat.data.ownerId ? null
-      : await resolveInboundAssignment(tenantId, { channel: "site_chat", requireChannelAccess: true });
-    const messageRef = adminDb.collection("messages").doc();
+    const messages = adminDb.collection("messages");
+    const messageRef = requestId ? messages.doc(`site_${createHash("sha256").update(JSON.stringify([tenantId, chatId, requestId])).digest("hex")}`) : messages.doc();
+    const needsAssignment = !chat.data.assignedTo && !chat.data.ownerId && !(requestId && (await messageRef.get()).exists);
+    const inboundAssignee = needsAssignment ? await resolveInboundAssignment(tenantId, { channel: "site_chat", requireChannelAccess: true }) : null;
     const accepted = await adminDb.runTransaction(async (tx) => {
-      const current = (await tx.get(chat.chatRef)).data();
+      const [chatRecord, existingMessage] = await Promise.all([
+        tx.get(chat.chatRef), requestId ? tx.get(messageRef) : null,
+      ]);
+      const current = chatRecord.data();
       if (!current || current.tenantId !== tenantId || current.publicAccessToken !== token) return null;
+      const prior = existingMessage?.data();
+      if (prior) {
+        if (prior.tenantId !== tenantId || prior.chatId !== chatId || prior.sender !== "client" || prior.text !== text) {
+          return { status: "conflict" } as const;
+        }
+        return { status: "accepted", leadId: clean(prior.leadId, 140), processed: Boolean(prior.siteProcessingQueuedAt) } as const;
+      }
       const currentAssignee = clean(current.assignedTo || current.ownerId, 140);
       const assignedTo = currentAssignee || inboundAssignee?.userId || null;
       const leadId = clean(current.leadId, 140);
@@ -139,6 +173,7 @@ export async function POST(
         type: "text",
         status: "received",
         channel: "site_chat",
+        ...(requestId ? { siteClientRequestId: requestId } : {}),
         createdAt: FieldValue.serverTimestamp(),
       });
       tx.update(chat.chatRef, {
@@ -160,9 +195,13 @@ export async function POST(
           slaDueAt: current.slaDueAt,
         }),
       });
-      return { leadId };
+      return { status: "accepted", leadId, processed: false } as const;
     });
     if (!accepted) return NextResponse.json({ error: "Chat nao encontrado." }, { status: 404 });
+    if (accepted.status === "conflict") {
+      return NextResponse.json({ error: "Este envio já foi usado para outra mensagem." }, { status: 409 });
+    }
+    if (accepted.processed) return NextResponse.json({ ok: true, chatId, messageId: messageRef.id });
     const { leadId } = accepted;
 
     if (leadId) {
@@ -186,12 +225,13 @@ export async function POST(
       source: "site_chat_widget",
       dedupeKey: `${tenantId}_${messageRef.id}`,
     });
+    if (requestId) await messageRef.update({ siteProcessingQueuedAt: FieldValue.serverTimestamp() });
     triggerAiQueueWorker({ limit: 8, drain: true });
     after(async () => {
       await processAiJobAfterSettle(queue.jobId, { source: "site_chat_widget" });
     });
 
-    return NextResponse.json({ ok: true, chatId });
+    return NextResponse.json({ ok: true, chatId, messageId: messageRef.id });
   } catch (error) {
     if (error instanceof PublicRateLimitError) {
       return NextResponse.json({ error: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });

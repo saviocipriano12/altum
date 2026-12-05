@@ -57,15 +57,57 @@ async function configureForm(name: string, defaultOwnerId = ownerId) {
   return form;
 }
 
-async function enter(handler: typeof startChat, formId: string, person: string) {
+async function enter(handler: typeof startChat, formId: string, person: string, requestId?: string) {
   const req = new Request(`http://localhost/api/public/forms/${formId}`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ nome: person, email: `${person}@qa.invalid` }),
+    body: JSON.stringify({ nome: person, email: `${person}@qa.invalid`, requestId }),
   });
   const response = await handler(req, { params: Promise.resolve({ formId }) });
   assert.equal(response.status, 200, await response.clone().text());
   return response.json() as Promise<{ leadId: string; chatId: string; token: string }>;
 }
+
+test("replaying one site opening retains its session, capture entry and CRM customer", async () => {
+  const form = await configureForm("retry-opening");
+  const requestId = randomUUID().replaceAll("-", "");
+  const attempts = await Promise.all([enter(startChat, form.id, "retry-opening", requestId), enter(startChat, form.id, "retry-opening", requestId)]);
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal((await form.get()).get("submissionsCount"), 1);
+  const captured = await adminDb.collection("capture_submissions").where("tenantId", "==", tenantId).where("formId", "==", form.id).get();
+  assert.equal(captured.size, 1);
+  assert.equal(captured.docs[0].get("chatId"), attempts[0].chatId);
+  const different = new Request(`http://localhost/api/public/forms/${form.id}`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ nome: "Dados alterados", requestId }),
+  });
+  assert.equal((await startChat(different, { params: Promise.resolve({ formId: form.id }) })).status, 409);
+});
+
+test("chat history starts with the newest page and recovers older messages without duplicates", async () => {
+  const form = await configureForm("message-pages");
+  const widget = await enter(startChat, form.id, "message-pages");
+  const batch = adminDb.batch();
+  for (let index = 0; index < 45; index++) {
+    batch.create(adminDb.collection("messages").doc(`${widget.chatId}_${String(index).padStart(2, "0")}`), {
+      tenantId, chatId: widget.chatId, sender: "client", text: String(index), createdAt: new Date(1_720_000_000_000),
+    });
+  }
+  await batch.commit();
+  const url = new URL("http://localhost/messages");
+  url.searchParams.set("token", widget.token);
+  url.searchParams.set("limit", "40");
+  const params = Promise.resolve({ chatId: widget.chatId });
+  const newestResponse = await getMessages(new Request(url), { params });
+  assert.equal(newestResponse.status, 200);
+  const newest = await newestResponse.json();
+  assert.deepEqual(newest.items.map((item: { text: string }) => item.text), Array.from({ length: 40 }, (_, index) => String(index + 5)));
+  url.searchParams.set("before", newest.olderCursor);
+  const olderResponse = await getMessages(new Request(url), { params });
+  assert.equal(olderResponse.status, 200);
+  const older = await olderResponse.json();
+  assert.equal(older.olderCursor, null);
+  assert.deepEqual(older.items.map((item: { text: string }) => item.text), ["0", "1", "2", "3", "4"]);
+});
 
 test("form and site chat place new customers in the configured stage with the current owner's name", async () => {
   const form = await configureForm("default");

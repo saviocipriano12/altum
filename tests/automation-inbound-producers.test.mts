@@ -10,6 +10,7 @@ test("all migrated inbound producers pass the persisted message ID, never text o
     ["lib/server/messaging/inbound-admission.ts", 1, "data.messageId"],
     ["app/api/webhooks/meta/route.ts", 1, "messageRef.id"],
     ["app/api/public/chats/[chatId]/messages/route.ts", 1, "messageRef.id"],
+    ["app/api/public/forms/[formId]/chat/start/route.ts", 1, "session.messageId"],
     ["lib/server/meta-conversation-sync.ts", 1, "ref.id"],
   ];
   const whatsappHook = await readFile(new URL("../app/api/webhooks/whatsapp/route.ts", import.meta.url), "utf8");

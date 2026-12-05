@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
 import {
@@ -13,7 +13,7 @@ import { runLeadAutomations } from "@/lib/server/automations";
 import { resolveCaptureFormOwner } from "@/lib/server/capture-form-owner";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
-import { recordInboundLead } from "@/lib/server/lead-intake";
+import { CaptureRequestConflict, recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
@@ -35,6 +35,7 @@ type Body = {
   fbclid?: string;
   landingPage?: string;
   referrer?: string;
+  requestId?: string;
 };
 
 type CustomFieldMap = Record<string, string | number | boolean>;
@@ -52,6 +53,9 @@ export async function POST(
     const { formId } = await context.params;
     await assertPublicRateLimit(req, { scope: "capture_chat_start", subject: formId, limit: 5, windowMs: 10 * 60 * 1000 });
     const body = (await req.json()) as Body;
+    if (body.requestId !== undefined && (typeof body.requestId !== "string" || !/^[a-f0-9]{32}$/.test(body.requestId))) {
+      return NextResponse.json({ error: "Identificação de conversa inválida." }, { status: 400 });
+    }
 
     const formSnap = await adminDb.collection("capture_forms").doc(formId).get();
     if (!formSnap.exists) {
@@ -89,6 +93,11 @@ export async function POST(
         ): entry is readonly [string, string | number | boolean] => entry[1] !== null
       );
     const customFieldValues: CustomFieldMap = Object.fromEntries(customFieldEntries);
+    const startKey = body.requestId ? createHash("sha256").update(JSON.stringify([tenantId, formId, body.requestId])).digest("hex") : null;
+    const captureRequest = startKey ? {
+      id: `site_start_${startKey}`,
+      fingerprint: createHash("sha256").update(JSON.stringify([nome, email, telefone, empresa, mensagem, [...customFieldEntries].sort()])).digest("hex"),
+    } : undefined;
 
     const missingRequiredField = fields.find((field) => {
       if (!field.required) return false;
@@ -141,6 +150,7 @@ export async function POST(
       defaultOwnerId: defaultOwner?.userId,
       defaultOwnerName: defaultOwner?.name,
       defaultPipelineStage: clean(form.defaultPipelineStage, 80) || "captado",
+      captureRequest,
       attribution: {
         source: utmSource || clean(form.sourceLabel, 120) || "site_chat",
         medium: utmMedium || "chat",
@@ -180,10 +190,12 @@ export async function POST(
     const resolvedLead = leadSnap.exists ? (leadSnap.data() as Record<string, unknown>) : {};
     const leadOwnerId = clean(resolvedLead.ownerId || resolvedLead.assignedTo || resolvedLead.ownerUserId, 140);
 
-    const publicAccessToken = randomUUID();
+    const newToken = randomUUID();
     // The widget resumes a previous conversation using its saved token. A fresh
     // form submission can link to the same CRM record without reopening its chat.
-    const chatRef = adminDb.collection("chats").doc();
+    const chats = adminDb.collection("chats");
+    const chatRef = startKey ? chats.doc(`site_chat_${startKey}`) : chats.doc();
+    const initialMessage = mensagem ? adminDb.collection("messages").doc() : null;
     let newChatAssignee: { userId: string; name: string } | null = null;
     if (leadOwnerId) {
       const chatOwner = configuredOwner?.userId === leadOwnerId
@@ -208,7 +220,8 @@ export async function POST(
       ownerId: newChatAssignee?.userId || null,
       ownerName: newChatAssignee?.name || null,
       assignedUserName: newChatAssignee?.name || null,
-      publicAccessToken,
+      publicAccessToken: newToken,
+      ...(initialMessage ? { siteStartMessageId: initialMessage.id } : {}),
       publicAccessTokenCreatedAt: FieldValue.serverTimestamp(),
       lastMessage: mensagem || "Conversa iniciada no site",
       lastMessageTime: FieldValue.serverTimestamp(),
@@ -220,21 +233,35 @@ export async function POST(
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
-    const entry = adminDb.batch();
-    entry.create(chatRef, chatPayload);
-    if (intake.submissionId) {
-      entry.update(adminDb.collection("capture_submissions").doc(intake.submissionId), { chatId: chatRef.id });
-    }
-    entry.update(formSnap.ref, {
-      submissionsCount: FieldValue.increment(1),
-      lastSubmissionAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
+    const session = await adminDb.runTransaction(async (entry) => {
+      const submissionRef = intake.submissionId ? adminDb.collection("capture_submissions").doc(intake.submissionId) : null;
+      const [existingChat, captured] = startKey && submissionRef
+        ? await Promise.all([entry.get(chatRef), entry.get(submissionRef)]) : [null, null];
+      const current = existingChat?.data();
+      if (current) {
+        if (current.tenantId !== tenantId || current.sourceId !== formId || current.leadId !== intake.leadId || typeof current.publicAccessToken !== "string") {
+          throw new CaptureRequestConflict();
+        }
+        return { token: current.publicAccessToken, messageId: clean(current.siteStartMessageId, 140), queued: Boolean(current.siteStartQueuedAt), created: false };
+      }
+      if (captured?.get("chatId")) throw new CaptureRequestConflict();
+      entry.create(chatRef, chatPayload);
+      if (initialMessage) entry.create(initialMessage, {
+        chatId: chatRef.id, tenantId, leadId: intake.leadId, sender: "client", text: mensagem,
+        type: "text", status: "received", channel: "site_chat", createdAt: FieldValue.serverTimestamp(),
+      });
+      if (submissionRef) entry.update(submissionRef, { chatId: chatRef.id });
+      entry.update(formSnap.ref, {
+        submissionsCount: FieldValue.increment(1),
+        lastSubmissionAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return { token: newToken, messageId: initialMessage?.id || "", queued: false, created: true };
     });
-    await entry.commit();
 
-    await recordNativeGrowthEvent({
+    if (session.created) await recordNativeGrowthEvent({
       tenantId,
-      eventId: `site-chat:${chatRef.id}:${Date.now()}`,
+      eventId: `site-chat:${chatRef.id}`,
       name: "form_submitted",
       externalId: intake.leadId,
       url: landingPage,
@@ -252,22 +279,11 @@ export async function POST(
       company: empresa || clean(resolvedLead.empresa, 180),
     });
 
-    if (mensagem) {
-      const messageRef = await adminDb.collection("messages").add({
-        chatId: chatRef.id,
-        tenantId,
-        leadId: intake.leadId,
-        sender: "client",
-        text: mensagem,
-        type: "text",
-        status: "received",
-        channel: "site_chat",
-        createdAt: FieldValue.serverTimestamp(),
-      });
-
+    if (session.messageId && !session.queued) {
       await runLeadAutomations({
         tenantId,
         trigger: "message_received",
+        sourceMessageId: session.messageId,
         leadId: intake.leadId,
         chatId: chatRef.id,
         channel: "site_chat",
@@ -279,10 +295,11 @@ export async function POST(
       const queue = await enqueueIncomingMessageJob({
         tenantId,
         chatId: chatRef.id,
-        messageId: messageRef.id,
+        messageId: session.messageId,
         source: "site_chat_widget",
-        dedupeKey: `${tenantId}_${messageRef.id}`,
+        dedupeKey: `${tenantId}_${session.messageId}`,
       });
+      await chatRef.update({ siteStartQueuedAt: FieldValue.serverTimestamp() });
       triggerAiQueueWorker({ limit: 8, drain: true });
       after(async () => {
         await processAiJobAfterSettle(queue.jobId, { source: "site_chat_widget" });
@@ -294,9 +311,12 @@ export async function POST(
       tenantId,
       leadId: intake.leadId,
       chatId: chatRef.id,
-      token: publicAccessToken,
+      token: session.token,
     });
   } catch (error) {
+    if (error instanceof CaptureRequestConflict) {
+      return NextResponse.json({ error: "Revise os dados para iniciar uma nova conversa." }, { status: 409 });
+    }
     if (error instanceof PublicRateLimitError) {
       return NextResponse.json({ error: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });
     }

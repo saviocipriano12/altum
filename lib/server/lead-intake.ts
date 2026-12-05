@@ -74,11 +74,14 @@ type RecordInboundLeadInput = {
   externalProfileId?: string | null;
   attribution?: LeadAttributionInput;
   submission?: LeadSubmissionInput | null;
+  captureRequest?: { id: string; fingerprint: string };
   automationActorId?: string | null;
   automationActorName?: string | null;
   skipLeadCreatedWorkflows?: boolean;
   preserveExistingAttribution?: boolean;
 };
+
+export class CaptureRequestConflict extends Error {}
 
 type LeadTouchSnapshot = {
   source: string;
@@ -623,9 +626,22 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
       ref: adminDb.collection("lead_identities").doc(`intake_identity_${createHash("sha256")
         .update(JSON.stringify([tenantId, binding.field, binding.value])).digest("hex")}`),
     }));
-  const submissionRef = input.submission ? adminDb.collection("capture_submissions").doc() : null;
+  const captureRequest = input.captureRequest;
+  const submissions = adminDb.collection("capture_submissions");
+  const submissionRef = input.submission ? (captureRequest ? submissions.doc(captureRequest.id) : submissions.doc()) : null;
   const { existingData, leadRef, created, requiresOpportunityContext } = await adminDb.runTransaction(async tx => {
   await assertOpportunityIntake?.(tx);
+  if (captureRequest && submissionRef) {
+    const previous = (await tx.get(submissionRef)).data();
+    if (previous) {
+      if (previous.tenantId !== tenantId || previous.formId !== input.submission?.formId || previous.captureFingerprint !== captureRequest.fingerprint ||
+        typeof previous.leadId !== "string" || !/^[^/]{1,220}$/.test(previous.leadId)) throw new CaptureRequestConflict();
+      const leadRef = adminDb.collection("leads").doc(previous.leadId);
+      const priorLead = (await tx.get(leadRef)).data();
+      if (!priorLead || priorLead.tenantId !== tenantId) throw new CaptureRequestConflict();
+      return { existingData: priorLead, leadRef, created: false, requiresOpportunityContext: previous.requiresOpportunityContext === true };
+    }
+  }
   const bindingSnapshots = bindings.length ? await tx.getAll(...bindings.map(binding => binding.ref)) : [];
   const mappedIds = new Set<string>();
   for (let index = 0; index < bindingSnapshots.length; index++) {
@@ -765,6 +781,7 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
     if (input.submission && submissionRef) tx.create(submissionRef, {
           tenantId,
           formId: clean(input.submission.formId, 180) || sourceId || null,
+          ...(captureRequest ? { captureFingerprint: captureRequest.fingerprint, requiresOpportunityContext } : {}),
           formName: clean(input.submission.formName, 140) || sourceLabel,
           leadId: leadRef.id,
           leadName: nome || clean(existingData.nome, 180) || "Lead sem nome",

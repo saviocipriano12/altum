@@ -1,14 +1,15 @@
 "use client";
 
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Loader2, Send, ShieldCheck } from "lucide-react";
+import { ArrowDown, ArrowUp, Loader2, MessageCircle, Send } from "lucide-react";
 import {
   isCaptureFieldVisible,
   type CaptureFieldDefinition,
 } from "@/lib/capture-form";
 import { CaptureField, DynamicField, ReturnToSite } from "@/components/public-capture-fields";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import styles from "./widget-chat.module.css";
 
 type Props = {
   formId: string;
@@ -28,14 +29,68 @@ type MessageItem = {
   sender: string;
   text: string;
   createdAt?: string | null;
+  requestId?: string;
 };
+
+type HistoryPage = { items?: MessageItem[]; olderCursor?: string | null };
+type Reply = { text: string; requestId?: string };
+type ContactFields = { nome: string; email: string; telefone: string; empresa: string; mensagem: string };
+type StartAttempt = ContactFields & {
+  requestId: string;
+  customFields: Record<string, string | number | boolean>;
+} & Record<string, unknown>;
+
+function newRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function startKey(formId: string) {
+  return `cyprian_site_start_${formId}`;
+}
+
+function saveStart(formId: string, attempt: StartAttempt | null) {
+  try {
+    if (attempt) sessionStorage.setItem(startKey(formId), JSON.stringify(attempt));
+    else sessionStorage.removeItem(startKey(formId));
+  } catch { /* A tentativa continua disponível até fechar a página. */ }
+}
+
+function replyKey(chatId: string) {
+  return `cyprian_site_reply_${chatId}`;
+}
+
+function saveReply(chatId: string, draft: Reply) {
+  try {
+    if (draft.text) sessionStorage.setItem(replyKey(chatId), JSON.stringify(draft));
+    else sessionStorage.removeItem(replyKey(chatId));
+  } catch { /* A conversa continua utilizável sem armazenamento local. */ }
+}
+
+function historyRequest(chatId: string, token: string, signal: AbortSignal, before?: string) {
+  const params = new URLSearchParams({ token, limit: "40" });
+  if (before) params.set("before", before);
+  return fetch(`/api/public/chats/${encodeURIComponent(chatId)}/messages?${params}`, { cache: "no-store", signal });
+}
+
+function mergeMessages(first: MessageItem[], second: MessageItem[]) {
+  const byId = new Map(first.map((item) => [item.id, item]));
+  let changed = false;
+  for (const item of second) {
+    const previous = byId.get(item.id);
+    if (previous?.createdAt === item.createdAt && previous?.text === item.text && previous?.sender === item.sender && previous?.requestId === item.requestId) continue;
+    byId.set(item.id, item);
+    changed = true;
+  }
+  if (!changed) return first;
+  return [...byId.values()].sort((left, right) => (left.createdAt || "").localeCompare(right.createdAt || ""));
+}
 
 function storageKey(formId: string) {
   return `altum_widget_chat_${formId}`;
 }
 
 function formatDate(value?: string | null) {
-  if (!value) return "--:--";
+  if (!value) return "";
   return new Date(value).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
 
@@ -53,15 +108,19 @@ export default function WidgetChatClient({
 }: Props) {
   const searchParams = useSearchParams();
   const [booting, setBooting] = useState(true);
-  const [intakeStatus, setIntakeStatus] = useState<"editing" | "sending" | "unconfirmed" | "closed">("editing");
+  const [intakeStatus, setIntakeStatus] = useState<"editing" | "sending" | "retrying" | "unconfirmed" | "closed">("editing");
   const [questionIndex, setQuestionIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [uncertainReply, setUncertainReply] = useState(false);
   const [chatId, setChatId] = useState("");
   const [token, setToken] = useState("");
   const [messages, setMessages] = useState<MessageItem[]>([]);
-  const [identity, setIdentity] = useState({
+  const [history, setHistory] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState(false);
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
+  const [identity, setIdentity] = useState<ContactFields>({
     nome: "",
     email: "",
     telefone: "",
@@ -69,37 +128,64 @@ export default function WidgetChatClient({
     mensagem: "",
   });
   const [customFields, setCustomFields] = useState<Record<string, string | number | boolean>>({});
-  const [reply, setReply] = useState("");
+  const [reply, setReply] = useState<Reply>({ text: "" });
+  const currentReply = useRef<Reply>({ text: "" });
   const questionPanel = useRef<HTMLFieldSetElement>(null);
   const startRequest = useRef<AbortController | null>(null);
+  const pendingStart = useRef<StartAttempt | null>(null);
   const messageRequest = useRef<AbortController | null>(null);
-  const pendingMessage = useRef<{ text: string; startedAt: number; knownIds: Set<string> } | null>(null);
-  const messagesEnd = useRef<HTMLDivElement>(null);
+  const olderRequest = useRef<AbortController | null>(null);
+  const historyInitialized = useRef(false);
+  const refreshHistory = useRef<(() => void) | null>(null);
+  const followLatest = useRef(true);
+  const restoreScroll = useRef<{ height: number; top: number } | null>(null);
   const messagesPanel = useRef<HTMLDivElement>(null);
   const previousQuestion = useRef(0);
 
   useEffect(() => () => {
     startRequest.current?.abort();
     messageRequest.current?.abort();
+    olderRequest.current?.abort();
   }, [formId]);
 
   useEffect(() => {
     try {
-      const stored = window.localStorage.getItem(storageKey(formId));
-      if (!stored) {
+      let stored: string | null = null;
+      try { stored = localStorage.getItem(storageKey(formId)); } catch { /* An embed may only allow tab-scoped storage. */ }
+      stored ||= sessionStorage.getItem(storageKey(formId));
+      const parsed = stored ? JSON.parse(stored) as { chatId?: string; token?: string } : null;
+      if (parsed?.chatId && parsed.token) {
+        setChatId(parsed.chatId);
+        setToken(parsed.token);
+        saveStart(formId, null);
+        const savedReply = JSON.parse(sessionStorage.getItem(replyKey(parsed.chatId)) || "null") as Reply | null;
+        if (savedReply && typeof savedReply.text === "string") {
+          const recovered = {
+            text: savedReply.text.slice(0, 4000),
+            requestId: typeof savedReply.requestId === "string" && /^[a-z0-9-]{24,48}$/i.test(savedReply.requestId) ? savedReply.requestId : undefined,
+          };
+          currentReply.current = recovered;
+          setReply(recovered);
+        }
         setBooting(false);
         return;
       }
-      const parsed = JSON.parse(stored) as { chatId?: string; token?: string };
-      if (parsed.chatId && parsed.token) {
-        setChatId(parsed.chatId);
-        setToken(parsed.token);
-      }
     } catch {
-      // ignore local parse failure
-    } finally {
-      setBooting(false);
+      // A tentativa em andamento usa o armazenamento da aba.
     }
+    try {
+      const raw = sessionStorage.getItem(startKey(formId));
+      const attempt = raw && raw.length < 80000 ? JSON.parse(raw) as StartAttempt : null;
+      if (attempt && /^[a-f0-9]{32}$/.test(attempt.requestId) && [attempt.nome, attempt.email, attempt.telefone, attempt.empresa, attempt.mensagem].every(value => typeof value === "string")) {
+        pendingStart.current = attempt;
+        setIdentity({ nome: attempt.nome, email: attempt.email, telefone: attempt.telefone, empresa: attempt.empresa, mensagem: attempt.mensagem });
+        setCustomFields(Object.fromEntries(Object.entries(attempt.customFields || {}).filter(([, value]) =>
+          typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+        )));
+        setIntakeStatus("unconfirmed");
+      }
+    } catch { /* Um rascunho inválido não impede uma nova conversa. */ }
+    finally { setBooting(false); }
   }, [formId]);
 
   useEffect(() => {
@@ -112,44 +198,69 @@ export default function WidgetChatClient({
       if (loading || controller.signal.aborted) return;
       loading = true;
       try {
-        const { response, payload } = await fetchInboxJson<{ items?: MessageItem[] }>(signal =>
-          fetch(`/api/public/chats/${encodeURIComponent(chatId)}/messages?token=${encodeURIComponent(token)}`, {
-            cache: "no-store", signal: AbortSignal.any([signal, controller.signal]),
-          }));
+        const { response, payload } = await fetchInboxJson<HistoryPage>(signal =>
+          historyRequest(chatId, token, AbortSignal.any([signal, controller.signal])), 12000);
         if (controller.signal.aborted) return;
         if (response.ok && Array.isArray(payload.items)) {
-          setMessages(payload.items);
-          const previous = pendingMessage.current;
-          if (previous && payload.items.some(item => item.sender === "client" && item.text === previous.text &&
-            !previous.knownIds.has(item.id) && Date.parse(item.createdAt || "") >= previous.startedAt)) {
-            pendingMessage.current = null;
-            setReply("");
-            setUncertainReply(false);
+          const items = payload.items;
+          setMessages(current => mergeMessages(current, items));
+          if (!historyInitialized.current) {
+            setOlderCursor(payload.olderCursor || null);
+            historyInitialized.current = true;
+          }
+          setHistory("ready");
+          const pendingId = currentReply.current.requestId;
+          if (pendingId && items.some(item => item.requestId === pendingId)) {
+            const empty = { text: "" };
+            currentReply.current = empty;
+            setReply(empty);
+            saveReply(chatId, empty);
+            setError(null);
           }
         } else if (response.status === 404) {
           setChatId("");
           setToken("");
           setMessages([]);
-          pendingMessage.current = null;
-          setUncertainReply(false);
+          setOlderCursor(null);
+          setHistory("loading");
+          currentReply.current = { text: "" };
+          setReply(currentReply.current);
+          olderRequest.current?.abort();
+          setLoadingOlder(false);
+          setOlderError(false);
+          historyInitialized.current = false;
+          followLatest.current = true;
+          setAwayFromLatest(false);
+          saveReply(chatId, { text: "" });
           try { localStorage.removeItem(storageKey(formId)); } catch { /* Storage can be disabled inside an embed. */ }
+          try { sessionStorage.removeItem(storageKey(formId)); } catch { /* Storage can be disabled inside an embed. */ }
           setError("A conversa anterior não está mais disponível. Você pode iniciar outra.");
+        } else {
+          setHistory("unavailable");
         }
       } catch {
-        // A falha da consulta não altera as mensagens já apresentadas.
+        if (!controller.signal.aborted) setHistory("unavailable");
       } finally {
         loading = false;
       }
     }
 
-    void load();
-    const interval = window.setInterval(() => {
-      void load();
-    }, 4000);
+    function refreshWhenVisible() {
+      if (document.visibilityState !== "hidden") void load();
+    }
+
+    refreshHistory.current = refreshWhenVisible;
+    refreshWhenVisible();
+    const interval = window.setInterval(refreshWhenVisible, 5000);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("online", refreshWhenVisible);
 
     return () => {
       controller.abort();
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("online", refreshWhenVisible);
+      refreshHistory.current = null;
     };
   }, [chatId, formId, token]);
 
@@ -177,10 +288,14 @@ export default function WidgetChatClient({
     previousQuestion.current = index;
   }, [index]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const panel = messagesPanel.current;
-    if (panel && (panel.scrollTop === 0 || panel.scrollHeight - panel.scrollTop - panel.clientHeight < 160)) {
-      messagesEnd.current?.scrollIntoView({ block: "nearest" });
+    if (!panel) return;
+    if (restoreScroll.current) {
+      panel.scrollTop = restoreScroll.current.top + panel.scrollHeight - restoreScroll.current.height;
+      restoreScroll.current = null;
+    } else if (followLatest.current) {
+      panel.scrollTop = panel.scrollHeight;
     }
   }, [messages]);
   const attributionParams = useMemo(
@@ -213,24 +328,44 @@ export default function WidgetChatClient({
       return;
     }
 
+    await openConversation({
+      ...identity, customFields: Object.fromEntries(visibleFields.map(field => [field.id, customFields[field.id]])),
+      ...attributionParams, requestId: newRequestId(),
+    });
+  }
+
+  async function openConversation(attempt: StartAttempt, retrying = false) {
+    if (startRequest.current) return;
     const controller = new AbortController();
     startRequest.current = controller;
-    setIntakeStatus("sending");
+    pendingStart.current = attempt;
+    saveStart(formId, attempt);
+    setError(null);
+    setIntakeStatus(retrying ? "retrying" : "sending");
     try {
-      const values = Object.fromEntries(visibleFields.map(field => [field.id, customFields[field.id]]));
       const { response, payload } = await fetchInboxJson<{ error?: string; chatId?: string; token?: string }>(signal =>
         fetch(`/api/public/forms/${encodeURIComponent(formId)}/chat/start`, {
           method: "POST",
           signal: AbortSignal.any([signal, controller.signal]),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...identity, customFields: values, ...attributionParams }),
-        }));
+          body: JSON.stringify(attempt),
+        }), 15000);
       if (controller.signal.aborted) return;
       if (response.status === 403 || response.status === 404) {
+        pendingStart.current = null;
+        saveStart(formId, null);
         setIntakeStatus("closed");
         return;
       }
+      if (response.status === 429) {
+        setError("Aguarde alguns minutos antes de tentar novamente.");
+        setIntakeStatus("unconfirmed");
+        return;
+      }
       if (response.status >= 400 && response.status < 500) {
+        pendingStart.current = null;
+        saveStart(formId, null);
+        setQuestionIndex(0);
         setIntakeStatus("editing");
         setError(payload.error || "Falha ao iniciar conversa.");
         return;
@@ -239,9 +374,14 @@ export default function WidgetChatClient({
 
       setChatId(payload.chatId);
       setToken(payload.token);
+      const savedSession = JSON.stringify({ chatId: payload.chatId, token: payload.token });
       try {
-        window.localStorage.setItem(storageKey(formId), JSON.stringify({ chatId: payload.chatId, token: payload.token }));
-      } catch { /* The conversation is available during this session. */ }
+        localStorage.setItem(storageKey(formId), savedSession);
+      } catch {
+        try { sessionStorage.setItem(storageKey(formId), savedSession); } catch { /* A conversa continua aberta nesta página. */ }
+      }
+      pendingStart.current = null;
+      saveStart(formId, null);
       setIdentity((current) => ({ ...current, mensagem: "" }));
       setIntakeStatus("editing");
     } catch {
@@ -251,36 +391,74 @@ export default function WidgetChatClient({
     }
   }
 
+  async function loadOlderMessages() {
+    if (!olderCursor || olderRequest.current) return;
+    const controller = new AbortController();
+    olderRequest.current = controller;
+    setOlderError(false);
+    setLoadingOlder(true);
+    try {
+      const { response, payload } = await fetchInboxJson<HistoryPage>(signal =>
+        historyRequest(chatId, token, AbortSignal.any([signal, controller.signal]), olderCursor), 12000);
+      if (controller.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload.items)) throw new Error();
+      const panel = messagesPanel.current;
+      if (panel) restoreScroll.current = { height: panel.scrollHeight, top: panel.scrollTop };
+      const items = payload.items;
+      setMessages(current => mergeMessages(items, current));
+      setOlderCursor(payload.olderCursor || null);
+    } catch {
+      if (!controller.signal.aborted) setOlderError(true);
+    } finally {
+      olderRequest.current = null;
+      if (!controller.signal.aborted) setLoadingOlder(false);
+    }
+  }
+
+  function changeReply(draft: Reply) {
+    currentReply.current = draft;
+    setReply(draft);
+    saveReply(chatId, draft);
+  }
+
   async function sendMessage(event: FormEvent) {
     event.preventDefault();
-    if (!chatId || !token || !reply.trim() || messageRequest.current || uncertainReply) return;
+    if (!chatId || !token || !currentReply.current.text.trim() || messageRequest.current) return;
 
     const controller = new AbortController();
     messageRequest.current = controller;
-    const text = reply.trim();
-    pendingMessage.current = { text, startedAt: Date.now(), knownIds: new Set(messages.map(item => item.id)) };
+    const text = currentReply.current.text.trim();
+    const requestId = currentReply.current.requestId || newRequestId();
+    changeReply({ text, requestId });
     setSending(true);
     setError(null);
 
     try {
-      const { response, payload } = await fetchInboxJson<{ error?: string; ok?: boolean }>(signal =>
+      const { response, payload } = await fetchInboxJson<{ error?: string; ok?: boolean; messageId?: string }>(signal =>
         fetch(`/api/public/chats/${encodeURIComponent(chatId)}/messages`, {
           method: "POST",
           signal: AbortSignal.any([signal, controller.signal]),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token, text }),
-        }));
+          body: JSON.stringify({ token, text, requestId }),
+        }), 12000);
       if (controller.signal.aborted) return;
       if (response.status >= 400 && response.status < 500) {
-        pendingMessage.current = null;
-        setError(payload.error || "Falha ao enviar mensagem.");
+        if (currentReply.current.requestId === requestId) {
+          if (response.status === 400 || response.status === 409) changeReply({ text });
+          setError(response.status === 429 ? "Aguarde alguns minutos antes de tentar novamente." : payload.error || "Falha ao enviar mensagem.");
+        }
         return;
       }
       if (!response.ok || !payload.ok) throw new Error();
-      pendingMessage.current = null;
-      setReply("");
+      if (currentReply.current.requestId === requestId) changeReply({ text: "" });
+      followLatest.current = true;
+      setAwayFromLatest(false);
+      const messageId = payload.messageId;
+      if (messageId) setMessages(current => current.some(item => item.id === messageId)
+        ? current : mergeMessages(current, [{ id: messageId, sender: "client", text, createdAt: new Date().toISOString(), requestId }]));
+      refreshHistory.current?.();
     } catch {
-      if (!controller.signal.aborted && pendingMessage.current) setUncertainReply(true);
+      // O rascunho conserva a identificação para a próxima tentativa.
     } finally {
       messageRequest.current = null;
       if (!controller.signal.aborted) setSending(false);
@@ -289,31 +467,45 @@ export default function WidgetChatClient({
 
   if (booting) {
     return (
-      <div className="flex min-h-52 items-center justify-center rounded-[28px] border border-white/10 bg-[#101010]">
-        <Loader2 className="h-6 w-6 animate-spin text-blue-300" />
+      <div className={`${styles.widget} ${styles.boot}`} role="status">
+        <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" />
+        <span>Carregando atendimento…</span>
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-0 w-full flex-col rounded-[24px] border border-white/10 bg-[#101010]">
-      <header className="border-b border-white/10 px-4 py-4">
-        <h1 className="text-lg font-semibold text-white">{title}</h1>
-        <p className="mt-1 text-sm text-white/75">{description}</p>
-        {greeting ? <p className="mt-2 text-sm text-white/65">{greeting}</p> : null}
+    <div className={`${styles.widget} ${hasConversation ? styles.conversation : ""}`}>
+      <header className={styles.header}>
+        <span className={styles.headerIcon}><MessageCircle aria-hidden="true" size={21} /></span>
+        <div>
+          <h1>{title}</h1>
+          {description && !hasConversation ? <p>{description}</p> : null}
+        </div>
       </header>
 
       {!hasConversation ? (
-        intakeStatus === "closed" || intakeStatus === "unconfirmed" ? (
-          <div role="status" className="space-y-3 p-4 text-sm">
-            <h2 className="font-semibold">{intakeStatus === "closed" ? "Chat indisponível" : "Conversa sem confirmação"}</h2>
-            <p>{intakeStatus === "closed" ? "O chat parou de receber contatos enquanto estava aberto." : "Seus dados continuam nesta página. Aguarde um retorno ou use outro canal do site antes de iniciar novamente."}</p>
-            <ReturnToSite referrer={attributionParams.referrer} />
-          </div>
-        ) : (
-          <form onSubmit={advance} className="min-w-0 space-y-4 p-4">
-            <p role="status" className="text-sm text-white/70">Pergunta {index + 1} de {questions.length}</p>
-            <fieldset ref={questionPanel} disabled={intakeStatus === "sending"} className="min-w-0">
+        <div className={styles.intake}>
+          {intakeStatus === "closed" || intakeStatus === "unconfirmed" || intakeStatus === "retrying" ? (
+            <div role="status" className={styles.notice}>
+              <h2>{intakeStatus === "closed" ? "Chat indisponível" : "Conversa sem confirmação"}</h2>
+              <p>{intakeStatus === "closed" ? "Use outro canal de atendimento do site." : "Seus dados foram mantidos. Tente abrir a conversa novamente."}</p>
+              {intakeStatus !== "closed" ? <button type="button" className={styles.primary} disabled={intakeStatus === "retrying"}
+                onClick={() => { if (pendingStart.current) void openConversation(pendingStart.current, true); }}>
+                {intakeStatus === "retrying" ? "Abrindo conversa…" : "Tentar abrir novamente"}
+              </button> : null}
+              {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+              <ReturnToSite referrer={attributionParams.referrer} />
+            </div>
+          ) : (
+          <form onSubmit={advance} className={styles.questions}>
+            {greeting && index === 0 ? <p className={styles.greeting}>{greeting}</p> : null}
+            <div className={styles.progress}>
+              <p role="status">Pergunta {index + 1} de {questions.length}</p>
+              {!question.required ? <span>Opcional</span> : null}
+              <progress aria-label="Progresso do formulário" max={questions.length} value={index + 1} />
+            </div>
+            <fieldset ref={questionPanel} disabled={intakeStatus === "sending"} className={styles.fields}>
               {question.field ? (
                 <DynamicField field={question.field} value={customFields[question.key]}
                   onChange={value => setCustomFields(current => ({ ...current, [question.key]: value }))} />
@@ -321,7 +513,7 @@ export default function WidgetChatClient({
                 <label className="block space-y-2">
                   <span className="text-sm text-white/80">{question.label}</span>
                   <textarea value={identity.mensagem} rows={4} onChange={event => setIdentity(current => ({ ...current, mensagem: event.target.value }))}
-                    className="w-full rounded-2xl border border-white/20 bg-black/30 px-3 py-3 text-base text-white focus-visible:outline-2 focus-visible:outline-blue-300" />
+                    className="w-full" />
                 </label>
               ) : (
                 <CaptureField label={question.label} type={question.type} required={question.required} autoComplete={question.autoComplete}
@@ -329,70 +521,87 @@ export default function WidgetChatClient({
                   onChange={value => setIdentity(current => ({ ...current, [question.key]: value }))} />
               )}
             </fieldset>
-            <div className="flex flex-wrap gap-2">
+            {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+            <div className={styles.actions}>
               {index > 0 ? <button type="button" disabled={intakeStatus === "sending"}
                 onClick={() => { setError(null); setQuestionIndex(index - 1); }}
-                className="min-h-11 rounded-xl border border-white/20 px-4 text-sm font-medium">Voltar</button> : null}
+                className={styles.secondary}>Voltar</button> : null}
               <button type="submit" disabled={intakeStatus === "sending"}
-                className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60">
-                {intakeStatus === "sending" ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : lastQuestion ? <ShieldCheck aria-hidden="true" className="h-4 w-4" /> : null}
+                className={styles.primary}>
+                {intakeStatus === "sending" ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
                 {intakeStatus === "sending" ? "Iniciando…" : lastQuestion ? startLabel || "Iniciar conversa" : "Continuar"}
               </button>
             </div>
           </form>
-        )
+          )}
+        </div>
       ) : (
         <>
-          <div ref={messagesPanel} role="log" aria-label="Mensagens da conversa" className="max-h-[50dvh] flex-1 space-y-2 overflow-y-auto p-4">
-            {messages.length === 0 ? (
-              <p className="text-sm text-white/52">Conversa iniciada. Envie uma mensagem para continuar.</p>
-            ) : (
-              messages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`max-w-[84%] rounded-2xl px-3 py-2 text-sm ${
-                    message.sender === "agent"
-                      ? "ml-auto border border-blue-300/35 bg-blue-500/12"
-                      : message.sender === "system"
-                        ? "border border-amber-300/35 bg-amber-500/12"
-                        : "border border-white/12 bg-white/[0.04]"
-                  }`}
-                >
-                  <p className="whitespace-pre-wrap text-white/90">{message.text}</p>
-                  <p className="mt-1 text-[10px] text-white/45">{formatDate(message.createdAt)}</p>
-                </div>
-              ))
-            )}
-            <div ref={messagesEnd} />
+          {history === "unavailable" ? <div className={styles.historyStatus} role="status">
+            <span>As mensagens podem estar desatualizadas.</span>
+            <button type="button" onClick={() => refreshHistory.current?.()}>Atualizar</button>
+          </div> : null}
+          <div className={styles.historyContainer}>
+            <div ref={messagesPanel} className={styles.history} onScroll={(event) => {
+              const panel = event.currentTarget;
+              const atLatest = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 64;
+              followLatest.current = atLatest;
+              setAwayFromLatest(!atLatest);
+            }}>
+              {olderCursor ? <div className={styles.older}>
+                <button type="button" disabled={loadingOlder} onClick={loadOlderMessages}>
+                  <ArrowUp aria-hidden="true" size={15} /> {loadingOlder ? "Carregando…" : "Mensagens anteriores"}
+                </button>
+                {olderError ? <p role="status">Falha ao carregar. Tente novamente.</p> : null}
+              </div> : null}
+              {history === "loading" ? <p className={styles.empty} role="status">Carregando mensagens…</p> : null}
+              {history === "ready" && messages.length === 0 ? <p className={styles.empty}>Envie uma mensagem para começar.</p> : null}
+              <div role="log" aria-label="Mensagens da conversa" className={styles.messages}>
+                {messages.map((message) => <div key={message.id} className={styles.bubble} data-sender={message.sender}>
+                  <p>{message.text}</p>
+                  {message.createdAt ? <time dateTime={message.createdAt}>{formatDate(message.createdAt)}</time> : null}
+                </div>)}
+              </div>
+            </div>
+            {awayFromLatest ? <button type="button" className={styles.jump} onClick={() => {
+              const panel = messagesPanel.current;
+              if (panel) panel.scrollTop = panel.scrollHeight;
+              followLatest.current = true;
+              setAwayFromLatest(false);
+            }}><ArrowDown aria-hidden="true" size={15} /> Últimas mensagens</button> : null}
           </div>
-
-          {uncertainReply ? <p role="status" className="px-4 pt-3 text-sm text-white/75">O envio ficou sem confirmação. Confira se a mensagem aparece na conversa antes de enviar outra.</p> : null}
-          <form onSubmit={sendMessage} className="flex gap-2 border-t border-white/10 p-4">
-            <input
-              value={reply}
-              onChange={(event) => setReply(event.target.value)}
+          <form onSubmit={sendMessage} className={styles.composer} aria-busy={sending}>
+            {reply.requestId && !sending ? <p className={styles.pending} role="status">Envio sem confirmação. Toque em tentar novamente.</p> : null}
+            {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+            <div className={styles.composeRow}>
+            <textarea
+              value={reply.text}
+              onChange={(event) => changeReply({ text: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && matchMedia("(pointer: fine)").matches) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
               aria-label="Mensagem"
               placeholder="Digite sua mensagem"
-              disabled={sending || uncertainReply}
-              className="min-w-0 flex-1 rounded-2xl border border-white/12 bg-black/30 px-3 py-3 text-sm text-white outline-none placeholder:text-white/35"
+              readOnly={sending || Boolean(reply.requestId)}
+              rows={1}
+              maxLength={4000}
             />
             <button
               type="submit"
-              aria-label="Enviar mensagem"
-              disabled={sending || uncertainReply || !reply.trim()}
-              className="inline-flex items-center justify-center rounded-2xl bg-blue-600 px-4 py-3 text-white transition hover:bg-blue-500 disabled:opacity-60"
+              aria-label={reply.requestId && !sending ? "Tentar enviar novamente" : "Enviar mensagem"}
+              disabled={sending || !reply.text.trim()}
+              className={styles.primary}
             >
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              {sending ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                : reply.requestId ? "Tentar novamente" : <Send aria-hidden="true" size={18} />}
             </button>
+            </div>
           </form>
         </>
       )}
-
-      {error ? (
-        <div role="alert" className="mx-4 mb-4 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
-          {error}
-        </div>
-      ) : null}
     </div>
   );
 }
