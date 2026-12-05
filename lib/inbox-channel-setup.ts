@@ -99,3 +99,30 @@ export function takeInboxChannelProviderReturn(tenantId: string, userId: string,
     return null;
   }
 }
+
+type ConversationChannelRecord = {
+  id: string;
+  channelId?: string;
+  channel?: string;
+  channelDisplayName?: string;
+  channelPhoneNumber?: string;
+  channelProvider?: string;
+  channelScope?: string;
+};
+
+export function resolveInboxChannelIdentity(
+  thread: ConversationChannelRecord | null,
+  row: ConversationChannelRecord | null,
+  configuredChannel: InboxConnectChannel | null,
+) {
+  if (!thread) return {};
+  const summary = row?.id === thread.id && row.channelId === thread.channelId ? row : null;
+  const connection = configuredChannel?.id === thread.channelId ? configuredChannel : null;
+  return {
+    channel: connection?.type || thread.channel || summary?.channel,
+    label: connection?.displayName || summary?.channelDisplayName || thread.channelDisplayName,
+    phone: connection?.phoneNumber || summary?.channelPhoneNumber || thread.channelPhoneNumber,
+    provider: connection?.provider || summary?.channelProvider || thread.channelProvider,
+    scope: connection?.channelScope || summary?.channelScope || thread.channelScope,
+  };
+}

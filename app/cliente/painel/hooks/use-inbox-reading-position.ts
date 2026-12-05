@@ -6,6 +6,18 @@ import { inboxDraftKey } from "@/lib/inbox-drafts";
 type ReadingPosition = { messageId: string; offset: number; atBottom: boolean; updatedAt: number };
 const MAX_AGE = 7 * 86400000;
 
+function firstVisibleMessage(container: HTMLDivElement, top: number) {
+  const messages = container.querySelectorAll<HTMLElement>("[data-message-id]");
+  let start = 0;
+  let end = messages.length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    if (messages[middle].getBoundingClientRect().bottom <= top) start = middle + 1;
+    else end = middle;
+  }
+  return messages.item(start);
+}
+
 export function useInboxReadingPosition({ tenantId, userId, chatId, containerRef, loading,
   messageCount, hasOlder, loadingOlder, loadOlder, onUserScroll }: {
   tenantId?: string; userId?: string; chatId: string | null;
@@ -16,6 +28,7 @@ export function useInboxReadingPosition({ tenantId, userId, chatId, containerRef
   const key = tenantId && userId && chatId ? inboxDraftKey(tenantId, userId, chatId).replace("inbox-draft", "inbox-reading") : "";
   const memory = useRef(new Map<string, ReadingPosition>());
   const pending = useRef<{ key: string; position: ReadingPosition | null }>({ key: "", position: null });
+  const requestedPage = useRef("");
   const [restoredKey, setRestoredKey] = useState("");
   const restoring = Boolean(key) && restoredKey !== key;
 
@@ -23,8 +36,7 @@ export function useInboxReadingPosition({ tenantId, userId, chatId, containerRef
     const container = containerRef.current;
     if (!key || !container || pending.current.key !== key || pending.current.position) return;
     const top = container.getBoundingClientRect().top;
-    const elements = Array.from(container.querySelectorAll<HTMLElement>("[data-message-id]"));
-    const visible = elements.find((element) => element.getBoundingClientRect().bottom > top);
+    const visible = firstVisibleMessage(container, top);
     if (!visible) return;
     const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 140;
     const position = { messageId: visible.dataset.messageId || "", offset: visible.getBoundingClientRect().top - top,
@@ -46,6 +58,7 @@ export function useInboxReadingPosition({ tenantId, userId, chatId, containerRef
     }
     if (position) memory.current.set(key, position);
     pending.current = { key, position };
+    requestedPage.current = "";
     setRestoredKey(position && !position.atBottom ? "" : key);
   }, [key]);
 
@@ -58,7 +71,7 @@ export function useInboxReadingPosition({ tenantId, userId, chatId, containerRef
   useLayoutEffect(() => {
     const position = pending.current.key === key ? pending.current.position : null;
     const container = containerRef.current;
-    if (!position || loading || !messageCount || !container) return;
+    if (!position || loading || !container) return;
     if (position.atBottom) {
       pending.current.position = null;
       return;
@@ -74,10 +87,8 @@ export function useInboxReadingPosition({ tenantId, userId, chatId, containerRef
     }
     pending.current.position = null;
     setRestoredKey(key);
-    onUserScroll(false);
+    onUserScroll(!anchor);
   }, [containerRef, hasOlder, key, loading, messageCount, onUserScroll]);
-
-  const requestedPage = useRef("");
   useEffect(() => {
     if (!restoring || loading || loadingOlder || !hasOlder || !messageCount) return;
     const container = containerRef.current;

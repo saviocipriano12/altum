@@ -23,3 +23,11 @@ export function selectReferencedMessage<T extends { id: string; generation?: str
     throw new Error("A mensagem original foi substituída. Confira a conversa antes de usar este registro.");
   return item;
 }
+
+export function scopeConversationSourceHref(href: string | null | undefined, tenantId?: string) {
+  if (!href?.startsWith("/cliente/painel/inbox?")) return null;
+  if (!id(tenantId)) return href;
+  const params = new URLSearchParams(href.split("?", 2)[1]);
+  params.set("tenantId", tenantId);
+  return "/cliente/painel/inbox?" + params.toString();
+}

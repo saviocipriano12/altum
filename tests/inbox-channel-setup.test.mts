@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   canManageInboxQrChannel, canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelReturnHref,
-  inboxChannelSettingsHref, inboxChannelStatus, rememberInboxChannelProviderReturn, takeInboxChannelProviderReturn, type InboxConnectChannel,
+  inboxChannelSettingsHref, inboxChannelStatus, rememberInboxChannelProviderReturn, resolveInboxChannelIdentity, takeInboxChannelProviderReturn, type InboxConnectChannel,
 } from "../lib/inbox-channel-setup.ts";
 
 const base: InboxConnectChannel = {
@@ -71,4 +71,27 @@ test("an external authorization restores its conversation once for the same tena
   const key = [...records.keys()][0];
   records.set(key, JSON.stringify({ chatId: "old-chat", expiresAt: 1 }));
   assert.equal(takeInboxChannelProviderReturn("company", "owner", storage), null);
+});
+
+test("thread keeps the connection shown in its row while channel settings load", () => {
+  const thread = { id: "chat-a", channelId: "wa-sales", channel: "whatsapp" };
+  const row = { ...thread, channelDisplayName: "Vendas", channelPhoneNumber: "+55 11 90000-3142", channelProvider: "meta_whatsapp" };
+  assert.deepEqual(resolveInboxChannelIdentity(thread, row, null), {
+    channel: "whatsapp", label: "Vendas", phone: "+55 11 90000-3142", provider: "meta_whatsapp", scope: undefined,
+  });
+  const configured = { id: "wa-sales", type: "whatsapp", displayName: "Equipe comercial", channelScope: "personal" };
+  const live = resolveInboxChannelIdentity(thread, row, configured);
+  assert.equal(live.label, "Equipe comercial");
+  assert.equal(live.scope, "personal");
+});
+
+test("thread never borrows the account of another conversation or a previous connection", () => {
+  const thread = { id: "chat-a", channelId: "instagram-now", channel: "instagram" };
+  const staleRow = { id: "chat-a", channelId: "wa-old", channel: "whatsapp", channelDisplayName: "Antiga" };
+  const unrelated = { ...thread, id: "chat-b", channelDisplayName: "Outra" };
+  const otherConfig = { id: "wa-old", type: "whatsapp", displayName: "Antiga" };
+  assert.equal(resolveInboxChannelIdentity(thread, staleRow, otherConfig).channel, "instagram");
+  assert.equal(resolveInboxChannelIdentity(thread, staleRow, otherConfig).label, undefined);
+  assert.equal(resolveInboxChannelIdentity(thread, unrelated, null).label, undefined);
+  assert.deepEqual(resolveInboxChannelIdentity(null, unrelated, otherConfig), {});
 });

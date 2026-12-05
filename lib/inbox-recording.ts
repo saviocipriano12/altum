@@ -21,3 +21,27 @@ export async function acquireInboxRecordingStream<T extends { getTracks(): { sto
   stream.getTracks().forEach((track) => track.stop());
   return null;
 }
+
+export function releaseInboxRecorder(recorder: Pick<MediaRecorder, "onstop" | "onerror" | "ondataavailable" | "state" | "stop" | "stream"> | null) {
+  if (!recorder) return;
+  recorder.onstop = null;
+  recorder.onerror = null;
+  recorder.ondataavailable = null;
+  try {
+    if (recorder.state !== "inactive") recorder.stop();
+  } catch {
+    // A device or browser may already be ending the recording.
+  } finally {
+    recorder.stream.getTracks().forEach(track => track.stop());
+  }
+}
+
+export function inboxMicrophoneError(error: unknown) {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "Permita o uso do microfone nas configurações do site e tente novamente.";
+  }
+  if (name === "NotFoundError") return "Nenhum microfone encontrado. Conecte um microfone ou anexe um áudio.";
+  if (name === "NotReadableError") return "O microfone está indisponível. Feche outros aplicativos que o estejam usando e tente novamente.";
+  return "Não foi possível iniciar a gravação. Tente novamente ou anexe um áudio.";
+}

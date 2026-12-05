@@ -158,7 +158,7 @@
 .conversationList { padding: 0 .45rem .4rem; min-height: 0; }
 .conversationPreview { font-size: .8125rem; line-height: 1.42; }
 .conversationMeta { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: .15rem .45rem; margin-top: .35rem; font-size: .7rem; color: var(--cliente-text-muted); }
-.conversationMeta .owner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12ch; }
+.conversationMeta .owner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16ch; }
 
 :global(.client-portal[data-client-style="v4"]) .surface .conversationList :global(.inbox-conversation-card) {
   border-bottom-color: var(--cliente-border-subtle) !important;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationSourceHref, selectReferencedMessage, referencedMessageChanged } from "../lib/conversation-source-link.ts";
+import { conversationSourceHref, selectReferencedMessage, referencedMessageChanged, scopeConversationSourceHref } from "../lib/conversation-source-link.ts";
 test("CRM source links encode exact message and generation while legacy conversation links still work", () => {
   const href = conversationSourceHref("chat & one", "message ? one", "001234567890:000000001")!;
   const url = new URL(href, "http://localhost");
@@ -28,4 +28,10 @@ test("direct lookup accepts only the requested single source and refuses a recre
   assert.throws(() => selectReferencedMessage({ items: [message] }, "source", "001234567890:000000002"), /foi substituída/);
   assert.throws(() => selectReferencedMessage({ items: [{ id: "source" }] }, "source", message.generation), /foi substituída/);
   assert.throws(() => selectReferencedMessage({ items: [message] }, "../other"), /não está disponível/);
+});
+
+test("CRM source links keep an explicit company when another tab changes the active workspace", () => {
+  const href = scopeConversationSourceHref(conversationSourceHref("chat-a", "message-a"), "workspace-a");
+  assert.equal(href, "/cliente/painel/inbox?chatId=chat-a&messageId=message-a&tenantId=workspace-a");
+  assert.equal(scopeConversationSourceHref("https://example.com/inbox?chatId=a", "workspace-a"), null);
 });

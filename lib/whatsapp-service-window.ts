@@ -15,3 +15,37 @@ export function requiresWhatsAppTemplate(input: {
   if (!input.lastInboundAt || !Number.isFinite(input.lastInboundAt)) return true;
   return (input.now ?? Date.now()) - input.lastInboundAt >= 24 * 60 * 60 * 1000;
 }
+
+export type WhatsAppReviewTemplate = {
+  name: string;
+  language: string;
+  status: string;
+  components: Array<{
+    type: string;
+    text?: string;
+    format?: string;
+    buttons?: Array<{ text?: string; url?: string; type?: string }>;
+  }>;
+};
+
+export function parseWhatsAppTemplateParams(value: string) {
+  return value.split(/\n|,/).map(item => item.trim()).filter(Boolean).slice(0, 20);
+}
+
+export function reviewWhatsAppTemplate(template: WhatsAppReviewTemplate | undefined, values: string[]) {
+  const part = (kind: string) => template?.components.find(row => row.type.toUpperCase() === kind);
+  const body = part("BODY")?.text || "";
+  const header = part("HEADER");
+  const buttons = part("BUTTONS")?.buttons || [];
+  const placeholders = /\{\{\s*(\d+)\s*\}\}/g;
+  const slots = Array.from(body.matchAll(placeholders), match => Number(match[1]));
+  const count = Math.max(0, ...slots);
+  const fields = Array.from({ length: Math.min(20, count) }, (_, index) => values[index] || "");
+  const unsupported = Boolean(template && (!body || count > 20 || slots.includes(0) ||
+    body.replace(placeholders, "").includes("{{") ||
+    (header && ((header.format || "TEXT").toUpperCase() !== "TEXT" || header.text?.includes("{{"))) ||
+    buttons.some(button => button.url?.includes("{{") || /CODE|OTP/i.test(button.type || ""))));
+  const written = body.replace(placeholders, (_, slot: string) => fields[Number(slot) - 1]?.trim() || "[campo " + slot + "]");
+  const preview = [header?.text, written, part("FOOTER")?.text, ...buttons.map(button => button.text)].filter(Boolean).join("\n");
+  return { fields, unsupported, preview };
+}

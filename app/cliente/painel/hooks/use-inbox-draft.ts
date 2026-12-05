@@ -1,16 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
-import { InboxDraftStore, inboxDraftKey } from "@/lib/inbox-drafts";
+import { inboxDraftKey } from "@/lib/inbox-drafts";
+import { useInboxDraftSession } from "./use-inbox-media-draft";
 import type { PostSaleDraftProof } from "@/lib/post-sale-draft-proof";
 
 export function useInboxDraft(tenantId?: string, userId?: string, conversationId?: string | null) {
   const key = tenantId && userId && conversationId ? inboxDraftKey(tenantId, userId, conversationId) : "";
-  const [store] = useState(() => new InboxDraftStore({
-    getItem: (name) => window.localStorage.getItem(name),
-    setItem: (name, value) => window.localStorage.setItem(name, value),
-    removeItem: (name) => window.localStorage.removeItem(name),
-  }));
+  const { text: store } = useInboxDraftSession();
   const [view, setView] = useState<{ key: string; text: string; persisted: boolean; postSaleProof?: PostSaleDraftProof }>({
     key: "", text: "", persisted: true,
   });
@@ -20,28 +17,31 @@ export function useInboxDraft(tenantId?: string, userId?: string, conversationId
     activeKeyRef.current = key;
     const draft = key ? store.read(key) : null;
     setView({ key, text: draft?.text ?? "", postSaleProof: draft?.postSaleProof, persisted: true });
+    const unsubscribe = store.subscribe((scope, change, persisted) => {
+      if (scope === key) setView({ key, text: change.text, postSaleProof: change.postSaleProof, persisted });
+    });
+    return () => {
+      activeKeyRef.current = "";
+      unsubscribe();
+    };
   }, [key, store]);
 
   const setText = useCallback((value: SetStateAction<string>, proof?: PostSaleDraftProof) => {
     if (!key) return;
     const current = store.read(key).text;
     if (proof && current.trim()) return;
-    const { draft, persisted } = store.setText(key, typeof value === "function" ? value(current) : value, proof);
-    if (activeKeyRef.current === key) setView({ key, text: draft.text, postSaleProof: draft.postSaleProof, persisted });
+    store.setText(key, typeof value === "function" ? value(current) : value, proof);
   }, [key, store]);
 
   const beginAttempt = useCallback((text: string, replyToId: string | null, options?: { channelId: string | null }) => {
     if (!key) throw new Error("Conversa indisponivel para envio.");
     const result = store.beginAttempt(key, text, replyToId, () => typeof crypto.randomUUID === "function"
       ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`, options);
-    const draft = store.read(key);
-    setView({ key, text: draft.text, postSaleProof: draft.postSaleProof, persisted: result.persisted });
     return { ...result.attempt, draftKey: key };
   }, [key, store]);
 
   const acknowledge = useCallback((draftKey: string, attemptId: string) => {
-    const draft = store.acknowledge(draftKey, attemptId);
-    if (activeKeyRef.current === draftKey) setView({ key: draftKey, text: draft.text, postSaleProof: draft.postSaleProof, persisted: true });
+    store.acknowledge(draftKey, attemptId);
   }, [store]);
 
   const isActive = useCallback((draftKey: string) => activeKeyRef.current === draftKey, []);

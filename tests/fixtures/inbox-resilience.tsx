@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useInboxDraft } from "../../app/cliente/painel/hooks/use-inbox-draft";
-import { useInboxMediaDraft } from "../../app/cliente/painel/hooks/use-inbox-media-draft";
+import { InboxDraftSessionProvider, useInboxMediaDraft } from "../../app/cliente/painel/hooks/use-inbox-media-draft";
 import { useInboxReadingPosition } from "../../app/cliente/painel/hooks/use-inbox-reading-position";
 import { useAdaptivePolling } from "../../app/cliente/painel/hooks/use-adaptive-polling";
 
@@ -64,4 +64,4 @@ function Laboratory() {
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><Laboratory /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode><InboxDraftSessionProvider><Laboratory /></InboxDraftSessionProvider></React.StrictMode>);

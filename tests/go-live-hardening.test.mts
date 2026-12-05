@@ -8,17 +8,21 @@ async function source(path: string) {
 
 test("inbox audio uses the resolved media URL without a stale MIME declaration", async () => {
   const inbox = await source("app/cliente/painel/inbox/page.tsx");
-  assert.match(inbox, /<audio\s+src=\{mediaUrl\}/);
-  assert.doesNotMatch(inbox, /<source src=\{mediaUrl\} type=\{message\.mediaMimeType/);
-  assert.match(inbox, /contentType\?: unknown/);
+  const player = await source("app/cliente/painel/inbox/voice-message-player.tsx");
+  assert.match(inbox, /<VoiceMessagePlayer\s+src=\{mediaUrl\}/);
+  assert.match(player, /<audio\s+ref=\{audio\}\s+src=\{src\}/);
+  assert.doesNotMatch(player, /<source\b[^>]*\btype=/);
+  assert.match(inbox, /contentType: blob\.type/);
 });
 
 test("remote WhatsApp audio is converted and persisted for mobile playback", async () => {
   const mediaRoute = await source("app/api/tenant/[tenantId]/chats/[chatId]/messages/[messageId]/media/route.ts");
-  assert.match(mediaRoute, /if \(directMediaUrl\) \{[\s\S]*needsMobileAudioPlayback\(media\.contentType\)/);
-  assert.match(mediaRoute, /saveChatMediaBuffer\([\s\S]*variant: "playback"/);
-  assert.match(mediaRoute, /mediaMimeType: "audio\/mpeg"/);
-  assert.match(mediaRoute, /Falha ao preparar audio remoto para celular/);
+  const playback = await source("lib/server/chat-media-playback.ts");
+  assert.match(mediaRoute, /getMessageAudioPlayback\(/);
+  assert.match(mediaRoute, /contentType: "audio\/mpeg"/);
+  assert.match(playback, /createMobileAudioRenditions\(/);
+  assert.match(playback, /saveChatMediaBuffer\([\s\S]*?variant: `playback-/);
+  assert.match(playback, /writeMessageMediaReference\([\s\S]*?mediaPlaybackUrl: path/);
 });
 
 test("open chat polling requests only newer messages and merges them by id", async () => {
@@ -31,16 +35,18 @@ test("open chat polling requests only newer messages and merges them by id", asy
   assert.match(inbox, /while \(hasMoreNewer && continuationCursor && drainedPages < 50\)/);
 });
 
-test("protected chat media falls back to an authenticated Blob when signed URLs fail", async () => {
+test("protected chat media uses authenticated Blob URLs and releases them", async () => {
   const inbox = await source("app/cliente/painel/inbox/page.tsx");
-  assert.match(inbox, /const fallback = await authedFetch\(protectedUrl\)/);
+  assert.match(inbox, /readInboxMedia\(\(signal\) => authedFetch\(protectedUrl, \{ signal \}\)/);
   assert.match(inbox, /URL\.createObjectURL\(blob\)/);
   assert.match(inbox, /URL\.revokeObjectURL\(blobUrl\)/);
 });
 
 test("Inbox defers secondary channel and AI settings so the first conversation can open sooner", async () => {
   const inbox = await source("app/cliente/painel/inbox/page.tsx");
-  assert.match(inbox, /const deferredLoad = window\.setTimeout\(\(\) => \{[\s\S]*loadTenantChannels\(\);[\s\S]*loadTenantAiSettings\(\);[\s\S]*\}, 900\)/);
+  assert.match(inbox, /const openingInbox = loadingChats \|\| Boolean\(selectedChatId && loadingMessages\)/);
+  assert.match(inbox, /if \(!openingInbox\) \{\s+loadSecondary\(\);\s+return;\s+\}/);
+  assert.match(inbox, /window\.setTimeout\(loadSecondary, 4_000\)/);
 });
 
 test("Inbox uses a compact first load instead of enriching hundreds of conversations", async () => {
@@ -77,15 +83,18 @@ test("Assistant Altum avoids a settings request waterfall", async () => {
 
 test("stored chat audio streams authenticated bytes without requiring a signed URL", async () => {
   const mediaRoute = await source("app/api/tenant/[tenantId]/chats/[chatId]/messages/[messageId]/media/route.ts");
-  assert.match(mediaRoute, /A reprodu\S+o no chat nunca pode depender de convers\S+o/);
-  assert.match(mediaRoute, /if \(!resolveUrl\) \{[\s\S]*const \[storedBuffer\] = await file\.download\(\);[\s\S]*new NextResponse\(new Uint8Array\(storedBuffer\)/);
+  assert.match(mediaRoute, /storedFile\.download\(\)/);
+  assert.match(mediaRoute, /if \(resolveUrl && storedFile\) \{[\s\S]*?getSignedUrl\(/);
+  assert.match(mediaRoute, /await assertMessageMediaSource\(mediaSource\);\s+return new NextResponse\(new Uint8Array\(media\.buffer\)/);
+  assert.match(mediaRoute, /Conversão de áudio indisponível; preservando arquivo original/);
 });
 
 test("Inbox loads protected audio as an authenticated Blob instead of a fragile signed URL", async () => {
   const inbox = await source("app/cliente/painel/inbox/page.tsx");
-  assert.match(inbox, /message\.type[^\n]+=== "audio"/);
-  assert.match(inbox, /const audio = await authedFetch\(protectedUrl\)/);
-  assert.match(inbox, /audio_stream_http_/);
+  const media = await source("lib/inbox-media-read.ts");
+  assert.match(inbox, /function AudioAttachment[\s\S]*?useProtectedMessageMedia\(message\)/);
+  assert.match(inbox, /readInboxMedia\(\(signal\) => authedFetch\(protectedUrl, \{ signal \}\)/);
+  assert.match(media, /const blob = await response\.blob\(\)/);
 });
 
 test("Meta webhook rejects invalid signatures before processing events", async () => {

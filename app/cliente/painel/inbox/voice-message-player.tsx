@@ -70,3 +70,41 @@ export function VoiceMessagePlayer({ src, initialDuration, onError }: {
       onClick={() => { const next = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1; setRate(next); if (audio.current) audio.current.playbackRate = next; }}>{rate}×</button>
   </div>;
 }
+
+function RecordingElapsed() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const startedAt = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1_000)), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const minutes = String(Math.floor(seconds / 60)).padStart(2, "0");
+  const remainder = String(seconds % 60).padStart(2, "0");
+  return <time className="tabular-nums" aria-label={`${minutes} minutos e ${remainder} segundos`}>{minutes}:{remainder}</time>;
+}
+
+
+export function InboxAudioRecorderControls({ waiting, onCancel, onReview }: {
+  waiting: boolean;
+  onCancel: () => void;
+  onReview: () => void;
+}) {
+  return (
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--cliente-selection-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)]">
+      <span className="inline-flex items-center gap-2 font-semibold" role="status">
+        <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--cliente-selection)]" />
+        {waiting ? "Aguardando acesso ao microfone" : "Gravando áudio"}
+      </span>
+      {!waiting && <RecordingElapsed />}
+      <div className="flex items-center gap-1">
+        <button type="button" onClick={onCancel} className="min-h-11 rounded-xl px-3 text-xs font-semibold hover:bg-[var(--cliente-surface-hover)]">
+          Cancelar
+        </button>
+        {!waiting && <button type="button" onClick={onReview}
+          className="min-h-11 rounded-xl bg-[var(--cliente-primary)] px-3 text-xs font-semibold text-[var(--cliente-on-primary)]">
+          Parar e revisar
+        </button>}
+      </div>
+    </div>
+  );
+}

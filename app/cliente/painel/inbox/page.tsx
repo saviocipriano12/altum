@@ -5,21 +5,21 @@ import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
 import { ReferencedConversationMessage } from "@/components/client/referenced-conversation-message";
 import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
-import { VoiceMessagePlayer } from "./voice-message-player";
+import { InboxAudioRecorderControls, VoiceMessagePlayer } from "./voice-message-player";
 import { InstagramStoryPreview } from "./instagram-story-preview";
-import { ConversationChannelBadge, ConversationChannelMark } from "./conversation-channel-badge";
+import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount, formatChannelLabel } from "./conversation-channel-badge";
 import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
 import { PostSaleDraft } from "./post-sale-draft";
 import { InboxConnectDialog } from "./inbox-connect-dialog";
-import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
-import { requiresWhatsAppTemplate } from "@/lib/whatsapp-service-window";
+import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxChannelStatus, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
+import { reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { readInboxMedia } from "@/lib/inbox-media-read";
 import { waitForInboxUpload, canFallbackInboxVideoUpload, sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, clearAcknowledgedMediaCaption, describeInboxMediaFailure, type InboxMediaAttempt } from "@/lib/inbox-upload";
-import { InboxRecordingGate, acquireInboxRecordingStream } from "@/lib/inbox-recording";
-import { collectInboxNewMessageIds } from "@/lib/inbox-new-messages";
+import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder } from "@/lib/inbox-recording";
+import { updateInboxNewMessageNotice, inboxUnreadCount } from "@/lib/inbox-new-messages";
 import { InboxLoadGate, shouldLoadInboxIncrementally } from "@/lib/inbox-load-gate";
 import { startInboxAiTest } from "@/lib/inbox-ai-test";
 import { getMediaCaption, isMediaPlaceholder } from "@/lib/message-media-placeholder";
@@ -32,7 +32,7 @@ import { AiSuspensionDialog } from "./ai-suspension-dialog";
 import { HistoryLinkControl } from "./history-link-control";
 
 import Link from "next/link";
-import { commercialConversationOrigin, commercialHref } from "@/lib/client-commercial-navigation";
+import { closeConversationMessage, commercialConversationOrigin, commercialHref, readInboxQueue, rememberInboxQueue } from "@/lib/client-commercial-navigation";
 import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
@@ -86,6 +86,7 @@ import { auth, storage } from "@/firebaseConfig";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
+import { inboxDraftKey } from "@/lib/inbox-drafts";
 import { useInboxDraft } from "@/app/cliente/painel/hooks/use-inbox-draft";
 import { useInboxReadingPosition } from "@/app/cliente/painel/hooks/use-inbox-reading-position";
 import { useInboxWorkspaceHeight } from "@/app/cliente/painel/hooks/use-inbox-workspace-height";
@@ -822,28 +823,6 @@ function normalizeTags(value: string) {
   ).slice(0, 8);
 }
 
-function formatChannelLabel(channel?: string) {
-  if (channel === "whatsapp") return "WhatsApp";
-  if (channel === "instagram") return "Instagram";
-  if (channel === "messenger") return "Messenger";
-  if (channel === "site_chat") return "Chat do site";
-  if (channel === "site_form") return "Formulario do site";
-  if (channel === "meta_ads") return "Meta Ads";
-  if (channel === "google_ads") return "Google Ads";
-  if (!channel) return "WhatsApp";
-  return channel.replaceAll("_", " ");
-}
-
-function getChannelAccessBadge(channel?: Pick<ChatItem, "channelScope" | "channelProvider" | "channel"> | null) {
-  if (channel?.channelScope === "personal") {
-    return { label: "Pessoal", tone: "neutral" as const };
-  }
-  if (channel?.channelScope === "shared" && channel?.channel === "whatsapp") {
-    return { label: "Oficial compartilhado", tone: "success" as const };
-  }
-  return { label: formatChannelLabel(channel?.channel), tone: "neutral" as const };
-}
-
 function formatPriorityLabel(priority?: string) {
   if (priority === "high") return "Alta";
   if (priority === "medium") return "Media";
@@ -940,16 +919,6 @@ function audioExtensionForMime(type: string) {
   return "webm";
 }
 
-function isWhatsAppServiceWindowClosed(chat?: ChatItem | null, provider?: string) {
-  if (!chat) return false;
-  return requiresWhatsAppTemplate({
-    channel: chat.channel,
-    provider,
-    requiresTemplate: chat.requiresTemplate === true,
-    lastInboundAt: toDate(chat.lastClientMessageAt)?.getTime(),
-  });
-}
-
 function humanizeDeliveryError(value?: string | null) {
   const text = String(value || "").trim();
   if (!text) return "";
@@ -957,14 +926,6 @@ function humanizeDeliveryError(value?: string | null) {
     return "Janela de 24h encerrada. O WhatsApp bloqueou texto livre; use um template aprovado ou aguarde o contato responder.";
   }
   return text;
-}
-
-function parseTemplateParams(value: string) {
-  return value
-    .split(/\n|,/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, 20);
 }
 
 function getMessagePreview(message: MessageItem | ChatItem) {
@@ -1347,34 +1308,23 @@ function InboxMetricCard({
   );
 }
 
-function RecordingElapsed() {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const startedAt = performance.now();
-    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1_000)), 1_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const minutes = String(Math.floor(seconds / 60)).padStart(2, "0");
-  const remainder = String(seconds % 60).padStart(2, "0");
-  return <time className="tabular-nums" aria-label={`${minutes} minutos e ${remainder} segundos`}>{minutes}:{remainder}</time>;
-}
-
 function ConversationListItem({
   chat,
   active,
   onSelect,
+  showAccount,
 }: {
   chat: ChatItem;
   active: boolean;
   onSelect: () => void;
+  showAccount: boolean;
 }) {
   const sla = getSlaState(chat);
   const responseState = getConversationResponseState(chat);
   const mobileLeadTags = getMobileLeadTags(chat, responseState, sla);
-  const unreadCount =
-    typeof chat.unreadCount === "number" && chat.unreadCount > 0
-      ? chat.unreadCount
-      : 0;
+  const unreadCount = inboxUnreadCount(chat.unreadCount);
+  const identity = { channel: chat.channel, label: chat.channelDisplayName, phone: chat.channelPhoneNumber };
+  const account = showAccount ? formatChannelAccount(identity) : "";
 
   return (
     <button
@@ -1392,7 +1342,7 @@ function ConversationListItem({
       <div className="flex items-start gap-2.5">
         <div className="relative shrink-0">
           <ContactAvatar name={chat.contactName} phone={chat.contactPhone} photoUrl={chat.contactPhotoUrl} size="sm" />
-          <ConversationChannelMark channel={chat.channel} />
+          <ConversationChannelMark {...identity} />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline justify-between gap-2">
@@ -1412,6 +1362,7 @@ function ConversationListItem({
             )}
           </div>
           <div className={styles.conversationMeta}>
+            {account && <span aria-hidden="true" className="truncate" title={account}>{account}</span>}
             <StateBadge label={responseState.label} tone={responseState.tone} />
             {sla.breached && <StateBadge label={sla.label} tone="danger" />}
             {chat.priority === "high" && !sla.breached && <StateBadge label="Prioridade alta" tone="warning" />}
@@ -2154,11 +2105,135 @@ function ConversationOpportunitySwitch({ tenantId, chatId, unlinked, onChange }:
   </div>;
 }
 
+function InboxTemplateComposer({ tenantId, userId, chatId, channelId, contact, disabled, offline, settingsHref, attempts, onQueued }: {
+  tenantId: string;
+  userId: string;
+  chatId: string;
+  channelId?: string | null;
+  contact: string;
+  disabled: boolean;
+  offline: boolean;
+  settingsHref?: string | null;
+  attempts: Map<string, string>;
+  onQueued: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const pendingSend = useRef(false);
+  const [open, setOpen] = useState(false);
+  const [results, setResults] = useState<WhatsAppReviewTemplate[] | "error" | null>(null);
+  const [choice, setChoice] = useState("");
+  const [values, setValues] = useState<string[]>([]);
+  const [manual, setManual] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [queued, setQueued] = useState(false);
+
+  useEffect(() => {
+    if (!open || results !== null) return;
+    const controller = new AbortController();
+    const query = channelId ? "?channelId=" + encodeURIComponent(channelId) : "";
+    void fetchInboxJson<{ templates?: WhatsAppReviewTemplate[]; channel?: { id?: string } }>(signal => authedFetch(
+      "/api/tenant/" + encodeURIComponent(tenantId) + "/whatsapp-templates" + query, { signal: AbortSignal.any([signal, controller.signal]) }
+    )).then(({ response, payload }) => {
+      if (controller.signal.aborted) return;
+      setResults(response.ok && (!channelId || payload.channel?.id === channelId) && Array.isArray(payload.templates)
+        ? payload.templates.filter(row => row.status === "approved" && row.name && row.language && Array.isArray(row.components))
+        : "error");
+    }).catch(() => { if (!controller.signal.aborted) setResults("error"); });
+    return () => controller.abort();
+  }, [open, results, channelId, tenantId]);
+
+  const selected = Array.isArray(results) ? results[Number(choice) - 1] : undefined;
+  const { fields, unsupported, preview } = reviewWhatsAppTemplate(selected, values);
+  const ready = selected && !unsupported && fields.every(value => value.trim());
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled || offline || pendingSend.current || queued || (!manual && !ready)) return;
+    const form = new FormData(event.currentTarget);
+    const template = selected && !manual
+      ? { templateName: selected.name, languageCode: selected.language, bodyParams: fields.map(value => value.trim()) }
+      : { templateName: String(form.get("name") || "").trim(), languageCode: String(form.get("language") || "").trim(),
+          bodyParams: parseWhatsAppTemplateParams(String(form.get("params") || "")) };
+    const key = JSON.stringify([tenantId, userId, chatId, template]);
+    const id = attempts.get(key) || crypto.randomUUID();
+    attempts.set(key, id);
+    pendingSend.current = true;
+    setSending(true);
+    setError("");
+    try {
+      const { response, payload } = await fetchInboxJson<{ error?: string }>(signal => authedFetch(
+        "/api/tenant/" + encodeURIComponent(tenantId) + "/chats/" + encodeURIComponent(chatId) + "/send-template", {
+          signal, method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...template, clientRequestId: id }),
+        }));
+      if (!response.ok) { setError(payload.error || "Não foi possível colocar o modelo na fila."); return; }
+      attempts.delete(key);
+      setQueued(true);
+      onQueued();
+    } catch {
+      setError("Envio sem confirmação. Tente novamente com os mesmos dados para evitar duplicidade.");
+    } finally {
+      pendingSend.current = false;
+      setSending(false);
+    }
+  }
+
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <p>Janela de 24 h encerrada. Use um modelo aprovado.</p>
+      <button type="button" disabled={disabled || offline} className={cn(styles.secondaryButton, "!min-h-11")} onClick={() => {
+        if (queued) { setChoice(""); setValues([]); setManual(false); }
+        setQueued(false); setError(""); dialog.current?.showModal(); setOpen(true);
+      }}>Escolher modelo</button>
+    </div>
+    <dialog ref={dialog} aria-labelledby="inbox-template-title" onClose={() => setOpen(false)}
+      onCancel={event => { if (pendingSend.current) event.preventDefault(); }}
+      className="fixed inset-0 m-auto max-h-[85dvh] w-[calc(100%_-_1rem)] max-w-md overflow-auto rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 text-[var(--cliente-text)] backdrop:bg-black/40">
+      <h2 id="inbox-template-title" className="text-lg font-semibold">Retomar pelo WhatsApp</h2>
+      <p className="mb-3 break-words text-sm">Para {contact}</p>
+      {queued ? <p role="status">Modelo na fila de envio. Acompanhe a entrega na conversa.</p> :
+      <form onSubmit={send} className={styles.connectForm}>
+        {results === null && <p role="status">Buscando modelos aprovados…</p>}
+        {results === "error" && <div className="space-y-2 text-sm">
+          <p role="status">A lista de modelos do canal está indisponível.</p>
+          <button type="button" disabled={sending || offline} className={styles.secondaryButton} onClick={() => { setManual(false); setResults(null); }}>Tentar novamente</button>{" "}
+          <button type="button" disabled={sending} className={styles.secondaryButton} onClick={() => setManual(!manual)}>Já conheço o modelo</button>
+        </div>}
+        {Array.isArray(results) && (results.length ? <label className="min-w-0">Modelo aprovado<select value={choice}
+          disabled={sending} onChange={event => { setChoice(event.target.value); setValues([]); setError(""); }}>
+          <option value="">Selecione</option>{results.map((row, index) => <option key={row.name + row.language} value={index + 1}>{row.name.replaceAll("_", " ")} · {row.language}</option>)}
+        </select></label> : <p role="status">Este canal ainda não tem modelos aprovados.</p>)}
+        {settingsHref && (results === "error" || Array.isArray(results) && !results.length) && <Link href={settingsHref} className="underline">Revisar canal</Link>}
+        <a href="https://business.facebook.com/wa/manage/message-templates/" target="_blank" rel="noreferrer" className="text-sm underline">Gerenciar modelos na Meta</a>
+        {unsupported && <p role="status">Escolha um modelo simples, sem mídia ou campos extras.</p>}
+        {selected && !unsupported && <>
+          {fields.map((value, index) => <label key={index}>Campo {index + 1}<input value={value} maxLength={4096} disabled={sending}
+            onChange={event => { const next = [...fields]; next[index] = event.target.value; setValues(next); }} /></label>)}
+          <div className="whitespace-pre-wrap break-words rounded-lg bg-[var(--cliente-surface-muted)] p-3 text-sm">
+            <strong>Prévia da mensagem</strong>
+            <p>{preview}</p>
+          </div>
+        </>}
+        {manual && <fieldset disabled={sending} className="grid gap-2">
+          <label>Nome do modelo<input name="name" required pattern="[a-z0-9_]+" maxLength={512} /></label>
+          <label>Idioma<input name="language" defaultValue="pt_BR" maxLength={8} required /></label>
+          <label>Campos do modelo<input name="params" placeholder="Separe os campos por vírgula" /></label>
+        </fieldset>}
+        {error && <p role="alert" className="text-sm">{error}</p>}
+        <button type="submit" className={styles.primaryButton} disabled={sending || disabled || offline || (!ready && !manual)}>{sending ? "Enviando…" : "Enviar modelo"}</button>
+      </form>}
+      <button type="button" className={styles.secondaryButton} disabled={sending} onClick={() => dialog.current?.close()}>Voltar à conversa</button>
+    </dialog>
+  </>;
+}
+
 export default function ClienteInboxPage() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const { experienceMode, setExperienceMode } = useClienteShell();
   const searchParams = useSearchParams();
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const threadTitleRef = useRef<HTMLHeadingElement>(null);
   const conversationWorkspaceRef = useRef<HTMLElement | null>(null);
   const workspaceHeight = useInboxWorkspaceHeight(conversationWorkspaceRef);
   useInboxVisualViewport(conversationWorkspaceRef);
@@ -2167,16 +2242,18 @@ export default function ClienteInboxPage() {
   const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingGateRef = useRef(new InboxRecordingGate());
-  const audioChunksRef = useRef<BlobPart[]>([]);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingStoppedByOperator = useRef(false);
   const messagesRef = useRef<MessageItem[]>([]);
   const liveMessageVersionRef = useRef(0);
   const removedMessageIdsRef = useRef(new Set<string>());
   const selectedChatContextRef = useRef<{ tenantId?: string; chatId: string | null }>({ chatId: null });
   const selectedChatRequestRef = useRef(0);
   const selectedChatLoadGateRef = useRef(new InboxLoadGate());
+  const commercialContextRequest = useRef<AbortController | null>(null);
   const messageOldestCursorRef = useRef<string | null>(null);
   const messageNewestCursorRef = useRef<string | null>(null);
-  const messageHasOlderRef = useRef(false);
+  const olderPageRequestRef = useRef<AbortController | null>(null);
   const shouldAutoScrollRef = useRef(true);
   const [newMessageNotice, setNewMessageNotice] = useState<{ scope: string; ids: string[] }>({ scope: "", ids: [] });
   const [loadingChats, setLoadingChats] = useState(true);
@@ -2191,10 +2268,7 @@ export default function ClienteInboxPage() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [sending, setSending] = useState(false);
   const textSendInFlight = useRef(false);
-  const [sendingTemplate, setSendingTemplate] = useState(false);
-  const [sendingMedia, setSendingMedia] = useState(false);
   const [retryingOutboundJobId, setRetryingOutboundJobId] = useState<string | null>(null);
-  const [mediaUploadProgress, setMediaUploadProgress] = useState(0);
   const [recordingAudio, setRecordingAudio] = useState(false);
   const [updatingAi, setUpdatingAi] = useState(false);
   const [retryingAi, setRetryingAi] = useState(false);
@@ -2221,6 +2295,7 @@ export default function ClienteInboxPage() {
   const [channelsState, setChannelsState] = useState<"loading" | "ready" | "error">("loading");
   const [channelsScope, setChannelsScope] = useState("");
   const channelsRequestRef = useRef<AbortController | null>(null);
+  const loadedSecondaryScope = useRef("");
   const [managedQrAvailable, setManagedQrAvailable] = useState(false);
   const [connectTarget, setConnectTarget] = useState<{ scope: string; channelId?: string; chatId: string | null } | null>(null);
   const [composerMode, setComposerMode] = useState<"message" | "note">("message");
@@ -2235,7 +2310,7 @@ export default function ClienteInboxPage() {
   const activeChannelsScope = tenant?.tenantId && tenant?.userId ? JSON.stringify([tenant.tenantId, tenant.userId]) : "";
   function openConnectDialog(channelId?: string) {
     if (activeChannelsScope) setConnectTarget({ scope: activeChannelsScope, channelId, chatId: selectedChatId });
-    if (channelsState === "error") void loadTenantChannels();
+    if (channelsState === "error" || !channelsRequestRef.current || channelsRequestRef.current.signal.aborted) void loadTenantChannels();
   }
   const postSaleTaskId = selectedChatId && searchParams.get("chatId") === selectedChatId
     ? searchParams.get("postSaleTaskId") : null;
@@ -2252,14 +2327,15 @@ export default function ClienteInboxPage() {
   );
   const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const { files: mediaFiles, setFiles: setMediaFiles, beginAttempt: beginMediaAttempt } = useInboxMediaDraft(tenant?.tenantId, tenant?.userId, selectedChatId);
+  const { files: mediaFiles, setFiles: setMediaFiles, beginAttempt: beginMediaAttempt, beginTransfer, transfer: mediaTransfer } =
+    useInboxMediaDraft(tenant?.tenantId, tenant?.userId, selectedChatId);
+  const sendingMedia = mediaTransfer?.sending ?? false;
+  const mediaUploadProgress = mediaTransfer?.progress ?? 0;
+  const recordedAudioFirst = mediaFiles[0]?.recorded === true;
   const mediaContextChanged = mediaFiles.some((media) => media.attempt && (
     (media.attempt.composerText ?? "") !== messageText || media.attempt.replyToId !== (replyTo?.id || null)
   ));
-  const [templateName, setTemplateName] = useState("follow_up_geral");
-  const [templateLanguage, setTemplateLanguage] = useState("pt_BR");
-  const [templateParamsText, setTemplateParamsText] = useState("");
-  const templateAttempts = useRef(new Map<string, { id: string; payloadKey: string }>());
+  const [templateAttempts] = useState(() => new Map<string, string>());
   const [internalNoteText, setInternalNoteText] = useState("");
   const [leadNoteText, setLeadNoteText] = useState("");
   const [search, setSearch] = useState("");
@@ -2275,6 +2351,30 @@ export default function ClienteInboxPage() {
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const [waitingCustomerOnly, setWaitingCustomerOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [queueRestored, setQueueRestored] = useState(false);
+  const queueResumeChat = searchParams.get("resumeQueue") === "1" ? searchParams.get("chatId") : null;
+  const queueReady = !queueResumeChat || queueRestored;
+  useEffect(() => {
+    if (!queueResumeChat || queueRestored || !tenant?.tenantId || !tenant.userId) return;
+    const saved = readInboxQueue(tenant.tenantId, tenant.userId, queueResumeChat);
+    if (saved) {
+      setSearch(saved.search);
+      setListSearch(saved.search.trim());
+      setUnreadOnly(saved.unreadOnly);
+      setWaitingCustomerOnly(saved.waitingCustomerOnly);
+    }
+    setQueueRestored(true);
+  }, [queueResumeChat, queueRestored, tenant?.tenantId, tenant?.userId]);
+  function rememberQueue() {
+    if (tenant?.tenantId && tenant.userId && selectedChatId) {
+      rememberInboxQueue(tenant.tenantId, tenant.userId, selectedChatId, { search, unreadOnly, waitingCustomerOnly });
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("chatId") !== selectedChatId || url.searchParams.get("resumeQueue") === "1") return;
+      url.searchParams.set("resumeQueue", "1");
+      setQueueRestored(true);
+      window.history.replaceState(null, "", url);
+    }
+  }
   const [aiFilter, setAiFilter] = useState<AiFilter>("all");
   const [conversationTypeFilter, setConversationTypeFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
@@ -2405,32 +2505,26 @@ export default function ClienteInboxPage() {
     }));
   }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, filtersHydrated, priorityFilter, queueFilter, showAdvancedFilters, statusFilter, temperatureFilter, tenant?.tenantId]);
 
-  useEffect(() => {
-    if (!selectedChatId) {
-      setShowDetailsDrawer(false);
-    }
-    setReplyTo(null);
+  const releaseRecording = useCallback(() => {
     recordingGateRef.current.invalidate();
-    setRequestingMicrophone(false);
-    const recorder = mediaRecorderRef.current;
-    if (recorder) {
-      recorder.onstop = null;
-      if (recorder.state !== "inactive") recorder.stop();
-      recorder.stream.getTracks().forEach((track) => track.stop());
-      mediaRecorderRef.current = null;
-      audioChunksRef.current = [];
-      setRecordingAudio(false);
-    }
-  }, [selectedChatId, tenant?.tenantId, tenant?.userId]);
-
-  useEffect(() => () => {
-    recordingGateRef.current.invalidate();
-    const recorder = mediaRecorderRef.current;
-    if (!recorder) return;
-    recorder.onstop = null;
-    if (recorder.state !== "inactive") recorder.stop();
-    recorder.stream.getTracks().forEach((track) => track.stop());
+    releaseInboxRecorder(mediaRecorderRef.current);
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
   }, []);
+
+  const cancelAudioRecording = useCallback(() => {
+    releaseRecording();
+    setRequestingMicrophone(false);
+    setRecordingAudio(false);
+  }, [releaseRecording]);
+
+  useEffect(() => {
+    if (!selectedChatId) setShowDetailsDrawer(false);
+    setReplyTo(null);
+    setRequestingMicrophone(false);
+    setRecordingAudio(false);
+    return releaseRecording;
+  }, [selectedChatId, tenant?.tenantId, tenant?.userId, releaseRecording]);
 
   function toggleChatSelection(chatId: string) {
     setSelectedChatIds((current) =>
@@ -2482,7 +2576,7 @@ export default function ClienteInboxPage() {
 
   const loadChats = useCallback(async (options?: { silent?: boolean; syncExternal?: boolean; append?: boolean; cursor?: string | null; preserveExisting?: boolean }) => {
     const scope = chatListRequest.current;
-    if (!tenant?.tenantId || scope?.key !== chatListKey || scope.controller.signal.aborted) return [];
+    if (!tenant?.tenantId || !queueReady || scope?.key !== chatListKey || scope.controller.signal.aborted) return [];
     const scopeSignal = scope.controller.signal;
     const silent = options?.silent ?? false;
     const append = options?.append ?? false;
@@ -2540,7 +2634,6 @@ export default function ClienteInboxPage() {
         if (res.status === 401 || res.status === 403) clearDeniedConversations();
         return [];
       }
-
       setChatListError(current => current && !current.cursor ? null : current);
 
       let nextChats = payload.items || [];
@@ -2613,7 +2706,7 @@ export default function ClienteInboxPage() {
         else setLoadingChats(false);
       }
     }
-  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, statusFilter, temperatureFilter, tenant?.tenantId]);
+  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, queueReady, statusFilter, temperatureFilter, tenant?.tenantId]);
 
   const loadTenantChannels = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -2794,10 +2887,6 @@ export default function ClienteInboxPage() {
         messagesRef.current.length, messageNewestCursorRef.current, options?.incrementalMessages
       );
       const silent = options?.silent ?? false;
-      const scrollContainer = messagesScrollRef.current;
-      const wasNearBottom = !scrollContainer ||
-        scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight < 140;
-
       if (!silent) {
         setLoadingDetail(true);
         // Keep the existing wall mounted during recovery, preserving its anchor.
@@ -2805,19 +2894,6 @@ export default function ClienteInboxPage() {
       }
 
       try {
-        void fetchInboxJson<{ handoff?: CommercialHandoffView | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
-          `/api/tenant/${tenant.tenantId}/chats/${chatId}/commercial-handoff`, { signal }
-        )).then(({ response, payload }) => {
-          if (!isCurrentRequest()) return;
-          setCommercialHandoff(response.ok ? payload.handoff || null : null);
-          setCommercialCase(response.ok ? payload.commercialCase || null : null);
-          setCommercialHandoffError(!response.ok && response.status !== 404);
-        }).catch(() => {
-          if (!isCurrentRequest()) return;
-          setCommercialHandoff(null);
-          setCommercialCase(null);
-          setCommercialHandoffError(true);
-        });
         const detailRequest = fetchInboxJson<ChatDetailPayload>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}`, { signal }));
         let messagesRequest: ReturnType<typeof fetchInboxJson<MessageListPayload>> | null = null;
         if (withMessages) {
@@ -2926,27 +3002,49 @@ export default function ClienteInboxPage() {
           if (newestCursor) messageNewestCursorRef.current = newestCursor;
           if (!incrementalMessages) {
             messageOldestCursorRef.current = messagesPayload.oldestCursor || null;
-            messageHasOlderRef.current = messagesPayload.hasMore === true;
             setHasOlderMessages(messagesPayload.hasMore === true);
             shouldAutoScrollRef.current = true;
           } else {
             const currentContainer = messagesScrollRef.current;
-            shouldAutoScrollRef.current = wasNearBottom && (!currentContainer ||
-              currentContainer.scrollHeight - currentContainer.scrollTop - currentContainer.clientHeight < 140);
+            shouldAutoScrollRef.current = !currentContainer ||
+              currentContainer.scrollHeight - currentContainer.scrollTop - currentContainer.clientHeight < 140;
           }
           const scope = JSON.stringify([tenant.tenantId, tenant.userId, chatId]);
-          const existingIds = messagesRef.current.map((message) => message.id);
-          const incomingIds = nextMessages.map((message) => message.id);
+          const baseline = messagesRef.current;
           const followingLatest = !incrementalMessages || shouldAutoScrollRef.current;
-          setNewMessageNotice((current) => ({ scope, ids: collectInboxNewMessageIds(
-            existingIds, incrementalMessages ? incomingIds : [], current.scope === scope ? current.ids : [], followingLatest
-          ) }));
+          setNewMessageNotice(current => updateInboxNewMessageNotice(current, {
+            scope, baseline, incoming: nextMessages, followingLatest, removed: removedMessageIdsRef.current,
+          }));
           setMessages((current) => {
             const visible = nextMessages.filter((message) => !removedMessageIdsRef.current.has(message.id));
             return current.length || incrementalMessages || liveVersionAtStart !== liveMessageVersionRef.current ? mergeChatMessages(current, visible) : visible;
           });
         }
-        if (isCurrentRequest()) setConversationLoadError(null);
+        if (!isCurrentRequest()) return;
+        setConversationLoadError(null);
+
+        if (commercialContextRequest.current) return;
+        const commercialRequest = new AbortController();
+        const activeContext = selectedChatContextRef.current;
+        commercialContextRequest.current = commercialRequest;
+        const canApplyCommercialContext = () =>
+          !commercialRequest.signal.aborted && selectedChatContextRef.current === activeContext;
+        void fetchInboxJson<{ handoff?: CommercialHandoffView | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
+          `/api/tenant/${tenant.tenantId}/chats/${chatId}/commercial-handoff`,
+          { signal: AbortSignal.any([signal, commercialRequest.signal]) },
+        )).then(({ response, payload }) => {
+          if (!canApplyCommercialContext()) return;
+          setCommercialHandoff(response.ok ? payload.handoff || null : null);
+          setCommercialCase(response.ok ? payload.commercialCase || null : null);
+          setCommercialHandoffError(!response.ok && response.status !== 404);
+        }).catch(() => {
+          if (!canApplyCommercialContext()) return;
+          setCommercialHandoff(null);
+          setCommercialCase(null);
+          setCommercialHandoffError(true);
+        }).finally(() => {
+          if (commercialContextRequest.current === commercialRequest) commercialContextRequest.current = null;
+        });
       } catch {
         if (isCurrentRequest()) setConversationLoadError("Não foi possível atualizar a conversa. Tente novamente.");
       } finally {
@@ -2961,41 +3059,31 @@ export default function ClienteInboxPage() {
   );
 
   const loadOlderMessages = useCallback(async () => {
-    if (!tenant?.tenantId || !selectedChatId || !messageOldestCursorRef.current || loadingOlderMessages) return;
-    const chatId = selectedChatId;
-    const tenantId = tenant.tenantId;
-    const container = messagesScrollRef.current;
-    const previousHeight = container?.scrollHeight || 0;
-    const previousTop = container?.scrollTop || 0;
+    const { chatId, tenantId } = selectedChatContextRef.current;
+    const cursor = messageOldestCursorRef.current;
+    if (!chatId || !tenantId || !cursor || olderPageRequestRef.current) return;
+    const request = new AbortController();
+    olderPageRequestRef.current = request;
     setLoadingOlderMessages(true);
     setError(null);
     try {
-      const params = new URLSearchParams({
-        limit: "100",
-        direction: "older",
-        cursor: messageOldestCursorRef.current,
-      });
-      const { response: res, payload } = await fetchInboxJson<MessageListPayload>((signal) =>
-        authedFetch(`/api/tenant/${tenantId}/chats/${chatId}/messages?${params.toString()}`, { signal }));
-      if (!res.ok) throw new Error(payload.error || "Falha ao carregar mensagens anteriores.");
-      if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
-      shouldAutoScrollRef.current = false;
-      messageOldestCursorRef.current = payload.oldestCursor || messageOldestCursorRef.current;
-      messageHasOlderRef.current = payload.hasMore === true;
+      const params = new URLSearchParams({ limit: "100", direction: "older", cursor });
+      const { response, payload } = await fetchInboxJson<MessageListPayload>(signal => authedFetch(
+        `/api/tenant/${tenantId}/chats/${chatId}/messages?${params}`, { signal: AbortSignal.any([signal, request.signal]) }));
+      if (request.signal.aborted) return;
+      if (!response.ok) throw new Error(payload.error || "Não foi possível carregar mensagens anteriores.");
+      messageOldestCursorRef.current = payload.oldestCursor || cursor;
       setHasOlderMessages(payload.hasMore === true);
-      setMessages((current) => mergeChatMessages(current, (payload.items || []).filter((message) => !removedMessageIdsRef.current.has(message.id))));
-      window.requestAnimationFrame(() => {
-        if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
-        const nextContainer = messagesScrollRef.current;
-        if (!nextContainer) return;
-        nextContainer.scrollTop = previousTop + Math.max(0, nextContainer.scrollHeight - previousHeight);
-      });
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar mensagens anteriores.");
+      setMessages(current => mergeChatMessages(current, (payload.items || []).filter(message => !removedMessageIdsRef.current.has(message.id))));
+    } catch (error) {
+      if (!request.signal.aborted) setError(error instanceof Error ? error.message : "Não foi possível carregar mensagens anteriores.");
     } finally {
-      setLoadingOlderMessages(false);
+      if (olderPageRequestRef.current === request) {
+        olderPageRequestRef.current = null;
+        setLoadingOlderMessages(false);
+      }
     }
-  }, [loadingOlderMessages, selectedChatId, tenant?.tenantId]);
+  }, []);
   const onReadingScroll = useCallback((nearBottom: boolean) => {
     shouldAutoScrollRef.current = nearBottom;
     if (nearBottom) setNewMessageNotice((current) => current.ids.length ? { ...current, ids: [] } : current);
@@ -3092,19 +3180,27 @@ export default function ClienteInboxPage() {
     void loadChats();
   }, [loadChats]);
 
+  const openingInbox = loadingChats || Boolean(selectedChatId && loadingMessages);
   useEffect(() => {
-    // Canais e controle global de IA alimentam menus secundários. Deixá-los
-    // competir com lista + conversa selecionada atrasava justamente a primeira
-    // tela que o vendedor precisa para começar a atender.
-    const deferredLoad = window.setTimeout(() => {
-      void loadTenantChannels();
+    if (!activeChannelsScope || loadedSecondaryScope.current === activeChannelsScope) return;
+    const loadSecondary = () => {
+      loadedSecondaryScope.current = activeChannelsScope;
+      if (!channelsRequestRef.current || channelsRequestRef.current.signal.aborted) void loadTenantChannels();
       void loadTenantAiSettings();
-    }, 900);
-    return () => window.clearTimeout(deferredLoad);
-  }, [loadTenantChannels, loadTenantAiSettings]);
+    };
+    if (!openingInbox) {
+      loadSecondary();
+      return;
+    }
+    // Keep the settings available if opening the queue takes longer than expected.
+    const fallback = window.setTimeout(loadSecondary, 4_000);
+    return () => window.clearTimeout(fallback);
+  }, [activeChannelsScope, openingInbox, loadTenantChannels, loadTenantAiSettings]);
 
   useEffect(() => {
     selectedChatLoadGateRef.current.invalidate();
+    commercialContextRequest.current?.abort();
+    commercialContextRequest.current = null;
     setConversationLoadError(null);
     setCommercialHandoff(null);
     setCommercialCase(null);
@@ -3115,7 +3211,9 @@ export default function ClienteInboxPage() {
     removedMessageIdsRef.current.clear();
     messageOldestCursorRef.current = null;
     messageNewestCursorRef.current = null;
-    messageHasOlderRef.current = false;
+    olderPageRequestRef.current?.abort();
+    olderPageRequestRef.current = null;
+    setLoadingOlderMessages(false);
     setHasOlderMessages(false);
     shouldAutoScrollRef.current = true;
     if (!selectedChatId) {
@@ -3127,7 +3225,11 @@ export default function ClienteInboxPage() {
     setDetail(null);
     setMessages([]);
     void loadSelectedChat(selectedChatId);
-    return () => { selectedChatRequestRef.current += 1; };
+    return () => {
+      selectedChatRequestRef.current += 1;
+      commercialContextRequest.current?.abort();
+      olderPageRequestRef.current?.abort();
+    };
   }, [selectedChatId, loadSelectedChat, tenant?.tenantId]);
 
   async function refreshChangedInboxMessages(ids: string[]) {
@@ -3136,17 +3238,22 @@ export default function ClienteInboxPage() {
     if (!chatId || !tenantId) return;
     const params = new URLSearchParams();
     ids.forEach((id) => params.append("id", id));
+    const context = selectedChatContextRef.current;
+    if (context.chatId !== chatId || context.tenantId !== tenantId) return;
     const { response, payload } = await fetchInboxJson<MessageListPayload>((signal) => authedFetch(
       `/api/tenant/${tenantId}/chats/${chatId}/messages?${params}`, { signal }));
-    if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenantId) return;
+    if (selectedChatContextRef.current !== context) return;
     if (!response.ok) throw new Error(payload.error || "Falha ao atualizar mensagens.");
     const container = messagesScrollRef.current;
     shouldAutoScrollRef.current = !container || container.scrollHeight - container.scrollTop - container.clientHeight < 140;
     const incoming = payload.items || [];
     liveMessageVersionRef.current += 1;
     payload.missingIds?.forEach((id) => removedMessageIdsRef.current.add(id));
-    setNewMessageNotice((current) => ({ scope: JSON.stringify([tenantId, tenant?.userId, chatId]),
-      ids: collectInboxNewMessageIds(messagesRef.current.map((message) => message.id), incoming.map((message) => message.id), current.ids, shouldAutoScrollRef.current) }));
+    const baseline = messagesRef.current;
+    const followingLatest = shouldAutoScrollRef.current;
+    setNewMessageNotice(current => updateInboxNewMessageNotice(current, {
+      scope: arrivalScope, baseline, incoming, followingLatest, removed: removedMessageIdsRef.current,
+    }));
     setMessages((current) => mergeChatMessages(current.filter((message) => !payload.missingIds?.includes(message.id)), incoming));
     void loadSelectedChat(chatId, { withMessages: false, silent: true });
   }
@@ -3242,7 +3349,7 @@ export default function ClienteInboxPage() {
   });
 
   const selectedChat = useMemo(
-    () => chats.find((item) => item.id === selectedChatId) || detail?.chat || null,
+    () => chats.find(item => item.id === selectedChatId) || (detail?.chat?.id === selectedChatId ? detail.chat : null),
     [chats, selectedChatId, detail]
   );
 
@@ -3265,17 +3372,23 @@ export default function ClienteInboxPage() {
     () => tenantChannels.find((channel) => channel.id === activeChat?.channelId) || null,
     [activeChat?.channelId, tenantChannels]
   );
+  const channelIdentity = resolveInboxChannelIdentity(activeChat, selectedChat, activeChannelConfig);
   const conversationChannelNeedsAttention = !!channelSummary && activeChannelConfig && inboxChannelNeedsAttention(activeChannelConfig);
   const canReconnectConversation = whatsAppAllowed && !!activeChannelConfig && !!tenant?.userId &&
     canPairInboxChannel(activeChannelConfig, { userId: tenant.userId, canManageChannels, canManagePersonalChannel });
   const channelsSettingsHref = tenant?.tenantId
     ? inboxChannelSettingsHref(tenant.tenantId, selectedChatId, { channelId: activeChannelConfig?.id }) : null;
-  const whatsappWindowClosed = useMemo(
-    () => isWhatsAppServiceWindowClosed(activeChat, activeChat?.channelProvider || activeChannelConfig?.provider),
-    [activeChat, activeChannelConfig?.provider]
-  );
-  const activeChannel = String(activeChat?.channel || "whatsapp").trim().toLowerCase();
+  const whatsappWindowClosed = requiresWhatsAppTemplate({
+    channel: channelIdentity.channel, provider: channelIdentity.provider,
+    requiresTemplate: activeChat?.requiresTemplate,
+    lastInboundAt: toDate(activeChat?.lastClientMessageAt)?.getTime(),
+  });
+  const activeChannel = channelIdentity.channel?.trim().toLowerCase() || "whatsapp";
   const canSendMediaInChat = activeChannel === "whatsapp" && !whatsappWindowClosed;
+  const recordingBusy = recordingAudio || requestingMicrophone;
+  useEffect(() => {
+    if (recordingBusy && (!canOperate || !canSendMediaInChat || composerMode !== "message")) cancelAudioRecording();
+  }, [canOperate, canSendMediaInChat, cancelAudioRecording, composerMode, recordingBusy]);
   const handoffNotifyHint = useMemo(
     () => getHandoffNotifyStatusHint(activeChat?.aiState?.lastHandoffNotifyStatus),
     [activeChat?.aiState?.lastHandoffNotifyStatus]
@@ -3331,10 +3444,8 @@ export default function ClienteInboxPage() {
     });
   }, [conversationTypeFilter, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chats, listSearch, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, waitingCustomerOnly]);
 
-  const unreadConversationCount = matchingChats.filter(chat => (chat.unreadCount || 0) > 0).length;
-  const filteredChats = useMemo(() => unreadOnly
-    ? matchingChats.filter(chat => (chat.unreadCount || 0) > 0)
-    : matchingChats, [matchingChats, unreadOnly]);
+  const unreadChats = useMemo(() => matchingChats.filter(chat => inboxUnreadCount(chat.unreadCount)), [matchingChats]);
+  const filteredChats = unreadOnly ? unreadChats : matchingChats;
 
   useEffect(() => {
     const id = returnFocusChatId.current;
@@ -3362,6 +3473,8 @@ export default function ClienteInboxPage() {
       }));
   }, [chats, tenantChannels]);
 
+  const distinguishChannels = useMemo(() => availableChannelInstances.length > 1 ||
+    new Set(chats.map(chat => chat.channelId).filter(Boolean)).size > 1, [availableChannelInstances, chats]);
   const availableOutboundWhatsApps = useMemo(
     () => tenantChannels.filter((channel) => channel.type === "whatsapp" && channel.status === "active"),
     [tenantChannels]
@@ -3425,7 +3538,7 @@ export default function ClienteInboxPage() {
       valid.push({
         id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
         file,
-        previewUrl: file.type.startsWith("image/") || file.type.startsWith("video/") ? URL.createObjectURL(file) : "",
+        previewUrl: /^(image|video|audio)\//.test(file.type) ? URL.createObjectURL(file) : "",
       });
     });
     if (valid.length) {
@@ -3451,16 +3564,18 @@ export default function ClienteInboxPage() {
   }
 
   async function startAudioRecording() {
-    if (!canOperate || !selectedChatId || recordingAudio || requestingMicrophone || !canSendMediaInChat || mediaFiles.length >= 10) return;
+    if (!canOperate || !selectedChatId || recordingBusy || !canSendMediaInChat || mediaFiles.length >= 10) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setError("Gravacao de audio nao esta disponivel neste navegador.");
+      setError("Este navegador não permite gravar aqui. Você pode anexar um áudio pelo clipe.");
       return;
     }
 
     const recordingContext = selectedChatContextRef.current;
+    if (recordingContext.chatId !== selectedChatId || recordingContext.tenantId !== tenant?.tenantId) return;
     const gate = recordingGateRef.current;
     const recordingToken = gate.begin();
     if (recordingToken === null) return;
+    setError(null);
     setRequestingMicrophone(true);
     let acquiredStream: MediaStream | null = null;
     try {
@@ -3475,20 +3590,31 @@ export default function ClienteInboxPage() {
       const mimeType = getSupportedAudioMimeType();
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       audioChunksRef.current = [];
+      recordingStoppedByOperator.current = false;
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (event) => {
         if (gate.isCurrent(recordingToken) && event.data.size > 0) audioChunksRef.current.push(event.data);
       };
+      recorder.onerror = () => {
+        if (!gate.isCurrent(recordingToken)) return;
+        cancelAudioRecording();
+        setError("A gravação foi interrompida. Confira o microfone e tente novamente.");
+      };
       recorder.onstop = () => {
-        stream.getTracks().forEach((track) => track.stop());
+        releaseInboxRecorder(recorder);
         if (!gate.isCurrent(recordingToken)) return;
         gate.finish(recordingToken);
-        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || audioChunksRef.current[0]?.type || "audio/webm" });
         audioChunksRef.current = [];
         mediaRecorderRef.current = null;
         setRecordingAudio(false);
-        if (blob.size <= 0 || selectedChatContextRef.current !== recordingContext) return;
+        if (selectedChatContextRef.current !== recordingContext) return;
+        if (blob.size === 0) {
+          setError("A gravação ficou vazia. Confira o microfone e tente novamente.");
+          return;
+        }
+        if (!recordingStoppedByOperator.current) setError("O microfone parou. Revise o trecho gravado.");
         const extension = audioExtensionForMime(blob.type || recorder.mimeType);
         const file = new File([blob], `audio-${Date.now()}.${extension}`, { type: blob.type || "audio/webm" });
         const requestId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -3498,19 +3624,18 @@ export default function ClienteInboxPage() {
         }
         setMediaFiles((current) => {
           if (current.length >= 10) return current;
-          return [...current, { id: requestId, file, previewUrl: URL.createObjectURL(file), caption: "" }];
+          return [...current, { id: requestId, file, previewUrl: URL.createObjectURL(file), caption: "", recorded: true }];
         });
       };
 
       recorder.start();
       setRecordingAudio(true);
       setError(null);
-    } catch {
-      acquiredStream?.getTracks().forEach((track) => track.stop());
+    } catch (error) {
       if (!gate.isCurrent(recordingToken)) return;
-      gate.finish(recordingToken);
-      setRecordingAudio(false);
-      setError("Nao foi possivel acessar o microfone.");
+      if (!mediaRecorderRef.current) acquiredStream?.getTracks().forEach(track => track.stop());
+      cancelAudioRecording();
+      setError(inboxMicrophoneError(error));
     } finally {
       if (gate.isLatest(recordingToken)) setRequestingMicrophone(false);
     }
@@ -3519,21 +3644,9 @@ export default function ClienteInboxPage() {
   function stopAudioRecording() {
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state === "inactive") return;
-    recorder.stop();
-  }
-
-  function cancelAudioRecording() {
-    recordingGateRef.current.invalidate();
-    setRequestingMicrophone(false);
-    const recorder = mediaRecorderRef.current;
-    audioChunksRef.current = [];
-    if (recorder) {
-      recorder.onstop = null;
-      recorder.stream.getTracks().forEach((track) => track.stop());
-      if (recorder.state !== "inactive") recorder.stop();
-    }
-    mediaRecorderRef.current = null;
-    setRecordingAudio(false);
+    recordingStoppedByOperator.current = true;
+    try { recorder.stop(); }
+    catch { cancelAudioRecording(); setError("Não foi possível concluir a gravação. Tente novamente."); }
   }
 
   async function handleCopyMessage(message: MessageItem) {
@@ -3697,63 +3810,56 @@ export default function ClienteInboxPage() {
     }
   }
 
-  async function sendMediaFile(file: File, attempt: InboxMediaAttempt, clientRequestId: string) {
-    if (!tenant?.tenantId || !selectedChatId || !file || !canOperate) return false;
-    if (navigator.onLine === false) {
-      setError("Sem conexao. O arquivo foi mantido nesta pagina; tente novamente quando a rede voltar.");
-      return false;
-    }
-    const mediaChatId = selectedChatId;
-    const mediaTenantId = tenant.tenantId;
+  async function sendMediaFile(file: File, attempt: InboxMediaAttempt, clientRequestId: string, onProgress: (value: number) => void) {
+    if (!tenant?.tenantId || !selectedChatId || !canOperate) throw new Error("Conversa indisponível para envio.");
+    if (!navigator.onLine) throw new Error("Sem conexão. O arquivo foi mantido para uma nova tentativa.");
+    if (whatsappWindowClosed) throw new Error("A janela do WhatsApp encerrou. Use um modelo aprovado.");
+    const assertCurrentAccount = () => {
+      if (auth.currentUser?.uid !== tenant.userId) throw new Error("Entre novamente para retomar o envio deste arquivo.");
+    };
     const { caption, replyToId } = attempt;
-    if (whatsappWindowClosed) {
-      setError("A janela de 24h do WhatsApp encerrou. Para retomar, use um template aprovado.");
-      return false;
-    }
+    onProgress(0);
+    const mediaType = getClientMediaType(file);
+    const shouldUploadDirectly = mediaType === "video" || file.size >= 3 * 1024 * 1024;
+    let result: { response: Response; payload: { error?: string } };
 
-    setSendingMedia(true);
-    setMediaUploadProgress(0);
-    setError(null);
-    try {
-      const mediaType = getClientMediaType(file);
-      const shouldUploadDirectly = mediaType === "video" || file.size >= 3 * 1024 * 1024;
-      let result: { response: Response; payload: { error?: string } };
+    const sendThroughPanel = () => {
+      assertCurrentAccount();
+      const form = new FormData();
+      form.append("file", file);
+      form.append("clientRequestId", clientRequestId);
+      if (caption.trim()) form.append("caption", caption.trim());
+      if (replyToId) form.append("replyToId", replyToId);
+      return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-media`, {
+        method: "POST",
+        signal,
+        body: form,
+      }), 60000);
+    };
 
-      const sendThroughPanel = () => {
-        const form = new FormData();
-        form.append("file", file);
-        form.append("clientRequestId", clientRequestId);
-        if (caption.trim()) form.append("caption", caption.trim());
-        if (replyToId) form.append("replyToId", replyToId);
-        return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-media`, {
-          method: "POST",
-          signal,
-          body: form,
-        }), 60000);
-      };
-
-      if (shouldUploadDirectly) {
-        const currentUser = auth.currentUser;
-        if (!currentUser) throw new Error("Sessao expirada. Entre novamente para enviar o arquivo.");
-        const storagePath = `chat-media/${tenant.tenantId}/${selectedChatId}/${currentUser.uid}/${clientRequestId}.${safeUploadExtension(file.name)}`;
-        result = await sendInboxDirectMedia({
-          attempt, file, storagePath,
-          probeUploaded: () => probeInboxUploadedObject(() => getMetadata(storageRef(storage, storagePath))),
-          allowPanelFallback: canFallbackInboxVideoUpload(mediaType, file.size, false),
-          upload: async () => {
-            const uploadTask = uploadBytesResumable(storageRef(storage, storagePath), file, {
-              contentType: file.type || "application/octet-stream",
-              customMetadata: {
-                tenantId: tenant.tenantId,
-                chatId: selectedChatId,
-                uploadedBy: currentUser.uid,
-              },
-            });
-            await waitForInboxUpload(uploadTask, setMediaUploadProgress);
-          },
-          sendStored: async () => {
-            const contentSha256 = await inboxMediaContentSha256(file);
-            return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-stored-media`, {
+    if (shouldUploadDirectly) {
+      assertCurrentAccount();
+      const storagePath = `chat-media/${tenant.tenantId}/${selectedChatId}/${tenant.userId}/${clientRequestId}.${safeUploadExtension(file.name)}`;
+      result = await sendInboxDirectMedia({
+        attempt, file, storagePath,
+        probeUploaded: () => probeInboxUploadedObject(() => getMetadata(storageRef(storage, storagePath))),
+        allowPanelFallback: canFallbackInboxVideoUpload(mediaType, file.size, false),
+        upload: async () => {
+          assertCurrentAccount();
+          const uploadTask = uploadBytesResumable(storageRef(storage, storagePath), file, {
+            contentType: file.type || "application/octet-stream",
+            customMetadata: {
+              tenantId: tenant.tenantId,
+              chatId: selectedChatId,
+              uploadedBy: tenant.userId,
+            },
+          });
+          await waitForInboxUpload(uploadTask, onProgress);
+        },
+        sendStored: async () => {
+          const contentSha256 = await inboxMediaContentSha256(file);
+          assertCurrentAccount();
+          return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-stored-media`, {
             method: "POST",
             signal,
             headers: { "Content-Type": "application/json" },
@@ -3766,63 +3872,57 @@ export default function ClienteInboxPage() {
               replyToId,
               clientRequestId,
             }),
-            }), 60000);
-          },
-          sendPanel: () => { setMediaUploadProgress(0); return sendThroughPanel(); },
-        });
-      } else {
-        result = await sendThroughPanel();
-      }
-
-      if (!result.response.ok) {
-        setError(result.payload.error || "Falha ao enviar midia.");
-        return false;
-      }
-
-      if (selectedChatContextRef.current.chatId === mediaChatId && selectedChatContextRef.current.tenantId === mediaTenantId) {
-        await refreshSelected(true);
-        scrollMessagesToBottom("smooth");
-      }
-      return true;
-    } catch (uploadError) {
-      setError(describeInboxMediaFailure(uploadError));
-      return false;
-    } finally {
-      setSendingMedia(false);
-      setMediaUploadProgress(0);
+          }), 60000);
+        },
+        sendPanel: () => { onProgress(0); return sendThroughPanel(); },
+      });
+    } else {
+      result = await sendThroughPanel();
     }
+
+    if (!result.response.ok) throw new Error(result.payload.error || "Não foi possível enviar o arquivo.");
   }
 
   async function handleSendMedia(event: FormEvent) {
     event.preventDefault();
-    if (!mediaFiles.length || sendingMedia || !canOperate || !tenant?.tenantId || !selectedChatId) return;
+    if (!mediaFiles.length || !canOperate || !tenant?.tenantId || !selectedChatId) return;
     if (postSaleProof) {
       setError("Envie o retorno como texto. Remova o anexo para enviar o rascunho.");
       return;
     }
-    if (navigator.onLine === false) {
-      setError("Sem conexao. O arquivo foi mantido nesta pagina; tente novamente quando a rede voltar.");
-      return;
-    }
-    const queued = [...mediaFiles];
+    const transfer = beginTransfer();
+    if (!transfer) return;
+    setError(null);
+    const mediaContext = selectedChatContextRef.current;
+    const mediaDraftKey = inboxDraftKey(tenant.tenantId, tenant.userId, `chat:${selectedChatId}`);
     let acknowledgedCaption: InboxMediaAttempt | null = null;
-    const mediaContext = { tenantId: tenant?.tenantId, chatId: selectedChatId };
-    for (const [index, media] of queued.entries()) {
-      const attempt = beginMediaAttempt(media.id, { caption: media.caption ?? (index === 0 ? messageText : ""),
-        replyToId: replyTo?.id || null, composerText: index === 0 && media.caption === undefined ? messageText : null });
-      if (!attempt) break;
-      const delivered = await sendMediaFile(media.file, attempt, media.id);
-      if (!delivered) break;
-      if (index === 0 && attempt.composerText !== null) acknowledgedCaption = attempt;
-      removeMediaSelection(media.id);
-    }
-    if (acknowledgedCaption) {
-      const sentText = acknowledgedCaption.composerText!;
-      const sentReplyId = acknowledgedCaption.replyToId;
-      setMessageText((current) => clearAcknowledgedMediaCaption(current, sentText));
-      if (selectedChatContextRef.current.tenantId === mediaContext.tenantId
-        && selectedChatContextRef.current.chatId === mediaContext.chatId) {
-        setReplyTo((current) => (current?.id || null) === sentReplyId ? null : current);
+    let queuedForDelivery = false;
+    let error: string | undefined;
+    try {
+      for (const [index, media] of mediaFiles.entries()) {
+        if (!transfer.isCurrent()) break;
+        const attempt = beginMediaAttempt(media.id, { caption: media.caption ?? (index === 0 ? messageText : ""),
+          replyToId: replyTo?.id || null, composerText: index === 0 && media.caption === undefined ? messageText : null });
+        if (!attempt) break;
+        await sendMediaFile(media.file, attempt, media.id, transfer.progress);
+        if (!transfer.isCurrent()) break;
+        queuedForDelivery = true;
+        if (index === 0 && attempt.composerText !== null) acknowledgedCaption = attempt;
+        removeMediaSelection(media.id);
+      }
+    } catch (failure) {
+      error = describeInboxMediaFailure(failure);
+    } finally {
+      if (acknowledgedCaption && transfer.isCurrent()) {
+        const { composerText, replyToId } = acknowledgedCaption;
+        setMessageText(current => clearAcknowledgedMediaCaption(current, composerText!));
+        if (isActiveDraft(mediaDraftKey)) setReplyTo(current => (current?.id || null) === replyToId ? null : current);
+      }
+      transfer.finish(error);
+      if (queuedForDelivery && selectedChatContextRef.current === mediaContext && isActiveDraft(mediaDraftKey)) {
+        void refreshSelected(true).then(() => {
+          if (selectedChatContextRef.current === mediaContext) scrollMessagesToBottom("smooth");
+        }).catch(() => { /* The normal Inbox updates will reflect the accepted send. */ });
       }
     }
   }
@@ -3837,49 +3937,6 @@ export default function ClienteInboxPage() {
       return;
     }
     void handleSend(event);
-  }
-
-  async function handleSendTemplate(event: FormEvent) {
-    event.preventDefault();
-    if (!tenant?.tenantId || !selectedChatId || !canOperate || sendingTemplate) return;
-    if (navigator.onLine === false) { setError("Sem conexao. O template foi mantido; tente novamente quando a rede voltar."); return; }
-
-    const normalizedTemplateName = templateName.trim();
-    if (!normalizedTemplateName) {
-      setError("Informe o nome exato de um template aprovado na Meta.");
-      return;
-    }
-
-    setSendingTemplate(true);
-    setError(null);
-    try {
-      const paramsText = templateParamsText;
-      const template = { templateName: normalizedTemplateName, languageCode: templateLanguage.trim() || "pt_BR", bodyParams: parseTemplateParams(paramsText) };
-      const payloadKey = JSON.stringify(template);
-      const scope = JSON.stringify([tenant.tenantId, auth.currentUser?.uid, selectedChatId, payloadKey]);
-      const previous = templateAttempts.current.get(scope);
-      const attempt = previous?.payloadKey === payloadKey ? previous : { id: crypto.randomUUID(), payloadKey };
-      templateAttempts.current.set(scope, attempt);
-      const { response: res, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-template`, {
-        method: "POST",
-        signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...template, clientRequestId: attempt.id }),
-      }), 60000);
-      if (!res.ok) {
-        setError(payload.error || "Falha ao enviar template. Confira se ele esta aprovado na Meta e se o idioma/variaveis batem.");
-        return;
-      }
-
-      if (templateAttempts.current.get(scope)?.id === attempt.id) templateAttempts.current.delete(scope);
-      setTemplateParamsText((current) => current === paramsText ? "" : current);
-      await refreshSelected(true);
-      scrollMessagesToBottom("smooth");
-    } catch {
-      setError("Nao foi possivel confirmar o envio. O template foi mantido; repita com os mesmos dados para evitar duplicidade.");
-    } finally {
-      setSendingTemplate(false);
-    }
   }
 
   async function handleToggleAi() {
@@ -4353,7 +4410,7 @@ export default function ClienteInboxPage() {
     }
   }
 
-  const activeLead = detail?.lead || null;
+  const activeLead = detail?.chat?.id === selectedChatId ? detail?.lead || null : null;
   const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
   const canManageProposals = hasCapability("manage_commercial");
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");
@@ -4474,7 +4531,7 @@ export default function ClienteInboxPage() {
                     {[activeLead.opportunityTitle, activeLead.empresa || activeLead.origem || "Sem empresa informada"].filter(Boolean).join(" · ")}
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <ConversationChannelBadge channel={activeLead.channel || activeChat?.channel} label={formatChannelLabel(activeLead.channel || activeChat?.channel)} />
+                    <ConversationChannelBadge channel={activeLead.channel || channelIdentity.channel} />
                     <StateBadge
                       label={getPipelineStageLabel(
                         normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado")
@@ -4592,10 +4649,10 @@ export default function ClienteInboxPage() {
 
                 <div className="mt-4 grid grid-cols-2 gap-2">
                   {activeAiEvidence.map((item) => (
-                    <CommercialEvidenceFact key={item.label} fact={item} />
+                    <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant?.tenantId} />
                   ))}
                 </div>
-                <CommercialMediaInsight insight={activeLead?.aiLatestMediaInsight} />
+                <CommercialMediaInsight insight={activeLead?.aiLatestMediaInsight} tenantId={tenant?.tenantId} />
                 <CommercialReadNotice state={activeLead?.aiCommercialReadState} />
               </div>
 
@@ -4747,14 +4804,14 @@ export default function ClienteInboxPage() {
 
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Link
-                href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}
+                onNavigate={rememberQueue} href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}
                 className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
               >
                 <span>Abrir ficha completa</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
-                href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin, create: canManageProposals ? "proposal" : undefined })}
+                onNavigate={rememberQueue} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin, create: canManageProposals ? "proposal" : undefined })}
                 className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
               >
                 <span>{canManageProposals ? "Criar proposta" : "Ver propostas"}</span>
@@ -5326,7 +5383,7 @@ export default function ClienteInboxPage() {
       </div>
 
       {activeLead && !loadingDetail ? (
-        <Link className={`${styles.textButton} mt-1`} href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
+        <Link className={`${styles.textButton} mt-1`} onNavigate={rememberQueue} href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
           Abrir ficha completa <ExternalLink size={12} />
         </Link>
       ) : null}
@@ -5344,7 +5401,7 @@ export default function ClienteInboxPage() {
         {commercialHandoff.appointmentRequest.appointment ? <>
           <p className={styles.hint}>Compromisso associado</p>
           <p className="mt-1 break-words font-medium">{commercialHandoff.appointmentRequest.appointment.title}</p>
-          <Link className={styles.textButton} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: commercialHandoff.appointmentRequest.appointment.leadId, appointmentId: commercialHandoff.appointmentRequest.appointment.id, view: "appointments", returnTo: conversationOrigin })}>
+          <Link className={styles.textButton} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: commercialHandoff.appointmentRequest.appointment.leadId, appointmentId: commercialHandoff.appointmentRequest.appointment.id, view: "appointments", returnTo: conversationOrigin })}>
             Abrir compromisso na Agenda <ArrowRight size={14} />
           </Link>
         </> : <p className={styles.hint}>Confira o compromisso na Agenda antes de responder.</p>}
@@ -5385,11 +5442,11 @@ export default function ClienteInboxPage() {
             {isCommerceTenant ? (
               <Link className={styles.secondaryButton} href="/cliente/painel/produtos-servicos">Catálogo <ArrowRight size={13} /></Link>
             ) : (
-              <Link className={styles.secondaryButton} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "appointments", returnTo: conversationOrigin, create: canSchedule ? "appointment" : undefined })}>
+              <Link className={styles.secondaryButton} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "appointments", returnTo: conversationOrigin, create: canSchedule ? "appointment" : undefined })}>
                 {canSchedule ? "Agendar reunião" : "Ver reuniões"} <CalendarDays size={13} />
               </Link>
             )}
-            <Link className={styles.secondaryButton} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
+            <Link className={styles.secondaryButton} onNavigate={rememberQueue} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}>
               Propostas e cobranças <ArrowRight size={14} />
             </Link>
           </div>
@@ -5410,7 +5467,7 @@ export default function ClienteInboxPage() {
       <section className={styles.contextCard}>
         <h2>Próxima ação registrada</h2>
         {registeredTasks.length ? registeredTasks.map(task => <div key={task.id} className={styles.task}><strong>{task.title || "Retorno com o cliente"}</strong><p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem prazo definido"}</p><div className={styles.contextActions}><button type="button" className={styles.secondaryButton} disabled={!canOperate || updatingTaskId === task.id} onClick={() => void handleToggleLeadTask(task)}>{updatingTaskId === task.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Concluir</button></div></div>) : <p className="mt-3 text-[var(--cliente-card-text-soft)]">Nenhuma próxima ação registrada.</p>}
-        <Link className={`${styles.secondaryButton} mt-3`} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
+        <Link className={`${styles.secondaryButton} mt-3`} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
       </section>
     </> : null}
     {aiBriefText && !loadingDetail ? (
@@ -5429,7 +5486,8 @@ export default function ClienteInboxPage() {
       <h2>Atendimento</h2>
       {activeChat && <dl>
         <div><dt>Fila</dt><dd>{formatQueueStatusLabel(activeChat.queueStatus)}</dd></div>
-        <div><dt>Canal</dt><dd>{getChannelAccessBadge(activeChat).label}{activeChat.channelPhoneNumber ? ` · ${activeChat.channelPhoneNumber}` : ""}</dd></div>
+        <div><dt>Canal</dt><dd>{[formatChannelLabel(channelIdentity.channel), channelIdentity.scope === "personal" ? "Pessoal" :
+          channelIdentity.scope === "shared" ? "Compartilhado" : "", channelIdentity.phone].filter(Boolean).join(" · ")}</dd></div>
         <div><dt>Última atividade</dt><dd>{formatRelative(activeChat.lastMessageTime)}</dd></div>
       </dl>}
       {tenant?.tenantId && activeChat?.id && !activeChat.isGroup && hasCapability("manage_settings") ? <HistoryLinkControl
@@ -5562,7 +5620,7 @@ export default function ClienteInboxPage() {
             <span className={styles.hint}>{note.authorName || "Equipe"}</span>
           </div>
         )) : <p className="text-xs text-[var(--cliente-card-text-soft)]">Nenhuma nota interna registrada.</p>}
-        <button type="button" className={styles.textButton} onClick={() => { setComposerMode("note"); setShowDetailsDrawer(false); }}>
+        <button type="button" className={styles.textButton} disabled={recordingBusy} onClick={() => { setComposerMode("note"); setShowDetailsDrawer(false); }}>
           + Escrever nota interna
         </button>
       </div>
@@ -5858,7 +5916,7 @@ export default function ClienteInboxPage() {
                 <button type="button" aria-pressed={!unreadOnly && queueFilter === "all" && assignedUserFilter === "all" && conversationTypeFilter === "all"} onClick={() => { clearConversationFilters(); }}>Todas</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "contacts" && !unreadOnly && queueFilter === "all"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); }}>Clientes</button>
                 <button type="button" aria-pressed={queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); setQueueFilter("assigned_waiting"); }}>Aguardando</button>
-                <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas <span className={styles.unreadCount}>{unreadConversationCount}</span></button>
+                <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas {unreadChats.length > 0 && <span title="Conversas carregadas com mensagens não lidas" className={styles.unreadCount}>{unreadChats.length}</span>}</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "groups"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("groups"); }}>Grupos</button>
               </nav>
               {showAdvancedFilters ? (
@@ -5995,12 +6053,13 @@ export default function ClienteInboxPage() {
             ) : filteredChats.length === 0 && chatListError ? null : filteredChats.length === 0 ? (
               <div className="p-2">
                 <EmptyState
-                  title={chatHasMore ? "Nenhum resultado até aqui" : leadIdFromQuery && !queueIsFiltered ? "Este cliente ainda não tem conversa" : "Nenhuma conversa encontrada"}
+                  title={chatHasMore ? "Nenhum resultado até aqui" : unreadOnly ? "Nenhuma conversa marcada como não lida" : leadIdFromQuery && !queueIsFiltered ? "Este cliente ainda não tem conversa" : "Nenhuma conversa encontrada"}
                   description={chatHasMore
                     ? "Ainda há conversas para consultar."
                     : leadIdFromQuery && !queueIsFiltered
                       ? "Envie a primeira mensagem por um WhatsApp conectado para iniciar o atendimento."
-                      : queueIsFiltered ? "Tente outro termo ou ajuste os filtros." : "As novas mensagens dos canais conectados vão aparecer aqui."}
+                      : unreadOnly ? "Abra Todas para ver as demais conversas."
+                        : queueIsFiltered ? "Tente outro termo ou ajuste os filtros." : "As novas mensagens dos canais conectados vão aparecer aqui."}
                   action={leadIdFromQuery && canOperate && !chatHasMore && !queueIsFiltered ? (
                     <form onSubmit={handleStartLeadConversation} className="mx-auto max-w-md space-y-2 text-left">
                       <label className="block">
@@ -6049,6 +6108,7 @@ export default function ClienteInboxPage() {
                   <div className={selectionMode ? "pl-9" : ""}>
                     <ConversationListItem
                       chat={chat}
+                      showAccount={distinguishChannels}
                       active={chat.id === selectedChatId}
                       onSelect={() => selectionMode ? toggleChatSelection(chat.id) : setSelectedChatId(chat.id)}
                     />
@@ -6130,11 +6190,11 @@ export default function ClienteInboxPage() {
                   size="md"
                 />
                 <div className="min-w-0 flex-1">
-                  <h3 className={styles.threadTitle} title={whatsAppConversationName(activeChat || {})}>
+                  <h3 ref={threadTitleRef} tabIndex={-1} className={styles.threadTitle} title={whatsAppConversationName(activeChat || {})}>
                     {whatsAppConversationName(activeChat || {})}
                   </h3>
                   <div className={`${styles.threadContext} mt-1`}>
-                    <ConversationChannelBadge channel={activeChat?.channel} label={activeChat?.channelDisplayName || formatChannelLabel(activeChat?.channel)} />
+                    <ConversationChannelBadge {...channelIdentity} />
                     {activeChat ? <span className="hidden sm:inline-flex"><StateBadge label={activeResponseState.label} tone={activeResponseState.tone} /></span> : null}
                     <span className={styles.owner}>{activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável"}</span>
                     {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
@@ -6250,7 +6310,11 @@ export default function ClienteInboxPage() {
               : canManageChannels && channelsSettingsHref ? <Link className="inline-flex min-h-10 items-center font-semibold underline" href={channelsSettingsHref}>Revisar canal</Link> : null}
           </div>}
           {tenant?.tenantId && selectedChatId && selectedChatId === searchParams.get("chatId") && searchParams.get("messageId") ?
-            <ReferencedConversationMessage<MessageItem> key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
+            <ReferencedConversationMessage<MessageItem> onClose={() => {
+              const href = closeConversationMessage(new URL(window.location.href), selectedChatId, searchParams.get("messageId")!);
+              if (href) window.history.replaceState(null, "", href);
+              threadTitleRef.current?.focus({ preventScroll: true });
+            }} key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
               renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} /></>} /> : null}
           <div
@@ -6336,7 +6400,7 @@ export default function ClienteInboxPage() {
           {selectedChatId ? (
             <div className={styles.composerTabs} role="group" aria-label="Tipo de composição">
               <button type="button" aria-pressed={composerMode === "message"} onClick={() => setComposerMode("message")}>Mensagem</button>
-              <button type="button" aria-pressed={composerMode === "note"} onClick={() => setComposerMode("note")}>Nota interna</button>
+              <button type="button" aria-pressed={composerMode === "note"} disabled={recordingBusy} onClick={() => setComposerMode("note")}>Nota interna</button>
               {composerMode === "message" && !whatsappWindowClosed && canOperate && (
                 <label className={styles.composerPreference} title="Shift+Enter sempre quebra a linha">
                   <input type="checkbox" checked={sendOnEnter} onChange={event => {
@@ -6348,268 +6412,178 @@ export default function ClienteInboxPage() {
               )}
             </div>
           ) : null}
-          {composerMode === "note" ? <form onSubmit={event => void handleCreateInternalNote(event)} className={styles.noteComposer}><p className={`${styles.hint} mb-2`}>Visível apenas para sua equipe. Não será enviada ao cliente.</p><textarea aria-label="Nota interna" value={internalNoteText} onChange={event => setInternalNoteText(event.target.value)} placeholder="Registrar contexto para a equipe…" disabled={!canOperate || savingNote} /><button type="submit" className={`${styles.primaryButton} mt-2`} disabled={!canOperate || savingNote || !internalNoteText.trim()}>{savingNote ? "Salvando…" : "Salvar nota interna"}</button></form> : <form
-            onSubmit={(event) => (whatsappWindowClosed ? void handleSendTemplate(event) : handleComposerSubmit(event))}
+          {isOffline && <p role="status" className="px-3 py-1 text-xs text-[var(--cliente-warning)]">Sem conexão. A conversa será atualizada quando a rede voltar.</p>}
+          {newMessageNotice.scope === arrivalScope && newMessageNotice.ids.length > 0 ? (
+            <div className="flex justify-center bg-[var(--cliente-card)] py-1" aria-live="polite">
+              <button type="button" onClick={() => {
+                readingPosition.followLatest();
+                setNewMessageNotice({ scope: arrivalScope, ids: [] });
+              }} className="min-h-9 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 text-xs font-semibold text-[var(--cliente-primary)] shadow-sm">
+                {newMessageNotice.ids.length === 1 ? "1 nova mensagem" : `${newMessageNotice.ids.length} novas mensagens`} · Ir para o fim
+              </button>
+            </div>
+          ) : null}
+          {composerMode === "note" ? <form onSubmit={event => void handleCreateInternalNote(event)} className={styles.noteComposer}><p className={`${styles.hint} mb-2`}>Visível apenas para sua equipe. Não será enviada ao cliente.</p><textarea aria-label="Nota interna" value={internalNoteText} onChange={event => setInternalNoteText(event.target.value)} placeholder="Registrar contexto para a equipe…" disabled={!canOperate || savingNote} /><button type="submit" className={`${styles.primaryButton} mt-2`} disabled={!canOperate || savingNote || !internalNoteText.trim()}>{savingNote ? "Salvando…" : "Salvar nota interna"}</button></form> : whatsappWindowClosed && tenant?.tenantId && tenant.userId && selectedChatId ? (
+            <div className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-3 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4">
+              <InboxTemplateComposer key={arrivalScope + (activeChat?.channelId || "")} tenantId={tenant.tenantId} userId={tenant.userId} chatId={selectedChatId}
+                channelId={activeChat?.channelId} contact={activeChat?.contactName || activeLead?.nome || "este contato"}
+                disabled={!canOperate} offline={isOffline} settingsHref={canManageChannels ? channelsSettingsHref : null}
+                attempts={templateAttempts} onQueued={() => {
+                  const context = selectedChatContextRef.current;
+                  if (context.chatId === selectedChatId && context.tenantId === tenant.tenantId) void refreshSelected(true);
+                }} />
+            </div>
+          ) : <form
+            onSubmit={handleComposerSubmit}
             className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-2.5 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4"
           >
-            {newMessageNotice.scope === arrivalScope && newMessageNotice.ids.length > 0 ? (
-              <div className="mb-2 flex justify-center" aria-live="polite">
-                <button type="button" onClick={() => {
-                  readingPosition.followLatest();
-                  setNewMessageNotice({ scope: arrivalScope, ids: [] });
-                }} className="min-h-9 rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 text-xs font-semibold text-[var(--cliente-primary)] shadow-sm">
-                  {newMessageNotice.ids.length === 1 ? "1 nova mensagem" : `${newMessageNotice.ids.length} novas mensagens`} · Ir para o fim
-                </button>
-              </div>
-            ) : null}
-            {isOffline ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">Sem conexao. As conversas serao atualizadas quando a rede voltar. Nenhuma mensagem sera enviada automaticamente.</p> : null}
             {draftPersistenceFailed ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">O navegador nao conseguiu salvar o rascunho. Nao feche esta pagina antes de enviar.</p> : null}
-            {whatsappWindowClosed ? (
-              <>
-              <div className="flex items-center gap-2 sm:hidden">
-                <div className="min-w-0 flex-1 rounded-[22px] bg-white px-4 py-2.5 text-sm text-[#54656f]">
-                  <p className="truncate font-semibold text-[#111b21]">Janela de 24h fechada</p>
-                  <p className="truncate text-xs">Use um follow-up aprovado para chamar o contato.</p>
+            <div className="relative">
+              {emojiOpen ? (
+                <div className="absolute bottom-[calc(100%+0.5rem)] left-0 z-30 overflow-hidden rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-hard)]">
+                  <EmojiPicker
+                    onEmojiClick={(emoji) => appendEmoji(emoji.emoji)}
+                    lazyLoadEmojis
+                    searchPlaceHolder="Buscar emoji"
+                    width="min(360px, calc(100vw - 1.25rem))"
+                    height={360}
+                  />
                 </div>
-                <button
-                  type="submit"
-                  disabled={!selectedChatId || sendingTemplate || !templateName.trim() || !canOperate}
-                  className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
-                  aria-label="Enviar follow-up"
-                >
-                  {sendingTemplate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                </button>
-              </div>
-              <div className="hidden rounded-2xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_28%,transparent)] bg-[color:color-mix(in_srgb,var(--cliente-warning)_14%,transparent)] p-3 text-[var(--cliente-card-text)] sm:block">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Enviar follow-up aprovado</p>
-                    <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-muted)]">
-                      A janela de 24h fechou. Para chamar o contato agora, envie um template aprovado na Meta.
-                    </p>
+              ) : null}
+
+              {replyTo ? (
+                <div className="mb-2 flex items-start gap-3 rounded-3xl border border-[#b7e4d4] bg-[#e7fce3] px-3 py-2 text-[#111b21] shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
+                  <div className="min-w-0 flex-1 border-l-4 border-[#25D366] pl-3">
+                    <p className="text-xs font-black text-[#128C7E]">Respondendo {getMessageActorLabel(replyTo)}</p>
+                    <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-[#54656f]">{getReplyPreviewLabel(replyTo)}</p>
                   </div>
-                  <a
-                    href="https://business.facebook.com/wa/manage/message-templates/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center rounded-full border border-[color:color-mix(in_srgb,var(--cliente-warning)_28%,transparent)] bg-[color:color-mix(in_srgb,var(--cliente-warning)_14%,transparent)] px-2.5 py-1 text-xs font-semibold text-[var(--cliente-warning)] transition hover:brightness-95"
-                  >
-                    Gerenciar templates
-                  </a>
-                </div>
-
-                <div className="mt-3 grid gap-2 lg:grid-cols-[minmax(180px,1fr)_92px_minmax(180px,1fr)_auto]">
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
-                      Template
-                    </span>
-                    <input
-                      value={templateName}
-                      onChange={(event) => setTemplateName(event.target.value)}
-                      placeholder="Ex: follow_up_geral"
-                      className="client-input w-full rounded-xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_22%,transparent)] px-3 py-2 text-sm outline-none focus:border-[color:color-mix(in_srgb,var(--cliente-warning)_42%,transparent)]"
-                      disabled={sendingTemplate || !canOperate}
-                    />
-                  </label>
-                  <label>
-                    <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
-                      Idioma
-                    </span>
-                    <input
-                      value={templateLanguage}
-                      onChange={(event) => setTemplateLanguage(event.target.value)}
-                      placeholder="pt_BR"
-                      className="client-input w-full rounded-xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_22%,transparent)] px-3 py-2 text-sm outline-none focus:border-[color:color-mix(in_srgb,var(--cliente-warning)_42%,transparent)]"
-                      disabled={sendingTemplate || !canOperate}
-                    />
-                  </label>
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--cliente-card-text-soft)]">
-                      Variaveis, se tiver
-                    </span>
-                    <input
-                      value={templateParamsText}
-                      onChange={(event) => setTemplateParamsText(event.target.value)}
-                      placeholder="Ex: Savio, proposta"
-                      className="client-input w-full rounded-xl border border-[color:color-mix(in_srgb,var(--cliente-warning)_22%,transparent)] px-3 py-2 text-sm outline-none focus:border-[color:color-mix(in_srgb,var(--cliente-warning)_42%,transparent)]"
-                      disabled={sendingTemplate || !canOperate}
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={!selectedChatId || sendingTemplate || !templateName.trim() || !canOperate}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-2 text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 lg:self-end"
-                  >
-                    {sendingTemplate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                    Enviar follow-up
-                  </button>
-                </div>
-              </div>
-              </>
-            ) : (
-              <div className="relative">
-                {emojiOpen ? (
-                  <div className="absolute bottom-[calc(100%+0.5rem)] left-0 z-30 overflow-hidden rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-hard)]">
-                    <EmojiPicker
-                      onEmojiClick={(emoji) => appendEmoji(emoji.emoji)}
-                      lazyLoadEmojis
-                      searchPlaceHolder="Buscar emoji"
-                      width="min(360px, calc(100vw - 1.25rem))"
-                      height={360}
-                    />
-                  </div>
-                ) : null}
-
-                {replyTo ? (
-                  <div className="mb-2 flex items-start gap-3 rounded-3xl border border-[#b7e4d4] bg-[#e7fce3] px-3 py-2 text-[#111b21] shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
-                    <div className="min-w-0 flex-1 border-l-4 border-[#25D366] pl-3">
-                      <p className="text-xs font-black text-[#128C7E]">Respondendo {getMessageActorLabel(replyTo)}</p>
-                      <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-[#54656f]">{getReplyPreviewLabel(replyTo)}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setReplyTo(null)}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#54656f] transition hover:bg-white/60"
-                      aria-label="Cancelar resposta"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                ) : null}
-
-                {mediaFiles.length ? (
-                  <div className="mb-2 flex max-h-36 gap-2 overflow-x-auto rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
-                    {mediaFiles.map((media, index) => (
-                      <div key={media.id} className={cn("relative flex shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--cliente-surface-muted)] p-1.5 text-[var(--cliente-card-text-muted)]", media.previewUrl && media.file.type.startsWith("audio/") ? "w-48 sm:w-56" : "w-24")}>
-                        <div className="flex h-16 items-center justify-center overflow-hidden rounded-xl bg-[var(--cliente-card)]">
-                          {media.previewUrl && media.file.type.startsWith("image/") ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={media.previewUrl} alt="" className="h-full w-full object-cover" />
-                          ) : media.previewUrl && media.file.type.startsWith("video/") ? (
-                            <video src={media.previewUrl} className="h-full w-full object-cover" muted />
-                          ) : media.previewUrl && media.file.type.startsWith("audio/") ? (
-                            <audio src={media.previewUrl} controls preload="metadata" className="mt-2 h-9 w-full" aria-label="Ouvir áudio antes de enviar" />
-                          ) : media.file.type.startsWith("audio/") ? <Mic className="h-5 w-5" /> : <FileText className="h-5 w-5" />}
-                        </div>
-                        <p className="mt-1 truncate text-[10px] font-medium">{media.file.name}</p>
-                        {sendingMedia && index === 0 && mediaUploadProgress > 0 ? <p className="text-[10px] text-[var(--cliente-success)]">Enviando {mediaUploadProgress}%</p> : null}
-                        <button type="button" onClick={() => removeMediaSelection(media.id)} disabled={sendingMedia} className="absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-white disabled:opacity-50" aria-label={`Remover ${media.file.name}`}>
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                    <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sendingMedia || mediaFiles.length >= 10} className="flex h-[86px] w-16 shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--cliente-border-strong)] text-[var(--cliente-primary)] disabled:opacity-50" aria-label="Adicionar mais arquivos">
-                      <ImagePlus className="h-5 w-5" />
-                      <span className="mt-1 text-[10px] font-semibold">Adicionar</span>
-                    </button>
-                  </div>
-                ) : null}
-
-                {mediaContextChanged && !sendingMedia ? (
-                  <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-muted)]">
-                    Ao repetir o arquivo, manteremos a legenda e a mensagem respondida originais. O texto novo fica no rascunho.
-                  </p>
-                ) : null}
-
-                {recordingAudio || requestingMicrophone ? (
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--cliente-selection-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)]">
-                    <span className="inline-flex items-center gap-2 font-semibold" role="status">
-                      <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--cliente-selection)]" />
-                      {requestingMicrophone ? "Aguardando microfone" : "Gravando áudio"}
-                    </span>
-                    {recordingAudio ? <RecordingElapsed /> : null}
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={cancelAudioRecording}
-                        className="min-h-10 rounded-xl px-3 text-xs font-semibold transition hover:bg-[var(--cliente-surface-hover)]"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={stopAudioRecording}
-                        disabled={requestingMicrophone}
-                        className="min-h-10 rounded-xl bg-[var(--cliente-primary)] px-3 text-xs font-semibold text-[var(--cliente-on-primary)] transition hover:bg-[var(--cliente-primary-hover)] disabled:opacity-50"
-                      >
-                        Ouvir gravação
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
-              <div className="inbox-compose-row flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEmojiOpen((current) => !current)}
-                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || !canOperate}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
-                  aria-label="Adicionar emoji"
-                >
-                  <SmilePlus className="h-5 w-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate || !canSendMediaInChat}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
-                  aria-label="Anexar arquivo"
-                  title={canSendMediaInChat ? "Anexar arquivo" : "Midia disponivel apenas dentro da janela WhatsApp"}
-                >
-                  <Paperclip className="h-5 w-5" />
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept="image/*,video/*,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
-                  className="hidden"
-                  onChange={(event) => handleFilesSelected(event.target.files)}
-                />
-                <textarea
-                  ref={messageInputRef}
-                  aria-label="Mensagem"
-                  value={messageText}
-                  onChange={(event) => setMessageText(event.target.value)}
-                  placeholder={mediaFiles.length ? "Legenda para o primeiro arquivo" : canOperate ? "Mensagem" : "Sem permissao para responder"}
-                  rows={1}
-                  className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[var(--cliente-border-strong)]"
-                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate}
-                  onKeyDown={(event) => {
-                    if (sendOnEnter && window.matchMedia("(min-width: 640px) and (any-pointer: fine)").matches && event.key === "Enter"
-                      && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-                      event.preventDefault();
-                      event.currentTarget.form?.requestSubmit();
-                    }
-                  }}
-                />
-                {!messageText.trim() && !mediaFiles.length ? (
                   <button
                     type="button"
-                    onClick={recordingAudio ? stopAudioRecording : () => void startAudioRecording()}
-                    disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate || !canSendMediaInChat}
-                    className="inbox-channel-record inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
-                    aria-label="Gravar áudio"
-                    title={canSendMediaInChat ? "Gravar áudio" : "Áudio disponível apenas na janela de atendimento do WhatsApp"}
+                    onClick={() => setReplyTo(null)}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#54656f] transition hover:bg-white/60"
+                    aria-label="Cancelar resposta"
                   >
-                    <Mic className="h-4 w-4" />
+                    <X className="h-4 w-4" />
                   </button>
-                ) : null}
+                </div>
+              ) : null}
+
+              {mediaFiles.length ? (
+                <div className="mb-2 flex max-h-36 gap-2 overflow-x-auto rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
+                  {mediaFiles.map((media, index) => (
+                    <div key={media.id} className={cn("relative flex shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--cliente-surface-muted)] p-1.5 text-[var(--cliente-card-text-muted)]", media.previewUrl && media.file.type.startsWith("audio/") ? "w-48 sm:w-56" : "w-24")}>
+                      <div className="flex h-16 items-center justify-center overflow-hidden rounded-xl bg-[var(--cliente-card)]">
+                        {media.previewUrl && media.file.type.startsWith("image/") ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={media.previewUrl} alt="" className="h-full w-full object-cover" />
+                        ) : media.previewUrl && media.file.type.startsWith("video/") ? (
+                          <video src={media.previewUrl} className="h-full w-full object-cover" muted />
+                        ) : media.previewUrl && media.file.type.startsWith("audio/") ? (
+                          <audio src={media.previewUrl} controls preload="metadata" className="h-9 w-full" aria-label="Ouvir áudio antes de enviar" />
+                        ) : media.file.type.startsWith("audio/") ? <Mic className="h-5 w-5" /> : <FileText className="h-5 w-5" />}
+                      </div>
+                      <div className="flex min-w-0 items-center gap-1">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[10px] font-medium">{media.recorded ? "Áudio em rascunho" : media.file.name}</p>
+                          {sendingMedia && index === 0 && mediaUploadProgress > 0 ? <p className="text-[10px] text-[var(--cliente-success)]">Enviando {mediaUploadProgress}%</p> : null}
+                        </div>
+                        <button type="button" onClick={() => removeMediaSelection(media.id)} disabled={sendingMedia} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50" aria-label={media.recorded ? "Remover gravação" : `Remover ${media.file.name}`}>
+                          <X className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sendingMedia || mediaFiles.length >= 10} className="flex h-[86px] w-16 shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--cliente-border-strong)] text-[var(--cliente-primary)] disabled:opacity-50" aria-label="Adicionar mais arquivos">
+                    <ImagePlus className="h-5 w-5" />
+                    <span className="mt-1 text-[10px] font-semibold">Adicionar</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {mediaFiles.length > 0 && mediaTransfer?.error && <p role="alert" className="mb-2 text-xs">{mediaTransfer.error}</p>}
+              {recordedAudioFirst && messageText.trim() && !sendingMedia && (
+                <p role="status" className="mb-2 text-xs">O texto fica no rascunho ao enviar o áudio.</p>
+              )}
+              {mediaContextChanged && !sendingMedia ? (
+                <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-muted)]">
+                  Ao repetir o arquivo, manteremos a legenda e a mensagem respondida originais. O texto novo fica no rascunho.
+                </p>
+              ) : null}
+
+              {recordingBusy && <InboxAudioRecorderControls waiting={requestingMicrophone}
+                onCancel={cancelAudioRecording} onReview={stopAudioRecording} />}
+
+            <div className="inbox-compose-row flex min-w-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEmojiOpen((current) => !current)}
+                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || !canOperate}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
+                aria-label="Adicionar emoji"
+              >
+                <SmilePlus className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate || !canSendMediaInChat}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
+                aria-label="Anexar arquivo"
+                title={canSendMediaInChat ? "Anexar arquivo" : "Midia disponivel apenas dentro da janela WhatsApp"}
+              >
+                <Paperclip className="h-5 w-5" />
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,video/*,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
+                className="hidden"
+                onChange={(event) => handleFilesSelected(event.target.files)}
+              />
+              <textarea
+                ref={messageInputRef}
+                aria-label="Mensagem"
+                value={messageText}
+                onChange={(event) => setMessageText(event.target.value)}
+                placeholder={recordedAudioFirst ? "Mensagem para depois do áudio" : mediaFiles.length ? "Legenda para o primeiro arquivo" : canOperate ? "Mensagem" : "Sem permissao para responder"}
+                rows={1}
+                className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[var(--cliente-border-strong)]"
+                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate}
+                onKeyDown={(event) => {
+                  if (sendOnEnter && window.matchMedia("(min-width: 640px) and (any-pointer: fine)").matches && event.key === "Enter"
+                    && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+              />
+              {!messageText.trim() && !mediaFiles.length ? (
                 <button
-                  type="submit"
-                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || (!messageText.trim() && !mediaFiles.length) || !canOperate}
-                  className={cn(
-                    "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
-                    !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"
-                  )}
-                  aria-label="Enviar mensagem"
+                  type="button"
+                  onClick={() => void startAudioRecording()}
+                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate || !canSendMediaInChat}
+                  className="inbox-channel-record inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
+                  aria-label="Gravar áudio"
+                  title={canSendMediaInChat ? "Gravar áudio" : "Áudio disponível apenas na janela de atendimento do WhatsApp"}
                 >
-                  {sending || sendingMedia ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                  <span className="hidden sm:inline">Enviar</span>
+                  <Mic className="h-4 w-4" />
                 </button>
-              </div>
-              </div>
-            )}
+              ) : null}
+              <button
+                type="submit"
+                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || (!messageText.trim() && !mediaFiles.length) || !canOperate}
+                className={cn(
+                  "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
+                  !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"
+                )}
+                aria-label={recordedAudioFirst && mediaFiles.length === 1 ? "Enviar áudio" : "Enviar mensagem"}
+              >
+                {sending || sendingMedia ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                <span className="hidden sm:inline">{recordedAudioFirst && mediaFiles.length === 1 ? "Enviar áudio" : "Enviar"}</span>
+              </button>
+            </div>
+            </div>
           </form>}
         </PanelCard>
 
