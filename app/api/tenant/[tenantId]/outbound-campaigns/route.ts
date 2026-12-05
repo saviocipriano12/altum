@@ -118,6 +118,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
             sent: Number(summary.sent || 0),
             skipped: Number(summary.skipped || 0),
             failed: Number(summary.failed || 0),
+            ...(typeof summary.pending === "number" ? { pending: summary.pending } : {}),
             totalMatched: Number(summary.totalMatched || 0),
           },
           createdAt: toIso(data.createdAt),

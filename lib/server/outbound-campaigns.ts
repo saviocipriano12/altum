@@ -11,6 +11,7 @@ import { deliverCampaignRecipient } from "@/lib/server/campaign-recipient-delive
 import { campaignDeliveryId, CampaignRecipientBlockedError, CampaignRecipientPendingError, type CampaignPayload } from "@/lib/server/campaign-recipient-contract";
 import { createChatOutboundFingerprint } from "@/lib/server/chat-outbound-idempotency";
 import { normalizeOutboundTemplate } from "@/lib/server/chat-outbound-template";
+import type { CampaignRecipientException } from "@/lib/campaign-run-results";
 
 export type OutboundAudienceBehavior = "all" | "no_response" | "inactive" | "proposal_stalled" | "new_inbound";
 
@@ -786,6 +787,7 @@ export async function dispatchOutboundCampaign(input: {
   let failed = 0;
   let pending = 0;
   const pendingLeadIds: string[] = [];
+  const recipientExceptions: CampaignRecipientException[] = [];
   const errors: Array<{ leadId: string; leadName: string; message: string }> = [];
 
   for (const item of matchedLeads) {
@@ -796,7 +798,7 @@ export async function dispatchOutboundCampaign(input: {
       if (!phone) throw new CampaignRecipientBlockedError("Contato sem telefone valido.", "recipient_unavailable");
       const reviewedPhone = reviewedPhones.get(item.id);
       if (reviewedPhone && reviewedPhone !== recipientPhoneFingerprint(input.tenantId, item.id, phone)) {
-        throw new CampaignRecipientBlockedError("O telefone do contato mudou após a revisão.", "recipient_unavailable");
+        throw new CampaignRecipientBlockedError("O telefone do contato mudou após a revisão.", "reviewed_phone_changed");
       }
       const renderedBodyParams = interpolateBodyParams(campaign.bodyParams, item.data);
       const renderedMessage =
@@ -828,9 +830,19 @@ export async function dispatchOutboundCampaign(input: {
       if (error instanceof CampaignRecipientPendingError) {
         pending += 1;
         pendingLeadIds.push(item.id);
+      } else {
+        const code = error instanceof CampaignRecipientBlockedError ? error.reasonCode : "";
+        const skippedReason = code === "reviewed_phone_changed" ? "phone_changed"
+          : code === "recipient_unavailable" ? "contact_unavailable"
+            : code === "compliance" ? "compliance" : null;
+        if (skippedReason) {
+          skipped += 1;
+          recipientExceptions.push({ leadId: item.id, status: "skipped", reason: skippedReason });
+        } else {
+          failed += 1;
+          recipientExceptions.push({ leadId: item.id, status: "failed", reason: "delivery_failed" });
+        }
       }
-      else if (error instanceof CampaignRecipientBlockedError && ["compliance", "recipient_unavailable"].includes(error.reasonCode)) skipped += 1;
-      else failed += 1;
       errors.push({
         leadId: item.id,
         leadName: clean(item.data?.nome, 160) || "Lead",
@@ -862,7 +874,7 @@ export async function dispatchOutboundCampaign(input: {
       runPatch[`summary.${key}`] = FieldValue.increment(delta); campaignPatch[`lastRunSummary.${key}`] = FieldValue.increment(delta);
     }
     if (errors.length) runPatch.errors = FieldValue.arrayUnion(...errors.slice(0, 20));
-    tx.update(batchRef, { dispatchSummary: summary, pendingLeadIds, updatedAt: FieldValue.serverTimestamp() });
+    tx.update(batchRef, { dispatchSummary: summary, pendingLeadIds, recipientExceptions, updatedAt: FieldValue.serverTimestamp() });
     tx.update(runRef, runPatch);
     if (currentCampaign.data()?.activeRunId === input.runId) tx.update(campaignRef, campaignPatch);
   });

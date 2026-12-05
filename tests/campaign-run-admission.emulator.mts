@@ -7,6 +7,7 @@ const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { admitCampaignRun, CampaignReviewChangedError } = await import("../lib/server/campaign-run-admission.ts");
 const { normalizeOutboundCampaign, enqueueOutboundCampaign, previewOutboundCampaign, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
 const { campaignDeliveryId } = await import("../lib/server/campaign-recipient-contract.ts");
+const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
 const tenantId = `qa_campaign_admission_${Date.now()}`;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
@@ -27,7 +28,7 @@ async function fixture(name: string, count = 2, immediate = false) {
 async function jobsFor(runId: string) { return adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).get(); }
 after(async () => {
   globalThis.fetch = originalFetch; mock.restoreAll();
-  for (const collection of ["outbound_campaigns", "outbound_campaign_runs", "outbound_campaign_jobs", "leads"]) {
+  for (const collection of ["outbound_campaigns", "outbound_campaign_runs", "outbound_campaign_jobs", "outbound_campaign_deliveries", "leads"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     await Promise.all(rows.docs.map(row => row.ref.delete()));
   }
@@ -117,6 +118,9 @@ test("foreign campaign cannot be reserved and malformed keys never call the plan
 test("500 rate-one batches can be admitted without exceeding a Firestore batch limit", async () => {
   const { input } = await fixture("maximum", 500); const result = await admitCampaignRun(input);
   assert.equal(result.jobs, 500); assert.equal((await jobsFor(result.runId)).size, 500);
+  const report = await getCampaignRunResults({ ...input, runId: result.runId });
+  assert.equal(report?.recipients.length, 500);
+  assert.ok(report?.recipients.every(recipient => recipient.status === "scheduled"));
 });
 
 test("public enqueue uses the durable planner and a retry never needs a second audience scan", async () => {
@@ -182,6 +186,43 @@ test("a scheduled recipient whose number changes is skipped before a delivery is
   assert.match(result.errors[0].message, /telefone do contato mudou/);
   const delivery = adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, confirmed.runId, lead.id));
   assert.equal((await delivery.get()).exists, false);
+  const report = await getCampaignRunResults({ tenantId, campaignId: input.campaignId, runId: confirmed.runId });
+  assert.equal(report?.recipients[0].status, "skipped");
+  assert.equal(report?.recipients[0].reason, "phone_changed");
+});
+
+test("per-recipient results follow the accepted audience and actual receipt evidence in a partial run", async (t) => {
+  const { input, plan } = await fixture("recipient-report", 8);
+  const ids = plan.jobs.map((_, index) => `${input.campaignId}-${index}`);
+  plan.jobs.forEach((job, index) => { job.leadIds = [ids[index]]; });
+  const { runId } = await admitCampaignRun(input);
+  const futureBatch = adminDb.collection("outbound_campaign_jobs");
+  const deliveries = adminDb.collection("outbound_campaign_deliveries");
+  const foreignLead = adminDb.collection("leads").doc(ids[7]);
+  const foreignReceipt = deliveries.doc(campaignDeliveryId(tenantId, runId, ids[7]));
+  t.after(async () => { await Promise.all([foreignLead.delete(), foreignReceipt.delete()]); });
+  const receipt = (index: number, status: string, accepted = false) => deliveries.doc(campaignDeliveryId(tenantId, runId, ids[index])).set({
+    tenantId, runId, campaignId: input.campaignId, leadId: ids[index],
+    leadName: `Contato ${index}`, status, ...(accepted ? { metaMessageId: "qa-provider-confirmation", sentAt: new Date() } : {}),
+    phone: "5551234567", deliveryError: "Detalhe interno do provedor",
+  });
+  await Promise.all([
+    receipt(0, "read", true), receipt(1, "sent", true), receipt(2, "failed"), receipt(3, "pending_confirmation"),
+    futureBatch.doc(`${runId}_4`).update({ status: "completed" }),
+    futureBatch.doc(`${runId}_5`).update({ status: "paused" }),
+    adminDb.collection("leads").doc(ids[6]).set({ tenantId, nome: "Contato na agenda" }),
+    foreignLead.set({ tenantId: "qa_foreign", nome: "Nome que pertence a outra empresa" }),
+    foreignReceipt.set({ tenantId: "qa_foreign", runId, campaignId: input.campaignId, leadId: ids[7], status: "read", leadName: "Outra empresa" }),
+  ]);
+
+  const report = await getCampaignRunResults({ tenantId, campaignId: input.campaignId, runId });
+  assert.deepEqual(report?.recipients.map(item => item.status),
+    ["read", "sent", "failed", "pending_confirmation", "unavailable", "paused", "scheduled", "scheduled"]);
+  assert.equal(report?.recipients[6].name, "Contato na agenda");
+  assert.equal(report?.recipients[7].name, "Contato sem nome");
+  assert.doesNotMatch(JSON.stringify(report), /Detalhe interno|5551234567|Outra empresa/);
+  assert.equal(await getCampaignRunResults({ tenantId: "qa_foreign", campaignId: input.campaignId, runId }), null);
+  assert.equal(await getCampaignRunResults({ tenantId, campaignId: "outra-campanha", runId }), null);
 });
 
 test("empty campaign job cannot expand into a broadcast to all leads", async () => {

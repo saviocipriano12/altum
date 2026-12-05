@@ -33,6 +33,13 @@ function validPlan(plan: CampaignRunPlan) {
     phones.some(phone => typeof phone !== "string" || !/^[a-f0-9]{64}$/.test(phone)))) return false;
   return leads.length === plan.queued && new Set(leads).size === plan.queued && !Number.isNaN(new Date(plan.scheduledAt).getTime());
 }
+
+export function readCampaignRunPlan(run: Record<string, unknown>) {
+  const plan = run.admissionPlan as CampaignRunPlan | undefined;
+  if (run.admissionProtocol !== 1 || !plan || plan.campaign?.tenantId !== run.tenantId ||
+    plan.campaign?.id !== run.campaignId || !validPlan(plan) || hash(plan) !== run.admissionPlanHash) return null;
+  return plan;
+}
 async function settleChunk(operations: Promise<unknown>[]) {
   const results = await Promise.allSettled(operations);
   const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");

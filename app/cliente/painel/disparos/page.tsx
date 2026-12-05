@@ -40,6 +40,7 @@ import {
   SectionHeader,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
+import { CampaignRunResultsDrawer } from "./campaign-run-results-drawer";
 
 type CampaignStatus = "draft" | "active" | "paused";
 type DeliveryMode = "text" | "template";
@@ -753,6 +754,7 @@ export default function BulkMessagingPage() {
   const [templateRefreshKey, setTemplateRefreshKey] = useState(0);
   const [editor, setEditor] = useState<Campaign>(emptyCampaign);
   const [selectedId, setSelectedId] = useState("");
+  const [runSelection, setRunSelection] = useState<{ tenantId: string; userId: string; run: Run } | null>(null);
   const [step, setStep] = useState<Step>("remetente");
   const [builderMode, setBuilderMode] = useState<BuilderMode>("simple");
   const [workspace, setWorkspace] = useState<Workspace>("overview");
@@ -1313,34 +1315,55 @@ export default function BulkMessagingPage() {
     return <div className="flex min-h-[45vh] items-center justify-center"><Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-primary)]" /></div>;
   }
 
+  const showRun = canManage && tenant ? (run: Run) => setRunSelection({ tenantId: tenant.tenantId, userId: tenant.userId, run }) : undefined;
+  const runPanel = canManage && tenant && runSelection?.tenantId === tenant.tenantId && runSelection.userId === tenant.userId ? (
+    <CampaignRunResultsDrawer
+      key={`${tenant.tenantId}:${runSelection.run.id}`}
+      tenantId={tenant.tenantId}
+      campaignId={runSelection.run.campaignId}
+      runId={runSelection.run.id}
+      campaignName={runSelection.run.campaignName}
+      date={runSelection.run.createdAt ? formatDate(runSelection.run.createdAt) : undefined}
+      onClose={() => setRunSelection(null)}
+    />
+  ) : null;
+
   if (workspace === "overview") {
     return (
-      <CampaignOverview
-        campaigns={campaigns}
-        runs={runs}
-        totals={totals}
-        readyChannels={readyChannels.length}
-        canManage={canManage}
-        onCreate={createNew}
-        onStart={createNew}
-        onOpen={(campaignId) => {
-          setSelectedId(campaignId);
-          setSelectedStarter(null);
-          setWorkspace("builder");
-        }}
-      />
+      <>
+        <CampaignOverview
+          campaigns={campaigns}
+          runs={runs}
+          totals={totals}
+          readyChannels={readyChannels.length}
+          canManage={canManage}
+          onOpenRun={showRun}
+          onCreate={createNew}
+          onStart={createNew}
+          onOpen={(campaignId) => {
+            setSelectedId(campaignId);
+            setSelectedStarter(null);
+            setWorkspace("builder");
+          }}
+        />
+        {runPanel}
+      </>
     );
   }
 
+  const latestRun = runs.find(run => run.campaignId === editor.id);
   return (
     <div className="space-y-5 pb-24 lg:pb-8">
       <SectionHeader
         title={editor.id ? "Editar campanha" : "Criar campanha"}
         subtitle="Escolha quem deve receber e qual conversa você quer começar."
         action={
-          <ClientActionButton tone="secondary" onClick={() => setWorkspace("overview")}>
-            <ArrowLeft className="h-4 w-4" /> Campanhas
-          </ClientActionButton>
+          <div className="flex flex-wrap gap-2">
+            <ClientActionButton tone="secondary" onClick={() => setWorkspace("overview")}>
+              <ArrowLeft className="h-4 w-4" /> Campanhas
+            </ClientActionButton>
+            {showRun && latestRun ? <ClientActionButton tone="secondary" onClick={() => showRun(latestRun)}>Ver último envio</ClientActionButton> : null}
+          </div>
         }
       />
 
@@ -1383,6 +1406,7 @@ export default function BulkMessagingPage() {
         onDispatch={() => void dispatch()}
       />
 
+      {runPanel}
       {false ? (
         <>
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_310px]">
@@ -1649,6 +1673,7 @@ function CampaignOverview({
   onCreate,
   onStart,
   onOpen,
+  onOpenRun,
 }: {
   campaigns: Campaign[];
   runs: Run[];
@@ -1658,13 +1683,14 @@ function CampaignOverview({
   onCreate: () => void;
   onStart: (starter: CampaignStarter) => void;
   onOpen: (campaignId: string) => void;
+  onOpenRun?: (run: Run) => void;
 }) {
   const recentCampaigns = campaigns.slice(0, 6);
   const hasCampaigns = Boolean(campaigns.length);
 
   return (
     <>
-      <MobileCampaignOverview campaigns={campaigns} runs={runs} totals={totals} readyChannels={readyChannels} canManage={canManage} onCreate={onCreate} onOpen={onOpen} />
+      <MobileCampaignOverview campaigns={campaigns} runs={runs} totals={totals} readyChannels={readyChannels} canManage={canManage} onCreate={onCreate} onOpen={onOpen} onOpenRun={onOpenRun} />
       <div className="hidden space-y-6 pb-24 lg:block lg:pb-8">
       <SectionHeader
         title="Campanhas WhatsApp"
@@ -1724,7 +1750,7 @@ function CampaignOverview({
         </PanelCard>
         <PanelCard className="p-5">
           <div className="flex items-center justify-between"><div><p className="text-base font-extrabold text-[var(--cliente-card-text)]">Últimos resultados</p><p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">O que aconteceu nos envios recentes.</p></div><CheckCircle2 className="h-5 w-5 text-emerald-500" /></div>
-          <div className="mt-4 space-y-3">{runs.slice(0, 4).map((run) => <CampaignRunSummary key={run.id} run={run} />)}{!runs.length ? <p className="rounded-[16px] bg-[var(--cliente-surface-muted)] p-4 text-sm text-[var(--cliente-card-text-soft)]">Quando sua campanha for enviada, os resultados aparecem aqui.</p> : null}</div>
+          <div className="mt-4"><RecentCampaignResults runs={runs} onOpenRun={onOpenRun} /></div>
         </PanelCard>
       </section>
       </div>
@@ -1732,7 +1758,7 @@ function CampaignOverview({
   );
 }
 
-function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canManage, onCreate, onOpen }: {
+function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canManage, onCreate, onOpen, onOpenRun }: {
   campaigns: Campaign[];
   runs: Run[];
   totals: { sent: number; failed: number; active: number };
@@ -1740,6 +1766,7 @@ function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canMan
   canManage: boolean;
   onCreate: () => void;
   onOpen: (campaignId: string) => void;
+  onOpenRun?: (run: Run) => void;
 }) {
   return (
     <section className="-mx-3 min-h-[100dvh] bg-[var(--cliente-bg)] pb-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:hidden">
@@ -1771,22 +1798,38 @@ function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canMan
       {runs.length > 0 && (
         <section className="space-y-3 px-4 py-5" aria-label="Últimos resultados">
           <h2 className="text-sm font-semibold text-[var(--cliente-card-text)]">Últimos resultados</h2>
-          {runs.slice(0, 4).map(run => <CampaignRunSummary key={run.id} run={run} />)}
+          <RecentCampaignResults runs={runs} onOpenRun={onOpenRun} />
         </section>
       )}
     </section>
   );
 }
 
-function CampaignRunSummary({ run }: { run: Run }) {
+function RecentCampaignResults({ runs, onOpenRun }: { runs: Run[]; onOpenRun?: (run: Run) => void }) {
+  const [visible, setVisible] = useState(4);
+  if (!runs.length) {
+    return <p className="rounded-2xl bg-[var(--cliente-surface-muted)] p-4 text-sm text-[var(--cliente-card-text-soft)]">Quando sua campanha for enviada, os resultados aparecem aqui.</p>;
+  }
   return (
-    <article className="rounded-2xl bg-[var(--cliente-surface-muted)] p-3">
-      <p className="break-words text-sm font-bold text-[var(--cliente-card-text)]">{run.campaignName}</p>
-      <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-        {run.summary.sent} enviados · {run.summary.skipped} ignorados · {run.summary.failed} falhas
-        {typeof run.summary.pending === "number" ? ` · ${run.summary.pending} pendentes` : ""} · {formatDate(run.createdAt)}
-      </p>
-    </article>
+    <div className="space-y-3">
+      {runs.slice(0, visible).map(run => (
+        <article key={run.id} className="rounded-2xl bg-[var(--cliente-surface-muted)] p-3">
+          <p className="break-words text-sm font-bold text-[var(--cliente-card-text)]">{run.campaignName}</p>
+          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+            {run.summary.sent} enviados · {run.summary.skipped} ignorados · {run.summary.failed} falhas
+            {typeof run.summary.pending === "number" ? ` · ${run.summary.pending} pendentes` : ""} · {formatDate(run.createdAt)}
+          </p>
+          {onOpenRun ? (
+            <ClientActionButton type="button" tone="secondary" className="mt-2" aria-label={`Ver destinatários de ${run.campaignName}, ${formatDate(run.createdAt)}`} onClick={() => onOpenRun(run)}>
+              Ver destinatários <ChevronRight aria-hidden="true" className="h-4 w-4" />
+            </ClientActionButton>
+          ) : null}
+        </article>
+      ))}
+      {runs.length > visible ? <ClientActionButton type="button" tone="secondary" onClick={() => setVisible(current => current + 4)}>
+        Mostrar mais envios
+      </ClientActionButton> : null}
+    </div>
   );
 }
 
