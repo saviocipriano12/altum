@@ -27,11 +27,14 @@ test("remote WhatsApp audio is converted and persisted for mobile playback", asy
 
 test("open chat polling requests only newer messages and merges them by id", async () => {
   const messagesRoute = await source("app/api/tenant/[tenantId]/chats/[chatId]/messages/route.ts");
+  const queries = await source("lib/server/conversation-queries.ts");
   const inbox = await source("app/cliente/painel/inbox/page.tsx");
   assert.match(messagesRoute, /rawDirection === "newer"/);
-  assert.match(messagesRoute, /startAfter\([\s\S]*Timestamp\.fromMillis\(input\.cursor\.timestampMs\),[\s\S]*input\.cursor\.documentId/);
+  assert.match(messagesRoute, /listChatMessages\(\{ tenantId, chatId, direction, cursor, legacySinceMs, limit: pageLimit \}\)/);
+  assert.match(queries, /const ascending = input\.direction === "newer"/);
+  assert.match(queries, /startAfter\(\s*await cursorTimestamp\(input\.cursor, \{ collection: "messages", field: "createdAt",[\s\S]*?\}\),\s*input\.cursor\.documentId\s*\)/);
   assert.match(inbox, /incrementalMessages: true/);
-  assert.match(inbox, /mergeChatMessages\(current, nextMessages\)/);
+  assert.match(inbox, /const visible = nextMessages\.filter[\s\S]*?mergeChatMessages\(current, visible\)/);
   assert.match(inbox, /while \(hasMoreNewer && continuationCursor && drainedPages < 50\)/);
 });
 

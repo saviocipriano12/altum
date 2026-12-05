@@ -22,10 +22,12 @@ test("conversation operators may include support, but lead ownership remains sel
   assert.deepEqual(filterLeadOwners(operators).map((operator) => operator.userId), ["seller"]);
 });
 
-test("inbox filters can be collapsed and persist per tenant", () => {
+test("inbox filter values persist per tenant and the disclosure stays collapsible", () => {
   const page = readFileSync(resolve(process.cwd(), "app/cliente/painel/inbox/page.tsx"), "utf8");
-  assert.match(page, /Recolher filtros/);
+  assert.match(page, /aria-label=\{showAdvancedFilters \? "Ocultar filtros" : "Mostrar filtros"\}/);
+  assert.match(page, /aria-expanded=\{showAdvancedFilters\}/);
   assert.match(page, /altum:inbox-filters:\$\{tenant\.tenantId\}/);
-  assert.match(page, /window\.localStorage\.setItem/);
+  assert.match(page, /window\.localStorage\.setItem\(`altum:inbox-filters:\$\{tenant\.tenantId\}`/);
+  assert.match(page, /window\.localStorage\.getItem\(`altum:inbox-filters:\$\{tenant\.tenantId\}`\)/);
   assert.match(page, /expanded: showAdvancedFilters/);
 });

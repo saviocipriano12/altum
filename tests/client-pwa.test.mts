@@ -7,17 +7,21 @@ const workerSource = readFileSync(new URL("../public/sw.js", import.meta.url), "
 function worker(options: { offline?: boolean; missingFallback?: boolean } = {}) {
   const handlers: Record<string, (event: unknown) => void> = {};
   const deleted: string[] = [];
+  const opened: string[] = [];
   let fetches = 0, preloadEnabled = false;
   const offlineResponse = new Response("offline-screen");
   runInNewContext(workerSource, {
     URL, Request, Response,
     self: { location: { origin: "https://altum.test" }, addEventListener: (name: string, fn: (event: unknown) => void) => handlers[name] = fn,
       skipWaiting() {}, clients: { async claim() {} }, registration: { navigationPreload: { async enable() { preloadEnabled = true; } } } },
-    caches: { async keys() { return ["static-altum-client-v4", "static-altum-client-v5", "other-product-cache"]; },
-      async delete(key: string) { deleted.push(key); }, async open() { return { async match() { return options.missingFallback ? undefined : offlineResponse; } }; } },
+    caches: { async keys() { return ["static-altum-client-v4", "static-altum-client-v5", ...opened, "other-product-cache"]; },
+      async delete(key: string) { deleted.push(key); }, async open(key: string) {
+        opened.push(key);
+        return { async match() { return options.missingFallback ? undefined : offlineResponse; } };
+      } },
     async fetch() { fetches++; if (options.offline) throw new Error("offline"); return new Response("live-page"); },
   });
-  return { handlers, deleted, get fetches() { return fetches; }, get preloadEnabled() { return preloadEnabled; } };
+  return { handlers, deleted, opened, get fetches() { return fetches; }, get preloadEnabled() { return preloadEnabled; } };
 }
 async function navigate(instance: ReturnType<typeof worker>, path: string, preload?: Response) {
   let result: Promise<Response> | undefined;
@@ -25,10 +29,18 @@ async function navigate(instance: ReturnType<typeof worker>, path: string, prelo
   return result ? await result : undefined;
 }
 
-test("worker update deletes only Altum client caches and enables navigation preload", async () => {
-  const instance = worker(); let activation: Promise<void> | undefined;
-  instance.handlers.activate({ waitUntil(value: Promise<void>) { activation = value; } }); await activation;
-  assert.deepEqual(instance.deleted, ["static-altum-client-v4"]); assert.equal(instance.preloadEnabled, true);
+test("worker update preserves the current and unrelated caches while clearing older client caches", async () => {
+  const instance = worker({ offline: true });
+  const response = await navigate(instance, "/cliente/painel");
+  assert.equal(await response?.text(), "offline-screen");
+  assert.equal(instance.opened.length, 1);
+  const [currentCache] = instance.opened;
+  let activation: Promise<void> | undefined;
+  instance.handlers.activate({ waitUntil(value: Promise<void>) { activation = value; } });
+  await activation;
+  assert.deepEqual(instance.deleted, ["static-altum-client-v4", "static-altum-client-v5"]);
+  assert.ok(!instance.deleted.includes(currentCache));
+  assert.equal(instance.preloadEnabled, true);
 });
 test("worker bypasses API, Next assets and unrelated page navigation", async () => {
   const instance = worker();

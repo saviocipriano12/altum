@@ -14,6 +14,7 @@ test("search navigation uses the company that authorized the result", () => {
 
 test("records preserve the selected entity, transaction tab and task in the destination", () => {
   const groups = panelSearchGroups({
+    leads: [{ id: "lead-a", name: "Joana", opportunityTitle: "Primeira compra" }],
     chats: [{ id: "chat-1", contactName: "Joana" }],
     budgets: [{ id: "draft-1", title: "Proposta", leadId: "lead-a" }],
     finance: [{ id: "bill-1", description: "Cobrança", leadId: "lead-a" }],
@@ -21,6 +22,7 @@ test("records preserve the selected entity, transaction tab and task in the dest
     orders: [{ id: "order-1", orderNumber: "11", customerName: "Joana" }],
   }, true);
   assert.deepEqual(groups.map(group => group.items[0].href), [
+    "/cliente/painel/crm?leadId=lead-a",
     "/cliente/painel/inbox?chatId=chat-1",
     "/cliente/painel/comercial?leadId=lead-a&recordId=draft-1",
     "/cliente/painel/comercial?leadId=lead-a&tab=finance&recordId=bill-1",

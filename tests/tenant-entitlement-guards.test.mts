@@ -264,11 +264,15 @@ test("global search hides modules and data outside the tenant contract", () => {
   assert.equal(search.includes('collection("ecommerce_orders")'), true);
 });
 
-test("global commercial search exposes customer, conversation, proposal, task and order results", () => {
-  const component = readFileSync(resolve(process.cwd(), "app/cliente/painel/components/cliente-global-search.tsx"), "utf8");
-  assert.equal(component.includes("event.metaKey || event.ctrlKey"), true);
-  assert.equal(component.includes('<SearchSection title="Tarefas">'), true);
-  assert.equal(component.includes('<SearchSection title="Pedidos">'), true);
-  assert.equal(component.includes("&taskId=${encodeURIComponent(item.id)}"), true);
-  assert.equal(component.includes("controller.abort()"), true);
+test("global commercial search is keyboard accessible and uses the active company's results", () => {
+  const layout = readFileSync(resolve(process.cwd(), "app/cliente/painel/layout.tsx"), "utf8");
+  const dialog = readFileSync(resolve(process.cwd(), "app/cliente/painel/components/cliente-search-dialog.tsx"), "utf8");
+  const palette = readFileSync(resolve(process.cwd(), "app/cliente/painel/components/cliente-command-palette.tsx"), "utf8");
+  assert.match(layout, /<ClienteSearchDialog\s*\/>/);
+  assert.match(dialog, /event\.metaKey \|\| event\.ctrlKey/);
+  assert.match(dialog, /import\("\.\/cliente-command-palette"\)/);
+  assert.match(palette, /\/api\/tenant\/\$\{encodeURIComponent\(tenantId\)\}\/search\?/);
+  assert.match(palette, /data\.tenantId !== tenantId/);
+  assert.match(palette, /panelSearchGroups\(current\?\.data/);
+  assert.match(palette, /controller\.abort\(\)/);
 });
