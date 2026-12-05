@@ -557,34 +557,14 @@ function ContactAvatar({
   photoUrl?: string | null;
   size?: "sm" | "md";
 }) {
-  const [imageFailed, setImageFailed] = useState(false);
+  const [loadedImage, setLoadedImage] = useState<string | null>(null);
   const dimension = size === "sm" ? "h-10 w-10 text-xs" : "h-11 w-11 text-xs";
   const src = String(photoUrl || "").trim();
-  const canRenderImage = src && !imageFailed;
   const displayName = String(name || "").trim();
   const seed = displayName || phone || "Contato";
   const theme = getAvatarTheme(seed);
   const fallbackInitials = isPhoneLike(displayName || phone) ? "" : getInitials(displayName || phone);
   const fallbackLabel = fallbackInitials || getPhoneTail(phone || displayName);
-
-  useEffect(() => {
-    setImageFailed(false);
-  }, [src]);
-
-  if (canRenderImage) {
-    return (
-      <div className={cn("shrink-0 overflow-hidden rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)]", dimension)}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={src}
-          alt={name || phone || "Contato"}
-          className="h-full w-full object-cover"
-          referrerPolicy="no-referrer"
-          onError={() => setImageFailed(true)}
-        />
-      </div>
-    );
-  }
 
   return (
     <div
@@ -596,11 +576,24 @@ function ContactAvatar({
         } as CSSProperties
       }
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-full border border-white bg-[var(--avatar-bg)] font-black text-[var(--avatar-text)] shadow-[0_0_0_1px_var(--avatar-ring),0_8px_18px_-13px_rgba(15,23,42,0.55)]",
+        "relative flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-white bg-[var(--avatar-bg)] font-black text-[var(--avatar-text)] shadow-[0_0_0_1px_var(--avatar-ring),0_8px_18px_-13px_rgba(15,23,42,0.55)]",
         dimension
       )}
+      aria-hidden="true"
     >
       {fallbackLabel || <UserRound className={size === "sm" ? "h-4 w-4" : "h-5 w-5"} />}
+      {src && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          key={src}
+          src={src}
+          alt=""
+          className={cn("absolute inset-0 h-full w-full object-cover", loadedImage !== src && "opacity-0")}
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoadedImage(src)}
+          onError={() => setLoadedImage(current => current === src ? null : current)}
+        />
+      )}
     </div>
   );
 }
@@ -2547,6 +2540,8 @@ export default function ClienteInboxPage() {
         if (res.status === 401 || res.status === 403) clearDeniedConversations();
         return [];
       }
+
+      setChatListError(current => current && !current.cursor ? null : current);
 
       let nextChats = payload.items || [];
       const filteredRequest = Boolean(
