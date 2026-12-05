@@ -74,7 +74,7 @@ export const BUSINESS_PROFILES: Record<BusinessProfileId, BusinessProfile> = {
   generic: {
     id: "generic",
     label: "Operacao comercial geral",
-    description: "Base horizontal da ALTUM para empresas com atendimento comercial orientado a lead.",
+    description: "Base horizontal da Cyprian para empresas com atendimento comercial orientado a lead.",
     commercialMotion: "qualificar, orientar e avancar o lead para proximo passo comercial",
     ai: {
       objective: "qualificar o lead, responder duvidas iniciais e conduzir para o proximo passo comercial",
@@ -550,7 +550,7 @@ export function getBusinessProfilePlaybookPreset(profileId?: unknown): {
           priceTo: 12000,
         },
         {
-          title: "Sprint de implantacao ALTUM",
+          title: "Sprint de implantacao Cyprian",
           category: "Setup",
           targetProfile: "Cliente pronto para onboarding",
           whenToOffer: "Depois de proposta alinhada e decisor engajado na implantacao.",

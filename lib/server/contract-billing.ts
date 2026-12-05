@@ -458,10 +458,10 @@ async function sendBillingReminderWhatsapp(input: {
   const reminderKind = input.reminderKind || "pre_due";
   const heading =
     reminderKind === "due_today"
-      ? "ALTUM - Pagamento vence hoje"
+      ? "Cyprian - Pagamento vence hoje"
       : reminderKind === "overdue_blocked"
-        ? "ALTUM - Acesso pausado por pagamento pendente"
-        : "ALTUM - Lembrete de pagamento";
+        ? "Cyprian - Acesso pausado por pagamento pendente"
+        : "Cyprian - Lembrete de pagamento";
   const body = [
     heading,
     `Cliente: ${input.client.name}`,
@@ -575,7 +575,7 @@ async function sendBillingReminderEmail(input: {
   if (!process.env.RESEND_API_KEY) return { sent: 0, failed: 0, status: "skipped_email_not_configured" };
   const paymentTarget = input.invoiceUrl || input.paymentLink;
   const text = [
-    "ALTUM - Cobrança disponível",
+    "Cyprian - Cobrança disponível",
     `Olá, ${input.client.contactName || input.client.name}.`,
     `Valor: ${formatCurrencyBr(input.amount)}`,
     `Vencimento: ${formatDateBr(input.dueDate)}`,
@@ -585,10 +585,10 @@ async function sendBillingReminderEmail(input: {
   try {
     const resend = new Resend(process.env.RESEND_API_KEY);
     const result = await resend.emails.send({
-      from: process.env.AUTH_EMAIL_FROM || "Altum <conta@altumia.com.br>",
+      from: process.env.AUTH_EMAIL_FROM || "Cyprian <conta@altumia.com.br>",
       to: input.client.email,
       replyTo: "suporte.altum@gmail.com",
-      subject: "Sua cobrança Altum está disponível",
+      subject: "Sua cobrança da Cyprian está disponível",
       text,
     });
     if (result.error) throw new Error("email_provider_failure");
@@ -1311,7 +1311,7 @@ export async function runContractBillingCycle(
 
       const description = clean(contract.title, 120)
         ? `${clean(contract.title, 120)} - mensalidade`
-        : `Mensalidade ALTUM - ${clean(client.name, 120) || "Cliente"}`;
+        : `Mensalidade Cyprian - ${clean(client.name, 120) || "Cliente"}`;
 
       const charge = await createAsaasCharge({
         customerId,

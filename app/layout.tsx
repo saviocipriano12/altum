@@ -48,6 +48,7 @@ export const metadata: Metadata = {
       "Atendimento, CRM, pipeline, automacoes, follow-up e IA trabalhando juntos para transformar conversas em vendas.",
     url: "/",
     siteName: "CYPRIAN",
+    images: [{ url: "/images/cyprian-social-card.png", width: 1200, height: 630, alt: "Cyprian" }],
     locale: "pt_BR",
     type: "website",
   },
@@ -56,6 +57,7 @@ export const metadata: Metadata = {
     title: "CYPRIAN | Plataforma de Vendas e Relacionamento com IA",
     description:
       "Atendimento, CRM, pipeline, automacoes, follow-up e IA em uma unica operacao comercial.",
+    images: ["/images/cyprian-social-card.png"],
   },
   icons: {
     icon: "/favicon.ico",

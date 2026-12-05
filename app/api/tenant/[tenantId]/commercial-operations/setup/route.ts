@@ -36,7 +36,7 @@ function failed(error: unknown) {
     duplicate_knowledge_source: "Selecione cada fonte de conhecimento uma vez.",
     duplicate_offer_source: "Selecione cada oferta uma vez.",
     invalid_offer_next_steps: "Revise as próximas ações de cada oferta.",
-    activation_evidence_incomplete: "A revisão ficou incompleta. A Altum precisa conferir os cadastros da operação.",
+    activation_evidence_incomplete: "A revisão ficou incompleta. A Cyprian precisa conferir os cadastros da operação.",
     invalid_handoff_phone: "Informe o WhatsApp com país e DDD, por exemplo +55 31 90000-0000.",
     handoff_channel_unavailable: "Selecione um WhatsApp compartilhado por QR com número diferente do vendedor.",
   };

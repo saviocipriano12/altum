@@ -47,7 +47,7 @@ export const diagnosticQuestions: DiagnosticQuestion[] = [
   {
     id: "segment",
     title: "Em qual segmento de mercado sua empresa atua?",
-    description: "A Altum usa isso para entender o contexto comercial com mais rapidez.",
+    description: "A Cyprian usa isso para entender o contexto comercial com mais rapidez.",
     options: [
       { value: "health", label: "Clinica / saude" },
       { value: "services", label: "Servicos profissionais" },
@@ -215,10 +215,10 @@ export function classifyDiagnosticLead(answers: DiagnosticAnswerMap): Diagnostic
   if (!isPrimaryIcp || answers.budget === "up_to_3k") {
     recommendation = {
       id: "servico_entrada",
-      title: "Altum Essencial",
+      title: "Cyprian Essencial",
       description:
         "Seu perfil indica uma entrada mais enxuta para organizar conversas, clientes e rotina comercial antes de ampliar automacoes e inteligencia.",
-      ctaLabel: "Falar sobre o Altum Essencial",
+      ctaLabel: "Falar sobre o Cyprian Essencial",
     };
   } else if (
     answers.revenue === "150_300" ||
@@ -227,7 +227,7 @@ export function classifyDiagnosticLead(answers: DiagnosticAnswerMap): Diagnostic
   ) {
     recommendation = {
       id: "estrutura_digital",
-      title: "Altum Operacao Avancada",
+      title: "Cyprian Operacao Avancada",
       description:
         "Sua empresa tem perfil para conectar canais, campanhas, operacao comercial, e-commerce, relatorios e IA em uma estrutura mais completa.",
       ctaLabel: "Falar sobre Operacao Avancada",
@@ -249,15 +249,15 @@ export function classifyDiagnosticLead(answers: DiagnosticAnswerMap): Diagnostic
   ) {
     recommendation = {
       id: "agencia_plataforma",
-      title: "Altum Growth",
+      title: "Cyprian Growth",
       description:
         "Seu momento indica espaco para conectar captacao, atribuicao de campanhas e operacao comercial com mais intencao de crescimento.",
-      ctaLabel: "Falar sobre Altum Growth",
+      ctaLabel: "Falar sobre Cyprian Growth",
     };
   } else {
     recommendation = {
       id: "altum_plataforma",
-      title: "Altum Plataforma",
+      title: "Cyprian Plataforma",
       description:
         "Seu perfil sugere uma entrada mais direta pela plataforma, com espaco para ativar implantacao ou servicos complementares depois.",
       ctaLabel: "Falar sobre a Plataforma",
@@ -285,5 +285,5 @@ export function buildDiagnosticWhatsappMessage(
 ) {
   const leadPrefix = [clean(lead?.nome, 120), clean(lead?.empresa, 120)].filter(Boolean).join(" - ");
   const intro = leadPrefix ? `Ola, sou ${leadPrefix}.` : "Ola.";
-  return `${intro} Acabei de preencher o Diagnostico Altum. Caminho sugerido: ${recommendation.title}. Resumo: ${buildDiagnosticSummary(answers)}`;
+  return `${intro} Acabei de preencher o Diagnostico Cyprian. Caminho sugerido: ${recommendation.title}. Resumo: ${buildDiagnosticSummary(answers)}`;
 }

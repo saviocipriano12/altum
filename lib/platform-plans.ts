@@ -227,7 +227,7 @@ export const PLATFORM_ADD_ONS = [
 ] as const;
 
 export const FOUNDERS_OFFER = {
-  name: "Programa Fundadores Altum",
+  name: "Programa Fundadores Cyprian",
   seats: 10,
   planId: "operacao" as const,
   monthlyPrice: 497,

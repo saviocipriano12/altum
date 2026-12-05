@@ -1,9 +1,9 @@
 /* Navigation fallback adapted from GoogleChrome/samples (Apache-2.0).
  * Copyright 2015, 2019 Google Inc. All Rights Reserved.
- * Modified for Altum: client-only scope, isolated caches and no private data cache.
+ * Modified for Cyprian: client-only scope, isolated caches and no private data cache.
  * License and pinned source: lib/vendor/googlechrome-offline/.
  */
-const SW_VERSION = "altum-client-v6";
+const SW_VERSION = "altum-client-v7";
 const STATIC_CACHE = `static-${SW_VERSION}`;
 const OFFLINE_URL = "/offline.html";
 
@@ -14,6 +14,7 @@ const STATIC_ASSETS = [
   "/pwa/icon-512.png",
   "/pwa/apple-touch-icon.png",
   "/favicon.ico",
+  "/logo-a.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -37,6 +38,7 @@ self.addEventListener("activate", (event) => {
 function isStaticAsset(url) {
   if (url.origin !== self.location.origin) return false;
   if (url.pathname.startsWith("/pwa/")) return true;
+  if (url.pathname === "/logo-a.png" || url.pathname === "/favicon.ico") return true;
   if (url.pathname.endsWith(".woff2")) return true;
   return false;
 }

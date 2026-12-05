@@ -86,7 +86,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
   const { density } = useClienteShell();
   const compact = density === "compact";
 
-  const isAssistantSurface = /^\/cliente\/painel\/(ia|automacoes|conhecimento|perguntar-altum)(\/|$)/.test(pathname);
+  const isAssistantSurface = /^\/cliente\/painel\/(ia|automacoes|conhecimento|perguntar-cyprian)(\/|$)/.test(pathname);
   const isInboxSurface = /^\/cliente\/painel\/inbox(\/|$)/.test(pathname);
   const isCustomerWorkspace = /^\/cliente\/painel\/(crm|pipeline|comercial)(\/|$)/.test(pathname);
   const isFullWidthSurface = /^\/cliente\/painel\/(crm|pipeline|comercial|inbox)(\/|$)/.test(pathname);

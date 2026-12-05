@@ -103,7 +103,7 @@ const parsePost = (slug: string, source: string): BlogPost => {
         typeof frontmatter.author === "string" &&
         frontmatter.author.trim().length > 0
           ? frontmatter.author
-          : "Time ALTUM",
+          : "Time Cyprian",
       readingTime:
         typeof frontmatter.readingTime === "string" &&
         frontmatter.readingTime.trim().length > 0

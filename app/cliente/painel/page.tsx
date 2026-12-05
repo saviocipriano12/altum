@@ -793,7 +793,7 @@ function CommercialOverview() {
         setup={showSetup ? { href: visit("/cliente/painel/onboarding"), resumed: setupInProgress } : undefined}
       />
       {canAskAltum && (
-        <Link href={visit("/cliente/painel/perguntar-altum")} className="inline-flex min-h-11 items-center gap-2 self-start justify-self-start rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 text-sm font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]">
+        <Link href={visit("/cliente/painel/perguntar-cyprian")} className="inline-flex min-h-11 items-center gap-2 self-start justify-self-start rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 text-sm font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]">
           <Sparkles size={16} aria-hidden="true" className="text-[var(--cliente-ai)]" /> Perguntar à Cyprian
         </Link>
       )}

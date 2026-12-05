@@ -111,13 +111,13 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     const code = error instanceof Error ? error.message : "voice_preview_failed";
     if (code === "voice_synthesis_no_credits") {
       return NextResponse.json(
-        { error: "A voz está temporariamente indisponível porque o saldo da API de áudio acabou. Adicione créditos na conta OpenAI da Altum e tente novamente.", code },
+        { error: "A voz está temporariamente indisponível porque o saldo da API de áudio acabou. Adicione créditos na conta OpenAI da Cyprian e tente novamente.", code },
         { status: 503 }
       );
     }
     if (code === "voice_synthesis_invalid_credentials") {
       return NextResponse.json(
-        { error: "A credencial do provedor de voz precisa ser atualizada pela equipe Altum.", code },
+        { error: "A credencial do provedor de voz precisa ser atualizada pela equipe Cyprian.", code },
         { status: 503 }
       );
     }
@@ -134,7 +134,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       );
     }
     return NextResponse.json(
-      { error: "Não foi possível gerar a amostra agora. Tente novamente ou peça ajuda à equipe Altum.", code },
+      { error: "Não foi possível gerar a amostra agora. Tente novamente ou peça ajuda à equipe Cyprian.", code },
       { status: 500 }
     );
   }

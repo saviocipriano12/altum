@@ -2,12 +2,12 @@
   "id": "/cliente/painel",
   "name": "Cyprian — Operação comercial",
   "short_name": "Cyprian",
-  "description": "Acompanhe em tempo real a operacao comercial, atendimento e metricas da sua conta.",
+  "description": "Acompanhe o atendimento e as vendas da sua empresa.",
   "start_url": "/cliente/painel",
   "scope": "/cliente/",
   "display": "standalone",
-  "background_color": "#f4f6f9",
-  "theme_color": "#f4f6f9",
+  "background_color": "#f7f6f4",
+  "theme_color": "#f7f6f4",
   "lang": "pt-BR",
   "icons": [
     {

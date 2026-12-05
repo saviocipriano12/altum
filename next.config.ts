@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { InboxQaWatchPlugin, extendInboxQaWatchIgnore } from "./scripts/inbox-qa-watch-plugin.mjs";
+import { BUSINESS_ASK_PATH } from "./lib/client-business-chat";
 
 const projectRoot = process.cwd().replaceAll("\\", "/");
 const localQa = process.env.ALTUM_QA_EMULATORS === "1";
@@ -44,6 +45,11 @@ const nextConfig = {
   async redirects() {
     return [
       {
+        source: "/cliente/painel/perguntar-altum",
+        destination: BUSINESS_ASK_PATH,
+        permanent: true,
+      },
+      {
         source: "/chatbot-para-empresas",
         destination: "/chatbot-whatsapp",
         permanent: true,
@@ -63,7 +69,10 @@ const nextConfig = {
     ];
   },
   async rewrites() {
-    return [{ source: "/cyprian-tracker.js", destination: "/altum-tracker.js" }];
+    return [
+      { source: "/cyprian-tracker.js", destination: "/altum-tracker.js" },
+      { source: "/images/altum-social-card.png", destination: "/images/cyprian-social-card.png" },
+    ];
   },
   async headers() {
     const isDev = process.env.NODE_ENV !== "production";
@@ -177,6 +186,6 @@ const nextConfig = {
       },
     ],
   },
-} as const;
+} satisfies NextConfig;
 
 export default nextConfig;

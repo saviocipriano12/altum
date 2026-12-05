@@ -10,8 +10,8 @@ import "./mobile.css";
 import "./client-design-system.css";
 
 export const metadata: Metadata = {
-  title: "Portal do Cliente | CYPRIAN",
-  description: "Area autenticada para clientes CYPRIAN.",
+  title: { absolute: "Portal do Cliente | Cyprian" },
+  description: "Área autenticada para clientes da Cyprian.",
   appleWebApp: { capable: true, title: "Cyprian", statusBarStyle: "default" },
   icons: { apple: "/pwa/apple-touch-icon.png" },
   robots: {
@@ -23,7 +23,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   width: "device-width", initialScale: 1, viewportFit: "cover",
-  interactiveWidget: "resizes-content", themeColor: "#f9fafb",
+  interactiveWidget: "resizes-content", themeColor: "#f7f6f4",
 };
 
 export default function ClienteLayout({

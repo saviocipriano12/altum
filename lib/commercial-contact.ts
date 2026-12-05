@@ -17,25 +17,25 @@ export type CommercialInterest = {
 export const commercialInterests: readonly CommercialInterest[] = [
   {
     id: "plataforma",
-    title: "Altum Plataforma",
+    title: "Cyprian Plataforma",
     shortLabel: "Plataforma",
     description: "Quero contratar a plataforma e entender plano, setup e entrada operacional.",
   },
   {
     id: "demonstracao",
-    title: "Demonstração da Altum",
+    title: "Demonstração da Cyprian",
     shortLabel: "Demonstração",
     description: "Quero ver a plataforma aplicada ao processo comercial da minha empresa.",
   },
   {
     id: "implantacao",
-    title: "Implantacao Altum",
+    title: "Implantacao Cyprian",
     shortLabel: "Implantacao",
     description: "Quero ajuda para subir com funil, canais, agenda, IA e operacao mais redonda.",
   },
   {
     id: "agencia",
-    title: "Altum Agencia",
+    title: "Cyprian Agencia",
     shortLabel: "Agencia",
     description: "Quero proposta para site, landing page, loja virtual, trafego ou growth.",
   },
@@ -47,7 +47,7 @@ export const commercialInterests: readonly CommercialInterest[] = [
   },
   {
     id: "diagnostico",
-    title: "Diagnostico Altum",
+    title: "Diagnostico Cyprian",
     shortLabel: "Diagnostico",
     description: "Quero passar por uma leitura inicial para entender qual oferta faz mais sentido.",
   },
@@ -55,7 +55,7 @@ export const commercialInterests: readonly CommercialInterest[] = [
     id: "geral",
     title: "Contato comercial",
     shortLabel: "Geral",
-    description: "Quero ajuda para entender o melhor proximo passo comercial com a Altum.",
+    description: "Quero ajuda para entender o melhor proximo passo comercial com a Cyprian.",
   },
 ] as const;
 

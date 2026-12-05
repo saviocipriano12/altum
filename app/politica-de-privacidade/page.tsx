@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { SiteShell } from "@/components/public/site-shell";
 
 export const metadata: Metadata = {
-  title: "Politica de Privacidade | ALTUM",
+  title: "Politica de Privacidade | Cyprian",
   description:
-    "Politica de Privacidade da ALTUM com regras de tratamento de dados pessoais em conformidade com a LGPD.",
+    "Politica de Privacidade da Cyprian com regras de tratamento de dados pessoais em conformidade com a LGPD.",
 };
 
 const LAST_UPDATED = "06/09/2026";
@@ -16,7 +16,7 @@ export default function PrivacyPolicyPage() {
         <section className="mx-auto max-w-4xl px-4 py-16">
           <header className="mb-10 border-b border-slate-200 pb-6">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-400/80">
-              ALTUM · Política de Privacidade
+              Cyprian · Política de Privacidade
             </p>
             <h1 className="mt-3 text-3xl font-semibold sm:text-4xl">
               Política de Privacidade
@@ -33,7 +33,7 @@ export default function PrivacyPolicyPage() {
                 1. Escopo
               </h2>
               <p className="text-slate-300">
-                Esta Politica descreve como a ALTUM trata dados pessoais em seus
+                Esta Politica descreve como a Cyprian trata dados pessoais em seus
                 sites, landing pages, plataforma, APIs, automacoes e canais de
                 atendimento, em conformidade com a Lei Geral de Protecao de
                 Dados Pessoais (Lei no 13.709/2018 - LGPD).
@@ -44,12 +44,12 @@ export default function PrivacyPolicyPage() {
               <h2 className="mb-2 text-lg font-semibold text-amber-300">
                 2. Papéis no Tratamento
               </h2>
-              <p className="text-slate-300">A ALTUM pode atuar como:</p>
+              <p className="text-slate-300">A Cyprian pode atuar como:</p>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-300">
                 <li>
                   <span className="font-semibold">Controladora</span>: quando
                   define finalidades e meios do tratamento (por exemplo, dados
-                  de leads e dados de marketing da propria ALTUM).
+                  de leads e dados de marketing da propria Cyprian).
                 </li>
                 <li>
                   <span className="font-semibold">Operadora</span>: quando trata
@@ -120,7 +120,7 @@ export default function PrivacyPolicyPage() {
                 5. Compartilhamento
               </h2>
               <p className="text-slate-300">
-                A ALTUM compartilha dados apenas quando necessario para a
+                A Cyprian compartilha dados apenas quando necessario para a
                 operacao, com:
               </p>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-300">
@@ -152,7 +152,7 @@ export default function PrivacyPolicyPage() {
                 segurança e funcionamento da plataforma. Cookies opcionais de
                 medição e publicidade somente são ativados após sua autorização
                 no site público. Eles não são carregados nas áreas autenticadas
-                da ALTUM. A recusa não reduz as funcionalidades contratadas.
+                da Cyprian. A recusa não reduz as funcionalidades contratadas.
               </p>
               <p className="mt-2 text-slate-300">
                 A preferência fica registrada neste navegador, com data e

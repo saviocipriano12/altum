@@ -66,7 +66,7 @@ function internalAlert(item: Record<string, unknown>): NotificationItem {
     };
   }
   if (type.includes("handoff")) {
-    return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Atendimento aguardando sua equipe", description: "A Altum pediu ajuda humana em uma conversa.", href: "/cliente/painel/inbox?ai=human_owned", tone: "warning", occurredAt };
+    return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Atendimento aguardando sua equipe", description: "A Cyprian pediu ajuda humana em uma conversa.", href: "/cliente/painel/inbox?ai=human_owned", tone: "warning", occurredAt };
   }
   if (type.includes("quota") || type.includes("usage")) {
     return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Uso da IA precisa de atenção", description: "O limite contratado está próximo ou foi atingido.", href: "/cliente/painel/ia", tone: "warning", occurredAt };
@@ -74,7 +74,7 @@ function internalAlert(item: Record<string, unknown>): NotificationItem {
   if (type.includes("automation")) {
     return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Automação precisa de revisão", description: "Uma execução não terminou como esperado.", href: "/cliente/painel/automacoes", tone: "warning", occurredAt };
   }
-  return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Assistente Altum precisa de atenção", description: "Existe uma ocorrência operacional para revisar.", href: "/cliente/painel/ia", tone: "warning", occurredAt };
+  return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Assistente Cyprian precisa de atenção", description: "Existe uma ocorrência operacional para revisar.", href: "/cliente/painel/ia", tone: "warning", occurredAt };
 }
 
 export async function GET(req: Request, context: { params: Promise<{ tenantId: string }> }) {

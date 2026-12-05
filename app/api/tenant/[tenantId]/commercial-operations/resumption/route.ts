@@ -7,8 +7,8 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
 const readinessMessages: Record<CommercialOsReadinessBlocker["code"], string> = {
-  runtime_disabled: "A Altum precisa liberar a execução da IA neste ambiente.",
-  model_unavailable: "A Altum precisa configurar o serviço de IA neste ambiente.",
+  runtime_disabled: "A Cyprian precisa liberar a execução da IA neste ambiente.",
+  model_unavailable: "A Cyprian precisa configurar o serviço de IA neste ambiente.",
   plan_not_active: "Publique o plano de atendimento da empresa.",
   entry_assignment_missing: "Escolha quem recebe os novos atendimentos no plano.",
   entry_assignment_invalid: "Revise a permissão de quem recebe os novos atendimentos.",
@@ -16,7 +16,7 @@ const readinessMessages: Record<CommercialOsReadinessBlocker["code"], string> = 
   human_handoff_missing: "Cadastre uma pessoa ativa para receber os atendimentos transferidos.",
   human_assignment_unavailable: "Revise os responsáveis do plano e as permissões para responder conversas.",
   channel_not_operational: "Verifique a conexão do WhatsApp e confirme que ele pode enviar e receber mensagens.",
-  whatsapp_connection_unverified: "Em Canais, atualize o status do WhatsApp por QR e confira se ele está vinculado à Altum.",
+  whatsapp_connection_unverified: "Em Canais, atualize o status do WhatsApp por QR e confira se ele está vinculado à Cyprian.",
   knowledge_source_unavailable: "Revise as fontes de conhecimento selecionadas no plano.",
   offer_source_unavailable: "Revise as ofertas selecionadas no plano.",
   offer_source_missing: "Vincule uma base de produtos, imóveis ou serviços ao plano.",

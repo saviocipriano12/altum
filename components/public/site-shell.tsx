@@ -86,7 +86,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
               >
                 <Image src="/logo-a.png" alt="" width={36} height={36} />
                 <span>
-                  altum<span className={styles.brandDot}>.</span>
+                  Cyprian<span className={styles.brandDot}>.</span>
                 </span>
               </Link>
               <p className={styles.footerDescription}>

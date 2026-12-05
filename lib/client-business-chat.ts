@@ -1,5 +1,5 @@
 export const BUSINESS_ASK_CAPABILITIES = ["view_metrics", "manage_ai", "manage_settings"] as const;
-export const BUSINESS_ASK_PATH = "/cliente/painel/perguntar-altum";
+export const BUSINESS_ASK_PATH = "/cliente/painel/perguntar-cyprian";
 export const BUSINESS_QUESTION_LIMIT = 500;
 const savedTurns = 15;
 

@@ -46,7 +46,7 @@ export function buildMarketingMetadata(input: {
       url,
       images: [
         {
-          url: "/images/altum-social-card.png",
+          url: "/images/cyprian-social-card.png",
           width: 1200,
           height: 630,
           alt: "CYPRIAN",
@@ -57,7 +57,7 @@ export function buildMarketingMetadata(input: {
       card: "summary_large_image",
       title: `${input.title} | CYPRIAN`,
       description: input.description,
-      images: ["/images/altum-social-card.png"],
+      images: ["/images/cyprian-social-card.png"],
     },
   };
 }

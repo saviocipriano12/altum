@@ -84,7 +84,7 @@ function providerStatus() {
     anthropic: { ready: Boolean(process.env.ANTHROPIC_API_KEY), label: "Anthropic" },
     gemini: { ready: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY), label: "Gemini" },
     mistral: { ready: Boolean(process.env.MISTRAL_API_KEY), label: "Mistral" },
-    altum_rules: { ready: true, label: "ALTUM Rules" },
+    altum_rules: { ready: true, label: "Regras da Cyprian" },
   } as const;
 }
 

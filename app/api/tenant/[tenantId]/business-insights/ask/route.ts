@@ -328,7 +328,7 @@ export async function POST(
       const thinCatalog = catalogDocs.filter((item) => !clean(item.productName) || clean(item.content).length < 120);
       const withoutUpsell = catalogDocs.filter((item) => !(Array.isArray(item.upsellKeys) && item.upsellKeys.length) && !(Array.isArray(item.crossSellKeys) && item.crossSellKeys.length));
       answer = [
-        `A Altum conhece ${catalogDocs.length} item(ns) manuais e ${ecommerceProducts.length} produto(s) vindos de ecommerce.`,
+        `A Cyprian conhece ${catalogDocs.length} item(ns) manuais e ${ecommerceProducts.length} produto(s) vindos de ecommerce.`,
         `${thinCatalog.length} item(ns) precisam de mais contexto comercial para a IA responder melhor.`,
         `${withoutUpsell.length} item(ns) ainda nao tem upsell ou cross-sell configurado.`,
         productCategories.length
@@ -389,8 +389,8 @@ export async function POST(
           : "As origens dos leads ainda precisam ser melhor preenchidas.",
       ];
       sources = buildSources(["leads"], "carteira atual e entradas dos ultimos 30 dias");
-    } else if (hasAny(q, ["ia", "assistente", "altum", "base", "conhecimento", "nao soube", "escala", "escalada"])) {
-      title = "Assistente Altum";
+    } else if (hasAny(q, ["ia", "assistente", "cyprian", "altum", "base", "conhecimento", "nao soube", "escala", "escalada"])) {
+      title = "Assistente Cyprian";
       answer = [
         `A base tem ${kbDocs.length} documento(s): ${faqDocs.length} FAQ, ${policyDocs.length} politica(s) e ${catalogDocs.length} item(ns) de oferta.`,
         `Nos logs recentes, encontrei ${recentAiLogs.length} decisao(oes), ${handoffs.length} escalada(s) e ${lowConfidence.length} caso(s) de baixa confianca.`,
@@ -507,7 +507,7 @@ export async function POST(
     if (error instanceof TenantAccessError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
     }
-    console.error("Erro ao responder Perguntar a Altum:", error);
+    console.error("Erro ao responder Perguntar à Cyprian:", error);
     return NextResponse.json({ error: "Falha ao responder pergunta." }, { status: 500 });
   }
 }

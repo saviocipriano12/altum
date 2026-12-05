@@ -307,6 +307,7 @@ const CLIENT_ROUTE_MODULES: ReadonlyArray<{ prefix: string; moduleId: TenantModu
   { prefix: "/cliente/painel/automacao-instagram", moduleId: "social_automation" },
   { prefix: "/cliente/painel/produtos-servicos", moduleId: "commerce" },
   { prefix: "/cliente/painel/reunioes-assistidas", moduleId: "assisted_meetings" },
+  { prefix: "/cliente/painel/perguntar-cyprian", moduleId: "ai" },
   { prefix: "/cliente/painel/perguntar-altum", moduleId: "ai" },
   { prefix: "/cliente/painel/conhecimento", moduleId: "ai" },
   { prefix: "/cliente/painel/follow-ups", moduleId: "crm" },

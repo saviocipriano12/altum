@@ -447,7 +447,8 @@ export async function GET(
           tenantId: String(data.tenantId || tenantId),
           type,
           provider: String(data.provider || ""),
-          displayName: String(data.displayName || data.type || "Canal"),
+          displayName: data.displayName === "WhatsApp oficial Altum"
+            ? "WhatsApp oficial Cyprian" : String(data.displayName || data.type || "Canal"),
           status,
           connectionStatus: effectiveConnectionStatus,
           phoneNumber: String(data.phoneNumber || ""),
@@ -501,7 +502,7 @@ export async function GET(
           type: "whatsapp",
           provider: "meta_whatsapp",
           source: "agency_env",
-          displayName: "WhatsApp oficial Altum",
+          displayName: "WhatsApp oficial Cyprian",
           status: "active",
           connectionStatus: "ready",
           phoneNumber: agencyWhatsApp.phoneNumber || "",
@@ -709,7 +710,7 @@ export async function POST(
       if (!subscriptionResponse.ok || subscriptionPayload.success !== true) {
         const detail = clean(subscriptionPayload.error?.message, 500);
         return NextResponse.json(
-          { error: detail || "A Meta não permitiu vincular este WhatsApp aos webhooks da Altum. Confira se o token tem acesso à conta WhatsApp." },
+          { error: detail || "A Meta não permitiu vincular este WhatsApp aos webhooks da Cyprian. Confira se o token tem acesso à conta WhatsApp." },
           { status: 400 }
         );
       }
@@ -821,7 +822,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Informe o canal que deseja excluir." }, { status: 400 });
     }
     if (channelId === AGENCY_WHATSAPP_ENV_CHANNEL_ID) {
-      return NextResponse.json({ error: "Este numero virtual da Altum nao pode ser excluido pelo cliente." }, { status: 400 });
+      return NextResponse.json({ error: "Este número virtual da Cyprian não pode ser excluído pelo cliente." }, { status: 400 });
     }
 
     const channelRef = adminDb.collection("tenant_channels").doc(channelId);

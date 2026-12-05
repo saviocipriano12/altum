@@ -4,7 +4,7 @@ import { SiteShell } from "@/components/public/site-shell";
 
 export const metadata: Metadata = {
   title: "Termos de Uso",
-  description: "Termos de uso da plataforma ALTUM.",
+  description: "Termos de uso da plataforma Cyprian.",
 };
 
 export default function TermosPage() {
@@ -13,7 +13,7 @@ export default function TermosPage() {
       <div className="bg-slate-50 px-5 py-14 text-slate-900">
         <article className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white p-7 shadow-sm sm:p-10">
           <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
-            ALTUM
+            Cyprian
           </p>
           <h1 className="mt-3 text-3xl font-semibold">Termos de Uso</h1>
           <p className="mt-2 text-sm text-slate-500">
@@ -25,7 +25,7 @@ export default function TermosPage() {
                 1. Uso da plataforma
               </h2>
               <p>
-                A ALTUM oferece recursos de operacao comercial, atendimento,
+                A Cyprian oferece recursos de operacao comercial, atendimento,
                 CRM, automacao e inteligencia artificial. A conta deve ser usada
                 de forma licita, por pessoas autorizadas pela empresa
                 cadastrada.
@@ -62,7 +62,7 @@ export default function TermosPage() {
                 credito pelo Asaas, pelo valor apresentado na contratacao. Taxas
                 de implantacao, quando aplicaveis, sao informadas e formalizadas
                 separadamente. O responsavel pode solicitar cancelamento pela
-                central de assinatura da Altum, sem precisar apresentar motivo.
+                central de assinatura da Cyprian, sem precisar apresentar motivo.
                 O cancelamento interrompe a recorrencia e remove cobrancas ainda
                 nao pagas vinculadas a essa assinatura; o acesso ao periodo ja
                 pago e preservado quando aplicavel.
@@ -77,7 +77,7 @@ export default function TermosPage() {
                 disponiveis para regularizacao. Para atualizacao do cartao,
                 mudanca para um plano inferior, documentos fiscais ou
                 solicitacoes sobre exportacao e retencao dos dados, contate a
-                Altum.
+                Cyprian.
               </p>
             </section>
             <section>
@@ -98,7 +98,7 @@ export default function TermosPage() {
                 Podemos aplicar limites, suspender abuso, uso fraudulento ou
                 risco de seguranca e realizar manutencoes necessarias.
                 Incidentes relevantes serao tratados conforme os canais
-                operacionais da ALTUM.
+                operacionais da Cyprian.
               </p>
             </section>
             <section>

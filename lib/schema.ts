@@ -145,7 +145,7 @@ export const buildSoftwareApplicationSchema = (
       "Agenda e follow-up",
       "Assistente de inteligência artificial",
     ],
-    image: `${siteUrl}/images/altum-social-card.png`,
+    image: `${siteUrl}/images/cyprian-social-card.png`,
     operatingSystem: "Web",
     inLanguage: "pt-BR",
     publisher: {

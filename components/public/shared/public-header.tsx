@@ -49,7 +49,7 @@ export function PublicHeader() {
         >
           <Image src="/logo-a.png" alt="" width={34} height={34} preload />
           <span>
-            altum<span className={styles.brandDot}>.</span>
+            Cyprian<span className={styles.brandDot}>.</span>
           </span>
         </Link>
         <nav className={styles.desktopNav} aria-label="Navegação principal">
@@ -110,7 +110,7 @@ export function PublicHeader() {
         <div className={styles.mobileMenuInner}>
           <div className={styles.mobileMenuTop}>
             <span className={styles.brand}>
-              altum<span className={styles.brandDot}>.</span>
+              Cyprian<span className={styles.brandDot}>.</span>
             </span>
             <button type="button" onClick={close} aria-label="Fechar menu">
               <X size={22} />
