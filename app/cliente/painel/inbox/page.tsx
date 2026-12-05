@@ -11,8 +11,6 @@ import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount
 import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
-import { PostSaleDraft } from "./post-sale-draft";
-import { InboxConnectDialog } from "./inbox-connect-dialog";
 import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxChannelStatus, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -27,9 +25,6 @@ import { mergeConversationMessages } from "@/lib/inbox-message-revision";
 import { compareConversationOrder } from "@/lib/conversation-order";
 import { type InstagramMessageContext } from "@/lib/instagram-message-context";
 import { whatsAppConversationName } from "@/lib/whatsapp-group-name";
-import { CommercialOperationInbox } from "./commercial-operation-inbox";
-import { AiSuspensionDialog } from "./ai-suspension-dialog";
-import { HistoryLinkControl } from "./history-link-control";
 
 import Link from "next/link";
 import { closeConversationMessage, commercialConversationOrigin, commercialHref, readInboxQueue, rememberInboxQueue } from "@/lib/client-commercial-navigation";
@@ -108,6 +103,23 @@ import {
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
 
 const EmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false });
+const CommercialOperationInbox = dynamic(() => import("./commercial-operation-inbox").then((module) => module.CommercialOperationInbox));
+const HistoryLinkControl = dynamic(() => import("./history-link-control").then((module) => module.HistoryLinkControl));
+const PostSaleDraft = dynamic(() => import("./post-sale-draft").then((module) => module.PostSaleDraft));
+const AiSuspensionDialog = dynamic(() => import("./ai-suspension-dialog").then((module) => module.AiSuspensionDialog), {
+  loading: () => <InboxToolLoading>Abrindo controle da IA…</InboxToolLoading>,
+});
+const InboxConnectDialog = dynamic(() => import("./inbox-connect-dialog").then((module) => module.InboxConnectDialog), {
+  loading: () => <InboxToolLoading>Abrindo conexão do canal…</InboxToolLoading>,
+});
+
+function InboxToolLoading({ children }: { children: string }) {
+  return (
+    <p role="status" className="pointer-events-none fixed inset-x-4 top-20 z-50 mx-auto w-fit rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-solid)] px-4 py-3 text-sm shadow-lg">
+      {children}
+    </p>
+  );
+}
 
 type ChatAiState = {
   aiEnabled?: boolean;
@@ -2257,6 +2269,7 @@ export default function ClienteInboxPage() {
   const shouldAutoScrollRef = useRef(true);
   const [newMessageNotice, setNewMessageNotice] = useState<{ scope: string; ids: string[] }>({ scope: "", ids: [] });
   const [loadingChats, setLoadingChats] = useState(true);
+  const [firstQueueReadScope, setFirstQueueReadScope] = useState("");
   const [loadingMoreChats, setLoadingMoreChats] = useState(false);
   const [chatListError, setChatListError] = useState<{ message: string; cursor?: string } | null>(null);
   const chatListRequest = useRef<{ key: string; controller: AbortController } | null>(null);
@@ -2308,6 +2321,7 @@ export default function ClienteInboxPage() {
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => searchParams.get("chatId"));
   const dismissedLeadLink = useRef<string | null>(null);
   const activeChannelsScope = tenant?.tenantId && tenant?.userId ? JSON.stringify([tenant.tenantId, tenant.userId]) : "";
+  const queueOpened = Boolean(activeChannelsScope && firstQueueReadScope === activeChannelsScope);
   function openConnectDialog(channelId?: string) {
     if (activeChannelsScope) setConnectTarget({ scope: activeChannelsScope, channelId, chatId: selectedChatId });
     if (channelsState === "error" || !channelsRequestRef.current || channelsRequestRef.current.signal.aborted) void loadTenantChannels();
@@ -2576,7 +2590,7 @@ export default function ClienteInboxPage() {
 
   const loadChats = useCallback(async (options?: { silent?: boolean; syncExternal?: boolean; append?: boolean; cursor?: string | null; preserveExisting?: boolean }) => {
     const scope = chatListRequest.current;
-    if (!tenant?.tenantId || !queueReady || scope?.key !== chatListKey || scope.controller.signal.aborted) return [];
+    if (!tenant?.tenantId || !filtersHydrated || !queueReady || scope?.key !== chatListKey || scope.controller.signal.aborted) return [];
     const scopeSignal = scope.controller.signal;
     const silent = options?.silent ?? false;
     const append = options?.append ?? false;
@@ -2703,10 +2717,13 @@ export default function ClienteInboxPage() {
     } finally {
       if (!scopeSignal.aborted && !silent) {
         if (append) setLoadingMoreChats(false);
-        else setLoadingChats(false);
+        else {
+          setLoadingChats(false);
+          setFirstQueueReadScope(activeChannelsScope);
+        }
       }
     }
-  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, queueReady, statusFilter, temperatureFilter, tenant?.tenantId]);
+  }, [activeChannelsScope, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, filtersHydrated, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, queueReady, statusFilter, temperatureFilter, tenant?.tenantId]);
 
   const loadTenantChannels = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -3263,8 +3280,11 @@ export default function ClienteInboxPage() {
     void loadSelectedChat(chatId, { withMessages: false, silent: true });
   }
 
+  // The stream's first snapshot also refreshes the list. Start after the
+  // initial read, or as soon as a conversation linked directly is available.
   const liveMessagesConnected = useInboxLiveMessages({
-    tenantId: tenant?.tenantId, chatId: selectedChatId,
+    tenantId: queueOpened || (selectedChatId && detail?.chat?.id === selectedChatId) ? tenant?.tenantId : undefined,
+    chatId: selectedChatId,
     oldestMs: messages.length ? toDate(messages[0].createdAt)?.getTime() || 0 : 0,
     onChatsChange: async () => { await loadChats({ silent: true, preserveExisting: true }); },
     onChange: refreshChangedInboxMessages,
@@ -3328,7 +3348,7 @@ export default function ClienteInboxPage() {
   }, [loadingMessages, messages.length, readingPosition.restoring, scrollMessagesToBottom, selectedChatId]);
 
   useAdaptivePolling({
-    enabled: Boolean(tenant?.tenantId),
+    enabled: queueOpened,
     onTick: async () => {
       await loadChats({ silent: true, preserveExisting: true });
     },
@@ -5717,7 +5737,7 @@ export default function ClienteInboxPage() {
       </div>
       </details>
 
-      {tenant?.tenantId && canViewTeamRecords ? <CommercialOperationInbox key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId}
+      {tenant?.tenantId && canViewTeamRecords && queueOpened ? <CommercialOperationInbox key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId}
         canOperate={canOperate} /> : null}
 
       <div className={cn("hidden gap-3 md:grid-cols-2 xl:grid-cols-5", showQueueOverview && "xl:grid")}>

@@ -325,7 +325,7 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
   }
 
   const count = data?.items.length ?? 0;
-  if (!canOperate || !open && !loading && !error && !count && data?.coverageComplete !== false) return null;
+  if (!canOperate || !open && !error && !count && data?.coverageComplete !== false) return null;
   return (
     <>
       <div className={styles.launcher}>
