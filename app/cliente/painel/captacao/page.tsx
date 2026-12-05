@@ -410,7 +410,7 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
   const totalSubmissions = useMemo(() => forms.reduce((sum, item) => sum + Number(item.submissionsCount || 0), 0), [forms]);
   const captureView = searchParams.get("view");
   const entriesVisible = captureView === "entradas" || (!captureView && !searchParams.get("formId") && searchParams.get("novo") !== "1" && submissions.length > 0);
-  const selectedEntry = useRef<HTMLElement>(null);
+  const selectedEntry = useRef<HTMLLIElement>(null);
   const showSelectedEntry = Boolean(requestedEntryId && submissions.some(item => item.id === requestedEntryId && (!requestedEntryLead || item.leadId === requestedEntryLead)));
   useEffect(() => {
     if (!loading && entriesVisible && showSelectedEntry) {

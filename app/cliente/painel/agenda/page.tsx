@@ -304,7 +304,11 @@ function UnifiedAgendaWorkspace() {
   const creationAttempts = useRef<Partial<Record<"appointment" | "task" | "quick", { fingerprint: string; id: string }>>>({});
   const scope = crmDetailScope(tenant?.tenantId, tenant?.userId, leadIdFromQuery || null);
   const ownerDirectory = useAppointmentOwners(tenant?.tenantId, canAssignAppointment && drawerMode === "appointment");
-  const appointmentLead = leads.find((lead) => lead.id === appointmentForm.leadId);
+  const appointmentLeadId = leadIdFromQuery || appointmentForm.leadId;
+  const appointmentLead = leads.find((lead) => lead.id === appointmentLeadId);
+  const taskLeadId = leadIdFromQuery || taskForm.leadId;
+  const taskLead = leads.find((lead) => lead.id === taskLeadId);
+  const linkedLeadPlaceholder = sources.leads === "loading" ? "Carregando cliente vinculado…" : "Cliente vinculado indisponível";
   const selfOwnerId = tenant?.userId ?? "";
   const selfOwner = tenant?.userName?.trim() ? `Eu · ${tenant.userName.trim()}` : "Eu";
   const ownerId = canAssignAppointment
@@ -666,7 +670,7 @@ function UnifiedAgendaWorkspace() {
   async function createAppointment(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate || writeLock.current || !ownerId || ownerUnavailable
-      || (appointmentForm.leadId && !appointmentLead) || !appointmentForm.title.trim()) return;
+      || (appointmentLeadId && !appointmentLead) || !appointmentForm.title.trim()) return;
     if (!appointmentStart || !appointmentEnd) {
       setDrawerError("Escolha uma data e hora válidas no fuso do aparelho.");
       return;
@@ -680,7 +684,7 @@ function UnifiedAgendaWorkspace() {
 
     try {
       const values = {
-        leadId: appointmentForm.leadId || null,
+        leadId: appointmentLeadId || null,
         title: appointmentForm.title.trim(),
         type: appointmentForm.type,
         status: "scheduled",
@@ -746,7 +750,7 @@ function UnifiedAgendaWorkspace() {
 
   async function createTask(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canOperate || writeLock.current || !taskForm.leadId || !leads.some((item) => item.id === taskForm.leadId)) return;
+    if (!tenant?.tenantId || !canOperate || writeLock.current || !taskLead) return;
     const dueAt = parseLocalDateTime(taskForm.dueAt);
     if (taskForm.dueAt && !dueAt) {
       setDrawerError("Escolha uma data e hora válidas no fuso do aparelho.");
@@ -764,12 +768,12 @@ function UnifiedAgendaWorkspace() {
         type: "follow_up",
       };
       const res = await authedFetch(
-        `/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(taskForm.leadId)}/tasks`,
+        `/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(taskLeadId)}/tasks`,
         {
           method: "POST",
           signal: AbortSignal.timeout(20_000),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...values, requestId: attemptId("task", [taskForm.leadId, values]) }),
+          body: JSON.stringify({ ...values, requestId: attemptId("task", [taskLeadId, values]) }),
         }
       );
       const payload = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean; taskId?: string };
@@ -1127,7 +1131,7 @@ function UnifiedAgendaWorkspace() {
               type="submit"
               form="agenda-create-meeting"
               tone="primary"
-              disabled={saving || !appointmentForm.title.trim() || !!(appointmentForm.leadId && !appointmentLead)
+              disabled={saving || !appointmentForm.title.trim() || !!(appointmentLeadId && !appointmentLead)
                 || !appointmentForm.startAt || !ownerId || ownerUnavailable}
               className="w-full"
             >
@@ -1144,13 +1148,14 @@ function UnifiedAgendaWorkspace() {
             <label className="block text-sm font-medium">
               Cliente / Negócio
               <CrmSelect
-                value={appointmentForm.leadId}
+                value={appointmentLeadId}
+                disabled={Boolean(leadIdFromQuery)}
                 onChange={(e) => setAppointmentForm((prev) => ({ ...prev, leadId: e.target.value, ownerUserId: "" }))}
                 className="mt-1 min-w-0 w-full max-sm:text-base"
               >
                 <option value="">Sem cliente vinculado</option>
-                {appointmentForm.leadId && !appointmentLead && (
-                  <option value={appointmentForm.leadId}>{sources.leads === "loading" ? "Carregando cliente…" : "Cliente indisponível"}</option>
+                {appointmentLeadId && !appointmentLead && (
+                  <option value={appointmentLeadId}>{linkedLeadPlaceholder}</option>
                 )}
                 {leads.map((lead) => (
                   <option key={lead.id} value={lead.id}>
@@ -1164,8 +1169,8 @@ function UnifiedAgendaWorkspace() {
                 <CrmNotice tone="orange">Não foi possível atualizar a lista de clientes.</CrmNotice>
                 <CrmButton type="button" disabled={loading} onClick={() => void loadAgenda()}>Tentar carregar clientes</CrmButton>
               </div>
-            ) : appointmentForm.leadId && sources.leads === "ready" && !appointmentLead && (
-              <CrmNotice tone="orange">Confira se o cliente ainda está disponível ou selecione outro na lista.</CrmNotice>
+            ) : appointmentLeadId && sources.leads === "ready" && !appointmentLead && (
+              <CrmNotice tone="orange">{leadIdFromQuery ? "Volte à tela anterior para conferir se o cliente ainda está disponível." : "Confira se o cliente ainda está disponível ou selecione outro na lista."}</CrmNotice>
             )}
 
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
@@ -1309,11 +1314,13 @@ function UnifiedAgendaWorkspace() {
             Cliente / Negócio *
             <CrmSelect
               required
-              value={taskForm.leadId}
+              value={taskLeadId}
+              disabled={Boolean(leadIdFromQuery) || saving}
               onChange={(e) => setTaskForm((prev) => ({ ...prev, leadId: e.target.value }))}
               className="mt-1 w-full"
             >
               <option value="">Selecione um cliente</option>
+              {taskLeadId && !taskLead ? <option value={taskLeadId}>{linkedLeadPlaceholder}</option> : null}
               {leads.map((lead) => (
                 <option key={lead.id} value={lead.id}>
                   {lead.nome || "Contato"} {lead.empresa ? `· ${lead.empresa}` : ""}
@@ -1358,7 +1365,7 @@ function UnifiedAgendaWorkspace() {
           <CrmButton
             type="submit"
             tone="primary"
-            disabled={saving || !leads.some((item) => item.id === taskForm.leadId) || !taskForm.title.trim()}
+            disabled={saving || !taskLead || !taskForm.title.trim()}
             className="w-full"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
