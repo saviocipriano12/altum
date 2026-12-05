@@ -116,9 +116,11 @@ test("Firebase App Check is opt-in through the public site key", async () => {
 test("password policy uses eight characters consistently", async () => {
   const signup = await source("app/cadastro/page.tsx");
   const reset = await source("app/cliente/redefinir-senha/redefinir-senha-form.tsx");
-  assert.match(signup, /password\.length >= 8/);
+  const checks = await source("lib/client-password-checks.ts");
+  assert.match(checks, /password\.length >= 8/);
+  assert.match(signup, /clientPasswordChecks\(password\)/);
   assert.match(signup, /minLength=\{8\}/);
-  assert.match(reset, /password\.length >= 8/);
+  assert.match(reset, /clientPasswordChecks\(password\)/);
   assert.match(reset, /confirmPasswordReset/);
 });
 

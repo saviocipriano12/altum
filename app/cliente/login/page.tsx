@@ -11,6 +11,7 @@ import { ClientAccessShell } from "@/app/cliente/components/client-access-shell"
 import styles from "@/app/cliente/components/client-access.module.css";
 import { billingDashboardHref, billingEntryHref, getClientBillingRedirect } from "@/lib/client-billing-redirect";
 import { clientAccessContext, clientAccessQuery, clientVerificationHref, isClientMcpConsentTarget } from "@/lib/client-access";
+import { readRegistrationDraft } from "@/lib/client-registration";
 import { isWorkspaceChooserRoute, readActiveWorkspace, workspaceAccessRecoveryHref } from "@/lib/client-workspaces";
 import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -36,10 +37,15 @@ export default function ClienteLoginPage() {
   const { tenantId } = access;
   const next = billingEntryHref(searchParams.get("next"), tenantId || undefined) || access.next;
   const passwordReset = searchParams.get("passwordReset") === "1";
+  const resumeRegistration = searchParams.get("retomarCadastro") === "1";
 
   const enter = useCallback(async (user: User, source?: "password" | "google", signal?: AbortSignal): Promise<AccessNotice | null> => {
     const isCurrent = () => !signal?.aborted && auth.currentUser?.uid === user.uid;
     if (!isCurrent()) return null;
+    if (!next && !tenantId && (resumeRegistration || readRegistrationDraft(user.uid))) {
+      router.replace("/cadastro");
+      return null;
+    }
     if (!user.emailVerified && (source === "password" || user.providerData.some(provider => provider.providerId === "password"))) {
       router.replace(clientVerificationHref(next, tenantId));
       return null;
@@ -82,7 +88,7 @@ export default function ClienteLoginPage() {
     }
     if (response.status === 403) return { text: "Esta conta ainda não tem acesso à Cyprian. Se recebeu um convite, confira o e-mail usado ou fale com quem enviou." };
     return { text: "Não foi possível carregar seu acesso. Tente novamente.", retry: true };
-  }, [next, router, tenantId]);
+  }, [next, resumeRegistration, router, tenantId]);
 
   useEffect(() => {
     let active = true;
@@ -177,7 +183,7 @@ export default function ClienteLoginPage() {
   const resetHref = resetQuery.size ? `/cliente/esqueci-senha?${resetQuery}` : "/cliente/esqueci-senha";
 
   return (
-    <ClientAccessShell title="Entre na sua conta" description="Acesse o espaço de trabalho da sua empresa."
+    <ClientAccessShell title="Entre na sua conta" description={resumeRegistration ? "Entre para continuar o cadastro da sua empresa." : "Acesse o espaço de trabalho da sua empresa."}
       footer={!checking && !sessionReady ? <>Ainda não tem conta? <Link href="/cadastro" className={styles.link}>Criar conta</Link></> : undefined}>
       {checking ? <p className={styles.progress} role="status"><Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Abrindo sua conta…</p>
         : sessionReady && notice ? <div className={styles.stack}>
