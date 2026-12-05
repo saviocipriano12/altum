@@ -314,7 +314,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                     <Link
                       key={item.id}
                       href={workspaceReturnHref(item.href, tenant?.tenantId) || item.href}
-                      prefetch={isDesktop}
+                      prefetch
                       onClick={onClose}
                       aria-current={active ? "page" : undefined}
                       title={compactMode ? item.label : undefined}
@@ -350,7 +350,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
           {canOpenClientSettings(hasCapability) ? (
             <Link
               href={clientSettingsHref(tenant?.tenantId)}
-              prefetch={isDesktop}
+              prefetch
               onClick={onClose}
               aria-current={settingsActive ? "page" : undefined}
               title={compactMode ? CLIENTE_SETTINGS_NAV.label : undefined}
