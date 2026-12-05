@@ -10,6 +10,7 @@ type CustomerProfileDrawerProps = {
   title: string;
   subtitle?: string;
   photoUrl?: string | null;
+  showAvatar?: boolean;
   status?: string;
   statusTone?: CrmTone;
   headerActions?: ReactNode;
@@ -28,6 +29,7 @@ export function CustomerProfileDrawer({
   title,
   subtitle,
   photoUrl,
+  showAvatar = true,
   status,
   statusTone = "blue",
   headerActions,
@@ -118,7 +120,12 @@ export function CustomerProfileDrawer({
         <header className="shrink-0 border-b border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 py-3.5 sm:px-5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <CrmAvatar name={title} subtitle={subtitle} photoUrl={photoUrl} size="md" />
+              {showAvatar ? <CrmAvatar name={title} subtitle={subtitle} photoUrl={photoUrl} size="md" /> : (
+                <>
+                  <h2 className="break-words text-base font-semibold text-[var(--cliente-card-text)]">{title}</h2>
+                  {subtitle ? <p className="mt-0.5 break-words text-sm text-[var(--cliente-card-text-soft)]">{subtitle}</p> : null}
+                </>
+              )}
               {status || headerActions ? (
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   {status ? <CrmBadge tone={statusTone}>{status}</CrmBadge> : null}

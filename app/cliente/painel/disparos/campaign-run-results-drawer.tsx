@@ -88,7 +88,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     && (!query || searchable(item.name).includes(query))) || [];
 
   return (
-    <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={campaignName}>
+    <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={campaignName} showAvatar={false}>
       <div className="flex flex-wrap items-center justify-end gap-3">
         {date ? <p className="mr-auto text-sm text-[var(--cliente-card-text-soft)]">Disparo de {date}</p> : null}
         <ClientActionButton tone="secondary" onClick={refresh} disabled={loading}>

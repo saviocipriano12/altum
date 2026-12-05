@@ -1315,6 +1315,9 @@ export default function BulkMessagingPage() {
     return <div className="flex min-h-[45vh] items-center justify-center"><Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-primary)]" /></div>;
   }
 
+  const channelsHref = hasCapability("manage_channels") && tenant
+    ? `/cliente/painel/configuracoes/canais?tenantId=${encodeURIComponent(tenant.tenantId)}`
+    : undefined;
   const showRun = canManage && tenant ? (run: Run) => setRunSelection({ tenantId: tenant.tenantId, userId: tenant.userId, run }) : undefined;
   const runPanel = canManage && tenant && runSelection?.tenantId === tenant.tenantId && runSelection.userId === tenant.userId ? (
     <CampaignRunResultsDrawer
@@ -1336,6 +1339,7 @@ export default function BulkMessagingPage() {
           runs={runs}
           totals={totals}
           readyChannels={readyChannels.length}
+          connectHref={readyChannels.length ? undefined : channelsHref}
           canManage={canManage}
           onOpenRun={showRun}
           onCreate={createNew}
@@ -1387,7 +1391,7 @@ export default function BulkMessagingPage() {
         canManage={canManage}
         working={working}
         onChooseChannel={chooseChannel}
-        channelsHref={hasCapability("manage_channels") && tenant?.tenantId ? `/cliente/painel/configuracoes/canais?tenantId=${encodeURIComponent(tenant.tenantId)}` : undefined}
+        channelsHref={channelsHref}
         onRefreshChannels={() => void load(true)}
         onImportFile={(file) => void importAudienceFile(file)}
         onRefreshTemplates={() => setTemplateRefreshKey((current) => current + 1)}
@@ -1669,6 +1673,7 @@ function CampaignOverview({
   runs,
   totals,
   readyChannels,
+  connectHref,
   canManage,
   onCreate,
   onStart,
@@ -1679,6 +1684,7 @@ function CampaignOverview({
   runs: Run[];
   totals: { sent: number; failed: number; active: number };
   readyChannels: number;
+  connectHref?: string;
   canManage: boolean;
   onCreate: () => void;
   onStart: (starter: CampaignStarter) => void;
@@ -1690,49 +1696,20 @@ function CampaignOverview({
 
   return (
     <>
-      <MobileCampaignOverview campaigns={campaigns} runs={runs} totals={totals} readyChannels={readyChannels} canManage={canManage} onCreate={onCreate} onOpen={onOpen} onOpenRun={onOpenRun} />
+      <MobileCampaignOverview campaigns={campaigns} runs={runs} totals={totals} readyChannels={readyChannels} connectHref={connectHref} canManage={canManage} onCreate={onCreate} onOpen={onOpen} onOpenRun={onOpenRun} />
       <div className="hidden space-y-6 pb-24 lg:block lg:pb-8">
       <SectionHeader
-        title="Campanhas WhatsApp"
-        subtitle="Planeje, envie e acompanhe conversas que viram oportunidades."
+        title="Disparos de WhatsApp"
         action={canManage ? <ClientActionButton tone="primary" onClick={onCreate}><Plus className="h-4 w-4" /> Nova campanha</ClientActionButton> : null}
       />
 
-      <section className="overflow-hidden rounded-[28px] border border-blue-200 bg-[linear-gradient(120deg,#173d9d_0%,#2563d9_58%,#4f46e5_100%)] p-6 text-white shadow-[0_18px_55px_rgba(37,99,235,.18)] md:p-8">
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-          <div className="max-w-2xl">
-            <span className="client-keep-light-text inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-bold"><MessageCircle className="h-3.5 w-3.5" /> Operação comercial</span>
-            <h2 className="client-keep-light-text mt-4 text-2xl font-black tracking-tight md:text-3xl">Toda campanha começa com uma conversa que vale a pena responder.</h2>
-            <p className="mt-3 text-sm leading-6 text-blue-100 md:text-base">Escolha o público, use um modelo aprovado e deixe a Cyprian organizar as respostas no seu funil.</p>
-          </div>
-          {canManage ? <button type="button" onClick={onCreate} className="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-extrabold text-blue-800 transition hover:-translate-y-0.5 hover:shadow-lg"><Plus className="h-4 w-4" /> Criar campanha</button> : null}
-        </div>
-        <div className="mt-7 grid grid-cols-2 gap-3 border-t border-white/15 pt-5 sm:grid-cols-4">
-          <HeroMetric label="enviados" value={totals.sent} />
-          <HeroMetric label="em operação" value={totals.active} />
-          <HeroMetric label="falhas" value={totals.failed} />
-          <HeroMetric label="números prontos" value={readyChannels} />
-        </div>
-      </section>
-
-      <section className="grid gap-3 md:grid-cols-3">
-        {CAMPAIGN_STARTERS.map((play) => {
-          const details = play.id === "reactivate"
-            ? { icon: Clock3, tone: "border-amber-200 bg-amber-50 text-amber-800" }
-            : play.id === "proposal"
-              ? { icon: GitBranch, tone: "border-violet-200 bg-violet-50 text-violet-800" }
-              : { icon: Send, tone: "border-blue-200 bg-blue-50 text-blue-800" };
-          const Icon = details.icon;
-          return (
-            <button key={play.id} type="button" onClick={() => onStart(play)} disabled={!canManage} className="group rounded-[20px] border border-[var(--cliente-border)] bg-white p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--cliente-border-strong)] hover:shadow-md disabled:cursor-default disabled:hover:translate-y-0">
-              <span className={`flex h-9 w-9 items-center justify-center rounded-xl border ${details.tone}`}><Icon className="h-4 w-4" /></span>
-              <p className="mt-4 text-sm font-extrabold text-[var(--cliente-card-text)]">{play.title}</p>
-              <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{play.summary}</p>
-              <span className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-[var(--cliente-primary)]">Começar <ChevronRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" /></span>
-            </button>
-          );
-        })}
-      </section>
+      <dl className="grid grid-cols-4 divide-x divide-[var(--cliente-border)] rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] py-3">
+        <OverviewMetric label="Enviados" value={totals.sent} />
+        <OverviewMetric label="Campanhas ativas" value={totals.active} />
+        <OverviewMetric label="Falhas" value={totals.failed} />
+        <OverviewMetric label="Números prontos" value={readyChannels} />
+      </dl>
+      {connectHref ? <CampaignConnectionNotice href={connectHref} /> : null}
 
       <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_330px]">
         <PanelCard className="overflow-hidden p-0">
@@ -1749,20 +1726,39 @@ function CampaignOverview({
           ))}</div> : <div className="p-8"><EmptyState title="Sua primeira campanha começa aqui" description="Use um modelo aprovado para iniciar conversas com o público certo." /></div>}
         </PanelCard>
         <PanelCard className="p-5">
-          <div className="flex items-center justify-between"><div><p className="text-base font-extrabold text-[var(--cliente-card-text)]">Últimos resultados</p><p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">O que aconteceu nos envios recentes.</p></div><CheckCircle2 className="h-5 w-5 text-emerald-500" /></div>
+          <h2 className="text-base font-bold text-[var(--cliente-card-text)]">Últimos resultados</h2>
           <div className="mt-4"><RecentCampaignResults runs={runs} onOpenRun={onOpenRun} /></div>
         </PanelCard>
       </section>
+      {canManage ? (
+        <section aria-label="Atalhos para criar campanha" className="grid gap-3 md:grid-cols-3">
+          {CAMPAIGN_STARTERS.map((starter) => {
+            const Icon = starter.id === "reactivate" ? Clock3 : starter.id === "proposal" ? GitBranch : Send;
+            return (
+              <button key={starter.id} type="button" onClick={() => onStart(starter)}
+                className="flex items-start gap-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 text-left hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cliente-primary)]">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[var(--cliente-primary-soft)] text-[var(--cliente-primary)]"><Icon aria-hidden="true" className="h-4 w-4" /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-[var(--cliente-card-text)]">{starter.title}</span>
+                  <span className="mt-1 block text-xs leading-5 text-[var(--cliente-card-text-soft)]">{starter.summary}</span>
+                </span>
+                <ChevronRight aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-[var(--cliente-card-text-soft)]" />
+              </button>
+            );
+          })}
+        </section>
+      ) : null}
       </div>
     </>
   );
 }
 
-function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canManage, onCreate, onOpen, onOpenRun }: {
+function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, connectHref, canManage, onCreate, onOpen, onOpenRun }: {
   campaigns: Campaign[];
   runs: Run[];
   totals: { sent: number; failed: number; active: number };
   readyChannels: number;
+  connectHref?: string;
   canManage: boolean;
   onCreate: () => void;
   onOpen: (campaignId: string) => void;
@@ -1772,7 +1768,7 @@ function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canMan
     <section className="-mx-3 min-h-[100dvh] bg-[var(--cliente-bg)] pb-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:hidden">
       <header className="border-b border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 pb-4 pt-3">
         <div className="flex items-start justify-between gap-3">
-          <h1 className="text-2xl font-bold tracking-tight text-[var(--cliente-card-text)]">Campanhas</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--cliente-card-text)]">Disparos</h1>
           {canManage && <ClientActionButton tone="primary" onClick={onCreate}><Plus aria-hidden="true" className="h-4 w-4" /> Nova</ClientActionButton>}
         </div>
         <dl className="mt-4 grid grid-cols-3 gap-2">
@@ -1781,6 +1777,7 @@ function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canMan
           <div className="rounded-xl bg-[var(--cliente-surface-muted)] p-3"><dt className="text-xs">Números</dt><dd className="text-xl font-bold">{readyChannels}</dd></div>
         </dl>
       </header>
+      {connectHref ? <div className="px-4 pt-3"><CampaignConnectionNotice href={connectHref} /></div> : null}
       <h2 className="px-4 py-4 text-sm font-semibold text-[var(--cliente-card-text)]">Suas campanhas</h2>
       <div className="divide-y divide-[var(--cliente-border)] border-y border-[var(--cliente-border)] bg-[var(--cliente-card)]">
         {campaigns.slice(0, 12).map(campaign => (
@@ -1802,6 +1799,17 @@ function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, canMan
         </section>
       )}
     </section>
+  );
+}
+
+function CampaignConnectionNotice({ href }: { href: string }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2">
+      <p className="text-sm text-[var(--cliente-card-text-soft)]">Para enviar, conecte um número de WhatsApp.</p>
+      <Link href={href} className="inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-[var(--cliente-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cliente-primary)]">
+        Conectar WhatsApp <ChevronRight aria-hidden="true" className="h-4 w-4" />
+      </Link>
+    </div>
   );
 }
 
@@ -1833,8 +1841,13 @@ function RecentCampaignResults({ runs, onOpenRun }: { runs: Run[]; onOpenRun?: (
   );
 }
 
-function HeroMetric({ label, value }: { label: string; value: number }) {
-  return <div><p className="text-xl font-black tabular-nums">{value}</p><p className="mt-1 text-[11px] font-bold uppercase tracking-wide text-blue-100">{label}</p></div>;
+function OverviewMetric({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="px-4 py-1">
+      <dt className="text-xs text-[var(--cliente-card-text-soft)]">{label}</dt>
+      <dd className="mt-1 text-xl font-semibold tabular-nums text-[var(--cliente-card-text)]">{value}</dd>
+    </div>
+  );
 }
 
 function ImportStat({ label, value, danger = false }: { label: string; value: number; danger?: boolean }) {
