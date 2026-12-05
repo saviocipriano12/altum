@@ -93,13 +93,17 @@ export function AcquisitionReport({ tenantId, canRead, canManage, days, onDays, 
         const attributionSum = (field: "lastTouchLeads" | "wonLeads") => attributed.length ? attributed.reduce((sum, row) => sum + (row[field] || 0), 0) : null;
         const coverageLabel = report?.error ? "Consulta indisponível" : !coverage ? "Consultando" : coverage.accountCount === 0 ? "Sem conta conectada"
           : coverage.accountsReady === 0 ? "Conexão a revisar" : `${coverage.covered} de ${coverage.accountCount} contas com dados`;
+        const needsConnection = Boolean(coverage && coverage.accountsReady === 0);
         return <article key={id} className="grid min-w-0 gap-2 rounded-xl border border-[var(--cliente-border)] p-3 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center">
           <div><h3 className="text-sm font-semibold">{label}</h3><p className="text-xs text-[var(--cliente-card-text-muted)]">{coverageLabel}</p></div>
           <div className="text-sm"><span className="text-xs text-[var(--cliente-card-text-muted)]">Investimento </span>
             <strong>{coverage?.investment.length ? coverage.investment.map(({ amount, currency }) => reportMoney(amount, currency)).join(" · ") : "A confirmar"}</strong></div>
           <div className="flex flex-wrap gap-x-3 text-sm"><span>{displayCount(attributionSum("lastTouchLeads"))} contatos</span><span>{displayCount(attributionSum("wonLeads"))} vendas</span></div>
-          {coverage?.accountCount === 0 && canManage ? <Link href={`/cliente/painel/configuracoes/integracoes?tenantId=${encodeURIComponent(tenantId)}`} className="inline-flex min-h-11 items-center text-sm font-semibold underline">Conectar conta</Link>
-            : <Link href={campaignOperatorHref(id, days, tenantId)} className="inline-flex min-h-11 items-center text-sm font-semibold underline">Abrir {label}</Link>}
+          {needsConnection && canManage ? <Link href={`/cliente/painel/configuracoes/integracoes?tenantId=${encodeURIComponent(tenantId)}`}
+            aria-label={coverage?.accountCount ? `Revisar conexão de ${label}` : `Conectar conta de ${label}`}
+            className="inline-flex min-h-11 items-center text-sm font-semibold underline">{coverage?.accountCount ? "Revisar conexão" : "Conectar conta"}</Link>
+            : needsConnection ? <p className="text-xs text-[var(--cliente-card-text-muted)]">Peça a um administrador para configurar a conta.</p>
+              : <Link href={campaignOperatorHref(id, days, tenantId)} className="inline-flex min-h-11 items-center text-sm font-semibold underline">Abrir {label}</Link>}
         </article>;
       })}
       {trackedOtherSources.length ? <details className="rounded-xl border border-[var(--cliente-border)] p-3">

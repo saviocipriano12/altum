@@ -19,7 +19,6 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   ClientActionButton,
   EmptyState,
-  PageHeader,
   PanelCard,
   SectionHeader,
   StatStrip,
@@ -207,19 +206,17 @@ function CampaignWorkspace() {
   const pixelReady = (conversionHealth?.summary?.ready || 0) > 0;
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        eyebrow="Campanhas"
-        title="Aquisição, anúncios e disparos"
-        subtitle="Consulte anúncios pagos, formulários de captação e disparos de WhatsApp."
-        badge={
-          <StateBadge
-            label={pixelReady ? "Conversões conectadas" : conversionHealth ? "Conversões não configuradas" : "Conversões a confirmar"}
-            tone={pixelReady ? "success" : "neutral"}
-          />
-        }
-        actions={
-          <>
+    <div className="client-daily-page space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[clamp(1.65rem,4vw,2.2rem)] font-semibold leading-tight tracking-[-0.04em]">Campanhas</h1>
+        <div className="flex flex-wrap items-center gap-2">
+            {canManage || canDraftAds ? <details className="relative">
+              <summary data-v4-solid="" className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-xl bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-white [&::-webkit-details-marker]:hidden"><Plus aria-hidden="true" className="h-4 w-4" /> Criar campanha</summary>
+              <div className="absolute left-0 z-20 mt-2 grid w-52 gap-1 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-md sm:left-auto sm:right-0">
+                {canManage ? <Link href="/cliente/painel/disparos" className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">WhatsApp</Link> : null}
+                {canDraftAds ? campaignProviders.map(provider => <Link key={provider.id} href={campaignOperatorHref(provider.id, days, tenantId)} className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">{provider.label}</Link>) : null}
+              </div>
+            </details> : null}
             {canSyncCampaigns ? (
               <ClientActionButton
                 type="button"
@@ -227,36 +224,13 @@ function CampaignWorkspace() {
                 disabled={syncingCampaigns}
                 onClick={() => void handleSyncPaidCampaigns()}
               >
-                <RefreshCw className={syncingCampaigns ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
+                <RefreshCw aria-hidden="true" className={syncingCampaigns ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
                 Sincronizar anúncios
               </ClientActionButton>
             ) : null}
 
-            {canManage || canDraftAds ? <details className="relative">
-              <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-lg bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-white"><Plus aria-hidden="true" className="h-4 w-4" /> Criar campanha</summary>
-              <div className="absolute right-0 z-20 mt-2 grid w-52 gap-1 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-md">
-                {canManage ? <Link href="/cliente/painel/disparos" className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">WhatsApp</Link> : null}
-                {canDraftAds ? campaignProviders.map(provider => <Link key={provider.id} href={campaignOperatorHref(provider.id, days, tenantId)} className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">{provider.label}</Link>) : null}
-              </div>
-            </details> : null}
-          </>
-        }
-      />
-
-      <StatStrip
-        items={[
-          {
-            label: "Envios WhatsApp",
-            value: outboundAvailable ? String(sentMessages) : "—",
-            detail: outboundAvailable ? "Última rodada de cada campanha" : undefined,
-          },
-          {
-            label: "Formulários ativos",
-            value: formsPayload ? String(activeForms) : "—",
-            detail: formsPayload ? `${formSubmissions} entradas registradas` : undefined,
-          },
-        ]}
-      />
+        </div>
+      </header>
 
       {sourceErrors.length ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--cliente-border)] p-3 text-sm">
         <p role="status">Não foi possível atualizar {sourceErrors.join(", ")}. Os dados já consultados continuam disponíveis.</p>
@@ -274,6 +248,20 @@ function CampaignWorkspace() {
           {notice}
         </div>
       ) : null}
+
+      {tenantId ? <AcquisitionReport tenantId={tenantId} canRead={canReadMetrics} canManage={hasCapability("manage_channels")} days={days}
+        onDays={selectDays} refreshCode={refreshCode} /> : null}
+
+      <StatStrip items={[
+        { label: "Envios WhatsApp", value: outboundAvailable ? String(sentMessages) : "—", detail: outboundAvailable ? "Última rodada de cada campanha" : undefined },
+        { label: "Formulários ativos", value: formsPayload ? String(activeForms) : "—", detail: formsPayload ? `${formSubmissions} entradas registradas` : undefined },
+      ]} />
+
+      <Link href={`/cliente/painel/campanhas/rastreamento${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ""}`}
+        className="flex min-h-11 flex-wrap items-center gap-2 text-sm font-semibold text-[var(--cliente-card-text)]">
+        Rastreamento de conversões
+        <StateBadge label={pixelReady ? "Conectado" : conversionHealth ? "Configuração pendente" : "A confirmar"} tone={pixelReady ? "success" : "neutral"} />
+      </Link>
 
       {/* Frentes rápidas de operação de aquisição */}
       <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
@@ -334,9 +322,6 @@ function CampaignWorkspace() {
         </Link>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        {tenantId ? <AcquisitionReport tenantId={tenantId} canRead={canReadMetrics} canManage={canSyncCampaigns} days={days}
-          onDays={selectDays} refreshCode={refreshCode} /> : null}
           {/* Disparos recentes de WhatsApp */}
           <PanelCard className="overflow-hidden p-0">
             <div className="border-b border-[var(--cliente-border)] p-4">
@@ -397,7 +382,6 @@ function CampaignWorkspace() {
               </div>
             )}
           </PanelCard>
-      </div>
     </div>
   );
 }
