@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { createContext, useContext, useId, useRef, useState } from "react";
 import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
+import { CLIENT_SUPPORT_PATH } from "@/lib/client-support";
 import { ArrowLeft, ArrowRight, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, Sparkles, X } from "lucide-react";
 import styles from "./cliente-help.module.css";
 
@@ -40,6 +41,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
   const copySequence = useRef(0);
   const titleId = useId();
   const [open, setOpen] = useState(false);
+  const [supportOrigin, setSupportOrigin] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const path = workspace?.pathname || "";
   const topic = subject || (path.startsWith("/cliente/painel/inbox") ? "Conversas"
@@ -50,7 +52,9 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
   const whatsappUrl = `https://wa.me/${supportPhone.replace(/\D/g, "")}?text=${encodeURIComponent(message)}`;
   const emailUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(topic || "Ajuda com a Cyprian")}&body=${encodeURIComponent(message)}`;
   const accountHref = helpDestination(workspace, "/cliente/painel/conta", "secao=acesso");
-  const assistantHref = helpDestination(workspace, "/cliente/painel/suporte");
+  const assistantHref = workspace?.pathname === CLIENT_SUPPORT_PATH ? null : helpDestination(
+    workspace, CLIENT_SUPPORT_PATH, supportOrigin ? new URLSearchParams({ voltar: supportOrigin }).toString() : undefined,
+  );
   const channelsHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/canais`);
   const personalHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/meu-whatsapp`);
   const billingHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/faturamento`);
@@ -86,6 +90,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
         onClick={() => {
           if (dialog.current?.open) return;
           setCopyStatus("");
+          setSupportOrigin(window.location.pathname + window.location.search);
           dialog.current?.showModal();
           setOpen(true);
         }}

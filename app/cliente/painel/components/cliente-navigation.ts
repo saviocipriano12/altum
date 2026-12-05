@@ -2,6 +2,7 @@ import {
   BarChart3,
   Bot,
   CalendarDays,
+  CircleHelp,
   LayoutGrid,
   MessageCircle,
   MessageSquare,
@@ -15,6 +16,7 @@ import {
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
 import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
 import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
+import { CLIENT_SUPPORT_PATH } from "@/lib/client-support";
 
 export type ClienteSubTab = {
   href: string;
@@ -246,6 +248,14 @@ export const CLIENTE_ACCOUNT_NAV: ClienteNavItem = {
   group: "system",
 };
 
+const CLIENTE_SUPPORT_NAV: ClienteNavItem = {
+  id: "suporte",
+  href: CLIENT_SUPPORT_PATH,
+  label: "Suporte",
+  icon: CircleHelp,
+  group: "system",
+};
+
 export function isRouteMatch(pathname: string, href: string, exact = false) {
   if (href === "/cliente/painel" || exact) return pathname === href;
   return pathname === href || pathname.startsWith(`${href}/`);
@@ -259,6 +269,7 @@ export function isNavItemActive(pathname: string, item: ClienteNavItem) {
 
 export function resolveActiveFamily(pathname: string): ClienteNavItem {
   if (isNavItemActive(pathname, CLIENTE_ACCOUNT_NAV)) return CLIENTE_ACCOUNT_NAV;
+  if (isNavItemActive(pathname, CLIENTE_SUPPORT_NAV)) return CLIENTE_SUPPORT_NAV;
   if (
     pathname.startsWith("/cliente/painel/configuracoes/meu-whatsapp")
   ) {

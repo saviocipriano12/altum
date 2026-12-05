@@ -1,6 +1,7 @@
 import { normalizePersonalName } from "./client-personal-profile";
 
 export const SUPPORT_MESSAGE_LIMIT = 600;
+export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
 export const SUPPORT_TOPICS = ["profile", "access", "channels", "billing", "notifications", "unknown"] as const;
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
 export type SupportDestination = "profile" | "access" | "channels" | "personal_channel" | "billing" | "notifications";

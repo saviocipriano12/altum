@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Send, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -12,7 +13,7 @@ import { useClientePersonalProfile } from "@/app/cliente/painel/components/clien
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
-import { isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -45,6 +46,10 @@ function readConversation(key: string): Turn[] {
 
 function SupportConversation({ tenantId, userId }: { tenantId: string; userId: string }) {
   const profile = useClientePersonalProfile();
+  const search = useSearchParams();
+  const returnTo = workspaceReturnHref(search.get("voltar"), tenantId);
+  const home = workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel";
+  const back = returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH) ? returnTo : home;
   const storageKey = JSON.stringify(["cyprian-support", tenantId, userId]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [restored, setRestored] = useState(false);
@@ -175,11 +180,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
 
   return (
     <div className="mx-auto grid max-w-3xl gap-4">
-      <Link href={workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel"}
+      <Link href={back}
         className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg text-sm font-medium text-[var(--cliente-primary)]">
-        <ArrowLeft size={16} aria-hidden="true" /> Voltar ao Início
+        <ArrowLeft size={16} aria-hidden="true" /> {back === home ? "Voltar ao Início" : "Voltar à tela anterior"}
       </Link>
-      <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com suporte" subject="Assistente de suporte" />} />
+      <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com uma pessoa" subject="Assistente de suporte" />} />
       <PanelCard className="grid overflow-hidden">
         <div role="log" aria-label="Conversa com o suporte" aria-live="polite"
           className="grid min-h-52 max-h-[min(46dvh,32rem)] auto-rows-max items-start gap-3 overflow-y-auto overscroll-contain p-4 sm:p-5">
@@ -197,7 +202,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
           {turns.map((turn) => {
             const destination = turn.destination && Object.hasOwn(DESTINATIONS, turn.destination) ? DESTINATIONS[turn.destination] : null;
             return <div key={turn.id} className={`w-fit max-w-[90%] break-words rounded-xl px-3 py-2.5 text-sm ${turn.role === "user"
-              ? "justify-self-end bg-[var(--cliente-primary-soft)]" : "bg-[var(--cliente-surface-muted)]"}`}>
+              ? "justify-self-end bg-[var(--cliente-primary-soft)]" : "bg-[var(--cliente-ai-soft)]"}`}>
               <span className="sr-only">{turn.role === "user" ? "Você: " : "Cyprian: "}</span>
               <p className="whitespace-pre-wrap">{turn.text}</p>
               {destination && <Link href={workspaceReturnHref(destination.path, tenantId) || destination.path}
@@ -231,5 +236,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
 
 export default function ClientSupportPage() {
   const { tenant } = useClienteTenant();
-  return tenant ? <SupportConversation key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId} userId={tenant.userId} /> : null;
+  return tenant ? <Suspense fallback={null}>
+    <SupportConversation key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId} userId={tenant.userId} />
+  </Suspense> : null;
 }
