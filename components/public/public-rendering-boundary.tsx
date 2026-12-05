@@ -36,6 +36,7 @@ const publicRoots = new Set([
   "politica-de-privacidade",
   "portfolio",
   "precos",
+  "preview",
   "privacidade",
   "qualificacao-de-leads-com-ia",
   "segmentos",
