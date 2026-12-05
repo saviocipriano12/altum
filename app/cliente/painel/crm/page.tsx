@@ -1351,6 +1351,12 @@ function CrmWorkspaceContent() {
     const hot = leads.filter((lead) => String(lead.heat || "").toLowerCase() === "quente" || lead.aiCommercialTemperature === "hot").length;
     return { today, needsResponse, proposal, noOwner, hot };
   }, [leads]);
+  const responseFilterIncomplete = focusFilter === "needs_response" && prioritySummary.needsResponse === null;
+  const resultCount = `${filteredLeads.length} ${filteredLeads.length === 1 ? "resultado" : "resultados"}`;
+  const resultLabel = loading && !leads.length ? "Carregando a carteira…"
+    : !responseFilterIncomplete ? resultCount
+    : filteredLeads.length ? `${resultCount} até agora`
+    : signalsLoading > 0 ? "Contagem pendente" : "Consulta incompleta";
 
   const hasActiveFilters = Boolean(
     search.trim() ||
@@ -2556,7 +2562,7 @@ function CrmWorkspaceContent() {
             <div className={styles.workflowBar}>
               <div className={styles.coverage}>
                 <p role="status">
-                  {loading && !leads.length ? "Carregando a carteira…" : `${filteredLeads.length} ${filteredLeads.length === 1 ? "resultado" : "resultados"}`}
+                  {resultLabel}
                   {nextLeadOffset !== null ? ` · ${leads.length} de ${totalLeadCount} registros carregados` : ""}
                 </p>
                 {channelFilter !== "all" ? (
@@ -2609,7 +2615,7 @@ function CrmWorkspaceContent() {
                 </button>
               ))}
             </div>
-            {focusFilter === "needs_response" && prioritySummary.needsResponse === null ? (
+            {responseFilterIncomplete ? (
               <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--cliente-card-text-muted)]">
                 <p role="status">{signalsLoading > 0 ? "Consultando conversas…" : "Algumas conversas estão indisponíveis neste filtro."}</p>
                 {signalsLoading === 0 ? <CrmButton type="button" tone="secondary" onClick={retryConversationSignals}>Tentar novamente</CrmButton> : null}
@@ -2681,7 +2687,7 @@ function CrmWorkspaceContent() {
                 <span>Contato e oportunidade</span><span>Próximo passo</span><span>Etapa</span><span>Valor</span><span>Responsável</span>
               </div>
               {loading && !leads.length ? <div className="p-4"><CrmEmpty title="Carregando clientes" /></div> : null}
-              {!loading && !filteredLeads.length ? (
+              {!loading && !filteredLeads.length && !responseFilterIncomplete ? (
                 <div className="p-4"><CrmEmpty title={nextLeadOffset !== null ? "Nenhum resultado nos registros carregados" : "Nenhum resultado encontrado"}
                   description={nextLeadOffset !== null ? "Carregue mais registros para ampliar a busca." : hasActiveFilters ? "Limpe os filtros ou tente outra busca." : undefined} /></div>
               ) : null}
@@ -2761,10 +2767,14 @@ function CrmWorkspaceContent() {
                         <div className="border-b border-[var(--cliente-border)] px-3 py-2.5">
                           <h3 className="text-sm font-black text-[var(--cliente-card-text)]">{getPipelineStageLabel(column.stage)}</h3>
                           {definition?.description ? <p title={definition.description} className="mt-1 line-clamp-2 text-xs text-[var(--cliente-card-text-soft)]">{definition.description}</p> : null}
-                          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{column.items.length} {column.items.length === 1 ? "oportunidade" : "oportunidades"}{column.knownValueCount ? ` · ${formatCrmMoney(column.totalValue)}` : ""}{column.unknownValueCount && column.knownValueCount ? ` · ${column.unknownValueCount} sem valor` : ""}</p>
+                          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+                            {responseFilterIncomplete && !column.items.length ? "Consulta pendente" : `${column.items.length} ${column.items.length === 1 ? "oportunidade" : "oportunidades"}`}
+                            {responseFilterIncomplete && column.items.length ? " até agora" : ""}
+                            {column.knownValueCount ? ` · ${formatCrmMoney(column.totalValue)}` : ""}{column.unknownValueCount && column.knownValueCount ? ` · ${column.unknownValueCount} sem valor` : ""}
+                          </p>
                         </div>
                         <div className={`client-scrollbar ${styles.stageCards}`}>
-                          {!loading && column.items.length === 0 ? <CrmEmpty title="Nenhum resultado nesta etapa" /> : null}
+                          {!loading && column.items.length === 0 && !responseFilterIncomplete ? <CrmEmpty title="Nenhum resultado nesta etapa" /> : null}
                           {column.items.map(lead => {
                             const active = (showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id;
                             const action = hasModule("inbox") && leadNeedsResponse(lead) ? "Responder cliente"
