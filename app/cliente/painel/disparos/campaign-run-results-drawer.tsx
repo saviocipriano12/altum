@@ -53,13 +53,13 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     async function load() {
       try {
         const response = await authedFetch(url, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) });
-        const payload = await response.json() as CampaignRunResults & { error?: string };
+        const payload = await response.json().catch(() => null) as (CampaignRunResults & { error?: string }) | null;
         if (controller.signal.aborted) return;
         if (!response.ok) {
           if ([401, 403, 404].includes(response.status)) setResult(null);
-          throw new Error(payload.error || "Não foi possível consultar o resultado.");
+          throw new Error(payload?.error || "Não foi possível consultar o resultado.");
         }
-        if (payload.tenantId !== tenantId || payload.campaignId !== campaignId ||
+        if (!payload || payload.tenantId !== tenantId || payload.campaignId !== campaignId ||
           payload.runId !== runId || !Array.isArray(payload.recipients)) {
           setResult(null);
           throw new Error("Não foi possível confirmar o resultado deste envio.");

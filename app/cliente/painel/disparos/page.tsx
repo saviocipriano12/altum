@@ -1816,8 +1816,8 @@ function RecentCampaignResults({ runs, onOpenRun }: { runs: Run[]; onOpenRun?: (
         <article key={run.id} className="rounded-2xl bg-[var(--cliente-surface-muted)] p-3">
           <p className="break-words text-sm font-bold text-[var(--cliente-card-text)]">{run.campaignName}</p>
           <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-            {run.summary.sent} enviados · {run.summary.skipped} ignorados · {run.summary.failed} falhas
-            {typeof run.summary.pending === "number" ? ` · ${run.summary.pending} pendentes` : ""} · {formatDate(run.createdAt)}
+            {run.summary.sent} {run.summary.sent === 1 ? "enviado" : "enviados"} · {run.summary.skipped} {run.summary.skipped === 1 ? "ignorado" : "ignorados"} · {run.summary.failed} {run.summary.failed === 1 ? "falha" : "falhas"}
+            {typeof run.summary.pending === "number" ? ` · ${run.summary.pending} ${run.summary.pending === 1 ? "pendente" : "pendentes"}` : ""} · {formatDate(run.createdAt)}
           </p>
           {onOpenRun ? (
             <ClientActionButton type="button" tone="secondary" className="mt-2" aria-label={`Ver destinatários de ${run.campaignName}, ${formatDate(run.createdAt)}`} onClick={() => onOpenRun(run)}>
