@@ -68,6 +68,7 @@ export function ClienteBottomNav({ onOpenMenu, menuOpen }: { onOpenMenu: () => v
             <li key={item.href}>
               <Link
                 href={workspaceReturnHref(item.href, tenant?.tenantId) || item.href}
+                prefetch={item.module === "inbox" ? undefined : false}
                 aria-current={active ? "page" : undefined}
                 className={`flex min-h-[52px] flex-col items-center justify-center rounded-[8px] px-1 py-1 text-[11px] transition ${
                   active
