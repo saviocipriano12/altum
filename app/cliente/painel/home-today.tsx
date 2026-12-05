@@ -36,6 +36,9 @@ type Props = {
   agendaHref?: string;
   createActivityHref?: string;
   priorities: HomePriority[];
+  prioritiesPending: boolean;
+  prioritiesUnavailable: boolean;
+  agendaPending: boolean;
   meetings: UpcomingMeeting[];
   scheduledToday: number;
   metrics: HomeMetric[];
@@ -88,9 +91,10 @@ function PriorityFocus({ item }: { item: HomePriority }) {
 
 export default function HomeToday({
   workspaceName, canViewTeam, metricsScope, today, lastUpdated, refreshing, unavailableSections, onRefresh,
-  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, meetings, scheduledToday, metrics, setup,
+  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, prioritiesPending, prioritiesUnavailable, agendaPending, meetings, scheduledToday, metrics, setup,
 }: Props) {
   const [firstPriority, ...otherPriorities] = priorities;
+  const partialUpdate = prioritiesPending || agendaPending || unavailableSections.length > 0;
 
   return (
     <>
@@ -103,7 +107,7 @@ export default function HomeToday({
           </p>
         </div>
         <div className={styles.headerActions}>
-          {lastUpdated && <span className={styles.timestamp}>{unavailableSections.length ? "Atualização parcial às" : "Atualizado às"} {lastUpdated}</span>}
+          {lastUpdated && <span className={styles.timestamp}>{partialUpdate ? "Parcial às" : "Atualizado às"} {lastUpdated}</span>}
           <button type="button" onClick={onRefresh} disabled={refreshing} aria-label={refreshing ? "Atualizando o Início" : "Atualizar o Início"} className={styles.refreshButton}>
             <RefreshCw size={15} aria-hidden="true" className={refreshing ? "animate-spin motion-reduce:animate-none" : ""} />
             <span>{refreshing ? "Atualizando" : "Atualizar"}</span>
@@ -131,6 +135,9 @@ export default function HomeToday({
             <h2 id="home-priorities" className={styles.panelTitle}>Precisa de atenção</h2>
             {priorities.length > 0 && <span className="text-sm text-[var(--cliente-text-muted)]">{priorities.length} {priorities.length === 1 ? "prioridade" : "prioridades"}</span>}
           </div>
+          {prioritiesPending && <p role="status" className="px-4 pb-3 text-sm text-[var(--cliente-text-muted)]">
+            {firstPriority ? "Conferindo outras pendências…" : "Buscando prioridades…"}
+          </p>}
           {firstPriority ? (
             <div className={styles.queueContent}>
               <PriorityFocus item={firstPriority} />
@@ -148,14 +155,14 @@ export default function HomeToday({
                 </details>
               )}
             </div>
-          ) : (
+          ) : !prioritiesPending ? (
             <div className="flex gap-3 px-4 pb-5 pt-2">
               <span className={styles.emptyIcon}><Check size={17} aria-hidden="true" /></span>
               <p className="self-center text-sm text-[var(--cliente-text-muted)]">
-                {unavailableSections.length ? "Sem prioridades nos dados disponíveis." : "Nenhuma prioridade urgente agora."}
+                {prioritiesUnavailable ? "Sem prioridades nos dados disponíveis." : "Nenhuma prioridade urgente agora."}
               </p>
             </div>
-          )}
+          ) : null}
           {!firstPriority && (inboxHref || clientsHref) && (
             <nav className={styles.panelActions} aria-label="Atalhos de operação">
               {inboxHref && <Link href={inboxHref} className={styles.textLink}><MessageSquare size={16} aria-hidden="true" /> Abrir conversas</Link>}
@@ -185,7 +192,8 @@ export default function HomeToday({
                   </li>
                 ))}
               </ul>
-            ) : <p className="px-4 pb-4 text-sm text-[var(--cliente-text-muted)]">{unavailableSections.includes("Agenda") ? "Dados da agenda indisponíveis." : "Nenhum compromisso próximo."}</p>}
+            ) : agendaPending ? <p role="status" className="px-4 pb-4 text-sm text-[var(--cliente-text-muted)]">Consultando sua agenda…</p>
+              : <p className="px-4 pb-4 text-sm text-[var(--cliente-text-muted)]">{unavailableSections.includes("Agenda") ? "Dados da agenda indisponíveis." : "Nenhum compromisso próximo."}</p>}
             <div className={styles.panelActions}>
               {createActivityHref && <Link href={createActivityHref} className={styles.newActivity}><Plus size={16} aria-hidden="true" /> Agendar reunião</Link>}
               <Link href={agendaHref} className={styles.textLink}>Abrir agenda <ArrowRight size={16} aria-hidden="true" /></Link>

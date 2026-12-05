@@ -154,7 +154,9 @@ test("dashboard labels unassigned chat work without presenting it as the CRM own
     "utf8"
   );
 
-  assert.match(dashboard, /conversa\$\{unassignedChats === 1 \? "" : "s"\} sem responsavel na fila de atendimento/);
+  assert.match(dashboard, /1 conversa sem responsável/);
+  assert.match(dashboard, /conversas sem responsável/);
+  assert.match(dashboard, /inbox\?queue=unassigned/);
   assert.doesNotMatch(dashboard, /contato\$\{unassignedChats === 1 \? "" : "s"\} sem dono comercial/);
 });
 

@@ -24,6 +24,7 @@ import {
 } from "@/app/cliente/painel/components/ui";
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 import { commercialHref } from "@/lib/client-commercial-navigation";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { commercialValueCoverage } from "@/lib/crm-commercial-record";
 import HomeToday, { type HomeMetric, type HomePriority } from "./home-today";
@@ -297,12 +298,6 @@ function lastLeadActivity(lead: LeadItem) {
   return [...timelineDates, ...directDates].sort((a, b) => b.getTime() - a.getTime())[0] || null;
 }
 
-async function readJson<T>(url: string, signal: AbortSignal) {
-  const response = await authedFetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
-  const payload = (await response.json()) as T;
-  return { ok: response.ok, payload };
-}
-
 export default function ClientePainelOverviewPage() {
   const { tenant } = useClienteTenant();
   const scope = JSON.stringify([tenant?.tenantId, tenant?.userId, tenant?.tenantRole]);
@@ -318,14 +313,17 @@ function CommercialOverview() {
     hasCapability("manage_settings");
   const canConfigure = hasCapability("manage_settings");
   const canEditLeads = hasCapability("edit_leads");
-  const canAskAltum = hasModule("ai") && hasCapability("manage_ai");
+  const canAskCyprian = hasModule("ai") && hasCapability("manage_ai");
   const tenantId = tenant?.tenantId;
   const showInbox = hasModule("inbox");
   const showCrm = hasModule("crm");
   const showMarketing = hasModule("marketing");
   const showAi = hasModule("ai");
+  const canViewSuggestions = showAi && showCrm && canEditLeads;
 
-  const [loading, setLoading] = useState(true);
+  const welcome = searchParams.get("welcome") === "1";
+  const trial = tenant?.billingStatus === "trial";
+  const [loadedSections, setLoadedSections] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [unavailableSections, setUnavailableSections] = useState<string[]>([]);
   const [workTab, setWorkTab] = useState<string>("conversas");
@@ -344,24 +342,28 @@ function CommercialOverview() {
   const [hasMetrics, setHasMetrics] = useState(false);
   const overviewRequest = useRef<AbortController | null>(null);
 
-  const loadOverview = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
+  const loadOverview = useCallback(async () => {
     if (!tenantId || overviewRequest.current) return;
     const request = new AbortController();
     overviewRequest.current = request;
     const { signal } = request;
     const base = `/api/tenant/${encodeURIComponent(tenantId)}`;
-    if (silent) setRefreshing(true);
-    else setLoading(true);
+    setRefreshing(true);
+    setSnapshotAt(Date.now());
+    let secondaryTimer: number | undefined;
 
     async function loadSection<T>(name: string, path: string, apply: (payload: T) => void, required = true) {
       let available = false;
       try {
-        const result = await readJson<T>(`${base}/${path}`, signal);
+        const { response, payload } = await fetchInboxJson<T>(deadline => authedFetch(
+          `${base}/${path}`, { signal: AbortSignal.any([signal, deadline]) }), 20_000);
         if (signal.aborted) return;
-        if (result.ok) {
-          apply(result.payload);
-          const receivedAt = Date.now();
-          if (required) setLastUpdated(receivedAt);
+        if (response.ok) {
+          apply(payload);
+          if (required) {
+            setLastUpdated(Date.now());
+            setLoadedSections(current => current.includes(name) ? current : [...current, name]);
+          }
           available = true;
         }
       } catch {
@@ -376,7 +378,7 @@ function CommercialOverview() {
     const primary: Promise<void>[] = [];
     if (showInbox) primary.push(loadSection<{ items?: ChatItem[] }>("Conversas", "chats", payload => setChats(payload.items || [])));
     if (showCrm) {
-      primary.push(loadSection<FollowUpsResponse>("Retornos", "follow-ups", setFollowUps));
+      primary.push(loadSection<FollowUpsResponse>("Retornos", "follow-ups?view=agenda", setFollowUps));
       primary.push(loadSection<{ items?: AppointmentItem[] }>("Agenda", "appointments", payload => setAppointments(payload.items || [])));
       primary.push(loadSection<{ items?: LeadItem[]; pagination?: { hasMore?: boolean } }>("Clientes", "leads?view=compact", payload => {
         setLeads(payload.items || []);
@@ -384,32 +386,36 @@ function CommercialOverview() {
       }));
     }
 
-    const secondary = [loadSection<MetricsSummaryPayload>("Indicadores", "metrics-summary", payload => {
-      setMetricsSummary(payload);
-      setHasMetrics(true);
-    })];
-    if (showCrm && canEditLeads) secondary.push(loadSection<ProactiveResponse>("Sugestões", "ai-proactive", setProactive, false));
-    if (canConfigure) {
-      secondary.push(loadSection<AutomationSummaryPayload>("Automações", "automation-summary", setAutomationSummary, false));
-      secondary.push(loadSection<ReadinessPayload>("Configuração", "readiness", setReadiness, false));
-    }
-
+    const startReadiness = () => loadSection<ReadinessPayload>("Configuração", "readiness", setReadiness);
+    const earlyReadiness = canConfigure && (welcome || trial) ? startReadiness() : null;
+    const primaryReady = Promise.all(primary);
     try {
-      await Promise.all(primary);
-      if (!signal.aborted) {
-        setSnapshotAt(Date.now());
-        setLoading(false);
+      await Promise.race([
+        primaryReady,
+        new Promise<void>(resolve => { secondaryTimer = window.setTimeout(resolve, 2_500); }),
+      ]);
+      if (signal.aborted) return;
+      window.clearTimeout(secondaryTimer);
+      const secondary = [loadSection<MetricsSummaryPayload>("Indicadores", "metrics-summary", payload => {
+        setMetricsSummary(payload);
+        setHasMetrics(true);
+      })];
+      if (canViewSuggestions) secondary.push(loadSection<ProactiveResponse>("Sugestões da IA", "ai-proactive", setProactive));
+      if (canConfigure) {
+        secondary.push(loadSection<AutomationSummaryPayload>("Automações", "automation-summary", setAutomationSummary, showInbox));
+        secondary.push(earlyReadiness ?? startReadiness());
       }
-      await Promise.all(secondary);
+      await Promise.all([primaryReady, ...secondary]);
     } finally {
+      window.clearTimeout(secondaryTimer);
       if (overviewRequest.current === request) overviewRequest.current = null;
       if (!signal.aborted) setRefreshing(false);
     }
-  }, [tenantId, showInbox, showCrm, canConfigure, canEditLeads]);
+  }, [tenantId, showInbox, showCrm, canConfigure, canViewSuggestions, welcome, trial]);
 
   useAdaptivePolling({
     enabled: Boolean(tenantId),
-    onTick: () => void loadOverview({ silent: true }),
+    onTick: () => void loadOverview(),
     fastIntervalMs: 90000,
     slowIntervalMs: 300000,
     runOnMount: false,
@@ -633,7 +639,9 @@ function CommercialOverview() {
         id: "followups",
         title: followUpOverdue === 1 ? "1 retorno atrasado" : `${followUpOverdue} retornos atrasados`,
         detail: singleOverdue?.title,
-        href: singleOverdue ? `/cliente/painel/follow-ups?taskId=${encodeURIComponent(singleOverdue.id)}` : "/cliente/painel/follow-ups",
+        href: singleOverdue
+          ? commercialHref("agenda", { leadId: singleOverdue.leadId, taskId: singleOverdue.id, view: "returns" })
+          : commercialHref("agenda", { view: "overdue", calendar: "list" }),
         tone: "warning",
       });
     }
@@ -713,10 +721,29 @@ function CommercialOverview() {
   const visiblePriorities = priorityActions.filter(item => {
     if (["sla", "waiting", "unassigned"].includes(item.id)) return showInbox;
     if (item.id.startsWith("blocker-")) return canConfigure;
+    if (item.id.startsWith("proactive-")) return canViewSuggestions;
     return showCrm;
   }).map(item => ({ ...item, href: visit(item.href) }));
   const setupInProgress = readiness.setup?.status === "in_progress";
-  const showSetup = canConfigure && readiness.setup?.status !== "ready" && (setupInProgress || searchParams.get("welcome") === "1");
+  const needsFirstSetup = trial && readiness.setup?.status === "not_started" && readiness.summary?.pilotReady === false;
+  const showSetup = canConfigure && readiness.setup?.status !== "ready" && (setupInProgress || welcome || needsFirstSetup);
+  const sectionPending = (section: string) => !loadedSections.includes(section) && !unavailableSections.includes(section);
+  const needsInboxFallback = showInbox && canConfigure && (
+    (operations.pendingChats ?? queueBreakdown.assignedWaiting) == null ||
+    (operations.overdueChats ?? queueBreakdown.slaBreached) == null
+  );
+  const prioritySources = [
+    ...(showInbox ? ["Indicadores"] : []),
+    ...(showCrm ? ["Clientes", "Retornos"] : []),
+    ...(canConfigure ? ["Configuração"] : []),
+    ...(needsInboxFallback ? ["Automações"] : []),
+    ...(canViewSuggestions ? ["Sugestões da IA"] : []),
+  ];
+  const prioritiesPending = prioritySources.some(sectionPending);
+  const prioritiesUnavailable = prioritySources.some(section => unavailableSections.includes(section));
+  const agendaPending = showCrm && sectionPending("Agenda");
+  const activityPending = (showInbox && sectionPending("Conversas")) ||
+    (showCrm && ["Clientes", "Agenda", "Retornos"].some(sectionPending));
   const datedMeetings = appointments.flatMap(appointment => {
     const start = toDate(appointment.startAt);
     if (!start || ["draft", "completed", "canceled", "cancelled", "no_show"].includes(appointment.status || "")) return [];
@@ -743,9 +770,10 @@ function CommercialOverview() {
     return hasCapability("manage_commercial") || hasCapability("view_metrics");
   }).map(item => {
     const source = item.label === "Em negociação" || item.label === "Minha carteira ativa" ? "Clientes"
-      : item.label === "Retornos de hoje" ? "Retornos" : "Indicadores";
+      : item.label === "Retornos de hoje" ? "Retornos"
+        : item.label === "Conversas ativas" && operations.activeChats == null ? "Conversas" : "Indicadores";
     if (unavailableSections.includes(source)) return { ...item, detailsHref: undefined, value: "—", detail: "Atualização indisponível" };
-    if (source === "Indicadores" && !hasMetrics) return { ...item, detailsHref: undefined, value: "—", detail: "Buscando dados" };
+    if (sectionPending(source) || (source === "Indicadores" && !hasMetrics)) return { ...item, detailsHref: undefined, value: "—", detail: "Buscando dados" };
     return item.detailsHref ? { ...item, detailsHref: visit(item.detailsHref) } : item;
   });
 
@@ -758,19 +786,6 @@ function CommercialOverview() {
   const manageAssistant = showAi && hasCapability("manage_ai");
   const showOperationsDetail = canViewTeam && (teamPerformance.length > 0 || showMarketing || manageAssistant || canConfigure);
 
-  if (loading) {
-    return (
-      <div className="space-y-4" data-v4-clean>
-        <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Carregando sua rotina comercial…</p>
-        <div className="h-14 max-w-80 animate-pulse rounded-lg bg-[var(--cliente-surface-muted)] motion-reduce:animate-none" />
-        <div className="grid gap-4 xl:grid-cols-[1.55fr_1fr]">
-          <div className="h-64 animate-pulse rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] motion-reduce:animate-none" />
-          {showCrm && <div className="h-64 animate-pulse rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] motion-reduce:animate-none" />}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className={styles.home}>
       <HomeToday
@@ -781,23 +796,26 @@ function CommercialOverview() {
         lastUpdated={lastUpdated === null ? null : formatClock(lastUpdated)}
         refreshing={refreshing}
         unavailableSections={unavailableSections}
-        onRefresh={() => void loadOverview({ silent: true })}
+        onRefresh={() => void loadOverview()}
         inboxHref={showInbox ? visit("/cliente/painel/inbox") : undefined}
         clientsHref={showCrm ? visit("/cliente/painel/crm") : undefined}
         agendaHref={showCrm ? visit("/cliente/painel/agenda") : undefined}
         createActivityHref={showCrm && canEditLeads ? commercialHref("agenda", { tenantId, create: "appointment" }) : undefined}
         priorities={visiblePriorities}
+        prioritiesPending={prioritiesPending}
+        prioritiesUnavailable={prioritiesUnavailable}
+        agendaPending={agendaPending}
         meetings={meetings}
         scheduledToday={scheduledToday}
         metrics={visibleStats}
         setup={showSetup ? { href: visit("/cliente/painel/onboarding"), resumed: setupInProgress } : undefined}
       />
-      {canAskAltum && (
+      {canAskCyprian && (
         <Link href={visit("/cliente/painel/perguntar-cyprian")} className="inline-flex min-h-11 items-center gap-2 self-start justify-self-start rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 text-sm font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]">
           <Sparkles size={16} aria-hidden="true" className="text-[var(--cliente-ai)]" /> Perguntar à Cyprian
         </Link>
       )}
-      {activeWorkTab || showOperationsDetail ? <details className="group min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 sm:px-4">
+      {!activityPending && (activeWorkTab || showOperationsDetail) ? <details className="group min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 sm:px-4">
         <summary className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-1 text-sm font-semibold text-[var(--cliente-text)]">
           <ChevronDown className="shrink-0 group-open:rotate-180" size={15} aria-hidden="true" />
           Atividade recente e detalhes da operação
@@ -937,11 +955,7 @@ function CommercialOverview() {
                   {pendingTasks.slice(0, 4).map((task) => (
                     <Link
                       key={`task-${task.id}`}
-                      href={
-                        task.leadId
-                          ? `/cliente/painel/crm?leadId=${encodeURIComponent(task.leadId)}`
-                          : "/cliente/painel/follow-ups"
-                      }
+                      href={commercialHref("agenda", { tenantId, leadId: task.leadId, taskId: task.id, view: "returns" })}
                       className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
