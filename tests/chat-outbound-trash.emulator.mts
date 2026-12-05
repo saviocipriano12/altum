@@ -7,10 +7,11 @@ Object.assign(process.env, {
   FIREBASE_STORAGE_EMULATOR_HOST: "127.0.0.1:9199", FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
 });
-const { adminDb, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
+const { adminAuth, adminDb, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
 const { queueTenantChatText, queueTenantChatTemplate, queueTenantChatMediaBuffer, processChatOutboundJobs, reprocessTenantChatOutboundJob } = await import("../lib/server/chat-outbound.ts");
 const { deleteTenantChat, deleteTenantLead, restoreTenantTrash } = await import("../lib/server/tenant-data-deletion.ts");
 const tenantId = `qa_outbound_trash_${Date.now()}`, channelId = `${tenantId}_channel`;
+const operatorId = `${tenantId}_operator`;
 const originalFetch = globalThis.fetch;
 let calls = 0;
 let duringProvider: (() => Promise<void>) | null = null;
@@ -25,12 +26,18 @@ globalThis.fetch = async (url, options) => {
   await duringProvider?.();
   return Response.json({ messages: [{ id: `wamid.qa-trash-${calls}` }] });
 };
-await adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", provider: "meta_whatsapp", status: "active", phoneNumberId: "qa-trash-number", accessToken: "qa-only" });
+await Promise.all([
+  adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", provider: "meta_whatsapp", status: "active", phoneNumberId: "qa-trash-number", accessToken: "qa-only" }),
+  adminDb.collection("tenants").doc(tenantId).set({ name: "Empresa fictícia", status: "active", billingStatus: "active" }),
+  adminDb.collection("users").doc(operatorId).set({ name: "Atendente QA", status: "active", role: "client_admin" }),
+  adminDb.collection("tenant_users").doc(`${tenantId}_${operatorId}`).set({ tenantId, userId: operatorId, status: "active", role: "client_admin" }),
+  adminAuth.createUser({ uid: operatorId, displayName: "Atendente QA" }),
+]);
 after(async () => {
   globalThis.fetch = originalFetch;
   assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
   assert.ok(tenantId.startsWith("qa_outbound_trash_"));
-  for (const collection of ["leads", "chats", "messages", "chat_outbound_jobs", "chat_outbound_locks", "chat_state", "crm_observation_jobs", "tenant_channels", "tenant_trash", "deletion_audits", "audit_logs"]) {
+  for (const collection of ["leads", "chats", "messages", "chat_outbound_jobs", "chat_outbound_locks", "chat_state", "crm_observation_jobs", "tenant_channels", "tenant_trash", "deletion_audits", "audit_logs", "tenant_users"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     for (const row of rows.docs) await adminDb.recursiveDelete(row.ref);
   }
@@ -38,13 +45,15 @@ after(async () => {
   const prefix = `chat-media/${tenantId}/`;
   const [files] = await bucket.getFiles({ prefix });
   for (const file of files) { assert.ok(file.name.startsWith(prefix)); await file.delete({ ignoreNotFound: true }); }
+  await Promise.all([adminAuth.deleteUser(operatorId), adminDb.collection("users").doc(operatorId).delete(),
+    adminDb.collection("tenants").doc(tenantId).delete()]);
   await adminDb.terminate();
 });
 async function fixture(name: string, kind: "text" | "template" | "media" = "text") {
   const leadId = `${tenantId}_${name}_lead`, chatId = `${tenantId}_${name}_chat`;
   await adminDb.collection("leads").doc(leadId).set({ tenantId, nome: "Cliente ficticio" });
   await adminDb.collection("chats").doc(chatId).set({ tenantId, leadId, channelId, channel: "whatsapp", contactPhone: "5511000000087", lastClientMessageAt: new Date() });
-  const input = { tenantId, chatId, actor: { id: "qa-human", name: "Atendente QA" }, clientRequestId: `trash-${name}-0001`, text: "Mensagem ficticia" };
+  const input = { tenantId, chatId, actor: { id: operatorId, name: "Atendente QA" }, clientRequestId: `trash-${name}-0001`, text: "Mensagem ficticia" };
   const queued = kind === "template" ? await queueTenantChatTemplate({ ...input, templateName: "qa_follow_up", bodyParams: ["Cliente QA"] })
     : kind === "media" ? await queueTenantChatMediaBuffer({ ...input, mediaType: "document", filename: "fixture.txt", contentType: "text/plain", buffer: Buffer.from("QA deleted delivery") })
     : await queueTenantChatText(input);
