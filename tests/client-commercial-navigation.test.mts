@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref } from "../lib/client-commercial-navigation.ts";
+import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, crmChannelFilter, crmLeadSelection } from "../lib/client-commercial-navigation.ts";
 import { upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
+import { GET as legacyPipeline } from "../app/cliente/painel/pipeline/route.ts";
 
 test("the agenda return restores its selected calendar date and ignores invalid preferences", () => {
   const leadId = "lead-a";
@@ -25,6 +26,32 @@ function normalizedHref(href: string) {
   url.searchParams.sort();
   return url.pathname + url.search + url.hash;
 }
+
+test("the legacy pipeline bookmark keeps repeated filters and validates the selected customer", () => {
+  const response = legacyPipeline(new Request(
+    "https://cyprian.invalid/cliente/painel/pipeline?tenantId=workspace-1&filter=active&filter=pending&view=list&leadId=lead-1&leadId=lead-1",
+  ));
+  assert.equal(response.status, 307);
+  const location = new URL(response.headers.get("location")!, "https://cyprian.invalid");
+  assert.equal(location.pathname, "/cliente/painel/crm");
+  assert.deepEqual(location.searchParams.getAll("view"), ["pipeline"]);
+  assert.deepEqual(location.searchParams.getAll("filter"), ["active", "pending"]);
+  assert.equal(location.searchParams.get("tenantId"), tenantId);
+  assert.deepEqual(crmLeadSelection(location.searchParams), { id: leadId, invalid: false });
+  location.searchParams.append("leadId", "other-customer");
+  assert.deepEqual(crmLeadSelection(location.searchParams), { id: null, invalid: true });
+  assert.deepEqual(crmLeadSelection(new URLSearchParams({ leadId: "invalid/customer" })), { id: null, invalid: true });
+  assert.deepEqual(crmLeadSelection(new URLSearchParams()), { id: null, invalid: false });
+});
+
+test("the CRM restores a valid channel on return to the same customer and company", () => {
+  const origin = commercialHref("crm", { tenantId, leadId, view: "pipeline", crmChannel: "META_ADS" });
+  const agenda = query(commercialHref("agenda", { tenantId, leadId, returnTo: origin }));
+  assert.equal(query(commercialReturn(agenda, tenantId, leadId)!.href).get("channel"), "meta_ads");
+  assert.equal(commercialReturn(agenda, "other-tenant", leadId), null);
+  assert.equal(crmChannelFilter(" ".repeat(70)), "all");
+  assert.equal(crmChannelFilter("a\nb"), "all");
+});
 
 test("a return can be scheduled directly and points to the exact conversation and message", () => {
   const original = new URLSearchParams({ tenantId, chatId: "second-chat", messageId: "message-4", queue: "assigned" });

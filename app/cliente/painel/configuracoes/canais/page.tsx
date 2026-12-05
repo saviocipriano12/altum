@@ -19,7 +19,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
 import { inboxChannelReturnHref, takeInboxChannelProviderReturn } from "@/lib/inbox-channel-setup";
 import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn, restoreChannelProviderReturn, type ChannelAuthorizationProvider } from "@/lib/channel-provider-return";
-import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ChannelDirectory } from "./channel-directory-view";
@@ -408,9 +408,8 @@ const WHATSAPP_PROVIDER_OPTIONS = [
   },
 ] as const;
 
-function buildConnectorPlaybook(definition: ConnectorDefinition, channel: ChannelItem | null) {
+function buildConnectorPlaybook(definition: ConnectorDefinition, channel: ChannelItem | null, crmHref: string) {
   const inboxHref = `/cliente/painel/inbox?channel=${encodeURIComponent(definition.type)}`;
-  const crmHref = `/cliente/painel/crm?channel=${encodeURIComponent(definition.type)}`;
 
   if (definition.type === "instagram" || definition.type === "messenger") {
     return {
@@ -846,6 +845,7 @@ function TenantChannels() {
     lastActivityAt: selectedChannel?.lastActivityAt || null,
   }), [selectedChannel?.chatCount, selectedChannel?.lastActivityAt, selectedChannel?.openChatCount]);
   const isAdsConnector = selectedDefinition.type === "meta_ads" || selectedDefinition.type === "google_ads";
+  const crmLeadsHref = commercialHref("crm", { tenantId: tenant?.tenantId, crmChannel: selectedDefinition.type });
   const selectedStatus = selectedChannel?.status || "draft";
   const selectedReadinessRows = useMemo(
     () =>
@@ -858,8 +858,8 @@ function TenantChannels() {
     [selectedDefinition, selectedChannel, selectedOperations, selectedStatus]
   );
   const selectedPlaybook = useMemo(
-    () => buildConnectorPlaybook(selectedDefinition, selectedChannel),
-    [selectedDefinition, selectedChannel]
+    () => buildConnectorPlaybook(selectedDefinition, selectedChannel, crmLeadsHref),
+    [selectedDefinition, selectedChannel, crmLeadsHref]
   );
 
   async function syncCampaignConnector() {
@@ -1946,7 +1946,7 @@ function TenantChannels() {
                   </button>
                 ) : null}
                 <Link
-                  href={selectedDefinition.type === "meta_ads" || selectedDefinition.type === "google_ads" ? "/cliente/painel/crm" : `/cliente/painel/inbox?channel=${encodeURIComponent(selectedDefinition.type)}`}
+                  href={isAdsConnector ? crmLeadsHref : `/cliente/painel/inbox?channel=${encodeURIComponent(selectedDefinition.type)}`}
                   className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08]"
                 >
                   {isAdsConnector ? "Abrir leads no CRM" : "Abrir Conversas"}

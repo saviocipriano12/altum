@@ -13,6 +13,7 @@ import {
   Video,
 } from "lucide-react";
 import { ClientContactAvatar } from "@/app/cliente/painel/components/ui";
+import { crmLeadSelection } from "@/lib/client-commercial-navigation";
 
 export type CrmTone = "neutral" | "blue" | "green" | "purple" | "orange" | "red";
 
@@ -135,20 +136,24 @@ export function CrmHero({
 export function CrmTabs({ active, viewsOnly = false }: { active: CrmRouteLabel; viewsOnly?: boolean }) {
   const searchParams = useSearchParams();
   const isCrmPage = usePathname() === "/cliente/painel/crm";
+  const { id: leadId } = crmLeadSelection(searchParams);
+  const tenantId = searchParams.get("tenantId");
+  const returnTo = leadId && leadId === searchParams.get("returnLeadId") ? searchParams.get("returnTo") : null;
 
   return (
     <nav aria-label="Clientes e oportunidades" className="-mx-1 flex gap-2 overflow-x-auto px-1 [scrollbar-width:none]">
       {(viewsOnly ? customerViews : visibleCrmRoutes).map((item) => {
         const isCrmView = item.label === "Funil" || item.label === "Lista";
         const query = new URLSearchParams(isCrmView && isCrmPage ? searchParams.toString() : "");
-        for (const key of ["leadId", "tenantId"]) {
-          const value = searchParams.get(key);
-          if (value) query.set(key, value);
-        }
-        if (query.get("leadId") && query.get("leadId") === searchParams.get("returnLeadId")) {
-          query.set("returnLeadId", query.get("leadId")!);
-          const returnTo = searchParams.get("returnTo");
-          if (returnTo) query.set("returnTo", returnTo);
+        if (tenantId) query.set("tenantId", tenantId);
+        if (leadId) query.set("leadId", leadId);
+        else query.delete("leadId");
+        if (leadId && returnTo) {
+          query.set("returnLeadId", leadId);
+          query.set("returnTo", returnTo);
+        } else {
+          query.delete("returnLeadId");
+          query.delete("returnTo");
         }
         if (item.label === "Funil") query.set("view", "pipeline");
         if (item.label === "Lista") query.set("view", "list");

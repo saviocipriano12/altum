@@ -15,7 +15,7 @@ const BASE = "https://cyprian.invalid";
 const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
-  crm: [...COMMON, "view"],
+  crm: [...COMMON, "view", "channel"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab", "recordId", "proposalStatus", "financeStatus"],
   followUps: [...COMMON],
@@ -32,6 +32,19 @@ const RETURN_LABELS: Record<CommercialPage, string> = {
 export function commercialRecordId(value: unknown): string | null {
   return typeof value === "string" && value.length <= 180 && value.trim() === value && !!value
     && !/[/\\\u0000-\u001f\u007f]/u.test(value) && value !== "." && value !== ".." ? value : null;
+}
+
+export function crmLeadSelection(params: Pick<URLSearchParams, "getAll">) {
+  const ids = params.getAll("leadId");
+  const id = commercialRecordId(ids[0]);
+  const invalid = ids.length > 0 && (!id || ids.some(value => value !== id));
+  return { id: invalid ? null : id, invalid };
+}
+
+export function crmChannelFilter(value: string | null | undefined) {
+  const channel = value?.trim().toLowerCase();
+  return channel && channel !== "all" && channel.length <= 60 && !/[\u0000-\u001f\u007f]/u.test(channel)
+    ? channel : "all";
 }
 
 function appendQuery(path: string, query: URLSearchParams) {
@@ -94,6 +107,11 @@ function readReturn(raw: string | null | undefined, tenantId?: string, includeIn
     const search = new URLSearchParams();
     for (const param of PARAMS[page]) {
       const value = url.searchParams.get(param);
+      if (page === "crm" && param === "channel") {
+        const channel = crmChannelFilter(value);
+        if (channel !== "all") search.set("channel", channel);
+        continue;
+      }
       if (page === "agenda" && param === "calendar" && !agendaCalendarMode(value)) continue;
       if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (page === "proposals" && param === "tab" && value !== "finance") continue;
@@ -142,6 +160,7 @@ export function commercialHref(page: CommercialPage, input: {
   appointmentId?: string | null;
   taskId?: string | null;
   view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue";
+  crmChannel?: string | null;
   calendar?: AgendaCalendarMode;
   date?: string;
   salesTab?: CommercialSalesTab;
@@ -165,6 +184,10 @@ export function commercialHref(page: CommercialPage, input: {
     if (date && parseAgendaDate(date)) search.set("date", date);
   }
   if (view && PARAMS[page].includes("view")) search.set("view", view);
+  if (page === "crm") {
+    const channel = crmChannelFilter(input.crmChannel);
+    if (channel !== "all") search.set("channel", channel);
+  }
   if (page === "agenda" && !recordId && (create === "appointment" || (leadId && create === "return"))) search.set("create", create);
   if (page === "proposals") {
     if (leadId && create === "proposal") {

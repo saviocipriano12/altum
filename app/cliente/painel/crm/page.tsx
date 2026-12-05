@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { commercialHref, commercialReturn } from "@/lib/client-commercial-navigation";
+import { commercialHref, commercialReturn, crmChannelFilter, crmLeadSelection } from "@/lib/client-commercial-navigation";
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
 import { OpportunityConversationFields } from "./opportunity-conversation-fields";
 import { CrmAppointmentCard } from "./crm-appointment-card";
@@ -523,7 +523,9 @@ function formatChannel(value: string) {
     messenger: "Messenger",
     facebook: "Facebook",
     meta: "Meta",
+    meta_ads: "Meta Ads",
     google: "Google",
+    google_ads: "Google Ads",
     site_chat: "Chat do site",
     site_form: "Formulario",
     nao_registrado: "Sem origem",
@@ -689,8 +691,9 @@ function getLeadDocumentBody(document: LeadDocument) {
 export default function ClienteCrmPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const leadFromQuery = searchParams.get("leadId");
+  const { id: leadFromQuery, invalid: invalidLeadBookmark } = crmLeadSelection(searchParams);
   const viewFromQuery = searchParams.get("view");
+  const channelFilter = crmChannelFilter(searchParams.get("channel"));
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const phoneViewport = useSyncExternalStore(observePhoneViewport, isPhoneViewport, defaultServerPhoneViewport);
   const phoneViewKey = tenant?.tenantId && tenant.userId ? `cyprian:crm-view:${tenant.tenantId}:${tenant.userId}` : "";
@@ -718,7 +721,7 @@ export default function ClienteCrmPage() {
   ) {
     const origin = commercialReturn(searchParams, tenant?.tenantId, leadId);
     if (page === "inbox" && !options.chatId && origin?.page === "inbox") return origin.href;
-    const returnTo = origin?.href || commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view });
+    const returnTo = origin?.href || commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view, crmChannel: channelFilter });
     return commercialHref(page, { tenantId: tenant?.tenantId, leadId, returnTo, ...options });
   }
   const canManagePipeline = hasCapability("manage_pipeline");
@@ -735,6 +738,8 @@ export default function ClienteCrmPage() {
   const [metricsSummary, setMetricsSummary] = useState<MetricsSummaryPayload>({});
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(leadFromQuery);
   const [detailRecord, setDetail] = useState<(LeadDetailPayload & { requestScope: string }) | null>(null);
+  const unavailableLeadIds = useRef(new Set<string>());
+  const [unavailableBookmark, setUnavailableBookmark] = useState<string | null>(null);
   const [stageEditorTenant, setStageEditorTenant] = useState<string | null>(null);
   const [pipelineCoverage, setPipelineCoverage] = useState<{
     tenantId: string;
@@ -749,7 +754,6 @@ export default function ClienteCrmPage() {
   const [stageFilter, setStageFilter] = useState("all");
   const [heatFilter, setHeatFilter] = useState("all");
   const [ownerFilter, setOwnerFilter] = useState("all");
-  const [channelFilter, setChannelFilter] = useState("all");
   const [focusFilter, setFocusFilter] = useState<FocusFilter>("all");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -778,8 +782,9 @@ export default function ClienteCrmPage() {
   const [profileSection, setProfileSection] = useState<ProfileSection>("summary");
   const profileTrigger = useRef<HTMLButtonElement | null>(null);
   const [isDesktopCrmViewport, setIsDesktopCrmViewport] = useState(false);
-  const showDesktopDetails = showLeadProfile && isDesktopCrmViewport;
-  const showLeadDrawer = showLeadProfile && !isDesktopCrmViewport;
+  const showCurrentProfile = showLeadProfile && !invalidLeadBookmark && (!leadFromQuery || leadFromQuery === selectedLeadId);
+  const showDesktopDetails = showCurrentProfile && isDesktopCrmViewport;
+  const showLeadDrawer = showCurrentProfile && !isDesktopCrmViewport;
   const boardRef = useRef<HTMLDivElement>(null);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -792,7 +797,7 @@ export default function ClienteCrmPage() {
   const [nextStage, setNextStage] = useState("captado");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
-  const profileNeedsDetail = showLeadProfile || editing || (isDesktopCrmViewport && view === "analytics");
+  const profileNeedsDetail = showCurrentProfile || editing || (isDesktopCrmViewport && view === "analytics");
   const [reviewingQualification, setReviewingQualification] = useState(false);
   const [creatingLead, setCreatingLead] = useState(false);
   const [leadForm, setLeadForm] = useState({ ...EMPTY_LEAD_FORM });
@@ -835,10 +840,11 @@ export default function ClienteCrmPage() {
       if (!leadsRes.ok || leadsPayload.error) throw new Error(leadsPayload.error || "Falha ao carregar CRM.");
       if (!pipelineRes.ok || pipelinePayload.error || !Array.isArray(pipelinePayload.stages)) throw new Error(pipelinePayload.error || "Nao foi possivel carregar as etapas do funil.");
       if (activePipelineTenant.current !== tenant.tenantId) return;
-      const nextLeads = leadsPayload.items || [];
+      const loadedLeads = leadsPayload.items || [];
+      const nextLeads = loadedLeads.filter(lead => !unavailableLeadIds.current.has(lead.id));
       setLeads(nextLeads);
-      setTotalLeadCount(Number(leadsPayload.pagination?.total ?? nextLeads.length));
-      setNextLeadOffset(leadsPayload.pagination?.hasMore ? Number(leadsPayload.pagination.nextOffset || nextLeads.length) : null);
+      setTotalLeadCount(Number(leadsPayload.pagination?.total ?? loadedLeads.length));
+      setNextLeadOffset(leadsPayload.pagination?.hasMore ? Number(leadsPayload.pagination.nextOffset || loadedLeads.length) : null);
       setStages(pipelinePayload.stages);
       const columns = pipelinePayload.columns;
       setPipelineCoverage(columns ? {
@@ -907,7 +913,9 @@ export default function ClienteCrmPage() {
       const incoming = payload.items || [];
       setLeads((current) => {
         const byId = new Map(current.map((lead) => [lead.id, lead]));
-        incoming.forEach((lead) => byId.set(lead.id, lead));
+        incoming.forEach(lead => {
+          if (!unavailableLeadIds.current.has(lead.id)) byId.set(lead.id, lead);
+        });
         return Array.from(byId.values()).sort(
           (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
         );
@@ -938,31 +946,39 @@ export default function ClienteCrmPage() {
       if (!isCurrent()) return;
       setDetailSync(current => ({ scope, checkedAt: current?.scope === scope ? current.checkedAt : 0, failed: true }));
       setDetailLoading(false);
-      if (!silent) setError("A ficha demorou para responder. Tentaremos atualizar novamente.");
       detailRequests.current.cancelScope(scope);
     }, 15_000);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${leadId}`, { signal: ticket.controller.signal });
-      const payload = (await res.json()) as LeadDetailPayload;
+      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/leads/${encodeURIComponent(leadId)}`, {
+        signal: ticket.controller.signal, cache: "no-store",
+      });
       if (!isCurrent()) return;
-      if (res.status === 403 || res.status === 404) {
-        setError(payload.error || "Este cliente não está mais disponível para você.");
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        unavailableLeadIds.current.add(leadId);
+        setUnavailableBookmark(leadId);
         setDetail(null);
         setLeads(current => current.filter(lead => lead.id !== leadId));
         setSelectedLeadId(null);
+        setShowLeadProfile(false);
         setEditing(false);
-        throw new Error(payload.error || "Este cliente não está mais disponível para você.");
+        setReviewingQualification(false);
+        return;
       }
+      const payload = (await res.json()) as LeadDetailPayload & { tenantId?: string };
+      if (!isCurrent()) return;
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao carregar ficha.");
-      if (payload.lead?.id !== leadId) throw new Error("Não foi possível conferir o cliente desta ficha.");
+      if (payload.lead?.id !== leadId || (payload.tenantId && payload.tenantId !== tenant.tenantId)) {
+        throw new Error("Não foi possível conferir o cliente desta ficha.");
+      }
       if (silent && pauseDetailRefresh.current) return;
+      unavailableLeadIds.current.delete(leadId);
+      setUnavailableBookmark(current => current === leadId ? null : current);
       setDetail({ ...payload, requestScope: scope });
       setLeads(current => current.map(lead => lead.id === leadId ? { ...lead, ...payload.lead } : lead));
       setDetailSync({ scope, checkedAt: Date.now(), failed: false });
-    } catch (err) {
+    } catch {
       if (!isCurrent()) return;
       setDetailSync(current => ({ scope, checkedAt: current?.scope === scope ? current.checkedAt : 0, failed: true }));
-      if (!silent) setError(err instanceof Error ? err.message : "Falha ao carregar ficha.");
     } finally {
       window.clearTimeout(timeout);
       if (isCurrent()) setDetailLoading(false);
@@ -1106,10 +1122,11 @@ export default function ClienteCrmPage() {
   }, [leads]);
 
   const availableChannels = useMemo(() => {
-    return Array.from(new Set(leads.map(leadChannel)))
-      .filter(Boolean)
+    const channels = new Set(leads.map(leadChannel));
+    if (channelFilter !== "all") channels.add(channelFilter);
+    return Array.from(channels)
       .sort((a, b) => formatChannel(a).localeCompare(formatChannel(b), "pt-BR"));
-  }, [leads]);
+  }, [channelFilter, leads]);
 
   const performanceByOwner = useMemo(() => {
     return new Map(
@@ -1244,9 +1261,14 @@ export default function ClienteCrmPage() {
 
   function replaceLeadQuery(leadId: string | null) {
     const url = new URL(window.location.href);
-    if (url.searchParams.get("leadId") === leadId) return;
+    const selection = crmLeadSelection(url.searchParams);
+    if (!selection.invalid && selection.id === leadId) return;
     if (leadId) url.searchParams.set("leadId", leadId);
     else url.searchParams.delete("leadId");
+    if (!leadId || url.searchParams.get("returnLeadId") !== leadId) {
+      url.searchParams.delete("returnLeadId");
+      url.searchParams.delete("returnTo");
+    }
     window.history.replaceState(null, "", url);
   }
 
@@ -1271,6 +1293,15 @@ export default function ClienteCrmPage() {
     setOwnerFilter("all");
     setChannelFilter("all");
     setFocusFilter("all");
+  }
+
+  function setChannelFilter(value: string) {
+    const channel = crmChannelFilter(value);
+    if (channel === channelFilter) return;
+    const url = new URL(window.location.href);
+    if (channel === "all") url.searchParams.delete("channel");
+    else url.searchParams.set("channel", channel);
+    window.history.pushState(null, "", url);
   }
 
   useEffect(() => {
@@ -1605,7 +1636,7 @@ export default function ClienteCrmPage() {
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
     agendaHref={commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, view: "returns", calendar: "list",
-      returnTo: commercialHref("crm", { tenantId: tenant.tenantId, leadId: selectedLead.id, view }) })}
+      returnTo: commercialHref("crm", { tenantId: tenant.tenantId, leadId: selectedLead.id, view, crmChannel: channelFilter }) })}
     conversationHref={leadDestination("inbox", selectedLead.id)} onRefresh={() => void loadDetail(selectedLead.id)} /> : null;
   const stageControl = <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">
     <CrmSelect aria-label="Etapa da oportunidade" value={nextStage} onChange={event => setNextStage(event.target.value)} disabled={!canMoveStage || savingStage}>
@@ -1807,6 +1838,14 @@ export default function ClienteCrmPage() {
   const profileSubtitle = selectedLead?.empresa || selectedLead?.opportunityTitle;
   const canReturnToOrigin = commercialBack && (commercialBack.page !== "inbox" || hasModule("inbox"));
   const profileBack = canReturnToOrigin && selectedLeadId === leadFromQuery ? commercialBack : null;
+  const bookmarkNeedsRecovery = invalidLeadBookmark || (Boolean(leadFromQuery) && leadFromQuery === unavailableBookmark && !showLeadProfile);
+  const retryLeadDetails = () => { void loadDetail(selectedLeadId); };
+  const noProfileContent = selectedLeadId && detailSync?.scope === detailScope && detailSync.failed ? (
+    <div role="status" className={styles.profileFeedback}>
+      <span>Não foi possível carregar a ficha.</span>
+      <CrmButton type="button" disabled={detailLoading} onClick={retryLeadDetails}>Tentar novamente</CrmButton>
+    </div>
+  ) : <CrmEmpty title={showLeadProfile && selectedLeadId ? "Carregando ficha…" : "Selecione um cliente"} />;
   const profileSummary = selectedLead || profileBack ? (
     <div className={styles.profileOverview}>
       {profileBack && <CrmLinkButton href={profileBack.href}>{profileBack.label}</CrmLinkButton>}
@@ -1828,7 +1867,7 @@ export default function ClienteCrmPage() {
       {detailSync?.scope === detailScope && detailSync.failed ? (
         <div role="status" className={styles.profileFeedback}>
           <span>Não foi possível atualizar a ficha.</span>
-          <CrmButton type="button" onClick={() => { setError(null); void loadDetail(selectedLead.id); }}>Tentar novamente</CrmButton>
+          <CrmButton type="button" disabled={detailLoading} onClick={retryLeadDetails}>Tentar novamente</CrmButton>
         </div>
       ) : detailLoading && !detail ? <p role="status" className={styles.profileMuted}>Carregando ficha…</p> : null}
       {showLeadDrawer && error ? <p role="alert" className={styles.profileFeedback}>{error}</p> : null}
@@ -2332,6 +2371,19 @@ export default function ClienteCrmPage() {
       {commercialBack && canReturnToOrigin && (!showLeadProfile || !profileBack) ? (
         <CrmLinkButton href={commercialBack.href}>{commercialBack.label}</CrmLinkButton>
       ) : null}
+      {bookmarkNeedsRecovery ? (
+        <CrmNotice tone="neutral">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <p>{invalidLeadBookmark
+              ? "O endereço não aponta para uma ficha válida."
+              : "A ficha deste cliente não está disponível nesta empresa."}</p>
+            <CrmButton type="button" tone="subtle" onClick={() => {
+              replaceLeadQuery(null);
+              document.getElementById("crm-customer-search")?.focus();
+            }}>Buscar outro cliente</CrmButton>
+          </div>
+        </CrmNotice>
+      ) : null}
 
       {view === "pipeline" && tenant?.tenantId && canManagePipeline && stageEditorTenant === tenant.tenantId ? (
         <CrmStageEditor
@@ -2382,11 +2434,19 @@ export default function ClienteCrmPage() {
                   {loading && !leads.length ? "Carregando a carteira…" : `${filteredLeads.length} ${filteredLeads.length === 1 ? "resultado" : "resultados"}`}
                   {nextLeadOffset !== null ? ` · ${leads.length} de ${totalLeadCount} registros carregados` : ""}
                 </p>
-                {hasActiveFilters ? <CrmButton type="button" tone="subtle" onClick={clearFilters}>Limpar filtros</CrmButton> : null}
+                {channelFilter !== "all" ? (
+                  <CrmButton type="button" className={styles.filterActive}
+                    aria-label={`Remover filtro de origem ${formatChannel(channelFilter)}`} onClick={() => setChannelFilter("all")}>
+                    {formatChannel(channelFilter)} <X size={13} aria-hidden="true" />
+                  </CrmButton>
+                ) : null}
+                {hasActiveFilters && (channelFilter === "all" || filterCount > 1 || search.trim()) ? (
+                  <CrmButton type="button" tone="subtle" onClick={clearFilters}>Limpar filtros</CrmButton>
+                ) : null}
               </div>
               <div className={styles.searchField}>
                 <Search size={16} aria-hidden="true" />
-                <CrmInput value={search} onChange={event => setSearch(event.target.value)} aria-label="Buscar clientes" placeholder="Buscar cliente" />
+                <CrmInput id="crm-customer-search" value={search} onChange={event => setSearch(event.target.value)} aria-label="Buscar clientes" placeholder="Buscar cliente" />
               </div>
               <CrmButton type="button" aria-expanded={filtersOpen} aria-controls="crm-more-filters" className={filterCount ? styles.filterActive : undefined} onClick={() => setFiltersOpen(open => !open)}>
                 <SlidersHorizontal size={15} aria-hidden="true" /> Filtros{filterCount ? ` (${filterCount})` : ""}
@@ -2725,7 +2785,7 @@ export default function ClienteCrmPage() {
               {selectedLead ? profileTabs : null}
             </header>
             <div className={styles.desktopProfileScroll}>
-              {profileContent || <CrmEmpty title={detailLoading ? "Carregando ficha" : "Selecione um cliente"} />}
+              {profileContent || noProfileContent}
             </div>
           </CrmPanel>
         </aside> : null}
@@ -2952,7 +3012,7 @@ export default function ClienteCrmPage() {
         tabs={selectedLead ? profileTabs : undefined}
         scrollKey={detailScope + ":" + profileSection}
       >
-        {showLeadDrawer ? profileContent || <CrmEmpty title={detailLoading ? "Carregando ficha" : "Cliente indisponível"} /> : null}
+        {showLeadDrawer ? profileContent || noProfileContent : null}
       </CustomerProfileDrawer>
       </CrmWorkspace>
     </>
