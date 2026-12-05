@@ -1,15 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useContext, useId, useRef, useState } from "react";
+import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
-import { CLIENT_SUPPORT_PATH } from "@/lib/client-support";
+import { CLIENT_SUPPORT_EMAIL, CLIENT_SUPPORT_PATH, CLIENT_SUPPORT_PHONE, clientSupportContactLinks } from "@/lib/client-support";
 import { ArrowLeft, ArrowRight, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, Sparkles, X } from "lucide-react";
 import styles from "./cliente-help.module.css";
 
 const supportMessage = "Olá, preciso de ajuda com a plataforma Cyprian.";
-const supportPhone = "+55 31 97254-5430";
-const SUPPORT_EMAIL = "suporte.altum@gmail.com";
 type HelpWorkspace = {
   tenantId: string; pathname: string; companyChannels: boolean; personalWhatsApp: boolean; billing: boolean;
 };
@@ -30,8 +28,8 @@ function HelpShortcut({ href, children }: { href: string | null; children: strin
   </Link>;
 }
 
-export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidance }: {
-  compact?: boolean; label?: string; subject?: string; guidance?: string;
+export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidance, handoff }: {
+  compact?: boolean; label?: string; subject?: string; guidance?: string; handoff?: ReactNode;
 }) {
   const workspace = useContext(ClienteHelpWorkspace);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -41,6 +39,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
   const copySequence = useRef(0);
   const titleId = useId();
   const [open, setOpen] = useState(false);
+  const [openedHandoff, setOpenedHandoff] = useState<ReactNode>(null);
   const [supportOrigin, setSupportOrigin] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const path = workspace?.pathname || "";
@@ -49,8 +48,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
     : path.endsWith("/faturamento") || path.endsWith("/assinatura") ? "Plano e faturamento"
     : path.endsWith("/conta") ? "Minha conta" : "");
   const message = topic ? `${supportMessage}\n${topic}.` : supportMessage;
-  const whatsappUrl = `https://wa.me/${supportPhone.replace(/\D/g, "")}?text=${encodeURIComponent(message)}`;
-  const emailUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(topic || "Ajuda com a Cyprian")}&body=${encodeURIComponent(message)}`;
+  const { whatsappUrl, emailUrl } = clientSupportContactLinks(topic || "Ajuda com a Cyprian", message);
   const accountHref = helpDestination(workspace, "/cliente/painel/conta", "secao=acesso");
   const assistantHref = workspace?.pathname === CLIENT_SUPPORT_PATH ? null : helpDestination(
     workspace, CLIENT_SUPPORT_PATH, supportOrigin ? new URLSearchParams({ voltar: supportOrigin }).toString() : undefined,
@@ -91,6 +89,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
           if (dialog.current?.open) return;
           setCopyStatus("");
           setSupportOrigin(window.location.pathname + window.location.search);
+          setOpenedHandoff(handoff ?? null);
           dialog.current?.showModal();
           setOpen(true);
         }}
@@ -105,6 +104,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
         onClose={() => {
           copySequence.current += 1;
           setOpen(false);
+          setOpenedHandoff(null);
           launcher.current?.focus({ preventScroll: true });
         }}
         className={styles.dialog}
@@ -122,7 +122,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
             <Sparkles size={18} aria-hidden="true" /> Conversar com o assistente de suporte
             <ArrowRight size={16} className="ml-auto shrink-0" aria-hidden="true" />
           </Link>}
-          <section className={styles.contacts} aria-labelledby={`${titleId}-support`}>
+          {openedHandoff ?? <section className={styles.contacts} aria-labelledby={`${titleId}-support`}>
             <h3 id={`${titleId}-support`}>Falar com suporte</h3>
             {topic && <p className={styles.topic}>{topic}</p>}
             {guidance ? <p>{guidance}</p> : null}
@@ -131,20 +131,20 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
             </a>
             <p>Envie a mensagem no WhatsApp para iniciar o atendimento.</p>
             <div className={styles.contact}>
-              <span ref={phone}>{supportPhone}</span><button type="button" onClick={() => void copy(supportPhone, "Número", phone.current)} aria-label="Copiar número do suporte">
+              <span ref={phone}>{CLIENT_SUPPORT_PHONE}</span><button type="button" onClick={() => void copy(CLIENT_SUPPORT_PHONE, "Número", phone.current)} aria-label="Copiar número do suporte">
                 <Copy size={16} aria-hidden="true" /> Copiar
               </button>
             </div>
             <div className={styles.contact}>
               <a ref={email} href={emailUrl}>
-                <Mail size={16} aria-hidden="true" /> {SUPPORT_EMAIL}
+                <Mail size={16} aria-hidden="true" /> {CLIENT_SUPPORT_EMAIL}
               </a>
-              <button type="button" onClick={() => void copy(SUPPORT_EMAIL, "E-mail", email.current)} aria-label="Copiar e-mail do suporte">
+              <button type="button" onClick={() => void copy(CLIENT_SUPPORT_EMAIL, "E-mail", email.current)} aria-label="Copiar e-mail do suporte">
                 <Copy size={16} aria-hidden="true" /> Copiar
               </button>
             </div>
             <p role="status" className={copyStatus ? undefined : "sr-only"}>{copyStatus}</p>
-          </section>
+          </section>}
           <section className={styles.guides} aria-labelledby={`${titleId}-guides`}>
             <h3 id={`${titleId}-guides`}>Dúvidas rápidas</h3>
             <details><summary>Onde mudo meus dados de acesso?</summary>

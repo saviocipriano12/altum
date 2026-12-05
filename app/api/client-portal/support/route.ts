@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { PortalAuthError, requirePortalRequestUser, type PortalRequestUser } from "@/app/lib/server/portal-auth";
 import { requestRuntimeModel } from "@/lib/server/agent-os/openclaw-model-gateway";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
+import { readSupportJson } from "@/lib/server/client-support-request";
 import {
   detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, supportChannelRequested, SUPPORT_MESSAGE_LIMIT,
   type SupportReply, type SupportTopic,
@@ -12,32 +13,11 @@ const HEADERS = { "Cache-Control": "private, no-store" };
 const MAX_BODY = 4_096;
 
 async function readQuestion(req: Request) {
-  if (!req.body || Number(req.headers.get("content-length") || 0) > MAX_BODY) return null;
-  const reader = req.body.getReader();
-  const decoder = new TextDecoder();
-  let size = 0;
-  let body = "";
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BODY) {
-        await reader.cancel();
-        return null;
-      }
-      body += decoder.decode(value, { stream: true });
-    }
-    const input: { question?: unknown; previousTopic?: unknown } | null = JSON.parse(body + decoder.decode());
-    const question = typeof input?.question === "string" ? input.question.trim() : "";
-    return question && question.length <= SUPPORT_MESSAGE_LIMIT
-      ? { question, previousTopic: isSupportTopic(input?.previousTopic) ? input.previousTopic : "unknown" as const }
-      : null;
-  } catch {
-    return null;
-  } finally {
-    reader.releaseLock();
-  }
+  const input = await readSupportJson(req, MAX_BODY) as { question?: unknown; previousTopic?: unknown } | null;
+  const question = typeof input?.question === "string" ? input.question.trim() : "";
+  return question && question.length <= SUPPORT_MESSAGE_LIMIT
+    ? { question, previousTopic: isSupportTopic(input?.previousTopic) ? input.previousTopic : "unknown" as const }
+    : null;
 }
 
 const MODEL_INSTRUCTIONS = "Classifique o assunto da mensagem de suporte à plataforma Cyprian. " +

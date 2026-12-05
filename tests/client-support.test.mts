@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, supportChannelRequested } from "../lib/client-support";
+import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, supportChannelRequested } from "../lib/client-support";
 
 test("support only renames an operator after a direct request with one valid display name", () => {
   assert.equal(requestedSupportName("Por favor, mude meu nome para Ana D’Ávila."), "Ana D’Ávila");
@@ -23,4 +23,17 @@ test("the model's issue description has contact links and obvious credentials re
   const clean = redactSupportText("Contato: nome@demo.invalid. senha: Fake123! e código 123456. Veja https://example.invalid/caso");
   assert.doesNotMatch(clean, /nome@|Fake123|123456|example\.invalid/);
   assert.match(clean, /\[dado de acesso\]/);
+});
+
+test("human handoff carries the issue and the assistant's result with access and payment data hidden", () => {
+  const summary = buildSupportHandoffSummary([
+    { role: "user", text: "O canal não conecta. Contato nome@demo.invalid. Cartão 4111 1111 1111 1111." },
+    { role: "assistant", text: "O estado registrado indica uma conexão pendente." },
+  ]);
+  assert.match(summary, /Meu relato: O canal não conecta/);
+  assert.match(summary, /Resposta do assistente: O estado registrado/);
+  assert.doesNotMatch(summary, /nome@|4111/);
+  const contact = clientSupportContactLinks("Suporte Cyprian · CY-123", summary + " ✅");
+  assert.equal(new URL(contact.whatsappUrl).searchParams.get("text"), summary + " ✅");
+  assert.match(decodeURIComponent(contact.emailUrl), /CY-123/);
 });

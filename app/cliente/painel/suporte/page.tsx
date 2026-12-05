@@ -10,10 +10,11 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { PageHeader, PanelCard } from "@/app/cliente/painel/components/ui";
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
+import { SupportHandoff } from "./support-handoff";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
-import { CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -178,13 +179,16 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
     void send(question);
   }
 
+  const handoffSummary = buildSupportHandoffSummary(turns);
+
   return (
     <div className="mx-auto grid max-w-3xl gap-4">
       <Link href={back}
         className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg text-sm font-medium text-[var(--cliente-primary)]">
         <ArrowLeft size={16} aria-hidden="true" /> {back === home ? "Voltar ao Início" : "Voltar à tela anterior"}
       </Link>
-      <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com uma pessoa" subject="Assistente de suporte" />} />
+      <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com uma pessoa" subject="Assistente de suporte"
+        handoff={handoffSummary ? <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary} /> : undefined} />} />
       <PanelCard className="grid overflow-hidden">
         <div role="log" aria-label="Conversa com o suporte" aria-live="polite"
           className="grid min-h-52 max-h-[min(46dvh,32rem)] auto-rows-max items-start gap-3 overflow-y-auto overscroll-contain p-4 sm:p-5">

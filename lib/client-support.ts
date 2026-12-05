@@ -2,6 +2,9 @@ import { normalizePersonalName } from "./client-personal-profile";
 
 export const SUPPORT_MESSAGE_LIMIT = 600;
 export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
+export const SUPPORT_HANDOFF_LIMIT = 1_200;
+export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
+export const CLIENT_SUPPORT_EMAIL = "suporte.altum@gmail.com";
 export const SUPPORT_TOPICS = ["profile", "access", "channels", "billing", "notifications", "unknown"] as const;
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
 export type SupportDestination = "profile" | "access" | "channels" | "personal_channel" | "billing" | "notifications";
@@ -12,6 +15,7 @@ export type SupportReply = {
   destination?: SupportDestination;
   action?: { kind: "rename_profile"; name: string } | { kind: "check_channels"; personal: boolean; channel?: SupportChannel };
 };
+export type SupportHandoffReceipt = { reference: string; message: string };
 
 export function isSupportTopic(value: unknown): value is SupportTopic {
   return SUPPORT_TOPICS.some((topic) => topic === value);
@@ -49,5 +53,24 @@ export function redactSupportText(value: string) {
     .replace(/\b[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b/gi, "[e-mail]")
     .replace(/https?:\/\/\S+/gi, "[link]")
     .replace(/\b(?:senha|password|token|api[ _-]?key|código|codigo)\s*(?::|=|é)\s*\S+/gi, "[dado de acesso]")
+    .replace(/\b(?:sk|pk|api)[_-][a-z\d_-]{12,}\b/gi, "[dado de acesso]")
+    .replace(/\b(?:\d[ -]?){12,18}\d\b/g, "[número]")
     .replace(/\b\d{5,}\b/g, "[número]");
+}
+
+export function buildSupportHandoffSummary(turns: ReadonlyArray<{ role: "user" | "assistant"; text: string }>) {
+  return turns.slice(-4).map(({ role, text }) => {
+    const excerpt = redactSupportText(text).trim();
+    if (!excerpt) return "";
+    const label = role === "user" ? "Meu relato" : "Resposta do assistente";
+    return `${label}: ${excerpt.length > 260 ? excerpt.slice(0, 259) + "…" : excerpt}`;
+  }).filter(Boolean).join("\n\n");
+}
+
+export function clientSupportContactLinks(subject: string, message: string) {
+  const encode = (value: string) => encodeURIComponent(value.replace(/[\uD800-\uDFFF]/gu, "�"));
+  return {
+    whatsappUrl: `https://wa.me/${CLIENT_SUPPORT_PHONE.replace(/\D/g, "")}?text=${encode(message)}`,
+    emailUrl: `mailto:${CLIENT_SUPPORT_EMAIL}?subject=${encode(subject)}&body=${encode(message)}`,
+  };
 }
