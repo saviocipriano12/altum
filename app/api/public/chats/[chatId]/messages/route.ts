@@ -121,62 +121,49 @@ export async function POST(
     const tenantId = String(chat.data.tenantId || "");
     const tenantSettings = await getTenantSettings(tenantId);
     const slaMinutes = resolveFirstResponseSlaMinutes(tenantSettings as Record<string, unknown> | null);
-    let assignedUserId = String(chat.data.assignedTo || chat.data.ownerId || "") || null;
-    let assignedUserName = String(chat.data.assignedUserName || chat.data.ownerName || "") || null;
-
-    if (!assignedUserId) {
-      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "site_chat" });
-      assignedUserId = inboundAssignee?.userId || null;
-      assignedUserName = inboundAssignee?.name || null;
-    }
-
+    const inboundAssignee = chat.data.assignedTo || chat.data.ownerId ? null
+      : await resolveInboundAssignment(tenantId, { channel: "site_chat", requireChannelAccess: true });
     const messageRef = adminDb.collection("messages").doc();
-
-    const writes: Promise<unknown>[] = [
-      messageRef.set({
+    const accepted = await adminDb.runTransaction(async (tx) => {
+      const current = (await tx.get(chat.chatRef)).data();
+      if (!current || current.tenantId !== tenantId || current.publicAccessToken !== token) return null;
+      const currentAssignee = clean(current.assignedTo || current.ownerId, 140);
+      const assignedTo = currentAssignee || inboundAssignee?.userId || null;
+      const leadId = clean(current.leadId, 140);
+      tx.create(messageRef, {
         chatId,
         tenantId,
-        leadId: String(chat.data.leadId || ""),
+        leadId,
         sender: "client",
         text,
         type: "text",
         status: "received",
         channel: "site_chat",
         createdAt: FieldValue.serverTimestamp(),
-      }),
-      chat.chatRef.set(
-        {
-          lastMessage: text,
-          lastMessageTime: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-          ownerId: assignedUserId,
-          ownerName: assignedUserName,
-          assignedUserName,
-          ...buildIncomingChatOperationalPatch({
-            status: "open",
-            assignedTo: assignedUserId,
-            slaMinutes,
-          }),
-        },
-        { merge: true }
-      ),
-    ];
-
-    const leadId = String(chat.data.leadId || "");
-    if (leadId && assignedUserId) {
-      writes.push(
-        adminDb.collection("leads").doc(leadId).set(
-          {
-            ownerId: assignedUserId,
-            owner: assignedUserName,
-            updatedAt: FieldValue.serverTimestamp(),
-          },
-          { merge: true }
-        )
-      );
-    }
-
-    await Promise.all(writes);
+      });
+      tx.update(chat.chatRef, {
+        lastMessage: text,
+        lastMessageTime: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(!currentAssignee && inboundAssignee ? {
+          assignedTo,
+          ownerId: assignedTo,
+          ownerName: inboundAssignee.name,
+          assignedUserName: inboundAssignee.name,
+        } : {}),
+        ...buildIncomingChatOperationalPatch({
+          status: "open",
+          assignedTo,
+          slaMinutes,
+          lastClientMessageAt: current.lastClientMessageAt,
+          lastAgentMessageAt: current.lastAgentMessageAt,
+          slaDueAt: current.slaDueAt,
+        }),
+      });
+      return { leadId };
+    });
+    if (!accepted) return NextResponse.json({ error: "Chat nao encontrado." }, { status: 404 });
+    const { leadId } = accepted;
 
     if (leadId) {
       await runLeadAutomations({

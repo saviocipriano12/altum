@@ -7,6 +7,7 @@ import {
   normalizeCaptureFieldValue,
 } from "@/lib/capture-form";
 import { recordInboundLead } from "@/lib/server/lead-intake";
+import { resolveCaptureFormOwner } from "@/lib/server/capture-form-owner";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { recordNativeGrowthEvent } from "@/lib/server/growth/record-event";
 
@@ -105,6 +106,7 @@ export async function POST(
       );
     }
 
+    const configuredOwner = await resolveCaptureFormOwner(tenantId, clean(form.defaultOwnerId, 140));
     const lead = await recordInboundLead({
       tenantId,
       sourceType: "capture_form",
@@ -118,8 +120,8 @@ export async function POST(
       mensagem,
       customFields: customFieldValues,
       tags: [...(Array.isArray(form.tags) ? form.tags : []), "captacao_formulario"],
-      defaultOwnerId: clean(form.defaultOwnerId, 140) || null,
-      defaultOwnerName: clean(form.defaultOwnerName, 140) || null,
+      defaultOwnerId: configuredOwner?.userId,
+      defaultOwnerName: configuredOwner?.name,
       defaultPipelineStage: clean(form.defaultPipelineStage, 80) || "captado",
       attribution: {
         source: utmSource || clean(form.sourceLabel, 120) || "formulario",

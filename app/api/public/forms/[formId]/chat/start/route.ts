@@ -10,6 +10,7 @@ import {
 } from "@/lib/capture-form";
 import { enqueueIncomingMessageJob, processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
 import { runLeadAutomations } from "@/lib/server/automations";
+import { resolveCaptureFormOwner } from "@/lib/server/capture-form-owner";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { recordInboundLead } from "@/lib/server/lead-intake";
@@ -116,14 +117,13 @@ export async function POST(
       existingLeadSnap && !existingLeadSnap.empty
         ? (existingLeadSnap.docs[0].data() as Record<string, unknown>)
         : {};
-    let assignedUserId = clean(existingLead.ownerId, 140) || null;
-    let assignedUserName = clean(existingLead.owner, 140) || null;
-
-    if (!assignedUserId) {
-      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "site_chat" });
-      assignedUserId = inboundAssignee?.userId || null;
-      assignedUserName = inboundAssignee?.name || null;
-    }
+    const existingOwnerId = clean(existingLead.ownerId || existingLead.assignedTo || existingLead.ownerUserId, 140);
+    const configuredOwner = existingOwnerId ? null : await resolveCaptureFormOwner(tenantId, clean(form.defaultOwnerId, 140));
+    const siteChatRouting = { channel: "site_chat", requireChannelAccess: true };
+    const inboundAssignee = existingOwnerId || configuredOwner
+      ? null
+      : await resolveInboundAssignment(tenantId, siteChatRouting);
+    const defaultOwner = configuredOwner || inboundAssignee;
 
     const intake = await recordInboundLead({
       tenantId,
@@ -137,9 +137,10 @@ export async function POST(
       empresa,
       mensagem,
       customFields: customFieldValues,
-      tags: ["site_chat", "captacao_widget"],
-      defaultOwnerId: assignedUserId,
-      defaultOwnerName: assignedUserName,
+      tags: [...(Array.isArray(form.tags) ? form.tags : []), "site_chat", "captacao_widget"],
+      defaultOwnerId: defaultOwner?.userId,
+      defaultOwnerName: defaultOwner?.name,
+      defaultPipelineStage: clean(form.defaultPipelineStage, 80) || "captado",
       attribution: {
         source: utmSource || clean(form.sourceLabel, 120) || "site_chat",
         medium: utmMedium || "chat",
@@ -177,19 +178,21 @@ export async function POST(
     const leadRef = adminDb.collection("leads").doc(intake.leadId);
     const leadSnap = await leadRef.get();
     const resolvedLead = leadSnap.exists ? (leadSnap.data() as Record<string, unknown>) : {};
-    assignedUserId = clean(resolvedLead.ownerId, 140) || assignedUserId;
-    assignedUserName = clean(resolvedLead.owner, 140) || assignedUserName;
-
-    const existingChatSnap = await adminDb
-      .collection("chats")
-      .where("tenantId", "==", tenantId)
-      .where("leadId", "==", intake.leadId)
-      .where("channel", "==", "site_chat")
-      .limit(1)
-      .get();
+    const leadOwnerId = clean(resolvedLead.ownerId || resolvedLead.assignedTo || resolvedLead.ownerUserId, 140);
 
     const publicAccessToken = randomUUID();
-    const chatRef = existingChatSnap.empty ? adminDb.collection("chats").doc() : existingChatSnap.docs[0].ref;
+    // The widget resumes a previous conversation using its saved token. A fresh
+    // form submission can link to the same CRM record without reopening its chat.
+    const chatRef = adminDb.collection("chats").doc();
+    let newChatAssignee: { userId: string; name: string } | null = null;
+    if (leadOwnerId) {
+      const chatOwner = configuredOwner?.userId === leadOwnerId
+        ? configuredOwner
+        : inboundAssignee?.userId === leadOwnerId
+          ? { ...inboundAssignee, canRespondInSiteChat: true }
+          : await resolveCaptureFormOwner(tenantId, leadOwnerId);
+      newChatAssignee = chatOwner?.canRespondInSiteChat ? chatOwner : await resolveInboundAssignment(tenantId, siteChatRouting);
+    }
     const chatPayload: Record<string, unknown> = {
       tenantId,
       leadId: intake.leadId,
@@ -201,26 +204,24 @@ export async function POST(
       contactEmail: email || clean(resolvedLead.email, 180),
       company: empresa || clean(resolvedLead.empresa, 180),
       priority: "medium",
-      ownerId: assignedUserId,
-      ownerName: assignedUserName,
-      assignedUserName,
+      assignedTo: newChatAssignee?.userId || null,
+      ownerId: newChatAssignee?.userId || null,
+      ownerName: newChatAssignee?.name || null,
+      assignedUserName: newChatAssignee?.name || null,
       publicAccessToken,
       publicAccessTokenCreatedAt: FieldValue.serverTimestamp(),
       lastMessage: mensagem || "Conversa iniciada no site",
       lastMessageTime: FieldValue.serverTimestamp(),
       ...buildIncomingChatOperationalPatch({
         status: "open",
-        assignedTo: assignedUserId,
+        assignedTo: newChatAssignee?.userId,
         slaMinutes,
       }),
+      createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
-    if (existingChatSnap.empty) {
-      chatPayload.createdAt = FieldValue.serverTimestamp();
-    }
-
     const entry = adminDb.batch();
-    entry.set(chatRef, chatPayload, { merge: true });
+    entry.create(chatRef, chatPayload);
     if (intake.submissionId) {
       entry.update(adminDb.collection("capture_submissions").doc(intake.submissionId), { chatId: chatRef.id });
     }

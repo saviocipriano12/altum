@@ -5,6 +5,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { normalizeCaptureFields } from "@/lib/capture-form";
 import { normalizeCaptureLandingConfig } from "@/lib/capture-landing";
 import { normalizePipelineStageId } from "@/lib/pipeline";
+import { resolveCaptureFormOwner } from "@/lib/server/capture-form-owner";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
@@ -73,19 +74,14 @@ export async function PATCH(
     await assertTenantModule(tenantId, "marketing");
     assertTenantCapability(membership, "manage_settings");
 
-    const { formRef } = await getForm(formId, tenantId);
+    const { formRef, data } = await getForm(formId, tenantId);
     const body = (await req.json()) as Body;
 
     const defaultOwnerId = clean(body.defaultOwnerId, 140);
-    let defaultOwnerName: string | null = null;
-    if (body.defaultOwnerId !== undefined) {
-      if (defaultOwnerId) {
-        const membershipSnap = await adminDb.collection("tenant_users").doc(`${tenantId}_${defaultOwnerId}`).get();
-        if (!membershipSnap.exists) {
-          return NextResponse.json({ error: "Responsavel nao pertence a este tenant." }, { status: 400 });
-        }
-        defaultOwnerName = String((membershipSnap.data() as { name?: string }).name || "Usuario");
-      }
+    const ownerChanged = body.defaultOwnerId !== undefined && defaultOwnerId !== clean(data.defaultOwnerId, 140);
+    const owner = ownerChanged ? await resolveCaptureFormOwner(tenantId, defaultOwnerId) : null;
+    if (ownerChanged && defaultOwnerId && !owner) {
+      return NextResponse.json({ error: "Escolha alguém da equipe com acesso para editar clientes." }, { status: 400 });
     }
 
     const patch: Record<string, unknown> = {
@@ -118,9 +114,9 @@ export async function PATCH(
     if (body.collectMessage !== undefined) patch.collectMessage = toBoolean(body.collectMessage, true);
     if (body.fields !== undefined) patch.fields = normalizeCaptureFields(body.fields);
     if (body.landing !== undefined) patch.landing = normalizeCaptureLandingConfig(body.landing);
-    if (body.defaultOwnerId !== undefined) {
+    if (ownerChanged) {
       patch.defaultOwnerId = defaultOwnerId || null;
-      patch.defaultOwnerName = defaultOwnerName;
+      patch.defaultOwnerName = owner?.name || null;
     }
 
     await formRef.set(patch, { merge: true });

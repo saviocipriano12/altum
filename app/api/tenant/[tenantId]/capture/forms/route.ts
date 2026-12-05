@@ -10,6 +10,7 @@ import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { hasTenantModule } from "@/lib/tenant-entitlements";
 import { canAccessAssignedCommercialRecord } from "@/lib/commercial-record-access";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { resolveCaptureFormOwner } from "@/lib/server/capture-form-owner";
 
 type Body = {
   name?: string;
@@ -242,13 +243,9 @@ export async function POST(
     }
 
     const defaultOwnerId = clean(body.defaultOwnerId, 140);
-    let defaultOwnerName = "";
-    if (defaultOwnerId) {
-      const membershipSnap = await adminDb.collection("tenant_users").doc(`${tenantId}_${defaultOwnerId}`).get();
-      if (!membershipSnap.exists) {
-        return NextResponse.json({ error: "Responsavel nao pertence a este tenant." }, { status: 400 });
-      }
-      defaultOwnerName = String((membershipSnap.data() as { name?: string }).name || "Usuario");
+    const owner = await resolveCaptureFormOwner(tenantId, defaultOwnerId);
+    if (defaultOwnerId && !owner) {
+      return NextResponse.json({ error: "Escolha alguém da equipe com acesso para editar clientes." }, { status: 400 });
     }
 
     const formRef = adminDb.collection("capture_forms").doc();
@@ -259,7 +256,7 @@ export async function POST(
       sourceLabel: clean(body.sourceLabel, 120) || "Formulario",
       defaultPipelineStage: normalizePipelineStageId(body.defaultPipelineStage || "captado"),
       defaultOwnerId: defaultOwnerId || null,
-      defaultOwnerName: defaultOwnerName || null,
+      defaultOwnerName: owner?.name || null,
       tags: cleanTags(body.tags),
       status: clean(body.status, 20) || "draft",
       successMessage: clean(body.successMessage, 220) || "Lead recebido com sucesso.",

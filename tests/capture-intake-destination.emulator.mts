@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test, { after, before, mock } from "node:test";
+
+Object.assign(process.env, {
+  FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
+  NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
+  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
+  FIREBASE_SERVICE_ACCOUNT_KEY: "",
+  FIREBASE_CLIENT_EMAIL: "",
+  FIREBASE_PRIVATE_KEY: "",
+  GOOGLE_APPLICATION_CREDENTIALS: "",
+});
+
+const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
+const { POST: startChat } = await import("../app/api/public/forms/[formId]/chat/start/route.ts");
+const { POST: submitForm } = await import("../app/api/public/forms/[formId]/submit/route.ts");
+const { GET: getMessages } = await import("../app/api/public/chats/[chatId]/messages/route.ts");
+const tenantId = "qa_capture_destination_" + randomUUID();
+const ownerId = tenantId + "_owner";
+const receiverId = tenantId + "_receiver";
+const stage = "qualificacao_site";
+
+before(async () => {
+  mock.method(globalThis, "fetch", async () => { throw new Error("External requests are disabled in this test"); });
+  const batch = adminDb.batch();
+  batch.set(adminDb.collection("tenants").doc(tenantId), { tenantId, status: "active", name: "Capture QA" });
+  batch.set(adminDb.collection("pipeline").doc(tenantId), {
+    tenantId, stages: [{ id: "entrada_site", label: "Entrada" }, { id: stage, label: "Qualificação" },
+      { id: "finalizado", label: "Finalizado", isTerminal: true }],
+  });
+  for (const [userId, name] of [[ownerId, "Responsável do CRM"], [receiverId, "Pessoa do atendimento"]]) {
+    batch.set(adminDb.collection("tenant_users").doc(`${tenantId}_${userId}`), {
+      tenantId, userId, name, status: "active", role: "client_agent",
+    });
+    batch.set(adminDb.collection("users").doc(userId), { tenantId, name, status: "active" });
+  }
+  await batch.commit();
+});
+
+after(async () => {
+  mock.restoreAll();
+  for (const collection of ["tenants", "tenant_settings", "pipeline", "users", "tenant_users", "capture_forms", "capture_submissions",
+    "leads", "lead_identities", "lead_tasks", "lead_notes", "chats", "messages", "contacts", "contact_identity_aliases", "growth_events", "jobs"]) {
+    const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
+    await Promise.all(rows.docs.map((row) => collection === "leads" ? adminDb.recursiveDelete(row.ref) : row.ref.delete()));
+  }
+  await adminDb.terminate();
+});
+
+async function configureForm(name: string, defaultOwnerId = ownerId) {
+  const form = adminDb.collection("capture_forms").doc(`${tenantId}_${name}`);
+  await form.set({
+    tenantId, name, status: "active", defaultOwnerId, defaultOwnerName: "Nome antigo",
+    defaultPipelineStage: stage, tags: ["campanha_site"], fields: [],
+  });
+  return form;
+}
+
+async function enter(handler: typeof startChat, formId: string, person: string) {
+  const req = new Request(`http://localhost/api/public/forms/${formId}`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ nome: person, email: `${person}@qa.invalid` }),
+  });
+  const response = await handler(req, { params: Promise.resolve({ formId }) });
+  assert.equal(response.status, 200, await response.clone().text());
+  return response.json() as Promise<{ leadId: string; chatId: string; token: string }>;
+}
+
+test("form and site chat place new customers in the configured stage with the current owner's name", async () => {
+  const form = await configureForm("default");
+  const widget = await enter(startChat, form.id, "widget-customer");
+  const submission = await enter(submitForm, form.id, "form-customer");
+  for (const { leadId } of [widget, submission]) {
+    const lead = await adminDb.collection("leads").doc(leadId).get();
+    assert.equal(lead.get("ownerId"), ownerId);
+    assert.equal(lead.get("owner"), "Responsável do CRM");
+    assert.equal(lead.get("pipelineStage"), stage);
+    assert.ok(lead.get("tags").includes("campanha_site"));
+  }
+  const chat = await adminDb.collection("chats").doc(widget.chatId).get();
+  assert.equal(chat.get("assignedTo"), ownerId);
+  assert.equal(chat.get("queueStatus"), "assigned_waiting");
+});
+
+test("a saved session resumes its chat and a fresh session keeps the same CRM record without sharing chat history", async () => {
+  const form = await configureForm("handoff");
+  const first = await enter(startChat, form.id, "returning-customer");
+  const chatRef = adminDb.collection("chats").doc(first.chatId);
+  await chatRef.update({ assignedTo: receiverId, ownerId: receiverId, ownerName: "Pessoa do atendimento", assignedUserName: "Pessoa do atendimento" });
+  await adminDb.collection("messages").add({ tenantId, chatId: first.chatId, text: "Conversa anterior de teste", sender: "client", createdAt: new Date() });
+  const recent = await enter(startChat, form.id, "returning-customer");
+  assert.equal(recent.leadId, first.leadId);
+  assert.notEqual(recent.chatId, first.chatId);
+  assert.notEqual(recent.token, first.token);
+  const opened = await getMessages(new Request(`http://localhost/messages?token=${first.token}`), { params: Promise.resolve({ chatId: first.chatId }) });
+  assert.equal(opened.status, 200);
+  assert.equal((await opened.json()).items[0].text, "Conversa anterior de teste");
+  const fresh = await getMessages(new Request(`http://localhost/messages?token=${recent.token}`), { params: Promise.resolve({ chatId: recent.chatId }) });
+  assert.equal(fresh.status, 200);
+  assert.deepEqual((await fresh.json()).items, []);
+  assert.equal((await chatRef.get()).get("assignedTo"), receiverId);
+  assert.equal((await adminDb.collection("leads").doc(first.leadId).get()).get("ownerId"), ownerId);
+  assert.equal((await form.get()).get("submissionsCount"), 2);
+});
+
+test("a configured CRM owner without site chat access keeps the customer while the conversation enters the queue", async () => {
+  const member = adminDb.collection("tenant_users").doc(`${tenantId}_${ownerId}`);
+  await member.update({ allowedChannels: ["whatsapp"] });
+  try {
+    const form = await configureForm("limited-channel");
+    const result = await enter(startChat, form.id, "limited-channel-customer");
+    assert.equal((await adminDb.collection("leads").doc(result.leadId).get()).get("ownerId"), ownerId);
+    const chat = await adminDb.collection("chats").doc(result.chatId).get();
+    assert.equal(chat.get("assignedTo"), null);
+    assert.equal(chat.get("queueStatus"), "unassigned");
+  } finally {
+    await member.update({ allowedChannels: [] });
+  }
+});
+
+test("a removed operator is ignored by both public intake routes", async () => {
+  const form = await configureForm("blocked", receiverId);
+  await adminDb.collection("tenant_users").doc(`${tenantId}_${receiverId}`).update({ status: "blocked" });
+  const widget = await enter(startChat, form.id, "owner-removed-widget");
+  const submission = await enter(submitForm, form.id, "owner-removed-form");
+  for (const { leadId } of [widget, submission]) {
+    assert.equal((await adminDb.collection("leads").doc(leadId).get()).get("ownerId"), null);
+  }
+  assert.equal((await adminDb.collection("chats").doc(widget.chatId).get()).get("assignedTo"), null);
+});
+
+test("site chat distribution respects the operator's channel even when general fallback is enabled", async () => {
+  await Promise.all([
+    adminDb.collection("tenant_users").doc(`${tenantId}_${ownerId}`).update({ allowedChannels: ["whatsapp"] }),
+    adminDb.collection("tenant_users").doc(`${tenantId}_${receiverId}`).update({ status: "active", allowedChannels: ["site_chat"] }),
+    adminDb.collection("tenant_settings").doc(tenantId).set({
+      tenantId, rules: { inbox: { autoAssignOnInbound: true, assignmentMode: "round_robin", fallbackToAnyAgent: true } },
+    }),
+  ]);
+  const form = await configureForm("automatic");
+  const result = await enter(startChat, form.id, "auto-routed-customer");
+  assert.equal((await adminDb.collection("leads").doc(result.leadId).get()).get("ownerId"), ownerId);
+  assert.equal((await adminDb.collection("chats").doc(result.chatId).get()).get("assignedTo"), receiverId);
+});

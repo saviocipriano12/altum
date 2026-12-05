@@ -96,7 +96,7 @@ type FormsPayload = {
 };
 
 type UserPayload = {
-  items?: Array<{ userId?: string; name?: string; role?: string; status?: string }>;
+  items?: Array<{ userId?: string; name?: string; role?: string; status?: string; capabilities?: string[] }>;
 };
 
 type ChannelsPayload = {
@@ -324,7 +324,12 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
     }
     const [people, connections, settings] = await auxiliary;
     if (controller.signal.aborted) return null;
-    if (people.status === "fulfilled" && people.value.response.ok) setUsers((people.value.payload.items || []).filter(item => item.userId && item.status !== "inactive"));
+    if (people.status === "fulfilled" && people.value.response.ok) {
+      setUsers((people.value.payload.items || []).filter(item =>
+        item.userId && item.status === "active" && item.capabilities?.includes("edit_leads") &&
+        ["client_owner", "client_admin", "client_agent"].includes(item.role || "")
+      ));
+    }
     if (connections.status === "fulfilled" && connections.value.response.ok) setChannels(connections.value.payload.items || []);
     if (settings.status === "fulfilled" && settings.value.response.ok) {
       setBusinessProfileId((settings.value.payload.settings?.businessProfileId as BusinessProfileId) || "generic");
@@ -1026,6 +1031,7 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
                     </option>
                   ))}
                 </select>
+                <span className="block text-xs text-[var(--cliente-card-text-muted)]">Define o responsável na ficha de clientes novos do formulário e do chat do site.</span>
               </label>
               <label className="block space-y-1 md:col-span-2">
                 <span className="text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">Descricao</span>

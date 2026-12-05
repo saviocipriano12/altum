@@ -194,7 +194,7 @@ async function getActiveLoadMap(tenantId: string, operators: TenantOperator[]) {
 
 export async function resolveInboundAssignment(
   tenantId: string,
-  input?: { channel?: string | null; priority?: string | null; responsibility?: "conversation" | "lead" }
+  input?: { channel?: string | null; priority?: string | null; responsibility?: "conversation" | "lead"; requireChannelAccess?: boolean }
 ) {
   const settings = await getTenantSettings(tenantId);
   const rules = getInboxRules((settings || null) as Record<string, unknown> | null);
@@ -206,7 +206,9 @@ export async function resolveInboundAssignment(
     return null;
   }
 
-  const allOperators = await listTenantOperators(tenantId);
+  const allOperators = (await listTenantOperators(tenantId)).filter((operator) =>
+    !input?.requireChannelAccess || !input.channel || operator.allowedChannels.length === 0 || operator.allowedChannels.includes(input.channel)
+  );
   const operators = input?.responsibility === "lead"
     ? filterLeadOwners(allOperators)
     : allOperators;
