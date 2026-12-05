@@ -467,6 +467,9 @@ function TenantChannels() {
   const returnToConversation = inboxChannelReturnHref(tenant?.tenantId, searchParams);
   const requestedChannelId = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("channelId") : null;
   const requestedPendingId = tenant?.tenantId === searchParams.get("tenantId") ? commercialRecordId(searchParams.get("pendingId")) : null;
+  const returnedAuthorization = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("authorizationStatus") : null;
+  const authorizationError = returnedAuthorization === "cancelled" ? "A autorização foi cancelada. Quando quiser continuar, abra a conexão novamente."
+    : returnedAuthorization === "unconfirmed" ? "Não foi possível concluir a autorização. Confira as contas cadastradas e tente novamente." : null;
   const providerOperation = useRef(false);
   const [directoryError, setDirectoryError] = useState(false);
   const loadSequence = useRef(0);
@@ -591,6 +594,7 @@ function TenantChannels() {
     url.searchParams.set("tenantId", tenant.tenantId);
     url.searchParams.delete("channelId");
     url.searchParams.delete("connect");
+    url.searchParams.delete("authorizationStatus");
     if (type && id) url.searchParams.set("channelId", id);
     else if (type) url.searchParams.set("connect", type);
     if (replaceUrl) window.history.replaceState(null, "", url);
@@ -773,17 +777,17 @@ function TenantChannels() {
     const message = url.searchParams.get("message");
     const warning = url.searchParams.get("warning");
     const preserveChoice = result === "select" && callbackTenantId === tenant.tenantId && Boolean(pendingId);
-    for (const key of ["integration", "result", "message", "warning", "status", "channel"]) url.searchParams.delete(key);
+    const confirmedCallback = result === "success" && resultType && callbackTenantId === tenant.tenantId;
+    for (const key of ["integration", "result", "message", "warning", "status", "channel", "authorizationStatus"]) url.searchParams.delete(key);
     if (!preserveChoice) url.searchParams.delete("pendingId");
+    if (!preserveChoice && !confirmedCallback) {
+      const cancelled = message === "access_denied" || message === "autorizacao_cancelada" || /user (?:denied|cancelled|canceled)/i.test(message || "");
+      url.searchParams.set("tenantId", tenant.tenantId);
+      url.searchParams.set("authorizationStatus", cancelled ? "cancelled" : "unconfirmed");
+    }
     window.history.replaceState(null, "", url);
 
-    if (preserveChoice) return;
-    if (result !== "success" || !resultType || callbackTenantId !== tenant.tenantId) {
-      const cancelled = message === "access_denied" || message === "autorizacao_cancelada" || /user (?:denied|cancelled|canceled)/i.test(message || "");
-      setError(cancelled ? "A autorização foi cancelada. Quando quiser continuar, abra a conexão novamente."
-        : "Não foi possível concluir a autorização. Confira as contas cadastradas e tente novamente.");
-      return;
-    }
+    if (preserveChoice || !confirmedCallback) return;
 
     void (async () => {
       const fresh = await refreshChannels();
@@ -917,7 +921,12 @@ function TenantChannels() {
     if (selectedChannel && !window.confirm(
       `Vincular novamente ${selectedChannel.displayName || selectedDefinition.label}? Confira na autorização se a conta escolhida é a mesma.`
     )) return;
-    const openedFrom = window.location.href;
+    const currentLocation = new URL(window.location.href);
+    if (currentLocation.searchParams.has("authorizationStatus")) {
+      currentLocation.searchParams.delete("authorizationStatus");
+      window.history.replaceState(null, "", currentLocation);
+    }
+    const openedFrom = currentLocation.href;
     providerOperation.current = true;
     setConnecting(true);
     setError(null);
@@ -1500,7 +1509,7 @@ function TenantChannels() {
         </Link> : null}
         <h1>Canais da empresa</h1>
       </header>
-      {error ? <p className={styles.error} role="alert">{error}</p> : null}
+      {error || authorizationError ? <p className={styles.error} role="alert">{error || authorizationError}</p> : null}
       {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
       {requestedPendingId && canManage ? (
         <section className={styles.providerSelection} aria-labelledby="channel-provider-selection">
