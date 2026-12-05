@@ -27,7 +27,7 @@ import { type InstagramMessageContext } from "@/lib/instagram-message-context";
 import { whatsAppConversationName } from "@/lib/whatsapp-group-name";
 
 import Link from "next/link";
-import { closeConversationMessage, commercialConversationOrigin, commercialHref, readInboxQueue, rememberInboxQueue } from "@/lib/client-commercial-navigation";
+import { closeConversationMessage, commercialConversationOrigin, commercialHref, commercialReturn, readInboxQueue, rememberInboxQueue } from "@/lib/client-commercial-navigation";
 import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
@@ -4438,6 +4438,7 @@ export default function ClienteInboxPage() {
 
   const activeLead = detail?.chat?.id === selectedChatId ? detail?.lead || null : null;
   const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
+  const captureOrigin = commercialReturn(searchParams, tenant?.tenantId, activeLead?.id || activeChat?.leadId);
   const canManageProposals = hasCapability("manage_commercial");
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");
   const leadTasks = detail?.leadTasks || [];
@@ -6230,6 +6231,11 @@ export default function ClienteInboxPage() {
                         tone={activeChat.aiState?.humanOwnerUserId || aiPaused ? "neutral" : "ai"} />
                     </span>}
                   </div>
+                  {captureOrigin?.page === "capture" ? (
+                    <Link href={captureOrigin.href} className="mt-1 inline-flex min-h-8 max-sm:min-h-11 items-center gap-1 text-xs font-semibold text-[var(--cliente-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cliente-primary)]">
+                      <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> {captureOrigin.label}
+                    </Link>
+                  ) : null}
                 </div>
               </div>
 

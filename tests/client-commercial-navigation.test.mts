@@ -91,6 +91,24 @@ test("a return link is scoped to the selected workspace and lead and rejects unr
   assert.equal(commercialReturn(params, tenantId, leadId)?.href, "/cliente/painel/crm?view=list&tenantId=workspace-1");
 });
 
+test("an exact capture entry stays linked through the origin conversation and proposal", () => {
+  const capture = commercialHref("capture", { tenantId, leadId, submissionId: "entrada-7", view: "entradas" });
+  const chat = commercialHref("inbox", { tenantId, leadId, chatId: "chat-site", returnTo: capture });
+  const origin = commercialConversationOrigin(query(chat), tenantId, "chat-site");
+  const proposal = commercialHref("proposals", { tenantId, leadId, create: "proposal", returnTo: origin });
+  const restoredChat = commercialReturn(query(proposal), tenantId, leadId)!;
+  assert.equal(query(restoredChat.href).get("chatId"), "chat-site");
+  const restoredEntry = commercialReturn(query(restoredChat.href), tenantId, leadId)!;
+  assert.equal(restoredEntry.page, "capture");
+  assert.equal(restoredEntry.label, "Voltar à captação");
+  assert.equal(normalizedHref(restoredEntry.href), normalizedHref(capture));
+  assert.equal(commercialReturn(query(restoredChat.href), "other-tenant", leadId), null);
+  assert.equal(commercialReturn(query(restoredChat.href), tenantId, "other-lead"), null);
+  const forged = query(restoredChat.href);
+  forged.set("returnTo", capture.replace("leadId=lead-1", "leadId=other-lead"));
+  assert.equal(commercialReturn(forged, tenantId, leadId), null);
+});
+
 test("only supported pages launch a form and explicit appointments stay in detail mode", () => {
   assert.equal(query(commercialHref("agenda", { tenantId, leadId, appointmentId: "apt", create: "appointment" })).has("create"), false);
   assert.equal(query(commercialHref("agenda", { tenantId, create: "appointment" })).get("create"), "appointment");

@@ -219,7 +219,17 @@ export async function POST(
       chatPayload.createdAt = FieldValue.serverTimestamp();
     }
 
-    await chatRef.set(chatPayload, { merge: true });
+    const entry = adminDb.batch();
+    entry.set(chatRef, chatPayload, { merge: true });
+    if (intake.submissionId) {
+      entry.update(adminDb.collection("capture_submissions").doc(intake.submissionId), { chatId: chatRef.id });
+    }
+    entry.update(formSnap.ref, {
+      submissionsCount: FieldValue.increment(1),
+      lastSubmissionAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    await entry.commit();
 
     await recordNativeGrowthEvent({
       tenantId,

@@ -7,6 +7,9 @@ import { normalizeCaptureLandingConfig } from "@/lib/capture-landing";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { hasTenantModule } from "@/lib/tenant-entitlements";
+import { canAccessAssignedCommercialRecord } from "@/lib/commercial-record-access";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
 
 type Body = {
   name?: string;
@@ -91,12 +94,15 @@ export async function GET(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
-    await assertTenantModule(tenantId, "marketing");
+    const entitlements = await assertTenantModule(tenantId, "marketing");
     assertTenantRole(membership, "client_viewer");
 
-    const [formsSnap, submissionsSnap] = await Promise.all([
+    const requestedId = commercialRecordId(new URL(req.url).searchParams.get("submissionId"));
+    const submissions = adminDb.collection("capture_submissions");
+    const [formsSnap, submissionsSnap, requested] = await Promise.all([
       adminDb.collection("capture_forms").where("tenantId", "==", tenantId).limit(80).get(),
-      adminDb.collection("capture_submissions").where("tenantId", "==", tenantId).limit(80).get(),
+      submissions.where("tenantId", "==", tenantId).orderBy("createdAt", "desc").limit(80).get(),
+      requestedId ? submissions.doc(requestedId).get() : null,
     ]);
 
     const forms = formsSnap.docs
@@ -130,14 +136,42 @@ export async function GET(
       })
       .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 
-    const recentSubmissions = submissionsSnap.docs
+    const recent: FirebaseFirestore.DocumentSnapshot[] = submissionsSnap.docs.slice(0, 18);
+    if (requested?.get("tenantId") === tenantId && !recent.some(doc => doc.id === requested.id)) recent.unshift(requested);
+    const canUseInbox = hasTenantModule(entitlements, "inbox");
+    const canUseCrm = hasTenantModule(entitlements, "crm");
+    const leadIds = [...new Set(recent.map(doc => commercialRecordId(doc.get("leadId"))).filter(id => id !== null))];
+    const chatIds = [...new Set(recent.map(doc => commercialRecordId(doc.get("chatId"))).filter(id => id !== null))];
+    const [leadRows, chatRows] = await Promise.all([
+      (canUseCrm || canUseInbox) && leadIds.length ? adminDb.getAll(...leadIds.map(id => adminDb.collection("leads").doc(id)), {
+        fieldMask: ["tenantId", "assignedTo", "ownerId", "ownerUserId", "assignedUserId", "responsavelId", "channelScope", "channelOwnerUserId"],
+      }) : [],
+      canUseInbox && chatIds.length ? adminDb.getAll(...chatIds.map(id => adminDb.collection("chats").doc(id)), {
+        fieldMask: ["tenantId", "leadId", "channel", "assignedTo", "ownerId", "ownerUserId", "assignedUserId", "responsavelId", "channelScope", "channelOwnerUserId"],
+      }) : [],
+    ]);
+    const accessibleLeads = new Set(leadRows.flatMap(doc => {
+      const record = doc.data();
+      return record?.tenantId === tenantId && canAccessAssignedCommercialRecord(membership, user.uid, record) ? [doc.id] : [];
+    }));
+    const accessibleChats = new Map(chatRows.flatMap(doc => {
+      const record = doc.data();
+      return record?.tenantId === tenantId && record.channel === "site_chat" && canAccessAssignedCommercialRecord(membership, user.uid, record)
+        ? [[doc.id, record.leadId] as const] : [];
+    }));
+    const recentSubmissions = recent
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
+        const leadId = commercialRecordId(data.leadId);
+        const chatId = commercialRecordId(data.chatId);
         return {
           id: doc.id,
           formId: String(data.formId || ""),
           formName: String(data.formName || "Formulario"),
-          leadId: String(data.leadId || ""),
+          leadId: leadId ?? "",
+          chatId: chatId && leadId && accessibleChats.get(chatId) === leadId ? chatId : null,
+          canOpenLead: Boolean(canUseCrm && leadId && accessibleLeads.has(leadId)),
+          canOpenLeadConversations: Boolean(canUseInbox && leadId && accessibleLeads.has(leadId)),
           leadName: String(data.leadName || "Lead"),
           phone: String(data.phone || ""),
           email: String(data.email || ""),
@@ -147,9 +181,7 @@ export async function GET(
           utmCampaign: String(data.utmCampaign || ""),
           createdAt: toIso(data.createdAt),
         };
-      })
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
-      .slice(0, 18);
+      });
 
     const rawSubmissions = submissionsSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
     const topSources = countByKey(

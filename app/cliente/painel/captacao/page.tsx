@@ -19,6 +19,7 @@ import {
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import {
   CardTitle,
@@ -76,6 +77,9 @@ type CaptureSubmission = {
   formName: string;
   leadId: string;
   leadName: string;
+  chatId?: string | null;
+  canOpenLead?: boolean;
+  canOpenLeadConversations?: boolean;
   phone?: string;
   email?: string;
   sourceLabel?: string;
@@ -242,6 +246,8 @@ export default function ClienteCaptacaoPage() {
 function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; userId: string; canManage: boolean }) {
   const { experienceMode, setExperienceMode } = useClienteShell();
   const searchParams = useSearchParams();
+  const requestedEntryId = commercialRecordId(searchParams.get("submissionId"));
+  const requestedEntryLead = commercialRecordId(searchParams.get("leadId"));
   const formFromQuery = useRef(searchParams.get("formId"));
   const creating = useRef(searchParams.get("novo") === "1");
   const base = "/api/tenant/" + encodeURIComponent(tenantId);
@@ -294,7 +300,8 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
     const auxiliary = Promise.allSettled([load<UserPayload>("/users"), load<ChannelsPayload>("/channels"), load<SettingsPayload>("/settings")]);
     let received: CaptureForm[] | null = null;
     try {
-      const { response, payload } = await load<FormsPayload>("/capture/forms");
+      const { response, payload } = await load<FormsPayload>("/capture/forms" +
+        (requestedEntryId ? `?submissionId=${encodeURIComponent(requestedEntryId)}` : ""));
       if (controller.signal.aborted) return null;
       if (!response.ok || !Array.isArray(payload.forms)) throw new Error(payload.error || "Falha ao carregar os formulários.");
       received = payload.forms;
@@ -323,7 +330,7 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
       setBusinessProfileId((settings.value.payload.settings?.businessProfileId as BusinessProfileId) || "generic");
     }
     return received;
-  }, [base]);
+  }, [base, requestedEntryId]);
 
   useEffect(() => {
     void loadData();
@@ -401,6 +408,17 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
 
   const activeForms = useMemo(() => forms.filter((item) => item.status === "active").length, [forms]);
   const totalSubmissions = useMemo(() => forms.reduce((sum, item) => sum + Number(item.submissionsCount || 0), 0), [forms]);
+  const captureView = searchParams.get("view");
+  const entriesVisible = captureView === "entradas" || (!captureView && !searchParams.get("formId") && searchParams.get("novo") !== "1" && submissions.length > 0);
+  const selectedEntry = useRef<HTMLElement>(null);
+  const showSelectedEntry = Boolean(requestedEntryId && submissions.some(item => item.id === requestedEntryId && (!requestedEntryLead || item.leadId === requestedEntryLead)));
+  useEffect(() => {
+    if (!loading && entriesVisible && showSelectedEntry) {
+      const selected = selectedEntry.current;
+      selected?.focus({ preventScroll: true });
+      selected?.scrollIntoView({ block: "nearest" });
+    }
+  }, [loading, entriesVisible, requestedEntryId, showSelectedEntry]);
   const activeWhatsApp = useMemo(
     () => channels.find((channel) => channel.type === "whatsapp" && channel.status === "active" && channel.phoneNumber),
     [channels]
@@ -742,12 +760,73 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
     );
   }
 
+  function openCaptureView(view: "entradas" | "formularios") {
+    if (view === "entradas" && canManage && dirty) saveLocalDraft();
+    const url = new URL(window.location.href);
+    url.searchParams.set("tenantId", tenantId);
+    url.searchParams.set("view", view);
+    url.searchParams.delete("submissionId");
+    url.searchParams.delete("leadId");
+    window.history.pushState(null, "", url);
+  }
+
+  const captureViews = (
+    <div role="group" aria-label="Visão da captação" className="flex flex-wrap gap-2">
+      <ClientActionButton type="button" tone={entriesVisible ? "primary" : "secondary"} aria-pressed={entriesVisible}
+        disabled={saving || deleting} onClick={() => openCaptureView("entradas")}>Entradas</ClientActionButton>
+      <ClientActionButton type="button" tone={entriesVisible ? "secondary" : "primary"} aria-pressed={!entriesVisible}
+        disabled={saving || deleting} onClick={() => openCaptureView("formularios")}>Formulários</ClientActionButton>
+    </div>
+  );
+  if (entriesVisible) {
+    const destinationClass = "inline-flex min-h-11 items-center rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-medium hover:bg-[var(--cliente-surface-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cliente-primary)]";
+    return (
+      <div className="captacao-refined client-daily-page space-y-4">
+        <SectionHeader title="Captação" action={captureViews} />
+        <PanelCard className="max-w-4xl overflow-hidden p-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--cliente-border)] p-4">
+            <h2 className="text-base font-semibold text-[var(--cliente-card-text)]">Entradas recentes</h2>
+            <ClientActionButton type="button" tone="secondary" onClick={() => void loadData(true)}>Atualizar entradas</ClientActionButton>
+          </div>
+          {error ? <p role="alert" className="px-4 py-3 text-sm">{error}</p> : null}
+          {requestedEntryId && !showSelectedEntry && !error ? <p role="status" className="px-4 py-3 text-sm">Esta entrada não está disponível.</p> : null}
+          {submissions.length ? (
+            <ul className="divide-y divide-[var(--cliente-border)]">
+              {submissions.map(submission => {
+                const leadId = commercialRecordId(submission.leadId);
+                const selected = submission.id === requestedEntryId && (!requestedEntryLead || requestedEntryLead === leadId);
+                const origin = commercialHref("capture", { tenantId, leadId, submissionId: submission.id, view: "entradas" });
+                return (
+                  <li key={submission.id} ref={selected ? selectedEntry : undefined} tabIndex={selected ? -1 : undefined}
+                    className={`grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center ${selected ? "bg-[var(--cliente-primary-soft)]" : ""}`}>
+                    <div className="min-w-0 space-y-1">
+                      <p className="break-words text-sm font-semibold text-[var(--cliente-card-text)]">{submission.leadName}</p>
+                      {submission.email || submission.phone ? <p className="break-words text-sm text-[var(--cliente-card-text-soft)]">{submission.email || submission.phone}</p> : null}
+                      <p className="break-words text-xs text-[var(--cliente-card-text-soft)]">{submission.formName} · {formatDate(submission.createdAt)}</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {leadId && submission.canOpenLead ? <Link className={destinationClass}
+                        href={commercialHref("crm", { tenantId, leadId, returnTo: origin })}>Abrir cliente</Link> : null}
+                      {leadId && (submission.chatId || submission.canOpenLeadConversations) ? <Link className={destinationClass}
+                        href={commercialHref("inbox", { tenantId, leadId, chatId: submission.chatId, returnTo: origin })}>
+                        {submission.chatId ? "Abrir conversa" : "Ver conversas do cliente"}
+                      </Link> : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : !error ? <div className="p-5"><EmptyState title="Ainda não chegaram contatos" description="Os envios de formulários e conversas iniciadas no site aparecem aqui." /></div> : null}
+        </PanelCard>
+      </div>
+    );
+  }
+
   return (
     <div className="captacao-refined client-daily-page space-y-6">
       <SectionHeader
-        title="Captacao"
-        subtitle="Paginas e formularios para transformar trafego em leads com origem registrada."
-        action={<StateBadge label="Captacao ativa" tone="info" />}
+        title="Captação"
+        action={captureViews}
       />
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -1419,47 +1498,6 @@ function CaptureEditor({ tenantId, userId, canManage }: { tenantId: string; user
             </PanelCard>
           </aside>
           </div>
-
-          <PanelCard className="p-5">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle title="Leads recentes" subtitle="Ultimos contatos que entraram pelos formularios e paginas de captura" />
-              <StateBadge label={`${submissions.length} registros`} tone="info" />
-            </div>
-
-            <div className="mt-4 space-y-2">
-              {submissions.length === 0 ? (
-                <p className="text-sm text-[var(--cliente-card-text-soft)]">Ainda nao ha envios recentes para exibir.</p>
-              ) : (
-                submissions.map((submission) => (
-                  <div key={submission.id} className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-medium text-[var(--cliente-card-text)]">{submission.leadName}</p>
-                        <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{submission.email || submission.phone || "Sem contato"}</p>
-                      </div>
-                      <StateBadge label={submission.sourceLabel || submission.formName} tone="neutral" />
-                    </div>
-                    <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">{submission.formName}</p>
-                    <p className="mt-1 text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]/80">{formatDate(submission.createdAt)}</p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <Link
-                        href={`/cliente/painel/crm?leadId=${encodeURIComponent(submission.leadId)}`}
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-hover)]"
-                      >
-                        Abrir cliente
-                      </Link>
-                      <Link
-                        href={`/cliente/painel/inbox?leadId=${encodeURIComponent(submission.leadId)}`}
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-hover)]"
-                      >
-                        Abrir Conversas
-                      </Link>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </PanelCard>
 
           <section className="grid gap-4 xl:grid-cols-3">
             <PanelCard className="p-5">

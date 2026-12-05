@@ -1,6 +1,7 @@
 import { type AgendaCalendarMode, agendaCalendarMode, parseAgendaDate } from "./agenda-calendar";
 
 const PATHS = {
+  capture: "/cliente/painel/captacao",
   inbox: "/cliente/painel/inbox",
   crm: "/cliente/painel/crm",
   agenda: "/cliente/painel/agenda",
@@ -14,6 +15,7 @@ type UrlParams = URLSearchParams | { toString: () => string };
 const BASE = "https://cyprian.invalid";
 const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
+  capture: [...COMMON, "submissionId", "view"],
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
   crm: [...COMMON, "view", "channel"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
@@ -22,6 +24,7 @@ const PARAMS: Record<CommercialPage, readonly string[]> = {
 };
 
 const RETURN_LABELS: Record<CommercialPage, string> = {
+  capture: "Voltar à captação",
   inbox: "Voltar à conversa",
   crm: "Voltar à oportunidade",
   agenda: "Voltar à agenda",
@@ -94,7 +97,7 @@ export function commercialSalesTabHref(current: URL, tab: CommercialSalesTab, op
   return url.pathname + url.search + url.hash;
 }
 
-function readReturn(raw: string | null | undefined, tenantId?: string, includeInboxOrigin = true): { page: CommercialPage; href: string; label: string } | null {
+function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2): { page: CommercialPage; href: string; label: string } | null {
   if (!raw?.startsWith("/cliente/painel/") || raw.length > 2000) return null;
   try {
     const url = new URL(raw, BASE);
@@ -107,6 +110,8 @@ function readReturn(raw: string | null | undefined, tenantId?: string, includeIn
     const search = new URLSearchParams();
     for (const param of PARAMS[page]) {
       const value = url.searchParams.get(param);
+      if (page === "capture" && param === "view" && value !== "entradas") continue;
+      if (page === "capture" && param === "submissionId" && !commercialRecordId(value)) continue;
       if (page === "crm" && param === "channel") {
         const channel = crmChannelFilter(value);
         if (channel !== "all") search.set("channel", channel);
@@ -124,12 +129,13 @@ function readReturn(raw: string | null | undefined, tenantId?: string, includeIn
       if (value && value.length <= 300) search.set(param, value);
     }
     if (tenantId) search.set("tenantId", tenantId);
-    if (page === "proposals" && includeInboxOrigin) {
+    if (depth > 0 && (page === "proposals" || page === "inbox")) {
       const leadId = commercialRecordId(search.get("leadId"));
       const returnLeadId = commercialRecordId(url.searchParams.get("returnLeadId"));
       if (leadId && leadId === returnLeadId) {
-        const origin = readReturn(url.searchParams.get("returnTo"), tenantId, false);
-        if (origin?.page === "inbox") {
+        const origin = readReturn(url.searchParams.get("returnTo"), tenantId, depth - 1);
+        if (origin?.page === (page === "proposals" ? "inbox" : "capture") &&
+          (origin.page !== "capture" || new URL(origin.href, BASE).searchParams.get("leadId") === leadId)) {
           search.set("returnLeadId", leadId);
           search.set("returnTo", origin.href);
         }
@@ -150,7 +156,9 @@ function readReturn(raw: string | null | undefined, tenantId?: string, includeIn
 export function commercialReturn(params: Pick<URLSearchParams, "get">, tenantId: string | undefined, leadId: string | null | undefined) {
   const scopedLead = commercialRecordId(params.get("returnLeadId"));
   if (!tenantId || !scopedLead || scopedLead !== leadId) return null;
-  return readReturn(params.get("returnTo"), tenantId);
+  const destination = readReturn(params.get("returnTo"), tenantId);
+  if (destination?.page === "capture" && new URL(destination.href, BASE).searchParams.get("leadId") !== leadId) return null;
+  return destination;
 }
 
 export function commercialHref(page: CommercialPage, input: {
@@ -159,7 +167,8 @@ export function commercialHref(page: CommercialPage, input: {
   chatId?: string | null;
   appointmentId?: string | null;
   taskId?: string | null;
-  view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue";
+  submissionId?: string | null;
+  view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue" | "entradas";
   crmChannel?: string | null;
   calendar?: AgendaCalendarMode;
   date?: string;
@@ -178,6 +187,8 @@ export function commercialHref(page: CommercialPage, input: {
   if (tenantId) search.set("tenantId", tenantId);
   if (leadId) search.set("leadId", leadId);
   if (page === "inbox" && chatId) search.set("chatId", chatId);
+  const submissionId = commercialRecordId(input.submissionId);
+  if (page === "capture" && submissionId) search.set("submissionId", submissionId);
   if (page === "agenda") {
     if (recordId) search.set(appointmentId ? "appointmentId" : "taskId", recordId);
     if (calendar) search.set("calendar", calendar);
@@ -222,7 +233,7 @@ export function commercialConversationOrigin(params: UrlParams, tenantId: string
   if (!tenantId || !chatId) return null;
   const current = new URLSearchParams(params.toString());
   if (current.get("chatId") !== chatId) {
-    for (const param of ["leadId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId"]) current.delete(param);
+    for (const param of ["leadId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "returnLeadId", "returnTo"]) current.delete(param);
   }
   current.set("tenantId", tenantId);
   current.set("chatId", chatId);

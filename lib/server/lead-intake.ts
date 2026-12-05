@@ -846,5 +846,6 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
     leadId: leadRef.id,
     created,
     requiresOpportunityContext,
+    ...(submissionRef ? { submissionId: submissionRef.id } : {}),
   };
 }
