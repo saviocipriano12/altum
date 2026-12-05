@@ -38,7 +38,7 @@ import { agendaDateKey } from "@/lib/agenda-calendar";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import NextImage from "next/image";
 import dynamic from "next/dynamic";
-import { CSSProperties, FormEvent, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ref as storageRef, uploadBytesResumable, getMetadata } from "firebase/storage";
 import {
@@ -2188,6 +2188,8 @@ export default function ClienteInboxPage() {
   const [newMessageNotice, setNewMessageNotice] = useState<{ scope: string; ids: string[] }>({ scope: "", ids: [] });
   const [loadingChats, setLoadingChats] = useState(true);
   const [loadingMoreChats, setLoadingMoreChats] = useState(false);
+  const [chatListError, setChatListError] = useState<{ message: string; cursor?: string } | null>(null);
+  const chatListRequest = useRef<{ key: string; controller: AbortController } | null>(null);
   const [chatNextCursor, setChatNextCursor] = useState<string | null>(null);
   const [chatHasMore, setChatHasMore] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -2268,7 +2270,13 @@ export default function ClienteInboxPage() {
   const [internalNoteText, setInternalNoteText] = useState("");
   const [leadNoteText, setLeadNoteText] = useState("");
   const [search, setSearch] = useState("");
-  const deferredSearch = useDeferredValue(search);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [listSearch, setListSearch] = useState("");
+  const searchPending = search.trim() !== listSearch;
+  useEffect(() => {
+    const timer = window.setTimeout(() => setListSearch(search.trim()), 260);
+    return () => window.clearTimeout(timer);
+  }, [search]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>("all");
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
@@ -2469,15 +2477,30 @@ export default function ClienteInboxPage() {
     messagesRef.current = messages;
   }, [messages]);
 
+  const chatListKey = JSON.stringify([
+    tenant?.tenantId, tenant?.userId, listSearch, statusFilter, priorityFilter, queueFilter, aiFilter,
+    conversationTypeFilter, channelFilter, channelInstanceFilter, assignedUserFilter, temperatureFilter, leadIdFromQuery,
+  ]);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    chatListRequest.current = { key: chatListKey, controller };
+    return () => controller.abort();
+  }, [chatListKey]);
+
   const loadChats = useCallback(async (options?: { silent?: boolean; syncExternal?: boolean; append?: boolean; cursor?: string | null; preserveExisting?: boolean }) => {
-    if (!tenant?.tenantId) return [] as ChatItem[];
+    const scope = chatListRequest.current;
+    if (!tenant?.tenantId || scope?.key !== chatListKey || scope.controller.signal.aborted) return [];
+    const scopeSignal = scope.controller.signal;
     const silent = options?.silent ?? false;
     const append = options?.append ?? false;
 
     if (!silent) {
       if (append) setLoadingMoreChats(true);
-      else setLoadingChats(true);
-      setError(null);
+      else {
+        setLoadingChats(true);
+        setLoadingMoreChats(false);
+      }
+      setChatListError(null);
     }
     try {
       // A lista inicial precisa abrir a operacao, nao montar todos os sinais
@@ -2486,7 +2509,7 @@ export default function ClienteInboxPage() {
       const params = new URLSearchParams({ limit: "50", view: "compact" });
       if (options?.syncExternal) params.set("sync", "recent");
       if (options?.cursor) params.set("cursor", options.cursor);
-      if (deferredSearch.trim()) params.set("q", deferredSearch.trim());
+      if (listSearch) params.set("q", listSearch);
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (priorityFilter !== "all") params.set("priority", priorityFilter);
       if (queueFilter !== "all") params.set("queue", queueFilter);
@@ -2497,43 +2520,74 @@ export default function ClienteInboxPage() {
       if (assignedUserFilter !== "all") params.set("assignedUserId", assignedUserFilter);
       if (temperatureFilter !== "all") params.set("temperature", temperatureFilter);
       if (leadIdFromQuery) params.set("leadId", leadIdFromQuery);
-      const initialPage = await fetchInboxJson<ChatListPayload>((signal) =>
-        authedFetch(`/api/tenant/${tenant.tenantId}/chats?${params.toString()}`, { signal }));
+      const fetchPage = (pageSignal = scopeSignal) =>
+        fetchInboxJson<ChatListPayload>((signal) => authedFetch(
+          `/api/tenant/${tenant.tenantId}/chats?${params.toString()}`,
+          { signal: AbortSignal.any([scopeSignal, pageSignal, signal]) },
+        ));
+      const initialPage = await fetchPage();
+      if (scopeSignal.aborted) return [];
       const res = initialPage.response;
       let payload = initialPage.payload;
+      const clearDeniedConversations = () => {
+        setChats([]);
+        setChatNextCursor(null);
+        setChatHasMore(false);
+        setSelectedChatId(null);
+        setDetail(null);
+        setMessages([]);
+        messagesRef.current = [];
+      };
 
       if (!res.ok) {
-        setError(payload.error || "Falha ao carregar inbox.");
-        if (res.status === 401 || res.status === 403) {
-          setChats([]);
-          setSelectedChatId(null);
-          setDetail(null);
-          setMessages([]);
-          messagesRef.current = [];
-        }
+        if (!silent) setChatListError({
+          message: payload.error || "Não foi possível carregar as conversas.",
+          cursor: options?.cursor || undefined,
+        });
+        if (res.status === 401 || res.status === 403) clearDeniedConversations();
         return [];
       }
 
       let nextChats = payload.items || [];
       const filteredRequest = Boolean(
-        deferredSearch.trim() || leadIdFromQuery || statusFilter !== "all" || priorityFilter !== "all" ||
+        listSearch || leadIdFromQuery || statusFilter !== "all" || priorityFilter !== "all" ||
         queueFilter !== "all" || aiFilter !== "all" || conversationTypeFilter !== "all" ||
         channelFilter !== "all" || channelInstanceFilter !== "all" || assignedUserFilter !== "all" ||
         temperatureFilter !== "all"
       );
       let scanPages = 0;
-      // A search/filter action must traverse the ordered tenant dataset instead
-      // of pretending that the first scanned window is the complete result.
-      while (!append && filteredRequest && payload.hasMore && payload.nextCursor && nextChats.length < 50 && scanPages < 50) {
-        params.set("cursor", payload.nextCursor);
-        params.delete("sync");
-        const { response: continuationRes, payload: continuationPayload } = await fetchInboxJson<ChatListPayload>((signal) =>
-          authedFetch(`/api/tenant/${tenant.tenantId}/chats?${params.toString()}`, { signal }));
-        if (!continuationRes.ok) throw new Error(continuationPayload.error || "Falha ao completar busca de conversas.");
-        nextChats = mergeChats(nextChats, continuationPayload.items || []);
-        payload = continuationPayload;
-        scanPages += 1;
+      const findingLinkedConversation = Boolean(leadIdFromQuery && !listSearch);
+      const maxExtraPages = findingLinkedConversation ? 50 : 3;
+      const scanSignal = findingLinkedConversation ? scopeSignal : AbortSignal.timeout(8_000);
+      while (!options?.preserveExisting && !append && filteredRequest && payload.hasMore && payload.nextCursor &&
+        nextChats.length < 50 && scanPages < maxExtraPages && !scanSignal.aborted) {
+        const cursor = payload.nextCursor;
+        try {
+          params.set("cursor", cursor);
+          params.delete("sync");
+          const { response, payload: continuation } = await fetchPage(scanSignal);
+          if (scopeSignal.aborted) return [];
+          if (response.status === 401 || response.status === 403) {
+            clearDeniedConversations();
+            if (!silent) setChatListError({ message: continuation.error || "Confira seu acesso à empresa para continuar." });
+            return [];
+          }
+          if (!response.ok) throw new Error(continuation.error || "Não foi possível continuar a busca.");
+          nextChats = mergeChats(nextChats, continuation.items || []);
+          payload = continuation;
+          scanPages += 1;
+        } catch (loadError) {
+          if (scopeSignal.aborted) return [];
+          if (!silent && !scanSignal.aborted) {
+            setChatListError({
+              message: loadError instanceof Error ? loadError.message : "Não foi possível continuar a busca.",
+              cursor,
+            });
+          }
+          break;
+        }
       }
+      if (scopeSignal.aborted) return [];
       if (!options?.preserveExisting) {
         setChatNextCursor(payload.nextCursor || null);
         setChatHasMore(payload.hasMore === true && Boolean(payload.nextCursor));
@@ -2551,17 +2605,20 @@ export default function ClienteInboxPage() {
       });
       return nextChats;
     } catch (loadError) {
-      if (!silent) {
-        setError(loadError instanceof Error ? loadError.message : "Falha ao carregar conversas.");
+      if (!scopeSignal.aborted && !silent) {
+        setChatListError({
+          message: loadError instanceof Error ? loadError.message : "Não foi possível carregar as conversas.",
+          cursor: options?.cursor || undefined,
+        });
       }
       return [];
     } finally {
-      if (!silent) {
+      if (!scopeSignal.aborted && !silent) {
         if (append) setLoadingMoreChats(false);
         else setLoadingChats(false);
       }
     }
-  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, deferredSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, statusFilter, temperatureFilter, tenant?.tenantId]);
+  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, statusFilter, temperatureFilter, tenant?.tenantId]);
 
   const loadTenantChannels = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -3230,7 +3287,7 @@ export default function ClienteInboxPage() {
   );
 
   const matchingChats = useMemo(() => {
-    const normalizedSearch = deferredSearch.trim().toLowerCase();
+    const normalizedSearch = listSearch.toLowerCase();
     return chats.filter((chat) => {
       if (conversationTypeFilter === "groups" && !chat.isGroup) return false;
       if (conversationTypeFilter === "contacts" && chat.isGroup) return false;
@@ -3265,6 +3322,7 @@ export default function ClienteInboxPage() {
       const haystack = [
         chat.contactName,
         chat.contactPhone,
+        chat.contactCompany,
         chat.channel,
         chat.lastMessage,
         chat.ownerName,
@@ -3276,7 +3334,7 @@ export default function ClienteInboxPage() {
 
       return haystack.includes(normalizedSearch);
     });
-  }, [conversationTypeFilter, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chats, deferredSearch, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, waitingCustomerOnly]);
+  }, [conversationTypeFilter, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chats, listSearch, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, waitingCustomerOnly]);
 
   const unreadConversationCount = matchingChats.filter(chat => (chat.unreadCount || 0) > 0).length;
   const filteredChats = useMemo(() => unreadOnly
@@ -4362,6 +4420,13 @@ export default function ClienteInboxPage() {
     temperatureFilter !== "all",
     waitingCustomerOnly,
   ].filter(Boolean).length;
+  const queueIsFiltered = Boolean(listSearch || unreadOnly || activeFilterCount);
+
+  function clearConversationSearch() {
+    setSearch("");
+    setListSearch("");
+    searchInput.current?.focus();
+  }
 
   function clearConversationFilters() {
     setStatusFilter("all");
@@ -5765,16 +5830,34 @@ export default function ClienteInboxPage() {
             </div>
 
             <div className="mt-3 space-y-3 sm:mt-4">
-              <label className="client-input inbox-mobile-search flex items-center gap-2 rounded-full border px-3.5 py-3 text-sm text-[var(--cliente-card-text-muted)] sm:rounded-[20px]">
-                <Search className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
+              <div role="search" aria-label="Conversas" className="client-input inbox-mobile-search flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm text-[var(--cliente-card-text-muted)] focus-within:ring-2 focus-within:ring-[var(--cliente-border-strong)]">
+                <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--cliente-card-text-soft)]" />
                 <input
+                  ref={searchInput}
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      setListSearch(search.trim());
+                    } else if (event.key === "Escape" && search) {
+                      event.preventDefault();
+                      clearConversationSearch();
+                    }
+                  }}
+                  enterKeyHint="search"
                   placeholder="Buscar conversa"
                   aria-label="Buscar conversa"
-                  className="w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
+                  className="min-h-10 w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
                 />
-              </label>
+                {search && (
+                  <button type="button" onClick={clearConversationSearch} aria-label="Limpar busca"
+                    className="grid size-8 shrink-0 place-items-center rounded-md hover:bg-[var(--cliente-surface-hover)]">
+                    <X aria-hidden="true" className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
 
               <nav className={styles.queueNav} aria-label="Conversas na lista">
                 <button type="button" aria-pressed={!unreadOnly && queueFilter === "all" && assignedUserFilter === "all" && conversationTypeFilter === "all"} onClick={() => { clearConversationFilters(); }}>Todas</button>
@@ -5887,7 +5970,18 @@ export default function ClienteInboxPage() {
             </div>
           </div>
           <div className={`${styles.conversationList} flex-1 overflow-x-hidden overflow-y-auto max-xl:pb-24`}>
-            {loadingChats ? (
+            {chatListError && !loadingChats && !searchPending ? (
+              <div role="alert" className="m-2 flex flex-wrap items-center gap-2 rounded-lg bg-[var(--cliente-danger-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)]">
+                <span>{chatListError.message}</span>
+                <button type="button" className={styles.secondaryButton} disabled={loadingMoreChats}
+                  onClick={() => void loadChats(chatListError.cursor ? { append: true, cursor: chatListError.cursor } : undefined)}>
+                  Tentar novamente
+                </button>
+              </div>
+            ) : null}
+            {searchPending || (loadingChats && listSearch) ? (
+              <p className="p-3 text-sm text-[var(--cliente-card-text-muted)]" role="status">Buscando conversas…</p>
+            ) : loadingChats ? (
               <div className="space-y-1 p-2.5" role="status" aria-label="Carregando conversas">
                 {Array.from({ length: 7 }, (_, index) => (
                   <div key={index} className="flex min-h-[76px] items-center gap-3 rounded-2xl px-2.5 py-3">
@@ -5903,14 +5997,16 @@ export default function ClienteInboxPage() {
                 ))}
                 <span className="sr-only">Carregando conversas</span>
               </div>
-            ) : filteredChats.length === 0 ? (
+            ) : filteredChats.length === 0 && chatListError ? null : filteredChats.length === 0 ? (
               <div className="p-2">
                 <EmptyState
-                  title={leadIdFromQuery ? "Este cliente ainda nao tem conversa" : "Nenhuma conversa encontrada"}
-                  description={leadIdFromQuery
-                    ? "Envie a primeira mensagem por um WhatsApp conectado e continue todo o atendimento dentro da Cyprian."
-                    : "Ajuste os filtros ou aguarde novas entradas nos canais conectados."}
-                  action={leadIdFromQuery && canOperate ? (
+                  title={chatHasMore ? "Nenhum resultado até aqui" : leadIdFromQuery && !queueIsFiltered ? "Este cliente ainda não tem conversa" : "Nenhuma conversa encontrada"}
+                  description={chatHasMore
+                    ? "Ainda há conversas para consultar."
+                    : leadIdFromQuery && !queueIsFiltered
+                      ? "Envie a primeira mensagem por um WhatsApp conectado para iniciar o atendimento."
+                      : queueIsFiltered ? "Tente outro termo ou ajuste os filtros." : "As novas mensagens dos canais conectados vão aparecer aqui."}
+                  action={leadIdFromQuery && canOperate && !chatHasMore && !queueIsFiltered ? (
                     <form onSubmit={handleStartLeadConversation} className="mx-auto max-w-md space-y-2 text-left">
                       <label className="block">
                         <span className="mb-1 block text-xs font-bold text-[var(--cliente-card-text-soft)]">Enviar usando</span>
@@ -5965,7 +6061,7 @@ export default function ClienteInboxPage() {
                 </div>
               ))
             )}
-            {!loadingChats && chatHasMore && chatNextCursor ? (
+            {!searchPending && !loadingChats && chatHasMore && chatNextCursor && !chatListError?.cursor ? (
               <div className="p-3 text-center">
                 <button
                   type="button"
@@ -5976,7 +6072,7 @@ export default function ClienteInboxPage() {
                   {loadingMoreChats ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
                   {loadingMoreChats
                     ? "Buscando..."
-                    : deferredSearch.trim() || activeFilterCount
+                    : queueIsFiltered || leadIdFromQuery
                       ? "Buscar em mais conversas"
                       : "Carregar mais conversas"}
                 </button>
