@@ -239,6 +239,12 @@ export async function listPortalPushSubscriptionsByTenantAndUser(
     .filter((item) => item.enabled);
 }
 
+export async function hasPortalPushSubscriptionForTenantUser(tenantId: string, uid: string, subscriptionId: string) {
+  const doc = await adminDb.collection(SUBSCRIPTIONS_COLLECTION).doc(subscriptionId).get();
+  const subscription = mapSubscriptionDoc(doc);
+  return Boolean(subscription?.enabled && subscription.tenantId === tenantId && subscription.uid === uid);
+}
+
 export async function consumePortalPushTestQuota(input: {
   tenantId: string;
   uid: string;

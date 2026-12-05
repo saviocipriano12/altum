@@ -82,7 +82,8 @@ function supportAnswer(topic: SupportTopic, user: PortalRequestUser, question: s
     case "notifications":
       return {
         topic, destination: "notifications",
-        text: "Abra as preferências da conta para revisar seus avisos. Se a permissão estiver bloqueada, abra as configurações deste site no navegador, permita notificações e faça um teste pela Cyprian.",
+        text: "Vou conferir se este navegador pode receber avisos da Cyprian.",
+        action: { kind: "check_notifications" },
       };
     default:
       return {
@@ -108,6 +109,9 @@ export async function POST(req: Request) {
     }
     let topic = detectSupportTopic(input.question);
     if (topic === "unknown" && input.previousTopic !== "unknown" && /\b(ainda|continua|tentei|mesmo|de novo)\b/iu.test(input.question)) {
+      if (input.previousTopic === "notifications") {
+        return NextResponse.json(supportAnswer("notifications", user, input.question), { headers: HEADERS });
+      }
       const reply: SupportReply = {
         topic: input.previousTopic,
         text: "Qual aviso apareceu depois da tentativa? Se o problema continua, abra o atendimento humano e conte o que já tentou.",

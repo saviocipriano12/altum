@@ -13,7 +13,9 @@ export type SupportReply = {
   text: string;
   topic: SupportTopic;
   destination?: SupportDestination;
-  action?: { kind: "rename_profile"; name: string } | { kind: "check_channels"; personal: boolean; channel?: SupportChannel };
+  action?: { kind: "rename_profile"; name: string } |
+    { kind: "check_channels"; personal: boolean; channel?: SupportChannel } |
+    { kind: "check_notifications" };
 };
 export type SupportHandoffReceipt = { reference: string; message: string };
 

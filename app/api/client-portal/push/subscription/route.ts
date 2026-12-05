@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
 import {
+  hasPortalPushSubscriptionForTenantUser,
   listPortalPushSubscriptionsByTenantAndUser,
   removePortalPushSubscriptionsByTenantUser,
   removePortalPushSubscriptionForTenantUser,
@@ -19,7 +20,21 @@ type Body = {
 
 export async function GET(req: Request) {
   try {
-    const portalUser = await requirePortalRequestUser(req, { tenantId: new URL(req.url).searchParams.get("tenantId") || undefined });
+    const params = new URL(req.url).searchParams;
+    const portalUser = await requirePortalRequestUser(req, { tenantId: params.get("tenantId") || undefined });
+    const browserSubscriptionId = params.get("browserSubscriptionId");
+    if (browserSubscriptionId !== null) {
+      const headers = { "Cache-Control": "private, no-store" };
+      if (browserSubscriptionId && !/^[a-f0-9]{64}$/.test(browserSubscriptionId)) {
+        return NextResponse.json({ error: "Inscrição do navegador inválida." }, { status: 400, headers });
+      }
+      const enabled = isWebPushEnabled();
+      return NextResponse.json({
+        enabled,
+        browserRegistered: enabled && Boolean(browserSubscriptionId) &&
+          await hasPortalPushSubscriptionForTenantUser(portalUser.tenantId, portalUser.uid, browserSubscriptionId),
+      }, { headers });
+    }
     const subscriptions = await listPortalPushSubscriptionsByTenantAndUser(
       portalUser.tenantId,
       portalUser.uid
