@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 import { ClienteHelp } from "./cliente-help";
 import styles from "./client-access.module.css";
@@ -11,9 +10,9 @@ export function ClientAccessShell({ title, description, children, footer }: {
   footer?: ReactNode;
 }) {
   return (
-    <main className={styles.shell} data-altum-surface="auth">
+    <main className={`cyprian-entry ${styles.shell}`} data-altum-surface="auth">
       <header className={styles.toolbar}>
-        <Link href="/" className={styles.brand}><ShieldCheck size={21} aria-hidden="true" /> Cyprian</Link>
+        <Link href="/" className={styles.brand}><span className={styles.brandMark} aria-hidden="true">C</span> Cyprian</Link>
         <ClienteHelp />
       </header>
       <div className={styles.content}>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import {
   ArrowLeft,
@@ -13,13 +14,15 @@ import {
   X,
 } from "lucide-react";
 import { BILLING_TERMS_VERSION } from "@/lib/subscription-lifecycle";
+import { awaitingCheckoutConfirmation, canStartSubscriptionCheckout } from "@/lib/client-subscription-checkout";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { SubscriptionOverview, billingDate, type SubscriptionPayment, type SubscriptionInvoice, type SubscriptionActivity } from "@/components/client/subscription-overview";
 import { auth } from "@/firebaseConfig";
 import type { PlatformPlan, PlatformPlanId } from "@/lib/platform-plans";
 import { isPlanUpgrade } from "@/lib/platform-subscription-policy";
-import { billingDashboardHref } from "@/lib/client-billing-redirect";
-import { workspaceChooserHref } from "@/lib/client-workspaces";
+import { billingCheckoutResult, billingDashboardHref, billingTaskHref, subscriptionHref } from "@/lib/client-billing-redirect";
+import { clientSettingsHref, CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
+import { readActiveWorkspace, workspaceChooserHref } from "@/lib/client-workspaces";
 import styles from "./subscription.module.css";
 
 type BillingState = {
@@ -95,26 +98,24 @@ function billingStatus(billing: BillingState) {
 }
 
 export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { tenantId?: string } = {}) {
-  const [queryTenantId, setQueryTenantId] = useState<string | undefined>();
-  const [accessReason, setAccessReason] = useState("");
-  const [next, setNext] = useState<string | null>(null);
+  const searchParams = useSearchParams();
+  const tenantId = suppliedTenantId || searchParams.get("tenantId") || undefined;
+  return <SubscriptionWorkspace key={tenantId || "current-company"} tenantId={tenantId} suppliedTenantId={suppliedTenantId} />;
+}
+
+function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: string; suppliedTenantId?: string }) {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const accessReason = searchParams.get("reason") || "";
+  const checkout = billingCheckoutResult(searchParams.get("checkout"));
+  const nextParam = searchParams.get("next");
+  const [storedNext, setStoredNext] = useState<string | null>(null);
+  const next = nextParam || (checkout ? storedNext : null);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
-  const [queryReady, setQueryReady] = useState(false);
-  const tenantId = suppliedTenantId || queryTenantId;
   useEffect(() => {
-    const query = new URLSearchParams(window.location.search);
-    const checkoutResult = query.get("checkout");
-    const company = suppliedTenantId || query.get("tenantId");
-    let nextPath = query.get("next");
-    if (!nextPath && checkoutResult && company) {
-      try { nextPath = window.sessionStorage.getItem(billingReturnKey(company)); } catch { /* The dashboard remains the fallback. */ }
-    }
-    setQueryTenantId(company || undefined);
-    setAccessReason(query.get("reason") || "");
-    setNext(nextPath);
-    setCheckout(checkoutResult);
-    setQueryReady(true);
-  }, [suppliedTenantId]);
+    if (nextParam || !checkout || !tenantId) return;
+    try { setStoredNext(window.sessionStorage.getItem(billingReturnKey(tenantId))); } catch { /* The dashboard remains the fallback. */ }
+  }, [nextParam, checkout, tenantId]);
   const [plans, setPlans] = useState<PlatformPlan[]>([]);
   const [billing, setBilling] = useState<BillingState | null>(null);
   const [invoices, setInvoices] = useState<SubscriptionInvoice[]>([]);
@@ -133,14 +134,15 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [checkout, setCheckout] = useState<string | null>(null);
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [checkoutPlanId, setCheckoutPlanId] = useState<string | null>(null);
   const billingRead = useRef<AbortController | null>(null);
+  const checkoutWrite = useRef<AbortController | null>(null);
   const checkoutDialog = useRef<HTMLDialogElement>(null);
+  const openingCheckout = useRef(false);
 
-  const loadBilling = useCallback(async () => {
+  const loadBilling = useCallback(async (company = tenantId) => {
     const user = auth.currentUser;
     billingRead.current?.abort();
     if (!user) {
@@ -150,8 +152,9 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
     const request = new AbortController();
     billingRead.current = request;
     const token = await user.getIdToken();
-    const subscriptionUrl = tenantId
-      ? `/api/billing/asaas/subscription?tenantId=${encodeURIComponent(tenantId)}`
+    const selectedCompany = company || readActiveWorkspace(user.uid);
+    const subscriptionUrl = selectedCompany
+      ? `/api/billing/asaas/subscription?tenantId=${encodeURIComponent(selectedCompany)}`
       : "/api/billing/asaas/subscription";
     const response = await fetch(subscriptionUrl, {
       headers: { Authorization: `Bearer ${token}` },
@@ -161,6 +164,9 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
     const payload = (await response.json().catch(() => ({}))) as { billing?: BillingState; invoices?: SubscriptionInvoice[]; activity?: SubscriptionActivity[]; invoicesAvailable?: boolean; payments?: SubscriptionPayment[]; paymentsAvailable?: boolean; nextPaymentOffset?: number | null; usage?: UsageState; limits?: LimitState; error?: string };
     if (request.signal.aborted || auth.currentUser?.uid !== user.uid) return;
     if (!response.ok) throw new Error(payload.error || "Não foi possível carregar a assinatura.");
+    if (selectedCompany && payload.billing?.tenantId !== selectedCompany) {
+      throw new Error("Não foi possível carregar o faturamento desta empresa. Escolha a empresa e tente novamente.");
+    }
     setBilling(payload.billing || null);
     setInvoices(payload.invoices || []);
     setActivity(payload.activity || []);
@@ -171,12 +177,13 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
     setHistoryError("");
     setUsage(payload.usage || null);
     setLimits(payload.limits || null);
+    return payload.billing || null;
   }, [tenantId]);
 
   useEffect(() => {
-    if (!queryReady) return;
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async user => {
+      checkoutWrite.current?.abort();
       setSignedIn(Boolean(user));
       setBilling(null);
       setError("");
@@ -202,8 +209,8 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
         if (active && auth.currentUser?.uid === user.uid) setLoading(false);
       }
     });
-    return () => { active = false; unsubscribe(); billingRead.current?.abort(); };
-  }, [loadBilling, queryReady]);
+    return () => { active = false; unsubscribe(); billingRead.current?.abort(); checkoutWrite.current?.abort(); };
+  }, [loadBilling]);
 
   const activePlan = useMemo(
     () => plans.find((plan) => plan.id === billing?.planId) || null,
@@ -215,27 +222,32 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   );
   const hasSubscription = Boolean(billing?.subscriptionId);
   const checkoutClosed = billing?.checkoutStatus === "closed";
-  const checkoutPending = checkout === "success" && !checkoutClosed && !["active", "paid"].includes(billing?.status ?? "");
-  const canSubscribe = Boolean(billing?.canManage && !checkoutPending && !billing.operationPending &&
-    ((!hasSubscription && billing.status === "trial") ||
-      billing.status === "cancelled" || billing.status === "pending" && checkoutClosed ||
-      billing.accessDenial?.code === "subscription_ended"));
-  const backHref = billingDashboardHref(next, billing?.tenantId || tenantId);
+  const checkoutPending = awaitingCheckoutConfirmation(billing, checkout);
+  const canSubscribe = canStartSubscriptionCheckout(billing, checkout);
+  const company = billing?.tenantId || tenantId;
+  const taskHref = billingTaskHref(next, company);
+  const comesFromSettings = pathname === `${CLIENT_SETTINGS_INDEX}/faturamento`;
+  const settingsHref = comesFromSettings
+    ? clientSettingsHref(company, searchParams.get("settingsSearch"), searchParams.get("settingsGroup"))
+    : null;
+  const backHref = taskHref || settingsHref || billingDashboardHref(null, company);
+  const settingsReturn = backHref.split(/[?#]/, 1)[0] === CLIENT_SETTINGS_INDEX;
+  const backLabel = settingsReturn ? "Voltar às configurações" : taskHref ? "Voltar à tarefa" : "Voltar ao painel";
   const loginParams = new URLSearchParams();
-  if (tenantId) loginParams.set("tenantId", tenantId);
-  const returnQuery = new URLSearchParams(loginParams);
-  if (accessReason) returnQuery.set("reason", accessReason);
-  if (next) returnQuery.set("next", backHref);
-  if (checkout) returnQuery.set("checkout", checkout);
-  const billingPath = `/cliente/assinatura?${returnQuery}`;
+  if (company) loginParams.set("tenantId", company);
+  const billingPath = subscriptionHref({ tenantId: company, reason: accessReason, next: taskHref, checkout });
   loginParams.set("next", billingPath);
   const loginHref = `/cliente/login?${loginParams}`;
 
   function rememberBillingReturn() {
     const company = billing?.tenantId || tenantId;
-    if (!next || !company) return;
+    if (!company) return;
+    const returnPath = taskHref || settingsHref;
     // The hosted checkout does not need the URL of the customer's task.
-    try { window.sessionStorage.setItem(billingReturnKey(company), backHref); } catch { /* The dashboard remains the fallback. */ }
+    try {
+      if (returnPath) window.sessionStorage.setItem(billingReturnKey(company), returnPath);
+      else window.sessionStorage.removeItem(billingReturnKey(company));
+    } catch { /* The dashboard remains the fallback. */ }
   }
 
   function forgetBillingReturn() {
@@ -258,7 +270,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   }
   async function refreshBilling() {
     setRefreshing(true); setError("");
-    try { await loadBilling(); } catch (caught) { setError(caught instanceof Error ? caught.message : "Falha ao atualizar assinatura."); }
+    try { await loadBilling(company); } catch (caught) { setError(caught instanceof Error ? caught.message : "Falha ao atualizar assinatura."); }
     finally { setRefreshing(false); }
   }
 
@@ -270,7 +282,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
     setHistoryError("");
     try {
       const query = new URLSearchParams({ paymentOffset: String(nextPaymentOffset) });
-      if (billing?.tenantId || tenantId) query.set("tenantId", billing?.tenantId || tenantId || "");
+      if (company) query.set("tenantId", company);
       const response = await fetch(`/api/billing/asaas/subscription?${query}`, {
         headers: { Authorization: `Bearer ${await user.getIdToken()}` },
         cache: "no-store", signal: AbortSignal.any([read.signal, AbortSignal.timeout(30_000)]),
@@ -289,10 +301,11 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   }
 
   async function downloadBilling() {
+    if (!company) return;
     const user = auth.currentUser; if (!user) return;
     setSubmitting("download"); setError("");
     try {
-      const query = new URLSearchParams({ download: "1" }); if (tenantId) query.set("tenantId", tenantId);
+      const query = new URLSearchParams({ download: "1", tenantId: company });
       const response = await fetch(`/api/billing/asaas/subscription?${query}`, { headers: { Authorization: `Bearer ${await user.getIdToken()}` }, cache: "no-store" });
       if (!response.ok) throw new Error("Nao foi possivel exportar os dados da assinatura.");
       const url = URL.createObjectURL(await response.blob());
@@ -305,22 +318,57 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   async function startCheckout(planId: string) {
     const user = auth.currentUser;
     if (!user) return window.location.assign(loginHref);
+    if (!company || openingCheckout.current) return;
+    openingCheckout.current = true;
+    const request = new AbortController();
+    checkoutWrite.current = request;
     setSubmitting(planId);
     setError("");
     setSuccess("");
-    try {
+
+    const openCurrentCheckout = async () => {
+      const latest = await loadBilling(company);
+      if (request.signal.aborted) return;
+      if (!latest || latest.tenantId !== company || auth.currentUser?.uid !== user.uid) {
+        throw new Error("Não foi possível conferir a assinatura desta empresa. Atualize a página e tente novamente.");
+      }
+      if (!canStartSubscriptionCheckout(latest, checkout)) {
+        checkoutDialog.current?.close();
+        setSuccess("O faturamento foi atualizado. Confira a situação da assinatura antes de continuar.");
+        return;
+      }
+
       const token = await user.getIdToken(true);
       const response = await fetch("/api/billing/asaas/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ planId, tenantId: billing?.tenantId || tenantId, termsVersion: BILLING_TERMS_VERSION }),
+        body: JSON.stringify({ planId, tenantId: company, termsVersion: BILLING_TERMS_VERSION }),
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
       });
       const payload = (await response.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
-      if (!response.ok || !payload.checkoutUrl) throw new Error(payload.error || "Nao foi possivel abrir o checkout.");
+      if (request.signal.aborted || auth.currentUser?.uid !== user.uid) return;
+      if (!response.ok || !payload.checkoutUrl) throw new Error(payload.error || "Não foi possível abrir o checkout.");
       rememberBillingReturn();
       window.location.assign(payload.checkoutUrl);
+    };
+
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(`cyprian:checkout:${company}`, { ifAvailable: true }, async lock => {
+          if (!lock) throw new Error("O checkout está sendo aberto em outra aba. Aguarde e confira a situação da assinatura.");
+          await openCurrentCheckout();
+        });
+      } else {
+        await openCurrentCheckout();
+      }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Falha ao iniciar pagamento.");
+      if (request.signal.aborted) return;
+      setError(caught instanceof Error && caught.name === "TimeoutError"
+        ? "A resposta demorou. Confira a situação da assinatura antes de tentar novamente."
+        : caught instanceof Error ? caught.message : "Falha ao iniciar pagamento.");
+    } finally {
+      if (checkoutWrite.current === request) checkoutWrite.current = null;
+      openingCheckout.current = false;
       setSubmitting(null);
     }
   }
@@ -334,6 +382,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   async function manageSubscription(action: "upgrade" | "cancel", planId?: PlatformPlanId) {
     const user = auth.currentUser;
     if (!user) return window.location.assign(loginHref);
+    if (!company) return;
     setSubmitting(action === "upgrade" ? String(planId) : "cancel");
     setError("");
     setSuccess("");
@@ -347,7 +396,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
           planId,
           confirmation: action === "cancel" ? "CANCELAR" : undefined,
           reason: cancelReason,
-          tenantId,
+          tenantId: company,
         }),
       });
       const payload = (await response.json().catch(() => ({}))) as { error?: string; action?: string; accessEndsAt?: string };
@@ -362,7 +411,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
         setSuccess(`Cancelamento agendado. Acesso até ${billingDate(payload.accessEndsAt)}.`);
       }
       setShowCancel(false);
-      await loadBilling();
+      await loadBilling(company);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Nao foi possivel alterar a assinatura.");
     } finally {
@@ -377,13 +426,14 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
   const trial = billing?.status === "trial" && !hasSubscription;
   const planName = activePlan?.name || billing?.planId || "Plano não informado";
   const statusInline = status?.tone === "success" && !checkoutPending;
+  const canReturn = signedIn && (billing || suppliedTenantId) && !blocked;
 
   return (
     <div className={styles.page} data-tour-key="subscription-content">
-      {!suppliedTenantId || next ? <div className={styles.toolbar}>
+      {!suppliedTenantId || canReturn ? <div className={styles.toolbar}>
         <div className={styles.rowActions}>
-          {signedIn && billing && !blocked ? <Link href={backHref} onClick={forgetBillingReturn} className={styles.textButton}>
-            <ArrowLeft size={16} aria-hidden="true" /> {next ? "Voltar à tarefa" : "Voltar ao painel"}
+          {canReturn ? <Link href={backHref} onClick={forgetBillingReturn} className={styles.textButton}>
+            <ArrowLeft size={16} aria-hidden="true" /> {backLabel}
           </Link> : null}
           {signedIn && !suppliedTenantId ? <button type="button" onClick={() => void leaveAccount()} className={styles.textButton}>Sair da conta</button> : null}
           {signedIn && !suppliedTenantId ? <Link href={workspaceChooserHref(billing?.tenantId || tenantId, billingPath)} className={styles.textButton}>
@@ -450,7 +500,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
         {hasSubscription ? <div className="mt-3"><button type="button" onClick={() => void downloadBilling()} disabled={Boolean(submitting)} className={styles.textButton}>Exportar dados da assinatura</button></div> : null}
         {billing && plans.length && !checkoutPending && (billing.status !== "pending" || checkoutClosed) ? <details className={styles.details} open={canSubscribe}>
           <summary>{hasSubscription && !canSubscribe ? "Comparar planos" : "Escolher seu plano"}</summary>
-        {loading ? <Loader2 className="mx-auto mt-14 h-7 w-7 animate-spin text-blue-600" /> : (
+        {loading ? <Loader2 className="mx-auto mt-14 h-7 w-7 animate-spin text-[var(--cliente-primary)]" aria-hidden="true" /> : (
           <section className="grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {plans.map((plan) => {
               const current = !canSubscribe && billing?.planId === plan.id && (billing.status === "active" || billing.status === "paid" || billing.status === "past_due" || billing.status === "cancel_scheduled");
@@ -486,7 +536,7 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
         </details> : null}
 
         {usage && limits ? (
-          <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-5 text-slate-900" data-tour-key="billing-usage">
+          <section className={`mt-6 ${styles.panel}`} data-tour-key="billing-usage">
             <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
               <div><p className="text-sm font-black">Uso do seu plano</p><p className="mt-1 text-xs text-slate-500">Acompanhe o consumo antes do limite. Avisamos em 70%, 90% e 100%.</p></div>
               <p className="text-xs font-semibold text-slate-400">Competencia {usage.monthRef}</p>
@@ -496,29 +546,38 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
                 const used = Number(usage[item.key] || 0);
                 const limit = Number(limits[item.key] || 0);
                 const percentage = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
-                const tone = percentage >= 100 ? "bg-red-500" : percentage >= 90 ? "bg-amber-500" : percentage >= 70 ? "bg-violet-500" : "bg-blue-500";
-                return <div key={item.key} className="rounded-xl border border-slate-100 p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-slate-600">{item.label}</p><span className="text-[10px] font-black text-slate-400">{percentage}%</span></div><p className="mt-2 text-lg font-black">{used.toLocaleString("pt-BR")} <span className="text-xs font-semibold text-slate-400">de {limit.toLocaleString("pt-BR")}</span></p><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${tone}`} style={{ width: `${percentage}%` }} /></div></div>;
+                const tone = percentage >= 100 ? "limit" : percentage >= 90 ? "warning" : "normal";
+                return <div key={item.key} className={styles.usageCard}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={styles.muted}>{item.label}</p>
+                    <span className={styles.muted}>{percentage}%</span>
+                  </div>
+                  <strong>{used.toLocaleString("pt-BR")} <span className={styles.muted}>de {limit.toLocaleString("pt-BR")}</span></strong>
+                  <div className={styles.usageTrack} aria-hidden="true">
+                    <div className={styles.usageFill} data-tone={tone} style={{ width: `${percentage}%` }} />
+                  </div>
+                </div>;
               })}
             </div>
           </section>
         ) : null}
 
         {billing?.canManage && hasSubscription && (["active", "paid", "past_due"].includes(billing.status) || billing.operationPending) ? (
-          <section className="mx-auto mt-8 max-w-2xl rounded-2xl border border-slate-200 bg-white p-5">
+          <section className={`mt-6 ${styles.panel}`}>
             {!showCancel ? (
               <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div><p className="font-black">Precisa cancelar?</p><p className="mt-1 text-xs leading-5 text-slate-500">O cancelamento encerra a recorrencia no Asaas. Quando houver periodo pago restante, seu acesso sera preservado.</p></div>
-                <button onClick={() => setShowCancel(true)} className="h-10 shrink-0 rounded-xl border border-red-200 px-4 text-xs font-black text-red-700 hover:bg-red-50">Solicitar cancelamento</button>
+                <div><p className="font-semibold">Precisa cancelar?</p><p className={styles.muted}>O cancelamento encerra a recorrência no Asaas. Seu acesso continua pelo período já pago.</p></div>
+                <button type="button" onClick={() => setShowCancel(true)} className={`${styles.button} shrink-0`}>Solicitar cancelamento</button>
               </div>
             ) : (
               <div>
-                <div className="flex items-center justify-between"><p className="font-black text-red-800">Confirmar cancelamento</p><button onClick={() => setShowCancel(false)} aria-label="Fechar"><X className="h-4 w-4 text-slate-400" /></button></div>
-                <p className="mt-2 text-xs leading-5 text-slate-600">As proximas cobrancas serao interrompidas no Asaas. O motivo e opcional e nao impede o cancelamento.</p>
-                <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-800">{billing.refundEligible ? "Você está na garantia comercial de sete dias. Solicitaremos o estorno da primeira mensalidade." : `Acesso pago até ${billingDate(billing.paidAccessEndsAt)}. Cobranças ainda abertas da assinatura serão canceladas.`}</p>
+                <div className={styles.panelHeader}><p className="font-semibold">Confirmar cancelamento</p><button type="button" className={styles.textButton} onClick={() => setShowCancel(false)} aria-label="Fechar"><X className="h-4 w-4" aria-hidden="true" /></button></div>
+                <p className={styles.muted}>As próximas cobranças serão interrompidas no Asaas.</p>
+                <p className={`${styles.notice} mt-3`}>{billing.refundEligible ? "Você está na garantia comercial de sete dias. Solicitaremos o estorno da primeira mensalidade." : `Acesso pago até ${billingDate(billing.paidAccessEndsAt)}. Cobranças ainda abertas da assinatura serão canceladas.`}</p>
                 <label className="mt-3 block text-sm">Motivo do cancelamento (opcional)
-                  <textarea value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} rows={3} maxLength={300} className="mt-1 w-full rounded-xl border border-slate-200 p-3 text-base" />
+                  <textarea value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} rows={3} maxLength={300} className={styles.cancelReason} />
                 </label>
-                <button onClick={() => void manageSubscription("cancel")} disabled={Boolean(submitting)} className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-red-600 text-sm font-black text-white disabled:opacity-60">{submitting === "cancel" ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Confirmar cancelamento</button>
+                <button type="button" onClick={() => void manageSubscription("cancel")} disabled={Boolean(submitting)} className={`${styles.primary} ${styles.checkoutSubmit}`}>{submitting === "cancel" ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null} Confirmar cancelamento</button>
               </div>
             )}
           </section>
@@ -541,10 +600,13 @@ export default function SubscriptionScreen({ tenantId: suppliedTenantId }: { ten
             <p className={styles.muted}>
               Você preencherá seus dados de identificação, endereço e cartão no checkout seguro do Asaas.
             </p>
-            {checkoutPlan ? <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50 p-3 text-xs leading-5 text-blue-900"><strong>{checkoutPlan.name}</strong>: {checkoutPlan.monthlyPrice?.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}/mes. {checkoutPlan.setupMode === "required" ? `A implantacao de ${checkoutPlan.setupFee?.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })} e obrigatoria e sera formalizada separadamente.` : "A configuracao guiada e opcional."}</div> : null}
-            <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} className="mt-1 h-4 w-4 shrink-0" /><span>Concordo com os <Link href="/termos" target="_blank" className="font-bold text-blue-700">termos de uso</Link> e com a renovacao mensal automatica no cartao pelo valor apresentado. Li a <Link href="/privacidade" target="_blank" className="font-bold text-blue-700">politica de privacidade</Link>.</span></label>
+            {checkoutPlan ? <div className={styles.checkoutPlan}><strong>{checkoutPlan.name}</strong> · {checkoutPlan.monthlyPrice?.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}/mês. {checkoutPlan.setupMode === "required" ? `A implantação de ${checkoutPlan.setupFee?.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })} é obrigatória e será formalizada separadamente.` : "A configuração guiada é opcional."}</div> : null}
+            <label className={styles.checkoutTerms}>
+              <input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} />
+              <span>Concordo com os <Link href="/termos" target="_blank">termos de uso</Link> e com a renovação mensal automática no cartão pelo valor apresentado. Li a <Link href="/privacidade" target="_blank">política de privacidade</Link>.</span>
+            </label>
             {error ? <p role="alert" className={`${styles.status} mt-3`} data-tone="error">{error}</p> : null}
-            <button onClick={() => void startCheckout(checkoutPlanId)} disabled={!termsAccepted || Boolean(submitting)} className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 text-sm font-black text-white disabled:opacity-50">{submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />} Continuar no Asaas</button>
+            <button type="button" onClick={() => void startCheckout(checkoutPlanId)} disabled={!termsAccepted || Boolean(submitting)} className={`${styles.primary} ${styles.checkoutSubmit}`}>{submitting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <ShieldCheck className="h-4 w-4" aria-hidden="true" />} {submitting ? "Conferindo assinatura…" : "Continuar no Asaas"}</button>
         </dialog>
       ) : null}
     </div>

@@ -44,7 +44,8 @@ function TaskReturnLink() {
   if (!tenant?.tenantId) return null;
   const channelsPath = `${CLIENT_SETTINGS_INDEX}/canais`;
   const isChannelPage = pathname === channelsPath || pathname === `${CLIENT_SETTINGS_INDEX}/meu-whatsapp`;
-  if (isChannelPage && inboxChannelReturnHref(tenant.tenantId, search)) return null;
+  if (pathname === `${CLIENT_SETTINGS_INDEX}/faturamento` ||
+    (isChannelPage && inboxChannelReturnHref(tenant.tenantId, search))) return null;
   let href: string;
   let label: string;
   if (pathname === channelsPath && search.get("from") === "company-report" && hasCapability("manage_settings")) {

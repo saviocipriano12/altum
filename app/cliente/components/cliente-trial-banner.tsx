@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { AlertTriangle, Clock3, CreditCard } from "lucide-react";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { billingEntryHref, subscriptionHref } from "@/lib/client-billing-redirect";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function ClienteTrialBanner() {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { tenant } = useClienteTenant();
   const [now, setNow] = useState<number | null>(null);
   const trialEndsAt = tenant?.trialEndsAt ? new Date(tenant.trialEndsAt).getTime() : 0;
@@ -28,7 +30,8 @@ export function ClienteTrialBanner() {
   const isRefundPending = status === "refund_pending";
   const shouldShowTrial = Boolean(trialEndsAt && status !== "active" && status !== "paid");
 
-  if (!now || !pathname?.startsWith("/cliente/painel") || (!shouldShowTrial && !isPastDue && !isCancelScheduled && !isRefundPending)) {
+  if (!now || !pathname?.startsWith("/cliente/painel") || billingEntryHref(pathname) ||
+    (!shouldShowTrial && !isPastDue && !isCancelScheduled && !isRefundPending)) {
     return null;
   }
 
@@ -51,18 +54,21 @@ export function ClienteTrialBanner() {
         : pending
           ? "O acesso sera atualizado assim que o Asaas confirmar."
           : "Escolha um plano antes do fim do trial para continuar sem interrupcao.";
+  const search = searchParams.toString();
+  const next = pathname + (search ? `?${search}` : "");
+  const billingHref = subscriptionHref({ tenantId: tenant?.tenantId, next });
   return (
-    <aside className={`mx-auto mb-4 max-w-[1520px] rounded-2xl border bg-white p-3 text-slate-950 ${pathname.includes("/inbox") ? "hidden" : ""} ${isPastDue ? "border-amber-300" : "border-violet-200"}`}>
+    <aside className={`mx-auto mb-4 max-w-[1520px] rounded-[var(--cliente-radius-xl)] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 text-[var(--cliente-text)] ${pathname.includes("/inbox") ? "hidden" : ""}`}>
       <div className="flex items-start gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-violet-100 text-violet-700">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--cliente-selection-soft)] text-[var(--cliente-text)]">
           {isPastDue ? <AlertTriangle className="h-5 w-5" /> : pending || isRefundPending ? <CreditCard className="h-5 w-5" /> : <Clock3 className="h-5 w-5" />}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-black">{title}</p>
-          <p className="mt-1 text-xs leading-5 text-slate-600">{detail}</p>
+          <p className="text-sm font-semibold">{title}</p>
+          <p className="mt-1 text-xs leading-5 text-[var(--cliente-text-muted)]">{detail}</p>
         </div>
       </div>
-      <Link href="/cliente/assinatura" className="mt-3 grid h-10 place-items-center rounded-xl bg-violet-600 text-xs font-black text-white transition hover:bg-violet-700">
+      <Link href={billingHref} className="mt-3 grid min-h-11 place-items-center rounded-xl bg-[var(--cliente-primary)] px-3 text-xs font-semibold text-[var(--cliente-on-primary)] transition hover:bg-[var(--cliente-primary-hover)]">
         {isPastDue ? "Regularizar agora" : pending || isCancelScheduled || isRefundPending ? "Ver assinatura" : "Conhecer planos"}
       </Link>
     </aside>

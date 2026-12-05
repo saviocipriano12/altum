@@ -1,10 +1,10 @@
 .shell[data-altum-surface="auth"] {
-  --access-text: #0f172a;
-  --access-secondary: #475569;
-  --access-border: #dce2ea;
-  --access-action: #1d4ed8;
+  --access-text: var(--cliente-text);
+  --access-secondary: var(--cliente-text-muted);
+  --access-border: var(--cliente-border);
+  --access-action: var(--cliente-primary);
   min-height: 100dvh;
-  background: #f8fafc;
+  background: var(--cliente-bg);
   color: var(--access-text);
 }
 
@@ -28,7 +28,8 @@
   letter-spacing: -.025em;
 }
 
-.brand svg { color: var(--access-action); }
+.brandMark { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: var(--cliente-radius-md); background: var(--access-action); color: var(--cliente-on-primary); font-size: .95rem; }
+.shell :is(a, button, input, summary):focus-visible { outline: 2px solid var(--access-action); outline-offset: 2px; }
 
 .content {
   width: min(100%, 30rem);
@@ -40,14 +41,15 @@
   display: grid;
   gap: 1.35rem;
   padding: 2.15rem;
-  background: white;
+  background: var(--cliente-card);
   border: 1px solid var(--access-border);
-  border-radius: 1rem;
+  border-radius: var(--cliente-radius-xl);
+  box-shadow: var(--cliente-shadow-soft);
 }
 
 .surface h1 {
-  font-size: clamp(1.65rem, 4vw, 2.05rem);
-  font-weight: 670;
+  font-size: clamp(1.75rem, 4.6vw, 2.35rem);
+  font-weight: 640;
   line-height: 1.15;
   letter-spacing: -.04em;
   overflow-wrap: anywhere;
@@ -67,9 +69,9 @@
   width: 100%;
   min-width: 0;
   min-height: 3rem;
-  border: 1px solid #c3cddb;
-  border-radius: .6rem;
-  background: white;
+  border: 1px solid var(--cliente-border-strong);
+  border-radius: var(--cliente-radius-md);
+  background: var(--cliente-input-bg);
 }
 
 .input, .inputGroup input { padding: .65rem .8rem; font-size: 1rem; }
@@ -86,21 +88,21 @@
   min-height: 2.8rem;
   padding: .5rem .85rem;
   border: 1px solid transparent;
-  border-radius: .6rem;
+  border-radius: var(--cliente-radius-md);
   font-size: .9rem;
   font-weight: 610;
   text-align: center;
 }
 
-.primary { border-color: var(--access-action); background: var(--access-action); color: white; }
-.primary:not(:disabled):hover { background: #1e40af; }
-.secondary { border-color: #cbd5e1; background: white; }
-.secondary:not(:disabled):hover, .iconButton:hover { background: #f1f5f9; }
+.primary { border-color: var(--access-action); background: var(--access-action); color: var(--cliente-on-primary); }
+.primary:not(:disabled):hover { background: var(--cliente-primary-hover); }
+.secondary { border-color: var(--cliente-border-strong); background: var(--cliente-card); }
+.secondary:not(:disabled):hover, .iconButton:hover { background: var(--cliente-surface-hover); }
 .link { justify-content: flex-start; padding-inline: .15rem; color: var(--access-action); }
 .link:not(:disabled):hover { text-decoration: underline; text-underline-offset: .2em; }
 .primary:disabled, .secondary:disabled, .link:disabled { opacity: .65; cursor: default; }
 .stack > :is(.primary, .secondary), .form > .primary { width: 100%; }
-.email { border: 1px solid var(--access-border); border-radius: .6rem; background: #f8fafc; padding: .7rem .8rem; font-weight: 620; overflow-wrap: anywhere; }
+.email { border: 1px solid var(--access-border); border-radius: var(--cliente-radius-md); background: var(--cliente-surface-muted); padding: .7rem .8rem; font-weight: 620; overflow-wrap: anywhere; }
 .feedback { border-inline-start: 2px solid #9a3412; padding: .3rem .7rem; color: #7c2d12; font-size: .87rem; line-height: 1.5; overflow-wrap: anywhere; }
 .feedback[data-success] { border-color: #047857; color: #065f46; }
 .progress { display: flex; align-items: center; gap: .6rem; color: var(--access-secondary); }
@@ -114,6 +116,6 @@
   .shell[data-altum-surface="auth"] { background: white; }
   .toolbar { border-bottom: 1px solid var(--access-border); }
   .content { padding: 1.5rem 1rem calc(1rem + env(safe-area-inset-bottom)); }
-  .surface { border: 0; padding: 0; gap: 1rem; }
+  .surface { border: 0; padding: 0; gap: 1rem; box-shadow: none; }
   .footer { justify-content: flex-start; text-align: start; }
 }

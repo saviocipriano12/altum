@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { billingDashboardHref, getClientBillingRedirect } from "../lib/client-billing-redirect.ts";
+import { billingDashboardHref, billingEntryHref, billingTaskHref, getClientBillingRedirect } from "../lib/client-billing-redirect.ts";
+import { awaitingCheckoutConfirmation, canStartSubscriptionCheckout } from "../lib/client-subscription-checkout.ts";
 import { workspaceAccessRecoveryHref, workspaceChooserHref, workspaceNotificationTarget, workspaceReturnHref } from "../lib/client-workspaces.ts";
 test("expired subscription keeps tenant context for renewal", () => { const href = getClientBillingRedirect({code:"trial_expired",tenantId:"tenant-b"},402); assert.equal(href,"/cliente/assinatura?reason=trial_expired&tenantId=tenant-b"); });
 test("billing block directs to subscription but member block never does", () => { assert.ok(getClientBillingRedirect({code:"tenant_billing_blocked"},403)); assert.equal(getClientBillingRedirect({code:"blocked_portal_user"},403),null); assert.equal(getClientBillingRedirect({code:"invalid_token"},401),null); });
@@ -20,7 +21,7 @@ test("billing recovery returns to the original dashboard route within the same t
 
 test("the workspace picker returns to the original task within the current company", () => {
   const renewal = new URLSearchParams({
-    tenantId: "old-tenant",
+    tenantId: "tenant-a",
     reason: "billing_grace_expired",
     checkout: "success",
     next: "/cliente/painel/inbox?queue=unassigned#reply",
@@ -35,7 +36,62 @@ test("the workspace picker returns to the original task within the current compa
   assert.equal(back.searchParams.get("next"), "/cliente/painel/inbox?queue=unassigned&tenantId=tenant-a#reply");
   assert.equal(workspaceReturnHref("//other.example/cliente/painel", "tenant-a"), null);
   assert.equal(workspaceReturnHref("/cliente/assinatura?next=https://other.example/", "tenant-a"),
-    "/cliente/assinatura?tenantId=tenant-a&next=%2Fcliente%2Fpainel%3FtenantId%3Dtenant-a");
+    "/cliente/assinatura?tenantId=tenant-a");
+});
+
+test("all billing entry points keep the same checkout result, task, and selected company", () => {
+  const paths = ["/cliente/assinatura", "/cliente/painel/assinatura", "/cliente/painel/configuracoes/faturamento"];
+  const task = "/cliente/painel/inbox?queue=team&tenantId=tenant-a#message";
+  for (const path of paths) {
+    for (const checkout of ["success", "cancelled", "expired"]) {
+      const query = new URLSearchParams({ tenantId: "tenant-a", next: task, checkout });
+      const source = `${path}?${query}#cobrancas-assinatura`;
+      const entry = new URL(billingEntryHref(source, "tenant-a")!, "https://example.test");
+      assert.equal(entry.pathname, path);
+      assert.equal(entry.searchParams.get("checkout"), checkout);
+      const blocked = getClientBillingRedirect({ code: "billing_grace_expired", tenantId: "tenant-a" }, 402, source)!;
+      const destination = new URL(blocked, "https://example.test");
+      assert.equal(destination.pathname, "/cliente/assinatura");
+      assert.equal(destination.searchParams.get("tenantId"), "tenant-a");
+      assert.equal(destination.searchParams.get("next"), task);
+      assert.equal(destination.searchParams.get("checkout"), checkout);
+      assert.equal(destination.hash, "#cobrancas-assinatura");
+      assert.equal(getClientBillingRedirect({ code: "billing_grace_expired", tenantId: "tenant-a" }, 402, blocked), blocked);
+    }
+    assert.equal(billingTaskHref(path, "tenant-a"), null);
+    assert.equal(billingTaskHref(`${path}/`, "tenant-a"), null);
+  }
+});
+
+test("switching companies drops an old checkout result and excludes a task in the other company", () => {
+  const query = new URLSearchParams({
+    tenantId: "tenant-a", reason: "billing_grace_expired", checkout: "success",
+    next: "/cliente/painel/inbox?tenantId=tenant-a#message",
+  });
+  const source = `/cliente/painel/assinatura?${query}#cobrancas-assinatura`;
+  assert.equal(workspaceReturnHref(source, "tenant-b"), "/cliente/painel/assinatura?tenantId=tenant-b");
+  assert.equal(billingTaskHref(query.get("next"), "tenant-b"), null);
+  assert.equal(getClientBillingRedirect({ code: "trial_expired", tenantId: "tenant-b" }, 402, source),
+    "/cliente/assinatura?reason=trial_expired&tenantId=tenant-b");
+});
+
+test("billing entered through settings returns to its search when there is no explicit task", () => {
+  const source = "/cliente/painel/configuracoes/faturamento?tenantId=tenant-a&settingsSearch=fatura#cobrancas-assinatura";
+  const blocked = getClientBillingRedirect({ code: "billing_grace_expired", tenantId: "tenant-a" }, 402, source)!;
+  assert.equal(new URL(blocked, "https://example.test").searchParams.get("next"),
+    "/cliente/painel/configuracoes?tenantId=tenant-a&q=fatura#busca-ajustes");
+});
+
+test("checkout availability uses the refreshed state before creating another checkout", () => {
+  const trial = { status: "trial", subscriptionId: null, operationPending: false, canManage: true };
+  assert.equal(canStartSubscriptionCheckout(trial, null), true);
+  assert.equal(canStartSubscriptionCheckout({ ...trial, status: "pending", checkoutStatus: "open" }, null), false);
+  assert.equal(canStartSubscriptionCheckout({ ...trial, status: "active", subscriptionId: "already-paid" }, "success"), false);
+  assert.equal(canStartSubscriptionCheckout({ ...trial, status: "pending", checkoutStatus: "closed" }, "success"), true);
+  assert.equal(canStartSubscriptionCheckout({ ...trial, operationPending: true }, null), false);
+  assert.equal(canStartSubscriptionCheckout({ ...trial, accessDenial: { code: "tenant_billing_blocked" } }, null), false);
+  assert.equal(awaitingCheckoutConfirmation(trial, "success"), true);
+  assert.equal(awaitingCheckoutConfirmation({ ...trial, status: "paid" }, "success"), false);
 });
 
 test("a denied company directs signed-in users to the workspace picker", () => {

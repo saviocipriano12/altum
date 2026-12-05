@@ -9,9 +9,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
 import styles from "@/app/cliente/components/client-access.module.css";
-import { billingDashboardHref, getClientBillingRedirect } from "@/lib/client-billing-redirect";
+import { billingDashboardHref, billingEntryHref, getClientBillingRedirect } from "@/lib/client-billing-redirect";
 import { clientAccessContext, clientAccessQuery, clientVerificationHref, isClientMcpConsentTarget } from "@/lib/client-access";
-import { isWorkspaceChooserRoute, workspaceAccessRecoveryHref } from "@/lib/client-workspaces";
+import { isWorkspaceChooserRoute, readActiveWorkspace, workspaceAccessRecoveryHref } from "@/lib/client-workspaces";
 import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { firebaseAuthErrorMessage, getFirebaseAuthErrorCode } from "@/lib/firebase-auth-errors";
@@ -32,7 +32,9 @@ export default function ClienteLoginPage() {
   const googleButton = useRef<HTMLButtonElement>(null);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { next, tenantId } = clientAccessContext(searchParams.get("next"), searchParams.get("tenantId"));
+  const access = clientAccessContext(searchParams.get("next"), searchParams.get("tenantId"));
+  const { tenantId } = access;
+  const next = billingEntryHref(searchParams.get("next"), tenantId || undefined) || access.next;
   const passwordReset = searchParams.get("passwordReset") === "1";
 
   const enter = useCallback(async (user: User, source?: "password" | "google", signal?: AbortSignal): Promise<AccessNotice | null> => {
@@ -48,7 +50,8 @@ export default function ClienteLoginPage() {
     }
 
     const timeLimit = AbortSignal.timeout(20_000);
-    const route = tenantId ? `/api/client-portal/me?tenantId=${encodeURIComponent(tenantId)}` : "/api/client-portal/me";
+    const company = tenantId || (billingEntryHref(next) ? readActiveWorkspace(user.uid) : "");
+    const route = company ? `/api/client-portal/me?tenantId=${encodeURIComponent(company)}` : "/api/client-portal/me";
     const response = await authedFetch(route, { signal: signal ? AbortSignal.any([timeLimit, signal]) : timeLimit });
     const data = await response.json().catch(() => ({})) as AccessResponse;
     if (!isCurrent()) return null;
@@ -58,13 +61,13 @@ export default function ClienteLoginPage() {
       return null;
     }
     const redirect = getClientBillingRedirect(data, response.status, next ?? undefined)
-      || workspaceAccessRecoveryHref(response.status, data.code, tenantId);
+      || workspaceAccessRecoveryHref(response.status, data.code, company);
     if (redirect) {
       router.replace(redirect);
       return null;
     }
     if (response.ok && data.portalUser?.tenantId) {
-      const destination = next?.startsWith("/cliente/assinatura") ? next : billingDashboardHref(next, data.portalUser.tenantId);
+      const destination = billingEntryHref(next, data.portalUser.tenantId) || billingDashboardHref(next, data.portalUser.tenantId);
       router.replace(destination);
       return null;
     }

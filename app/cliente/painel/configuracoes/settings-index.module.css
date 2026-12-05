@@ -23,7 +23,7 @@
   min-height: 3rem;
   padding-inline: .8rem .35rem;
   border: 1px solid var(--cliente-border-strong, var(--cliente-border));
-  border-radius: .65rem;
+  border-radius: var(--cliente-radius-md);
   background: var(--cliente-card);
   color: var(--cliente-text-muted);
 }
@@ -58,7 +58,7 @@
 .list {
   overflow: clip;
   border: 1px solid var(--cliente-border);
-  border-radius: .78rem;
+  border-radius: var(--cliente-radius-xl);
   background: var(--cliente-card);
 }
 

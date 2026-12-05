@@ -1,1 +1,1 @@
-export { default } from "../../assinatura/page";
+export { default } from "../configuracoes/faturamento/page";

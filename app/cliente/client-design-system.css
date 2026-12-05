@@ -3,7 +3,8 @@
    Shared tokens for the authenticated workspace
    ========================================================================== */
 
-.client-portal[data-client-style="v4"] {
+.client-portal[data-client-style="v4"],
+.cyprian-entry {
   --cliente-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 
   --cliente-bg: #f8f7f5;
