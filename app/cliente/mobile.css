@@ -1,8 +1,8 @@
 /* Client-only rules: public pages and the admin retain their own styling. */
 .client-portal[data-client-style="v4"][data-client-area="inbox"] .inbox-refined .inbox-message-out[data-message-type="audio"],
 .client-portal[data-client-style="v4"] [data-client-area="inbox"] .inbox-refined .inbox-message-out[data-message-type="audio"] {
-  background: #d9fdd3 !important;
-  color: #111b21 !important;
+  background: var(--cliente-message-out) !important;
+  color: var(--cliente-card-text) !important;
 }
 .client-portal[data-client-area="inbox"] [data-message-type="audio"] {
   padding: 7px 10px 5px;

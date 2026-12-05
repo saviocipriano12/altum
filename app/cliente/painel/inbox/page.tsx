@@ -1354,6 +1354,18 @@ function InboxMetricCard({
   );
 }
 
+function RecordingElapsed() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const startedAt = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1_000)), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const minutes = String(Math.floor(seconds / 60)).padStart(2, "0");
+  const remainder = String(seconds % 60).padStart(2, "0");
+  return <time className="tabular-nums" aria-label={`${minutes} minutos e ${remainder} segundos`}>{minutes}:{remainder}</time>;
+}
+
 function ConversationListItem({
   chat,
   active,
@@ -1401,8 +1413,8 @@ function ConversationListItem({
           <div className="mt-1 flex min-w-0 items-start justify-between gap-2">
             <span className={cn(styles.conversationPreview, "line-clamp-2 min-w-0 text-[var(--cliente-card-text-muted)]")}>{getMessagePreview(chat)}</span>
             {unreadCount > 0 && (
-              <span aria-label={`${unreadCount} ${unreadCount === 1 ? "mensagem não lida" : "mensagens não lidas"}`} className={styles.unreadMarker}>
-                {unreadCount > 9 ? "9+" : unreadCount}
+              <span role="img" aria-label={`${unreadCount} ${unreadCount === 1 ? "mensagem não lida" : "mensagens não lidas"}`} className={styles.unreadMarker}>
+                {unreadCount > 99 ? "99+" : unreadCount}
               </span>
             )}
           </div>
@@ -3431,13 +3443,9 @@ export default function ClienteInboxPage() {
           setError("O audio ultrapassou o tamanho permitido. Grave uma mensagem mais curta.");
           return;
         }
-        // Keep bytes and the same request ID until the server acknowledges.
-        // A failed request must leave the recording available for a manual retry.
-        setMediaFiles((current) => [...current, { id: requestId, file, previewUrl: "", caption: "" }]);
-        const attempt = beginMediaAttempt(requestId, { caption: "", replyToId: replyTo?.id || null });
-        if (!attempt) return;
-        void sendMediaFile(file, attempt, requestId).then((delivered) => {
-          if (delivered) removeMediaSelection(requestId);
+        setMediaFiles((current) => {
+          if (current.length >= 10) return current;
+          return [...current, { id: requestId, file, previewUrl: URL.createObjectURL(file), caption: "" }];
         });
       };
 
@@ -3767,6 +3775,10 @@ export default function ClienteInboxPage() {
   }
 
   function handleComposerSubmit(event: FormEvent) {
+    if (recordingAudio || requestingMicrophone) {
+      event.preventDefault();
+      return;
+    }
     if (mediaFiles.length) {
       void handleSendMedia(event);
       return;
@@ -6377,13 +6389,15 @@ export default function ClienteInboxPage() {
                 {mediaFiles.length ? (
                   <div className="mb-2 flex max-h-36 gap-2 overflow-x-auto rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
                     {mediaFiles.map((media, index) => (
-                      <div key={media.id} className="relative flex w-24 shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--cliente-surface-muted)] p-1.5 text-[var(--cliente-card-text-muted)]">
+                      <div key={media.id} className={cn("relative flex shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--cliente-surface-muted)] p-1.5 text-[var(--cliente-card-text-muted)]", media.previewUrl && media.file.type.startsWith("audio/") ? "w-48 sm:w-56" : "w-24")}>
                         <div className="flex h-16 items-center justify-center overflow-hidden rounded-xl bg-[var(--cliente-card)]">
                           {media.previewUrl && media.file.type.startsWith("image/") ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img src={media.previewUrl} alt="" className="h-full w-full object-cover" />
                           ) : media.previewUrl && media.file.type.startsWith("video/") ? (
                             <video src={media.previewUrl} className="h-full w-full object-cover" muted />
+                          ) : media.previewUrl && media.file.type.startsWith("audio/") ? (
+                            <audio src={media.previewUrl} controls preload="metadata" className="mt-2 h-9 w-full" aria-label="Ouvir áudio antes de enviar" />
                           ) : media.file.type.startsWith("audio/") ? <Mic className="h-5 w-5" /> : <FileText className="h-5 w-5" />}
                         </div>
                         <p className="mt-1 truncate text-[10px] font-medium">{media.file.name}</p>
@@ -6407,16 +6421,17 @@ export default function ClienteInboxPage() {
                 ) : null}
 
                 {recordingAudio || requestingMicrophone ? (
-                  <div className="mb-2 flex items-center justify-between gap-3 rounded-full bg-[#fee2e2] px-3 py-2 text-sm text-[#7f1d1d]">
-                    <span className="inline-flex items-center gap-2 font-semibold">
-                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" />
-                      {requestingMicrophone ? "Aguardando microfone" : "Gravando audio"}
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--cliente-selection-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)]">
+                    <span className="inline-flex items-center gap-2 font-semibold" role="status">
+                      <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--cliente-selection)]" />
+                      {requestingMicrophone ? "Aguardando microfone" : "Gravando áudio"}
                     </span>
+                    {recordingAudio ? <RecordingElapsed /> : null}
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={cancelAudioRecording}
-                        className="rounded-full px-3 py-1.5 text-xs font-semibold transition hover:bg-white/60"
+                        className="min-h-10 rounded-xl px-3 text-xs font-semibold transition hover:bg-[var(--cliente-surface-hover)]"
                       >
                         Cancelar
                       </button>
@@ -6424,9 +6439,9 @@ export default function ClienteInboxPage() {
                         type="button"
                         onClick={stopAudioRecording}
                         disabled={requestingMicrophone}
-                        className="rounded-full bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-500"
+                        className="min-h-10 rounded-xl bg-[var(--cliente-primary)] px-3 text-xs font-semibold text-[var(--cliente-on-primary)] transition hover:bg-[var(--cliente-primary-hover)] disabled:opacity-50"
                       >
-                        Concluir
+                        Ouvir gravação
                       </button>
                     </div>
                   </div>
@@ -6467,8 +6482,8 @@ export default function ClienteInboxPage() {
                   onChange={(event) => setMessageText(event.target.value)}
                   placeholder={mediaFiles.length ? "Legenda para o primeiro arquivo" : canOperate ? "Mensagem" : "Sem permissao para responder"}
                   rows={1}
-                  className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[#25D366]"
-                  disabled={!selectedChatId || sending || sendingMedia || !canOperate}
+                  className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[var(--cliente-border-strong)]"
+                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate}
                   onKeyDown={(event) => {
                     if (sendOnEnter && window.matchMedia("(min-width: 640px) and (any-pointer: fine)").matches && event.key === "Enter"
                       && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -6481,17 +6496,17 @@ export default function ClienteInboxPage() {
                   <button
                     type="button"
                     onClick={recordingAudio ? stopAudioRecording : () => void startAudioRecording()}
-                    disabled={!selectedChatId || sending || sendingMedia || requestingMicrophone || !canOperate || !canSendMediaInChat}
+                    disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate || !canSendMediaInChat}
                     className="inbox-channel-record inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
-                    aria-label={recordingAudio ? "Concluir audio" : "Gravar audio"}
-                    title={canSendMediaInChat ? "Gravar audio" : "Audio disponivel apenas dentro da janela WhatsApp"}
+                    aria-label="Gravar áudio"
+                    title={canSendMediaInChat ? "Gravar áudio" : "Áudio disponível apenas na janela de atendimento do WhatsApp"}
                   >
                     <Mic className="h-4 w-4" />
                   </button>
                 ) : null}
                 <button
                   type="submit"
-                  disabled={!selectedChatId || sending || sendingMedia || (!messageText.trim() && !mediaFiles.length) || !canOperate}
+                  disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || (!messageText.trim() && !mediaFiles.length) || !canOperate}
                   className={cn(
                     "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
                     !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"

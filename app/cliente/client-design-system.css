@@ -1,49 +1,53 @@
 /* ==========================================================================
-   ALTUM CLIENT PORTAL — DESIGN SYSTEM v4 (Linear / Attio High-Density SaaS)
-   Scoped strictly to .client-portal[data-client-style="v4"]
-   Public marketing pages and /admin are 100% untouched.
+   Cyprian client portal
+   Shared tokens for the authenticated workspace
    ========================================================================== */
 
 .client-portal[data-client-style="v4"] {
-  --cliente-font-family: var(--font-altum), "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --cliente-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 
-  /* Light Mode (Default — Crisp Neutral Canvas + Recessed Rail + White Surfaces) */
-  --cliente-bg: #f9fafb;
-  --cliente-bg-elevated: #f3f4f6;
+  --cliente-bg: #f8f7f5;
+  --cliente-bg-elevated: #eeedeb;
   --cliente-panel: #ffffff;
   --cliente-panel-solid: #ffffff;
-  --cliente-panel-soft: #f4f5f7;
+  --cliente-panel-soft: #f4f3f1;
   --cliente-surface: #ffffff;
   --cliente-card: #ffffff;
-  --cliente-sidebar: #f3f4f6;
+  --cliente-sidebar: #f0efed;
   --cliente-sidebar-card: #ffffff;
-  --cliente-topbar: rgba(255, 255, 255, 0.9);
+  --cliente-topbar: rgba(248, 247, 245, 0.92);
 
   /* Borders — Crisp 1px hairlines */
-  --cliente-border: #e5e7eb;
-  --cliente-border-subtle: #eef0f3;
-  --cliente-border-strong: #cbd5e1;
+  --cliente-border: #e5e3df;
+  --cliente-border-subtle: #eeece9;
+  --cliente-border-strong: #ccc8c2;
 
   /* Typography hierarchy */
-  --cliente-text: #0f172a;
-  --cliente-text-muted: #334155;
-  --cliente-text-soft: #64748b;
-  --cliente-card-text: #0f172a;
-  --cliente-card-text-muted: #334155;
-  --cliente-card-text-soft: #64748b;
+  --cliente-text: #141414;
+  --cliente-text-muted: #33322f;
+  --cliente-text-soft: #56534c;
+  --cliente-card-text: var(--cliente-text);
+  --cliente-card-text-muted: var(--cliente-text-muted);
+  --cliente-card-text-soft: var(--cliente-text-soft);
 
   /* Semantic accents — Restrained & purposeful */
-  --cliente-primary: #2563eb;
-  --cliente-primary-hover: #1d4ed8;
-  --cliente-primary-soft: rgba(37, 99, 235, 0.08);
-  --cliente-primary-glow: rgba(37, 99, 235, 0.14);
+  --cliente-primary: #202020;
+  --cliente-on-primary: #ffffff;
+  --cliente-primary-hover: #393939;
+  --cliente-primary-soft: rgba(32, 32, 32, 0.07);
+  --cliente-primary-glow: rgba(32, 32, 32, 0.15);
+  --cliente-selection: #f97316;
+  --cliente-selection-hover: #ff8738;
+  --cliente-selection-ink: #141414;
+  --cliente-selection-soft: #fff1e7;
+  --cliente-message-out: #ffede1;
 
   --cliente-success: #16a34a;
   --cliente-success-soft: rgba(22, 163, 74, 0.09);
 
-  --cliente-ai: #7c3aed;
-  --cliente-ai-soft: rgba(124, 58, 237, 0.08);
-  --cliente-ai-glow: rgba(124, 58, 237, 0.12);
+  --cliente-ai: #6a35b0;
+  --cliente-ai-soft: #f5eefe;
+  --cliente-ai-glow: rgba(106, 53, 176, 0.14);
 
   --cliente-warning: #d97706;
   --cliente-warning-soft: rgba(217, 119, 6, 0.1);
@@ -72,55 +76,54 @@
   --cliente-accent-secondary-glow: var(--cliente-ai-glow);
 
   --cliente-input-bg: #ffffff;
-  --cliente-surface-muted: #f3f4f6;
-  --cliente-surface-hover: #f1f5f9;
-  --cliente-stripe: rgba(15, 23, 42, 0.03);
+  --cliente-surface-muted: #f2f1ef;
+  --cliente-surface-hover: #ebe9e6;
+  --cliente-stripe: rgba(20, 20, 20, 0.03);
 
-  /* Elevation — Flat & crisp like Linear / Attio */
-  --cliente-shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --cliente-shadow-hard: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --cliente-shadow-soft: 0 2px 9px rgba(20, 20, 20, 0.035);
+  --cliente-shadow-hard: 0 15px 38px -10px rgba(20, 20, 20, 0.19), 0 2px 6px rgba(20, 20, 20, 0.05);
 
   /* Radii scale */
-  --cliente-radius-sm: 6px;
-  --cliente-radius-md: 8px;
-  --cliente-radius-lg: 10px;
-  --cliente-radius-xl: 12px;
+  --cliente-radius-sm: 8px;
+  --cliente-radius-md: 12px;
+  --cliente-radius-lg: 16px;
+  --cliente-radius-xl: 22px;
 
   font-family: var(--cliente-font-family);
+  font-optical-sizing: auto;
   color: var(--cliente-text);
   background: var(--cliente-bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* True Neutral Graphite Dark Mode — Zero muddy navy, zero !important hacks */
 .client-portal[data-client-style="v4"][data-client-theme="dark"] {
-  --cliente-bg: #0b0d10;
-  --cliente-bg-elevated: #111419;
-  --cliente-panel: #12151b;
-  --cliente-panel-solid: #12151b;
-  --cliente-panel-soft: #171b22;
-  --cliente-surface: #12151b;
-  --cliente-card: #13171e;
-  --cliente-sidebar: #0e1116;
-  --cliente-sidebar-card: #151921;
-  --cliente-topbar: rgba(14, 17, 22, 0.88);
+  --cliente-bg: #141414;
+  --cliente-bg-elevated: #191919;
+  --cliente-panel: #202020;
+  --cliente-panel-solid: #202020;
+  --cliente-panel-soft: #262626;
+  --cliente-surface: #202020;
+  --cliente-card: #202020;
+  --cliente-sidebar: #191919;
+  --cliente-sidebar-card: #242424;
+  --cliente-topbar: rgba(20, 20, 20, 0.92);
 
   --cliente-border: rgba(255, 255, 255, 0.08);
   --cliente-border-subtle: rgba(255, 255, 255, 0.05);
   --cliente-border-strong: rgba(255, 255, 255, 0.16);
 
-  --cliente-text: #f1f5f9;
-  --cliente-text-muted: #cbd5e1;
-  --cliente-text-soft: #8b95a5;
-  --cliente-card-text: #f1f5f9;
-  --cliente-card-text-muted: #cbd5e1;
-  --cliente-card-text-soft: #8b95a5;
+  --cliente-text: #f8f7f5;
+  --cliente-text-muted: #e4e1dc;
+  --cliente-text-soft: #b9b5ae;
 
-  --cliente-primary: #3b82f6;
-  --cliente-primary-hover: #2563eb;
-  --cliente-primary-soft: rgba(59, 130, 246, 0.15);
-  --cliente-primary-glow: rgba(59, 130, 246, 0.2);
+  --cliente-primary: #f2f1ef;
+  --cliente-on-primary: #1a1a1a;
+  --cliente-primary-hover: #ffffff;
+  --cliente-primary-soft: rgba(255, 255, 255, 0.09);
+  --cliente-primary-glow: rgba(255, 255, 255, 0.16);
+  --cliente-selection-soft: #35261c;
+  --cliente-message-out: #3a2a1f;
 
   --cliente-success: #22c55e;
   --cliente-success-soft: rgba(34, 197, 94, 0.14);
@@ -138,9 +141,9 @@
   --cliente-whatsapp: #22c55e;
   --cliente-whatsapp-soft: rgba(34, 197, 94, 0.14);
 
-  --cliente-input-bg: #161a22;
-  --cliente-surface-muted: #171b22;
-  --cliente-surface-hover: #1d222b;
+  --cliente-input-bg: #242424;
+  --cliente-surface-muted: #292929;
+  --cliente-surface-hover: #313131;
   --cliente-stripe: rgba(255, 255, 255, 0.03);
 
   --cliente-shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -192,6 +195,41 @@
 
 .client-portal[data-client-style="v4"] [data-client-nav="sidebar"] {
   box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"] [data-client-nav="sidebar"] a[aria-current],
+.client-portal[data-client-style="v4"] [data-client-nav="sidebar"] nav a,
+.client-portal[data-client-style="v4"] .client-bottom-nav a {
+  border-radius: var(--cliente-radius-md);
+}
+
+.client-portal[data-client-style="v4"] [data-client-nav="sidebar"] nav a {
+  min-height: 2.5rem;
+}
+
+.client-portal[data-client-style="v4"] :is([data-client-nav="sidebar"], .client-bottom-nav) a[aria-current="page"] {
+  border-color: transparent;
+  background: var(--cliente-selection);
+  color: var(--cliente-selection-ink);
+  box-shadow: none;
+}
+
+.client-portal[data-client-style="v4"] :is([data-client-nav="sidebar"], .client-bottom-nav) a[aria-current="page"]:hover {
+  background: var(--cliente-selection-hover);
+}
+
+.client-portal[data-client-style="v4"] :is([data-client-nav="sidebar"], .client-bottom-nav) a[aria-current="page"] > svg {
+  color: inherit;
+}
+
+.client-portal[data-client-style="v4"] :is([data-client-nav="sidebar"], .client-bottom-nav) :is(a, button):focus-visible {
+  outline: 2px solid var(--cliente-text);
+  outline-offset: 2px;
+}
+
+.client-portal[data-client-style="v4"][data-client-theme="dark"]
+  :is([class~="bg-[var(--cliente-primary)]"], [class~="bg-[var(--cliente-accent)]"]) {
+  color: var(--cliente-on-primary);
 }
 
 .client-portal[data-client-style="v4"] .client-panel-card {
@@ -281,18 +319,10 @@
   box-shadow: none;
 }
 
-.client-portal[data-client-style="v4"][data-client-theme="light"] .inbox-refined .inbox-message-out {
-  background: #eff6ff;
-  color: #0f172a;
-  border: 1px solid #dbeafe;
-  border-radius: 10px;
-  box-shadow: none;
-}
-
-.client-portal[data-client-style="v4"][data-client-theme="dark"] .inbox-refined .inbox-message-out {
-  background: rgba(37, 99, 235, 0.22);
-  color: #f8fafc;
-  border: 1px solid rgba(59, 130, 246, 0.32);
+.client-portal[data-client-style="v4"] .inbox-refined .inbox-message-out {
+  background: var(--cliente-message-out);
+  color: var(--cliente-card-text);
+  border: 1px solid var(--cliente-border-subtle);
   border-radius: 10px;
   box-shadow: none;
 }
@@ -307,6 +337,18 @@
 }
 
 .client-portal[data-client-style="v4"] .inbox-refined .inbox-whatsapp-row-active {
-  background: var(--cliente-primary-soft);
-  box-shadow: inset 2px 0 var(--cliente-primary);
+  background: var(--cliente-selection-soft);
+  box-shadow: inset 2px 0 var(--cliente-selection);
+}
+
+@media (max-width: 1023px) {
+  .client-portal[data-client-style="v4"] [data-client-nav="sidebar"] nav a {
+    min-height: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .client-portal[data-client-style="v4"] :is(a, button, input, select, textarea, summary) {
+    transition-duration: 0ms;
+  }
 }

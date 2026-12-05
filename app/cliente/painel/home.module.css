@@ -16,8 +16,8 @@
 
 .title {
   color: var(--cliente-text);
-  font-size: clamp(1.55rem, 3vw, 2.5rem);
-  font-weight: 650;
+  font-size: clamp(1.75rem, 3.35vw, 2.8rem);
+  font-weight: 630;
   line-height: 1.15;
   letter-spacing: -.04em;
   overflow-wrap: anywhere;
@@ -104,7 +104,7 @@
 .panel {
   min-width: 0;
   border: 1px solid var(--cliente-border);
-  border-radius: .95rem;
+  border-radius: var(--cliente-radius-xl);
   background: var(--cliente-card);
 }
 
@@ -135,13 +135,13 @@
   gap: clamp(.6rem, 1.6vw, 1rem);
   min-width: 0;
   padding: clamp(.8rem, 1.7vw, 1.25rem);
-  border-radius: .75rem;
-  background: var(--cliente-surface-muted);
+  border-radius: var(--cliente-radius-lg);
+  background: var(--cliente-selection-soft);
   color: var(--cliente-text);
   overflow-wrap: anywhere;
 }
 
-.priorityFocus:hover { background: var(--cliente-surface-hover); }
+.priorityFocus:hover { background: color-mix(in srgb, var(--cliente-selection) 17%, var(--cliente-card)); }
 .priorityFocus:hover .focusAction { text-decoration: underline; text-underline-offset: .18em; }
 .focusIcon, .focusArrow {
   display: grid;

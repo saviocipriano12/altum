@@ -15,16 +15,33 @@
   vertical-align: middle;
 }
 .channelIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 16px !important;
   height: 16px !important;
   border: 0 !important;
   border-radius: 4px !important;
   box-shadow: none !important;
 }
+:global(.client-portal[data-client-style="v4"]) .channelBadge .channelIcon { background: transparent !important; color: var(--cliente-card-text) !important; }
+:global(.client-portal[data-client-style="v4"]) .channelBadge .channelIcon :is(svg, path) { color: inherit !important; }
 .channelIcon svg { width: 74%; height: 74%; }
-.avatarMark { display: none; }
+.avatarMark {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: inline-flex;
+  border: 2px solid var(--cliente-card);
+  border-radius: 50%;
+}
+.avatarMark .channelIcon {
+  background: var(--cliente-primary) !important;
+  color: var(--cliente-on-primary) !important;
+  border-radius: 50% !important;
+}
 
-/* Instagram DM contextual theme compatible with both v3 and v4 */
+/* Keep the Instagram thread layout and use the same conversation colors. */
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-chat-wall) {
   background: var(--cliente-card) !important;
   background-image: none !important;
@@ -43,8 +60,8 @@
 }
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out),
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out[data-message-type="audio"]) {
-  background: linear-gradient(135deg, #7655ef, #6041d5) !important;
-  color: #fff !important;
+  background: var(--cliente-message-out) !important;
+  color: var(--cliente-card-text) !important;
 }
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-chat-input) {
   border: 1px solid var(--cliente-border) !important;
@@ -52,37 +69,20 @@
   color: var(--cliente-card-text) !important;
 }
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-chat-input:focus) {
-  border-color: #8465ee !important;
-  box-shadow: 0 0 0 3px #8465ee18 !important;
+  border-color: var(--cliente-border-strong) !important;
+  box-shadow: 0 0 0 3px var(--cliente-primary-soft) !important;
 }
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-channel-send),
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-channel-record) {
-  background: #6945df !important;
-  color: #fff !important;
+  background: var(--cliente-primary) !important;
+  color: var(--cliente-on-primary) !important;
 }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-quoted-message) { border-color: #a78bfa !important; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-actor) { color: #7953d8 !important; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-message-actor) { color: #f5f3ff !important; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-voice-player),
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-voice-player button) { color: #fff !important; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-voice-player svg g) { fill: #ffffff65; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-voice-player svg g[clip-path]),
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-voice-player svg circle) { fill: #fff; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-voice-player svg line) { stroke: #ffffff80; }
+:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-quoted-message) { border-color: var(--cliente-selection) !important; }
+:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-actor) { color: var(--cliente-card-text-muted) !important; }
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-meta) { opacity: 1; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-delivery-failure) { color: #ffe4e6 !important; }
-:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-message-out .inbox-delivery-notice) { color: #fef3c7 !important; }
+:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-delivery-failure) { color: var(--cliente-danger) !important; }
+:global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramThread.instagramThread :global(.inbox-delivery-notice) { color: var(--cliente-warning) !important; }
 :global(.client-portal[data-client-style="v4"]) :global([data-client-area="inbox"]) .instagramRow.instagramActive {
-  background: color-mix(in srgb, #8465ee 9%, var(--cliente-card)) !important;
-  border-color: color-mix(in srgb, #8465ee 30%, var(--cliente-border)) !important;
-}
-@media (max-width: 1279px) {
-  .avatarMark {
-    position: absolute;
-    right: -4px;
-    bottom: -3px;
-    display: inline-flex;
-    border: 2px solid var(--cliente-card);
-    border-radius: 6px;
-  }
+  background: var(--cliente-selection-soft) !important;
+  border-color: transparent !important;
 }
