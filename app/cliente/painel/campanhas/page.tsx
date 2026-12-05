@@ -127,12 +127,13 @@ function CampaignWorkspace() {
     setLoading(true);
     setSourceErrors([]);
     const base = `/api/tenant/${encodeURIComponent(tenantId)}`;
-    const read = async <T,>(path: string, update: (payload: T) => void, source: string) => {
+    const read = async <T,>(path: string, update: (payload: T) => void, source: string, clear: () => void) => {
       try {
         const { response, payload } = await fetchInboxJson<T>(signal => authedFetch(base + path, {
           signal: AbortSignal.any([signal, controller.signal]), cache: "no-store",
         }), 15_000);
         if (controller.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) clear();
         if (!response.ok) throw new Error(source);
         update(payload);
       } catch {
@@ -144,16 +145,20 @@ function CampaignWorkspace() {
       setItems(payload.items);
       setRuns(payload.runs);
       setOutboundAvailable(true);
-    }, "disparos do WhatsApp").finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    }, "disparos do WhatsApp", () => {
+      setItems([]);
+      setRuns([]);
+      setOutboundAvailable(false);
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     await Promise.all([outbound,
       read<CaptureFormsPayload>("/capture/forms", payload => {
         if (!Array.isArray(payload.forms)) throw new Error("Formulários");
         setFormsPayload(payload);
-      }, "formulários"),
+      }, "formulários", () => setFormsPayload(null)),
       read<ConversionHealthResponse>("/campaigns/conversions/health", payload => {
         if (!payload.summary) throw new Error("Conversões");
         setConversionHealth(payload);
-      }, "rastreamento"),
+      }, "rastreamento", () => setConversionHealth(null)),
     ]);
   }, [tenantId]);
 
@@ -233,7 +238,7 @@ function CampaignWorkspace() {
       </header>
 
       {sourceErrors.length ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--cliente-border)] p-3 text-sm">
-        <p role="status">Não foi possível atualizar {sourceErrors.join(", ")}. Os dados já consultados continuam disponíveis.</p>
+        <p role="status">Não foi possível atualizar {sourceErrors.join(", ")}.</p>
         <ClientActionButton type="button" onClick={() => void loadData()}>Atualizar fontes</ClientActionButton>
       </div> : null}
 

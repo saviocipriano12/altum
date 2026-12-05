@@ -10,7 +10,8 @@ import {
   validateCustomizedPipelineStages,
   type PipelineStageDefinition,
 } from "@/lib/pipeline";
-import { buildLeadStagePolicy, loadTenantPipelineConfig, saveTenantPipelineStages } from "@/lib/server/crm/pipeline";
+import { buildLeadStagePolicy, loadTenantPipelineConfig, loadTenantPipelineStages, saveTenantPipelineStages } from "@/lib/server/crm/pipeline";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 
 type PipelineCommercialState = {
@@ -217,11 +218,36 @@ export async function GET(
     await assertTenantModule(tenantId, "crm");
     assertTenantRole(membership, "client_viewer");
 
+    const view = new URL(req.url).searchParams.get("view");
+    if (view === "stages") {
+      return NextResponse.json({ ok: true, tenantId, stages: await loadTenantPipelineStages(tenantId) });
+    }
+
     const teamWideAccess = hasTeamWideCommercialAccess(membership);
-    const leadQuery = adminDb.collection("leads").where("tenantId", "==", tenantId);
+    const allLeads = adminDb.collection("leads").where("tenantId", "==", tenantId);
+    const leadQuery = teamWideAccess ? allLeads : allLeads.where("ownerId", "==", user.uid);
+    if (view === "coverage") {
+      const [stages, snapshot] = await Promise.all([
+        loadTenantPipelineStages(tenantId),
+        leadQuery.select("pipelineStage", "stage", "stageUpdatedAt", "updatedAt", "createdAt", "assignedTo", "ownerId",
+          "ownerUserId", "assignedUserId", "responsavelId").limit(241).get(),
+      ]);
+      const columns = stages.map(stage => ({ stage, count: 0, items: [] as { id: string; slaBreached: boolean }[] }));
+      const byStage = new Map(columns.map(column => [column.stage.id, column]));
+      for (const doc of snapshot.docs.slice(0, 240)) {
+        const lead = doc.data();
+        if (!teamWideAccess && resolveCommercialAssigneeId(lead) !== user.uid) continue;
+        const stageId = normalizePipelineStageId(lead.pipelineStage || lead.stage);
+        const column = byStage.get(stageId) || columns[0];
+        if (!column) continue;
+        column.count++;
+        if (buildLeadStagePolicy({ lead, stages }).slaBreached) column.items.push({ id: doc.id, slaBreached: true });
+      }
+      return NextResponse.json({ ok: true, tenantId, stages, columns, coverage: { hasMore: snapshot.size > 240 } });
+    }
     const [{ stages, owners }, leadsSnap] = await Promise.all([
       loadTenantPipelineConfig(tenantId),
-      (teamWideAccess ? leadQuery : leadQuery.where("ownerId", "==", user.uid)).limit(241).get(),
+      leadQuery.limit(241).get(),
     ]);
 
     const now = Date.now();

@@ -8,6 +8,7 @@ assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin");
 const { GET } = await import("../app/api/tenant/[tenantId]/leads/route");
+const { GET: getPipeline } = await import("../app/api/tenant/[tenantId]/pipeline/route");
 const tenantId = "l41_" + randomUUID(), uid = tenantId + "_seller";
 const leadId = tenantId + "_lead", chatId = tenantId + "_chat";
 let token: string;
@@ -35,8 +36,8 @@ before(async () => {
   token = (await login.json()).idToken;
 });
 
-function list() {
-  return GET(new Request("http://127.0.0.1/leads?view=compact", { headers: { authorization: "Bearer " + token } }),
+function list(query = "view=compact") {
+  return GET(new Request("http://127.0.0.1/leads?" + query, { headers: { authorization: "Bearer " + token } }),
     { params: Promise.resolve({ tenantId }) });
 }
 
@@ -48,6 +49,60 @@ test("healthy summaries preserve true pending counts and the existing commercial
   assert.equal(result.items[0].chatSummary.pending, 1);
   assert.equal(result.items[0].chatSummary.total, 1);
   assert.equal(result.pagination.total, 1);
+});
+
+test("the initial list and stage definitions do not fetch the conversation signals or full pipeline", async () => {
+  const original = Query.prototype.get;
+  let chatReads = 0;
+  let pipelineLeadReads = 0;
+  const hook = mock.method(Query.prototype, "get", async function (this: FirebaseFirestore.Query) {
+    const result = await original.call(this);
+    if (result.docs.some(doc => doc.ref.path === "chats/" + chatId)) chatReads++;
+    if (result.docs.some(doc => doc.ref.path === "leads/" + leadId)) pipelineLeadReads++;
+    return result;
+  });
+  try {
+    const first = await list("view=compact&signals=deferred");
+    assert.equal(first.status, 200);
+    const result = await first.json();
+    assert.deepEqual(result.items.map((item: { id: string; chatSummary: unknown }) => [item.id, item.chatSummary]), [[leadId, null]]);
+    assert.equal(chatReads, 0);
+    pipelineLeadReads = 0;
+    const stages = await getPipeline(new Request("http://127.0.0.1/pipeline?view=stages", { headers: { authorization: "Bearer " + token } }),
+      { params: Promise.resolve({ tenantId }) });
+    assert.equal(stages.status, 200);
+    assert.ok((await stages.json()).stages.length > 0);
+    assert.equal(pipelineLeadReads, 0);
+  } finally {
+    hook.mock.restore();
+  }
+});
+
+test("deferred conversation signals return only requested, accessible CRM records and current channel authority", async () => {
+  const changedChannel = adminDb.collection("tenant_channels").doc(tenantId + "_personal");
+  const staleChat = adminDb.collection("chats").doc(tenantId + "_stale_channel_owner");
+  const conflictingLead = adminDb.collection("leads").doc(tenantId + "_assignment_changed");
+  try {
+    await Promise.all([
+      changedChannel.set({ tenantId, ownerUserId: "another-seller", channelScope: "personal" }),
+      staleChat.set({ tenantId, leadId, ownerId: uid, status: "pending", channelId: changedChannel.id,
+        channelOwnerUserId: uid, channelScope: "personal", contactPhotoUrl: "https://example.invalid/fictitious-photo" }),
+      conflictingLead.set({ tenantId, nome: "Different current owner", ownerId: uid, assignedTo: "another-seller" }),
+    ]);
+    const first = await list("view=compact&signals=deferred");
+    assert.deepEqual((await first.json()).items.map((item: { id: string }) => item.id), [leadId]);
+    const params = new URLSearchParams({ view: "signals" });
+    [leadId, conflictingLead.id, tenantId + "_other", tenantId + "_foreign"].forEach(id => params.append("leadId", id));
+    const response = await list(params.toString());
+    assert.equal(response.status, 200);
+    const { items } = await response.json();
+    assert.deepEqual(items.map((item: { id: string }) => item.id), [leadId]);
+    assert.equal(items[0].chatSummary.pending, 1);
+    assert.equal(items[0].chatSummary.total, 1);
+    assert.equal(items[0].contactPhotoUrl, "");
+  } finally {
+    await Promise.all([changedChannel.delete(), staleChat.delete(), conflictingLead.delete()]);
+  }
 });
 
 for (const scenario of ["error", "slow"] as const) {

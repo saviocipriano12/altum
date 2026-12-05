@@ -63,25 +63,25 @@ test("Inbox uses a compact first load instead of enriching hundreds of conversat
 test("CRM opens its lead list before loading cross-chat signals and metrics", async () => {
   const crm = await source("app/cliente/painel/crm/page.tsx");
   const leadsRoute = await source("app/api/tenant/[tenantId]/leads/route.ts");
-  assert.match(crm, /leads\?limit=\$\{CRM_PAGE_SIZE\}&view=compact/);
-  assert.match(crm, /void authedFetch\(`\/api\/tenant\/\$\{tenant\.tenantId\}\/metrics-summary`\)/);
-  assert.match(leadsRoute, /const compact = url\.searchParams\.get\("view"\) === "compact"/);
-  assert.match(leadsRoute, /const chatRows = compact \? \[\] : await listChatsForLeadPage/);
+  assert.match(crm, /leads\?limit=\$\{CRM_PAGE_SIZE\}&view=compact&signals=deferred/);
+  assert.match(crm, /setLeads\(nextLeads\)[\s\S]*?void loadSignals\(tenantId, nextLeads[\s\S]*?void readCrmPage<MetricsSummaryPayload>\(tenantId, "metrics-summary"/);
+  assert.match(crm, /readCrmPage<CrmPipelinePage>\(tenantId, "pipeline\?view=stages"/);
+  assert.match(leadsRoute, /const chatRows = deferSignals \? null : await readLeadPageChatSummary/);
 });
 
 test("Reports and campaigns render their operational core before secondary datasets", async () => {
   const reports = await source("app/cliente/painel/relatorios/page.tsx");
   const campaigns = await source("app/cliente/painel/campanhas/page.tsx");
-  assert.match(reports, /const metricsRes = await authedFetch\(`\/api\/tenant\/\$\{tenantId\}\/metrics-summary`\)/);
-  assert.match(reports, /void Promise\.all\(\[\s*authedFetch\(`\/api\/tenant\/\$\{tenantId\}\/leads`\)/);
-  assert.match(campaigns, /const campaignsRes = await authedFetch\(`\/api\/tenant\/\$\{tenant\.tenantId\}\/outbound-campaigns`\)/);
-  assert.match(campaigns, /void Promise\.all\(\[\s*authedFetch\(`\/api\/tenant\/\$\{tenant\.tenantId\}\/metrics-summary/);
+  assert.match(reports, /\/metrics-summary\?rangeDays=\$\{range\}[\s\S]*?setReport\(payload\)[\s\S]*?\.finally\([\s\S]*?setLoading\(false\)/);
+  assert.match(reports, /useEffect\(\(\) => \{\s*if \(!tenantId\) return;\s*const controller = new AbortController\(\);\s*setPortfolioError[\s\S]*?\/leads\?view=compact&signals=deferred[\s\S]*?setPortfolio\(\{ items: payload\.items/);
+  assert.match(campaigns, /const outbound = read<[^>]+>\("\/outbound-campaigns"[\s\S]*?setOutboundAvailable\(true\)[\s\S]*?\.finally\([\s\S]*?setLoading\(false\)/);
+  assert.match(campaigns, /await Promise\.all\(\[outbound,\s*read<CaptureFormsPayload>[\s\S]*?read<ConversionHealthResponse>/);
 });
 
-test("Assistant Altum avoids a settings request waterfall", async () => {
+test("Assistente Cyprian libera as configurações antes dos indicadores secundários", async () => {
   const ai = await source("app/cliente/painel/ia/page.tsx");
-  assert.match(ai, /const \[settingsRes, kbRes, logsRes, usageRes, campaignsRes, tenantSettingsRes, evaluationsRes\] = await Promise\.all/);
-  assert.doesNotMatch(ai, /\]\);\s*const tenantSettingsRes = await authedFetch/);
+  assert.match(ai, /void Promise\.allSettled\(\[[\s\S]*?"\/kb-docs"[\s\S]*?setKbDocs\(items \|\| \[\]\)[\s\S]*?"\/ai-logs"[\s\S]*?setLogs\(items \|\| \[\]\)/);
+  assert.match(ai, /await get<[^\n]*\{[\s\S]*?>\("\/settings\/ai"\)[\s\S]*?setSettingsReady\(true\)[\s\S]*?finally \{\s*if \(!controller\.signal\.aborted\) setLoading\(false\)/);
 });
 
 test("stored chat audio streams authenticated bytes without requiring a signed URL", async () => {
@@ -136,8 +136,8 @@ test("Firestore rules isolate commercial records by assignment for client agents
   assert.match(rules, /function canReadCommercialRecord/);
   assert.match(rules, /function recordAssignedToMe/);
   assert.match(rules, /match \/leads\/\{leadId\}[\s\S]*allow read: if canReadCommercialRecord/);
-  assert.match(rules, /match \/chats\/\{chatId\}[\s\S]*allow read: if canReadCommercialRecord/);
-  assert.match(rules, /match \/messages\/\{messageId\}[\s\S]*allow read: if canReadChat/);
+  assert.match(rules, /match \/chats\/\{chatId\}\s*\{\s*allow read: if canReadChatRecord\(resource\.data\.tenantId, resource\.data\)/);
+  assert.match(rules, /match \/messages\/\{messageId\}\s*\{\s*allow read: if messageMatchesChat\(resource\.data\) && canReadChat\(resource\.data\.chatId\)/);
   assert.doesNotMatch(rules, /match \/leads\/\{leadId\}\s*\{\s*allow read: if isAdmin\(\) \|\| isOwner\(resource\.data\.ownerId\) \|\| hasTenantMembership/);
 });
 

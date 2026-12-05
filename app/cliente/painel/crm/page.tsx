@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { CommercialActivities } from "@/app/cliente/painel/components/commercial-activities";
@@ -455,6 +456,43 @@ function defaultServerPhoneViewport() {
   return false;
 }
 const CRM_PAGE_SIZE = 80;
+const CRM_LEAD_LIST = `leads?limit=${CRM_PAGE_SIZE}&view=compact&signals=deferred`;
+
+type CrmLeadPage = {
+  tenantId?: string;
+  items?: LeadItem[];
+  error?: string;
+  pagination?: { total?: number; nextOffset?: number | null; hasMore?: boolean };
+};
+
+type CrmPipelinePage = {
+  tenantId?: string;
+  stages?: PipelineStageDefinition[];
+  columns?: { stage: PipelineStageDefinition; count: number; items: { id: string; slaBreached?: boolean }[] }[];
+  coverage?: { hasMore?: boolean };
+  error?: string;
+};
+
+function readCrmPage<T>(tenantId: string, path: string, controller: AbortController) {
+  return fetchInboxJson<T>(signal => authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/${path}`, {
+    signal: AbortSignal.any([signal, controller.signal]), cache: "no-store",
+  }), 15_000);
+}
+
+function signalQueries(ids: string[]) {
+  const paths: string[] = [];
+  let query = "view=signals";
+  for (const id of ids.slice(0, CRM_PAGE_SIZE)) {
+    const parameter = `&${new URLSearchParams({ leadId: id })}`;
+    if (query.length + parameter.length > 5_600) {
+      paths.push(`leads?${query}`);
+      query = "view=signals";
+    }
+    query += parameter;
+  }
+  if (query !== "view=signals") paths.push(`leads?${query}`);
+  return paths;
+}
 type FocusFilter = "all" | "today" | "needs_response" | "proposal" | "no_owner" | "hot";
 
 const EMPTY_LEAD_FORM = {
@@ -689,6 +727,11 @@ function getLeadDocumentBody(document: LeadDocument) {
 }
 
 export default function ClienteCrmPage() {
+  const { tenant } = useClienteTenant();
+  return <CrmWorkspaceContent key={JSON.stringify([tenant?.tenantId, tenant?.userId, tenant?.tenantRole])} />;
+}
+
+function CrmWorkspaceContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { id: leadFromQuery, invalid: invalidLeadBookmark } = crmLeadSelection(searchParams);
@@ -712,6 +755,7 @@ export default function ClienteCrmPage() {
     : phoneViewport && phonePreference?.key === phoneViewKey ? phonePreference.view : "list";
   const canOperate = hasCapability("edit_leads");
   const canManageProposals = hasCapability("manage_commercial");
+  const includeConversationSignals = hasModule("inbox");
   const commercialBack = commercialReturn(searchParams, tenant?.tenantId, leadFromQuery);
 
   function leadDestination(
@@ -806,6 +850,9 @@ export default function ClienteCrmPage() {
   const [editConflicts, setEditConflicts] = useState<Array<{ field: keyof LeadForm; currentValue: string }>>([]);
   const [newLeadForm, setNewLeadForm] = useState({ ...EMPTY_LEAD_FORM, pipelineStage: "captado" });
   const detailRequests = useRef(new CrmDetailRequests());
+  const workspaceRequest = useRef<AbortController | null>(null);
+  const moreRequest = useRef<AbortController | null>(null);
+  const [signalsLoading, setSignalsLoading] = useState(0);
   const detailScope = crmDetailScope(tenant?.tenantId, tenant?.userId, selectedLeadId);
   const noteText = noteDrafts[detailScope] || "";
   const savingNote = savingNoteScope === detailScope;
@@ -817,58 +864,113 @@ export default function ClienteCrmPage() {
   const previousStageRecord = useRef<{ id: string; stage: string } | null>(null);
   const [detailSync, setDetailSync] = useState<{ scope: string; checkedAt: number; failed: boolean } | null>(null);
 
+  const clearRevokedWorkspace = useCallback(() => {
+    workspaceRequest.current?.abort();
+    moreRequest.current?.abort();
+    setLeads([]);
+    setStages([]);
+    setDetail(null);
+    setTotalLeadCount(0);
+    setNextLeadOffset(null);
+    setPipelineCoverage(null);
+    setMetricsSummary({});
+    setLoading(false);
+    setLoadingMore(false);
+    setSignalsLoading(0);
+    setError("Seu acesso a esta carteira precisa ser confirmado. Atualize a página para consultar novamente.");
+  }, []);
+
+  const loadSignals = useCallback(async (tenantId: string, ids: string[], controller: AbortController) => {
+    if (!ids.length || controller.signal.aborted) return;
+    setSignalsLoading(count => count + 1);
+    try {
+      const pages = await Promise.allSettled(signalQueries(ids).map(path => readCrmPage<{
+        tenantId?: string;
+        items?: Array<Pick<LeadItem, "id" | "chatSummary" | "salesJourney" | "contactPhotoUrl">>;
+      }>(tenantId, path, controller)));
+      if (controller.signal.aborted) return;
+      if (pages.some(page => page.status === "fulfilled" && [401, 403].includes(page.value.response.status))) {
+        clearRevokedWorkspace();
+        return;
+      }
+      const byId = new Map(pages.flatMap(page => {
+        if (page.status !== "fulfilled" || !page.value.response.ok) return [];
+        const payload = page.value.payload;
+        if ((payload.tenantId && payload.tenantId !== tenantId) || !Array.isArray(payload.items)) return [];
+        return payload.items.map(item => [item.id, item] as const);
+      }));
+      if (byId.size === 0) return;
+      setLeads(current => current.map(lead => {
+        const signals = byId.get(lead.id);
+        if (!signals) return lead;
+        return { ...lead, ...signals, contactPhotoUrl: lead.contactPhotoUrl || signals.contactPhotoUrl };
+      }));
+    } catch {
+      // A carteira continua disponível. O resumo desconhecido pode ser consultado de novo.
+    } finally {
+      if (!controller.signal.aborted) setSignalsLoading(count => Math.max(0, count - 1));
+    }
+  }, [clearRevokedWorkspace]);
+
   const load = useCallback(async () => {
-    if (!tenant?.tenantId) return;
+    const tenantId = tenant?.tenantId;
+    if (!tenantId) return;
+    workspaceRequest.current?.abort();
+    moreRequest.current?.abort();
+    moreRequest.current = null;
+    const controller = new AbortController();
+    workspaceRequest.current = controller;
     setLoading(true);
+    setLoadingMore(false);
+    setSignalsLoading(0);
     setError(null);
     try {
-      const [leadsRes, pipelineRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/leads?limit=${CRM_PAGE_SIZE}&view=compact`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/pipeline`),
+      const [leadRead, stageRead] = await Promise.allSettled([
+        readCrmPage<CrmLeadPage>(tenantId, CRM_LEAD_LIST, controller),
+        readCrmPage<CrmPipelinePage>(tenantId, "pipeline?view=stages", controller),
       ]);
-      const leadsPayload = (await leadsRes.json()) as {
-        items?: LeadItem[];
-        error?: string;
-        pagination?: { total?: number; nextOffset?: number | null; hasMore?: boolean };
-      };
-      const pipelinePayload = (await pipelineRes.json().catch(() => ({}))) as {
-        stages?: PipelineStageDefinition[];
-        columns?: { stage: PipelineStageDefinition; count: number; items: { id: string; slaBreached?: boolean }[] }[];
-        coverage?: { hasMore?: boolean };
-        error?: string;
-      };
-      if (!leadsRes.ok || leadsPayload.error) throw new Error(leadsPayload.error || "Falha ao carregar CRM.");
-      if (!pipelineRes.ok || pipelinePayload.error || !Array.isArray(pipelinePayload.stages)) throw new Error(pipelinePayload.error || "Nao foi possivel carregar as etapas do funil.");
-      if (activePipelineTenant.current !== tenant.tenantId) return;
-      const loadedLeads = leadsPayload.items || [];
+      if (controller.signal.aborted) return;
+      if (leadRead.status !== "fulfilled") throw new Error("Não foi possível carregar a carteira.");
+      const { response: leadsRes, payload: leadsPayload } = leadRead.value;
+      if (leadsRes.status === 401 || leadsRes.status === 403) {
+        clearRevokedWorkspace();
+        return;
+      }
+      if (!leadsRes.ok || !Array.isArray(leadsPayload.items) || (leadsPayload.tenantId && leadsPayload.tenantId !== tenantId)) {
+        throw new Error(leadsPayload.error || "Não foi possível carregar a carteira.");
+      }
+      if (stageRead.status === "fulfilled" && stageRead.value.response.ok && Array.isArray(stageRead.value.payload.stages)) {
+        setStages(stageRead.value.payload.stages);
+      } else {
+        setError("A carteira está disponível. As etapas do funil precisam de uma nova consulta.");
+      }
+      const loadedLeads = leadsPayload.items;
       const nextLeads = loadedLeads.filter(lead => !unavailableLeadIds.current.has(lead.id));
       setLeads(nextLeads);
       setTotalLeadCount(Number(leadsPayload.pagination?.total ?? loadedLeads.length));
       setNextLeadOffset(leadsPayload.pagination?.hasMore ? Number(leadsPayload.pagination.nextOffset || loadedLeads.length) : null);
-      setStages(pipelinePayload.stages);
-      const columns = pipelinePayload.columns;
-      setPipelineCoverage(columns ? {
-        tenantId: tenant.tenantId,
-        occupied: new Set(columns.filter((column) => column.count > 0).map((column) => column.stage.id)),
-        overdue: new Set(columns.flatMap((column) => column.items.filter((item) => item.slaBreached).map((item) => item.id))),
-        hasMore: pipelinePayload.coverage?.hasMore !== false,
-      } : null);
+      setPipelineCoverage(null);
       setSelectedLeadId((current) => current || nextLeads[0]?.id || null);
-      // Metricas sao importantes para decisao, mas nao devem atrasar a lista
-      // e o funil. Carregam assim que a operacao ja esta visivel.
-      void authedFetch(`/api/tenant/${tenant.tenantId}/metrics-summary`)
-        .then(async (metricsRes) => {
-          if (!metricsRes.ok) return;
-          const metricsPayload = (await metricsRes.json().catch(() => ({}))) as MetricsSummaryPayload;
-          setMetricsSummary(metricsPayload || {});
-        })
-        .catch(() => undefined);
+      if (includeConversationSignals) void loadSignals(tenantId, nextLeads.map(lead => lead.id), controller);
+      void readCrmPage<CrmPipelinePage>(tenantId, "pipeline?view=coverage", controller).then(({ response, payload }) => {
+        if (controller.signal.aborted || !response.ok || !Array.isArray(payload.columns)) return;
+        if (Array.isArray(payload.stages)) setStages(payload.stages);
+        setPipelineCoverage({
+          tenantId,
+          occupied: new Set(payload.columns.filter(column => column.count > 0).map(column => column.stage.id)),
+          overdue: new Set(payload.columns.flatMap(column => column.items.filter(item => item.slaBreached).map(item => item.id))),
+          hasMore: payload.coverage?.hasMore !== false,
+        });
+      }).catch(() => undefined);
+      void readCrmPage<MetricsSummaryPayload>(tenantId, "metrics-summary", controller).then(({ response, payload }) => {
+        if (!controller.signal.aborted && response.ok) setMetricsSummary(payload || {});
+      }).catch(() => undefined);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao carregar CRM.");
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Falha ao carregar CRM.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [tenant?.tenantId]);
+  }, [clearRevokedWorkspace, includeConversationSignals, loadSignals, tenant?.tenantId]);
 
   const loadSellerOptions = useCallback(async () => {
     if (!tenant?.tenantId || !canManageAssignments) {
@@ -897,20 +999,23 @@ export default function ClienteCrmPage() {
   }, [canManageAssignments, tenant?.tenantId]);
 
   const loadMoreLeads = useCallback(async () => {
-    if (!tenant?.tenantId || nextLeadOffset === null || loadingMore) return;
+    const tenantId = tenant?.tenantId;
+    if (!tenantId || nextLeadOffset === null || loadingMore || moreRequest.current || workspaceRequest.current?.signal.aborted) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
     setLoadingMore(true);
     setError(null);
     try {
-      const res = await authedFetch(
-        `/api/tenant/${tenant.tenantId}/leads?limit=${CRM_PAGE_SIZE}&view=compact&offset=${encodeURIComponent(String(nextLeadOffset))}`
-      );
-      const payload = (await res.json()) as {
-        items?: LeadItem[];
-        error?: string;
-        pagination?: { total?: number; nextOffset?: number | null; hasMore?: boolean };
-      };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao carregar mais clientes.");
-      const incoming = payload.items || [];
+      const { response, payload } = await readCrmPage<CrmLeadPage>(tenantId, `${CRM_LEAD_LIST}&offset=${encodeURIComponent(String(nextLeadOffset))}`, controller);
+      if (controller.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) {
+        clearRevokedWorkspace();
+        return;
+      }
+      if (!response.ok || !Array.isArray(payload.items) || (payload.tenantId && payload.tenantId !== tenantId)) {
+        throw new Error(payload.error || "Falha ao carregar mais clientes.");
+      }
+      const incoming = payload.items;
       setLeads((current) => {
         const byId = new Map(current.map((lead) => [lead.id, lead]));
         incoming.forEach(lead => {
@@ -922,12 +1027,28 @@ export default function ClienteCrmPage() {
       });
       setTotalLeadCount(Number(payload.pagination?.total ?? totalLeadCount));
       setNextLeadOffset(payload.pagination?.hasMore ? Number(payload.pagination.nextOffset || nextLeadOffset + incoming.length) : null);
+      if (includeConversationSignals && workspaceRequest.current) {
+        void loadSignals(tenantId, incoming.map(lead => lead.id), workspaceRequest.current);
+      }
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar mais clientes.");
+      if (!controller.signal.aborted) setError(loadError instanceof Error ? loadError.message : "Falha ao carregar mais clientes.");
     } finally {
-      setLoadingMore(false);
+      if (moreRequest.current === controller) {
+        moreRequest.current = null;
+        setLoadingMore(false);
+      }
     }
-  }, [loadingMore, nextLeadOffset, tenant?.tenantId, totalLeadCount]);
+  }, [clearRevokedWorkspace, includeConversationSignals, loadingMore, loadSignals, nextLeadOffset, tenant?.tenantId, totalLeadCount]);
+
+  function retryConversationSignals() {
+    const tenantId = tenant?.tenantId;
+    const controller = workspaceRequest.current;
+    if (!tenantId || !controller || signalsLoading > 0) return;
+    const missing = leads.filter(lead => lead.chatSummary == null).map(lead => lead.id);
+    for (let start = 0; start < missing.length; start += CRM_PAGE_SIZE) {
+      void loadSignals(tenantId, missing.slice(start, start + CRM_PAGE_SIZE), controller);
+    }
+  }
 
   const loadDetail = useCallback(async (leadId: string | null, options?: { silent?: boolean }) => {
     if (!tenant?.tenantId || !leadId) {
@@ -987,7 +1108,11 @@ export default function ClienteCrmPage() {
   }, [tenant?.tenantId, tenant?.userId]);
 
   useEffect(() => {
-    load();
+    void load();
+    return () => {
+      workspaceRequest.current?.abort();
+      moreRequest.current?.abort();
+    };
   }, [load]);
 
   useEffect(() => {
@@ -1001,7 +1126,7 @@ export default function ClienteCrmPage() {
       const requestController = new AbortController();
       controller = requestController;
       try {
-        const response = await authedFetch(`/api/tenant/${tenantId}/pipeline`, { signal: requestController.signal });
+        const response = await authedFetch(`/api/tenant/${tenantId}/pipeline?view=stages`, { signal: requestController.signal });
         const payload = await response.json() as { stages?: PipelineStageDefinition[]; error?: string };
         if (!active || requestController.signal.aborted || activePipelineTenant.current !== tenantId) return;
         if (!response.ok || payload.error || !Array.isArray(payload.stages)) throw new Error(payload.error || "Nao foi possivel atualizar as etapas do funil.");
@@ -2485,7 +2610,10 @@ export default function ClienteCrmPage() {
               ))}
             </div>
             {focusFilter === "needs_response" && prioritySummary.needsResponse === null ? (
-              <p role="status" className="text-xs text-[var(--cliente-card-text-muted)]">Algumas conversas estão indisponíveis neste filtro. Atualize para conferi-las.</p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--cliente-card-text-muted)]">
+                <p role="status">{signalsLoading > 0 ? "Consultando conversas…" : "Algumas conversas estão indisponíveis neste filtro."}</p>
+                {signalsLoading === 0 ? <CrmButton type="button" tone="secondary" onClick={retryConversationSignals}>Tentar novamente</CrmButton> : null}
+              </div>
             ) : null}
             <div id="crm-more-filters" hidden={!filtersOpen}>
               <div className={styles.moreFilters}>

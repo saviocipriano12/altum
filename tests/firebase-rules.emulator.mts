@@ -82,6 +82,19 @@ async function seedAuthorizationFixtures() {
         assignedTo: identities.tenantAgentB,
         name: "Lead B",
       }),
+      setDoc(doc(db, "tenant_channels", "scope-personal"), {
+        tenantId: "tenant-a", channelScope: "personal", ownerUserId: identities.tenantAgentB,
+      }),
+      setDoc(doc(db, "chats", "scope-chat-a"), { tenantId: "tenant-a", leadId: "lead-a", assignedTo: identities.tenantAgent }),
+      setDoc(doc(db, "chats", "scope-chat-b"), { tenantId: "tenant-a", leadId: "lead-b", assignedTo: identities.tenantAgentB }),
+      setDoc(doc(db, "chats", "scope-chat-personal"), {
+        tenantId: "tenant-a", leadId: "lead-a", assignedTo: identities.tenantAgent, channelId: "scope-personal",
+        channelScope: "personal", channelOwnerUserId: identities.tenantAgent,
+      }),
+      setDoc(doc(db, "messages", "scope-message-a"), { tenantId: "tenant-a", leadId: "lead-a", chatId: "scope-chat-a" }),
+      setDoc(doc(db, "messages", "scope-message-b"), { tenantId: "tenant-a", leadId: "lead-b", chatId: "scope-chat-b" }),
+      setDoc(doc(db, "messages", "scope-message-personal"), { tenantId: "tenant-a", leadId: "lead-a", chatId: "scope-chat-personal" }),
+      setDoc(doc(db, "messages", "scope-message-inconsistent"), { tenantId: "tenant-a", leadId: "lead-b", chatId: "scope-chat-a" }),
       setDoc(doc(db, "pipeline", "pipeline-a"), { tenantId: "tenant-a", stages: [] }),
       setDoc(doc(db, "automations", "automation-a"), { tenantId: "tenant-a", enabled: false }),
       setDoc(doc(db, "ai_logs", "log-a"), { tenantId: "tenant-a", status: "ok" }),
@@ -96,6 +109,22 @@ before(async () => {
     storage: { rules: await source("storage.rules") },
   });
   await seedAuthorizationFixtures();
+});
+
+test("conversas e mensagens seguem a atribuição atual e o canal pessoal", async () => {
+  const agentA = environment.authenticatedContext(identities.tenantAgent).firestore();
+  const agentB = environment.authenticatedContext(identities.tenantAgentB).firestore();
+  const manager = environment.authenticatedContext(identities.tenantOwner).firestore();
+  const outsider = environment.authenticatedContext(identities.otherTenantAdmin).firestore();
+  await assertSucceeds(getDoc(doc(agentA, "chats", "scope-chat-a")));
+  await assertSucceeds(getDoc(doc(agentA, "messages", "scope-message-a")));
+  await assertFails(getDoc(doc(agentA, "messages", "scope-message-b")));
+  await assertFails(getDoc(doc(agentA, "chats", "scope-chat-personal")));
+  await assertFails(getDoc(doc(agentA, "messages", "scope-message-personal")));
+  await assertSucceeds(getDoc(doc(agentB, "messages", "scope-message-personal")));
+  await assertSucceeds(getDoc(doc(manager, "messages", "scope-message-b")));
+  await assertFails(getDoc(doc(manager, "messages", "scope-message-inconsistent")));
+  await assertFails(getDoc(doc(outsider, "messages", "scope-message-a")));
 });
 
 after(async () => {

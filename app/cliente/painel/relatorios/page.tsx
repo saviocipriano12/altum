@@ -233,7 +233,7 @@ function CommercialReports() {
     setPortfolioError(false);
     setPortfolio(undefined);
     void fetchInboxJson<{ items?: LeadItem[]; tenantId?: string; pagination?: { hasMore?: boolean; total?: number } }>(signal => authedFetch(
-      `/api/tenant/${encodeURIComponent(tenantId)}/leads?view=compact`,
+      `/api/tenant/${encodeURIComponent(tenantId)}/leads?view=compact&signals=deferred`,
       { signal: AbortSignal.any([signal, controller.signal]), cache: "no-store" },
     ), 15_000).then(({ response, payload }) => {
       if (controller.signal.aborted) return;

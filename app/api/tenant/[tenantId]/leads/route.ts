@@ -4,7 +4,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
-import { assertTenantAccess, assertTenantCapability, assertTenantRole, getTenantSettings, TenantAccessError } from "@/lib/server/tenant";
+import { assertTenantAccess, assertTenantCapability, assertTenantRole, getTenantSettings, TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { assertTenantLimitAvailable, assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { commitManualLeadCreationOccurrence, intakeCreationJobId, processIntakeCreation } from "@/lib/server/crm/intake-occurrence";
@@ -13,9 +13,13 @@ import { deriveSalesJourney, type SalesJourneyRecommendation } from "@/lib/sales
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { inferClientAccessProfile } from "@/lib/client-access-profiles";
 import { assertPipelineStageExists, InvalidPipelineStageError, loadTenantPipelineInTransaction, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
+import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 
 const DEFAULT_LEADS_LIMIT = 200;
 const MAX_LEADS_LIMIT = 250;
+const MAX_LEAD_SIGNAL_IDS = 80;
 
 type LeadItem = CommercialRecordIdentity & {
   id: string;
@@ -140,7 +144,7 @@ async function listChatsForLeadPage(tenantId: string, leads: LeadItem[], compact
   const phones = Array.from(new Set(leads.map((lead) => cleanString(lead.telefone, 60)).filter(Boolean)));
   const readChats = (query: FirebaseFirestore.Query) => (compact ? query.select(
     "tenantId", "leadId", "contactPhone", "status", "priority", "lastMessageTime", "updatedAt", "contactPhotoUrl",
-    "lastMessage", "lastClientMessageAt", "lastAgentMessageAt", "channel", "followUpCount",
+    "lastMessage", "lastClientMessageAt", "lastAgentMessageAt", "channel", "channelId", "followUpCount",
     "assignedTo", "ownerId", "ownerUserId", "assignedUserId", "responsavelId", "channelScope", "channelOwnerUserId"
   ) : query).get();
   const queries = [
@@ -163,11 +167,13 @@ async function listChatsForLeadPage(tenantId: string, leads: LeadItem[], compact
   return Array.from(byId.values());
 }
 
-async function readLeadPageChatSummary(tenantId: string, leads: LeadItem[], compact: boolean) {
+async function readLeadPageChatSummary(tenantId: string, leads: LeadItem[], compact: boolean, membership: TenantMembership, uid: string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      listChatsForLeadPage(tenantId, leads, compact),
+      listChatsForLeadPage(tenantId, leads, compact)
+        .then(chats => resolveCurrentChatRecords(tenantId, chats))
+        .then(chats => chats.filter(chat => canAccessAssignedCommercialRecord(membership, uid, chat))),
       new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 2500); }),
     ]);
   } catch {
@@ -176,6 +182,27 @@ async function readLeadPageChatSummary(tenantId: string, leads: LeadItem[], comp
   } finally {
     clearTimeout(timer);
   }
+}
+
+function leadPageSignals(leads: LeadItem[], chatRows: ChatRow[] | null, settings: Record<string, unknown>) {
+  return leads.map((lead) => {
+    if (!chatRows) return { id: lead.id, chatSummary: null };
+    const phone = normalizePhone(lead.telefone);
+    const related = chatRows.filter(chat => typeof chat.leadId === "string" && chat.leadId
+      ? chat.leadId === lead.id : Boolean(phone && normalizePhone(chat.contactPhone) === phone));
+    const open = related.filter(chat => String(chat.status || "open").toLowerCase() === "open").length;
+    const pending = related.filter(chat => String(chat.status || "").toLowerCase() === "pending").length;
+    const resolved = related.filter(chat => String(chat.status || "").toLowerCase() === "resolved").length;
+    const unresolved = related.filter(chat => !["resolved", "archived"].includes(String(chat.status || "open").toLowerCase())).length;
+    const highPriority = related.filter(chat => String(chat.priority || "").toLowerCase() === "high").length;
+    const lastInteractionAt = related.map(chat => chat.lastMessageTime || chat.updatedAt || null).sort((a, b) => toTime(b) - toTime(a))[0] || null;
+    return {
+      id: lead.id,
+      contactPhotoUrl: lead.contactPhotoUrl || related.map(chat => cleanString(chat.contactPhotoUrl)).find(Boolean) || "",
+      chatSummary: { total: related.length, open, pending, resolved, unresolved, highPriority, lastInteractionAt },
+      salesJourney: deriveSalesJourney({ lead, chats: related, settings }),
+    };
+  });
 }
 
 export async function GET(
@@ -191,11 +218,28 @@ export async function GET(
 
     const url = new URL(req.url);
     const compact = url.searchParams.get("view") === "compact";
+    const teamWideAccess = hasTeamWideCommercialAccess(membership);
+    const canReadLead = (record: Record<string, unknown>) =>
+      record.tenantId === tenantId && (teamWideAccess || resolveCommercialAssigneeId(record) === user.uid);
+    if (url.searchParams.get("view") === "signals") {
+      const ids = [...new Set(url.searchParams.getAll("leadId"))];
+      if (!ids.length || ids.length > MAX_LEAD_SIGNAL_IDS || ids.some(id => !commercialRecordId(id))) {
+        return NextResponse.json({ error: "Selecione os clientes para consultar as conversas." }, { status: 400 });
+      }
+      const docs = await adminDb.getAll(...ids.map(id => adminDb.collection("leads").doc(id)));
+      const allowed = docs.flatMap(doc => {
+        const record = doc.data();
+        return record && canReadLead(record)
+          ? [{ ...record, ...commercialRecordIdentity(record), id: doc.id, timeline: [] } satisfies LeadItem] : [];
+      });
+      const rows = await readLeadPageChatSummary(tenantId, allowed, true, membership, user.uid);
+      return NextResponse.json({ ok: true, tenantId, items: leadPageSignals(allowed, rows, {}) });
+    }
+    const deferSignals = compact && url.searchParams.get("signals") === "deferred";
     const requestedLimit = Number(url.searchParams.get("limit") || DEFAULT_LEADS_LIMIT);
     const requestedOffset = Number(url.searchParams.get("offset") || 0);
     const pageLimit = Math.min(MAX_LEADS_LIMIT, Math.max(20, Math.round(Number.isFinite(requestedLimit) ? requestedLimit : DEFAULT_LEADS_LIMIT)));
     const pageOffset = Math.max(0, Math.round(Number.isFinite(requestedOffset) ? requestedOffset : 0));
-    const teamWideAccess = hasTeamWideCommercialAccess(membership);
     const leadsQuery = teamWideAccess
       ? adminDb.collection("leads").where("tenantId", "==", tenantId)
       : adminDb.collection("leads").where("tenantId", "==", tenantId).where("ownerId", "==", user.uid);
@@ -207,6 +251,7 @@ export async function GET(
     ]);
 
     const leads: LeadItem[] = leadsSnap.docs
+      .filter(doc => canReadLead(doc.data()))
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
         return {
@@ -225,7 +270,7 @@ export async function GET(
           stage: typeof data.stage === "string" ? data.stage : "",
           pipelineStage: typeof data.pipelineStage === "string" ? data.pipelineStage : "captado",
           owner: typeof data.owner === "string" ? data.owner : "",
-          ownerId: typeof data.ownerId === "string" ? data.ownerId : "",
+          ownerId: resolveCommercialAssigneeId(data),
           score: typeof data.score === "number" ? data.score : null,
           heat: typeof data.heat === "string" ? data.heat : "",
           priority: typeof data.priority === "string" ? data.priority : "",
@@ -261,7 +306,6 @@ export async function GET(
           timeline: [],
         };
       })
-      .filter((lead) => canAccessAssignedCommercialRecord(membership, user.uid, lead))
       .map((lead) => ({
         ...lead,
         score:
@@ -273,61 +317,12 @@ export async function GET(
       }))
       .sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt));
 
-    // Read only the visible page's summary fields in compact mode; omitted reads
-    // must never be presented as zero pending conversations.
-    const chatRows = (await readLeadPageChatSummary(tenantId, leads, compact))
-      ?.filter(chat => canAccessAssignedCommercialRecord(membership, user.uid, chat));
-    const chatSummaryByLead = new Map<string, LeadItem["chatSummary"]>();
-    const chatsByLead = new Map<string, ChatRow[]>();
-
-    for (const lead of leads) {
-      if (!chatRows) break;
-      const phone = normalizePhone(lead.telefone);
-      const relatedChats = chatRows.filter((chat) => {
-        const chatLeadId = typeof chat.leadId === "string" ? chat.leadId : "";
-        if (chatLeadId) return chatLeadId === lead.id;
-        if (!phone) return false;
-        return normalizePhone(chat.contactPhone) === phone;
-      });
-
-      chatsByLead.set(lead.id, relatedChats);
-      const open = relatedChats.filter((chat) => String(chat.status || "open").toLowerCase() === "open").length;
-      const pending = relatedChats.filter((chat) => String(chat.status || "").toLowerCase() === "pending").length;
-      const resolved = relatedChats.filter((chat) => String(chat.status || "").toLowerCase() === "resolved").length;
-      const unresolved = relatedChats.filter((chat) => {
-        const status = String(chat.status || "open").toLowerCase();
-        return status !== "resolved" && status !== "archived";
-      }).length;
-      const highPriority = relatedChats.filter((chat) => String(chat.priority || "").toLowerCase() === "high").length;
-      const lastInteractionAt = relatedChats
-        .map((chat) => chat.lastMessageTime || chat.updatedAt || null)
-        .sort((a, b) => toTime(b) - toTime(a))[0] || null;
-      chatSummaryByLead.set(lead.id, {
-        total: relatedChats.length,
-        open,
-        pending,
-        resolved,
-        unresolved,
-        highPriority,
-        lastInteractionAt,
-      });
-    }
-
-    const items = leads.map((lead) => ({
-      ...lead,
-      contactPhotoUrl:
-        lead.contactPhotoUrl ||
-        (chatsByLead.get(lead.id) || [])
-          .map((chat) => cleanString(chat.contactPhotoUrl))
-          .find(Boolean) ||
-        "",
-      chatSummary: chatRows ? chatSummaryByLead.get(lead.id) : null,
-      ...(chatRows ? { salesJourney: deriveSalesJourney({ lead, chats: chatsByLead.get(lead.id) || [], settings: settings as Record<string, unknown> }) } : {}),
-      timeline: [],
-    }));
+    const chatRows = deferSignals ? null : await readLeadPageChatSummary(tenantId, leads, compact, membership, user.uid);
+    const signals = leadPageSignals(leads, chatRows, settings as Record<string, unknown>);
+    const items = leads.map((lead, index) => ({ ...lead, ...signals[index] }));
 
     const total = Math.max(0, Number(totalSnap.data().count || 0));
-    const nextOffset = pageOffset + items.length;
+    const nextOffset = pageOffset + leadsSnap.size;
     return NextResponse.json({
       ok: true,
       tenantId,

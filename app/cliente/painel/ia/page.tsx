@@ -271,21 +271,26 @@ function AssistantWorkspace() {
       signal: AbortSignal.any([signal, controller.signal]), cache: "no-store",
     }), 18_000);
     setIndicatorsLoading(true);
+    void get<{ settings?: { businessProfileId?: BusinessProfileId } }>("/settings").then(({ response, payload }) => {
+      if (!controller.signal.aborted && response.ok) setBusinessProfileId(payload?.settings?.businessProfileId || "generic");
+    }).catch(() => undefined);
     void Promise.allSettled([
-      get<{ items?: KbDoc[] }>("/kb-docs"),
-      get<{ items?: AiLog[] }>("/ai-logs"),
-      get<{ settings?: { businessProfileId?: BusinessProfileId } }>("/settings"),
-    ]).then(([kbRead, logsRead, workspaceRead]) => {
+      get<{ items?: KbDoc[] }>("/kb-docs").then(({ response, payload }) => response.ok && Array.isArray(payload.items) ? payload.items : null)
+        .catch(() => null).then((items) => {
+          if (!controller.signal.aborted) {
+            setHasKnowledge(items !== null);
+            setKbDocs(items || []);
+          }
+        }),
+      get<{ items?: AiLog[] }>("/ai-logs").then(({ response, payload }) => response.ok && Array.isArray(payload.items) ? payload.items : null)
+        .catch(() => null).then((items) => {
+          if (!controller.signal.aborted) {
+            setHasLogs(items !== null);
+            setLogs(items || []);
+          }
+        }),
+    ]).then(() => {
       if (controller.signal.aborted) return;
-      if (workspaceRead.status === "fulfilled" && workspaceRead.value.response.ok) {
-        setBusinessProfileId(workspaceRead.value.payload?.settings?.businessProfileId || "generic");
-      }
-      const kb = kbRead.status === "fulfilled" && kbRead.value.response.ok ? kbRead.value.payload?.items : undefined;
-      const logs = logsRead.status === "fulfilled" && logsRead.value.response.ok ? logsRead.value.payload?.items : undefined;
-      setHasKnowledge(Array.isArray(kb));
-      setHasLogs(Array.isArray(logs));
-      setKbDocs(Array.isArray(kb) ? kb : []);
-      setLogs(Array.isArray(logs) ? logs : []);
       setIndicatorsLoading(false);
     });
     try {

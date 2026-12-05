@@ -122,31 +122,28 @@ export async function listTenantPipelineOwners(tenantId: string) {
     .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
 }
 
-export async function loadTenantPipelineConfig(tenantId: string) {
-  const [owners, direct, settings] = await Promise.all([
-    listTenantPipelineOwners(tenantId),
-    adminDb.collection("pipeline").doc(tenantId).get(),
-    getTenantSettings(tenantId),
-  ]);
-
+export async function loadTenantPipelineStages(tenantId: string) {
+  const direct = await adminDb.collection("pipeline").doc(tenantId).get();
   if (direct.exists) {
     const data = direct.data() as Record<string, unknown>;
     if ((data.tenantId || tenantId) === tenantId) {
-      const stages = normalizePipelineStages(data.stages);
-      return { stages, owners };
+      return normalizePipelineStages(data.stages);
     }
   }
 
   const querySnap = await adminDb.collection("pipeline").where("tenantId", "==", tenantId).limit(1).get();
   if (!querySnap.empty) {
     const data = querySnap.docs[0].data() as Record<string, unknown>;
-    return { stages: normalizePipelineStages(data.stages), owners };
+    return normalizePipelineStages(data.stages);
   }
 
-  return {
-    stages: getBusinessProfilePipelineStages(settings?.businessProfileId),
-    owners,
-  };
+  const settings = await getTenantSettings(tenantId);
+  return getBusinessProfilePipelineStages(settings?.businessProfileId);
+}
+
+export async function loadTenantPipelineConfig(tenantId: string) {
+  const [stages, owners] = await Promise.all([loadTenantPipelineStages(tenantId), listTenantPipelineOwners(tenantId)]);
+  return { stages, owners };
 }
 
 export async function saveTenantPipelineStages(input: {
