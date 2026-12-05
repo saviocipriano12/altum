@@ -13,9 +13,11 @@ import { ClienteMobileTopbar } from "@/app/cliente/painel/components/cliente-mob
 import { ClienteTopbar } from "@/app/cliente/painel/components/cliente-topbar";
 import { ClienteSearchDialog } from "@/app/cliente/painel/components/cliente-search-dialog";
 import { ClienteHelpWorkspace } from "@/app/cliente/components/cliente-help";
+import { ClienteFinanceScreenAlert } from "@/app/cliente/components/cliente-finance-screen-alert";
 import { ClienteTrialBanner } from "@/app/cliente/components/cliente-trial-banner";
 import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/cliente-personal-profile";
 import { CLIENT_SETTINGS_INDEX, canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
+import { CLIENT_READINESS_PATH, clientReadinessHref } from "@/lib/client-readiness-navigation";
 import { inboxChannelReturnHref } from "@/lib/inbox-channel-setup";
 import { InboxDraftSessionProvider } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
 
@@ -58,6 +60,10 @@ function TaskReturnLink() {
     }
     href = `${CLIENT_SETTINGS_INDEX}/empresa?${query}`;
     label = "Voltar ao resumo diário";
+  } else if (pathname !== CLIENT_READINESS_PATH && search.get("from") === "implantacao" &&
+    search.get("tenantId") === tenant.tenantId && hasCapability("manage_settings")) {
+    href = clientReadinessHref(tenant.tenantId, search.get("readinessItem"));
+    label = "Voltar à implantação";
   } else if (search.get("from") === "onboarding" && hasCapability("manage_settings")) {
     href = `/cliente/painel/onboarding?${new URLSearchParams({ tenantId: tenant.tenantId })}`;
     label = "Voltar à preparação";
@@ -153,6 +159,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
               isFullWidthSurface ? "mx-0 max-w-none" : "mx-auto max-w-[1440px]"
             } ${compact ? "space-y-3" : "space-y-4"}`}
           >
+            <Suspense fallback={null}><ClienteFinanceScreenAlert /></Suspense>
             <InboxDraftSessionProvider key={JSON.stringify([tenant?.tenantId, tenant?.userId, hasCapability("respond_inbox")])}>
               {children}
             </InboxDraftSessionProvider>

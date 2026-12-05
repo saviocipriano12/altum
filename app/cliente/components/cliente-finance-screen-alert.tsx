@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { AlertTriangle } from "lucide-react";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
+import { commercialHref } from "@/lib/client-commercial-navigation";
 
 type AutomationSummaryPayload = {
   summary?: {
@@ -30,8 +31,11 @@ function ymdToBr(value?: string | null) {
 
 export function ClienteFinanceScreenAlert() {
   const pathname = usePathname();
-  const { tenant } = useClienteTenant();
+  const search = useSearchParams();
+  const { tenant, hasCapability } = useClienteTenant();
   const tenantId = tenant?.tenantId || "";
+  const enabled = Boolean(tenantId) && hasCapability("manage_commercial") &&
+    (pathname === "/cliente/painel" || (pathname === "/cliente/painel/comercial" && search.get("tab") === "finance"));
   const [financeAlert, setFinanceAlert] = useState({
     dueSoonCount: 0,
     dueSoonTotal: 0,
@@ -53,7 +57,7 @@ export function ClienteFinanceScreenAlert() {
   }, [tenantId]);
 
   useAdaptivePolling({
-    enabled: Boolean(tenantId),
+    enabled,
     onTick: refresh,
     fastIntervalMs: 60_000,
     slowIntervalMs: 180_000,
@@ -61,29 +65,18 @@ export function ClienteFinanceScreenAlert() {
     source: "finance-screen-alert",
   });
 
-  const shouldShow = useMemo(() => {
-    if (!pathname?.startsWith("/cliente/painel")) return false;
-    return financeAlert.dueSoonCount > 0;
-  }, [financeAlert.dueSoonCount, pathname]);
+  if (!enabled || financeAlert.dueSoonCount <= 0) return null;
 
-  if (!shouldShow) return null;
-
-  return (
-    <Link
-      href="/cliente/painel/comercial?financeStatus=pendente"
-      className="fixed inset-x-3 top-[86px] z-[60] rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-100 shadow-[var(--cliente-shadow-soft)] transition hover:bg-amber-400/15 lg:top-5 lg:left-[calc(var(--cliente-sidebar-width)+1.5rem)] lg:right-5"
-    >
-      <div className="flex items-start gap-2">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-        <div>
-          <p className="font-semibold">
-            {financeAlert.dueSoonCount} cobranca(s) vencem nos proximos 5 dias
-          </p>
-          <p className="mt-0.5 text-amber-100/90">
-            Total {brl(financeAlert.dueSoonTotal)} | Proximo vencimento: {ymdToBr(financeAlert.nextDueDate)}.
-          </p>
-        </div>
+  const count = financeAlert.dueSoonCount;
+  return <aside className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 py-3 text-[var(--cliente-text)]">
+    <div className="flex min-w-0 items-start gap-2.5">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--cliente-warning)]" aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="text-sm font-semibold">{count === 1 ? "1 cobrança vence nos próximos 5 dias" : `${count} cobranças vencem nos próximos 5 dias`}</p>
+        <p className="mt-1 text-xs text-[var(--cliente-text-muted)]">Total de {brl(financeAlert.dueSoonTotal)} · Próximo vencimento em {ymdToBr(financeAlert.nextDueDate)}</p>
       </div>
-    </Link>
-  );
+    </div>
+    {pathname === "/cliente/painel" && <Link href={commercialHref("proposals", { tenantId, salesTab: "finance" })}
+      className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm font-semibold text-[var(--cliente-primary)] hover:bg-[var(--cliente-surface-hover)]">Ver cobranças</Link>}
+  </aside>;
 }

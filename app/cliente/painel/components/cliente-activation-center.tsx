@@ -67,7 +67,7 @@ export function ClienteActivationCenter() {
   const pathname = usePathname();
   const { tenant } = useClienteTenant();
   const [open, setOpen] = useState(false);
-  const { readiness, loading } = useTenantReadiness(tenant?.tenantId, { enabled: open });
+  const { readiness, loading } = useTenantReadiness(tenant?.tenantId, { enabled: open, userId: tenant?.userId });
 
   useEffect(() => {
     const show = () => setOpen(true);

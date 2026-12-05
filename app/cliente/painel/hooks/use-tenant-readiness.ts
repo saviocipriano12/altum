@@ -3,173 +3,104 @@
 import { useCallback, useEffect, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import type { TenantReadinessSnapshot } from "@/lib/server/tenant-readiness";
 
-export type TenantReadinessPayload = {
-  settings?: {
-    name?: string;
-    niche?: string;
-    businessProfileId?: "generic" | "imobiliaria" | "clinica" | "agencia";
-    phone?: string;
-    website?: string;
-    inboxRules?: {
-      defaultResponseSlaMinutes?: number;
-      mode?: string;
-      businessHoursOnly?: boolean;
-      defaultTeam?: string;
-      teams?: Array<{ id: string; name: string }>;
-    };
-  };
-  summary?: {
-    activeUsers?: number;
-    onlineUsers?: number;
-    activeChannels?: number;
-    activeForms?: number;
-    activeAutomations?: number;
-    knowledgeDocs?: number;
-    pilotReady?: boolean;
-    readinessScore?: number;
-  };
-  onboarding?: {
-    completed?: number;
-    total?: number;
-    progressPct?: number;
-    pendingCritical?: number;
-    steps?: Array<{
-      id: string;
-      title: string;
-      description: string;
-      href: string;
-      status: "done" | "pending" | "blocked";
-      critical: boolean;
-      done: boolean;
-      evidence?: string;
-    }>;
-  };
-  blockers?: Array<{
-    id: string;
-    href: string;
-    title: string;
-    description: string;
-    badge: string;
-    tone: "neutral" | "success" | "warning" | "danger" | "info";
-  }>;
-  modules?: Array<{
-    id: string;
-    href: string;
-    title: string;
-    description: string;
-    status: "ready" | "partial" | "pending";
-    badge: string;
-    tone: "neutral" | "success" | "warning" | "danger" | "info";
-  }>;
-  insights?: Array<{
-    id: string;
-    title: string;
-    description: string;
-  }>;
-  nextBuildItems?: Array<{
-    id: string;
-    href: string;
-    title: string;
-    description: string;
-    badge: string;
-    tone: "neutral" | "success" | "warning" | "danger" | "info";
-  }>;
-  error?: string;
+export type TenantReadinessPayload = TenantReadinessSnapshot & { ok?: boolean };
+
+type Result = {
+  readiness: TenantReadinessPayload | null;
+  checkedAt: number | null;
+  failed: boolean;
 };
 
 type ReadinessCacheEntry = {
-  data: TenantReadinessPayload | null;
-  fetchedAt: number;
-  inFlight: Promise<TenantReadinessPayload | null> | null;
+  result: Result;
+  inFlight: Promise<Result> | null;
 };
 
-const READINESS_CACHE_TTL_MS = 120_000;
+const emptyResult: Result = { readiness: null, checkedAt: null, failed: false };
 const readinessCache = new Map<string, ReadinessCacheEntry>();
+const READINESS_CACHE_TTL_MS = 120_000;
 
-async function fetchReadinessShared(tenantId: string, force = false) {
-  const now = Date.now();
-  const entry =
-    readinessCache.get(tenantId) || {
-      data: null,
-      fetchedAt: 0,
-      inFlight: null,
-    };
+export function tenantReadinessUrl(tenantId: string) {
+  return `/api/tenant/${encodeURIComponent(tenantId)}/readiness`;
+}
 
-  if (!force && entry.data && now - entry.fetchedAt < READINESS_CACHE_TTL_MS) {
-    return entry.data;
-  }
+export function isTenantReadiness(payload: Partial<TenantReadinessPayload> | null, tenantId: string): payload is TenantReadinessPayload {
+  return payload?.tenantId === tenantId && Array.isArray(payload.checklist) && Boolean(payload.activation?.gateStatus && payload.summary);
+}
 
-  if (entry.inFlight) {
-    return entry.inFlight;
-  }
+async function fetchReadinessShared(scope: string, tenantId: string, force: boolean) {
+  const entry = readinessCache.get(scope) || { result: emptyResult, inFlight: null };
+  if (entry.inFlight) return entry.inFlight;
+  if (!force && !entry.result.failed && entry.result.checkedAt !== null &&
+    Date.now() - entry.result.checkedAt < READINESS_CACHE_TTL_MS) return entry.result;
 
+  const previous = entry.result;
   entry.inFlight = (async () => {
     try {
-      const res = await authedFetch(`/api/tenant/${tenantId}/readiness`);
-      const payload = (await res.json()) as TenantReadinessPayload;
-      entry.data = res.ok ? payload : null;
-      entry.fetchedAt = Date.now();
-      readinessCache.set(tenantId, entry);
-      return entry.data;
+      const { response, payload } = await fetchInboxJson<TenantReadinessPayload>(signal =>
+        authedFetch(tenantReadinessUrl(tenantId), { signal, cache: "no-store" }), 20_000);
+      if (entry.result !== previous) return entry.result;
+      if (!response.ok || !isTenantReadiness(payload, tenantId)) {
+        entry.result = { ...entry.result, failed: true };
+      } else {
+        entry.result = { readiness: payload, checkedAt: Date.now(), failed: false };
+      }
     } catch {
-      entry.data = null;
-      entry.fetchedAt = Date.now();
-      readinessCache.set(tenantId, entry);
-      return null;
+      if (entry.result === previous) entry.result = { ...entry.result, failed: true };
     } finally {
       entry.inFlight = null;
     }
+    return entry.result;
   })();
-
-  readinessCache.set(tenantId, entry);
+  readinessCache.set(scope, entry);
   return entry.inFlight;
 }
 
-export function useTenantReadiness(tenantId?: string, options?: { enabled?: boolean }) {
-  const isEnabled = options?.enabled !== false;
-  const [data, setData] = useState<TenantReadinessPayload | null>(null);
-  const [loading, setLoading] = useState(false);
+export function useTenantReadiness(tenantId?: string, options?: { enabled?: boolean; userId?: string; refreshOnMount?: boolean }) {
+  const enabled = options?.enabled !== false && Boolean(tenantId);
+  const refreshOnMount = options?.refreshOnMount === true;
+  const scope = JSON.stringify([options?.userId, tenantId]);
+  const [view, setView] = useState<{ scope: string; result: Result; loading: boolean } | null>(null);
+  const current = view?.scope === scope ? view : null;
 
-  const loadReadiness = useCallback(
-    async (silent = false, force = false) => {
-      if (!tenantId || !isEnabled) return;
+  const load = useCallback(async (force: boolean, silent: boolean) => {
+    if (!tenantId || !enabled) return null;
+    if (!silent) setView(previous => ({
+      scope,
+      result: previous?.scope === scope ? previous.result : readinessCache.get(scope)?.result || emptyResult,
+      loading: true,
+    }));
+    const result = await fetchReadinessShared(scope, tenantId, force);
+    setView({ scope, result, loading: false });
+    return result;
+  }, [enabled, scope, tenantId]);
 
-      try {
-        if (!silent) setLoading(true);
-        const payload = await fetchReadinessShared(tenantId, force);
-        setData(payload);
-      } catch {
-        setData(null);
-      } finally {
-        if (!silent) setLoading(false);
-      }
-    },
-    [isEnabled, tenantId]
-  );
-
-  useEffect(() => {
-    if (!tenantId || !isEnabled) {
-      setLoading(false);
-      return;
-    }
-    void loadReadiness(false, false);
-  }, [isEnabled, loadReadiness, tenantId]);
-
+  useEffect(() => { void load(refreshOnMount, false); }, [load, refreshOnMount]);
   useAdaptivePolling({
-    enabled: Boolean(tenantId) && isEnabled,
-    onTick: () => loadReadiness(true, false),
+    enabled,
+    onTick: () => load(false, true).then(() => undefined),
     fastIntervalMs: 180_000,
     slowIntervalMs: 600_000,
     runOnMount: false,
     source: "topbar-readiness",
   });
 
+  const refresh = useCallback(() => load(true, false), [load]);
+  const receiveSnapshot = useCallback((readiness: TenantReadinessPayload) => {
+    const result = { readiness, checkedAt: Date.now(), failed: false };
+    const entry = readinessCache.get(scope);
+    if (entry) entry.result = result;
+    else readinessCache.set(scope, { result, inFlight: null });
+    setView({ scope, result, loading: false });
+  }, [scope]);
+
   return {
-    readiness: data,
-    loading,
-    pilotReady: data?.summary?.pilotReady === true,
-    readinessScore: Number(data?.summary?.readinessScore || 0),
-    blockerCount: data?.blockers?.length || 0,
+    ...(current?.result || emptyResult),
+    loading: enabled && (current?.loading ?? true),
+    refresh,
+    receiveSnapshot,
   };
 }

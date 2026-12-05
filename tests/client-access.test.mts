@@ -3,8 +3,24 @@ import test from "node:test";
 import {
   clientAccessTarget, clientLoginHref, clientVerificationHref, readClientEmailContinuation,
 } from "../lib/client-access.ts";
+import { clientReadinessHref, clientReadinessTaskHref } from "../lib/client-readiness-navigation.ts";
 
 const origin = "https://preview.invalid";
+
+test("implantation tasks return to the same criterion in the active company", () => {
+  const route = clientReadinessTaskHref("/cliente/painel/configuracoes/canais?tenantId=another&filter=active#whatsapp", "company-a", "channel_connected");
+  assert.ok(route);
+  const task = new URL(route, origin);
+  assert.equal(task.searchParams.get("tenantId"), "company-a");
+  assert.equal(task.searchParams.get("from"), "implantacao");
+  assert.equal(task.searchParams.get("filter"), "active");
+  assert.equal(task.hash, "#whatsapp");
+  assert.equal(clientReadinessHref("company-a", task.searchParams.get("readinessItem")),
+    "/cliente/painel/go-live?tenantId=company-a&item=channel_connected#implantacao-channel_connected");
+  assert.equal(clientReadinessHref("company-a", "invalid#item"), "/cliente/painel/go-live?tenantId=company-a");
+  assert.equal(clientReadinessTaskHref("/cliente/painel/../../admin", "company-a", "channel_connected"), null);
+  assert.equal(clientReadinessTaskHref("https://external.invalid/cliente/painel/configuracoes/canais", "company-a", "channel_connected"), null);
+});
 
 test("the journey preserves the selected company, conversation, and message", () => {
   const link = "/cliente/painel/inbox?chatId=conversation-1&messageId=message-7#thread";

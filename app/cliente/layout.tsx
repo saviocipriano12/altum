@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { ClienteAppOpening } from "@/app/cliente/components/cliente-app-opening";
 import ClientePanelGuard from "@/app/cliente/ClientePanelGuard";
-import { ClienteFinanceScreenAlert } from "@/app/cliente/components/cliente-finance-screen-alert";
 import { ClienteInstallBanner } from "@/app/cliente/components/cliente-install-banner";
 import { ClienteNetworkBanner } from "@/app/cliente/components/cliente-network-banner";
 import { ClientePwaRegister } from "@/app/cliente/components/cliente-pwa-register";
@@ -36,7 +35,6 @@ export default function ClienteLayout({
     <ClientePanelGuard>
       <ClientePwaRegister />
       <ClienteNetworkBanner />
-      <ClienteFinanceScreenAlert />
       <ClienteInstallBanner />
       {children}
     </ClientePanelGuard>

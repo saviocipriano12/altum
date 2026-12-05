@@ -24,6 +24,7 @@ import {
 } from "@/app/cliente/painel/components/ui";
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 import { commercialHref } from "@/lib/client-commercial-navigation";
+import { clientReadinessHref } from "@/lib/client-readiness-navigation";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { commercialValueCoverage } from "@/lib/crm-commercial-record";
@@ -656,12 +657,12 @@ function CommercialOverview() {
     }
 
     const blocker = (readiness.blockers || [])[0];
-    if (canConfigure && blocker) {
+    if (canConfigure && tenantId && blocker) {
       items.push({
         id: `blocker-${blocker.id}`,
         title: blocker.title,
         detail: blocker.description,
-        href: blocker.href,
+        href: clientReadinessHref(tenantId, blocker.id),
         badge: "Implantação",
         tone: blocker.tone,
       });
