@@ -37,7 +37,7 @@ import {
   formatCrmMoney,
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
-import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn } from "@/lib/client-commercial-navigation";
+import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn, commercialSalesTab, commercialSalesTabHref, type CommercialSalesTab } from "@/lib/client-commercial-navigation";
 import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/proposal-create-attempt";
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
@@ -143,7 +143,7 @@ type CommercialChargeAction = {
   };
 };
 
-type ActiveTab = "proposals" | "finance";
+type ActiveTab = CommercialSalesTab;
 type DrawerMode = "none" | "proposal" | "charge" | "finance";
 type SelectedRecord = { kind: ActiveTab; id: string };
 type CommercialReview = { kind: "proposal"; item: BudgetItem } |
@@ -291,9 +291,11 @@ function CommercialWorkspace() {
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [finance, setFinance] = useState<FinanceItem[]>([]);
   const [chargeActions, setChargeActions] = useState<CommercialChargeAction[]>([]);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("proposals");
+  const activeTab = shouldOpenProposal ? "proposals" : commercialSalesTab(searchParams.get("tab"));
   const [drawerMode, setDrawerMode] = useState<DrawerMode>(shouldOpenProposal ? "proposal" : "none");
-  const [selectedRecord, setSelectedRecord] = useState<SelectedRecord | null>(null);
+  const [recordSelection, setSelectedRecord] = useState<SelectedRecord | null>(null);
+  const selectedRecord = recordSelection?.kind === activeTab ? recordSelection : null;
+  const activeWorkspace = useRef(true);
   const [wide, setWide] = useState(false);
   const [review, setReview] = useState<CommercialReview | null>(null);
   const detailTrigger = useRef<HTMLButtonElement | null>(null);
@@ -412,9 +414,13 @@ function CommercialWorkspace() {
 
   useEffect(() => {
     if (!shouldOpenProposal) return;
-    setActiveTab("proposals");
     setDrawerMode("proposal");
   }, [shouldOpenProposal]);
+
+  useEffect(() => {
+    activeWorkspace.current = true;
+    return () => { activeWorkspace.current = false; };
+  }, []);
 
   const loadOfferSeed = useCallback(async () => {
     if (!tenantId || !offerFromQuery || offerRequest.current) return;
@@ -802,8 +808,21 @@ function CommercialWorkspace() {
     window.requestAnimationFrame(() => detailTrigger.current?.focus());
   }
 
+  function setActiveTab(tab: ActiveTab, addHistory = false) {
+    if (!activeWorkspace.current) return;
+    const current = new URL(window.location.href);
+    if ((commercialRecordId(current.searchParams.get("leadId")) || "") !== leadFromQuery) return;
+    const selectedTenant = current.searchParams.get("tenantId");
+    if (selectedTenant && selectedTenant !== tenantId) return;
+    const href = commercialSalesTabHref(current, tab);
+    if (!href || href === current.pathname + current.search + current.hash) return;
+    if (addHistory) window.history.pushState(null, "", href);
+    else window.history.replaceState(null, "", href);
+  }
+
   function switchTab(tab: ActiveTab) {
-    setActiveTab(tab);
+    if (tab === activeTab) return;
+    setActiveTab(tab, true);
     setSearch("");
     setSelectedRecord(null);
   }
@@ -941,7 +960,7 @@ function CommercialWorkspace() {
           <section className={styles.detailGroup}>
             <h3>Cobranças vinculadas</h3>
             {linkedFinance.length ? <ul>{linkedFinance.map(item => <li key={item.id}>
-              <CrmButton type="button" onClick={() => { setActiveTab("finance"); setSearch(""); selectRecord("finance", item.id); }}>
+              <CrmButton type="button" onClick={() => { setActiveTab("finance", true); setSearch(""); selectRecord("finance", item.id); }}>
                 {financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
               </CrmButton>
             </li>)}</ul> : <p className={styles.muted}>{failedSources.includes("lançamentos") ? "Cobranças indisponíveis nesta consulta."
@@ -1007,8 +1026,8 @@ function CommercialWorkspace() {
         <CrmAvatar name={activeLeadFilter?.nome || "Cliente selecionado"} subtitle={activeLeadFilter?.empresa || activeLeadFilter?.telefone || activeLeadFilter?.email} />
         <div className={styles.recordActions}>
           {backLink && (backLink.page !== "inbox" || hasModule("inbox")) ? <CrmLinkButton href={backLink.href}>{backLink.label}</CrmLinkButton> : null}
-          {backLink?.page !== "crm" ? <CrmLinkButton href={commercialHref("crm", { tenantId, leadId: leadFromQuery, returnTo: backLink?.href })}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton> : null}
-          <CrmLinkButton href={commercialHref("proposals", { tenantId })}>Ver todos os clientes</CrmLinkButton>
+          {backLink?.page !== "crm" ? <CrmLinkButton href={commercialHref("crm", { tenantId, leadId: leadFromQuery, returnTo: backLink?.href ?? commercialHref("proposals", { tenantId, leadId: leadFromQuery, salesTab: activeTab }) })}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton> : null}
+          <CrmLinkButton href={commercialHref("proposals", { tenantId, salesTab: activeTab })}>Ver todos os clientes</CrmLinkButton>
         </div>
       </CrmPanel> : null}
 

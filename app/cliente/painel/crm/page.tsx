@@ -1846,7 +1846,7 @@ export default function ClienteCrmPage() {
             <summary>Como conduzir a conversa</summary>
             <div className="mt-3">
             <div className="flex flex-wrap items-center gap-2">
-              <CrmBadge tone="purple">{selectedJourney.lifecycleLabel}</CrmBadge>
+              <CrmBadge tone="neutral">{selectedJourney.lifecycleLabel}</CrmBadge>
               <CrmBadge tone="blue">{selectedJourney.motionLabel}</CrmBadge>
               <CrmBadge tone={selectedJourney.urgency === "now" || selectedJourney.urgency === "today" ? "orange" : "neutral"}>
                 {selectedJourney.urgency === "now" ? "agora" : selectedJourney.urgency === "today" ? "hoje" : selectedJourney.urgency === "waiting" ? "aguardando" : "programar"}
@@ -2326,7 +2326,7 @@ export default function ClienteCrmPage() {
         </div>
       </header>
       {commercialBack && (commercialBack.page !== "inbox" || (hasModule("inbox") && (!showLeadProfile || profileSection !== "summary" || selectedLead?.id !== leadFromQuery))) ? (
-        <CrmLinkButton href={commercialBack.href} tone="green">{commercialBack.label}</CrmLinkButton>
+        <CrmLinkButton href={commercialBack.href}>{commercialBack.label}</CrmLinkButton>
       ) : null}
 
       {view === "pipeline" && tenant?.tenantId && canManagePipeline && stageEditorTenant === tenant.tenantId ? (

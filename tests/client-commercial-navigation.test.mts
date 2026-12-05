@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn } from "../lib/client-commercial-navigation.ts";
+import { commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesTab, commercialSalesTabHref } from "../lib/client-commercial-navigation.ts";
 
 test("the agenda return restores its selected calendar date and ignores invalid preferences", () => {
   const leadId = "lead-a";
@@ -19,6 +19,11 @@ test("the agenda return restores its selected calendar date and ignores invalid 
 const tenantId = "workspace-1";
 const leadId = "lead-1";
 const query = (href: string) => new URL(href, "https://cyprian.invalid").searchParams;
+function normalizedHref(href: string) {
+  const url = new URL(href, "https://cyprian.invalid");
+  url.searchParams.sort();
+  return url.pathname + url.search + url.hash;
+}
 
 test("a return can be scheduled directly and points to the exact conversation and message", () => {
   const original = new URLSearchParams({ tenantId, chatId: "second-chat", messageId: "message-4", queue: "assigned" });
@@ -68,4 +73,32 @@ test("only supported pages launch a form and explicit appointments stay in detai
   assert.equal(commercialRecordId("workspace/1"), null);
   assert.equal(commercialRecordId(".."), null);
   assert.equal(commercialRecordId(" leading-space"), null);
+});
+
+test("changing sales tabs retains the exact lead, company and back link", () => {
+  const task = commercialHref("inbox", { tenantId, leadId, chatId: "conversation" });
+  const start = commercialHref("proposals", { tenantId, leadId, returnTo: task });
+  const current = new URL(start + "#revisao", "https://cyprian.invalid");
+  const finance = commercialSalesTabHref(current, "finance")!;
+  const location = new URL(finance, "https://cyprian.invalid");
+  assert.equal(location.hash, "#revisao");
+  assert.equal(commercialSalesTab(location.searchParams.get("tab")), "finance");
+  assert.equal(location.searchParams.get("leadId"), leadId);
+  assert.equal(location.searchParams.get("tenantId"), tenantId);
+  assert.equal(normalizedHref(commercialReturn(location.searchParams, tenantId, leadId)!.href), normalizedHref(task));
+  assert.equal(commercialSalesTabHref(location, "proposals"), start + "#revisao");
+  assert.equal(commercialSalesTab(current.searchParams.get("tab")), "proposals");
+  assert.equal(commercialSalesTab("other"), "proposals");
+  assert.equal(commercialSalesTabHref(new URL(task, "https://cyprian.invalid"), "finance"), null);
+});
+
+test("the customer record returns to the associated sales tab with a safe fallback", () => {
+  const charges = commercialHref("proposals", { tenantId, leadId, salesTab: "finance" });
+  assert.equal(query(charges).get("tab"), "finance");
+  const customer = query(commercialHref("crm", { tenantId, leadId, returnTo: charges }));
+  assert.equal(normalizedHref(commercialReturn(customer, tenantId, leadId)!.href), normalizedHref(charges));
+  assert.equal(commercialReturn(customer, "another-company", leadId), null);
+  customer.set("returnTo", charges.replace("tab=finance", "tab=invalid"));
+  assert.equal(normalizedHref(commercialReturn(customer, tenantId, leadId)!.href), normalizedHref(commercialHref("proposals", { tenantId, leadId })));
+  assert.equal(query(commercialHref("proposals", { tenantId, leadId, salesTab: "finance", create: "proposal" })).has("tab"), false);
 });

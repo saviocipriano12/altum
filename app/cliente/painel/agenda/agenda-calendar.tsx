@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { type AgendaCalendarMode, addAgendaDays, agendaDateKey, parseAgendaDate } from "@/lib/agenda-calendar";
 import { ClientActionButton, ClientTabs, PanelCard } from "@/app/cliente/painel/components/ui";
 import { CrmInput } from "@/app/cliente/painel/components/crm-workspace";
+import styles from "./agenda-calendar.module.css";
 
 const phoneQuery = "(max-width: 767px)";
 const dayLabel = new Intl.DateTimeFormat("pt-BR", { dateStyle: "full" });
@@ -52,12 +53,20 @@ export function AgendaCalendar({
   ].filter(Boolean).join(" · ");
 
   return (
-    <PanelCard className="space-y-3 p-3 sm:p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <PanelCard className={styles.calendar}>
+      {mode !== "list" ? (
+        <header className={styles.dateHeading}>
+          <h2 className={styles.selectedDate} aria-live="polite">
+            {selected === current ? `Hoje, ${selectedDayLabel.format(date)}` : selectedDayLabel.format(date)}
+          </h2>
+          {mode === "week" ? <p className={styles.dateRange}>{rangeLabel.formatRange(week[0], week[week.length - 1])}</p> : null}
+        </header>
+      ) : null}
+
+      <div className={styles.modes}>
         <fieldset className="min-w-0">
           <legend className="sr-only">Visualização da agenda</legend>
           <ClientTabs
-            className="max-sm:[&_button]:min-h-11"
             value={mode}
             onChange={(value) => onChange(value as AgendaCalendarMode, date)}
             items={[
@@ -76,8 +85,8 @@ export function AgendaCalendar({
 
       {mode !== "list" ? (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+          <div className={styles.dateTools}>
+            <div className={styles.stepButtons}>
               <ClientActionButton
                 type="button"
                 tone="secondary"
@@ -100,8 +109,8 @@ export function AgendaCalendar({
                 <ChevronRight className="size-4" aria-hidden="true" />
               </ClientActionButton>
             </div>
-            <label className="flex min-w-0 items-center gap-2 text-sm text-[var(--cliente-text-muted)]">
-              Ir para
+            <label className={styles.datePicker}>
+              <span>Ir para</span>
               <CrmInput
                 aria-label="Escolher data"
                 type="date"
@@ -118,41 +127,30 @@ export function AgendaCalendar({
           </div>
 
           {mode === "week" ? (
-            <div className="space-y-2">
-              <p className="text-xs text-[var(--cliente-text-muted)]">
-                {rangeLabel.formatRange(week[0], week[week.length - 1])}
-              </p>
-              <div className="grid grid-cols-7 gap-1 sm:gap-2" role="group" aria-label="Dias da semana">
-                {week.map((day) => {
-                  const key = agendaDateKey(day);
-                  const isSelected = key === selected;
-                  const total = count(day);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      disabled={!parseAgendaDate(key)}
-                      aria-current={key === current ? "date" : undefined}
-                      aria-pressed={isSelected}
-                      aria-label={total === null ? formatAgendaDay(day) : `${formatAgendaDay(day)}, ${total} na agenda`}
-                      onClick={() => onChange(mode, day)}
-                      className={`flex min-h-14 min-w-0 flex-col items-center justify-center rounded-lg border px-0.5 py-1 text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cliente-primary)] ${isSelected
-                        ? "border-[var(--cliente-primary)] bg-[var(--cliente-primary-soft)] text-[var(--cliente-text)]"
-                        : "border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)]"}`}
-                    >
-                      <span className="capitalize">{weekdayLabel.format(day).replace(".", "")}</span>
-                      <span className="text-sm font-semibold tabular-nums">{day.getDate()}</span>
-                      {total !== null ? <span className="tabular-nums">{total}</span> : null}
-                    </button>
-                  );
-                })}
-              </div>
+            <div className={styles.week} role="group" aria-label="Dias da semana">
+              {week.map((day) => {
+                const key = agendaDateKey(day);
+                const isSelected = key === selected;
+                const total = count(day);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={!parseAgendaDate(key)}
+                    aria-current={key === current ? "date" : undefined}
+                    aria-pressed={isSelected}
+                    aria-label={total === null ? formatAgendaDay(day) : `${formatAgendaDay(day)}, ${total} na agenda`}
+                    onClick={() => onChange(mode, day)}
+                    className={styles.day}
+                  >
+                    <span className="capitalize">{weekdayLabel.format(day).replace(".", "")}</span>
+                    <strong>{day.getDate()}</strong>
+                    {total !== null ? <span className="tabular-nums">{total}</span> : null}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
-
-          <p className="text-sm font-semibold text-[var(--cliente-text)] first-letter:uppercase" role="status">
-            {selected === current ? `Hoje, ${selectedDayLabel.format(date)}` : selectedDayLabel.format(date)}
-          </p>
         </>
       ) : null}
     </PanelCard>
