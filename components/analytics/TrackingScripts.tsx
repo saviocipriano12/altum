@@ -25,7 +25,7 @@ const META_PIXEL_ID = /^\d+$/.test(configuredMetaPixelId ?? "")
   : undefined;
 const ENABLE_TRACKING = process.env.NODE_ENV === "production";
 const CONSENT_STORAGE_KEY = "altum.analytics-consent.v1";
-const TRACKING_BLOCKED_PREFIXES = ["/admin", "/cliente", "/api"];
+const TRACKING_BLOCKED_PREFIXES = ["/admin", "/cliente", "/api", "/embed", "/widget"];
 const TRACKING_BLOCKED_PATHS = new Set(["/login", "/cadastro"]);
 
 function isTrackingAllowedOnPath(pathname: string) {

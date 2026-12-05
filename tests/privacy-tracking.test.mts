@@ -6,11 +6,11 @@ async function source(path: string) {
   return readFile(new URL(`../${path}`, import.meta.url), "utf8");
 }
 
-test("analytics exige consentimento e bloqueia superficies autenticadas", async () => {
+test("analytics exige consentimento e bloqueia superfícies autenticadas e incorporadas", async () => {
   const tracking = await source("components/analytics/TrackingScripts.tsx");
 
   assert.match(tracking, /consent === "granted"/);
-  assert.match(tracking, /TRACKING_BLOCKED_PREFIXES = \["\/admin", "\/cliente", "\/api"\]/);
+  assert.match(tracking, /TRACKING_BLOCKED_PREFIXES = \["\/admin", "\/cliente", "\/api", "\/embed", "\/widget"\]/);
   assert.match(tracking, /TRACKING_BLOCKED_PATHS = new Set\(\["\/login", "\/cadastro"\]\)/);
   assert.match(tracking, /page_location: `\$\{window\.location\.origin\}\$\{pathname\}`/);
   assert.doesNotMatch(tracking, /searchParams|window\.location\.href/);
