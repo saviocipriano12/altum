@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appAllowed, describeScope, safeConnectionAddress } from "../app/cliente/painel/configuracoes/mcp/connection-model";
-import { scopes } from "../lib/mcp/scope-catalog";
+import { appAllowed, safeConnectionAddress } from "../app/cliente/painel/configuracoes/mcp/connection-model";
+import { describeScope, scopes } from "../lib/mcp/scope-catalog";
 
 test("the guide shares a public MCP address without credentials or return parameters", () => {
   const endpoint = "https://cyprian.example/api/mcp/remote";

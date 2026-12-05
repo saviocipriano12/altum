@@ -36,3 +36,14 @@ test("an access target is limited to operational destinations of the customer ar
   assert.equal(clientLoginHref(null), "/cliente/login");
   assert.equal(readClientEmailContinuation(origin + "/cliente/verificar-email?next=https%3A%2F%2Fexternal.invalid").next, null);
 });
+
+test("application consent preserves its request and company through login and verification", () => {
+  const link = "/cliente/mcp/autorizar?client_id=app&state=consent-qa&redirect_uri=https%3A%2F%2Fapp.example%2Fcallback";
+  const scoped = link + "&tenantId=company-a";
+  assert.equal(new URL(clientLoginHref(link, "company-a"), origin).searchParams.get("next"), scoped);
+  assert.deepEqual(readClientEmailContinuation(origin + clientVerificationHref(link, "company-a")), {
+    next: scoped, tenantId: "company-a",
+  });
+  assert.equal(clientAccessTarget("/cliente/mcp/autorizar/other"), null);
+  assert.equal(clientAccessTarget("//app.example/cliente/mcp/autorizar"), null);
+});

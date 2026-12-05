@@ -16,7 +16,7 @@ import {
   type TenantModuleId,
 } from "@/lib/tenant-entitlements";
 import { getClientBillingRedirect } from "@/lib/client-billing-redirect";
-import { clientLoginHref, clientVerificationHref } from "@/lib/client-access";
+import { CLIENT_MCP_CONSENT_PATH, clientLoginHref, clientVerificationHref } from "@/lib/client-access";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
 import { forgetActiveWorkspace, readActiveWorkspace, workspaceAccessRecoveryHref, writeActiveWorkspace } from "@/lib/client-workspaces";
 
@@ -111,10 +111,12 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
   const [loading, setLoading] = useState(() => !cachedTenantSession);
   const [tenant, setTenant] = useState<TenantSession | null>(() => cachedTenantSession);
   const [loadError, setLoadError] = useState(false);
+  const [consentWorkspaceUnavailable, setConsentWorkspaceUnavailable] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const requestedTenantId = String(searchParams.get("tenantId") || "").trim();
   const currentQuery = searchParams.toString();
   const isPublicClientRoute = PUBLIC_CLIENT_ROUTES.has(pathname);
+  const isConsent = pathname === CLIENT_MCP_CONSENT_PATH;
 
   const buildClienteLoginHref = useCallback(() => {
     const hash = typeof window === "undefined" ? "" : window.location.hash;
@@ -146,10 +148,11 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
       }
 
       try {
+        setConsentWorkspaceUnavailable(false);
         const storedTenantId = readActiveWorkspace(user.uid);
         const tenantHint = requestedTenantId || storedTenantId;
         if (
-          cachedTenantSession &&
+          !isConsent && cachedTenantSession &&
           cachedTenantUserId === user.uid &&
           (!tenantHint || tenantHint === cachedTenantSession.tenantId)
         ) {
@@ -169,6 +172,11 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
 
         const billingHref = getClientBillingRedirect(payload, res.status, window.location.pathname + window.location.search + window.location.hash);
         if (billingHref) {
+          if (isConsent) {
+            setTenant(null);
+            setConsentWorkspaceUnavailable(true);
+            return;
+          }
           cachedTenantSession = null;
           cachedTenantUserId = "";
           setTenant(null);
@@ -178,6 +186,12 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
         if (res.status === 403 && payload.code === "email_not_verified") {
           setTenant(null);
           router.replace(clientVerificationHref(window.location.pathname + window.location.search + window.location.hash, tenantHint));
+          return;
+        }
+        if (isConsent && (res.status === 403 ||
+          (res.ok && requestedTenantId && payload.portalUser?.tenantId !== requestedTenantId))) {
+          setTenant(null);
+          setConsentWorkspaceUnavailable(true);
           return;
         }
         if (!res.ok || !payload.portalUser?.tenantId) {
@@ -218,7 +232,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
         cachedTenantSession = nextTenant;
         cachedTenantUserId = user.uid;
         setTenant(nextTenant);
-        writeActiveWorkspace(user.uid, nextTenant.tenantId);
+        if (!isConsent) writeActiveWorkspace(user.uid, nextTenant.tenantId);
       } catch {
         if (!active || auth.currentUser?.uid !== user.uid) return;
         cachedTenantSession = null;
@@ -231,9 +245,10 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
     });
 
     return () => { active = false; controller.abort(); unsub(); };
-  }, [isPublicClientRoute, requestedTenantId, retryCount, router]);
+  }, [isConsent, isPublicClientRoute, requestedTenantId, retryCount, router]);
 
   if (isPublicClientRoute) return <>{children}</>;
+  if (isConsent && consentWorkspaceUnavailable && !loading && auth.currentUser) return <>{children}</>;
   if (loading || (!loadError && requestedTenantId && tenant?.tenantId !== requestedTenantId)) {
     return <ClienteAppOpening />;
   }

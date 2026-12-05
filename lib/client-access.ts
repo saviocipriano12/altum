@@ -1,12 +1,18 @@
 const origin = "https://cyprian.invalid";
+export const CLIENT_MCP_CONSENT_PATH = "/cliente/mcp/autorizar";
+
+export function isClientMcpConsentTarget(target?: string | null) {
+  return target?.split(/[?#]/, 1)[0] === CLIENT_MCP_CONSENT_PATH;
+}
 
 export function clientAccessTarget(value?: string | null): string | null {
-  if (!value || value.length > 2800 || !value.startsWith("/cliente/") ||
+  if (!value || value.length > (isClientMcpConsentTarget(value) ? 6500 : 2800) || !value.startsWith("/cliente/") ||
     value.includes("\\") || [...value].some(character => character < " ")) return null;
 
   try {
     const url = new URL(value, origin);
-    if (url.origin !== origin || !/^\/cliente\/(?:painel(?:\/.*)?|empresas|assinatura)$/.test(url.pathname)) return null;
+    if (url.origin !== origin || (url.pathname !== CLIENT_MCP_CONSENT_PATH &&
+      !/^\/cliente\/(?:painel(?:\/.*)?|empresas|assinatura)$/.test(url.pathname))) return null;
     return url.pathname + url.search + url.hash;
   } catch {
     return null;

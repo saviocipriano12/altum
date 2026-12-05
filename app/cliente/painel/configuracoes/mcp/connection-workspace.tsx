@@ -6,11 +6,11 @@ import { ArrowLeft, ArrowUpRight, ChevronRight, Copy, RefreshCw } from "lucide-r
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { StateBadge } from "@/app/cliente/painel/components/ui";
 import { authedFetch } from "@/app/lib/authed-fetch";
-import { MCP_WRITE_SCOPES } from "@/lib/mcp/scope-catalog";
+import { describeScope, MCP_WRITE_SCOPES } from "@/lib/mcp/scope-catalog";
 import controls from "../canais/channels.module.css";
 import styles from "./connections.module.css";
 import {
-  APPS, appAllowed, authorizedApp, describeScope, hasAppRestriction, safeConnectionAddress,
+  APPS, appAllowed, authorizedApp, hasAppRestriction, safeConnectionAddress,
   type AccessPolicy, type AssistantApp, type Connection, type ConnectionStatus, type WriteMode,
 } from "./connection-model";
 

@@ -10,7 +10,7 @@ import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
 import styles from "@/app/cliente/components/client-access.module.css";
 import { billingDashboardHref, getClientBillingRedirect } from "@/lib/client-billing-redirect";
-import { clientAccessContext, clientAccessQuery, clientVerificationHref } from "@/lib/client-access";
+import { clientAccessContext, clientAccessQuery, clientVerificationHref, isClientMcpConsentTarget } from "@/lib/client-access";
 import { isWorkspaceChooserRoute, workspaceAccessRecoveryHref } from "@/lib/client-workspaces";
 import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -42,7 +42,7 @@ export default function ClienteLoginPage() {
       router.replace(clientVerificationHref(next, tenantId));
       return null;
     }
-    if (next && isWorkspaceChooserRoute(next)) {
+    if (next && (isWorkspaceChooserRoute(next) || isClientMcpConsentTarget(next))) {
       router.replace(next);
       return null;
     }

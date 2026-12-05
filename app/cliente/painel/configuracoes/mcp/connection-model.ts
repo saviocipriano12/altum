@@ -1,5 +1,3 @@
-import type { Scope } from "@/lib/mcp/scope-catalog";
-
 export const APPS = [
   { id: "chatgpt", name: "ChatGPT", surface: "Pelo navegador no computador",
     steps: ["Abra Plugins no ChatGPT e escolha adicionar um servidor MCP personalizado. Em espaços com a interface anterior, abra Apps e escolha Criar.",
@@ -73,29 +71,6 @@ export type ConnectionStatus = {
   };
   connections: Connection[];
 };
-
-const scopeDescriptions: Record<Scope, string> = {
-  "context:read": "Consultar o contexto da empresa",
-  "crm:read": "Consultar clientes e oportunidades",
-  "crm:write": "Alterar clientes e oportunidades",
-  "inbox:read": "Consultar conversas",
-  "inbox:write": "Ações de atendimento e envio",
-  "reports:read": "Consultar relatórios",
-  "integrations:read": "Consultar canais e integrações",
-  "integrations:write": "Alterar canais e integrações",
-  "events:read": "Consultar eventos da operação",
-  "marketing:read": "Consultar anúncios",
-  "marketing:draft": "Preparar mudanças em anúncios",
-  "automation:write": "Alterar automações",
-  "knowledge:write": "Alterar a base de conhecimento",
-  "calendar:write": "Alterar compromissos e retornos",
-  "settings:write": "Alterar configurações",
-  "ai:draft": "Preparar ajustes do Assistente Cyprian",
-};
-
-export function describeScope(scope: string) {
-  return Object.hasOwn(scopeDescriptions, scope) ? scopeDescriptions[scope as Scope] : "Permissão adicional";
-}
 
 export function authorizedApp(connection: Connection): AssistantId {
   const value = (connection.clientId + " " + connection.clientName).toLowerCase();

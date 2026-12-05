@@ -1,149 +1,290 @@
-﻿"use client";
+"use client";
 
-import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { CheckCircle2, ExternalLink, KeyRound, Loader2, ShieldCheck, XCircle } from "lucide-react";
-import { authedFetch } from "@/app/lib/authed-fetch";
+import { useRouter, useSearchParams } from "next/navigation";
+import { signOut } from "firebase/auth";
+import { ArrowUpRight, ShieldCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import { scopes } from "@/lib/mcp/scope-catalog";
+import { authedFetch } from "@/app/lib/authed-fetch";
+import { auth } from "@/firebaseConfig";
+import { CLIENT_MCP_CONSENT_PATH, clientLoginHref } from "@/lib/client-access";
+import { confirmedCallback, consentError, consentIssuer, declinedCallback, readConsentRequest } from "@/lib/mcp/consent-request";
+import { describeScope, MCP_WRITE_SCOPES, type Scope } from "@/lib/mcp/scope-catalog";
+import access from "@/app/cliente/components/client-access.module.css";
+import styles from "./consent.module.css";
 
-function param(searchParams: URLSearchParams, key: string) {
-  return String(searchParams.get(key) || "").trim();
+type DecisionKind = "approved" | "declined" | "uncertain";
+type Decision = { kind: DecisionKind; url?: string; expiresAt?: number };
+type Problem = { message: string; restart?: boolean; signIn?: boolean };
+
+const returnWindow = 10 * 60_000;
+
+function existingDecision(key: string) {
+  try {
+    const value = sessionStorage.getItem(key);
+    if (value === "approved" || value === "declined" || value === "uncertain") return value;
+  } catch {
+    // The current screen can still keep the decision in memory.
+  }
+  return null;
 }
 
-function scopeLabel(scope: string) {
-  const labels: Record<string, string> = {
-    "context:read": "Contexto da empresa",
-    "crm:read": "Clientes e oportunidades",
-    "crm:write": "Editar clientes, responsáveis e funil com aprovação",
-    "inbox:read": "Conversas e mensagens recentes",
-    "inbox:write": "Preparar e enviar respostas com confirmação",
-    "reports:read": "Resumo e relatórios",
-    "integrations:read": "Saúde das integrações",
-    "integrations:write": "Configurar canais com aprovação",
-    "events:read": "Eventos e auditoria operacional",
-    "automation:write": "Criar e editar automações com aprovação",
-    "knowledge:write": "Editar produtos e base de conhecimento",
-    "calendar:write": "Criar compromissos e reuniões",
-    "settings:write": "Editar configurações comerciais da empresa",
-    "marketing:read": "Ler campanhas e atribuição",
-    "marketing:draft": "Preparar mudanças em campanhas",
-    "ai:draft": "Ajustar comportamento da IA com aprovação",
-    offline_access: "Manter a conexão ativa",
-  };
-  return labels[scope] || scope;
+function rememberDecision(key: string, kind?: DecisionKind) {
+  if (!key) return;
+  try {
+    if (kind) sessionStorage.setItem(key, kind);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // The current screen can still keep the decision in memory.
+  }
 }
 
 export default function ClienteMcpAuthorizePage() {
-  const searchParams = useSearchParams();
+  const search = useSearchParams();
+  const query = search.toString();
+  return <ConsentPage key={query} query={query} />;
+}
+
+function ConsentPage({ query }: { query: string }) {
+  const router = useRouter();
   const { tenant, hasCapability } = useClienteTenant();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const clientName = param(searchParams, "client_name") || param(searchParams, "client_id") || "Cliente MCP";
-  const redirectUri = param(searchParams, "redirect_uri");
-  const requestedScopes = useMemo(() => {
-    const raw = param(searchParams, "scope");
-    return raw ? raw.split(/\s+/).filter(Boolean) : [...scopes, "offline_access"];
-  }, [searchParams]);
-  const canAuthorize = Boolean(tenant?.tenantId && hasCapability("manage_settings"));
+  const heading = useRef<HTMLHeadingElement>(null);
+  const operation = useRef(false);
+  const decisionKey = useRef("");
+  const [ready, setReady] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [returnExpired, setReturnExpired] = useState(false);
+  const [issuer, setIssuer] = useState("");
+  const { request, target, issue } = readConsentRequest(new URLSearchParams(query));
+  const tenantId = tenant?.tenantId;
+  const requestedTenantId = request?.data.tenantId;
+  const companyMatches = !requestedTenantId || requestedTenantId === tenantId;
+  const canAuthorize = Boolean(tenantId && companyMatches && hasCapability("manage_settings"));
+  const requestPath = CLIENT_MCP_CONSENT_PATH + (query ? "?" + query : "");
+  const signIn = clientLoginHref(requestPath, requestedTenantId);
+  const settings = "/cliente/painel/configuracoes/mcp?" + new URLSearchParams({
+    ...(tenantId && { tenantId }), secao: "connections",
+  });
+
+  useEffect(() => {
+    let current = true;
+
+    async function recover() {
+      try {
+        if (query && window.crypto.subtle) {
+          const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(query));
+          if (!current) return;
+          decisionKey.current = "cyprian.mcp-consent." + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+          const remembered = existingDecision(decisionKey.current);
+          if (remembered) setDecision({ kind: remembered });
+        }
+      } catch {
+        // The browser can continue without restoring a prior decision.
+      } finally {
+        if (current) setReady(true);
+      }
+    }
+
+    void recover();
+    return () => { current = false; };
+  }, [query]);
+
+  useEffect(() => {
+    if (!decision) return;
+    heading.current?.focus({ preventScroll: false });
+    if (!decision.expiresAt) return;
+    const wait = Math.max(0, decision.expiresAt - Date.now());
+    const timer = window.setTimeout(() => setReturnExpired(true), wait);
+    return () => window.clearTimeout(timer);
+  }, [decision]);
+
+  const preparingDecline = Boolean(decision?.kind === "declined" && target && !issuer);
+
+  useEffect(() => {
+    if (!preparingDecline) return;
+    const scope = new AbortController();
+    async function prepareReturn() {
+      let next = window.location.origin;
+      try {
+        const response = await fetch("/.well-known/oauth-authorization-server", {
+          cache: "no-store", signal: AbortSignal.any([scope.signal, AbortSignal.timeout(4_000)]),
+        });
+        if (response.ok) next = consentIssuer((await response.json()).issuer) || next;
+      } catch {
+        // The current origin is the fallback for deployments without separate discovery metadata.
+      }
+      if (!scope.signal.aborted) setIssuer(next);
+    }
+    void prepareReturn();
+    return () => scope.abort();
+  }, [preparingDecline]);
+
+  function finish(value: Decision) {
+    rememberDecision(decisionKey.current, value.kind);
+    setProblem(null);
+    setDecision(value);
+  }
 
   async function authorize() {
-    if (!tenant?.tenantId) return;
-    setLoading(true);
-    setError("");
+    if (!request || !tenantId || !canAuthorize || !ready || operation.current || decision || problem?.restart) return;
+    if (!tenant || auth.currentUser?.uid !== tenant.userId) {
+      setProblem({ message: "A conta atual mudou. Entre novamente para revisar o pedido.", signIn: true });
+      return;
+    }
+    operation.current = true;
+    setPending(true);
+    setProblem(null);
+    rememberDecision(decisionKey.current, "uncertain");
+    const startedAt = Date.now();
+
     try {
       const response = await authedFetch("/api/mcp/oauth/authorize", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: tenant.tenantId,
-          client_id: param(searchParams, "client_id") || "mcp-client",
-          client_name: clientName,
-          redirect_uri: redirectUri,
-          state: param(searchParams, "state"),
-          scope: requestedScopes.join(" "),
-          code_challenge: param(searchParams, "code_challenge"),
-          code_challenge_method: param(searchParams, "code_challenge_method") || "S256",
-          response_type: param(searchParams, "response_type") || "code",
-          resource: param(searchParams, "resource"),
-        }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(18_000),
+        body: JSON.stringify({ ...request.data, tenantId, scope: [
+          ...request.scopes, ...(request.offline ? ["offline_access"] : []),
+        ].join(" ") }),
       });
-      const payload = (await response.json().catch(() => ({}))) as { redirectTo?: string; error?: string; code?: string };
-      if (!response.ok || !payload.redirectTo) {
-        throw new Error(payload.code || payload.error || "Falha ao autorizar MCP.");
+      const payload = await response.json().catch(() => null) as { ok?: boolean; code?: string; redirectTo?: string } | null;
+
+      if (!response.ok) {
+        if ([400, 401, 403, 404, 410, 422].includes(response.status)) {
+          rememberDecision(decisionKey.current);
+          setProblem(consentError(response.status, payload?.code));
+        } else {
+          finish({ kind: "uncertain" });
+        }
+        return;
       }
-      window.location.assign(payload.redirectTo);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao autorizar MCP.");
-      setLoading(false);
+      if (payload?.ok !== true) {
+        finish({ kind: "uncertain" });
+        return;
+      }
+      const url = confirmedCallback(payload.redirectTo, request);
+      finish({ kind: "approved", ...(url && { url, expiresAt: startedAt + returnWindow }) });
+    } catch {
+      finish({ kind: "uncertain" });
+    } finally {
+      operation.current = false;
+      setPending(false);
     }
   }
 
-  return (
-    <main className="min-h-screen bg-[#F6F8FB] px-5 py-10 text-slate-950">
-      <div className="mx-auto max-w-2xl overflow-hidden rounded-[32px] border border-slate-200 bg-white shadow-[0_28px_90px_-48px_rgba(15,23,42,0.45)]">
-        <div className="border-b border-slate-200 bg-[linear-gradient(135deg,#EEF2FF,#F5F3FF)] p-7">
-          <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-white shadow-[0_18px_40px_-22px_rgba(124,58,237,0.9)]">
-            <KeyRound className="h-5 w-5" />
-          </span>
-          <h1 className="mt-5 text-2xl font-bold tracking-tight">Autorizar MCP da Cyprian</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-600">
-            {clientName} quer conectar ao tenant {tenant?.tenantName || "Cyprian"} para consultar dados autorizados e operar conforme a política definida em Configurações &gt; MCP.
-          </p>
-        </div>
+  function decline() {
+    if (!ready || operation.current || decision) return;
+    finish({ kind: "declined" });
+  }
 
-        <div className="space-y-5 p-7">
-          <div className="rounded-3xl border border-slate-200 bg-slate-50 p-5">
-            <div className="flex items-start gap-3">
-              <ShieldCheck className="mt-0.5 h-5 w-5 text-violet-600" />
-              <div>
-                <h2 className="font-semibold text-slate-950">Permissões solicitadas</h2>
-                <p className="mt-1 text-sm leading-6 text-slate-600">
-                  O token fica limitado ao seu usuário, a este tenant e aos escopos abaixo. Senhas e segredos internos não são enviados ao chat.
-                </p>
-              </div>
-            </div>
-            <div className="mt-4 grid gap-2 sm:grid-cols-2">
-              {requestedScopes.map((scope) => (
-                <div key={scope} className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  {scopeLabel(scope)}
-                </div>
-              ))}
-            </div>
+  async function changeAccount() {
+    if (operation.current || switching) return;
+    setSwitching(true);
+    try {
+      await signOut(auth);
+      router.replace(signIn);
+    } catch {
+      setProblem({ message: "A troca de conta falhou. Tente novamente." });
+      setSwitching(false);
+    }
+  }
+
+  const actionScopes = request?.scopes.filter(scope => MCP_WRITE_SCOPES.includes(scope)) || [];
+  const readingScopes = request?.scopes.filter(scope => !MCP_WRITE_SCOPES.includes(scope)) || [];
+  const userEmail = tenant?.userEmail || auth.currentUser?.email;
+  const userName = tenant?.userName || auth.currentUser?.displayName;
+  const title = decision?.kind === "approved" ? "Permissões aprovadas"
+    : decision?.kind === "declined" ? "Pedido recusado"
+    : decision?.kind === "uncertain" ? "Autorização sem confirmação" : "Autorizar aplicativo";
+  const inactive = pending || switching || !ready;
+  const deniedUrl = decision?.kind === "declined" && target && issuer ? declinedCallback(target, issuer) : null;
+  const returnUrl = decision?.kind === "approved" && !returnExpired ? decision.url : deniedUrl;
+
+  return <main className={access.shell} data-altum-surface="auth">
+    <header className={access.toolbar}>
+      <Link href="/cliente/painel" className={access.brand}><ShieldCheck size={21} aria-hidden="true" /> Cyprian</Link>
+      <ClienteHelp />
+    </header>
+    <div className={styles.content}>
+      <section className={styles.surface} aria-labelledby="mcp-consent-heading">
+        <header className={styles.intro}>
+          <h1 id="mcp-consent-heading" ref={heading} tabIndex={-1}>{title}</h1>
+          {decision ? <p>
+            {decision.kind === "approved" ? returnUrl ? "Volte ao aplicativo para concluir a conexão."
+              : "Confira a conexão no aplicativo. Se ele pedir outra autorização, inicie um novo pedido por lá."
+              : decision.kind === "declined" ? "Este pedido foi recusado. Autorizações anteriores continuam como estavam."
+              : "A Cyprian ficou sem resposta sobre o pedido. Confira o aplicativo de origem antes de iniciar outra conexão."}
+          </p> : null}
+        </header>
+
+        <dl className={styles.summary}>
+          <div><dt>Aplicativo</dt><dd>{target?.clientName || "Aplicativo não identificado"}</dd>
+            {target?.audience ? <dd className={styles.secondary}>{target.audience}</dd> : null}
           </div>
-
-          {!canAuthorize && (
-            <div className="flex items-start gap-3 rounded-3xl border border-amber-200 bg-amber-50 p-5 text-sm leading-6 text-amber-900">
-              <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
-              Apenas usuários com permissão de configurações podem autorizar um cliente MCP remoto.
-            </div>
-          )}
-
-          {error && (
-            <div className="flex items-start gap-3 rounded-3xl border border-rose-200 bg-rose-50 p-5 text-sm leading-6 text-rose-900">
-              <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
-              {error === "MCP_DISABLED" ? "Ative o MCP em Configurações > MCP antes de autorizar." : error}
-            </div>
-          )}
-
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <button
-              type="button"
-              disabled={!canAuthorize || loading || !redirectUri}
-              onClick={authorize}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white shadow-[0_18px_40px_-22px_rgba(124,58,237,0.9)] transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
-            >
-              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
-              Autorizar e voltar ao app
-            </button>
-            <Link href="/cliente/painel/configuracoes/mcp" className="inline-flex flex-1 items-center justify-center rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
-              Ver política MCP
-            </Link>
+          <div><dt>Empresa</dt><dd>{tenant && companyMatches ? tenant.tenantName || "Empresa selecionada" : "Empresa do pedido indisponível"}</dd></div>
+          <div><dt>Conta conectada</dt><dd>{userName || userEmail || "Sua conta Cyprian"}</dd>
+            {userName && userEmail ? <dd className={styles.secondary}>{userEmail}</dd> : null}
+            {!decision ? <dd><button type="button" className={styles.textAction} disabled={inactive}
+              onClick={() => void changeAccount()}>{switching ? "Trocando conta…" : "Trocar conta"}</button></dd> : null}
           </div>
-        </div>
-      </div>
-    </main>
-  );
+        </dl>
+
+        {!decision && !canAuthorize ? <p className={styles.message}>
+          {tenant && companyMatches ? "Peça a quem administra esta empresa para revisar e autorizar o aplicativo."
+            : "Este pedido aponta para uma empresa que a conta atual não pode acessar. Troque de conta ou confirme a empresa no aplicativo."}
+        </p> : null}
+        {!decision && issue ? <p role="alert" className={styles.message}>
+          {issue === "scope" ? "O pedido contém permissões inválidas. Inicie uma nova conexão no aplicativo."
+            : "O pedido está incompleto ou é inválido. Volte ao aplicativo para iniciar uma nova conexão."}
+        </p> : null}
+
+        {!decision && request && canAuthorize ? <section className={styles.permissions} aria-labelledby="mcp-permissions-heading">
+          <h2 id="mcp-permissions-heading">Permissões solicitadas</h2>
+          <PermissionList title="Consultas" scopes={readingScopes} />
+          {actionScopes.length ? <PermissionList title="Ações" scopes={actionScopes} /> : null}
+          {actionScopes.length ? <p className={styles.secondary}>As ações seguem a política da empresa e o acesso da sua conta.</p> : null}
+          {request.offline ? <p className={styles.secondary}>O aplicativo solicita manter a conexão ativa para poder renovar o acesso.</p> : null}
+        </section> : null}
+
+        {problem ? <p role="alert" className={styles.message}>{problem.message}</p> : null}
+
+        {decision ? <div className={styles.resultActions}>
+          {preparingDecline ? <p role="status" className={styles.secondary}>Preparando o retorno ao aplicativo…</p> : null}
+          {returnUrl ? <a className={styles.primary} href={returnUrl} referrerPolicy="no-referrer"
+            onClick={event => {
+              if (decision.kind === "approved" && decision.expiresAt && Date.now() >= decision.expiresAt) {
+                event.preventDefault();
+                setReturnExpired(true);
+              }
+            }}>Voltar ao aplicativo <ArrowUpRight size={16} aria-hidden="true" /></a> : null}
+          {tenantId && hasCapability("manage_settings")
+            ? <Link href={settings} className={styles.secondaryAction}>Ver conexões da empresa</Link>
+            : <Link href="/cliente/painel" className={styles.secondaryAction}>Voltar à Cyprian</Link>}
+        </div> : <div className={styles.actions}>
+          <button type="button" className={styles.secondaryAction} onClick={decline} disabled={inactive}>Recusar</button>
+          <button type="button" className={styles.primary}
+            disabled={inactive || !request || !canAuthorize || problem?.restart || problem?.signIn}
+            onClick={() => void authorize()}>{pending ? "Verificando…" : "Autorizar aplicativo"}</button>
+          {problem?.signIn ? <button type="button" className={styles.textAction} disabled={switching}
+            onClick={() => void changeAccount()}>Entrar novamente</button> : null}
+          {pending ? <span className="sr-only" role="status">Aguardando a confirmação da Cyprian.</span> : null}
+        </div>}
+        {!decision && tenantId && hasCapability("manage_settings") ? <footer className={styles.footer}>
+          <Link href={settings} className={styles.textAction}>Ver conexões da empresa</Link>
+        </footer> : null}
+      </section>
+    </div>
+  </main>;
+}
+
+function PermissionList({ title, scopes }: { title: string; scopes: Scope[] }) {
+  return <div className={styles.permissionGroup}>
+    <h3>{title}</h3>
+    <ul>{scopes.map(scope => <li key={scope}>{describeScope(scope)}</li>)}</ul>
+  </div>;
 }
