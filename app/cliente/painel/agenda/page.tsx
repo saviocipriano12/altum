@@ -109,6 +109,9 @@ type TaskForm = {
   dueAt: string;
 };
 
+type AgendaSource = "appointments" | "tasks" | "leads";
+type AgendaSourceState = "loading" | "ready" | "unavailable" | "idle";
+
 type UnifiedItem =
   | {
       kind: "appointment";
@@ -209,6 +212,7 @@ function UnifiedAgendaWorkspace() {
         : "all";
 
   const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const tenantId = tenant?.tenantId;
   const canOperate = hasCapability("edit_leads");
   const canAssignAppointment = canOperate && hasTeamWideCommercialAccess({
     role: tenant?.tenantRole,
@@ -247,8 +251,12 @@ function UnifiedAgendaWorkspace() {
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [tasks, setTasks] = useState<FollowUpTask[]>([]);
   const [leads, setLeads] = useState<LeadItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [coverage, setCoverage] = useState({ appointments: false, tasks: false });
+  const [sources, setSources] = useState<Record<AgendaSource, AgendaSourceState>>({
+    appointments: taskIdFromQuery ? "idle" : "loading",
+    tasks: appointmentIdFromQuery ? "idle" : "loading",
+    leads: taskIdFromQuery ? "idle" : "loading",
+  });
+  const loading = Object.values(sources).includes("loading");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -381,74 +389,61 @@ function UnifiedAgendaWorkspace() {
   }
 
   const loadAgenda = useCallback(async () => {
-    if (!tenant?.tenantId || !active.current) return;
+    if (!tenantId || !active.current) return;
     const ticket = requests.current.begin(scope);
     if (!ticket) return;
     const current = () => requests.current.accepts(ticket, scope);
-    setLoading(true);
-    setError(null);
+    const requestSignal = ticket.controller.signal;
+    setSources({
+      appointments: taskIdFromQuery ? "idle" : "loading",
+      tasks: appointmentIdFromQuery ? "idle" : "loading",
+      leads: taskIdFromQuery ? "idle" : "loading",
+    });
 
-    try {
-      const target = new URLSearchParams();
-      if (leadIdFromQuery) target.set("leadId", leadIdFromQuery);
-      if (appointmentIdFromQuery) target.set("appointmentId", appointmentIdFromQuery);
-      const followQuery = new URLSearchParams({ view: "agenda" });
-      if (leadIdFromQuery) followQuery.set("leadId", leadIdFromQuery);
-      const leadUrl = leadIdFromQuery
-        ? `/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(leadIdFromQuery)}?view=compact`
-        : `/api/tenant/${tenant.tenantId}/leads?limit=120&view=compact`;
-      const [aptResult, followResult, leadResult] = await Promise.allSettled([
-        taskIdFromQuery ? null : fetchInboxJson<{ items?: AppointmentItem[]; error?: string }>(
-          (signal) =>
-            authedFetch(`/api/tenant/${tenant.tenantId}/appointments?${target}`, {
-              signal: AbortSignal.any([signal, ticket.controller.signal]),
-            }),
-          15000
-        ),
-        fetchInboxJson<{ items?: FollowUpTask[]; error?: string }>(
-          (signal) =>
-            authedFetch(`/api/tenant/${tenant.tenantId}/follow-ups?${followQuery}`, {
-              signal: AbortSignal.any([signal, ticket.controller.signal]),
-            }),
-          15000
-        ),
-        taskIdFromQuery ? null : fetchInboxJson<{ items?: LeadItem[]; lead?: LeadItem; error?: string }>(
-          (signal) =>
-            authedFetch(leadUrl, {
-              signal: AbortSignal.any([signal, ticket.controller.signal]),
-            }),
-          15000
-        ),
-      ]);
+    const base = `/api/tenant/${encodeURIComponent(tenantId)}`;
+    const target = new URLSearchParams();
+    if (leadIdFromQuery) target.set("leadId", leadIdFromQuery);
+    if (appointmentIdFromQuery) target.set("appointmentId", appointmentIdFromQuery);
+    const followQuery = new URLSearchParams({ view: "agenda" });
+    if (leadIdFromQuery) followQuery.set("leadId", leadIdFromQuery);
+    const leadUrl = leadIdFromQuery
+      ? `${base}/leads/${encodeURIComponent(leadIdFromQuery)}?view=compact`
+      : `${base}/leads?limit=120&view=compact`;
 
-      if (!current()) return;
-
-      const unavailable = [];
-      const appointmentsLoaded = aptResult.status === "fulfilled" && aptResult.value?.response.ok === true;
-      const tasksLoaded = followResult.status === "fulfilled" && followResult.value.response.ok && Array.isArray(followResult.value.payload?.items);
-      if (appointmentsLoaded && aptResult.value) setAppointments(aptResult.value.payload.items || []);
-      else if (!taskIdFromQuery) unavailable.push("compromissos");
-      if (tasksLoaded) setTasks(followResult.value.payload.items || []);
-      else if (!appointmentIdFromQuery) unavailable.push("retornos");
-      setCoverage({ appointments: appointmentsLoaded, tasks: tasksLoaded });
-      if (leadResult.status === "fulfilled" && leadResult.value?.response.ok) {
-        const { lead, items } = leadResult.value.payload;
-        setLeads(lead ? [lead] : items || []);
-      } else if (!taskIdFromQuery) {
-        setLeads([]);
-        unavailable.push(leadIdFromQuery ? "oportunidade selecionada" : "clientes para agendamento");
+    async function readSource<T>(
+      source: AgendaSource,
+      path: string,
+      commit: (items: T[]) => void,
+    ) {
+      try {
+        const { response, payload } = await fetchInboxJson<{ items?: T[]; lead?: T; tenantId?: string }>(
+          signal => authedFetch(path, { signal: AbortSignal.any([signal, requestSignal]), cache: "no-store" }),
+          15_000,
+        );
+        if (!current()) return;
+        if (response.status === 401 || response.status === 403 || response.status === 404) commit([]);
+        if (source === "leads" && leadIdFromQuery && response.status === 404) {
+          setSources(previous => ({ ...previous, leads: "ready" }));
+          return;
+        }
+        const items = source === "leads" && leadIdFromQuery && payload?.lead ? [payload.lead] : payload?.items;
+        if (!response.ok || (payload?.tenantId && payload.tenantId !== tenantId) || !Array.isArray(items)) {
+          throw new Error("Consulta indisponível");
+        }
+        commit(items);
+        setSources(previous => ({ ...previous, [source]: "ready" }));
+      } catch {
+        if (current()) setSources(previous => ({ ...previous, [source]: "unavailable" }));
       }
-      if (unavailable.length) setError(`Não foi possível atualizar: ${unavailable.join(", ")}. Use Atualizar para tentar de novo.`);
-    } catch (err) {
-      if (current()) {
-        setCoverage({ appointments: false, tasks: false });
-        setError(err instanceof Error ? err.message : "Falha ao carregar a agenda.");
-      }
-    } finally {
-      if (current()) setLoading(false);
-      requests.current.finish(ticket);
     }
-  }, [appointmentIdFromQuery, taskIdFromQuery, leadIdFromQuery, tenant?.tenantId, scope]);
+
+    await Promise.all([
+      taskIdFromQuery ? null : readSource("appointments", `${base}/appointments?${target}`, setAppointments),
+      appointmentIdFromQuery ? null : readSource("tasks", `${base}/follow-ups?${followQuery}`, setTasks),
+      taskIdFromQuery ? null : readSource("leads", leadUrl, setLeads),
+    ]);
+    requests.current.finish(ticket);
+  }, [appointmentIdFromQuery, taskIdFromQuery, leadIdFromQuery, tenantId, scope]);
 
   useEffect(() => {
     active.current = true;
@@ -533,9 +528,13 @@ function UnifiedAgendaWorkspace() {
     );
   }, [focusedRecord, calendarMode, selectedDate, unifiedItems, week]);
   const selectedItems = itemsByDay?.get(agendaDateKey(selectedDate)) ?? [];
-  const missingResults = appointmentIdFromQuery
-    ? !coverage.appointments
-    : taskIdFromQuery ? !coverage.tasks : (kindFilter !== "tasks" && !coverage.appointments) || (kindFilter !== "appointments" && !coverage.tasks);
+  const listSources: Array<"appointments" | "tasks"> = appointmentIdFromQuery || (!taskIdFromQuery && kindFilter === "appointments")
+    ? ["appointments"] : taskIdFromQuery || kindFilter === "tasks" ? ["tasks"] : ["appointments", "tasks"];
+  const waitingForList = listSources.some(source => sources[source] === "loading");
+  const unavailableSources = listSources.filter(source => sources[source] === "unavailable").map(source =>
+    source === "appointments" ? "reuniões" : "retornos",
+  );
+  const missingResults = unavailableSources.length > 0;
   const overdueReturns = !focusedRecord && kindFilter === "tasks" && statusFilter === "overdue";
   const inDateView = !focusedRecord && calendarMode !== "list";
   const hasResults = inDateView ? selectedItems.length > 0 : unifiedItems.length > 0;
@@ -809,6 +808,12 @@ function UnifiedAgendaWorkspace() {
     onOpenPostSale: canOpenPostSale ? openPostSaleConversation : undefined,
     recordHref,
   };
+  const refreshButton = (
+    <ClientActionButton type="button" tone="secondary" aria-label="Atualizar" disabled={loading} onClick={() => { setError(null); void loadAgenda(); }}>
+      {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
+      Atualizar
+    </ClientActionButton>
+  );
 
   return (
     <CrmWorkspace>
@@ -850,7 +855,6 @@ function UnifiedAgendaWorkspace() {
       <div data-v4-clean className="space-y-4">
         <PageHeader
           title={overdueReturns ? "Retornos atrasados" : "Agenda Comercial"}
-          subtitle={focusedRecord || overdueReturns ? undefined : "Consulte reuniões e retornos e organize o próximo passo com cada cliente."}
           actions={
             <>
               {backLink && <Link href={backLink.href} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-semibold">
@@ -876,10 +880,7 @@ function UnifiedAgendaWorkspace() {
                   </ClientActionButton>
                 </>
               ) : null}
-              <ClientActionButton type="button" tone="secondary" aria-label="Atualizar" disabled={loading} onClick={() => void loadAgenda()}>
-                {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
-                <span className="hidden sm:inline">Atualizar</span>
-              </ClientActionButton>
+              <div className={focusedRecord ? undefined : "hidden sm:block"}>{refreshButton}</div>
             </>
           }
         />
@@ -983,8 +984,8 @@ function UnifiedAgendaWorkspace() {
             date={selectedDate}
             today={now}
             week={week}
-            count={(day) => loading || missingResults ? null : itemsByDay?.get(agendaDateKey(day))?.length ?? 0}
-            pending={loading || missingResults || statusFilter !== "open" ? null : {
+            count={(day) => waitingForList || missingResults ? null : itemsByDay?.get(agendaDateKey(day))?.length ?? 0}
+            pending={waitingForList || missingResults || statusFilter !== "open" ? null : {
               overdue: grouped.overdue.length, undated: grouped.undated.length,
             }}
             onChange={changeCalendar}
@@ -993,17 +994,19 @@ function UnifiedAgendaWorkspace() {
 
         {!focusedRecord ? (
           <div>
-            <ClientActionButton
-              type="button"
-              tone="secondary"
-              className="sm:hidden"
-              aria-expanded={filtersOpen}
-              aria-controls="agenda-filtros"
-              onClick={() => setFiltersOpen((open) => !open)}
-            >
-              <SlidersHorizontal className="size-4" aria-hidden="true" />
-              {activeFilters ? `Filtros (${activeFilters})` : "Filtros"}
-            </ClientActionButton>
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:hidden">
+              <ClientActionButton
+                type="button"
+                tone="secondary"
+                aria-expanded={filtersOpen}
+                aria-controls="agenda-filtros"
+                onClick={() => setFiltersOpen((open) => !open)}
+              >
+                <SlidersHorizontal className="size-4" aria-hidden="true" />
+                {activeFilters ? `Filtros (${activeFilters})` : "Filtros"}
+              </ClientActionButton>
+              {refreshButton}
+            </div>
             <div id="agenda-filtros" className={`flex-wrap items-center gap-2.5 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3 sm:flex ${filtersOpen ? "mt-2 flex sm:mt-0" : "hidden"}`}>
               <div className="relative w-full sm:min-w-[220px] sm:max-w-[280px] sm:flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cliente-text-soft)]" />
@@ -1039,7 +1042,14 @@ function UnifiedAgendaWorkspace() {
           </div>
         ) : null}
 
-        {loading ? (
+        {hasResults && (missingResults || waitingForList) && (
+          <p role="status" className="text-sm text-[var(--cliente-text-muted)]">
+            {missingResults
+              ? `Não foi possível atualizar ${unavailableSources.join(" e ")}. A lista pode estar incompleta.`
+              : "A agenda ainda está sendo atualizada."}
+          </p>
+        )}
+        {!hasResults && waitingForList ? (
           <div className="space-y-2.5" role="status">
             <p className="sr-only">Carregando agenda</p>
             {[1, 2, 3, 4].map((i) => (
@@ -1050,7 +1060,8 @@ function UnifiedAgendaWorkspace() {
             ))}
           </div>
         ) : !hasResults && missingResults ? (
-          <CrmEmpty title={taskIdFromQuery ? "Não foi possível carregar o retorno" : "Agenda parcialmente carregada"} description="Use Atualizar para conferir os itens que faltam." />
+          <CrmEmpty title={taskIdFromQuery ? "Não foi possível carregar o retorno" : appointmentIdFromQuery ? "Não foi possível carregar o compromisso" : "Não foi possível carregar toda a agenda"}
+            description="Use Atualizar para consultar os itens que faltam." />
         ) : !hasResults ? (
           <ClientEmptyState
             title={appointmentIdFromQuery ? "Compromisso indisponível" : taskIdFromQuery ? "Retorno indisponível" : inDateView ? "Nenhum item nesta data" : "Nenhum item nesta lista"}
@@ -1139,7 +1150,7 @@ function UnifiedAgendaWorkspace() {
               >
                 <option value="">Sem cliente vinculado</option>
                 {appointmentForm.leadId && !appointmentLead && (
-                  <option value={appointmentForm.leadId}>{loading ? "Carregando cliente…" : "Cliente indisponível"}</option>
+                  <option value={appointmentForm.leadId}>{sources.leads === "loading" ? "Carregando cliente…" : "Cliente indisponível"}</option>
                 )}
                 {leads.map((lead) => (
                   <option key={lead.id} value={lead.id}>
@@ -1148,7 +1159,12 @@ function UnifiedAgendaWorkspace() {
                 ))}
               </CrmSelect>
             </label>
-            {appointmentForm.leadId && !loading && !appointmentLead && (
+            {sources.leads === "unavailable" ? (
+              <div role="status" className="space-y-2">
+                <CrmNotice tone="orange">Não foi possível atualizar a lista de clientes.</CrmNotice>
+                <CrmButton type="button" disabled={loading} onClick={() => void loadAgenda()}>Tentar carregar clientes</CrmButton>
+              </div>
+            ) : appointmentForm.leadId && sources.leads === "ready" && !appointmentLead && (
               <CrmNotice tone="orange">Confira se o cliente ainda está disponível ou selecione outro na lista.</CrmNotice>
             )}
 
@@ -1328,8 +1344,17 @@ function UnifiedAgendaWorkspace() {
           </label>
 
           {drawerError && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{drawerError}</p>}
-          {leadIdFromQuery && !loading && !leads.some((item) => item.id === leadIdFromQuery) &&
-            <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Não conseguimos localizar a oportunidade. Atualize a agenda ou volte ao atendimento.</p>}
+          {sources.leads === "loading" && leads.length === 0 && (
+            <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Carregando clientes…</p>
+          )}
+          {sources.leads === "unavailable" ? (
+            <div role="status" className="space-y-2">
+              <p className="text-sm text-[var(--cliente-text-muted)]">Não foi possível atualizar a lista de clientes.</p>
+              <CrmButton type="button" disabled={loading} onClick={() => void loadAgenda()}>Tentar carregar clientes</CrmButton>
+            </div>
+          ) : leadIdFromQuery && sources.leads === "ready" && !leads.some((item) => item.id === leadIdFromQuery) && (
+            <p role="status" className="text-sm text-[var(--cliente-text-muted)]">Não conseguimos localizar a oportunidade. Volte ao atendimento para conferir o cliente.</p>
+          )}
           <CrmButton
             type="submit"
             tone="primary"
