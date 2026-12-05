@@ -112,9 +112,14 @@ export function SupportHandoff({ tenantId, userId, initialSummary }: {
       </label>
       <div className="flex flex-wrap items-center gap-2">
         {ready
-          ? <button type="button" className="min-h-11 rounded-lg border border-[var(--cliente-border)] px-3 text-sm"
-            onClick={() => { setDraft({ summary: draft.summary, receipt: null }); setMessage(""); }}>Editar resumo</button>
-          : <button type="submit" disabled={busy || !summary} className="min-h-11 rounded-lg bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-[var(--cliente-on-primary)] disabled:opacity-50">
+          ? <button key="edit" type="button" className="min-h-11 rounded-lg border border-[var(--cliente-border)] px-3 text-sm"
+            onClick={(event) => {
+              event.preventDefault();
+              setDraft({ summary: draft.summary, receipt: null });
+              setMessage("");
+              textArea.current?.focus();
+            }}>Editar resumo</button>
+          : <button key="prepare" type="submit" disabled={busy || !summary} className="min-h-11 rounded-lg bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-[var(--cliente-on-primary)] disabled:opacity-50">
             {busy ? "Preparando…" : "Preparar atendimento"}
           </button>}
         <button type="button" onClick={() => void copy()} disabled={!outbound || busy}
