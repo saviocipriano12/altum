@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
+import { commercialHref } from "@/lib/client-commercial-navigation";
 
 type AutomationSummaryPayload = {
   summary?: {
@@ -158,8 +159,9 @@ function toSnapshot(payload: AutomationSummaryPayload): CriticalSnapshot {
 }
 
 export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { showPermissionPrompt?: boolean }) {
-  const { tenant } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
   const tenantId = tenant?.tenantId || "";
+  const canReviewCharges = hasCapability("manage_commercial") && hasModule("crm");
   const pushPath = `/api/client-portal/push/subscription?tenantId=${encodeURIComponent(tenantId)}`;
   const testPath = `/api/client-portal/push/test?tenantId=${encodeURIComponent(tenantId)}`;
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
@@ -371,12 +373,12 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
         });
       }
 
-      if (current.financeDueSoon > previous.financeDueSoon) {
+      if (canReviewCharges && current.financeDueSoon > previous.financeDueSoon) {
         notifications.push({
-          title: "Faturas proximas do vencimento",
-          body: `${current.financeDueSoon} cobranca(s) vencem nos proximos 5 dias.`,
+          title: "Próximos vencimentos",
+          body: "Confira os próximos vencimentos em Cobranças.",
           tag: "finance_due_soon",
-          url: "/cliente/painel/comercial?financeStatus=pendente",
+          url: commercialHref("proposals", { tenantId, salesTab: "finance", salesStatus: "due_soon" }),
         });
       }
 
@@ -399,7 +401,7 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
 
     baselineRef.current = current;
     saveSnapshot(tenantId, current);
-  }, [tenantId, useLocalFallback]);
+  }, [canReviewCharges, tenantId, useLocalFallback]);
 
   useAdaptivePolling({
     enabled: Boolean(tenantId) && useLocalFallback,

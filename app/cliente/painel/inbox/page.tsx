@@ -2895,7 +2895,7 @@ export default function ClienteInboxPage() {
 
       try {
         const detailRequest = fetchInboxJson<ChatDetailPayload>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}`, { signal }));
-        let messagesRequest: ReturnType<typeof fetchInboxJson<MessageListPayload>> | null = null;
+        let messagesRequest: Promise<Awaited<ReturnType<typeof fetchInboxJson<MessageListPayload>>> | null> | null = null;
         if (withMessages) {
           const messageParams = new URLSearchParams({ limit: "100" });
           if (incrementalMessages && messageNewestCursorRef.current) {
@@ -2903,11 +2903,10 @@ export default function ClienteInboxPage() {
             messageParams.set("cursor", messageNewestCursorRef.current);
           }
           messagesRequest = fetchInboxJson<MessageListPayload>((signal) =>
-            authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?${messageParams.toString()}`, { signal }));
+            authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?${messageParams.toString()}`, { signal })).catch(() => null);
         }
 
-        const [detailResult, messagesResult] = await Promise.all([detailRequest, messagesRequest]);
-        const { response: detailRes, payload: detailPayload } = detailResult;
+        const { response: detailRes, payload: detailPayload } = await detailRequest;
         if (!isCurrentRequest()) return;
 
         if (!detailRes.ok) {
@@ -2945,10 +2944,16 @@ export default function ClienteInboxPage() {
             detailPayload.lead?.pipelineStage || detailPayload.lead?.stage || DEFAULT_PIPELINE_STAGES[0].id
           )
         );
+        setLoadingDetail(false);
 
-        if (withMessages && messagesResult) {
-          const { response: messagesRes, payload: messagesPayload } = messagesResult;
+        if (messagesRequest) {
+          const messagesResult = await messagesRequest;
           if (!isCurrentRequest()) return;
+          if (!messagesResult) {
+            if (!silent) setConversationLoadError("Não foi possível carregar as mensagens. Atualize a conversa para tentar de novo.");
+            return;
+          }
+          const { response: messagesRes, payload: messagesPayload } = messagesResult;
           if (!messagesRes.ok) {
             if (messagesRes.status === 403 || messagesRes.status === 404) {
               setDetail(null);

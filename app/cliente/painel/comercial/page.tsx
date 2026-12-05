@@ -37,7 +37,8 @@ import {
   formatCrmMoney,
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
-import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn, commercialSalesTab, commercialSalesTabHref, type CommercialSalesTab } from "@/lib/client-commercial-navigation";
+import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesFilterKey, commercialSalesTabFrom, commercialSalesTabHref, type CommercialSalesTab } from "@/lib/client-commercial-navigation";
+import { isPlatformSubscriptionFinance, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
 import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/proposal-create-attempt";
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
@@ -57,9 +58,9 @@ type LeadItem = {
 };
 
 async function loadCommercialItems<T>(url: string, fallbackMessage: string): Promise<T[]> {
-  const response = await authedFetch(url, { signal: AbortSignal.timeout(15_000) });
-  const data = (await response.json().catch(() => ({}))) as { lead?: T; items?: T[]; error?: string };
-  if (!response.ok || data.error) throw new Error(data.error || fallbackMessage);
+  const { response, payload: data } = await fetchInboxJson<{ lead?: T; items?: T[]; error?: string }>(
+    signal => authedFetch(url, { signal, cache: "no-store" }), 15_000);
+  if (!response.ok || !data || data.error) throw new Error(data?.error || fallbackMessage);
   if (data.lead) return [data.lead];
   if (Array.isArray(data.items)) return data.items;
   throw new Error(fallbackMessage);
@@ -94,22 +95,15 @@ type BudgetItem = {
   updatedAt?: unknown;
 };
 
-type FinanceItem = {
-  id: string;
+type FinanceItem = SalesFinanceRecord & {
   descricao?: string;
-  tipo?: string;
   categoria?: string;
-  status?: string;
-  valor?: number;
   leadId?: string;
   leadName?: string;
-  vencimento?: string;
   meioPagamento?: string;
   billingType?: string;
   orcamentoId?: string | null;
   asaasChargeId?: string | null;
-  asaasSubscriptionId?: string | null;
-  contractAutoBilling?: boolean;
   commercialAgentActionId?: string | null;
   invoiceUrl?: string;
   bankSlipUrl?: string;
@@ -145,7 +139,6 @@ type CommercialChargeAction = {
 
 type ActiveTab = CommercialSalesTab;
 type DrawerMode = "none" | "proposal" | "charge" | "finance";
-type SelectedRecord = { kind: ActiveTab; id: string };
 type CommercialReview = { kind: "proposal"; item: BudgetItem } |
   { kind: "charge"; item: CommercialChargeAction } |
   { kind: "finance"; item: FinanceItem; status: string };
@@ -155,6 +148,12 @@ const FINANCE_STATUSES = [
   { value: "pendente", label: "Pendente" },
   { value: "pago", label: "Pago" },
   { value: "cancelado", label: "Cancelado" },
+];
+const FINANCE_FILTERS = [
+  ...FINANCE_STATUSES,
+  { value: "vencido", label: "Vencido" },
+  { value: "estornado", label: "Estornado" },
+  { value: "due_soon", label: "Vencem em até 5 dias" },
 ];
 const BILLING_TYPES = [
   { value: "PIX", label: "PIX imediato" },
@@ -253,11 +252,6 @@ function providerFinance(item: FinanceItem) {
   return Boolean(item.asaasChargeId || item.commercialAgentActionId);
 }
 
-function platformSubscription(item: FinanceItem, subscriptionId?: string | null) {
-  return Boolean(item.asaasSubscriptionId && (item.asaasSubscriptionId === subscriptionId ||
-    (item.contractAutoBilling && item.id.startsWith("asaas_subscription_"))));
-}
-
 function canReconcileCharge(action: CommercialChargeAction) {
   const started = toCrmDate(action.executionStartedAt)?.getTime();
   return action.status === "execution_failed" || (action.status === "executing" && Boolean(started && Date.now() - started >= 300_000));
@@ -292,13 +286,12 @@ function CommercialWorkspace() {
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [finance, setFinance] = useState<FinanceItem[]>([]);
   const [chargeActions, setChargeActions] = useState<CommercialChargeAction[]>([]);
-  const activeTab = shouldOpenProposal ? "proposals" : commercialSalesTab(searchParams.get("tab"));
-  const routeHasRecord = Boolean(recordFromQuery && !shouldOpenProposal && (activeTab === "proposals" ? budgets : finance)
-    .some(item => item.id === recordFromQuery && (!leadFromQuery || item.leadId === leadFromQuery)));
+  const activeTab = shouldOpenProposal ? "proposals" : commercialSalesTabFrom(searchParams);
+  const selectedRecord = recordFromQuery && !shouldOpenProposal && (activeTab === "proposals" ? budgets : finance)
+    .some(item => item.id === recordFromQuery && (!leadFromQuery || item.leadId === leadFromQuery))
+    ? { kind: activeTab, id: recordFromQuery } : null;
+  const routeHasRecord = selectedRecord !== null;
   const [drawerMode, setDrawerMode] = useState<DrawerMode>(shouldOpenProposal ? "proposal" : "none");
-  const [recordSelection, setSelectedRecord] = useState<SelectedRecord | null>(null);
-  const selectedRecord = recordSelection?.kind === activeTab ? recordSelection : null;
-  const openedSearchResult = useRef("");
   const activeWorkspace = useRef(true);
   const [wide, setWide] = useState(false);
   const [review, setReview] = useState<CommercialReview | null>(null);
@@ -308,10 +301,12 @@ function CommercialWorkspace() {
   const loadVersion = useRef(0);
   const [failedSources, setFailedSources] = useState<string[]>([]);
 
-  const [search, setSearch] = useState("");
+  const [searches, setSearches] = useState<Record<ActiveTab, string>>({ proposals: "", finance: "" });
+  const search = searches[activeTab];
   const deferredSearch = useDeferredValue(search);
-  const [budgetStatus, setBudgetStatus] = useState("all");
-  const [financeStatus, setFinanceStatus] = useState("all");
+  const activeStatus = commercialSalesFilter(activeTab, searchParams.get(commercialSalesFilterKey(activeTab)));
+  const today = localDay();
+  const upcomingChargeIds = useMemo(() => new Set(upcomingSalesCharges(finance, today).map(({ item }) => item.id)), [finance, today]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -322,6 +317,7 @@ function CommercialWorkspace() {
   const offerRequest = useRef<AbortController | null>(null);
   const budgetSubmission = useRef(false);
   const [savingFinance, setSavingFinance] = useState(false);
+  const [financeError, setFinanceError] = useState<{ text: string; uncertain?: boolean } | null>(null);
   const [creatingCharge, setCreatingCharge] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -382,7 +378,7 @@ function CommercialWorkspace() {
       {
         label: "lançamentos",
         load: () => loadCommercialItems<FinanceItem>(`${base}/finance`, "Falha ao carregar lançamentos.")
-          .then(items => { if (isCurrent()) setFinance(items.filter(item => !platformSubscription(item, tenant?.subscriptionId)).sort(
+          .then(items => { if (isCurrent()) setFinance(items.filter(item => !isPlatformSubscriptionFinance(item, tenant?.subscriptionId)).sort(
             (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
           )); }),
       },
@@ -402,22 +398,6 @@ function CommercialWorkspace() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    if (!recordFromQuery || shouldOpenProposal) {
-      openedSearchResult.current = "";
-      return;
-    }
-    const key = JSON.stringify([activeTab, recordFromQuery]);
-    if (openedSearchResult.current === key) return;
-    if (!routeHasRecord) {
-      setSelectedRecord(null);
-      return;
-    }
-    openedSearchResult.current = key;
-    detailTrigger.current = null;
-    setSelectedRecord({ kind: activeTab, id: recordFromQuery });
-  }, [activeTab, recordFromQuery, routeHasRecord, shouldOpenProposal]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1280px)");
@@ -501,26 +481,29 @@ function CommercialWorkspace() {
   const filteredBudgets = useMemo(() => {
     const term = deferredSearch.trim().toLowerCase();
     return budgets.filter((item) => {
-      if (budgetStatus !== "all" && proposalStatus(item) !== budgetStatus) return false;
+      if (activeTab === "proposals" && activeStatus !== "all" && proposalStatus(item) !== activeStatus) return false;
       if (leadFromQuery && item.leadId !== leadFromQuery) return false;
       if (!term) return true;
       return `${item.titulo || ""} ${item.resumo || ""} ${item.leadName || ""} ${item.status || ""}`
         .toLowerCase()
         .includes(term);
     });
-  }, [budgetStatus, budgets, deferredSearch, leadFromQuery]);
+  }, [activeStatus, activeTab, budgets, deferredSearch, leadFromQuery]);
 
   const filteredFinance = useMemo(() => {
     const term = deferredSearch.trim().toLowerCase();
     return finance.filter((item) => {
-      if (financeStatus !== "all" && item.status !== financeStatus) return false;
+      if (activeTab === "finance" && activeStatus !== "all") {
+        const matchesStatus = activeStatus === "due_soon" ? upcomingChargeIds.has(item.id) : item.status === activeStatus;
+        if (!matchesStatus) return false;
+      }
       if (leadFromQuery && item.leadId !== leadFromQuery) return false;
       if (!term) return true;
       return `${item.descricao || ""} ${item.leadName || ""} ${item.status || ""} ${item.meioPagamento || ""}`
         .toLowerCase()
         .includes(term);
     });
-  }, [deferredSearch, finance, financeStatus, leadFromQuery]);
+  }, [activeStatus, activeTab, deferredSearch, finance, leadFromQuery, upcomingChargeIds]);
 
   async function createBudget(event: FormEvent) {
     event.preventDefault();
@@ -550,7 +533,7 @@ function CommercialWorkspace() {
         completeProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId, requestId);
         setDrawerMode("none");
         clearProposalOrigin();
-        setActiveTab("proposals");
+        setSalesLocation("proposals", { recordId: catalogBackHref ? null : payload.existingProposalId });
         await load();
         setError("A tentativa anterior já criou esta proposta. Confira a lista antes de criar outra.");
         return;
@@ -570,11 +553,9 @@ function CommercialWorkspace() {
         resumo: "",
       });
       setDrawerMode("none");
-      if (!catalogBackHref) setSelectedRecord({ kind: "proposals", id: payload.id });
       clearProposalOrigin();
-      setActiveTab("proposals");
-      setBudgetStatus("all");
-      setSearch("");
+      setSalesLocation("proposals", { recordId: catalogBackHref ? null : payload.id, status: "all" });
+      setSearches(current => ({ ...current, proposals: "" }));
       setNotice("Proposta criada e pronta para acompanhamento.");
       await load();
     } catch (err) {
@@ -593,15 +574,22 @@ function CommercialWorkspace() {
     operation.current = true;
     setSavingFinance(true);
     setError(null);
+    setFinanceError(null);
     setNotice(null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/finance`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...financeForm, valor: Number(financeForm.valor || 0) }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao registrar lançamento.");
+      const { response, payload } = await fetchInboxJson<{ ok?: boolean; error?: string; id?: string; tenantId?: string }>(signal =>
+        authedFetch(`/api/tenant/${tenant.tenantId}/finance`, {
+          method: "POST", signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...financeForm, valor: Number(financeForm.valor || 0) }),
+        }), 20_000);
+      if (!response.ok || payload?.error) {
+        if (response.status >= 500) throw new Error("Não foi possível confirmar o lançamento.");
+        setFinanceError({ text: payload?.error || "Não foi possível salvar o lançamento. Confira os dados." });
+        return;
+      }
+      const id = commercialRecordId(payload?.id);
+      if (payload?.ok !== true || payload.tenantId !== tenant.tenantId || !id) throw new Error("Lançamento sem confirmação.");
       setFinanceForm({
         leadId: leadFromQuery || "",
         descricao: "",
@@ -613,11 +601,13 @@ function CommercialWorkspace() {
         meioPagamento: "PIX",
       });
       setDrawerMode("none");
-      setActiveTab("finance");
+      setSalesLocation("finance", { recordId: id, status: "all" });
+      setSearches(current => ({ ...current, finance: "" }));
       setNotice(financeForm.status === "pago" ? "Recebimento registrado." : "Lançamento registrado.");
       await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao registrar lançamento.");
+    } catch {
+      await load();
+      setFinanceError({ text: "Não foi possível confirmar o lançamento. Confira a lista antes de registrar de novo.", uncertain: true });
     } finally {
       operation.current = false;
       setSavingFinance(false);
@@ -738,8 +728,7 @@ function CommercialWorkspace() {
       const payload = (await res.json().catch(() => ({}))) as { error?: string; action?: { status?: string } };
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao preparar cobrança.");
       setDrawerMode("none");
-      setActiveTab("finance");
-      setSelectedRecord(null);
+      setSalesLocation("finance", { recordId: null, status: "all" });
       setNotice(payload.action?.status === "executed" ? "Esta cobrança já foi emitida. Confira o lançamento na lista."
         : payload.action?.status === "pending_approval" ? "Cobrança preparada e aguardando aprovação."
           : "Confira a cobrança na fila antes de emitir o link.");
@@ -781,8 +770,7 @@ function CommercialWorkspace() {
         throw new Error(payload.error || "A emissão ainda não foi confirmada. Confira esta cobrança antes de iniciar outra.");
       }
       setChargePreview(payload);
-      setSelectedRecord({ kind: "finance", id: payload.financeId });
-      setActiveTab("finance");
+      setSalesLocation("finance", { recordId: payload.financeId });
       setNotice("Emissão confirmada. Confira o link de pagamento no detalhe.");
       await load();
     } catch (err) {
@@ -819,47 +807,40 @@ function CommercialWorkspace() {
   }
 
   function selectRecord(kind: ActiveTab, id: string, trigger?: HTMLButtonElement) {
-    if (trigger) detailTrigger.current = trigger;
-    clearSearchRecord();
-    setSelectedRecord({ kind, id });
-  }
-
-  function clearSearchRecord() {
-    const current = new URL(window.location.href);
-    if (!recordFromQuery || current.searchParams.get("recordId") !== recordFromQuery) return;
-    current.searchParams.delete("recordId");
-    window.history.replaceState(null, "", current);
+    detailTrigger.current = trigger || null;
+    setSalesLocation(kind, { recordId: id, addHistory: true });
   }
 
   function closeRecord() {
     const id = selectedRecord?.id;
-    clearSearchRecord();
-    setSelectedRecord(null);
+    setSalesLocation(activeTab, { recordId: null });
     window.requestAnimationFrame(() => {
-      const trigger = detailTrigger.current || (id ? document.querySelector<HTMLButtonElement>(`[data-sale-record="${CSS.escape(id)}"]`) : null);
+      const previous = detailTrigger.current;
+      const trigger = previous?.isConnected && previous.dataset.saleRecord === id ? previous
+        : id ? document.querySelector<HTMLButtonElement>(`[data-sale-record="${CSS.escape(id)}"]`) : null;
+      detailTrigger.current = null;
       trigger?.focus();
     });
   }
 
-  function setActiveTab(tab: ActiveTab, addHistory = false) {
+  function setSalesLocation(tab: ActiveTab, options: { recordId?: string | null; status?: string; addHistory?: boolean }) {
     if (!activeWorkspace.current) return;
     const current = new URL(window.location.href);
     if ((commercialRecordId(current.searchParams.get("leadId")) || "") !== leadFromQuery) return;
     const selectedTenant = current.searchParams.get("tenantId");
     if (selectedTenant && selectedTenant !== tenantId) return;
     const previous = current.pathname + current.search + current.hash;
-    current.searchParams.delete("recordId");
-    const href = commercialSalesTabHref(current, tab);
+    if (tenantId) current.searchParams.set("tenantId", tenantId);
+    const href = commercialSalesTabHref(current, tab, options);
     if (!href || href === previous) return;
-    if (addHistory) window.history.pushState(null, "", href);
+    if (options.addHistory) window.history.pushState(null, "", href);
     else window.history.replaceState(null, "", href);
   }
 
   function switchTab(tab: ActiveTab) {
     if (tab === activeTab) return;
-    setActiveTab(tab, true);
-    setSearch("");
-    setSelectedRecord(null);
+    detailTrigger.current = null;
+    setSalesLocation(tab, { recordId: null, addHistory: true });
   }
 
   function openNewCharge() {
@@ -888,10 +869,18 @@ function CommercialWorkspace() {
 
   const selectedBudget = selectedRecord?.kind === "proposals" ? budgets.find(item => item.id === selectedRecord.id) : undefined;
   const selectedFinance = selectedRecord?.kind === "finance" ? finance.find(item => item.id === selectedRecord.id) : undefined;
+  const selectedLeadId = selectedBudget?.leadId || selectedFinance?.leadId || leadFromQuery;
+  const linkedConversation = backLink?.page === "inbox" && hasModule("inbox") ? backLink.href : undefined;
+  const saleReturn = commercialHref("proposals", {
+    tenantId, leadId: selectedLeadId, salesTab: activeTab, salesStatus: activeStatus, recordId: selectedRecord?.id, returnTo: linkedConversation,
+  });
+  const recordCustomerHref = selectedLeadId && commercialHref("crm", { tenantId, leadId: selectedLeadId, returnTo: saleReturn });
   const detailTitle = selectedBudget?.titulo || selectedFinance?.descricao || "Detalhe da venda";
   const detailSubtitle = selectedBudget?.leadName || selectedFinance?.leadName || undefined;
   const selectedProviderFinance = Boolean(selectedFinance && providerFinance(selectedFinance));
   const linkedFinance = selectedBudget ? finance.filter(item => item.orcamentoId === selectedBudget.id && item.leadId === selectedBudget.leadId) : [];
+  const linkedProposal = selectedFinance?.orcamentoId && selectedFinance.leadId
+    ? budgets.find(item => item.id === selectedFinance.orcamentoId && item.leadId === selectedFinance.leadId) : null;
   const previousId = selectedBudget?.commercialRevision?.baseProposalId;
   const replacementId = selectedBudget?.commercialNegotiation?.supersededByProposalId;
   const versions = selectedBudget ? budgets.filter(item => item.leadId === selectedBudget.leadId && (item.id === previousId || item.id === replacementId)) : [];
@@ -909,7 +898,8 @@ function CommercialWorkspace() {
   const invoiceUrl = paymentLink(selectedFinance?.invoiceUrl);
   const bankSlipUrl = paymentLink(selectedFinance?.bankSlipUrl);
   const selectedPix = chargePreview?.financeId === selectedFinance?.id ? chargePreview?.pix?.payload : undefined;
-  const activeStatus = activeTab === "proposals" ? budgetStatus : financeStatus;
+  const activeStatusLabel = activeStatus === "all" ? null : activeTab === "proposals" ? proposalStatusLabel(activeStatus)
+    : FINANCE_FILTERS.find(option => option.value === activeStatus)?.label;
   const rows = activeTab === "proposals" ? filteredBudgets.map(item => ({
     id: item.id, name: item.titulo || "Proposta", caption: item.leadName, value: item.valorTotal,
     date: item.validade, state: proposalStatusLabel(proposalStatus(item)), tone: proposalBadgeTone(item), next: proposalNextStep(item),
@@ -934,6 +924,10 @@ function CommercialWorkspace() {
   const details = (
     <div className={styles.detailBody}>
       {!wide && error ? <p role="alert" className={styles.muted}>{error}</p> : null}
+      {(linkedConversation || recordCustomerHref) && <div className={styles.recordActions}>
+        {linkedConversation && <CrmLinkButton href={linkedConversation}>Voltar à conversa</CrmLinkButton>}
+        {recordCustomerHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
+      </div>}
       {selectedBudget ? (
         <>
           <div className={styles.amountLine}>
@@ -960,9 +954,8 @@ function CommercialWorkspace() {
               <CrmButton type="button" onClick={() => openChargeFromBudget(selectedBudget)} disabled={loading}>Preparar cobrança</CrmButton>
             ) : null}
             {hasLinkedChargeAction ? <CrmButton type="button" onClick={() => switchTab("finance")}>Ver revisão de cobrança</CrmButton> : null}
-            {selectedBudget.leadId && hasModule("inbox") ? (
-              <CrmLinkButton href={selectedBudget.leadId === leadFromQuery && backLink?.page === "inbox" ? backLink.href
-                : commercialHref("inbox", { tenantId, leadId: selectedBudget.leadId })}>Abrir conversa</CrmLinkButton>
+            {!linkedConversation && selectedBudget.leadId && hasModule("inbox") ? (
+              <CrmLinkButton href={commercialHref("inbox", { tenantId, leadId: selectedBudget.leadId })}>Abrir conversa</CrmLinkButton>
             ) : null}
           </div>
           {canOperate && selectedBudget.source !== "commercial_os" && !supersededProposal(selectedBudget) ? (
@@ -995,7 +988,7 @@ function CommercialWorkspace() {
           <section className={styles.detailGroup}>
             <h3>Cobranças vinculadas</h3>
             {linkedFinance.length ? <ul>{linkedFinance.map(item => <li key={item.id}>
-              <CrmButton type="button" onClick={() => { setActiveTab("finance", true); setSearch(""); selectRecord("finance", item.id); }}>
+              <CrmButton type="button" onClick={() => selectRecord("finance", item.id)}>
                 {financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
               </CrmButton>
             </li>)}</ul> : <p className={styles.muted}>{failedSources.includes("lançamentos") ? "Cobranças indisponíveis nesta consulta."
@@ -1012,6 +1005,9 @@ function CommercialWorkspace() {
             <div><dt>Forma de pagamento</dt><dd>{formatBillingLabel(selectedFinance.billingType || selectedFinance.meioPagamento)}</dd></div>
             <div><dt>Origem</dt><dd>{selectedProviderFinance ? "Asaas" : "Lançamento manual"}</dd></div>
           </dl>
+          {linkedProposal ? <div className={styles.recordActions}>
+            <CrmButton type="button" onClick={() => selectRecord("proposals", linkedProposal.id)}>Ver proposta vinculada</CrmButton>
+          </div> : null}
           {(invoiceUrl || bankSlipUrl || selectedPix) && selectedFinance.status !== "cancelado" && selectedFinance.status !== "estornado" ? (
             <section className={styles.detailGroup}>
               <h3>Pagamento</h3>
@@ -1055,7 +1051,7 @@ function CommercialWorkspace() {
       {catalogBackHref && drawerMode !== "proposal" ? <CrmLinkButton href={catalogBackHref}>Voltar à ficha da oferta</CrmLinkButton> : null}
       {failedSources.length ? <div role="status"><CrmNotice tone="red">Falha ao carregar: {failedSources.join(", ")}. <button type="button" className="underline" onClick={() => void load()}>Tentar novamente</button></CrmNotice></div> : null}
       {recordFromQuery && !shouldOpenProposal && !routeHasRecord && !loading && !failedSources.includes(activeTab === "proposals" ? "propostas" : "lançamentos") ?
-        <div role="status"><CrmNotice>O registro da busca não apareceu nesta consulta. Confira as opções disponíveis na lista.</CrmNotice></div> : null}
+        <div role="status"><CrmNotice>Este registro está indisponível nesta consulta. Confira as opções da lista.</CrmNotice></div> : null}
       {error ? <div role="alert"><CrmNotice tone="red">{error}</CrmNotice></div> : null}
       {notice ? <div role="status"><CrmNotice tone="green">{notice}</CrmNotice></div> : null}
 
@@ -1063,7 +1059,7 @@ function CommercialWorkspace() {
         <CrmAvatar name={activeLeadFilter?.nome || "Cliente selecionado"} subtitle={activeLeadFilter?.empresa || activeLeadFilter?.telefone || activeLeadFilter?.email} />
         <div className={styles.recordActions}>
           {backLink && (backLink.page !== "inbox" || hasModule("inbox")) ? <CrmLinkButton href={backLink.href}>{backLink.label}</CrmLinkButton> : null}
-          {backLink?.page !== "crm" ? <CrmLinkButton href={commercialHref("crm", { tenantId, leadId: leadFromQuery, returnTo: backLink?.href ?? commercialHref("proposals", { tenantId, leadId: leadFromQuery, salesTab: activeTab }) })}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton> : null}
+          {backLink?.page !== "crm" && recordCustomerHref && !selectedRecord ? <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton> : null}
           <CrmLinkButton href={commercialHref("proposals", { tenantId, salesTab: activeTab })}>Ver todos os clientes</CrmLinkButton>
         </div>
       </CrmPanel> : null}
@@ -1097,16 +1093,21 @@ function CommercialWorkspace() {
             <div className={styles.search}>
               <Search size={16} aria-hidden="true" />
               <CrmInput type="search" aria-label={activeTab === "proposals" ? "Buscar propostas" : "Buscar cobranças"} value={search}
-                onChange={event => setSearch(event.target.value)} placeholder={activeTab === "proposals" ? "Buscar proposta" : "Buscar cobrança"} />
+                onChange={event => setSearches(current => ({ ...current, [activeTab]: event.target.value }))} placeholder={activeTab === "proposals" ? "Buscar proposta" : "Buscar cobrança"} />
             </div>
             <div className={styles.recordActions}>
               <details className={styles.filter}>
                 <summary><SlidersHorizontal size={14} aria-hidden="true" />Filtros{activeStatus !== "all" ? " (1)" : ""}</summary>
                 <div className={styles.menuOptions}>
-                  <label>Situação<CrmSelect value={activeStatus} onChange={event => activeTab === "proposals" ? setBudgetStatus(event.target.value) : setFinanceStatus(event.target.value)}>
+                  <label>Situação<CrmSelect value={activeStatus} onChange={event => {
+                    setSalesLocation(activeTab, { recordId: null, status: event.target.value, addHistory: true });
+                    const menu = event.currentTarget.closest("details");
+                    menu?.removeAttribute("open");
+                    menu?.querySelector("summary")?.focus();
+                  }}>
                     <option value="all">Todas as situações</option>
                     {activeTab === "proposals" ? [...BUDGET_STATUSES, "Substituída", "Vencida"].map(status => <option key={status} value={status}>{proposalStatusLabel(status)}</option>)
-                      : FINANCE_STATUSES.map(status => <option key={status.value} value={status.value}>{status.label}</option>)}
+                      : FINANCE_FILTERS.map(status => <option key={status.value} value={status.value}>{status.label}</option>)}
                   </CrmSelect></label>
                 </div>
               </details>
@@ -1119,6 +1120,11 @@ function CommercialWorkspace() {
               </details>
             </div>
           </div>
+          {activeStatusLabel && <div className={styles.currentFilter}>
+            <span>{activeStatusLabel}</span>
+            <button type="button" onClick={() => setSalesLocation(activeTab, { recordId: null, status: "all", addHistory: true })}
+              aria-label="Limpar filtro"><X size={14} aria-hidden="true" /></button>
+          </div>}
           <div className={styles.tableHead} aria-hidden="true">
             <span>{activeTab === "proposals" ? "Proposta e cliente" : "Lançamento e cliente"}</span><span>Situação</span><span>Valor</span>
             <span>{activeTab === "proposals" ? "Validade" : "Vencimento"}</span><span>Próximo passo</span><span />
@@ -1131,12 +1137,13 @@ function CommercialWorkspace() {
               <span className={styles.recordName}><strong>{row.name}</strong>{row.caption ? <small>{row.caption}</small> : null}</span>
               <span className={styles.recordState}><CrmBadge tone={row.tone}>{row.state}</CrmBadge></span>
               <span className={styles.recordValue}>{formatCrmMoney(row.value)}</span>
-              <span className={styles.recordDate}>{formatIsoDayPt(row.date)}</span>
+              <span className={styles.recordDate}>{row.date && <span className={styles.datePrefix}>{activeTab === "finance" ? "Vence em " : "Válida até "}</span>}{formatIsoDayPt(row.date)}</span>
               <span className={styles.recordNext}>{row.next}</span>
               <ChevronRight className={styles.chevron} size={16} aria-hidden="true" />
             </button>)}
           </div> : <div className="p-5"><CrmEmpty title={loading ? "Carregando registros…" : failedSources.includes(activeTab === "proposals" ? "propostas" : "lançamentos")
-            ? "Registros indisponíveis nesta consulta" : activeStatus !== "all" || search ? "Nenhum resultado para esta busca"
+            ? "Registros indisponíveis nesta consulta" : activeStatus === "due_soon" && !search ? "Nenhuma cobrança vence nos próximos 5 dias nesta lista"
+              : activeStatus !== "all" || search ? "Nenhum resultado para esta busca"
               : activeTab === "proposals" ? "Nenhuma proposta cadastrada" : "Nenhuma cobrança registrada"} /></div>}
         </CrmPanel>
 
@@ -1422,12 +1429,12 @@ function CommercialWorkspace() {
       {/* Gaveta: Lançamento Manual */}
       <CustomerProfileDrawer
         open={drawerMode === "finance"}
-        onClose={() => setDrawerMode("none")}
+        onClose={() => { if (!savingFinance) setDrawerMode("none"); }}
         title="Registrar recebimento manual"
         subtitle="Adicione um pagamento direto, transferência ou parcela combinada fora do link automático."
         footer={
           <div className="flex justify-end gap-2">
-            <CrmButton type="button" onClick={() => setDrawerMode("none")}>
+            <CrmButton type="button" onClick={() => setDrawerMode("none")} disabled={savingFinance}>
               Cancelar
             </CrmButton>
             <CrmButton
@@ -1443,55 +1450,69 @@ function CommercialWorkspace() {
         }
       >
         <form id="finance-create-form" onSubmit={createFinance} className="space-y-3.5">
+          {financeError ? <div role="alert" className="space-y-2">
+            <CrmNotice tone="red">{financeError.text}</CrmNotice>
+            {financeError.uncertain && <CrmButton type="button" onClick={() => {
+              setDrawerMode("none");
+              setSalesLocation("finance", { recordId: null, status: "all" });
+              setSearches(current => ({ ...current, finance: "" }));
+            }}>Conferir lista de cobranças</CrmButton>}
+          </div> : null}
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Cliente</label>
+            <label htmlFor="finance-lead" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Cliente</label>
             <LeadSelect
+              id="finance-lead"
               leads={leads}
               value={financeForm.leadId}
               onChange={(leadId) => setFinanceForm((c) => ({ ...c, leadId }))}
-              disabled={!canOperate}
+              disabled={!canOperate || Boolean(leadFromQuery) || savingFinance}
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Descrição</label>
+            <label htmlFor="finance-description" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Descrição</label>
             <CrmInput
+              id="finance-description"
               value={financeForm.descricao}
               onChange={(event) => setFinanceForm((c) => ({ ...c, descricao: event.target.value }))}
-              disabled={!canOperate}
+              disabled={!canOperate || savingFinance}
               placeholder="Ex.: Sinal pago via PIX direto"
               className="w-full"
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Valor (R$)</label>
+              <label htmlFor="finance-amount" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Valor (R$)</label>
               <CrmInput
+                id="finance-amount"
                 type="number"
-                min="0"
+                min="0.01"
                 step="0.01"
+                required
                 value={financeForm.valor}
                 onChange={(event) => setFinanceForm((c) => ({ ...c, valor: event.target.value }))}
-                disabled={!canOperate}
+                disabled={!canOperate || savingFinance}
                 placeholder="0,00"
                 className="w-full"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Vencimento / Data</label>
+              <label htmlFor="finance-due-date" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Vencimento / Data</label>
               <CrmInput
+                id="finance-due-date"
                 type="date"
                 value={financeForm.vencimento}
                 onChange={(event) => setFinanceForm((c) => ({ ...c, vencimento: event.target.value }))}
-                disabled={!canOperate}
+                disabled={!canOperate || savingFinance}
                 className="w-full"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Status</label>
+              <label htmlFor="finance-status" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Situação</label>
               <CrmSelect
+                id="finance-status"
                 value={financeForm.status}
                 onChange={(event) => setFinanceForm((c) => ({ ...c, status: event.target.value }))}
-                disabled={!canOperate}
+                disabled={!canOperate || savingFinance}
                 className="w-full"
               >
                 {FINANCE_STATUSES.map((st) => (
@@ -1503,8 +1524,9 @@ function CommercialWorkspace() {
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Meio de pagamento</label>
+            <label htmlFor="finance-payment" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Meio de pagamento</label>
             <CrmInput
+              id="finance-payment"
               value={financeForm.meioPagamento}
               onChange={(event) => setFinanceForm((c) => ({ ...c, meioPagamento: event.target.value }))}
               disabled={!canOperate}

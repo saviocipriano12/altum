@@ -36,5 +36,6 @@ test("the existing form passes the stable intent, fences double submission and r
   assert.match(fn, /getProposalCreateAttempt\(sessionStorage, tenant\.tenantId, tenant\.userId\)/);
   assert.match(fn, /"Idempotency-Key": requestId/); assert.match(fn, /payload\.retryProtected !== true/);
   const catchPart = fn.slice(fn.indexOf("} catch (err)")); assert.doesNotMatch(catchPart, /completeProposalCreateAttempt/);
-  assert.match(fn, /CREATION_REQUEST_CONFLICT/); assert.match(fn, /setActiveTab\("proposals"\)/);
+  assert.match(fn, /CREATION_REQUEST_CONFLICT/);
+  assert.match(fn, /setSalesLocation\("proposals", \{ recordId: catalogBackHref \? null : payload\.existingProposalId/);
 });

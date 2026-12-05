@@ -1,0 +1,49 @@
+import { addAgendaDays, agendaDateKey, parseAgendaDate } from "./agenda-calendar";
+
+export type SalesFinanceRecord = {
+  id: string;
+  tipo?: string;
+  status?: string;
+  valor?: number;
+  vencimento?: string;
+  contractDueDate?: unknown;
+  dueDate?: unknown;
+  asaasSubscriptionId?: string | null;
+  contractAutoBilling?: boolean;
+};
+
+export function isPlatformSubscriptionFinance(item: SalesFinanceRecord, subscriptionId?: string | null) {
+  return Boolean(item.asaasSubscriptionId && (item.asaasSubscriptionId === subscriptionId ||
+    (item.contractAutoBilling && item.id.startsWith("asaas_subscription_"))));
+}
+
+function financeDueDay(item: SalesFinanceRecord) {
+  const raw = item.vencimento || item.contractDueDate || item.dueDate;
+  if (typeof raw === "string") {
+    const date = raw.trim().slice(0, 10);
+    return parseAgendaDate(date) ? date : null;
+  }
+  if (raw && typeof raw === "object") {
+    const stamp = raw as { seconds?: number; _seconds?: number };
+    const seconds = stamp.seconds ?? stamp._seconds;
+    if (typeof seconds === "number" && Number.isFinite(seconds)) {
+      const date = new Date(seconds * 1000);
+      if (Number.isFinite(date.getTime())) return date.toISOString().slice(0, 10);
+    }
+  }
+  return null;
+}
+
+export function upcomingSalesCharges<T extends SalesFinanceRecord>(items: T[], today: string, subscriptionId?: string | null) {
+  const date = parseAgendaDate(today);
+  if (!date) return [];
+  const lastDay = agendaDateKey(addAgendaDays(date, 5));
+  const upcoming: Array<{ item: T; dueDay: string }> = [];
+  for (const item of items) {
+    if (item.tipo?.toLowerCase() === "despesa" || item.status?.toLowerCase() !== "pendente" ||
+        isPlatformSubscriptionFinance(item, subscriptionId)) continue;
+    const dueDay = financeDueDay(item);
+    if (dueDay && dueDay >= today && dueDay <= lastDay) upcoming.push({ item, dueDay });
+  }
+  return upcoming;
+}

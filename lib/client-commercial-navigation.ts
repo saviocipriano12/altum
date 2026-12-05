@@ -17,7 +17,7 @@ const PARAMS: Record<CommercialPage, readonly string[]> = {
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
   crm: [...COMMON, "view"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
-  proposals: [...COMMON, "tab"],
+  proposals: [...COMMON, "tab", "recordId", "proposalStatus", "financeStatus"],
   followUps: [...COMMON],
 };
 
@@ -43,15 +43,45 @@ export function commercialSalesTab(value: string | null | undefined): Commercial
   return value === "finance" ? "finance" : "proposals";
 }
 
-export function commercialSalesTabHref(current: URL, tab: CommercialSalesTab) {
+const SALES_FILTERS = {
+  proposals: ["Rascunho", "Enviado", "Aprovado", "Perdido", "Substituída", "Vencida"],
+  finance: ["pendente", "pago", "cancelado", "vencido", "estornado", "due_soon"],
+} satisfies Record<CommercialSalesTab, readonly string[]>;
+
+export function commercialSalesFilter(tab: CommercialSalesTab, value: string | null | undefined) {
+  return value && SALES_FILTERS[tab].includes(value) ? value : "all";
+}
+
+export function commercialSalesFilterKey(tab: CommercialSalesTab) {
+  return tab === "finance" ? "financeStatus" : "proposalStatus";
+}
+
+export function commercialSalesTabFrom(params: Pick<URLSearchParams, "get">): CommercialSalesTab {
+  const tab = params.get("tab");
+  if (!tab && commercialSalesFilter("finance", params.get("financeStatus")) !== "all") return "finance";
+  return commercialSalesTab(tab);
+}
+
+export function commercialSalesTabHref(current: URL, tab: CommercialSalesTab, options?: { recordId?: string | null; status?: string }) {
   if (current.pathname !== PATHS.proposals) return null;
   const url = new URL(current.href);
   if (tab === "finance") url.searchParams.set("tab", tab);
   else url.searchParams.delete("tab");
+  url.searchParams.delete(commercialSalesFilterKey(tab === "finance" ? "proposals" : "finance"));
+  if (options?.recordId !== undefined) {
+    const id = commercialRecordId(options.recordId);
+    if (id) url.searchParams.set("recordId", id);
+    else url.searchParams.delete("recordId");
+  }
+  if (options?.status !== undefined) {
+    const status = commercialSalesFilter(tab, options.status);
+    if (status === "all") url.searchParams.delete(commercialSalesFilterKey(tab));
+    else url.searchParams.set(commercialSalesFilterKey(tab), status);
+  }
   return url.pathname + url.search + url.hash;
 }
 
-function readReturn(raw: string | null | undefined, tenantId?: string) {
+function readReturn(raw: string | null | undefined, tenantId?: string, includeInboxOrigin = true): { page: CommercialPage; href: string; label: string } | null {
   if (!raw?.startsWith("/cliente/painel/") || raw.length > 2000) return null;
   try {
     const url = new URL(raw, BASE);
@@ -67,11 +97,33 @@ function readReturn(raw: string | null | undefined, tenantId?: string) {
       if (page === "agenda" && param === "calendar" && !agendaCalendarMode(value)) continue;
       if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (page === "proposals" && param === "tab" && value !== "finance") continue;
+      if (page === "proposals" && param === "recordId" && !commercialRecordId(value)) continue;
+      if (page === "proposals" && (param === "proposalStatus" || param === "financeStatus")) {
+        const tab = commercialSalesTabFrom(url.searchParams);
+        if (param !== commercialSalesFilterKey(tab) || commercialSalesFilter(tab, value) === "all") continue;
+      }
       if (param === "resumeQueue" && value !== "1") continue;
       if (value && value.length <= 300) search.set(param, value);
     }
     if (tenantId) search.set("tenantId", tenantId);
-    return { page, href: appendQuery(PATHS[page], search), label: RETURN_LABELS[page] };
+    if (page === "proposals" && includeInboxOrigin) {
+      const leadId = commercialRecordId(search.get("leadId"));
+      const returnLeadId = commercialRecordId(url.searchParams.get("returnLeadId"));
+      if (leadId && leadId === returnLeadId) {
+        const origin = readReturn(url.searchParams.get("returnTo"), tenantId, false);
+        if (origin?.page === "inbox") {
+          search.set("returnLeadId", leadId);
+          search.set("returnTo", origin.href);
+        }
+      }
+    }
+    let label = RETURN_LABELS[page];
+    if (page === "proposals") {
+      const finance = commercialSalesTabFrom(search) === "finance";
+      if (search.has("recordId")) label = finance ? "Voltar à cobrança" : "Voltar à proposta";
+      else if (finance) label = "Voltar às cobranças";
+    }
+    return { page, href: appendQuery(PATHS[page], search), label };
   } catch {
     return null;
   }
@@ -93,11 +145,13 @@ export function commercialHref(page: CommercialPage, input: {
   calendar?: AgendaCalendarMode;
   date?: string;
   salesTab?: CommercialSalesTab;
+  salesStatus?: string;
+  recordId?: string | null;
   create?: "appointment" | "return" | "proposal";
   returnTo?: string | null;
 } = {}) {
   const search = new URLSearchParams();
-  const { tenantId, view, calendar, date, create, salesTab } = input;
+  const { tenantId, view, calendar, date, create, salesTab, salesStatus } = input;
   const leadId = commercialRecordId(input.leadId);
   const chatId = commercialRecordId(input.chatId);
   const appointmentId = commercialRecordId(input.appointmentId);
@@ -113,8 +167,16 @@ export function commercialHref(page: CommercialPage, input: {
   if (view && PARAMS[page].includes("view")) search.set("view", view);
   if (page === "agenda" && !recordId && (create === "appointment" || (leadId && create === "return"))) search.set("create", create);
   if (page === "proposals") {
-    if (leadId && create === "proposal") search.set("create", create);
-    else if (salesTab === "finance") search.set("tab", "finance");
+    if (leadId && create === "proposal") {
+      search.set("create", create);
+    } else {
+      const tab = salesTab || "proposals";
+      if (tab === "finance") search.set("tab", "finance");
+      const id = commercialRecordId(input.recordId);
+      if (id) search.set("recordId", id);
+      const status = commercialSalesFilter(tab, salesStatus);
+      if (status !== "all") search.set(commercialSalesFilterKey(tab), status);
+    }
   }
 
   const origin = leadId && tenantId && readReturn(input.returnTo, tenantId);

@@ -1,4 +1,4 @@
-import { commercialHref, commercialRecordId } from "./client-commercial-navigation";
+import { commercialHref } from "./client-commercial-navigation";
 import { getPipelineStageLabel } from "./pipeline";
 
 export type PanelSearchResponse = {
@@ -23,12 +23,6 @@ export function panelSearchHref(path: string, tenantId: string) {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-function withRecord(path: string, key: string, id: string) {
-  const recordId = commercialRecordId(id);
-  if (!recordId) return path;
-  return `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams({ [key]: recordId })}`;
-}
-
 function listHint(...parts: Array<string | undefined>) {
   return parts.filter(Boolean).join(" · ");
 }
@@ -47,11 +41,11 @@ export function panelSearchGroups(data: PanelSearchResponse | null, canViewOrder
     })) },
     { label: "Propostas", items: (data.budgets ?? []).map(item => ({
       id: item.id, label: item.title, hint: listHint(item.leadName, item.status),
-      href: withRecord(commercialHref("proposals", { leadId: item.leadId }), "recordId", item.id),
+      href: commercialHref("proposals", { leadId: item.leadId, recordId: item.id }),
     })) },
     { label: "Cobranças", items: (data.finance ?? []).map(item => ({
       id: item.id, label: item.description, hint: listHint(item.leadName, item.type, item.status),
-      href: withRecord(commercialHref("proposals", { leadId: item.leadId, salesTab: "finance" }), "recordId", item.id),
+      href: commercialHref("proposals", { leadId: item.leadId, salesTab: "finance", recordId: item.id }),
     })) },
     { label: "Retornos", items: (data.tasks ?? []).map(item => ({
       id: item.id, label: item.title, hint: listHint(item.leadName, item.status === "done" ? "Concluído" : "Pendente"),

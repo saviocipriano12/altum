@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesTab, commercialSalesTabHref } from "../lib/client-commercial-navigation.ts";
+import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref } from "../lib/client-commercial-navigation.ts";
+import { upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
 
 test("the agenda return restores its selected calendar date and ignores invalid preferences", () => {
   const leadId = "lead-a";
@@ -101,6 +102,47 @@ test("the customer record returns to the associated sales tab with a safe fallba
   customer.set("returnTo", charges.replace("tab=finance", "tab=invalid"));
   assert.equal(normalizedHref(commercialReturn(customer, tenantId, leadId)!.href), normalizedHref(commercialHref("proposals", { tenantId, leadId })));
   assert.equal(query(commercialHref("proposals", { tenantId, leadId, salesTab: "finance", create: "proposal" })).has("tab"), false);
+});
+
+test("a sales detail survives an opportunity visit with its invoice, filter and original conversation", () => {
+  const origin = commercialHref("inbox", { tenantId, leadId, chatId: "conversation" });
+  const sale = commercialHref("proposals", { tenantId, leadId, salesTab: "finance", recordId: "charge-exact", salesStatus: "due_soon", returnTo: origin });
+  const customer = query(commercialHref("crm", { tenantId, leadId, returnTo: sale }));
+  const restored = commercialReturn(customer, tenantId, leadId)!;
+  assert.equal(restored.page, "proposals");
+  assert.equal(restored.label, "Voltar à cobrança");
+  assert.equal(query(restored.href).get("recordId"), "charge-exact");
+  assert.equal(query(restored.href).get("financeStatus"), "due_soon");
+  assert.equal(normalizedHref(commercialReturn(query(restored.href), tenantId, leadId)!.href), normalizedHref(origin));
+  assert.equal(commercialReturn(customer, tenantId, "different-lead"), null);
+
+  customer.set("returnTo", sale.replace("returnLeadId=lead-1", "returnLeadId=other-lead"));
+  assert.equal(query(commercialReturn(customer, tenantId, leadId)!.href).has("returnTo"), false);
+  const stale = new URL(sale, "https://cyprian.invalid");
+  const previous = query(commercialSalesTabHref(stale, "proposals", { recordId: "exact-proposal" })!);
+  assert.equal(previous.get("recordId"), "exact-proposal");
+  assert.equal(previous.has("financeStatus"), false);
+  assert.equal(previous.get("returnLeadId"), leadId);
+  assert.equal(commercialSalesTabFrom(new URLSearchParams({ financeStatus: "pendente" })), "finance");
+  assert.equal(commercialSalesTabFrom(new URLSearchParams({ financeStatus: "invalid" })), "proposals");
+  assert.equal(commercialSalesFilter("finance", "Rascunho"), "all");
+});
+
+test("the upcoming charge filter uses the same billable records on the dashboard and list", () => {
+  const due = { status: "pendente", tipo: "Receita", vencimento: "2026-12-05" };
+  const result = upcomingSalesCharges([
+    { ...due, id: "today" },
+    { ...due, id: "last-day", vencimento: "2026-12-10" },
+    { ...due, id: "outside", vencimento: "2026-12-11" },
+    { ...due, id: "past", vencimento: "2026-12-04" },
+    { ...due, id: "paid", status: "pago" },
+    { ...due, id: "refunded", status: "estornado" },
+    { ...due, id: "expense", tipo: "Despesa" },
+    { ...due, id: "subscription", asaasSubscriptionId: "plan-cyprian" },
+    { ...due, id: "asaas_subscription_legacy", asaasSubscriptionId: "plan-legacy", contractAutoBilling: true },
+    { ...due, id: "malformed", vencimento: "2026-12-99" },
+  ], "2026-12-05", "plan-cyprian");
+  assert.deepEqual(result.map(row => [row.item.id, row.dueDay]), [["today", "2026-12-05"], ["last-day", "2026-12-10"]]);
 });
 
 test("queue context is kept in the tab and scoped to the actor and exact conversation", () => {

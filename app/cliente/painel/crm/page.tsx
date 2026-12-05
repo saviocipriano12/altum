@@ -1805,7 +1805,8 @@ export default function ClienteCrmPage() {
   );
   const profileOwner = selectedLead?.owner || detail?.stagePolicy?.ownerName || "Sem responsável";
   const profileSubtitle = selectedLead?.empresa || selectedLead?.opportunityTitle;
-  const profileBack = hasModule("inbox") && selectedLeadId === leadFromQuery && commercialBack?.page === "inbox" ? commercialBack : null;
+  const canReturnToOrigin = commercialBack && (commercialBack.page !== "inbox" || hasModule("inbox"));
+  const profileBack = canReturnToOrigin && selectedLeadId === leadFromQuery ? commercialBack : null;
   const profileSummary = selectedLead || profileBack ? (
     <div className={styles.profileOverview}>
       {profileBack && <CrmLinkButton href={profileBack.href}>{profileBack.label}</CrmLinkButton>}
@@ -1835,7 +1836,7 @@ export default function ClienteCrmPage() {
 
       <section id="crm-profile-summary" aria-label="Resumo" hidden={profileSection !== "summary"}>
         <div className={styles.profileActions}>
-          {hasModule("inbox") && !profileBack && (
+          {hasModule("inbox") && profileBack?.page !== "inbox" && (
             <CrmLinkButton href={leadDestination("inbox", selectedLead.id)} tone="primary">
               <MessageSquareText size={15} aria-hidden="true" /> Abrir conversa
             </CrmLinkButton>
@@ -2328,7 +2329,7 @@ export default function ClienteCrmPage() {
           ) : <CrmBadge tone="neutral">Somente leitura</CrmBadge>}
         </div>
       </header>
-      {commercialBack && (commercialBack.page !== "inbox" || (hasModule("inbox") && (!showLeadProfile || !profileBack))) ? (
+      {commercialBack && canReturnToOrigin && (!showLeadProfile || !profileBack) ? (
         <CrmLinkButton href={commercialBack.href}>{commercialBack.label}</CrmLinkButton>
       ) : null}
 

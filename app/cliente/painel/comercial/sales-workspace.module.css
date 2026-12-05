@@ -15,6 +15,9 @@
 .listPanel { min-width: 0; container-type: inline-size; }
 .workspace :is(.listPanel, .detailPanel, .context, .queue) { border-radius: var(--cliente-radius-xl); box-shadow: var(--cliente-shadow-soft); }
 .toolbar { display: grid; grid-template-columns: minmax(8rem, 20rem) auto; align-items: center; justify-content: space-between; gap: .5rem; padding: .75rem; border-bottom: 1px solid var(--cliente-border); }
+.currentFilter { display: flex; align-items: center; gap: .25rem; margin: .55rem .75rem; width: fit-content; max-width: calc(100% - 1.5rem); padding-inline-start: .55rem; border-radius: .5rem; background: var(--cliente-selection-soft); color: var(--cliente-card-text); font-size: .8rem; font-weight: 560; }
+.currentFilter button { display: grid; place-items: center; flex-shrink: 0; min-width: 2.75rem; min-height: 2.75rem; border-radius: .5rem; }
+.currentFilter button:hover { background: var(--cliente-surface-hover); }
 .search { position: relative; min-width: 0; }
 .search input { min-height: 2.75rem; width: 100%; padding-inline-start: 2rem; }
 .search svg { position: absolute; inset-inline-start: .65rem; inset-block-start: 50%; translate: 0 -50%; color: var(--cliente-card-text-muted); pointer-events: none; }
@@ -36,7 +39,7 @@
 .recordName small { overflow-wrap: anywhere; }
 .recordState { grid-column: 1; }
 .recordValue { grid-column: 2; grid-row: 1; color: var(--cliente-card-text); font-variant-numeric: tabular-nums; font-size: .82rem; font-weight: 550; }
-.recordDate { display: none; }
+.recordDate { grid-column: 2 / -1; grid-row: 2; text-align: end; overflow-wrap: anywhere; }
 .recordNext { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .chevron { grid-column: 3; grid-row: 1; color: var(--cliente-card-text-muted); }
 .queue { display: grid; gap: .6rem; padding: .8rem; }
@@ -67,8 +70,9 @@
 @container (min-width: 43rem) {
   .tableHead, .row { display: grid; grid-template-columns: minmax(10rem, 1.55fr) minmax(6rem, .85fr) minmax(6rem, .8fr) minmax(5.2rem, .65fr) minmax(7rem, 1fr) 1rem; }
   .tableHead { gap: .55rem; padding: .52rem .86rem; background: var(--cliente-surface-muted); color: var(--cliente-card-text-muted); font-size: .74rem; }
-  .recordState, .recordValue, .recordNext, .chevron { grid-column: auto; grid-row: auto; }
-  .recordDate { display: block; }
+  .recordState, .recordValue, .recordDate, .recordNext, .chevron { grid-column: auto; grid-row: auto; }
+  .recordDate { text-align: start; }
+  .datePrefix { display: none; }
 }
 
 @media (min-width: 1280px) {
