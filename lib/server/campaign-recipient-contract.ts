@@ -9,6 +9,7 @@ import { evaluateWhatsAppBulkCompliance } from "./whatsapp-compliance";
 import { appendCampaignDeliveryAcknowledgement } from "./campaign-delivery-acknowledgement";
 import { parsePublicChatAssetUrl } from "./chat-public-asset";
 import type { CampaignRunPlan } from "./campaign-run-admission";
+import { confirmedCampaignFailureNumber } from "@/lib/campaign-run-results";
 
 export type CampaignPayload = { kind: "text"; text: string } | { kind: "template"; text: string; template: ReturnType<typeof normalizeOutboundTemplate> }
   | { kind: "media"; text: string; source: { url: string; type: "image" | "video" | "document"; filename: string } };
@@ -47,6 +48,15 @@ async function check(request: CampaignRecipientRequest, tenantId: string, chatId
   if (!admission && campaign.data()?.status === "paused") throw new CampaignDeliveryDeferredError();
   const planned = plan.jobs.find(job => job.leadIds.includes(request.leadId));
   if (!admission && planned && new Date(planned.dueAt).getTime() > Date.now()) throw new CampaignDeliveryDeferredError(new Date(planned.dueAt), "scheduled");
+  if (plan.campaign.recovery) {
+    const { sourceCampaignId, sourceRunId } = plan.campaign.recovery;
+    const previous = await read("outbound_campaign_deliveries", campaignDeliveryId(tenantId, sourceRunId, request.leadId));
+    if (confirmedCampaignFailureNumber(previous.data(), {
+      tenantId, campaignId: sourceCampaignId, runId: sourceRunId, leadId: request.leadId,
+    }) !== request.phone) {
+      throw new CampaignRecipientBlockedError("O resultado original mudou após a revisão.", "recovery_changed");
+    }
+  }
   if (lead.data()?.tenantId !== tenantId || /@g\.us$/i.test(String(lead.data()?.telefone || "")) || normalizePhone(String(lead.data()?.telefone || "")) !== request.phone ||
     chat.data()?.tenantId !== tenantId || chat.data()?.channel !== "whatsapp" || chat.data()?.channelId !== request.channelId ||
     normalizePhone(String(chat.data()?.contactPhone || "")) !== request.phone || chat.data()?.isGroup === true || (chat.data()?.leadId && chat.data()?.leadId !== request.leadId) ||

@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
-const { admitCampaignRun, CampaignReviewChangedError } = await import("../lib/server/campaign-run-admission.ts");
-const { normalizeOutboundCampaign, enqueueOutboundCampaign, previewOutboundCampaign, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
+const { admitCampaignRun, CampaignRecoveryError, CampaignReviewChangedError } = await import("../lib/server/campaign-run-admission.ts");
+const { normalizeOutboundCampaign, enqueueOutboundCampaign, previewOutboundCampaign, prepareCampaignRecovery, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
 const { campaignDeliveryId } = await import("../lib/server/campaign-recipient-contract.ts");
 const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
 const tenantId = `qa_campaign_admission_${Date.now()}`;
@@ -223,6 +223,66 @@ test("per-recipient results follow the accepted audience and actual receipt evid
   assert.doesNotMatch(JSON.stringify(report), /Detalhe interno|5551234567|Outra empresa/);
   assert.equal(await getCampaignRunResults({ tenantId: "qa_foreign", campaignId: input.campaignId, runId }), null);
   assert.equal(await getCampaignRunResults({ tenantId, campaignId: "outra-campanha", runId }), null);
+});
+
+test("recovery creates one draft and one execution limited to confirmed failures that still qualify", async () => {
+  const { input, plan, ref } = await fixture("recovery", 8);
+  const ids = plan.jobs.map((_, index) => `${input.campaignId}-${index}`);
+  plan.jobs.forEach((job, index) => { job.leadIds = [ids[index]]; });
+  const original = await admitCampaignRun(input);
+  const scope = { tenantId, campaignId: input.campaignId, runId: original.runId };
+  await assert.rejects(prepareCampaignRecovery({ ...scope, actor: input.actor }), CampaignRecoveryError);
+  const statuses = ["failed", "failed", "pending_confirmation", "delivered", "failed", "failed", "failed", "failed"];
+  const phone = (index: number) => `551100000020${index}`;
+  const receipts = ids.map(id => adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, original.runId, id)));
+  await Promise.all([
+    ...ids.map((id, index) => adminDb.collection("leads").doc(id).set({
+      tenantId, telefone: index === 4 ? phone(9) : phone(index), nome: `Contato ${index}`,
+      ...(index === 5 ? { doNotContact: true } : index === 6 ? { lastOutboundCampaignAt: new Date() } : {}),
+    })),
+    ...receipts.map((receipt, index) => receipt.set({
+      ...scope, leadId: ids[index], phone: phone(index), status: statuses[index],
+      ...(index === 3 ? { metaMessageId: "already-delivered", sentAt: new Date() } : {}),
+      ...(index === 7 ? { deliveryStatus: "read" } : {}),
+    })),
+    adminDb.collection("outbound_campaign_runs").doc(original.runId).update({ status: "completed" }),
+    ref.update({ messageTemplate: "Texto editado depois do envio original" }),
+  ]);
+  assert.equal((await getCampaignRunResults(scope))?.recovery?.eligibleCount, 5);
+  await assert.rejects(prepareCampaignRecovery({ ...scope, tenantId: "foreign", actor: input.actor }), { status: 404 });
+
+  const drafts = await Promise.all(Array.from({ length: 3 }, () => prepareCampaignRecovery({ ...scope, actor: input.actor })));
+  assert.equal(new Set(drafts.map(draft => draft.id)).size, 1);
+  const [draft] = drafts;
+  assert.equal(draft.messageTemplate, "Mensagem QA");
+  assert.equal(draft.status, "draft");
+  assert.equal(draft.scheduledAt, null);
+  assert.equal((await adminDb.collection("outbound_campaign_runs").where("campaignId", "==", draft.id).get()).size, 0);
+
+  const send = { tenantId, campaignId: draft.id, actor: input.actor, scheduledAt: new Date(Date.now() + 3_600_000), clientRequestId: "confirm-recovery-1" };
+  const first = await previewOutboundCampaign(send);
+  assert.equal(first.summary.estimatedSend, 2);
+  assert.equal(first.summary.blockedByConsent, 1);
+  assert.equal(first.summary.blockedByFrequency, 1);
+  assert.deepEqual(first.sample.map(row => row.leadId), [ids[0], ids[1], ids[5], ids[6]]);
+  await receipts[0].update({ status: "read", deliveryStatus: "read", metaMessageId: "late-delivery", sentAt: new Date() });
+  await assert.rejects(enqueueOutboundCampaign({ ...send, reviewToken: first.reviewToken }), CampaignReviewChangedError);
+  const fresh = await previewOutboundCampaign(send);
+  const request = { ...send, reviewToken: fresh.reviewToken };
+  const contenders = await Promise.allSettled([
+    enqueueOutboundCampaign(request),
+    enqueueOutboundCampaign({ ...request, clientRequestId: "confirm-recovery-2" }),
+  ]);
+  assert.equal(contenders.filter(candidate => candidate.status === "fulfilled").length, 1);
+  const accepted = contenders.find(candidate => candidate.status === "fulfilled")?.value;
+  assert.ok(accepted);
+  const jobs = await jobsFor(accepted.runId);
+  assert.deepEqual(jobs.docs.flatMap(job => job.data().leadIds), [ids[1]]);
+  const winningRequest = contenders[0].status === "fulfilled" ? request : { ...request, clientRequestId: "confirm-recovery-2" };
+  assert.equal((await enqueueOutboundCampaign(winningRequest)).runId, accepted.runId);
+  assert.equal((await getCampaignRunResults(scope))?.recovery?.started, true);
+  await adminDb.collection("outbound_campaigns").doc(draft.id).delete();
+  await assert.rejects(prepareCampaignRecovery({ ...scope, actor: input.actor }), CampaignRecoveryError);
 });
 
 test("empty campaign job cannot expand into a broadcast to all leads", async () => {

@@ -17,7 +17,7 @@ const { queueTenantCampaignRecipient, processChatOutboundJobs } = await import("
 const { campaignDeliveryId, CampaignRecipientPendingError, CampaignRecipientBlockedError } = await import("../lib/server/campaign-recipient-contract.ts");
 import type { CampaignRecipientRequest } from "../lib/server/campaign-recipient-contract.ts";
 const { admitCampaignRun } = await import("../lib/server/campaign-run-admission.ts");
-const { normalizeOutboundCampaign, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
+const { normalizeOutboundCampaign, dispatchOutboundCampaign, previewOutboundCampaign, enqueueOutboundCampaign, prepareCampaignRecovery, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
 const { normalizeOutboundTemplate } = await import("../lib/server/chat-outbound-template.ts");
 const { getChatStateDocId } = await import("../lib/server/ai/agent.ts");
 const { persistWhatsappStatusEvents } = await import("../lib/server/whatsapp-delivery-status.ts");
@@ -266,6 +266,28 @@ test("consent changed after preflight is checked inside the durable delivery fen
   }) as typeof adminDb.runTransaction);
   try { await processChatOutboundJobs({ jobId: queued.jobId }); } finally { hook.mock.restore(); }
   assert.equal(sends, before); assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).data()?.providerAttemptStartedAt, undefined);
+});
+
+test("a late delivery confirmation prevents recovery from reaching the provider", async () => {
+  const original = await fixture("recovery-race");
+  const failedReceipt = adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, original.runId, original.leadId));
+  await failedReceipt.set({
+    tenantId, campaignId: original.campaignId, runId: original.runId, leadId: original.leadId, phone: original.request.phone, status: "failed",
+  });
+  await adminDb.collection("outbound_campaign_runs").doc(original.runId).update({ status: "completed" });
+  const draft = await prepareCampaignRecovery(original);
+  const scope = { tenantId, campaignId: draft.id, actor: original.actor, scheduledAt: new Date(Date.now() - 1000), clientRequestId: "recovery-late-confirmation" };
+  const reviewed = await previewOutboundCampaign(scope);
+  const recovered = await enqueueOutboundCampaign({ ...scope, reviewToken: reviewed.reviewToken });
+  const request = { ...original.request, campaignId: draft.id, runId: recovered.runId };
+  const queued = await queueTenantCampaignRecipient({ ...original, request });
+  const before = sends;
+  await failedReceipt.update({ status: "read", deliveryStatus: "read", metaMessageId: "late-source-confirmation", sentAt: new Date() });
+  await processChatOutboundJobs({ jobId: queued.jobId });
+  assert.equal(sends, before);
+  const blocked = (await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).data();
+  assert.equal(blocked?.providerAttemptStartedAt, undefined);
+  assert.match(blocked?.error, /resultado original mudou/);
 });
 
 test("lost receipt commit acknowledgement does not downgrade a confirmed delivery or resend", async () => {

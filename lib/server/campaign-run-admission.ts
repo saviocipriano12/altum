@@ -2,6 +2,7 @@ import { FieldValue, type Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { createChatOutboundFingerprint, normalizeChatOutboundRequestId, ChatOutboundIdempotencyError } from "./chat-outbound-idempotency";
 import type { OutboundCampaignRecord } from "./outbound-campaigns";
+import type { CampaignRecoverySource } from "@/lib/campaign-run-results";
 
 export type CampaignRunPlan = {
   campaign: OutboundCampaignRecord; campaignVersion: Timestamp; queued: number;
@@ -16,6 +17,14 @@ export class CampaignReviewChangedError extends Error {
   constructor(message = "A campanha ou o público mudou. Rode a simulação novamente e revise os destinatários antes de confirmar.") {
     super(message);
     this.name = "CampaignReviewChangedError";
+  }
+}
+export class CampaignRecoveryError extends Error {
+  readonly code = "CAMPAIGN_RECOVERY_UNAVAILABLE";
+
+  constructor(message: string, readonly status = 409) {
+    super(message);
+    this.name = "CampaignRecoveryError";
   }
 }
 const hash = (value: unknown) => createChatOutboundFingerprint([value]);
@@ -39,6 +48,13 @@ export function readCampaignRunPlan(run: Record<string, unknown>) {
   if (run.admissionProtocol !== 1 || !plan || plan.campaign?.tenantId !== run.tenantId ||
     plan.campaign?.id !== run.campaignId || !validPlan(plan) || hash(plan) !== run.admissionPlanHash) return null;
   return plan;
+}
+
+export function readCampaignRecoveryPlan(run: Record<string, unknown> | undefined, tenantId: string, source: CampaignRecoverySource) {
+  if (!run || run.tenantId !== tenantId || run.campaignId !== source.sourceCampaignId ||
+    (run.status !== "completed" && run.status !== "failed")) return null;
+  const plan = readCampaignRunPlan(run);
+  return plan?.campaign.recovery ? null : plan;
 }
 async function settleChunk(operations: Promise<unknown>[]) {
   const results = await Promise.allSettled(operations);
@@ -90,6 +106,15 @@ export async function admitCampaignRun(input: {
         if (activeRunId === runId) throw new Error("Execucao vinculada foi removida. Nao sera recriada automaticamente.");
       }
       if (!campaign.updateTime?.isEqual(proposed.campaignVersion)) throw new CampaignReviewChangedError();
+      const recovery = proposed.campaign.recovery;
+      if (recovery) {
+        const sourceRef = adminDb.collection("outbound_campaign_runs").doc(recovery.sourceRunId);
+        const source = (await tx.get(sourceRef)).data();
+        if (!readCampaignRecoveryPlan(source, input.tenantId, recovery) || source?.recoveryRunId) {
+          throw new CampaignRecoveryError("A recuperação deste envio já foi iniciada ou deixou de estar disponível.");
+        }
+        tx.update(sourceRef, { recoveryRunId: runId });
+      }
       const scheduled = new Date(proposed.scheduledAt), status = scheduled.getTime() > Date.now() + 15_000 ? "scheduled" : "queued";
       tx.create(runRef, { tenantId: input.tenantId, campaignId: input.campaignId, campaignName: proposed.campaign.name,
         channel: "whatsapp", status, scheduledAt: scheduled, totalJobs: proposed.jobs.length, completedJobs: 0,

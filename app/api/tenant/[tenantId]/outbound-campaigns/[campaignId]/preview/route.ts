@@ -3,6 +3,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { previewOutboundCampaign } from "@/lib/server/outbound-campaigns";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { CampaignRecoveryError } from "@/lib/server/campaign-run-admission";
 
 export async function POST(
   req: Request,
@@ -22,6 +23,9 @@ export async function POST(
 
     return NextResponse.json({ ok: true, tenantId, campaignId, ...result });
   } catch (error) {
+    if (error instanceof CampaignRecoveryError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

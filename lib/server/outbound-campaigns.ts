@@ -6,12 +6,12 @@ import type { WhatsAppTemplateHeaderMedia } from "@/app/lib/server/whatsapp-chan
 import { evaluateWhatsAppBulkCompliance, readTimestampMs } from "@/lib/server/whatsapp-compliance";
 import { buildOutboundJobSchedule } from "@/lib/server/outbound-scheduling";
 import { matchesGrowthSegmentCondition, normalizeGrowthSegmentConditions, type GrowthSegmentCondition } from "@/lib/server/growth/segment-engine";
-import { admitCampaignRun, campaignBatchMatchesPlan, CampaignReviewChangedError, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
+import { admitCampaignRun, campaignBatchMatchesPlan, CampaignRecoveryError, CampaignReviewChangedError, readCampaignRecoveryPlan, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
 import { deliverCampaignRecipient } from "@/lib/server/campaign-recipient-delivery";
 import { campaignDeliveryId, CampaignRecipientBlockedError, CampaignRecipientPendingError, type CampaignPayload } from "@/lib/server/campaign-recipient-contract";
 import { createChatOutboundFingerprint } from "@/lib/server/chat-outbound-idempotency";
 import { normalizeOutboundTemplate } from "@/lib/server/chat-outbound-template";
-import type { CampaignRecipientException } from "@/lib/campaign-run-results";
+import { confirmedCampaignFailureNumber, readCampaignRecoverySource, type CampaignRecoverySource, type CampaignRecipientException } from "@/lib/campaign-run-results";
 
 export type OutboundAudienceBehavior = "all" | "no_response" | "inactive" | "proposal_stalled" | "new_inbound";
 
@@ -85,6 +85,7 @@ export type OutboundCampaignRecord = {
   activeRunId: string | null;
   filters: OutboundCampaignFilters;
   lastRunAt: string | null;
+  recovery?: CampaignRecoverySource;
   lastRunSummary: {
     sent: number;
     skipped: number;
@@ -316,6 +317,7 @@ export function normalizeOutboundCampaignFilters(value: unknown): OutboundCampai
 export function normalizeOutboundCampaign(input: { id: string; data: Record<string, unknown> }): OutboundCampaignRecord {
   const status = clean(input.data.status, 20);
   const deliveryMode = normalizeDeliveryMode(input.data.deliveryMode);
+  const recovery = readCampaignRecoverySource(input.data.recovery);
   return {
     id: input.id,
     tenantId: clean(input.data.tenantId, 140),
@@ -339,6 +341,7 @@ export function normalizeOutboundCampaign(input: { id: string; data: Record<stri
       : "idle") as OutboundCampaignRecord["executionStatus"],
     activeRunId: clean(input.data.activeRunId, 180) || null,
     filters: normalizeOutboundCampaignFilters(input.data.filters),
+    ...(recovery ? { recovery } : {}),
     lastRunAt: toIso(input.data.lastRunAt),
     lastRunSummary:
       input.data.lastRunSummary && typeof input.data.lastRunSummary === "object"
@@ -608,6 +611,9 @@ async function loadCampaignContext(input: { tenantId: string; campaignId: string
   if (campaign.tenantId !== input.tenantId) {
     throw new Error("Campanha fora do tenant informado.");
   }
+  if (campaignSnap.get("recovery") != null && !campaign.recovery) {
+    throw new CampaignRecoveryError("A origem da recuperação não pôde ser confirmada.");
+  }
 
   return { campaignRef, campaign, campaignVersion: campaignSnap.updateTime! };
 }
@@ -677,12 +683,85 @@ async function loadGrowthSegmentForCampaign(tenantId: string, segmentId?: string
   return { match: match as "all" | "any", conditions: normalizeGrowthSegmentConditions(definition.conditions) };
 }
 
+async function loadFailedRecipients(tenantId: string, source: CampaignRecoverySource, plan: CampaignRunPlan) {
+  const ids = plan.jobs.flatMap(job => job.leadIds);
+  const receipts = await adminDb.getAll(...ids.map(id => adminDb.collection("outbound_campaign_deliveries")
+    .doc(campaignDeliveryId(tenantId, source.sourceRunId, id))), {
+    fieldMask: ["tenantId", "campaignId", "runId", "leadId", "status", "deliveryStatus", "phone"],
+  });
+  const byId = new Map(receipts.map(doc => [doc.id, doc.data()]));
+  const failed = new Map<string, string>();
+  for (const id of ids) {
+    const phone = confirmedCampaignFailureNumber(byId.get(campaignDeliveryId(tenantId, source.sourceRunId, id)),
+      { tenantId, campaignId: source.sourceCampaignId, runId: source.sourceRunId, leadId: id });
+    if (phone) failed.set(id, phone);
+  }
+  return failed;
+}
+
+export async function prepareCampaignRecovery(input: { tenantId: string; campaignId: string; runId: string; actor: ChatDispatchActor }) {
+  const { tenantId, campaignId, runId, actor } = input;
+  const recovery = readCampaignRecoverySource({ sourceCampaignId: campaignId, sourceRunId: runId });
+  if (!recovery) throw new CampaignRecoveryError("Envio não encontrado.", 404);
+  const runRef = adminDb.collection("outbound_campaign_runs").doc(runId);
+  const source = (await runRef.get()).data();
+  if (!source || source.tenantId !== tenantId || source.campaignId !== campaignId) {
+    throw new CampaignRecoveryError("Envio não encontrado.", 404);
+  }
+  const plan = readCampaignRecoveryPlan(source, tenantId, recovery);
+  if (!plan) throw new CampaignRecoveryError("A recuperação fica disponível para o envio original encerrado, quando houver falhas confirmadas.");
+  const recoveryId = `campaign_recovery_${createChatOutboundFingerprint([tenantId, campaignId, runId])}`;
+  const draftRef = adminDb.collection("outbound_campaigns").doc(recoveryId);
+  const failed = source.recoveryRunId ? null : await loadFailedRecipients(tenantId, recovery, plan);
+  return adminDb.runTransaction(async tx => {
+    const [original, draft] = await Promise.all([tx.get(runRef), tx.get(draftRef)]);
+    const current = original.data();
+    if (!readCampaignRecoveryPlan(current, tenantId, recovery)) throw new CampaignRecoveryError("O envio original mudou. Atualize o histórico.");
+    const record = draft.data();
+    if (draft.exists) {
+      const linked = readCampaignRecoverySource(record?.recovery);
+      if (record?.tenantId !== tenantId || linked?.sourceRunId !== runId || linked.sourceCampaignId !== campaignId) {
+        throw new CampaignRecoveryError("O rascunho de recuperação não pôde ser aberto.");
+      }
+      return normalizeOutboundCampaign({ id: draft.id, data: record });
+    }
+    if (current?.recoveryRunId) throw new CampaignRecoveryError("A recuperação deste envio já foi iniciada.");
+    if (!failed?.size) throw new CampaignRecoveryError("O envio não tem falhas confirmadas para recuperar.");
+    const draftData = {
+      ...buildOutboundCampaignPatch({
+        ...plan.campaign, tenantId, actor, name: `Recuperação · ${plan.campaign.name}`, status: "draft",
+        scheduledAt: null, filters: {}, maxRecipients: failed.size,
+      }),
+      recovery, executionStatus: "idle", createdAt: FieldValue.serverTimestamp(), createdBy: actor.id, createdByName: actor.name,
+      lastRunAt: null, lastRunSummary: null,
+    };
+    tx.create(draftRef, draftData);
+    return normalizeOutboundCampaign({ id: recoveryId, data: draftData });
+  });
+}
+
+async function loadRecoveryAudience(campaign: OutboundCampaignRecord, recovery: CampaignRecoverySource) {
+  const source = (await adminDb.collection("outbound_campaign_runs").doc(recovery.sourceRunId).get()).data();
+  const plan = readCampaignRecoveryPlan(source, campaign.tenantId, recovery);
+  if (!plan) throw new CampaignRecoveryError("O envio original não está disponível para recuperação.");
+  if (source?.recoveryRunId) throw new CampaignRecoveryError("A recuperação deste envio já foi iniciada. Confira o histórico.");
+  const failed = await loadFailedRecipients(campaign.tenantId, recovery, plan);
+  if (!failed.size) return [];
+  const snapshots = await adminDb.getAll(...Array.from(failed.keys(), id => adminDb.collection("leads").doc(id)));
+  return snapshots.flatMap(doc => {
+    const data = doc.data();
+    if (data?.tenantId !== campaign.tenantId || normalizePhone(clean(data.telefone, 40)) !== failed.get(doc.id)) return [];
+    return [{ id: doc.id, data }];
+  });
+}
+
 async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVersion: Timestamp) {
+  const recovery = campaign.recovery;
   const [leads, growthSegment] = await Promise.all([
-    loadOutboundAudienceLeads(campaign.tenantId),
-    loadGrowthSegmentForCampaign(campaign.tenantId, campaign.filters.growthSegmentId),
+    recovery ? loadRecoveryAudience(campaign, recovery) : loadOutboundAudienceLeads(campaign.tenantId),
+    recovery ? null : loadGrowthSegmentForCampaign(campaign.tenantId, campaign.filters.growthSegmentId),
   ]);
-  const audience = buildAudienceSelection({
+  const audience = recovery ? { filtered: leads, selected: leads.slice(0, campaign.maxRecipients) } : buildAudienceSelection({
     leads,
     filters: campaign.filters,
     maxRecipients: campaign.maxRecipients,
@@ -833,6 +912,7 @@ export async function dispatchOutboundCampaign(input: {
       } else {
         const code = error instanceof CampaignRecipientBlockedError ? error.reasonCode : "";
         const skippedReason = code === "reviewed_phone_changed" ? "phone_changed"
+          : code === "recovery_changed" ? "recovery_changed"
           : code === "recipient_unavailable" ? "contact_unavailable"
             : code === "compliance" ? "compliance" : null;
         if (skippedReason) {

@@ -10,7 +10,7 @@ import {
   processOutboundCampaignJobs,
 } from "@/lib/server/outbound-campaigns";
 import { resolveImmediateOutboundProcessLimit } from "@/lib/server/outbound-scheduling";
-import { CampaignReviewChangedError } from "@/lib/server/campaign-run-admission";
+import { CampaignRecoveryError, CampaignReviewChangedError } from "@/lib/server/campaign-run-admission";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { ChatOutboundIdempotencyError, ChatOutboundRequestIdError } from "@/lib/server/chat-outbound-idempotency";
 
@@ -57,6 +57,7 @@ export async function POST(
 
     return NextResponse.json({ ok: true, tenantId, campaignId, ...result });
   } catch (error) {
+    if (error instanceof CampaignRecoveryError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     if (error instanceof SyntaxError || error instanceof ChatOutboundRequestIdError) return NextResponse.json({ error: "Dados de disparo invalidos." }, { status: 400 });
     if (error instanceof ChatOutboundIdempotencyError || error instanceof CampaignReviewChangedError) return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
     if (error instanceof RouteAuthError) {

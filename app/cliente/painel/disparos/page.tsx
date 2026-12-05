@@ -41,6 +41,7 @@ import {
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import { CampaignRunResultsDrawer } from "./campaign-run-results-drawer";
+import type { CampaignRecoverySource } from "@/lib/campaign-run-results";
 
 type CampaignStatus = "draft" | "active" | "paused";
 type DeliveryMode = "text" | "template";
@@ -141,6 +142,7 @@ type Campaign = {
   scheduledAt: string | null;
   sendRatePerMinute: number;
   executionStatus: "idle" | "scheduled" | "queued" | "running" | "paused" | "completed" | "failed";
+  recovery?: CampaignRecoverySource;
   deliveryMetrics?: {
     sent: number;
     delivered: number;
@@ -837,7 +839,10 @@ export default function BulkMessagingPage() {
   const requiredHeaderMedia = getTemplateHeaderMediaType(selectedTemplate);
   const reviewed = Boolean(review && preview && editor.id === review.campaignId && draftSignature(editor) === review.draft);
   const sendLabel = editor.scheduledAt ? "Agendar" : "Enviar agora";
-  const invalidSetup = !canSendFromChannel(selectedChannel)
+  const recoveryStarted = Boolean(editor.recovery && editor.executionStatus !== "idle");
+  const invalidSetup = recoveryStarted
+    ? "A recuperação já foi iniciada. Confira o último envio."
+    : !canSendFromChannel(selectedChannel)
     ? "Selecione um número de WhatsApp conectado."
     : officialChannel && (editor.deliveryMode !== "template" || !selectedTemplate)
       ? "Escolha um modelo aprovado para este número."
@@ -1111,7 +1116,8 @@ export default function BulkMessagingPage() {
       if (currentReview.current.tenantId !== tenantId || currentReview.current.signature !== before || currentReview.current.campaignId !== editor.id) return;
       applyReviewedAudience(result);
       setStep("revisao");
-      setNotice(result.preview.summary.estimatedSend + " contatos aptos para receber. Confira o público antes de confirmar.");
+      const estimated = result.preview.summary.estimatedSend;
+      setNotice(`${estimated} ${estimated === 1 ? "contato apto" : "contatos aptos"} para receber. Confira o público antes de confirmar.`);
     } catch (previewError) {
       setError(previewError instanceof Error ? previewError.message : "Falha ao simular o público.");
     } finally {
@@ -1319,6 +1325,27 @@ export default function BulkMessagingPage() {
     ? `/cliente/painel/configuracoes/canais?tenantId=${encodeURIComponent(tenant.tenantId)}`
     : undefined;
   const showRun = canManage && tenant ? (run: Run) => setRunSelection({ tenantId: tenant.tenantId, userId: tenant.userId, run }) : undefined;
+  const savedEditor = runSelection && workspace === "builder" ? campaigns.find(campaign => campaign.id === editor.id) : null;
+  const canOpenRecovery = workspace === "overview" || (savedEditor && draftSignature(hydrateCampaign(savedEditor)) === draftSignature(editor));
+  function openRecoveryDraft(source: Record<string, unknown>) {
+    const draft = hydrateCampaign(source as Partial<Campaign>);
+    hydratedDraft.current = { id: draft.id, signature: draftSignature(draft) };
+    setCampaigns(current => current.some(item => item.id === draft.id)
+      ? current.map(item => item.id === draft.id ? draft : item)
+      : [draft, ...current]);
+    setSelectedId(draft.id);
+    setSelectedStarter(null);
+    setEditor(draft);
+    setPreview(null);
+    setReview(null);
+    setConfirming(false);
+    setAudienceImport(null);
+    setWorkspace("builder");
+    setStep("publico");
+    setRunSelection(null);
+    setError("");
+    setNotice(draft.executionStatus === "idle" ? "Rascunho de recuperação pronto para simular." : "");
+  }
   const runPanel = canManage && tenant && runSelection?.tenantId === tenant.tenantId && runSelection.userId === tenant.userId ? (
     <CampaignRunResultsDrawer
       key={`${tenant.tenantId}:${runSelection.run.id}`}
@@ -1328,6 +1355,7 @@ export default function BulkMessagingPage() {
       campaignName={runSelection.run.campaignName}
       date={runSelection.run.createdAt ? formatDate(runSelection.run.createdAt) : undefined}
       onClose={() => setRunSelection(null)}
+      onOpenRecovery={canOpenRecovery ? openRecoveryDraft : undefined}
     />
   ) : null;
 
@@ -1359,8 +1387,8 @@ export default function BulkMessagingPage() {
   return (
     <div className="space-y-5 pb-24 lg:pb-8">
       <SectionHeader
-        title={editor.id ? "Editar campanha" : "Criar campanha"}
-        subtitle="Escolha quem deve receber e qual conversa você quer começar."
+        title={editor.recovery ? "Recuperar disparo" : editor.id ? "Editar campanha" : "Criar campanha"}
+        subtitle={editor.recovery ? undefined : "Escolha quem deve receber e qual conversa você quer começar."}
         action={
           <div className="flex flex-wrap gap-2">
             <ClientActionButton tone="secondary" onClick={() => setWorkspace("overview")}>
@@ -1953,10 +1981,10 @@ function CampaignComposer({
   return (
     <div className="mx-auto grid max-w-7xl items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(250px,310px)]">
       <PanelCard className="min-w-0 overflow-hidden p-0 shadow-[0_18px_55px_rgba(25,45,85,.08)]">
-        <div className="border-b border-blue-100 bg-[linear-gradient(120deg,#eff6ff_0%,#f8fbff_58%,#eefcf7_100%)] px-5 py-7 md:px-8 md:py-8">
+        <div className="border-b border-[var(--cliente-border)] bg-[var(--cliente-card)] px-5 py-7 md:px-8 md:py-8">
           <div className="flex flex-wrap items-start justify-between gap-5">
             <div className="max-w-2xl">
-              <h2 className="text-2xl font-bold tracking-tight text-slate-950 md:text-3xl">Campanha de WhatsApp</h2>
+              <h2 className="text-2xl font-bold tracking-tight text-[var(--cliente-card-text)] md:text-3xl">Campanha de WhatsApp</h2>
             </div>
             <div className="rounded-2xl border border-white/80 bg-white/80 px-4 py-3 shadow-sm">
               <p className="text-xs font-semibold text-slate-500">Seu WhatsApp</p>
@@ -1966,13 +1994,13 @@ function CampaignComposer({
           </div>
           <label className="mt-6 block max-w-xl">
             <span className="text-xs font-bold text-slate-600">Como você quer chamar esta campanha?</span>
-            <input value={editor.name} disabled={Boolean(working)} onChange={(event) => onChange({ name: event.target.value })} className="mt-2 w-full border-0 border-b-2 border-blue-200 bg-transparent px-0 py-2 text-lg font-bold text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-600" placeholder="Ex.: Retomada de propostas de outubro" />
+            <input value={editor.name} disabled={Boolean(working)} onChange={(event) => onChange({ name: event.target.value })} className="mt-2 w-full border-0 border-b-2 border-[var(--cliente-border)] bg-transparent px-0 py-2 text-lg font-bold text-[var(--cliente-card-text)] outline-none transition placeholder:text-[var(--cliente-card-text-soft)] focus:border-[var(--cliente-primary)]" placeholder="Ex.: Retomada de propostas de outubro" />
           </label>
         </div>
 
         <dl className="flex flex-wrap gap-x-6 gap-y-2 border-b border-[var(--cliente-border)] px-5 py-3 text-sm" aria-label="Resumo do disparo">
           <div><dt className="font-semibold">Remetente</dt><dd>{selectedChannel?.displayName || selectedChannel?.phoneNumber || "Não selecionado"}</dd></div>
-          <div><dt className="font-semibold">Público</dt><dd>{reviewed ? estimatedSend + " aptos" : "Limite de " + editor.maxRecipients + " · falta simular"}</dd></div>
+          <div><dt className="font-semibold">Público</dt><dd>{reviewed ? `${estimatedSend} ${estimatedSend === 1 ? "apto" : "aptos"}` : editor.recovery ? "Falhas do envio original" : "Limite de " + editor.maxRecipients + " · falta simular"}</dd></div>
         </dl>
         <nav aria-label="Etapas do disparo" className="flex flex-wrap gap-1 px-4 pt-4 lg:hidden">
           {STEPS.map(item => (
@@ -2167,6 +2195,23 @@ function AudienceStep({
   onImportFile: (file: File) => void;
   onChange: (patch: Partial<Campaign>) => void;
 }) {
+  const scheduleField = (
+    <div className="mt-5 max-w-xs">
+      <Field label="Data e hora do envio" hint="Deixe em branco para enviar agora. O horário segue o fuso deste aparelho.">
+        <input type="datetime-local" value={formatDateTimeLocal(editor.scheduledAt)} onChange={(event) => {
+          const date = new Date(event.target.value);
+          onChange({ scheduledAt: Number.isFinite(date.getTime()) ? date.toISOString() : null });
+        }} className="client-input" />
+      </Field>
+    </div>
+  );
+  if (editor.recovery) return (
+    <div>
+      <h3 className="text-lg font-bold text-[var(--cliente-card-text)]">Falhas do envio original</h3>
+      <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">A simulação verifica novamente a falha, o telefone, o consentimento e o intervalo entre envios.</p>
+      {scheduleField}
+    </div>
+  );
   const changeFilter = (key: "stageIds" | "ownerIds" | "sources" | "tags" | "heat", value: string) =>
     onChange({ filters: { ...editor.filters, [key]: splitList(value) } });
   const journeys: Array<{ id: AudienceBehavior; label: string; description: string; days: number }> = [
@@ -2254,14 +2299,7 @@ function AudienceStep({
           <Field label="Ritmo de envio" hint="Contatos por minuto"><input type="number" min={1} max={120} value={editor.sendRatePerMinute} onChange={(event) => onChange({ sendRatePerMinute: Math.max(1, Math.min(120, Number(event.target.value))) })} className="client-input" /></Field>
         </div>
       </details>
-      <div className="mt-5 max-w-xs">
-        <Field label="Data e hora do envio" hint="Deixe em branco para enviar agora. O horário segue o fuso deste aparelho.">
-          <input type="datetime-local" value={formatDateTimeLocal(editor.scheduledAt)} onChange={(event) => {
-            const date = new Date(event.target.value);
-            onChange({ scheduledAt: Number.isFinite(date.getTime()) ? date.toISOString() : null });
-          }} className="client-input" />
-        </Field>
-      </div>
+      {scheduleField}
       <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">O total de pessoas aptas é confirmado antes do envio. A Cyprian já protege contatos que não podem receber esta campanha.</p>
     </div>
   );

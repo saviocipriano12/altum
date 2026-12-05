@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { ClientActionButton, StateBadge } from "@/app/cliente/painel/components/ui";
-import type { CampaignRecipientReason, CampaignRecipientStatus, CampaignRunResults } from "@/lib/campaign-run-results";
+import { readCampaignRecoverySource, type CampaignRecipientReason, type CampaignRecipientStatus, type CampaignRunResults } from "@/lib/campaign-run-results";
 
 const PAGE_SIZE = 25;
 const statusLabels = {
@@ -24,19 +24,21 @@ const reasons: Partial<Record<CampaignRecipientReason, string>> = {
   phone_changed: "O telefone mudou depois da revisão.",
   contact_unavailable: "O contato ou número ficou indisponível.",
   compliance: "Preferências do contato ou intervalo mínimo entre disparos.",
+  recovery_changed: "O resultado original mudou depois da revisão.",
 };
 
 function searchable(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").trim().toLocaleLowerCase("pt-BR");
 }
 
-export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaignName, date, onClose }: {
+export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaignName, date, onClose, onOpenRecovery }: {
   tenantId: string;
   campaignId: string;
   runId: string;
   campaignName: string;
   date?: string;
   onClose: () => void;
+  onOpenRecovery?: (draft: Record<string, unknown>) => void;
 }) {
   const labelId = useId();
   const [request, setRequest] = useState(0);
@@ -46,10 +48,14 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [visible, setVisible] = useState(PAGE_SIZE);
+  const [preparing, setPreparing] = useState(false);
+  const preparation = useRef<AbortController | null>(null);
+  const url = `/api/tenant/${encodeURIComponent(tenantId)}/outbound-campaigns/${encodeURIComponent(campaignId)}/runs/${encodeURIComponent(runId)}`;
+
+  useEffect(() => () => preparation.current?.abort(), []);
 
   useEffect(() => {
     const controller = new AbortController();
-    const url = `/api/tenant/${encodeURIComponent(tenantId)}/outbound-campaigns/${encodeURIComponent(campaignId)}/runs/${encodeURIComponent(runId)}`;
     async function load() {
       try {
         const response = await authedFetch(url, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) });
@@ -75,12 +81,45 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     }
     void load();
     return () => controller.abort();
-  }, [tenantId, campaignId, runId, request]);
+  }, [tenantId, campaignId, runId, request, url]);
 
   function refresh() {
     setLoading(true);
     setError(null);
     setRequest(current => current + 1);
+  }
+
+  async function prepareRecovery() {
+    if (preparation.current || !onOpenRecovery) return;
+    const controller = new AbortController();
+    preparation.current = controller;
+    setPreparing(true);
+    setError(null);
+    try {
+      const response = await authedFetch(url, { method: "POST", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) });
+      const payload = await response.json().catch(() => null) as {
+        tenantId?: string; campaignId?: string; runId?: string; draft?: Record<string, unknown>; error?: string;
+      } | null;
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        if ([401, 403, 404].includes(response.status)) setResult(null);
+        throw new Error(payload?.error || "Não foi possível preparar a recuperação.");
+      }
+      const draft = payload?.draft;
+      const origin = readCampaignRecoverySource(draft?.recovery);
+      if (payload?.tenantId !== tenantId || payload.campaignId !== campaignId || payload.runId !== runId ||
+        !draft || draft.tenantId !== tenantId || typeof draft.id !== "string" || !draft.id ||
+        origin?.sourceRunId !== runId || origin.sourceCampaignId !== campaignId) {
+        throw new Error("Não foi possível confirmar o rascunho de recuperação.");
+      }
+      onOpenRecovery(draft);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error && failure.name === "Error"
+        ? failure.message : "A recuperação ficou sem confirmação. Tente abrir o rascunho novamente.");
+    } finally {
+      preparation.current = null;
+      if (!controller.signal.aborted) setPreparing(false);
+    }
   }
 
   const query = searchable(search);
@@ -91,7 +130,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={campaignName} showAvatar={false}>
       <div className="flex flex-wrap items-center justify-end gap-3">
         {date ? <p className="mr-auto text-sm text-[var(--cliente-card-text-soft)]">Disparo de {date}</p> : null}
-        <ClientActionButton tone="secondary" onClick={refresh} disabled={loading}>
+        <ClientActionButton tone="secondary" onClick={refresh} disabled={loading || preparing}>
           <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loading ? "motion-safe:animate-spin" : ""}`} /> Atualizar
         </ClientActionButton>
       </div>
@@ -103,6 +142,17 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
           {result.preflightExcluded ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
             {result.preflightExcluded} {result.preflightExcluded === 1 ? "contato ficou fora da fila na revisão do público." : "contatos ficaram fora da fila na revisão do público."}
           </p> : null}
+          {result.recovery?.started ? <p className="text-sm text-[var(--cliente-card-text-soft)]">A recuperação deste envio já consta no histórico.</p> : null}
+          {result.recovery && result.recovery.eligibleCount > 0 && !result.recovery.started ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] px-3 py-2">
+              <p className="text-sm text-[var(--cliente-card-text-soft)]">
+                {result.recovery.eligibleCount} {result.recovery.eligibleCount === 1 ? "falha confirmada" : "falhas confirmadas"}
+              </p>
+              {onOpenRecovery ? <ClientActionButton tone="secondary" onClick={() => void prepareRecovery()} disabled={preparing || loading}>
+                {preparing ? "Preparando rascunho…" : "Preparar recuperação"}
+              </ClientActionButton> : <p className="text-sm text-[var(--cliente-card-text-soft)]">Salve a edição atual para abrir outro rascunho.</p>}
+            </div>
+          ) : null}
           {result.recipients.length ? (
             <>
               <div className="grid gap-2 sm:grid-cols-[1fr_auto]">

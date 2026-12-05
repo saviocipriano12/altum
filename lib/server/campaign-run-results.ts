@@ -1,5 +1,5 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import type { CampaignRecipientException, CampaignRunResults } from "@/lib/campaign-run-results";
+import { confirmedCampaignFailureNumber, type CampaignRecipientException, type CampaignRunResults } from "@/lib/campaign-run-results";
 import { readCampaignRunPlan } from "./campaign-run-admission";
 import { campaignDeliveryId } from "./campaign-recipient-contract";
 import { readTimestampMs } from "./whatsapp-compliance";
@@ -37,7 +37,7 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
   const batchRefs = plan?.jobs.map((_, index) => adminDb.collection("outbound_campaign_jobs").doc(`${runId}_${index}`)) || [];
   const activeRun = !["completed", "failed"].includes(run.status);
   const deliveries = adminDb.collection("outbound_campaign_deliveries");
-  const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "leadName", "status", "deliveryStatus", "metaMessageId", "sentAt"];
+  const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "leadName", "status", "deliveryStatus", "metaMessageId", "sentAt", "phone"];
 
   const [receipts, batches, leads] = await Promise.all([
     plan ? adminDb.getAll(...leadIds.map(id => deliveries.doc(campaignDeliveryId(tenantId, runId, id))), { fieldMask: receiptFields })
@@ -72,7 +72,7 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
     if (Array.isArray(batch?.recipientExceptions)) {
       for (const candidate of batch.recipientExceptions) {
         if (!candidate || !documentId(candidate.leadId)) continue;
-        if ((candidate.status === "skipped" && ["phone_changed", "contact_unavailable", "compliance"].includes(candidate.reason)) ||
+        if ((candidate.status === "skipped" && ["phone_changed", "contact_unavailable", "compliance", "recovery_changed"].includes(candidate.reason)) ||
           (candidate.status === "failed" && candidate.reason === "delivery_failed")) exceptions.set(candidate.leadId, candidate);
       }
     }
@@ -94,5 +94,11 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
     });
   }) : Array.from(receiptByLead, ([id, receipt]) => row(id, receipt, receiptOutcome(receipt) || { status: "unavailable", reason: null }));
 
-  return { tenantId, runId, campaignId, preflightExcluded: plan?.summary.skipped ?? null, audienceKnown: Boolean(plan), recipients };
+  const recovery = plan && !plan.campaign.recovery && !activeRun
+    ? {
+        eligibleCount: leadIds.filter(leadId => confirmedCampaignFailureNumber(receiptByLead.get(leadId), { ...input, leadId })).length,
+        started: Boolean(run.recoveryRunId),
+      }
+    : null;
+  return { tenantId, runId, campaignId, preflightExcluded: plan?.summary.skipped ?? null, audienceKnown: Boolean(plan), recovery, recipients };
 }

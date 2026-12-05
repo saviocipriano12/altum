@@ -150,8 +150,8 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
 
     const body = (await req.json()) as Body;
     const patch = buildOutboundCampaignPatch({
-      tenantId,
       ...body,
+      tenantId,
       actor: { id: user.uid, name: user.name },
     });
 

@@ -56,9 +56,10 @@ export async function PATCH(
     const requestedStatus = typeof body.status === "string" ? body.status.trim().toLowerCase() : "";
     await ref.set(
       buildOutboundCampaignPatch({
-        tenantId,
         ...data,
         ...body,
+        tenantId,
+        ...(data.recovery ? { filters: data.filters, maxRecipients: data.maxRecipients } : {}),
         actor: { id: user.uid, name: user.name },
       }),
       { merge: true }

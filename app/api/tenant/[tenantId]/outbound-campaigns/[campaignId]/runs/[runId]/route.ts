@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { getCampaignRunResults } from "@/lib/server/campaign-run-results";
+import { prepareCampaignRecovery } from "@/lib/server/outbound-campaigns";
+import { CampaignRecoveryError } from "@/lib/server/campaign-run-admission";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
@@ -25,5 +27,26 @@ export async function GET(request: Request, context: { params: Promise<{ tenantI
     }
     console.error("Falha ao consultar destinatários do disparo", error);
     return NextResponse.json({ error: "Não foi possível consultar os destinatários." }, { status: 500, headers });
+  }
+}
+
+export async function POST(request: Request, context: { params: Promise<{ tenantId: string; campaignId: string; runId: string }> }) {
+  try {
+    const user = await requireRequestUser(request);
+    const scope = await context.params;
+    const membership = await assertTenantAccess(user.uid, scope.tenantId);
+    await assertTenantModule(scope.tenantId, "marketing");
+    assertTenantCapability(membership, "manage_automations");
+    const draft = await prepareCampaignRecovery({ ...scope, actor: { id: user.uid, name: user.name } });
+    return NextResponse.json({ ...scope, draft });
+  } catch (error) {
+    if (error instanceof CampaignRecoveryError || error instanceof RouteAuthError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
+    if (error instanceof TenantAccessError) {
+      return NextResponse.json({ error: "Seu perfil não pode preparar a recuperação desta campanha." }, { status: 403 });
+    }
+    console.error("Falha ao preparar a recuperação do disparo", error);
+    return NextResponse.json({ error: "Não foi possível preparar a recuperação." }, { status: 500 });
   }
 }
