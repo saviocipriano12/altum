@@ -132,8 +132,13 @@ test("source no longer has provider sends and manual retry does not rewrite acce
   assert.match(source, /await deliverSocialReply\(/); assert.match(source, /if \(logData.deliveryJobId\) return resumeSocialReply/);
 });
 
-test("full social webhook flow and replay keep the accepted rule text and one delivery", async () => {
+test("full social webhook chooses the first matching rule and replay keeps one delivery", async () => {
   const input = await fixture("full-flow", "instagram", true), before = calls;
+  const configRef = adminDb.collection("social_automations").doc(tenantId);
+  const [first] = (await configRef.get()).get("commentRules");
+  await configRef.update({ commentRules: [
+    first, { ...first, id: "second-rule", name: "Resposta pública", keywords: ["ola"], message: "Regra posterior", privateReply: false },
+  ] });
   await adminDb.collection("social_automation_logs").doc(input.reply.logId).delete();
   const channel = { id: input.reply.channelId, tenantId, type: "instagram" as const, provider: "instagram", accessToken: "qa-token-instagram", externalAccountId: input.reply.accountId };
   const event = { eventId: input.reply.eventId, eventType: "comment" as const, channelType: "instagram" as const, entryId: input.reply.accountId,
@@ -144,6 +149,8 @@ test("full social webhook flow and replay keep the accepted rule text and one de
   assert.equal(changedTimestamp.status, "sent"); assert.equal(calls, before+1);
   const jobs = await adminDb.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).where("chatId", "==", input.chatId).get();
   assert.equal(jobs.size, 1); assert.equal(jobs.docs[0].data().socialReply.text, "Resposta fixa");
+  assert.equal(jobs.docs[0].data().socialReply.ruleId, first.id);
+  assert.equal(jobs.docs[0].data().socialReply.mode, "private_comment");
 });
 
 test("lost acceptance commit acknowledgement retains the same social delivery", async () => {

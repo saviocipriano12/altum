@@ -156,6 +156,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
           pathname !== "/cliente/painel/conta" && pathname !== "/cliente/painel/onboarding" &&
           pathname !== CLIENT_SETTINGS_INDEX && pathname !== `${CLIENT_SETTINGS_INDEX}/empresa` && pathname !== `${CLIENT_SETTINGS_INDEX}/canais` &&
           pathname !== `${CLIENT_SETTINGS_INDEX}/meu-whatsapp` && pathname !== `${CLIENT_SETTINGS_INDEX}/integracoes` &&
+          pathname !== `${CLIENT_SETTINGS_INDEX}/social` &&
           !isInboxSurface && !isCustomerWorkspace} /> : null}
       </Suspense>
     </div>
