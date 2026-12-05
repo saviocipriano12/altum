@@ -832,13 +832,13 @@ function CommercialOverview() {
               />
 
               <Link
-                href={
+                href={visit(
                   activeWorkTab === "conversas"
                     ? "/cliente/painel/inbox"
                     : activeWorkTab === "negocios"
                       ? "/cliente/painel/crm"
                       : "/cliente/painel/agenda"
-                }
+                )}
                 className="inline-flex items-center gap-1 text-xs font-medium text-[var(--cliente-primary)] hover:underline"
               >
                 Abrir seção <ArrowRight className="h-3 w-3" />
@@ -880,7 +880,7 @@ function CommercialOverview() {
                     return (
                       <Link
                         key={lead.id}
-                        href={`/cliente/painel/crm?leadId=${encodeURIComponent(lead.id)}`}
+                        href={commercialHref("crm", { tenantId, leadId: lead.id })}
                         className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
@@ -919,7 +919,7 @@ function CommercialOverview() {
                   {upcomingAppointments.slice(0, 3).map((appointment) => (
                     <Link
                       key={`apt-${appointment.id}`}
-                      href="/cliente/painel/agenda"
+                      href={commercialHref("agenda", { tenantId, appointmentId: appointment.id, leadId: appointment.leadId })}
                       className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -985,14 +985,14 @@ function CommercialOverview() {
                 <div className="flex items-center gap-3 text-xs">
                   {showInbox && unassignedChats > 0 ? (
                     <Link
-                      href="/cliente/painel/inbox?queue=unassigned"
+                      href={visit("/cliente/painel/inbox?queue=unassigned")}
                       className="font-medium text-[var(--cliente-warning)] hover:underline"
                     >
                       {unassignedChats} sem dono
                     </Link>
                   ) : null}
                   <Link
-                    href="/cliente/painel/metricas"
+                    href={visit("/cliente/painel/metricas")}
                     className="font-medium text-[var(--cliente-primary)] hover:underline"
                   >
                     Relatório →
@@ -1063,7 +1063,7 @@ function CommercialOverview() {
                 {hasMoreLeads ? "Funil dos clientes carregados" : "Distribuição do funil"}
               </h2>
               <Link
-                href="/cliente/painel/crm?view=pipeline"
+                href={visit("/cliente/painel/crm?view=pipeline")}
                 className="text-xs font-medium text-[var(--cliente-primary)] hover:underline"
               >
                 Abrir Kanban →
@@ -1075,7 +1075,7 @@ function CommercialOverview() {
                 {funnelStages.map((stage) => (
                   <Link
                     key={stage.id}
-                    href="/cliente/painel/crm?view=pipeline"
+                    href={visit("/cliente/painel/crm?view=pipeline")}
                     className="block space-y-1 rounded-[6px] p-1 -mx-1 hover:bg-[var(--cliente-surface-hover)]"
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -1111,7 +1111,7 @@ function CommercialOverview() {
                   Origem & campanhas · 30d
                 </h2>
                 <Link
-                  href="/cliente/painel/campanhas"
+                  href={visit("/cliente/painel/campanhas")}
                   className="text-xs font-medium text-[var(--cliente-primary)] hover:underline"
                 >
                   Campanhas →
@@ -1187,7 +1187,7 @@ function CommercialOverview() {
                     <div className="flex items-center justify-between px-4 py-2">
                       <span className="text-[var(--cliente-text-muted)]">Documentos na base</span>
                       <Link
-                        href="/cliente/painel/conhecimento"
+                        href={visit("/cliente/painel/conhecimento")}
                         className="font-semibold text-[var(--cliente-primary)] hover:underline tabular-nums"
                       >
                         {num(automation.kbDocs)} doc(s)
@@ -1219,7 +1219,7 @@ function CommercialOverview() {
                       />
                     </div>
                     <Link
-                      href="/cliente/painel/onboarding"
+                      href={visit("/cliente/painel/onboarding")}
                       className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[var(--cliente-primary)] hover:underline"
                     >
                       Concluir implantação guiada <ArrowRight className="h-3 w-3" />
