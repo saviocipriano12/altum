@@ -2259,8 +2259,7 @@ export default function ClienteInboxPage() {
   const messagesRef = useRef<MessageItem[]>([]);
   const liveMessageVersionRef = useRef(0);
   const removedMessageIdsRef = useRef(new Set<string>());
-  const selectedChatContextRef = useRef<{ tenantId?: string; chatId: string | null }>({ chatId: null });
-  const selectedChatRequestRef = useRef(0);
+  const selectedChatContextRef = useRef<{ tenantId?: string; chatId: string | null; controller?: AbortController }>({ chatId: null });
   const selectedChatLoadGateRef = useRef(new InboxLoadGate());
   const commercialContextRequest = useRef<AbortController | null>(null);
   const messageOldestCursorRef = useRef<string | null>(null);
@@ -2299,7 +2298,9 @@ export default function ClienteInboxPage() {
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
   const [deletingChats, setDeletingChats] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [conversationLoadError, setConversationLoadError] = useState<string | null>(null);
+  const [detailLoadError, setDetailLoadError] = useState<string | null>(null);
+  const [messagesLoadError, setMessagesLoadError] = useState<string | null>(null);
+  const conversationLoadError = messagesLoadError || detailLoadError;
   const [requestingMicrophone, setRequestingMicrophone] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
 
@@ -2329,6 +2330,8 @@ export default function ClienteInboxPage() {
   const postSaleTaskId = selectedChatId && searchParams.get("chatId") === selectedChatId
     ? searchParams.get("postSaleTaskId") : null;
   const arrivalScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId]);
+  const [preparedConversationScope, setPreparedConversationScope] = useState("");
+  const preparingConversation = preparedConversationScope !== arrivalScope;
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [detail, setDetail] = useState<ChatDetailPayload | null>(null);
   const [commercialHandoff, setCommercialHandoff] = useState<CommercialHandoffView | null>(null);
@@ -2534,7 +2537,6 @@ export default function ClienteInboxPage() {
 
   useEffect(() => {
     if (!selectedChatId) setShowDetailsDrawer(false);
-    setReplyTo(null);
     setRequestingMicrophone(false);
     setRecordingAudio(false);
     return releaseRecording;
@@ -2892,13 +2894,18 @@ export default function ClienteInboxPage() {
 
   const loadSelectedChat = useCallback(
     async (chatId: string, options?: { withMessages?: boolean; silent?: boolean; incrementalMessages?: boolean }) => {
-      if (!tenant?.tenantId) return;
-      if (selectedChatContextRef.current.chatId !== chatId || selectedChatContextRef.current.tenantId !== tenant.tenantId) return;
-      const loadToken = selectedChatLoadGateRef.current.begin(tenant.tenantId, chatId);
-      const liveVersionAtStart = liveMessageVersionRef.current;
+      const context = selectedChatContextRef.current;
+      const controller = context.controller;
+      const tenantId = tenant?.tenantId;
+      const userId = tenant?.userId;
+      if (!tenantId || !controller || controller.signal.aborted ||
+        context.chatId !== chatId || context.tenantId !== tenantId) return;
+      const scopeSignal = controller.signal;
+      const endpoint = `/api/tenant/${tenantId}/chats/${chatId}`;
+      const loadToken = selectedChatLoadGateRef.current.begin(tenantId, chatId);
       if (loadToken === null) return;
-      const requestId = ++selectedChatRequestRef.current;
-      const isCurrentRequest = () => selectedChatRequestRef.current === requestId && selectedChatContextRef.current.chatId === chatId && selectedChatContextRef.current.tenantId === tenant.tenantId;
+      const liveVersionAtStart = liveMessageVersionRef.current;
+      const isCurrentRequest = () => selectedChatContextRef.current === context && !scopeSignal.aborted;
       const withMessages = options?.withMessages ?? true;
       const incrementalMessages = shouldLoadInboxIncrementally(
         messagesRef.current.length, messageNewestCursorRef.current, options?.incrementalMessages
@@ -2910,88 +2917,79 @@ export default function ClienteInboxPage() {
         if (withMessages && !incrementalMessages) setLoadingMessages(true);
       }
 
-      try {
-        const detailRequest = fetchInboxJson<ChatDetailPayload>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}`, { signal }));
-        let messagesRequest: Promise<Awaited<ReturnType<typeof fetchInboxJson<MessageListPayload>>> | null> | null = null;
-        if (withMessages) {
+      function readConversation<T>(suffix = "") {
+        return fetchInboxJson<T>((signal) => authedFetch(endpoint + suffix, {
+          signal: AbortSignal.any([scopeSignal, signal]),
+        }));
+      }
+
+      const closeUnavailableConversation = (response: Response, message?: string) => {
+        if (![401, 403, 404].includes(response.status)) return false;
+        controller.abort();
+        setDetail(null);
+        setMessages([]);
+        messagesRef.current = [];
+        setSelectedChatId(null);
+        setError(message || "Você não tem mais acesso a esta conversa.");
+        return true;
+      };
+
+      async function readDetail() {
+        try {
+          const { response, payload } = await readConversation<ChatDetailPayload>();
+          if (!isCurrentRequest()) return false;
+          if (!response.ok) {
+            if (!closeUnavailableConversation(response, payload.error) && !silent) {
+              setDetailLoadError(payload.error || "Não foi possível carregar os dados do contato.");
+            }
+            return false;
+          }
+          setDetail({
+            ...payload,
+            chat: { ...payload.chat, aiState: payload.aiState ?? payload.chat.aiState ?? null },
+          });
+          setMetaForm({
+            status: payload.chat.status || "open",
+            priority: payload.chat.priority || "medium",
+            assignedUserId: payload.chat.assignedTo || payload.chat.ownerId || "",
+            tagsInput: (payload.chat.tags || []).join(", "),
+            photoUrl: payload.chat.contactPhotoUrl || "",
+          });
+          setLeadStage(normalizePipelineStageId(payload.lead?.pipelineStage || payload.lead?.stage || DEFAULT_PIPELINE_STAGES[0].id));
+          setDetailLoadError(null);
+          return true;
+        } catch {
+          if (isCurrentRequest() && !silent) setDetailLoadError("Não foi possível carregar os dados do contato.");
+          return false;
+        } finally {
+          if (isCurrentRequest()) setLoadingDetail(false);
+        }
+      }
+
+      async function readMessages() {
+        try {
           const messageParams = new URLSearchParams({ limit: "100" });
           if (incrementalMessages && messageNewestCursorRef.current) {
             messageParams.set("direction", "newer");
             messageParams.set("cursor", messageNewestCursorRef.current);
           }
-          messagesRequest = fetchInboxJson<MessageListPayload>((signal) =>
-            authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?${messageParams.toString()}`, { signal })).catch(() => null);
-        }
-
-        const { response: detailRes, payload: detailPayload } = await detailRequest;
-        if (!isCurrentRequest()) return;
-
-        if (!detailRes.ok) {
-          if (detailRes.status === 403 || detailRes.status === 404) {
-            setDetail(null);
-            setMessages([]);
-            messagesRef.current = [];
-            setSelectedChatId(null);
-            setError(detailPayload.error || "Você não tem mais acesso a esta conversa.");
-            return;
-          }
-          if (!silent) {
-            setConversationLoadError(detailPayload.error || "Falha ao carregar detalhe da conversa.");
-            setDetail(null);
-          }
-          return;
-        }
-
-        setDetail({
-          ...detailPayload,
-          chat: {
-            ...detailPayload.chat,
-            aiState: detailPayload.aiState ?? detailPayload.chat.aiState ?? null,
-          },
-        });
-        setMetaForm({
-          status: detailPayload.chat.status || "open",
-          priority: detailPayload.chat.priority || "medium",
-          assignedUserId: detailPayload.chat.assignedTo || detailPayload.chat.ownerId || "",
-          tagsInput: (detailPayload.chat.tags || []).join(", "),
-          photoUrl: detailPayload.chat.contactPhotoUrl || "",
-        });
-        setLeadStage(
-          normalizePipelineStageId(
-            detailPayload.lead?.pipelineStage || detailPayload.lead?.stage || DEFAULT_PIPELINE_STAGES[0].id
-          )
-        );
-        setLoadingDetail(false);
-
-        if (messagesRequest) {
-          const messagesResult = await messagesRequest;
-          if (!isCurrentRequest()) return;
-          if (!messagesResult) {
-            if (!silent) setConversationLoadError("Não foi possível carregar as mensagens. Atualize a conversa para tentar de novo.");
-            return;
-          }
-          const { response: messagesRes, payload: messagesPayload } = messagesResult;
+          const { response: messagesRes, payload: messagesPayload } = await readConversation<MessageListPayload>(`/messages?${messageParams}`);
+          if (!isCurrentRequest()) return false;
           if (!messagesRes.ok) {
-            if (messagesRes.status === 403 || messagesRes.status === 404) {
-              setDetail(null);
-              setMessages([]);
-              messagesRef.current = [];
-              setSelectedChatId(null);
-              setError(messagesPayload.error || "Você não tem mais acesso às mensagens desta conversa.");
-              return;
+            if (!closeUnavailableConversation(messagesRes, messagesPayload.error) && !silent) {
+              setMessagesLoadError(messagesPayload.error || "Não foi possível carregar as mensagens.");
             }
-            if (!silent) {
-              setConversationLoadError(messagesPayload.error || "Falha ao carregar mensagens.");
-            }
-            return;
+            return false;
           }
           let nextMessages = messagesPayload.items || [];
           if (incrementalMessages) {
             // Backstop for unavailable realtime and updates to existing bubbles.
-            const recent = await fetchInboxJson<MessageListPayload>((signal) => authedFetch(
-              `/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?limit=100`, { signal }));
-            if (!isCurrentRequest()) return;
-            if (!recent.response.ok) throw new Error("Falha ao reconciliar mensagens.");
+            const recent = await readConversation<MessageListPayload>("/messages?limit=100");
+            if (!isCurrentRequest()) return false;
+            if (!recent.response.ok) {
+              if (closeUnavailableConversation(recent.response, recent.payload.error)) return false;
+              throw new Error("Não foi possível atualizar as mensagens.");
+            }
             nextMessages = mergeChatMessages(nextMessages, recent.payload.items || []);
           }
           let newestCursor = messagesPayload.newestCursor || messageNewestCursorRef.current;
@@ -3007,10 +3005,8 @@ export default function ClienteInboxPage() {
               direction: "newer",
               cursor: continuationCursor,
             });
-            const { response: continuationRes, payload: continuationPayload } = await fetchInboxJson<MessageListPayload>((signal) => authedFetch(
-              `/api/tenant/${tenant.tenantId}/chats/${chatId}/messages?${continuationParams.toString()}`, { signal }
-            ));
-            if (!isCurrentRequest()) return;
+            const { response: continuationRes, payload: continuationPayload } = await readConversation<MessageListPayload>(`/messages?${continuationParams}`);
+            if (!isCurrentRequest()) return false;
             if (!continuationRes.ok) {
               throw new Error(continuationPayload.error || "Falha ao completar atualizacao de mensagens.");
             }
@@ -3031,7 +3027,7 @@ export default function ClienteInboxPage() {
             shouldAutoScrollRef.current = !currentContainer ||
               currentContainer.scrollHeight - currentContainer.scrollTop - currentContainer.clientHeight < 140;
           }
-          const scope = JSON.stringify([tenant.tenantId, tenant.userId, chatId]);
+          const scope = JSON.stringify([tenantId, userId, chatId]);
           const baseline = messagesRef.current;
           const followingLatest = !incrementalMessages || shouldAutoScrollRef.current;
           setNewMessageNotice(current => updateInboxNewMessageNotice(current, {
@@ -3041,10 +3037,21 @@ export default function ClienteInboxPage() {
             const visible = nextMessages.filter((message) => !removedMessageIdsRef.current.has(message.id));
             return current.length || incrementalMessages || liveVersionAtStart !== liveMessageVersionRef.current ? mergeChatMessages(current, visible) : visible;
           });
+          setMessagesLoadError(null);
+          return true;
+        } catch {
+          if (isCurrentRequest() && !silent) setMessagesLoadError("Não foi possível atualizar as mensagens.");
+          return false;
+        } finally {
+          if (isCurrentRequest()) setLoadingMessages(false);
         }
-        if (!isCurrentRequest()) return;
-        setConversationLoadError(null);
+      }
 
+      try {
+        // Each endpoint authorizes its own response so the history and the
+        // contact data can appear as their respective reads finish.
+        const [detailReady, messagesReady] = await Promise.all([readDetail(), withMessages ? readMessages() : true]);
+        if (!isCurrentRequest() || !detailReady || !messagesReady) return;
         if (commercialContextRequest.current) return;
         const commercialRequest = new AbortController();
         const activeContext = selectedChatContextRef.current;
@@ -3052,7 +3059,7 @@ export default function ClienteInboxPage() {
         const canApplyCommercialContext = () =>
           !commercialRequest.signal.aborted && selectedChatContextRef.current === activeContext;
         void fetchInboxJson<{ handoff?: CommercialHandoffView | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
-          `/api/tenant/${tenant.tenantId}/chats/${chatId}/commercial-handoff`,
+          endpoint + "/commercial-handoff",
           { signal: AbortSignal.any([signal, commercialRequest.signal]) },
         )).then(({ response, payload }) => {
           if (!canApplyCommercialContext()) return;
@@ -3067,14 +3074,8 @@ export default function ClienteInboxPage() {
         }).finally(() => {
           if (commercialContextRequest.current === commercialRequest) commercialContextRequest.current = null;
         });
-      } catch {
-        if (isCurrentRequest()) setConversationLoadError("Não foi possível atualizar a conversa. Tente novamente.");
       } finally {
         selectedChatLoadGateRef.current.finish(loadToken);
-        if (isCurrentRequest()) {
-          setLoadingDetail(false);
-          if (withMessages) setLoadingMessages(false);
-        }
       }
     },
     [tenant?.tenantId, tenant?.userId]
@@ -3112,7 +3113,7 @@ export default function ClienteInboxPage() {
   }, []);
   const readingPosition = useInboxReadingPosition({
     tenantId: tenant?.tenantId, userId: tenant?.userId, chatId: selectedChatId,
-    containerRef: messagesScrollRef, loading: loadingMessages || detail?.chat?.id !== selectedChatId, messageCount: messages.length,
+    containerRef: messagesScrollRef, loading: preparingConversation || loadingMessages, messageCount: messages.length,
     hasOlder: hasOlderMessages, loadingOlder: loadingOlderMessages, loadOlder: loadOlderMessages,
     onUserScroll: onReadingScroll,
   });
@@ -3219,16 +3220,18 @@ export default function ClienteInboxPage() {
     return () => window.clearTimeout(fallback);
   }, [activeChannelsScope, openingInbox, loadTenantChannels, loadTenantAiSettings]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     selectedChatLoadGateRef.current.invalidate();
     commercialContextRequest.current?.abort();
     commercialContextRequest.current = null;
-    setConversationLoadError(null);
+    setDetailLoadError(null);
+    setMessagesLoadError(null);
     setCommercialHandoff(null);
     setCommercialCase(null);
     setCommercialHandoffError(false);
-    selectedChatContextRef.current = { tenantId: tenant?.tenantId, chatId: selectedChatId };
-    selectedChatRequestRef.current += 1;
+    const controller = new AbortController();
+    selectedChatContextRef.current = { tenantId: tenant?.tenantId, chatId: selectedChatId, controller };
+    setPreparedConversationScope(arrivalScope);
     messagesRef.current = [];
     removedMessageIdsRef.current.clear();
     messageOldestCursorRef.current = null;
@@ -3238,21 +3241,18 @@ export default function ClienteInboxPage() {
     setLoadingOlderMessages(false);
     setHasOlderMessages(false);
     shouldAutoScrollRef.current = true;
-    if (!selectedChatId) {
-      setDetail(null);
-      setMessages([]);
-      return;
-    }
-
     setDetail(null);
     setMessages([]);
-    void loadSelectedChat(selectedChatId);
+    setReplyTo(null);
+    setLoadingDetail(Boolean(selectedChatId));
+    setLoadingMessages(Boolean(selectedChatId));
+    if (selectedChatId) void loadSelectedChat(selectedChatId);
     return () => {
-      selectedChatRequestRef.current += 1;
+      controller.abort();
       commercialContextRequest.current?.abort();
       olderPageRequestRef.current?.abort();
     };
-  }, [selectedChatId, loadSelectedChat, tenant?.tenantId]);
+  }, [arrivalScope, selectedChatId, loadSelectedChat, tenant?.tenantId]);
 
   async function refreshChangedInboxMessages(ids: string[]) {
     const chatId = selectedChatId;
@@ -3261,10 +3261,11 @@ export default function ClienteInboxPage() {
     const params = new URLSearchParams();
     ids.forEach((id) => params.append("id", id));
     const context = selectedChatContextRef.current;
-    if (context.chatId !== chatId || context.tenantId !== tenantId) return;
+    const scopeSignal = context.controller?.signal;
+    if (!scopeSignal || scopeSignal.aborted || context.chatId !== chatId || context.tenantId !== tenantId) return;
     const { response, payload } = await fetchInboxJson<MessageListPayload>((signal) => authedFetch(
-      `/api/tenant/${tenantId}/chats/${chatId}/messages?${params}`, { signal }));
-    if (selectedChatContextRef.current !== context) return;
+      `/api/tenant/${tenantId}/chats/${chatId}/messages?${params}`, { signal: AbortSignal.any([scopeSignal, signal]) }));
+    if (selectedChatContextRef.current !== context || scopeSignal.aborted) return;
     if (!response.ok) throw new Error(payload.error || "Falha ao atualizar mensagens.");
     const container = messagesScrollRef.current;
     shouldAutoScrollRef.current = !container || container.scrollHeight - container.scrollTop - container.clientHeight < 140;
@@ -6188,7 +6189,8 @@ export default function ClienteInboxPage() {
               <p className="min-w-0 flex-1">{error || conversationLoadError}</p>
               <button type="button" disabled={loadingDetail || loadingMessages} onClick={() => {
                 setError(null);
-                setConversationLoadError(null);
+                setDetailLoadError(null);
+                setMessagesLoadError(null);
                 void loadSelectedChat(selectedChatId);
               }} className="min-h-10 shrink-0 rounded-lg border px-2 font-semibold disabled:opacity-50">Atualizar conversa</button>
             </div>
@@ -6348,6 +6350,7 @@ export default function ClienteInboxPage() {
             onScroll={readingPosition.onScroll}
             onWheel={readingPosition.cancelRestore}
             onTouchStart={readingPosition.cancelRestore}
+            aria-busy={selectedChatId ? preparingConversation || loadingMessages : undefined}
             className="inbox-thread-wall inbox-chat-wall min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 scroll-smooth sm:px-4 lg:px-5"
           >
             {readingPosition.restoring ? <button type="button" onClick={readingPosition.cancelRestore} className="mx-auto block rounded-full bg-white px-3 py-2 text-xs text-[#667781]">Retomando ponto de leitura · cancelar</button> : null}
@@ -6369,11 +6372,12 @@ export default function ClienteInboxPage() {
                 title="Selecione uma conversa"
                 description="Escolha um contato na lista para abrir o atendimento."
               />
-            ) : loadingMessages && !messages.length ? (
-              <div className="py-10 text-center text-[#667781]">
-                <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+            ) : preparingConversation || (loadingMessages && !messages.length) ? (
+              <div role="status" className="py-10 text-center text-[#667781]">
+                <Loader2 className="mx-auto h-5 w-5 animate-spin" aria-hidden="true" />
+                <span className="sr-only">Carregando mensagens</span>
               </div>
-            ) : messages.length === 0 ? (
+            ) : messagesLoadError && !messages.length ? null : messages.length === 0 ? (
               <div className="mx-auto mt-10 flex max-w-[16rem] flex-col items-center rounded-2xl bg-white/80 px-5 py-5 text-center shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]">
                 <MessageCircle className="h-6 w-6 text-[#667781]" />
                 <p className="mt-2 text-sm font-semibold text-[#111b21]">Sem mensagens</p>
