@@ -17,7 +17,10 @@ import {
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
-import { inboxChannelReturnHref, rememberInboxChannelProviderReturn, takeInboxChannelProviderReturn } from "@/lib/inbox-channel-setup";
+import { inboxChannelReturnHref, takeInboxChannelProviderReturn } from "@/lib/inbox-channel-setup";
+import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn, restoreChannelProviderReturn, type ChannelAuthorizationProvider } from "@/lib/channel-provider-return";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ChannelDirectory } from "./channel-directory-view";
 import { channelCondition, channelInDirectory, channelType, type ChannelType } from "./channel-directory";
@@ -463,6 +466,8 @@ function TenantChannels() {
   const searchParams = useSearchParams();
   const returnToConversation = inboxChannelReturnHref(tenant?.tenantId, searchParams);
   const requestedChannelId = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("channelId") : null;
+  const requestedPendingId = tenant?.tenantId === searchParams.get("tenantId") ? commercialRecordId(searchParams.get("pendingId")) : null;
+  const providerOperation = useRef(false);
   const [directoryError, setDirectoryError] = useState(false);
   const loadSequence = useRef(0);
   const lastAccountButton = useRef<HTMLButtonElement | null>(null);
@@ -478,6 +483,8 @@ function TenantChannels() {
   const [syncingCampaigns, setSyncingCampaigns] = useState(false);
   const [checkingWhatsAppSession, setCheckingWhatsAppSession] = useState(false);
   const [loadingPending, setLoadingPending] = useState(false);
+  const [pendingAttempt, setPendingAttempt] = useState(0);
+  const [pendingError, setPendingError] = useState<{ text: string; retry: boolean } | null>(null);
   const [completingPending, setCompletingPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -528,6 +535,8 @@ function TenantChannels() {
   const selectedType = editorType || "whatsapp";
   const editorOpen = Boolean(editorType);
   const selectedDefinition = CONNECTORS.find(item => item.type === selectedType) || CONNECTORS[0];
+  const authorizationProvider = selectedType === "google_ads" ? "google" : "meta";
+  const authorizationName = authorizationProvider === "google" ? "Google" : "Meta";
   const selectionKey = editorOpen ? JSON.stringify([selectedType, selectedChannel?.id || ""]) : "";
   const selectionPending = editorOpen && formKey !== selectionKey;
   const operationBusy = saving || connecting || deletingChannel || disconnecting || embeddedSignupLoading || completingPending || repairingConnections;
@@ -576,7 +585,7 @@ function TenantChannels() {
   const showChannel = useCallback((type: ConnectorType | null, id = "", replaceUrl = false) => {
     if (!tenant?.tenantId) return;
     const url = new URL(window.location.href);
-    if (url.pathname !== "/cliente/painel/configuracoes/canais" ||
+    if (url.pathname !== COMPANY_CHANNELS_PATH ||
         (url.searchParams.has("tenantId") && url.searchParams.get("tenantId") !== tenant.tenantId)) return;
     activeSelection.current = type ? JSON.stringify([type, id]) : "";
     url.searchParams.set("tenantId", tenant.tenantId);
@@ -594,6 +603,10 @@ function TenantChannels() {
     heading?.focus({ preventScroll: true });
     heading?.scrollIntoView({ block: "nearest" });
   }, [editorOpen, selectionKey]);
+
+  useEffect(() => {
+    if (requestedPendingId) document.getElementById("channel-provider-selection")?.focus({ preventScroll: true });
+  }, [requestedPendingId]);
 
   function openChannel(type: ConnectorType, id: string, button: HTMLButtonElement) {
     lastAccountButton.current = button;
@@ -740,75 +753,88 @@ function TenantChannels() {
   }, [editorOpen, selectedChannel, selectedDefinition, selectedType, selectionKey]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     const integration = url.searchParams.get("integration");
     const result = url.searchParams.get("result");
-    if (!integration || !result || !tenant?.tenantId) return;
+    if ((integration !== "meta" && integration !== "google") || !result || !tenant?.tenantId) return;
     const callbackTenantId = url.searchParams.get("tenantId");
     if (callbackTenantId && callbackTenantId !== tenant.tenantId) return;
-    if (tenant?.tenantId && tenant?.userId && url.searchParams.get("tenantId") === tenant.tenantId) {
-      const chatId = takeInboxChannelProviderReturn(tenant.tenantId, tenant.userId);
-      if (chatId && !url.searchParams.has("returnChatId")) url.searchParams.set("returnChatId", chatId);
-    }
-
-    const message = url.searchParams.get("message");
-    const warning = url.searchParams.get("warning");
-    if (result === "success") {
-      const resultType = channelType(url.searchParams.get("channel"));
-      void (async () => {
-        const fresh = await refreshChannels();
-        const matches = fresh?.filter(item => item.type === resultType) || [];
-        if (!resultType || !callbackTenantId || !matches.length) {
-          setError("Não foi possível confirmar a autorização nesta empresa. Confira as contas cadastradas antes de tentar novamente.");
-          return;
-        }
-        setNotice(warning || "Autorização concluída. Confira na lista o que a conta já pode fazer.");
-        if (matches.length === 1 && matches[0].id) showChannel(resultType, matches[0].id, true);
-      })();
-    } else {
-      if (result === "select") {
-        const pendingId = url.searchParams.get("pendingId");
-        const type = channelType(url.searchParams.get("channel"));
-        if (pendingId) {
-          setLoadingPending(true);
-          void (async () => {
-            try {
-              const pendingRes = await authedFetch(`/api/integrations/pending/${encodeURIComponent(pendingId)}`);
-              const pendingData = (await pendingRes.json()) as {
-                error?: string;
-                item?: IntegrationPendingItem;
-              };
-              if (!pendingRes.ok || !pendingData.item || pendingData.item.tenantId !== tenant?.tenantId) {
-                setError(pendingData.error || "Não foi possível carregar as contas desta empresa.");
-                return;
-              }
-              setPendingSelection(pendingData.item);
-              setPendingOptionId(pendingData.item.options[0]?.id || "");
-              const pendingType = type || channelType(pendingData.item.channelType);
-              if (pendingType) showChannel(pendingType, "", true);
-              setNotice("Escolha a conta para concluir a conexão.");
-            } catch {
-              setError("Não foi possível consultar as contas da autorização. Inicie a conexão novamente.");
-            } finally {
-              setLoadingPending(false);
-            }
-          })();
-        }
-      } else {
-        setError(message ? `A conexão não foi concluída. ${message}` : "A conexão não foi concluída. Tente novamente quando estiver pronto.");
+    if (callbackTenantId === tenant.tenantId && tenant.userId) {
+      const restoredReturn = restoreChannelProviderReturn(url, tenant.tenantId, tenant.userId, integration);
+      if (integration === "meta") {
+        const chatId = takeInboxChannelProviderReturn(tenant.tenantId, tenant.userId);
+        if (!restoredReturn && chatId && !url.searchParams.has("returnChatId")) url.searchParams.set("returnChatId", chatId);
       }
     }
 
-    url.searchParams.delete("integration");
-    url.searchParams.delete("result");
-    url.searchParams.delete("message");
-    url.searchParams.delete("warning");
-    url.searchParams.delete("status");
-    url.searchParams.delete("channel");
-    url.searchParams.delete("pendingId");
+    const pendingId = commercialRecordId(url.searchParams.get("pendingId"));
+    const resultType = channelType(url.searchParams.get("channel"));
+    const targetId = commercialRecordId(url.searchParams.get("channelId"));
+    const message = url.searchParams.get("message");
+    const warning = url.searchParams.get("warning");
+    const preserveChoice = result === "select" && callbackTenantId === tenant.tenantId && Boolean(pendingId);
+    for (const key of ["integration", "result", "message", "warning", "status", "channel"]) url.searchParams.delete(key);
+    if (!preserveChoice) url.searchParams.delete("pendingId");
     window.history.replaceState(null, "", url);
+
+    if (preserveChoice) return;
+    if (result !== "success" || !resultType || callbackTenantId !== tenant.tenantId) {
+      const cancelled = message === "access_denied" || message === "autorizacao_cancelada" || /user (?:denied|cancelled|canceled)/i.test(message || "");
+      setError(cancelled ? "A autorização foi cancelada. Quando quiser continuar, abra a conexão novamente."
+        : "Não foi possível concluir a autorização. Confira as contas cadastradas e tente novamente.");
+      return;
+    }
+
+    void (async () => {
+      const fresh = await refreshChannels();
+      if (window.location.href !== url.href) return;
+      const matches = fresh?.filter(item => item.type === resultType && (!targetId || item.id === targetId)) || [];
+      if (!matches.length) {
+        setError("A autorização retornou, mas não foi possível confirmar a conta. Atualize a lista antes de tentar conectar de novo.");
+        return;
+      }
+      setNotice(warning || "Autorização recebida. Confira na lista se a conta já está pronta para uso.");
+      if (matches.length === 1 && matches[0].id) showChannel(resultType, matches[0].id, true);
+    })();
   }, [refreshChannels, showChannel, tenant?.tenantId, tenant?.userId]);
+
+  useEffect(() => {
+    if (!requestedPendingId || !tenant?.tenantId || !canManage) return;
+    const controller = new AbortController();
+    setLoadingPending(true);
+    setPendingSelection(null);
+    setPendingOptionId("");
+    setPendingError(null);
+    void (async () => {
+      try {
+        const { response, payload } = await fetchInboxJson<{ item?: IntegrationPendingItem }>(deadline =>
+          authedFetch(`/api/integrations/pending/${encodeURIComponent(requestedPendingId)}`, {
+            signal: AbortSignal.any([controller.signal, deadline]), cache: "no-store",
+          }), 20_000);
+        if (controller.signal.aborted) return;
+        if ([403, 404, 410].includes(response.status)) {
+          setPendingError({ text: "Esta autorização expirou, já foi usada ou não pertence à sua conta. Confira a lista de canais antes de iniciar outra autorização.", retry: false });
+          return;
+        }
+        const item = payload?.item;
+        if (!response.ok) throw new Error("Pending selection unavailable");
+        if (!item || item.tenantId !== tenant.tenantId || item.pendingId !== requestedPendingId || !channelType(item.channelType)) {
+          setPendingError({ text: "Não foi possível identificar esta autorização na empresa atual.", retry: false });
+          return;
+        }
+        if (!Array.isArray(item.options) || item.options.length === 0) {
+          setPendingError({ text: "O provedor não retornou nenhuma conta para vincular.", retry: false });
+          return;
+        }
+        setPendingSelection(item);
+      } catch {
+        if (!controller.signal.aborted) setPendingError({ text: "Não foi possível buscar as contas agora. Você pode tentar de novo sem repetir a autorização.", retry: true });
+      } finally {
+        if (!controller.signal.aborted) setLoadingPending(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [canManage, pendingAttempt, requestedPendingId, tenant?.tenantId]);
 
   const selectedOperations = useMemo(() => ({
     chatCount: Number(selectedChannel?.chatCount || 0),
@@ -881,8 +907,8 @@ function TenantChannels() {
     }
   }
 
-  async function startManagedConnect(provider: "meta" | "google") {
-    if (!tenant?.tenantId || !canManage || operationBusy) return;
+  async function startManagedConnect(provider: ChannelAuthorizationProvider) {
+    if (!tenant?.tenantId || !canManage || operationBusy || requestedPendingId || providerOperation.current) return;
     const accountsOfType = channels.filter(account => account.type === selectedType);
     if (directoryError || accountsOfType.length > 1 || (!selectedChannel && accountsOfType.length > 0)) {
       setError("Confira as contas já cadastradas antes de autorizar este serviço.");
@@ -891,32 +917,34 @@ function TenantChannels() {
     if (selectedChannel && !window.confirm(
       `Vincular novamente ${selectedChannel.displayName || selectedDefinition.label}? Confira na autorização se a conta escolhida é a mesma.`
     )) return;
+    const openedFrom = window.location.href;
+    providerOperation.current = true;
     setConnecting(true);
     setError(null);
     setNotice(null);
 
     try {
       const endpoint = provider === "meta" ? "/api/integrations/meta/start" : "/api/integrations/google/start";
-      const redirectPath = "/cliente/painel/configuracoes/canais";
+      const redirectPath = COMPANY_CHANNELS_PATH;
       const payload =
         provider === "meta"
           ? { tenantId: tenant.tenantId, channelType: selectedDefinition.type, redirectPath }
           : { tenantId: tenant.tenantId, redirectPath };
-      const res = await authedFetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json()) as { error?: string; authUrl?: string };
-      if (!res.ok || !data.authUrl) {
-        setError(data.error || `Falha ao iniciar conexao ${provider}.`);
+      const { response, payload: data } = await fetchInboxJson<{ error?: string; authUrl?: string }>(signal =>
+        authedFetch(endpoint, { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }), 20_000);
+      if (window.location.href !== openedFrom) return;
+      if (!response.ok || typeof data?.authUrl !== "string" || !data.authUrl) {
+        setError(data?.error || "Não foi possível abrir o provedor. Tente novamente.");
         return;
       }
-      rememberInboxChannelProviderReturn(tenant.tenantId, tenant.userId, returnToConversation ? searchParams.get("returnChatId") : null);
-      window.location.href = data.authUrl;
+      const providerUrl = new URL(data.authUrl);
+      if (providerUrl.protocol !== "https:") throw new Error("Invalid authorization URL");
+      rememberChannelProviderReturn(tenant.tenantId, tenant.userId, provider, searchParams);
+      window.location.assign(providerUrl.href);
     } catch {
-      setError(`Falha ao iniciar conexao ${provider}.`);
+      if (window.location.href === openedFrom) setError("Não foi possível abrir o provedor. Confira a conexão e tente novamente.");
     } finally {
+      providerOperation.current = false;
       setConnecting(false);
     }
   }
@@ -1237,36 +1265,63 @@ function TenantChannels() {
       ? { ...current, imageState } : current);
   }
 
+  function dismissPendingSelection() {
+    const url = new URL(window.location.href);
+    if (url.pathname !== COMPANY_CHANNELS_PATH || url.searchParams.get("tenantId") !== tenant?.tenantId ||
+      url.searchParams.get("pendingId") !== requestedPendingId) return false;
+    url.searchParams.delete("pendingId");
+    window.history.replaceState(null, "", url);
+    setPendingSelection(null);
+    setPendingOptionId("");
+    setPendingError(null);
+    setLoadingPending(false);
+    return true;
+  }
+
   async function completePendingSelectionFlow() {
-    if (!pendingSelection?.pendingId || !pendingOptionId) return;
+    if (!canManage || !pendingSelection || pendingSelection.pendingId !== requestedPendingId ||
+      !pendingSelection.options.some(option => option.id === pendingOptionId) || providerOperation.current) return;
+    const { pendingId, channelType: type } = pendingSelection;
+    const openedFrom = window.location.href;
+    providerOperation.current = true;
     setCompletingPending(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await authedFetch(
-        `/api/integrations/pending/${encodeURIComponent(pendingSelection.pendingId)}/complete`,
-        {
+      const { response, payload } = await fetchInboxJson<{ ok?: boolean; channelId?: string; warning?: string }>(signal =>
+        authedFetch(`/api/integrations/pending/${encodeURIComponent(pendingId)}/complete`, {
           method: "POST",
+          signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ selectionId: pendingOptionId }),
-        }
-      );
-      const data = (await res.json()) as { error?: string; status?: string; warning?: string; channelId?: string };
-      if (!res.ok) {
-        setError(data.error || "Falha ao concluir selecao do ativo.");
+        }), 20_000);
+      if (window.location.href !== openedFrom) return;
+      if ([403, 404, 410].includes(response.status)) {
+        setPendingSelection(null);
+        setPendingError({ text: "Esta autorização expirou ou já foi usada. Confira a lista de canais antes de repetir.", retry: false });
         return;
       }
-      setPendingSelection(null);
-      setPendingOptionId("");
-      setNotice(
-        `Conexao concluida${data.status ? ` (${connectionStatusLabel(data.status)})` : ""}.` +
-          (data.warning ? ` Aviso: ${data.warning}` : "")
-      );
-      await refreshChannels();
-      if (data.channelId) showChannel(pendingSelection.channelType, data.channelId, true);
+      const channelId = commercialRecordId(payload?.channelId);
+      if (!response.ok || payload?.ok !== true || !channelId) throw new Error("Unconfirmed channel");
+      if (!dismissPendingSelection()) return;
+      setLoading(true);
+      showChannel(type, channelId, true);
+      const nextLocation = window.location.href;
+      const fresh = await refreshChannels();
+      if (window.location.href !== nextLocation) return;
+      if (fresh?.some(item => item.id === channelId && item.type === type)) {
+        setNotice(payload.warning || "Conta vinculada. Confira a situação do canal para saber o que já está disponível.");
+      } else {
+        setNotice("O vínculo foi salvo. Atualize a lista para conferir a situação da conta.");
+      }
     } catch {
-      setError("Falha ao concluir selecao do ativo.");
+      if (window.location.href === openedFrom) {
+        setPendingOptionId("");
+        setPendingSelection(null);
+        setPendingError({ text: "Não foi possível confirmar o vínculo. Consulte novamente a autorização ou confira a lista de canais antes de repetir.", retry: true });
+      }
     } finally {
+      providerOperation.current = false;
       setCompletingPending(false);
     }
   }
@@ -1445,13 +1500,50 @@ function TenantChannels() {
         </Link> : null}
         <h1>Canais da empresa</h1>
       </header>
-      {loadingPending ? <p className={styles.notice} role="status">Buscando as contas da autorização…</p> : null}
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
       {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
-      {requestedChannelId && !editorOpen && !loading && !directoryError ? (
+      {requestedPendingId && canManage ? (
+        <section className={styles.providerSelection} aria-labelledby="channel-provider-selection">
+          <h2 id="channel-provider-selection" tabIndex={-1}>Escolha a conta para vincular</h2>
+          {loadingPending || (!pendingError && pendingSelection?.pendingId !== requestedPendingId) ?
+            <p className={styles.providerDescription} role="status">Buscando as contas autorizadas…</p> : null}
+          {pendingError ? <p className={styles.error} role="alert">{pendingError.text}</p> : null}
+          {!pendingError && pendingSelection?.pendingId === requestedPendingId ? (
+            <fieldset className={styles.methods} disabled={completingPending}>
+              <legend>Contas de {CONNECTORS.find(connector => connector.type === pendingSelection.channelType)?.label || "atendimento"}</legend>
+              {pendingSelection.options.map(option => (
+                <label key={option.id}>
+                  <input type="radio" name="provider-account" value={option.id} checked={pendingOptionId === option.id}
+                    onChange={() => setPendingOptionId(option.id)} />
+                  <span><strong>{option.label}</strong><small>{option.description || option.id}</small></span>
+                </label>
+              ))}
+            </fieldset>
+          ) : null}
+          <div className={styles.actions}>
+            {pendingSelection?.pendingId === requestedPendingId && !pendingError ? <button type="button" className={styles.primary}
+              disabled={!pendingOptionId || completingPending} onClick={() => void completePendingSelectionFlow()}>
+              {completingPending ? "Vinculando…" : "Vincular conta selecionada"}
+            </button> : null}
+            {pendingError?.retry ? <button type="button" className={styles.primary} onClick={() => setPendingAttempt(attempt => attempt + 1)}>
+              Consultar autorização
+            </button> : null}
+            <button type="button" className={styles.secondary} disabled={completingPending} onClick={() => {
+              if (!dismissPendingSelection()) return;
+              if (pendingError) {
+                showChannel(null, "", true);
+                setLoading(true);
+                void refreshChannels();
+              }
+              window.requestAnimationFrame(() => (document.getElementById("channel-detail-title") || document.getElementById("channel-list-title"))?.focus());
+            }}>{pendingError ? "Conferir lista de canais" : "Cancelar seleção"}</button>
+          </div>
+        </section>
+      ) : null}
+      {!requestedPendingId && requestedChannelId && !editorOpen && !loading && !directoryError ? (
         <p className={styles.notice} role="status">O canal solicitado está indisponível. Escolha uma conta da empresa.</p>
       ) : null}
-      <div className={styles.workspace} data-editor={editorOpen || undefined}>
+      {!requestedPendingId ? <div className={styles.workspace} data-editor={editorOpen || undefined}>
         <ChannelDirectory accounts={channels} connectors={CONNECTORS} loading={loading} unavailable={directoryError}
           selectedId={requestedChannelId || ""} newType={newType || null} expanded={editorOpen} canManage={canManage} busy={operationBusy}
           onOpen={openChannel} onRetry={() => { setLoading(true); void refreshChannels(); }} />
@@ -1703,82 +1795,19 @@ function TenantChannels() {
                 summary={selectedPlaybook.summary}
                 links={selectedPlaybook.links}
               />
-              {pendingSelection && pendingSelection.channelType === selectedDefinition.type ? (
-                <div className="rounded-2xl border border-emerald-300/25 bg-emerald-500/10 p-3">
-                  <p className="text-[11px] uppercase tracking-[0.14em] text-emerald-100/80">Selecione o ativo</p>
-                  <p className="mt-2 text-xs text-emerald-100/85">
-                    Encontramos mais de uma conta elegivel. Escolha qual ativo deve ser vinculado a esta conta.
-                  </p>
-                  <div className="mt-3 space-y-2">
-                    {pendingSelection.options.map((option) => {
-                      const isSelectedOption = pendingOptionId === option.id;
-                      return (
-                        <button
-                          key={option.id}
-                          type="button"
-                          onClick={() => setPendingOptionId(option.id)}
-                          className={`w-full rounded-xl border px-3 py-2.5 text-left transition ${
-                            isSelectedOption
-                              ? "border-emerald-200/50 bg-emerald-500/20"
-                              : "border-emerald-200/20 bg-black/25 hover:bg-black/35"
-                          }`}
-                        >
-                          <p className="text-sm font-semibold text-white">{option.label}</p>
-                          {option.description ? (
-                            <p className="mt-1 text-xs text-emerald-100/80">{option.description}</p>
-                          ) : null}
-                          <p className="mt-1 text-[11px] text-emerald-100/60">ID: {option.id}</p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void completePendingSelectionFlow()}
-                      disabled={completingPending || !pendingOptionId}
-                      className="inline-flex items-center gap-2 rounded-xl border border-emerald-200/35 bg-emerald-500/25 px-3 py-2 text-xs font-semibold text-emerald-50 transition hover:bg-emerald-500/35 disabled:opacity-60"
-                    >
-                      {completingPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-                      Confirmar ativo
-                    </button>
-                    <button type="button" className={styles.secondary} disabled={completingPending}
-                      onClick={() => { setPendingSelection(null); setPendingOptionId(""); closeEditor(); }}>Cancelar seleção</button>
-                  </div>
-                </div>
-              ) : null}
-              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3">
-                <p className="text-[11px] uppercase tracking-[0.14em] text-white/45">Conexao gerenciada</p>
-                <p className="mt-2 text-xs text-white/62">
-                  A Cyprian cuida da conexao segura da plataforma. Quando conectar, campanhas, leads e conversoes passam a alimentar a operacao.
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {selectedDefinition.type === "google_ads" ? (
-                    <button
-                      type="button"
-                      onClick={() => void startManagedConnect("google")}
-                      disabled={operationBusy || !canManage}
-                      className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-[var(--cliente-accent)] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[var(--cliente-accent-strong)] disabled:opacity-60"
-                    >
-                      {connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
-                      {selectedChannel?.id ? "Reconectar Google" : "Conectar Google"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void startManagedConnect("meta")}
-                      disabled={operationBusy || !canManage}
-                      className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-[var(--cliente-accent)] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[var(--cliente-accent-strong)] disabled:opacity-60"
-                    >
-                      {connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
-                      {selectedChannel?.id ? "Reconectar Meta" : "Conectar Meta"}
-                    </button>
-                  )}
+              <div className={styles.session}>
+                <h3>Autorização da conta</h3>
+                <p>Entre em {authorizationName} e selecione a conta desta empresa. Na volta, a Cyprian mostra o que o canal já pode fazer.</p>
+                <div className={styles.actions}>
+                  <button type="button" onClick={() => void startManagedConnect(authorizationProvider)} disabled={operationBusy || !canManage} className={styles.primary}>
+                    {connecting ? <Loader2 size={16} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> : <Link2 size={16} aria-hidden="true" />}
+                    {connecting ? `Abrindo ${authorizationName}…` : `${selectedChannel?.id ? "Reconectar" : "Conectar"} ${authorizationName}`}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void testManagedChannelConnection()}
                     disabled={testingConnection || operationBusy || !selectedChannel?.id || !canManage}
-                    className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-3 py-2 text-xs text-white/72 transition hover:bg-white/[0.08] disabled:opacity-60"
+                    className={styles.secondary}
                   >
                     {testingConnection ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
                     Testar conexão
@@ -1924,8 +1953,8 @@ function TenantChannels() {
           )}
 
         </section> : null}
-      </div>
-      {canManage && (!editorOpen || isAdsConnector) ? <details className={styles.advanced}>
+      </div> : null}
+      {!requestedPendingId && canManage && (!editorOpen || isAdsConnector) ? <details className={styles.advanced}>
         <summary>Conversões e diagnóstico dos anúncios</summary>
         <section className="settings-channels-refined">
           <ConversionHealthPanel health={conversionHealth} loading={checkingConversions} onRefresh={() => void checkConversionHealth()} />

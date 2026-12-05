@@ -76,16 +76,6 @@ function inboxChannelProviderReturnKey(tenantId: string, userId: string) {
   return JSON.stringify(["cyprian-inbox-channel-return", tenantId, userId]);
 }
 
-export function rememberInboxChannelProviderReturn(tenantId: string, userId: string, chatId: string | null | undefined, storage?: ProviderReturnStorage) {
-  const key = inboxChannelProviderReturnKey(tenantId, userId);
-  try {
-    const currentStorage = storage ?? sessionStorage;
-    const id = commercialRecordId(chatId);
-    if (id) currentStorage.setItem(key, JSON.stringify({ chatId: id, expiresAt: Date.now() + 30 * 60_000 }));
-    else currentStorage.removeItem(key);
-  } catch { /* External authorization can proceed without browser storage. */ }
-}
-
 export function takeInboxChannelProviderReturn(tenantId: string, userId: string, storage?: ProviderReturnStorage) {
   const key = inboxChannelProviderReturnKey(tenantId, userId);
   try {

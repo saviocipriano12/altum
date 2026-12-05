@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   canManageInboxQrChannel, canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelReturnHref,
-  inboxChannelSettingsHref, inboxChannelStatus, rememberInboxChannelProviderReturn, resolveInboxChannelIdentity, takeInboxChannelProviderReturn, type InboxConnectChannel,
+  inboxChannelSettingsHref, inboxChannelStatus, resolveInboxChannelIdentity, takeInboxChannelProviderReturn, type InboxConnectChannel,
 } from "../lib/inbox-channel-setup.ts";
+import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn, restoreChannelProviderReturn } from "../lib/channel-provider-return.ts";
 
 const base: InboxConnectChannel = {
   id: "personal",
@@ -55,22 +56,62 @@ test("settings and the OAuth landing page return to the exact conversation in th
   assert.equal(inboxChannelReturnHref("company", params), null);
 });
 
-test("an external authorization restores its conversation once for the same tenant and user", () => {
+test("an older Inbox authorization still restores its conversation once for the same tenant and user", () => {
   const records = new Map<string, string>();
   const storage = {
     getItem: (key: string) => records.get(key) || null,
     setItem: (key: string, value: string) => { records.set(key, value); },
     removeItem: (key: string) => { records.delete(key); },
   };
-  rememberInboxChannelProviderReturn("company", "owner", "exact-conversation", storage);
+  const key = JSON.stringify(["cyprian-inbox-channel-return", "company", "owner"]);
+  records.set(key, JSON.stringify({ chatId: "exact-conversation", expiresAt: Date.now() + 60_000 }));
   assert.equal(takeInboxChannelProviderReturn("other-company", "owner", storage), null);
   assert.equal(takeInboxChannelProviderReturn("company", "peer", storage), null);
   assert.equal(takeInboxChannelProviderReturn("company", "owner", storage), "exact-conversation");
   assert.equal(takeInboxChannelProviderReturn("company", "owner", storage), null);
-  rememberInboxChannelProviderReturn("company", "owner", "expired", storage);
-  const key = [...records.keys()][0];
   records.set(key, JSON.stringify({ chatId: "old-chat", expiresAt: 1 }));
   assert.equal(takeInboxChannelProviderReturn("company", "owner", storage), null);
+});
+
+test("authorization restores only the same user's channel, provider and task within the active company", () => {
+  const records = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => records.get(key) || null,
+    setItem: (key: string, value: string) => { records.set(key, value); },
+    removeItem: (key: string) => { records.delete(key); },
+  };
+  const start = new URLSearchParams({
+    tenantId: "company", from: "implantacao", readinessItem: "channel_connected", channelId: "instagram-existing",
+    returnChatId: "chat1", code: "private-callback-code", next: "https://unrelated.invalid",
+  });
+  const callback = (query: string) => new URL(`${COMPANY_CHANNELS_PATH}?${query}`, "https://cyprian.invalid");
+  rememberChannelProviderReturn("company", "owner", "meta", start, storage);
+  const result = callback("tenantId=company&integration=meta&result=success");
+  assert.equal(restoreChannelProviderReturn(result, "company", "peer", "meta", storage), false);
+  assert.equal(restoreChannelProviderReturn(result, "company", "owner", "google", storage), false);
+  assert.equal(restoreChannelProviderReturn(callback("tenantId=other"), "company", "owner", "meta", storage), false);
+  assert.equal(restoreChannelProviderReturn(result, "company", "owner", "meta", storage), true);
+  assert.equal(result.searchParams.get("from"), "implantacao");
+  assert.equal(result.searchParams.get("channelId"), "instagram-existing");
+  assert.equal(result.searchParams.get("readinessItem"), "channel_connected");
+  assert.equal(result.searchParams.get("returnChatId"), "chat1");
+  assert.equal(result.searchParams.get("code"), null);
+  assert.equal(result.searchParams.get("next"), null);
+  assert.equal(restoreChannelProviderReturn(result, "company", "owner", "meta", storage), false);
+
+  rememberChannelProviderReturn("company", "owner", "meta", start, storage);
+  const deliberate = callback("tenantId=company&from=onboarding&connect=messenger");
+  assert.equal(restoreChannelProviderReturn(deliberate, "company", "owner", "meta", storage), true);
+  assert.equal(deliberate.searchParams.get("from"), "onboarding");
+  assert.equal(deliberate.searchParams.get("connect"), "messenger");
+  assert.equal(deliberate.searchParams.get("channelId"), null);
+  assert.equal(deliberate.searchParams.get("readinessItem"), null);
+
+  rememberChannelProviderReturn("company", "owner", "meta", start, storage);
+  const key = [...records.keys()][0];
+  records.set(key, JSON.stringify({ context: start.toString(), expiresAt: 1 }));
+  assert.equal(restoreChannelProviderReturn(result, "company", "owner", "meta", storage), false);
+  assert.equal(records.size, 0);
 });
 
 test("thread keeps the connection shown in its row while channel settings load", () => {

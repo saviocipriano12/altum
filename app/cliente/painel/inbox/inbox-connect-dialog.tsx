@@ -4,7 +4,8 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCircle2, Instagram, Loader2, MessageCircle, QrCode, X } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
-import { canManageInboxQrChannel, canPairInboxChannel, inboxChannelSettingsHref, isInboxChannelConnected, rememberInboxChannelProviderReturn, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
+import { canManageInboxQrChannel, canPairInboxChannel, inboxChannelSettingsHref, isInboxChannelConnected, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
+import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn } from "@/lib/channel-provider-return";
 import { whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
 import styles from "./conversations.module.css";
 
@@ -277,14 +278,16 @@ export function InboxConnectDialog({
     try {
       const response = await authedFetch("/api/integrations/meta/start", {
         method: "POST", signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tenantId, channelType, redirectPath: "/cliente/painel/configuracoes/canais" }),
+        body: JSON.stringify({ tenantId, channelType, redirectPath: COMPANY_CHANNELS_PATH }),
       });
       const payload = await response.json() as { authUrl?: string; error?: string };
       if (signal?.aborted) return;
       if (!response.ok || !payload.authUrl) throw new Error(payload.error || "Não foi possível iniciar a conexão com a Meta.");
       const url = new URL(payload.authUrl);
       if (url.protocol !== "https:") throw new Error("Endereço de autorização inválido.");
-      rememberInboxChannelProviderReturn(tenantId, userId, chatId);
+      const context = new URLSearchParams({ tenantId, connect: channelType });
+      if (chatId) context.set("returnChatId", chatId);
+      rememberChannelProviderReturn(tenantId, userId, "meta", context);
       window.location.assign(url.href);
     } catch (caught) {
       if (!signal?.aborted) {
