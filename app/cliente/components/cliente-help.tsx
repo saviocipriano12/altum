@@ -8,7 +8,9 @@ const supportMessage = "Olá, preciso de ajuda com a plataforma Cyprian.";
 const supportPhone = "+55 31 97254-5430";
 export const SUPPORT_EMAIL = "suporte.altum@gmail.com";
 
-export function ClienteHelp({ compact = false, label = "Ajuda", subject }: { compact?: boolean; label?: string; subject?: string }) {
+export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidance }: {
+  compact?: boolean; label?: string; subject?: string; guidance?: string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -55,6 +57,7 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject }: { com
         <div className={styles.body}>
           <section className={styles.contacts} aria-labelledby={`${titleId}-support`}>
             <h3 id={`${titleId}-support`}>Falar com suporte</h3>
+            {guidance ? <p>{guidance}</p> : null}
             <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" className={styles.whatsapp}>
               <MessageCircle size={18} aria-hidden="true" /> Abrir WhatsApp <ArrowUpRight size={15} aria-hidden="true" />
             </a>

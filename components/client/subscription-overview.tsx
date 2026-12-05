@@ -81,7 +81,7 @@ function PaymentRow({ payment, current }: { payment: SubscriptionPayment; curren
 export function SubscriptionOverview({
   planName, value, nextDueDate, accessEndsAt, trialEndsAt, trial, cancelled, providerAvailable, operationPending,
   fiscalStatus, billingType, cardLastFour, payments, paymentsAvailable, invoices, invoicesAvailable,
-  activity, onRefresh, refreshing, hasSubscription, onLoadMore, loadingMore, historyError,
+  activity, onRefresh, refreshing, hasSubscription, canManage, onLoadMore, loadingMore, historyError,
 }: {
   planName: string; value: number | null; nextDueDate: string | null; trialEndsAt: string | null;
   accessEndsAt: string | null; cancelled: boolean; trial: boolean;
@@ -89,7 +89,7 @@ export function SubscriptionOverview({
   cardLastFour?: string | null;
   payments: SubscriptionPayment[]; paymentsAvailable: boolean; onLoadMore?: () => void; loadingMore: boolean; historyError: string;
   invoices: SubscriptionInvoice[]; invoicesAvailable: boolean;
-  activity: SubscriptionActivity[]; onRefresh: () => void; refreshing: boolean; hasSubscription: boolean;
+  activity: SubscriptionActivity[]; onRefresh: () => void; refreshing: boolean; hasSubscription: boolean; canManage: boolean;
 }) {
   const method = paymentLabels[billingType ?? ""];
   const ordered = [...payments].sort((a, b) => {
@@ -120,13 +120,14 @@ export function SubscriptionOverview({
       </section>
       <section className={styles.panel} aria-labelledby="subscription-method-title">
         <h2 id="subscription-method-title">Forma de pagamento</h2>
-        <p className={styles.method}><CreditCard size={19} aria-hidden="true" /> {method || "A definir"}
+        <p className={styles.method}><CreditCard size={19} aria-hidden="true" /> {method || (hasSubscription ? "Método indisponível" : "A definir")}
           {billingType === "CREDIT_CARD" && cardLastFour && /^\d{4}$/.test(cardLastFour) ? ` · final ${cardLastFour}` : ""}</p>
         {hasSubscription && method ? <p className={styles.muted}>Provedor Asaas</p> : null}
-        {hasSubscription && !cancelled && billingType === "CREDIT_CARD" ? <>
-          <p className={styles.muted}>O suporte orienta a troca do cartão da assinatura atual.</p>
-          <ClienteHelp label="Ajuda para trocar cartão" subject="Troca de cartão da assinatura Cyprian" />
-        </> : null}
+        {hasSubscription && canManage && !cancelled && (billingType === "CREDIT_CARD" || !method) ? (
+          <ClienteHelp label={billingType === "CREDIT_CARD" ? "Ajuda para trocar cartão" : "Ajuda com a forma de pagamento"}
+            subject="Forma de pagamento da assinatura Cyprian"
+            guidance="Informe o nome da empresa para receber orientação. Nunca envie número do cartão, código de segurança ou senha por mensagem." />
+        ) : null}
         {hasSubscription && (billingType === "PIX" || billingType === "BOLETO") ? <a className={styles.textButton} href="#cobrancas-assinatura">
           Conferir cobranças
         </a> : null}

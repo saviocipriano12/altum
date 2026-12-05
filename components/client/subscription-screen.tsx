@@ -16,6 +16,7 @@ import {
 import { BILLING_TERMS_VERSION } from "@/lib/subscription-lifecycle";
 import { awaitingCheckoutConfirmation, canStartSubscriptionCheckout } from "@/lib/client-subscription-checkout";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
+import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
 import { SubscriptionOverview, billingDate, type SubscriptionPayment, type SubscriptionInvoice, type SubscriptionActivity } from "@/components/client/subscription-overview";
 import { auth } from "@/firebaseConfig";
 import type { PlatformPlan, PlatformPlanId } from "@/lib/platform-plans";
@@ -55,6 +56,7 @@ type BillingState = {
 type UsageKey = "users" | "whatsappChannels" | "contacts" | "messagesPerMonth" | "aiRunsPerMonth" | "automationsPerMonth" | "storageMb";
 type UsageState = Record<UsageKey, number> & { monthRef: string; measuredAt: string; messagesCapped: boolean };
 type LimitState = Record<UsageKey, number>;
+const CHECKOUT_CONFIRMATION_LIMIT = 3;
 
 const usageLabels: Array<{ key: UsageKey; label: string }> = [
   { key: "users", label: "Usuarios" },
@@ -122,6 +124,7 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
   const [activity, setActivity] = useState<SubscriptionActivity[]>([]);
   const [invoicesAvailable, setInvoicesAvailable] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [automaticChecks, setAutomaticChecks] = useState(0);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [payments, setPayments] = useState<SubscriptionPayment[]>([]);
   const [paymentsAvailable, setPaymentsAvailable] = useState(false);
@@ -138,6 +141,7 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
   const [cancelReason, setCancelReason] = useState("");
   const [checkoutPlanId, setCheckoutPlanId] = useState<string | null>(null);
   const billingRead = useRef<AbortController | null>(null);
+  const activeRefresh = useRef<symbol | null>(null);
   const checkoutWrite = useRef<AbortController | null>(null);
   const checkoutDialog = useRef<HTMLDialogElement>(null);
   const openingCheckout = useRef(false);
@@ -184,6 +188,9 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async user => {
       checkoutWrite.current?.abort();
+      activeRefresh.current = null;
+      setRefreshing(false);
+      setAutomaticChecks(0);
       setSignedIn(Boolean(user));
       setBilling(null);
       setError("");
@@ -209,7 +216,7 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
         if (active && auth.currentUser?.uid === user.uid) setLoading(false);
       }
     });
-    return () => { active = false; unsubscribe(); billingRead.current?.abort(); checkoutWrite.current?.abort(); };
+    return () => { active = false; activeRefresh.current = null; unsubscribe(); billingRead.current?.abort(); checkoutWrite.current?.abort(); };
   }, [loadBilling]);
 
   const activePlan = useMemo(
@@ -225,6 +232,12 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
   const checkoutPending = awaitingCheckoutConfirmation(billing, checkout);
   const canSubscribe = canStartSubscriptionCheckout(billing, checkout);
   const company = billing?.tenantId || tenantId;
+  const automaticConfirmation = Boolean(
+    signedIn && !loading && billing?.tenantId && checkoutPending &&
+    (billing.status === "pending" || billing.status === "trial") &&
+    billing.accessDenial?.code !== "tenant_billing_blocked" &&
+    automaticChecks < CHECKOUT_CONFIRMATION_LIMIT,
+  );
   const taskHref = billingTaskHref(next, company);
   const comesFromSettings = pathname === `${CLIENT_SETTINGS_INDEX}/faturamento`;
   const settingsHref = comesFromSettings
@@ -268,11 +281,39 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
       window.location.assign("/cliente/login");
     } catch { setError("Não foi possível sair. Tente novamente."); }
   }
-  async function refreshBilling() {
-    setRefreshing(true); setError("");
-    try { await loadBilling(company); } catch (caught) { setError(caught instanceof Error ? caught.message : "Falha ao atualizar assinatura."); }
-    finally { setRefreshing(false); }
+  async function refreshBilling(automatic = false) {
+    if (activeRefresh.current) return;
+    const refresh = Symbol();
+    activeRefresh.current = refresh;
+    setRefreshing(true);
+    if (!automatic) setError("");
+    try {
+      await loadBilling(company);
+    } catch (caught) {
+      if (!automatic && activeRefresh.current === refresh) {
+        setError(caught instanceof Error ? caught.message : "Não foi possível atualizar a assinatura.");
+      }
+    } finally {
+      if (activeRefresh.current === refresh) {
+        activeRefresh.current = null;
+        setRefreshing(false);
+      }
+    }
   }
+
+  useAdaptivePolling({
+    enabled: automaticConfirmation,
+    onTick: async () => {
+      if (activeRefresh.current || loadingMore || submitting) return;
+      setAutomaticChecks(count => count + 1);
+      await refreshBilling(true);
+    },
+    runOnMount: false,
+    refreshOnResume: true,
+    fastIntervalMs: 7_000,
+    slowIntervalMs: 18_000,
+    source: "subscription-confirmation",
+  });
 
   async function loadMorePayments() {
     const user = auth.currentUser;
@@ -427,12 +468,13 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
   const planName = activePlan?.name || billing?.planId || "Plano não informado";
   const statusInline = status?.tone === "success" && !checkoutPending;
   const canReturn = signedIn && (billing || suppliedTenantId) && !blocked;
+  const checkoutAccessReady = Boolean(checkout === "success" && canReturn && statusInline);
 
   return (
     <div className={styles.page} data-tour-key="subscription-content">
       {!suppliedTenantId || canReturn ? <div className={styles.toolbar}>
         <div className={styles.rowActions}>
-          {canReturn ? <Link href={backHref} onClick={forgetBillingReturn} className={styles.textButton}>
+          {canReturn && !checkoutAccessReady ? <Link href={backHref} onClick={forgetBillingReturn} className={styles.textButton}>
             <ArrowLeft size={16} aria-hidden="true" /> {backLabel}
           </Link> : null}
           {signedIn && !suppliedTenantId ? <button type="button" onClick={() => void leaveAccount()} className={styles.textButton}>Sair da conta</button> : null}
@@ -474,9 +516,18 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
       </section> : null}
       {checkoutPending && signedIn ? <section className={styles.status} data-tone="warning" aria-label="Confirmação de pagamento">
         <h2>Aguardando confirmação do pagamento</h2>
-        <p>Consulte o andamento antes de fazer outro pagamento.</p>
+        <p>{automaticConfirmation || refreshing ? "A Cyprian vai conferir o andamento por alguns instantes."
+          : "Você pode consultar o andamento novamente aqui."}</p>
         <div className={styles.rowActions}>
           <button type="button" className={styles.primary} onClick={() => void refreshBilling()} disabled={refreshing}>{refreshing ? "Conferindo…" : "Conferir pagamento"}</button>
+        </div>
+      </section> : null}
+      {checkoutAccessReady ? <section className={styles.status} data-tone="success">
+        <h2 role="status">Seu acesso está liberado</h2>
+        <div className={styles.rowActions}>
+          <Link href={backHref} onClick={forgetBillingReturn} className={styles.primary}>
+            <ArrowLeft size={16} aria-hidden="true" /> {backLabel}
+          </Link>
         </div>
       </section> : null}
       {(checkout === "cancelled" || checkout === "expired") && !checkoutClosed && !hasSubscription && signedIn ?
@@ -496,7 +547,7 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
           payments={payments} paymentsAvailable={paymentsAvailable} historyError={historyError} loadingMore={loadingMore}
           onLoadMore={nextPaymentOffset !== null ? () => void loadMorePayments() : undefined}
           invoices={invoices} invoicesAvailable={invoicesAvailable} activity={activity}
-          onRefresh={() => void refreshBilling()} refreshing={refreshing} hasSubscription={hasSubscription} /> : null}
+          onRefresh={() => void refreshBilling()} refreshing={refreshing} hasSubscription={hasSubscription} canManage={billing.canManage} /> : null}
         {hasSubscription ? <div className="mt-3"><button type="button" onClick={() => void downloadBilling()} disabled={Boolean(submitting)} className={styles.textButton}>Exportar dados da assinatura</button></div> : null}
         {billing && plans.length && !checkoutPending && (billing.status !== "pending" || checkoutClosed) ? <details className={styles.details} open={canSubscribe}>
           <summary>{hasSubscription && !canSubscribe ? "Comparar planos" : "Escolher seu plano"}</summary>
