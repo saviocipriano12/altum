@@ -12,6 +12,9 @@
   background: var(--cliente-bg, #f4f6f9);
   color: var(--cliente-text, #0f172a);
 }
+.client-portal .client-drawer-root {
+  margin-block: 0;
+}
 .client-install-prompt {
   background: #ffffff;
   color: #0f172a;
