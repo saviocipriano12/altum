@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, CalendarDays, Check, ChevronDown, ChevronRight, Clock3, MessageSquare, Plus, RefreshCw, Users } from "lucide-react";
+import { ArrowRight, CalendarDays, Check, ChevronDown, ChevronRight, CircleAlert, Clock3, MessageSquare, Plus, RefreshCw, Users } from "lucide-react";
 import { StateBadge, type BadgeTone, type StatStripItem } from "./components/ui";
 import styles from "./home.module.css";
 
@@ -37,7 +37,7 @@ type Props = {
   createActivityHref?: string;
   priorities: HomePriority[];
   prioritiesPending: boolean;
-  prioritiesUnavailable: boolean;
+  prioritiesAvailability: "available" | "partial" | "unavailable";
   agendaPending: boolean;
   meetings: UpcomingMeeting[];
   scheduledToday: number;
@@ -91,10 +91,15 @@ function PriorityFocus({ item }: { item: HomePriority }) {
 
 export default function HomeToday({
   workspaceName, canViewTeam, metricsScope, today, lastUpdated, refreshing, unavailableSections, onRefresh,
-  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, prioritiesPending, prioritiesUnavailable, agendaPending, meetings, scheduledToday, metrics, setup,
+  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, prioritiesPending, prioritiesAvailability, agendaPending, meetings, scheduledToday, metrics, setup,
 }: Props) {
   const [firstPriority, ...otherPriorities] = priorities;
   const partialUpdate = prioritiesPending || agendaPending || unavailableSections.length > 0;
+  const prioritiesMessage = {
+    available: "Nenhuma prioridade urgente agora.",
+    partial: "Sem prioridades nos dados disponíveis.",
+    unavailable: "Não foi possível consultar as prioridades.",
+  }[prioritiesAvailability];
 
   return (
     <>
@@ -123,9 +128,19 @@ export default function HomeToday({
       </Link>}
 
       {unavailableSections.length > 0 && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-warning-soft)] px-4 py-2 text-sm text-[var(--cliente-text)]">
-          <p>Atualização indisponível em {unavailableSections.join(", ")}.</p>
-          <button type="button" onClick={onRefresh} disabled={refreshing} className="min-h-11 px-1 font-semibold underline">Tentar novamente</button>
+        <div className="flex flex-wrap items-start justify-between gap-x-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-warning-soft)] px-4 py-2 text-sm text-[var(--cliente-text)]">
+          <div className="min-w-0 flex-1 self-center py-1">
+            <p role="status">{unavailableSections.length === 1 ? `Atualização indisponível em ${unavailableSections[0]}.` : "Alguns dados não puderam ser atualizados."}</p>
+            {unavailableSections.length > 1 && (
+              <details className="mt-1 text-xs text-[var(--cliente-text-muted)]">
+                <summary className="flex min-h-8 cursor-pointer items-center gap-1 font-medium">
+                  <ChevronDown size={14} aria-hidden="true" /> Ver dados indisponíveis
+                </summary>
+                <p className="pb-1">{unavailableSections.join(", ")}.</p>
+              </details>
+            )}
+          </div>
+          <button type="button" onClick={onRefresh} disabled={refreshing} className="min-h-11 shrink-0 px-1 font-semibold underline">Tentar novamente</button>
         </div>
       )}
 
@@ -157,10 +172,10 @@ export default function HomeToday({
             </div>
           ) : !prioritiesPending ? (
             <div className="flex gap-3 px-4 pb-5 pt-2">
-              <span className={styles.emptyIcon}><Check size={17} aria-hidden="true" /></span>
-              <p className="self-center text-sm text-[var(--cliente-text-muted)]">
-                {prioritiesUnavailable ? "Sem prioridades nos dados disponíveis." : "Nenhuma prioridade urgente agora."}
-              </p>
+              {prioritiesAvailability === "available"
+                ? <span className={styles.emptyIcon}><Check size={17} aria-hidden="true" /></span>
+                : <span className={styles.actionIcon}><CircleAlert size={17} aria-hidden="true" /></span>}
+              <p className="self-center text-sm text-[var(--cliente-text-muted)]">{prioritiesMessage}</p>
             </div>
           ) : null}
           {!firstPriority && (inboxHref || clientsHref) && (

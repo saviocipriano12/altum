@@ -28,6 +28,7 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { commercialValueCoverage } from "@/lib/crm-commercial-record";
 import HomeToday, { type HomeMetric, type HomePriority } from "./home-today";
+import { ConversationChannelBadge } from "./inbox/conversation-channel-badge";
 import styles from "./home.module.css";
 
 type LeadItem = {
@@ -58,10 +59,7 @@ type ChatItem = {
   status?: string;
   updatedAt?: unknown;
   lastMessageAt?: unknown;
-  aiState?: {
-    aiEnabled?: boolean;
-    pausedUntil?: unknown;
-  } | null;
+  lastMessageTime?: unknown;
 };
 
 type FollowUpItem = {
@@ -376,7 +374,7 @@ function CommercialOverview() {
     }
 
     const primary: Promise<void>[] = [];
-    if (showInbox) primary.push(loadSection<{ items?: ChatItem[] }>("Conversas", "chats", payload => setChats(payload.items || [])));
+    if (showInbox) primary.push(loadSection<{ items?: ChatItem[] }>("Conversas", "chats?view=compact&limit=100", payload => setChats(payload.items || [])));
     if (showCrm) {
       primary.push(loadSection<FollowUpsResponse>("Retornos", "follow-ups?view=agenda", setFollowUps));
       primary.push(loadSection<{ items?: AppointmentItem[] }>("Agenda", "appointments", payload => setAppointments(payload.items || [])));
@@ -488,8 +486,8 @@ function CommercialOverview() {
         .slice()
         .sort(
           (a, b) =>
-            num(toDate(b.updatedAt || b.lastMessageAt)?.getTime()) -
-            num(toDate(a.updatedAt || a.lastMessageAt)?.getTime())
+            num(toDate(b.lastMessageTime || b.lastMessageAt || b.updatedAt)?.getTime()) -
+            num(toDate(a.lastMessageTime || a.lastMessageAt || a.updatedAt)?.getTime())
         )
         .slice(0, 6),
     [chats]
@@ -741,6 +739,7 @@ function CommercialOverview() {
   ];
   const prioritiesPending = prioritySources.some(sectionPending);
   const prioritiesUnavailable = prioritySources.some(section => unavailableSections.includes(section));
+  const prioritiesAvailable = prioritySources.some(section => loadedSections.includes(section) && !unavailableSections.includes(section));
   const agendaPending = showCrm && sectionPending("Agenda");
   const activityPending = (showInbox && sectionPending("Conversas")) ||
     (showCrm && ["Clientes", "Agenda", "Retornos"].some(sectionPending));
@@ -803,7 +802,7 @@ function CommercialOverview() {
         createActivityHref={showCrm && canEditLeads ? commercialHref("agenda", { tenantId, create: "appointment" }) : undefined}
         priorities={visiblePriorities}
         prioritiesPending={prioritiesPending}
-        prioritiesUnavailable={prioritiesUnavailable}
+        prioritiesAvailability={prioritiesUnavailable ? (prioritiesAvailable ? "partial" : "unavailable") : "available"}
         agendaPending={agendaPending}
         meetings={meetings}
         scheduledToday={scheduledToday}
@@ -849,37 +848,24 @@ function CommercialOverview() {
             {activeWorkTab === "conversas" ? (
               recentChats.length ? (
                 <div className="divide-y divide-[var(--cliente-border-subtle)]">
-                  {recentChats.map((chat) => {
-                    const aiActive = chat.aiState?.aiEnabled !== false;
-                    return (
-                      <Link
-                        key={chat.id}
-                        href={`/cliente/painel/inbox?chatId=${encodeURIComponent(chat.id)}`}
-                        className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <ClientContactAvatar name={chatName(chat)} size="sm" />
-                          <div className="min-w-0">
-                            <p className="truncate text-[13px] font-medium text-[var(--cliente-text)]">
-                              {chatName(chat)}
-                            </p>
-                            <p className="truncate text-[11.5px] text-[var(--cliente-text-soft)]">
-                              {chat.channel || "WhatsApp"}
-                            </p>
-                          </div>
+                  {recentChats.map((chat) => (
+                    <Link
+                      key={chat.id}
+                      href={visit(`/cliente/painel/inbox?chatId=${encodeURIComponent(chat.id)}`)}
+                      className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--cliente-surface-hover)]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ClientContactAvatar name={chatName(chat)} size="sm" />
+                        <div className="min-w-0">
+                          <p className="truncate text-[13px] font-medium text-[var(--cliente-text)]">{chatName(chat)}</p>
+                          {chat.channel && <ConversationChannelBadge channel={chat.channel} />}
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <StateBadge
-                            label={aiActive ? "IA ativa" : "Humano"}
-                            tone={aiActive ? "ai" : "neutral"}
-                          />
-                          <span className="w-8 text-right text-[11.5px] text-[var(--cliente-text-soft)] tabular-nums">
-                            {relativeTime(chat.updatedAt || chat.lastMessageAt)}
-                          </span>
-                        </div>
-                      </Link>
-                    );
-                  })}
+                      </div>
+                      <span className="shrink-0 text-right text-[11.5px] text-[var(--cliente-text-soft)] tabular-nums">
+                        {relativeTime(chat.lastMessageTime || chat.lastMessageAt || chat.updatedAt)}
+                      </span>
+                    </Link>
+                  ))}
                 </div>
               ) : (
                 <EmptyListRow label="Nenhuma conversa recente registrada." />
