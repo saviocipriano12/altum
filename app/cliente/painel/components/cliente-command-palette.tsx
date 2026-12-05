@@ -34,6 +34,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { canOpenClientSettings, CLIENT_SETTINGS_INDEX, clientSettingsHref } from "@/lib/client-settings-index";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
+import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 
 type NavItem = {
   key: string;
@@ -41,6 +42,7 @@ type NavItem = {
   href: string;
   icon: React.ReactNode;
   capability?: string;
+  anyCapability?: readonly string[];
   module?: TenantModuleId;
 };
 
@@ -90,9 +92,9 @@ const NAV_ITEMS: NavItem[] = [
   {
     key: "perguntar_altum",
     label: "Perguntar à Cyprian",
-    href: "/cliente/painel/perguntar-altum",
+    href: BUSINESS_ASK_PATH,
     icon: <Sparkles className="h-4 w-4" />,
-    capability: "manage_ai",
+    anyCapability: BUSINESS_ASK_CAPABILITIES,
     module: "ai",
   },
   { key: "assistente", label: "Assistente Cyprian · Controle", href: "/cliente/painel/ia", icon: <Bot className="h-4 w-4" />, capability: "manage_ai", module: "ai" },
@@ -147,6 +149,7 @@ export function ClienteCommandPalette() {
           (item.key !== "configuracoes" || canOpenClientSettings(hasCapability)) &&
           (item.key !== "faturamento" || canManageBilling) &&
           (!item.capability || hasCapability(item.capability)) &&
+          (!item.anyCapability || item.anyCapability.some(hasCapability)) &&
           (!item.module || hasModule(item.module))
       ),
     [canManageBilling, hasCapability, hasModule]

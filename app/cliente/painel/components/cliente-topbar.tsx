@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { Search, Sparkles } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 import {
   isRouteMatch,
   resolveActiveFamily,
@@ -29,11 +30,12 @@ export function ClienteTopbar() {
   const subTabs = (activeFamily.subTabs ?? []).filter(
     (tab) =>
       (!tab.capability || hasCapability(tab.capability)) &&
+      (!tab.anyCapability || tab.anyCapability.some(hasCapability)) &&
       (!tab.module || hasModule(tab.module))
   );
 
   const isInbox = pathname.startsWith("/cliente/painel/inbox");
-  const canAskAltum = hasModule("ai") && hasCapability("manage_ai");
+  const canAskCyprian = hasModule("ai") && BUSINESS_ASK_CAPABILITIES.some(hasCapability);
 
   return (
     <header className="client-glass client-topbar fixed left-0 right-0 top-0 z-40 h-12 border-b border-[var(--cliente-border)] bg-[var(--cliente-topbar)] lg:left-[var(--cliente-sidebar-width)]">
@@ -102,9 +104,9 @@ export function ClienteTopbar() {
             </>
           ) : null}
 
-          {canAskAltum && !pathname.startsWith("/cliente/painel/perguntar-altum") ? (
+          {canAskCyprian && !pathname.startsWith(BUSINESS_ASK_PATH) ? (
             <Link
-              href="/cliente/painel/perguntar-altum"
+              href={BUSINESS_ASK_PATH}
               className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-[12px] font-medium text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
               title="Perguntar à Cyprian"
             >

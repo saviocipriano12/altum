@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Bot,
@@ -24,6 +24,8 @@ import {
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   ClientActionButton,
   PageHeader,
@@ -209,6 +211,11 @@ function formatDecisionPt(decision?: string) {
 }
 
 export default function ClienteIaPage() {
+  const { tenant } = useClienteTenant();
+  return <AssistantWorkspace key={JSON.stringify([tenant?.tenantId, tenant?.userId, tenant?.tenantRole])} />;
+}
+
+function AssistantWorkspace() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const canManage = hasCapability("manage_ai");
   const canEditLeads = hasCapability("edit_leads");
@@ -216,6 +223,13 @@ export default function ClienteIaPage() {
   const isCommerceTenant = hasModule("commerce");
 
   const [loading, setLoading] = useState(true);
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [hasKnowledge, setHasKnowledge] = useState(false);
+  const [hasLogs, setHasLogs] = useState(false);
+  const [indicatorsLoading, setIndicatorsLoading] = useState(true);
+  const loadRequest = useRef<AbortController | null>(null);
+  const configurationWriting = useRef(false);
+  const workspaceActive = useRef(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [togglingActive, setTogglingActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -248,30 +262,41 @@ export default function ClienteIaPage() {
   const [runningVoice, setRunningVoice] = useState(false);
 
   const loadData = useCallback(async () => {
-    if (!tenant?.tenantId) return;
+    if (!tenant?.tenantId || !canManage) return;
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
+    const base = `/api/tenant/${encodeURIComponent(tenant.tenantId)}`;
+    const get = <T,>(path: string) => fetchInboxJson<T>(signal => authedFetch(base + path, {
+      signal: AbortSignal.any([signal, controller.signal]), cache: "no-store",
+    }), 18_000);
+    setIndicatorsLoading(true);
+    void Promise.allSettled([
+      get<{ items?: KbDoc[] }>("/kb-docs"),
+      get<{ items?: AiLog[] }>("/ai-logs"),
+      get<{ settings?: { businessProfileId?: BusinessProfileId } }>("/settings"),
+    ]).then(([kbRead, logsRead, workspaceRead]) => {
+      if (controller.signal.aborted) return;
+      if (workspaceRead.status === "fulfilled" && workspaceRead.value.response.ok) {
+        setBusinessProfileId(workspaceRead.value.payload?.settings?.businessProfileId || "generic");
+      }
+      const kb = kbRead.status === "fulfilled" && kbRead.value.response.ok ? kbRead.value.payload?.items : undefined;
+      const logs = logsRead.status === "fulfilled" && logsRead.value.response.ok ? logsRead.value.payload?.items : undefined;
+      setHasKnowledge(Array.isArray(kb));
+      setHasLogs(Array.isArray(logs));
+      setKbDocs(Array.isArray(kb) ? kb : []);
+      setLogs(Array.isArray(logs) ? logs : []);
+      setIndicatorsLoading(false);
+    });
     try {
       setLoading(true);
       setError(null);
-      const [settingsRes, kbRes, logsRes, tenantSettingsRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings/ai`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/kb-docs`),
-        canManage
-          ? authedFetch(`/api/tenant/${tenant.tenantId}/ai-logs`)
-          : Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 })),
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
-      ]);
-
-      const settingsPayload = (await settingsRes.json()) as { ai?: AiSettings; error?: string;
-        commercialExecution?: { status: "active" | "suspended" } | null };
-      const kbPayload = (await kbRes.json().catch(() => ({}))) as { items?: KbDoc[] };
-      const logsPayload = (await logsRes.json().catch(() => ({}))) as { items?: AiLog[] };
-      const tenantSettingsPayload = (await tenantSettingsRes.json().catch(() => ({}))) as {
-        settings?: { businessProfileId?: BusinessProfileId | string };
-      };
-
-      setBusinessProfileId((tenantSettingsPayload.settings?.businessProfileId as BusinessProfileId) || "generic");
-
-      if (settingsRes.ok) {
+      const { response, payload: settingsPayload } = await get<{
+        ai?: AiSettings; tenantId?: string; error?: string; commercialExecution?: { status: "active" | "suspended" } | null;
+      }>("/settings/ai");
+      if (controller.signal.aborted) return;
+      if (response.ok && settingsPayload?.ai
+        && (!settingsPayload.tenantId || settingsPayload.tenantId === tenant.tenantId)) {
         setOperatingPlanStatus(settingsPayload.commercialExecution
           ? { tenantId: tenant.tenantId, status: settingsPayload.commercialExecution.status } : null);
         const raw = { ...EMPTY_SETTINGS, ...(settingsPayload.ai || {}) };
@@ -285,21 +310,28 @@ export default function ClienteIaPage() {
         setEscalationTopicsText((nextSettings.escalationTopics || []).join("\n"));
         setHandoffNotifyPhonesText((nextSettings.handoffNotifyPhones || []).join("\n"));
         setTestChatIdsText((nextSettings.testChatIds || []).join("\n"));
+        setSettingsReady(true);
       } else {
-        setError(settingsPayload.error || "Falha ao carregar configurações do assistente.");
+        setSettingsReady(false);
+        setError(settingsPayload?.error || "Falha ao carregar configurações do assistente.");
       }
-
-      if (kbRes.ok) setKbDocs(kbPayload.items || []);
-      if (logsRes.ok) setLogs(logsPayload.items || []);
     } catch {
-      setError("Falha ao carregar Assistente Cyprian.");
+      if (!controller.signal.aborted) {
+        setSettingsReady(false);
+        setError("Falha ao carregar Assistente Cyprian.");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [canManage, tenant?.tenantId]);
 
   useEffect(() => {
+    workspaceActive.current = true;
     void loadData();
+    return () => {
+      workspaceActive.current = false;
+      loadRequest.current?.abort();
+    };
   }, [loadData]);
 
   useEffect(
@@ -319,8 +351,8 @@ export default function ClienteIaPage() {
 
   const operatingStatus = operatingPlanStatus?.tenantId === tenant?.tenantId ? operatingPlanStatus?.status : undefined;
 
-  function buildSavePayload(override?: Partial<AiSettings>) {
-    const merged = { ...settings, ...(override || {}) };
+  function buildSavePayload() {
+    const merged = settings;
     const { enabled, responsePaused, testOnly, ...assistantSettings } = merged;
     return {
       ...assistantSettings,
@@ -352,7 +384,8 @@ export default function ClienteIaPage() {
 
   async function handleSaveSettings(event?: FormEvent) {
     event?.preventDefault();
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || !settingsReady || configurationWriting.current) return;
+    configurationWriting.current = true;
     setSavingSettings(true);
     setError(null);
     setSuccess(null);
@@ -363,6 +396,7 @@ export default function ClienteIaPage() {
         body: JSON.stringify(buildSavePayload()),
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!workspaceActive.current) return;
       if (!res.ok) {
         setError(payload.error || "Não foi possível salvar as configurações.");
         return;
@@ -372,12 +406,14 @@ export default function ClienteIaPage() {
     } catch {
       setError("Não foi possível salvar as configurações.");
     } finally {
+      configurationWriting.current = false;
       setSavingSettings(false);
     }
   }
 
   async function toggleAssistantLive() {
-    if (!tenant?.tenantId || !canManage || operatingStatus || togglingActive) return;
+    if (!tenant?.tenantId || !canManage || !settingsReady || operatingStatus || configurationWriting.current) return;
+    configurationWriting.current = true;
     setTogglingActive(true);
     setError(null);
     setSuccess(null);
@@ -389,19 +425,21 @@ export default function ClienteIaPage() {
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/settings/ai`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildSavePayload(override)),
+        body: JSON.stringify(override),
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!workspaceActive.current) return;
       if (!res.ok) throw new Error(payload.error || "Falha ao alterar status.");
       setSettings((prev) => ({ ...prev, ...override }));
       setSuccess(
         nextLive
-          ? "Assistente ativado — respondendo novos atendimentos."
+          ? settings.testOnly ? "Respostas ativadas no modo de teste." : "Respostas automáticas ativadas."
           : "Respostas automáticas pausadas."
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Falha ao alterar status.");
     } finally {
+      configurationWriting.current = false;
       setTogglingActive(false);
     }
   }
@@ -650,22 +688,44 @@ export default function ClienteIaPage() {
         "Prefiro falar direto com um consultor humano",
       ];
 
+  if (!canManage) {
+    return <div className="client-daily-page space-y-3">
+      <PageHeader title="Assistente Cyprian" />
+      <PanelCard className="p-4">
+        <p className="text-sm">Você precisa de permissão para alterar o atendimento automático.</p>
+        <Link href={BUSINESS_ASK_PATH} className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold underline">Perguntar à Cyprian</Link>
+      </PanelCard>
+    </div>;
+  }
+
   if (loading) {
     return (
-      <div className="flex min-h-[45vh] items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-[var(--cliente-primary)]" />
+      <div role="status" className="flex min-h-[35vh] items-center justify-center gap-2 text-sm">
+        <Loader2 className="h-5 w-5 animate-spin text-[var(--cliente-ai)]" aria-hidden="true" /> Carregando o Assistente…
       </div>
     );
+  }
+
+  if (!settingsReady) {
+    return <div className="client-daily-page space-y-3">
+      <PageHeader title="Assistente Cyprian" />
+      <PanelCard className="p-4">
+        <p role="alert" className="text-sm">{error || "As configurações do Assistente estão indisponíveis."}</p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <ClientActionButton type="button" onClick={() => void loadData()}>Tentar novamente</ClientActionButton>
+          <Link href={BUSINESS_ASK_PATH} className="inline-flex min-h-11 items-center text-sm font-semibold underline">Perguntar à Cyprian</Link>
+        </div>
+      </PanelCard>
+    </div>;
   }
 
   const activeAssistant = operatingStatus ? operatingStatus === "active" : settings.enabled && !settings.responsePaused;
 
   return (
-    <div className="space-y-4">
+    <div className="client-daily-page space-y-4">
       <PageHeader
-        eyebrow="Assistente Cyprian"
-        title={settings.agentName?.trim() ? `Assistente ${settings.agentName}` : "Configuração do Assistente"}
-        subtitle="Defina em linguagem simples como sua IA atende, qualifica e vende — e teste ao vivo antes de colocar nos clientes."
+        title="Assistente Cyprian"
+        subtitle={settings.agentName?.trim() ? `Atendimento automático de ${settings.agentName}` : "Configure e teste o atendimento automático."}
         badge={
           <StateBadge
             label={
@@ -680,6 +740,7 @@ export default function ClienteIaPage() {
         }
         actions={
           <>
+            <a href="#simulador-whatsapp" className="inline-flex min-h-11 items-center rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-semibold sm:min-h-9">Testar atendimento</a>
             {canManage ? (
               <Link href="/cliente/painel/ia/plano" className="inline-flex min-h-10 items-center rounded-xl border border-[var(--cliente-border)] px-3 py-2 text-sm font-semibold">
                 Plano de atendimento
@@ -689,7 +750,7 @@ export default function ClienteIaPage() {
               <ClientActionButton
                 type="button"
                 variant="secondary"
-                disabled={togglingActive}
+                disabled={togglingActive || savingSettings}
                 onClick={() => void toggleAssistantLive()}
               >
                 {togglingActive ? (
@@ -707,7 +768,7 @@ export default function ClienteIaPage() {
               <ClientActionButton
                 type="button"
                 variant="primary"
-                disabled={savingSettings}
+                disabled={savingSettings || togglingActive}
                 onClick={() => void handleSaveSettings()}
               >
                 {savingSettings ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
@@ -718,7 +779,9 @@ export default function ClienteIaPage() {
         }
       />
 
-      <StatStrip
+      <details className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5">
+        <summary className="cursor-pointer py-1 text-sm font-semibold">Indicadores do Assistente</summary>
+        <div className="mt-2"><StatStrip
         items={[
           {
             label: "Papel atual",
@@ -727,34 +790,39 @@ export default function ClienteIaPage() {
           },
           {
             label: "Respostas recentes",
-            value: String(respondedCount),
+            value: hasLogs ? String(respondedCount) : "—",
             tone: "success",
           },
           {
-            label: "Passadas p/ humano",
-            value: String(handoffCount),
+            label: "Encaminhadas à equipe",
+            value: hasLogs ? String(handoffCount) : "—",
             tone: handoffCount > 0 ? "warning" : "neutral",
           },
           {
             label: "Base & catálogo",
-            value: `${kbDocs.length} itens`,
-            subvalue: catalogDocsCount ? `${catalogDocsCount} ofertas` : "ensinar base",
+            value: hasKnowledge ? `${kbDocs.length} itens` : "—",
+            subvalue: hasKnowledge ? catalogDocsCount ? `${catalogDocsCount} ofertas` : "Adicionar conhecimento" : undefined,
             tone: kbDocs.length > 0 ? "info" : "warning",
           },
         ]}
-      />
+        /></div>
+      </details>
 
       {error ? (
-        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+        <div role="alert" className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
           {error}
         </div>
       ) : null}
 
       {success ? (
-        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-success)_28%,var(--cliente-border))] bg-[var(--cliente-success-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+        <div role="status" className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-success)_28%,var(--cliente-border))] bg-[var(--cliente-success-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
           {success}
         </div>
       ) : null}
+
+      {!indicatorsLoading && (!hasKnowledge || !hasLogs) ? <p role="status" className="text-sm text-[var(--cliente-card-text-muted)]">
+        {!hasKnowledge && !hasLogs ? "A base de conhecimento e a atividade recente estão indisponíveis." : !hasKnowledge ? "A base de conhecimento está indisponível." : "A atividade recente está indisponível."}
+      </p> : null}
 
       {tenant?.tenantId ? (
         <CommercialAgentActionQueue
@@ -777,7 +845,7 @@ export default function ClienteIaPage() {
               <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Perguntas frequentes, prazos e políticas</p>
             </div>
           </div>
-          <StateBadge label={String(kbDocs.length)} tone="neutral" />
+          <StateBadge label={hasKnowledge ? String(kbDocs.length) : "—"} tone="neutral" />
         </Link>
 
         <Link
@@ -791,7 +859,7 @@ export default function ClienteIaPage() {
               <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Preços e links que a IA recomenda</p>
             </div>
           </div>
-          <StateBadge label={String(catalogDocsCount)} tone="info" />
+          <StateBadge label={hasKnowledge ? String(catalogDocsCount) : "—"} tone="neutral" />
         </Link>
 
         <Link
@@ -805,7 +873,7 @@ export default function ClienteIaPage() {
               <p className="text-[11px] text-[var(--cliente-card-text-soft)]">Conversas escaladas para a equipe</p>
             </div>
           </div>
-          <StateBadge label={String(handoffCount)} tone={handoffCount > 0 ? "warning" : "neutral"} />
+          <StateBadge label={hasLogs ? String(handoffCount) : "—"} tone={handoffCount > 0 ? "warning" : "neutral"} />
         </Link>
       </div>
 
@@ -856,10 +924,11 @@ export default function ClienteIaPage() {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
+                <label htmlFor="assistant-agent-name" className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
                   Nome do assistente
                 </label>
                 <input
+                  id="assistant-agent-name"
                   value={settings.agentName || ""}
                   disabled={!canManage}
                   onChange={(e) => setSettings((p) => ({ ...p, agentName: e.target.value }))}
@@ -869,10 +938,11 @@ export default function ClienteIaPage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
+                <label htmlFor="assistant-role" className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
                   Função principal
                 </label>
                 <select
+                  id="assistant-role"
                   value={settings.assistantRole || "sales"}
                   disabled={!canManage}
                   onChange={(e) =>
@@ -890,21 +960,22 @@ export default function ClienteIaPage() {
             </div>
 
             <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
+              <p id="assistant-answer-style" className="mb-1.5 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
                 Estilo das respostas no WhatsApp
-              </label>
-              <div className="grid gap-2 sm:grid-cols-2">
+              </p>
+              <div role="group" aria-labelledby="assistant-answer-style" className="grid gap-2 sm:grid-cols-2">
                 {RESPONSE_STYLES.map((style) => {
                   const selected = (settings.responseStyle || "consultative") === style.id;
                   return (
                     <button
                       key={style.id}
                       type="button"
+                      aria-pressed={selected}
                       disabled={!canManage}
                       onClick={() => setSettings((p) => ({ ...p, responseStyle: style.id }))}
                       className={
                         selected
-                          ? "rounded-[8px] border border-[var(--cliente-ai)] bg-[var(--cliente-ai-soft)] p-2.5 text-left"
+                          ? "rounded-[8px] border border-[var(--cliente-selection)] bg-[var(--cliente-selection-soft)] p-2.5 text-left"
                           : "rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-2.5 text-left transition hover:border-[var(--cliente-border-strong)]"
                       }
                     >
@@ -917,10 +988,11 @@ export default function ClienteIaPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
+              <label htmlFor="assistant-business-summary" className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
                 Sobre sua empresa, produtos e diferenciais
               </label>
               <textarea
+                id="assistant-business-summary"
                 rows={3}
                 value={settings.businessSummary}
                 disabled={!canManage}
@@ -932,10 +1004,11 @@ export default function ClienteIaPage() {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
+                <label htmlFor="assistant-objective" className="mb-1 block text-[12px] font-medium text-[var(--cliente-card-text-soft)]">
                   Objetivo da conversa
                 </label>
                 <input
+                  id="assistant-objective"
                   value={settings.objective || ""}
                   disabled={!canManage}
                   onChange={(e) => setSettings((p) => ({ ...p, objective: e.target.value }))}
@@ -1263,7 +1336,7 @@ export default function ClienteIaPage() {
 
           {canManage ? (
             <div className="flex justify-end">
-              <ClientActionButton type="submit" variant="primary" disabled={savingSettings}>
+              <ClientActionButton type="submit" variant="primary" disabled={savingSettings || togglingActive}>
                 {savingSettings ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
                 Salvar configurações do Assistente
               </ClientActionButton>
@@ -1272,7 +1345,7 @@ export default function ClienteIaPage() {
         </form>
 
         {/* COLUNA DIREITA STICKY: SIMULADOR DE WHATSAPP AO VIVO */}
-        <aside className="xl:sticky xl:top-[68px]">
+        <aside id="simulador-whatsapp" tabIndex={-1} className="scroll-mt-28 xl:sticky xl:top-[68px]">
           <PanelCard className="flex flex-col overflow-hidden p-0">
             {/* Cabeçalho estilo WhatsApp */}
             <div className="flex items-center justify-between border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3.5 py-3">

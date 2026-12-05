@@ -23,6 +23,7 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
   const subTabs = (activeFamily.subTabs ?? []).filter(
     (tab) =>
       (!tab.capability || hasCapability(tab.capability)) &&
+      (!tab.anyCapability || tab.anyCapability.some(hasCapability)) &&
       (!tab.module || hasModule(tab.module))
   );
 

@@ -14,11 +14,13 @@ import {
 } from "lucide-react";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
 import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
+import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 
 export type ClienteSubTab = {
   href: string;
   label: string;
   capability?: string;
+  anyCapability?: readonly string[];
   module?: TenantModuleId;
   exact?: boolean;
 };
@@ -187,7 +189,7 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
       "/cliente/painel/conhecimento",
       "/cliente/painel/handoffs",
       "/cliente/painel/automacoes",
-      "/cliente/painel/perguntar-altum",
+      BUSINESS_ASK_PATH,
     ],
     subTabs: [
       { href: "/cliente/painel/ia", label: "Controle", capability: "manage_ai", exact: true },
@@ -200,9 +202,9 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
         capability: "manage_automations",
       },
       {
-        href: "/cliente/painel/perguntar-altum",
+        href: BUSINESS_ASK_PATH,
         label: "Perguntar à Cyprian",
-        capability: "manage_ai",
+        anyCapability: BUSINESS_ASK_CAPABILITIES,
       },
     ],
   },

@@ -22,6 +22,7 @@ import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
 import { workspaceChooserHref } from "@/lib/client-workspaces";
 import { canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
+import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { ClientePersonalAvatar, useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
@@ -125,11 +126,14 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
 
   const visibleNav = useMemo(
     () =>
-      CLIENTE_PRIMARY_NAV.filter((item) => {
-        if (item.sellerPersonalOnly && canManageSettings) return false;
-        if (item.capability && !hasCapability(item.capability)) return false;
-        if (item.module && !hasModule(item.module)) return false;
-        return true;
+      CLIENTE_PRIMARY_NAV.flatMap(item => {
+        if (item.sellerPersonalOnly && canManageSettings) return [];
+        if (item.capability && !hasCapability(item.capability)) return [];
+        if (item.module && !hasModule(item.module)) return [];
+        if (item.id !== "assistente" || hasCapability("manage_ai")) return [item];
+        if (BUSINESS_ASK_CAPABILITIES.some(hasCapability)) return [{ ...item, href: BUSINESS_ASK_PATH, label: "Perguntar à Cyprian" }];
+        if (hasModule("automation") && hasCapability("manage_automations")) return [{ ...item, href: "/cliente/painel/automacoes", label: "Automações" }];
+        return [];
       }),
     [canManageSettings, hasCapability, hasModule]
   );
