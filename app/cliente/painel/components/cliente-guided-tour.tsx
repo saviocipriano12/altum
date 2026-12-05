@@ -31,9 +31,9 @@ export function ClienteGuidedTour() {
   const [rect, setRect] = useState<Rect | null>(null);
   const [mobile, setMobile] = useState(false);
   const activeSteps = mobile ? MOBILE_STEPS : STEPS;
+  const current = activeSteps[step];
 
   useEffect(() => {
-    STEPS.forEach(({ route }) => router.prefetch(route));
     const show = () => {
       const isMobile = window.innerWidth < 1024;
       setMobile(isMobile);
@@ -43,11 +43,14 @@ export function ClienteGuidedTour() {
     };
     window.addEventListener(OPEN_EVENT, show);
     return () => window.removeEventListener(OPEN_EVENT, show);
-  }, [router]);
+  }, []);
+
+  useEffect(() => {
+    if (open) router.prefetch(current.route);
+  }, [current.route, open, router]);
 
   useEffect(() => {
     if (!open) return;
-    const current = activeSteps[step];
     let frame = 0;
 
     const locate = () => {
@@ -70,7 +73,7 @@ export function ClienteGuidedTour() {
       window.removeEventListener("resize", locate);
       window.removeEventListener("scroll", locate, true);
     };
-  }, [activeSteps, open, step]);
+  }, [current.target, open]);
 
   function finish(value: "completed" | "dismissed") {
     window.localStorage.setItem(STORAGE_KEY, value);
@@ -78,14 +81,12 @@ export function ClienteGuidedTour() {
   }
 
   function openArea() {
-    const route = activeSteps[step].route;
     window.localStorage.setItem(STORAGE_KEY, "explored");
     setOpen(false);
-    router.push(route, { scroll: false });
+    router.push(current.route, { scroll: false });
   }
 
   if (!open) return null;
-  const current = activeSteps[step];
   const last = step === activeSteps.length - 1;
   const tooltipTop = rect ? Math.min(window.innerHeight - 310, Math.max(16, rect.top)) : 90;
   const placeRight = rect ? rect.left + rect.width + 390 < window.innerWidth : false;
