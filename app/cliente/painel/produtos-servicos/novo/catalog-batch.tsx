@@ -8,9 +8,9 @@ import { catalogBatchError, catalogBatchMarker, catalogBatchPayload, catalogSkuK
   restoreCatalogRows, type CatalogBatchFields, type CatalogBatchRow } from "@/lib/client-catalog-batch";
 import { catalogBulkLimit, parseCatalogFormPrice } from "@/lib/client-catalog-input";
 import { catalogItemPrice } from "@/lib/client-catalog-display";
+import { catalogDetailHref, type CatalogBrowseContext } from "@/lib/client-catalog-navigation";
 import { fetchInboxJson } from "@/lib/inbox-request";
 
-const catalogPath = "/cliente/painel/produtos-servicos";
 const definiteErrors = new Set([400, 401, 403, 404, 409, 422]);
 const fields: [keyof CatalogBatchFields, string][] = [
   ["name", "Nome"], ["category", "Categoria"], ["price", "Preço"], ["targetProfile", "Público"], ["sku", "SKU"], ["description", "Descrição"],
@@ -19,8 +19,9 @@ const inputClass = "client-input w-full rounded-lg border px-3 py-2 text-base sm
 const statusText = { pending: "Pendente", rejected: "Precisa de revisão", saved: "Publicado", unconfirmed: "Confirmação pendente" };
 type CatalogRecord = { id: string; type?: string; sku?: string | null; tags?: string[] };
 
-export function CatalogBatch({ tenantId, userId, disabled, writePending, onPublishing }: {
+export function CatalogBatch({ tenantId, userId, disabled, writePending, onPublishing, browse }: {
   tenantId: string; userId: string; disabled: boolean; writePending: RefObject<boolean>; onPublishing: (busy: boolean) => void;
+  browse: CatalogBrowseContext;
 }) {
   const id = useId();
   const storageKey = JSON.stringify(["cyprian:catalog-batch:v1", tenantId, userId]);
@@ -231,7 +232,7 @@ export function CatalogBatch({ tenantId, userId, disabled, writePending, onPubli
                   </label>)}
                   <ClientActionButton type="button" onClick={() => saveRows(currentRows.current.filter(item => item.id !== row.id))}>Remover linha {row.line}</ClientActionButton>
                 </fieldset> : null}
-                {row.savedId ? <Link className="mt-2 inline-flex min-h-10 items-center text-sm underline" href={`${catalogPath}/${encodeURIComponent(row.savedId)}`}>Abrir item publicado</Link> : null}
+                {row.savedId ? <Link className="mt-2 inline-flex min-h-10 items-center text-sm underline" href={catalogDetailHref(tenantId, row.savedId, browse)}>Abrir item publicado</Link> : null}
               </details>
               <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{row.price.trim() && parseCatalogFormPrice(row.price) === null ? "Preço a revisar" : row.price.trim() ? catalogItemPrice({ priceFrom: parseCatalogFormPrice(row.price) }) : "Preço sob consulta"}</p>
               {issue && row.status !== "saved" ? <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">{issue}</p> : null}

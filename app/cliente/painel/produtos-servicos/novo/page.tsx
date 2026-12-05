@@ -26,6 +26,7 @@ import { catalogFormPriceValue, parseCatalogFormPrice, parseCatalogFormStock } f
 import { CatalogBatch } from "./catalog-batch";
 import { catalogSkuKey } from "@/lib/client-catalog-batch";
 import { catalogItemKind, catalogItemSource, catalogKindLabels } from "@/lib/client-catalog-display";
+import { catalogBrowseContext, catalogDetailHref, catalogEditorReturn } from "@/lib/client-catalog-navigation";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   CardTitle,
@@ -405,7 +406,10 @@ function CatalogOfferEditor() {
   const searchParams = useSearchParams();
   const { tenant, hasCapability } = useClienteTenant();
   const docId = searchParams.get("docId") || "";
-  const initialKind = searchParams.get("tipo") === "servico" ? "servico" : "produto";
+  const browse = catalogBrowseContext(searchParams);
+  const initialKind = browse.kind === "all" ? "produto" : browse.kind;
+  const { href: returnHref, fromDetail } = catalogEditorReturn(tenant?.tenantId, searchParams);
+  const returnLabel = fromDetail ? "Voltar à ficha" : "Voltar ao catálogo";
 
   const [loading, setLoading] = useState(Boolean(docId));
   const [saving, setSaving] = useState(false);
@@ -421,6 +425,12 @@ function CatalogOfferEditor() {
   const editRequest = useRef<AbortController | null>(null);
   const originalSku = useRef("");
   const writePending = useRef(false);
+  const workspaceActive = useRef(true);
+
+  useEffect(() => {
+    workspaceActive.current = true;
+    return () => { workspaceActive.current = false; };
+  }, []);
 
   const canManage = hasCapability("manage_ai");
   const isServiceMode = form.kind === "servico" || form.kind === "plano" || form.kind === "pacote" || form.kind === "imovel";
@@ -714,10 +724,14 @@ function CatalogOfferEditor() {
         }),
       });
 
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      const payload = (await res.json().catch(() => ({}))) as { error?: string; tenantId?: string; kbDocId?: string };
       if (!res.ok) throw new Error(payload.error || "Falha ao salvar item.");
 
-      router.push("/cliente/painel/produtos-servicos");
+      if (workspaceActive.current) {
+        const savedHref = !docId && payload.tenantId === tenant.tenantId && payload.kbDocId
+          ? catalogDetailHref(tenant.tenantId, payload.kbDocId, browse) : returnHref;
+        router.replace(savedHref);
+      }
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Falha ao salvar item.");
     } finally {
@@ -737,7 +751,8 @@ function CatalogOfferEditor() {
   if (!canManage) {
     return (
       <div className="client-daily-page">
-        <EmptyState title="Somente leitura" description="Sua conta pode consultar produtos e servicos, mas nao tem permissao para editar esta base." />
+        <EmptyState title="Somente leitura" description="Sua conta pode consultar as ofertas do catálogo. A edição exige permissão de gestão."
+          action={<Link href={returnHref} className="inline-flex min-h-11 items-center font-semibold underline">{returnLabel}</Link>} />
       </div>
     );
   }
@@ -745,7 +760,7 @@ function CatalogOfferEditor() {
   if (cannotEdit) {
     return <div className="client-daily-page"><EmptyState title="Não foi possível abrir a oferta" description={error || "Volte ao catálogo ou tente consultar a ficha novamente."}
       action={<div className="flex flex-wrap items-center gap-3">
-        <Link href="/cliente/painel/produtos-servicos" className="inline-flex min-h-11 items-center font-semibold underline">Voltar ao catálogo</Link>
+        <Link href={returnHref} className="inline-flex min-h-11 items-center font-semibold underline">{returnLabel}</Link>
         <ClientActionButton type="button" onClick={() => void loadDoc()}>Tentar de novo</ClientActionButton>
       </div>} /></div>;
   }
@@ -754,16 +769,16 @@ function CatalogOfferEditor() {
     <div className="produtos-refined client-daily-page space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
-          href="/cliente/painel/produtos-servicos"
+          href={returnHref}
           className="inline-flex items-center gap-2 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-bold text-[var(--cliente-card-text-muted)] transition hover:border-[color:color-mix(in_srgb,var(--cliente-primary)_28%,var(--cliente-border))] hover:bg-[var(--cliente-surface-hover)]"
         >
           <ArrowLeft className="h-4 w-4" />
-          Voltar ao catalogo
+          {returnLabel}
         </Link>
         <StateBadge label={docId ? "edicao" : "novo cadastro"} tone="info" />
       </div>
 
-      {!docId && tenant?.tenantId && tenant?.userId ? <CatalogBatch
+      {!docId && tenant?.tenantId && tenant?.userId ? <CatalogBatch browse={browse}
         key={JSON.stringify([tenant.tenantId, tenant.userId])} tenantId={tenant.tenantId} userId={tenant.userId}
         disabled={saving} writePending={writePending} onPublishing={setBulkCreating} /> : null}
 
@@ -997,7 +1012,7 @@ function CatalogOfferEditor() {
 
               <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--cliente-border)] pt-5">
                 <Link
-                  href="/cliente/painel/produtos-servicos"
+                  href={returnHref}
                   className="inline-flex items-center justify-center gap-2 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-bold text-[var(--cliente-card-text)] transition hover:bg-[var(--cliente-surface-hover)]"
                 >
                   Cancelar

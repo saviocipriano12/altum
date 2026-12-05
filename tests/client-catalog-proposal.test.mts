@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { catalogBrowseContext, catalogBrowseHref, catalogDetailHref, catalogProposalHref, catalogProposalOffer } from "../lib/client-catalog-navigation.ts";
+import { catalogBrowseContext, catalogBrowseHref, catalogDetailHref, catalogEditorHref, catalogEditorReturn, catalogImportHref, catalogProposalHref, catalogProposalOffer } from "../lib/client-catalog-navigation.ts";
 import { catalogProposalDraft } from "../lib/client-catalog-proposal.ts";
 
 test("return links restore the search while proposal links carry only a scoped offer ID", () => {
@@ -13,6 +13,26 @@ test("return links restore the search while proposal links carry only a scoped o
   assert.equal(params.has("next"), false);
   assert.equal(catalogBrowseHref("tenant-a", catalogBrowseContext(params)), "/cliente/painel/produtos-servicos?tenantId=tenant-a&q=mesa+para+dois&tipo=produto&disponibilidade=available");
   assert.match(catalogDetailHref("tenant-a", "../b", context), /^\/cliente\/painel\/produtos-servicos\?/);
+});
+
+test("catalog editing and importing preserve filters and the entry point", () => {
+  const context = catalogBrowseContext(new URLSearchParams("q=a%C3%A7o&tipo=produto&disponibilidade=unavailable"));
+  const origin = "https://cyprian.invalid";
+  const list = catalogBrowseHref("tenant-a", context);
+  const detail = catalogDetailHref("tenant-a", "item:8", context);
+  const editingFromList = new URL(catalogEditorHref("tenant-a", context, { offerId: "item:8" }), origin);
+  const editingFromDetail = new URL(catalogEditorHref("tenant-a", context, { offerId: "item:8", fromDetail: true }), origin);
+  const invalidId = new URL(catalogEditorHref("tenant-a", context, { offerId: "../8", fromDetail: true }), origin);
+  const importing = new URL(catalogImportHref("tenant-a", context), origin);
+
+  assert.equal(editingFromList.pathname, "/cliente/painel/produtos-servicos/novo");
+  assert.deepEqual(catalogEditorReturn("tenant-a", editingFromList.searchParams), { href: list, fromDetail: false });
+  assert.deepEqual(catalogEditorReturn("tenant-a", editingFromDetail.searchParams), { href: detail, fromDetail: true });
+  assert.deepEqual(catalogEditorReturn("tenant-a", invalidId.searchParams), { href: list, fromDetail: false });
+  assert.equal(catalogEditorReturn("tenant-b", editingFromDetail.searchParams).fromDetail, false);
+  assert.equal(importing.pathname, "/cliente/painel/produtos-servicos/importar");
+  assert.deepEqual(catalogBrowseContext(importing.searchParams), context);
+  assert.equal(importing.searchParams.get("tenantId"), "tenant-a");
 });
 
 test("an explicit zero price differs from no price, a range or another currency", () => {

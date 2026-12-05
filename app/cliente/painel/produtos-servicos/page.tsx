@@ -5,6 +5,8 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  ChevronRight,
+  Ellipsis,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -22,15 +24,15 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { catalogItemAvailability, catalogItemKind, catalogItemPrice, catalogItemSource, catalogKindLabels, catalogTextMatch } from "@/lib/client-catalog-display";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { activityDateIso } from "@/lib/crm-activity";
-import { catalogBrowseContext, catalogDetailHref, type CatalogBrowseContext } from "@/lib/client-catalog-navigation";
+import { catalogBrowseContext, catalogDetailHref, catalogEditorHref, catalogImportHref, type CatalogBrowseContext } from "@/lib/client-catalog-navigation";
 import {
   ClientTabs,
   EmptyState,
-  PageHeader,
   PanelCard,
   StatStrip,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
+import styles from "./catalog-list.module.css";
 
 type CatalogKind = "produto" | "servico" | "plano" | "pacote" | "imovel";
 type Availability = "active" | "seasonal" | "paused";
@@ -156,6 +158,7 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
   const [loading, setLoading] = useState(true);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [docs, setDocs] = useState<CatalogDoc[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -165,6 +168,8 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
   const [availabilityFilter, setAvailabilityFilter] = useState(initialContext.availability);
   const [visibleCount, setVisibleCount] = useState(40);
   const inFlight = useRef<AbortController | null>(null);
+  const browse = { search, kind: kindFilter, availability: availabilityFilter };
+  const newOfferHref = catalogEditorHref(tenant?.tenantId, browse);
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -174,10 +179,10 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
     try {
       setLoading(true);
       setError(null);
-      const { response, payload } = await fetchInboxJson<{ items?: CatalogDoc[]; error?: string }>(
+      const { response, payload } = await fetchInboxJson<{ items?: CatalogDoc[]; tenantId?: string; error?: string }>(
         signal => authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/kb-docs`, { signal: AbortSignal.any([signal, controller.signal]) }), 15_000);
       if (controller.signal.aborted) return;
-      if (!response.ok || !Array.isArray(payload.items)) {
+      if (!response.ok || !Array.isArray(payload.items) || (payload.tenantId && payload.tenantId !== tenant.tenantId)) {
         if (response.status === 401 || response.status === 403) {
           setDocs([]);
           setLoaded(false);
@@ -231,77 +236,38 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
   }
 
   async function removeDoc(docId: string) {
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || busyDocId) return;
     if (!window.confirm("Remover esta oferta do catálogo?")) return;
     try {
       setBusyDocId(docId);
-      setError(null);
+      setMutationError(null);
       setNotice(null);
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/kb-docs/${docId}`, { method: "DELETE" });
+      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/kb-docs/${encodeURIComponent(docId)}`, { method: "DELETE" });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(payload.error || "Falha ao remover item.");
+      setDocs(current => current.filter(item => item.id !== docId));
       setNotice("Oferta removida do catálogo.");
       await loadData();
     } catch (removeError) {
-      setError(removeError instanceof Error ? removeError.message : "Falha ao remover item.");
+      setMutationError(removeError instanceof Error ? removeError.message : "Falha ao remover item.");
     } finally {
       setBusyDocId(null);
     }
   }
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        eyebrow="Catálogo"
-        title="Produtos, serviços e ofertas"
-        subtitle="Consulte preços e disponibilidade durante o atendimento."
-        actions={
-          <>
-            <Link
-              href="/cliente/painel/conhecimento"
-              className={`${itemActionClass} gap-1.5 px-3 text-sm`}
-            >
-              <BookOpen className="h-3.5 w-3.5 text-[var(--cliente-ai)]" />
-              FAQ & Políticas
-            </Link>
-            {canManage ? (
-              <>
-                <Link
-                  href="/cliente/painel/produtos-servicos/importar"
-                  className={`${itemActionClass} gap-1.5 px-3 text-sm`}
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--cliente-primary)]" />
-                  Importar planilha
-                </Link>
-                <Link
-                  href="/cliente/painel/produtos-servicos/novo"
-                  data-v4-solid=""
-                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[var(--cliente-primary)] px-3 text-sm font-medium text-white transition hover:brightness-95 sm:min-h-8"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Adicionar item
-                </Link>
-              </>
-            ) : null}
-          </>
-        }
-      />
-
-      {canManage && loaded ? <details className="rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5">
-        <summary className="cursor-pointer text-sm font-semibold">Resumo do catálogo</summary>
-        <div className="mt-3"><StatStrip
-        items={[
-          { label: "Ofertas ativas", value: String(stats.active), subvalue: `de ${stats.total}`, tone: "success" },
-          {
-            label: "Prontas para a IA",
-            value: String(stats.aiReady),
-            tone: stats.aiReady > 0 ? "ai" : "warning",
-          },
-          { label: "Com foto / PDF / vídeo", value: String(stats.withMedia), tone: "info" },
-          { label: "Sincronizadas / Importadas", value: String(stats.imported) },
-        ]}
-        /></div>
-      </details> : null}
+    <div className="client-daily-page space-y-4">
+      <header className={styles.header}>
+        <h1>Produtos e serviços</h1>
+        {canManage ? <div className={styles.headerActions}>
+          <Link href={newOfferHref} data-v4-solid="" className={styles.primaryAction}>
+            <Plus size={16} aria-hidden="true" /> Adicionar item
+          </Link>
+          <Link href={catalogImportHref(tenant?.tenantId, browse)} aria-label="Importar planilha" className={`${itemActionClass} gap-2 px-3 text-sm`}>
+            <FileSpreadsheet size={16} aria-hidden="true" /> <span>Importar<span className="hidden min-[380px]:inline"> planilha</span></span>
+          </Link>
+        </div> : null}
+      </header>
 
       {error ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-sm">
@@ -310,8 +276,9 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
         </div>
       ) : null}
 
+      {mutationError ? <p role="alert" className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-danger-soft)] p-3 text-sm">{mutationError}</p> : null}
       {notice ? (
-        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-success)_28%,var(--cliente-border))] bg-[var(--cliente-success-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
+        <div role="status" className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-success)_28%,var(--cliente-border))] bg-[var(--cliente-success-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
           {notice}
         </div>
       ) : null}
@@ -333,15 +300,17 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
               {AVAILABILITY_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
           </div>
-          <ClientTabs
-            value={kindFilter}
-            onChange={(value) => {
-              setKindFilter(value as CatalogKind | "all");
-              setVisibleCount(40);
-            }}
-            items={KIND_OPTIONS}
-          />
-
+          <div role="group" aria-label="Tipo de oferta">
+            <ClientTabs
+              className={styles.kindFilters}
+              value={kindFilter}
+              onChange={(value) => {
+                setKindFilter(value as CatalogKind | "all");
+                setVisibleCount(40);
+              }}
+              items={KIND_OPTIONS}
+            />
+          </div>
         </div>
 
         {loading && !loaded ? (
@@ -357,11 +326,11 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
               action={
                 docs.length ? <button type="button" onClick={resetFilters} className="min-h-11 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-semibold">Limpar filtros</button> : canManage ? (
                   <Link
-                    href="/cliente/painel/produtos-servicos/novo"
+                    href={newOfferHref}
                     data-v4-solid=""
-                    className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--cliente-primary)] px-3 text-[12.5px] font-medium text-white"
+                    className={styles.primaryAction}
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus size={16} aria-hidden="true" />
                     Cadastrar primeira oferta
                   </Link>
                 ) : null
@@ -380,122 +349,114 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
               const updated = source.fromStore ? activityDateIso(item.updatedAt) : null;
               const description = compactContent(item.content || "");
               const name = item.productName || "Oferta sem nome";
-              const detailHref = catalogDetailHref(tenant?.tenantId, item.id, { search, kind: kindFilter, availability: availabilityFilter });
+              const detailHref = catalogDetailHref(tenant?.tenantId, item.id, browse);
+              const checkout = item.checkoutUrl?.startsWith("https://") ? item.checkoutUrl : null;
+              const hasActions = canManage || Boolean(checkout);
+              const factsId = `offer-facts-${encodeURIComponent(item.id)}`;
 
               return (
                 <article
                   key={item.id}
-                  className="flex flex-col gap-3 px-4 py-3.5 transition hover:bg-[var(--cliente-surface-muted)] lg:flex-row lg:items-center lg:justify-between"
+                  className={styles.offer}
                 >
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <span aria-hidden="true" className="mt-0.5 hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-[var(--cliente-primary)] sm:inline-flex">
-                      <MediaIcon className="h-4 w-4" />
-                    </span>
+                  <Link href={detailHref} aria-label={`Ver detalhes de ${name}`} aria-describedby={`${factsId}-availability ${factsId}-price`} className={styles.offerLink} data-with-actions={hasActions}>
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span aria-hidden="true" className="mt-0.5 hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] text-[var(--cliente-primary)] sm:inline-flex">
+                        <MediaIcon className="h-4 w-4" />
+                      </span>
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Link
-                          href={detailHref}
-                          className="min-w-0 break-words text-sm font-semibold text-[var(--cliente-card-text)] hover:text-[var(--cliente-primary)]"
-                        >
-                          {name}
-                        </Link>
-                        <StateBadge label={catalogKindLabels[kind]} tone="neutral" />
-                        <StateBadge label={availability.label} tone={availability.tone} />
-                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong className="min-w-0 break-words text-sm font-semibold text-[var(--cliente-card-text)]">{name}</strong>
+                          <StateBadge label={catalogKindLabels[kind]} tone="neutral" />
+                          <span id={`${factsId}-availability`}><StateBadge label={availability.label} tone={availability.tone} /></span>
+                        </div>
 
-                      <p className="mt-1 break-words text-xs text-[var(--cliente-card-text-soft)]">
-                        {[
-                          item.productCategory,
-                          item.sku ? `SKU ${item.sku}` : item.serviceKey ? `Código ${item.serviceKey}` : null,
-                          source.label,
-                          kind === "produto" && availability.label === "Disponível" && item.inventoryQuantity ? `${item.inventoryQuantity} un.` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-
-                      {source.fromStore ? <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">
-                        {updated ? `Registro atualizado em ${new Date(updated).toLocaleDateString("pt-BR")}. ` : "Data de atualização indisponível. "}
-                        Confirme o estoque na loja.
-                      </p> : null}
-
-                      {description ? (
-                        <p className="mt-1 hidden text-xs text-[var(--cliente-card-text-muted)] sm:line-clamp-1">
-                          {description}
+                        <p className="mt-1 break-words text-xs text-[var(--cliente-card-text-soft)]">
+                          {[
+                            item.productCategory,
+                            item.sku ? `SKU ${item.sku}` : item.serviceKey ? `Código ${item.serviceKey}` : null,
+                            source.label,
+                            kind === "produto" && availability.label === "Disponível" && item.inventoryQuantity ? `${item.inventoryQuantity} un.` : null,
+                          ].filter(Boolean).join(" · ")}
                         </p>
-                      ) : null}
+
+                        {source.fromStore ? <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">
+                          {updated ? `Registro atualizado em ${new Date(updated).toLocaleDateString("pt-BR")}. ` : "Data de atualização indisponível. "}
+                          Confirme o estoque na loja.
+                        </p> : null}
+
+                        {description ? (
+                          <p className="mt-1 hidden text-xs text-[var(--cliente-card-text-muted)] sm:line-clamp-1">
+                            {description}
+                          </p>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <span id={`${factsId}-price`} className="text-[13.5px] font-semibold tabular-nums text-[var(--cliente-card-text)]">
+                        {catalogItemPrice(item)}
+                      </span>
+                      {hasActions ? null : <ChevronRight size={16} aria-hidden="true" />}
+                    </div>
+                  </Link>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 lg:justify-end">
-                    <span className="text-[13.5px] font-semibold tabular-nums text-[var(--cliente-card-text)]">
-                      {catalogItemPrice(item)}
-                    </span>
-
-                    <div className="flex items-center gap-1.5">
-                      {item.checkoutUrl?.startsWith("https://") ? (
+                  {hasActions ? <details className={styles.rowOptions}>
+                    <summary aria-label={`Mais ações de ${name}`} title="Mais ações da oferta">
+                      <Ellipsis size={18} aria-hidden="true" />
+                    </summary>
+                    <div className={styles.rowActions}>
+                      {checkout ? (
                         <a
-                          href={item.checkoutUrl}
+                          href={checkout}
                           target="_blank"
                           rel="noreferrer"
                           title="Abrir link de checkout"
                           aria-label={`Abrir checkout de ${name}`}
-                          className={itemActionClass}
+                          className={`${itemActionClass} gap-2 px-3 text-sm`}
                         >
-                          <ExternalLink className="h-3.5 w-3.5" />
+                          <ExternalLink size={15} aria-hidden="true" /> Checkout
                         </a>
                       ) : null}
 
-                      <Link
-                        href={detailHref}
-                        aria-label={`Ver detalhes de ${name}`}
-                        className={`${itemActionClass} px-2.5 text-xs font-medium`}
-                      >
-                        Detalhes
-                      </Link>
-
                       {canManage ? (
                         <Link
-                          href={`/cliente/painel/produtos-servicos/novo?docId=${item.id}`}
-                          title="Editar oferta"
+                          href={catalogEditorHref(tenant?.tenantId, browse, { offerId: item.id })}
                           aria-label={`Editar ${name}`}
-                          className={itemActionClass}
+                          className={`${itemActionClass} gap-2 px-3 text-sm`}
                         >
-                          <PencilLine className="h-3.5 w-3.5" />
+                          <PencilLine size={15} aria-hidden="true" /> Editar
                         </Link>
                       ) : null}
 
                       {canManage ? (
                         <button
                           type="button"
-                          disabled={busyDocId === item.id}
+                          disabled={Boolean(busyDocId)}
                           onClick={() => void removeDoc(item.id)}
                           title="Remover oferta"
                           aria-label={`Remover ${name}`}
-                          className={`${itemActionClass} hover:text-[var(--cliente-danger)] disabled:opacity-50`}
+                          className={`${itemActionClass} gap-2 px-3 text-sm hover:text-[var(--cliente-danger)] disabled:opacity-50`}
                         >
                           {busyDocId === item.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <Loader2 size={15} aria-hidden="true" className="animate-spin" />
                           ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 size={15} aria-hidden="true" />
                           )}
+                          {busyDocId === item.id ? "Removendo…" : "Remover"}
                         </button>
                       ) : null}
                     </div>
-                  </div>
+                  </details> : null}
                 </article>
               );
             })}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-2.5 text-[12px] text-[var(--cliente-card-text-soft)]">
-              <span>
-                Exibindo{" "}
-                <strong className="text-[var(--cliente-card-text)]">
-                  {Math.min(visibleCount, filteredDocs.length)}
-                </strong>{" "}
-                de <strong className="text-[var(--cliente-card-text)]">{filteredDocs.length}</strong> ofertas
+              <span role="status">
+                {visibleCount < filteredDocs.length ? `Exibindo ${visibleCount} de ` : ""}
+                <strong className="text-[var(--cliente-card-text)]">{filteredDocs.length}</strong>{" "}{filteredDocs.length === 1 ? "oferta" : "ofertas"}
               </span>
               {visibleCount < filteredDocs.length ? (
                 <button
@@ -510,6 +471,18 @@ function ClientCatalog({ initialContext }: { initialContext: CatalogBrowseContex
           </>
         )}
       </PanelCard>
+      {canManage && loaded ? <details className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 py-2.5">
+        <summary className="cursor-pointer text-sm font-semibold">Resumo do catálogo</summary>
+        <div className="mt-3"><StatStrip items={[
+          { label: "Ofertas ativas", value: String(stats.active), subvalue: `de ${stats.total}`, tone: "success" },
+          { label: "Prontas para a IA", value: String(stats.aiReady), tone: stats.aiReady > 0 ? "ai" : "warning" },
+          { label: "Com foto, PDF ou vídeo", value: String(stats.withMedia) },
+          { label: "Sincronizadas ou importadas", value: String(stats.imported) },
+        ]} /></div>
+      </details> : null}
+      <Link href="/cliente/painel/conhecimento" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--cliente-card-text-muted)]">
+        <BookOpen size={16} aria-hidden="true" /> Perguntas frequentes e políticas
+      </Link>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -19,6 +20,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { catalogServiceKey, type CatalogImportItem, type CatalogImportKind } from "@/lib/catalog-import";
 import { catalogFormPriceValue, parseCatalogFormPrice } from "@/lib/client-catalog-input";
 import { catalogItemPrice } from "@/lib/client-catalog-display";
+import { catalogBrowseContext, catalogBrowseHref, catalogDetailHref } from "@/lib/client-catalog-navigation";
 import { importCatalogKeys, importReviewWarnings, normalizeImportPreview, prepareImportPublication, restoreImportPublication,
   type ImportPublication } from "@/lib/client-catalog-import-review";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -83,6 +85,9 @@ export default function ImportarCatalogoPage() {
 
 function CatalogImportWorkspace() {
   const { tenant, hasCapability } = useClienteTenant();
+  const params = useSearchParams();
+  const browse = catalogBrowseContext(params);
+  const backHref = catalogBrowseHref(tenant?.tenantId, browse);
   const storageKey = JSON.stringify(["cyprian:catalog-import-receipt:v1", tenant?.tenantId, tenant?.userId]);
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -317,14 +322,14 @@ function CatalogImportWorkspace() {
             const match = verified?.get(item.marker);
             return <li key={item.marker} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
               <span className="min-w-0 break-words">{item.name}</span>
-              {match ? <Link href={`/cliente/painel/produtos-servicos/${encodeURIComponent(match.id)}`} className="underline">{match.confirmed ? "Publicado · abrir ficha" : "Nome encontrado · conferir ficha"}</Link>
+              {match ? <Link href={catalogDetailHref(tenant?.tenantId, match.id, browse)} className="underline">{match.confirmed ? "Publicado · abrir ficha" : "Nome encontrado · conferir ficha"}</Link>
                 : <span className="text-[var(--cliente-card-text-soft)]">Aguardando confirmação</span>}
             </li>;
           })}
         </ul>
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={() => void verifyPublication()} disabled={checking} className="min-h-11 rounded-lg bg-[var(--cliente-primary)] px-4 text-sm font-semibold text-white disabled:opacity-55">{checking ? "Conferindo…" : "Conferir no catálogo"}</button>
-          <Link href="/cliente/painel/produtos-servicos" className="inline-flex min-h-11 items-center text-sm underline">Ver catálogo</Link>
+          <Link href={backHref} className="inline-flex min-h-11 items-center text-sm underline">Ver catálogo</Link>
           {allFound ? <button type="button" className="min-h-11 text-sm underline" onClick={startNew}>Importar outro arquivo</button> : null}
           {verified && !allFound ? <button type="button" className="min-h-11 text-sm underline" onClick={() => setEndingReview(true)}>Encerrar conferência</button> : null}
         </div>
@@ -359,10 +364,10 @@ function CatalogImportWorkspace() {
           ) : null}
           {result.createdIds?.length ? <details className="mx-auto mt-4 max-w-xl rounded-xl border border-[var(--cliente-border)] p-3 text-left text-sm">
             <summary className="cursor-pointer font-semibold">Fichas recém-publicadas</summary>
-            <ul className="mt-2 space-y-1">{result.createdIds.map((id, index) => <li key={id}><Link href={`/cliente/painel/produtos-servicos/${encodeURIComponent(id)}`} className="underline">Abrir ficha {index + 1}</Link></li>)}</ul>
+            <ul className="mt-2 space-y-1">{result.createdIds.map((id, index) => <li key={id}><Link href={catalogDetailHref(tenant?.tenantId, id, browse)} className="underline">Abrir ficha {index + 1}</Link></li>)}</ul>
           </details> : null}
           <div className="mt-7 flex flex-wrap justify-center gap-2">
-            <Link href="/cliente/painel/produtos-servicos" className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--cliente-primary)] px-5 py-3 text-sm font-bold text-white">
+            <Link href={backHref} className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--cliente-primary)] px-5 py-3 text-sm font-semibold text-white">
               Ver catálogo
             </Link>
             <button type="button" onClick={() => chooseFile(null)} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-5 py-3 text-sm font-bold text-[var(--cliente-card-text)]">
@@ -376,18 +381,14 @@ function CatalogImportWorkspace() {
 
   return (
     <div className="client-daily-page space-y-4">
-      <section className="rounded-[24px] border border-[color:color-mix(in_srgb,var(--cliente-primary)_20%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-primary)_11%,var(--cliente-card)),var(--cliente-card)_62%,color-mix(in_srgb,var(--cliente-ai)_8%,var(--cliente-card)))] p-5 shadow-[var(--cliente-shadow-soft)] md:p-7">
-        <Link href="/cliente/painel/produtos-servicos" className="inline-flex items-center gap-2 text-sm font-bold text-[var(--cliente-card-text-muted)] hover:text-[var(--cliente-primary)]">
-          <ArrowLeft className="h-4 w-4" /> Voltar ao catálogo
+      <section className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 shadow-[var(--cliente-shadow-soft)] md:p-6">
+        <Link href={backHref} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--cliente-card-text-muted)] hover:text-[var(--cliente-primary)]">
+          <ArrowLeft size={16} aria-hidden="true" /> Voltar ao catálogo
         </Link>
         <div className="mt-5 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-3xl">
-            <div className="flex flex-wrap gap-2">
-              <span className="rounded-full bg-[var(--cliente-primary-soft)] px-3 py-1 text-xs font-black uppercase tracking-[0.12em] text-[var(--cliente-primary)]">Importação inteligente</span>
-              <span className="rounded-full bg-[var(--cliente-ai-soft)] px-3 py-1 text-xs font-black uppercase tracking-[0.12em] text-[var(--cliente-ai)]">Revisão antes de publicar</span>
-            </div>
-            <h1 className="mt-4 text-2xl font-black tracking-tight text-[var(--cliente-card-text)] md:text-3xl">Transforme seu arquivo em um catálogo comercial utilizável.</h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">A Cyprian identifica ofertas, preços e argumentos. Você revisa tudo e decide o que entra na operação.</p>
+            <h1 className="text-2xl font-semibold tracking-tight text-[var(--cliente-card-text)] md:text-3xl">Importar planilha</h1>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--cliente-card-text-muted)]">Revise os preços e escolha quais ofertas publicar no catálogo.</p>
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
             <FlowStep number="1" label="Enviar" active={!preview} />
@@ -480,7 +481,7 @@ function CatalogImportWorkspace() {
 }
 
 function FlowStep({ number, label, active }: { number: string; label: string; active: boolean }) {
-  return <div aria-current={active ? "step" : undefined} className={`rounded-[14px] border px-3 py-2 ${active ? "border-[color:color-mix(in_srgb,var(--cliente-primary)_30%,var(--cliente-border))] bg-[var(--cliente-card)] text-[var(--cliente-primary)] shadow-sm" : "border-transparent bg-[var(--cliente-surface-muted)] text-[var(--cliente-card-text-soft)]"}`}><p className="text-xs font-black">{number}</p><p className="text-[11px] font-bold">{label}</p></div>;
+  return <div aria-current={active ? "step" : undefined} className={`rounded-xl border px-2 py-2 ${active ? "border-[color:color-mix(in_srgb,var(--cliente-selection)_55%,var(--cliente-border))] bg-[var(--cliente-selection-soft)] text-[var(--cliente-card-text)]" : "border-transparent bg-[var(--cliente-surface-muted)] text-[var(--cliente-card-text-soft)]"}`}><p className="text-xs font-semibold">{number}</p><p className="text-[11px] font-semibold">{label}</p></div>;
 }
 
 function CatalogReviewRow({ item, selected, onToggle, onChange, repeatedName, prices, onPriceChange }: {

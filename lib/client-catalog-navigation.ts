@@ -41,6 +41,27 @@ export function catalogDetailHref(tenantId: string | undefined, offerId: string,
   return id ? withQuery(`${catalogPath}/${encodeURIComponent(id)}`, queryFor(tenantId, context)) : catalogBrowseHref(tenantId, context);
 }
 
+export function catalogEditorHref(tenantId: string | undefined, context: CatalogBrowseContext, options?: { offerId: string; fromDetail?: boolean }) {
+  const id = options ? commercialRecordId(options.offerId) : null;
+  const query = queryFor(tenantId, context);
+  if (id) query.set("docId", id);
+  if (id && options?.fromDetail) query.set("origem", "ficha");
+  return withQuery(`${catalogPath}/novo`, query);
+}
+
+export function catalogEditorReturn(tenantId: string | undefined, params: Pick<URLSearchParams, "get">) {
+  const browse = catalogBrowseContext(params);
+  const offerId = commercialRecordId(params.get("docId"));
+  if (params.get("origem") === "ficha" && offerId && tenantId && params.get("tenantId") === tenantId) {
+    return { href: catalogDetailHref(tenantId, offerId, browse), fromDetail: true };
+  }
+  return { href: catalogBrowseHref(tenantId, browse), fromDetail: false };
+}
+
+export function catalogImportHref(tenantId: string | undefined, context: CatalogBrowseContext) {
+  return withQuery(`${catalogPath}/importar`, queryFor(tenantId, context));
+}
+
 export function catalogProposalHref(tenantId: string, offerId: string, context: CatalogBrowseContext) {
   const id = commercialRecordId(offerId);
   const query = queryFor(tenantId, context);

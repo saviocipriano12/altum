@@ -1,0 +1,86 @@
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1rem;
+}
+
+.header h1 {
+  color: var(--cliente-text);
+  font-size: clamp(1.65rem, 3vw, 2.15rem);
+  font-weight: 650;
+  letter-spacing: -.04em;
+  line-height: 1.16;
+}
+
+.headerActions, .rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.primaryAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  min-height: 2.75rem;
+  padding-inline: .85rem;
+  border-radius: .75rem;
+  background: var(--cliente-primary);
+  color: var(--cliente-on-primary, white);
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.primaryAction:hover { background: var(--cliente-primary-hover); }
+
+.kindFilters button[aria-pressed="true"], .rowOptions[open] > summary {
+  background: var(--cliente-selection-soft);
+  color: var(--cliente-card-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cliente-selection) 56%, transparent);
+}
+
+.offer { position: relative; }
+
+.offerLink {
+  display: grid;
+  gap: .6rem 1rem;
+  padding: .9rem 1rem;
+  color: var(--cliente-card-text);
+}
+
+.offerLink[data-with-actions="true"] { padding-inline-end: 4rem; }
+.offerLink:hover { background: var(--cliente-surface-muted); }
+.offerLink:focus-visible { outline-offset: -2px; }
+
+.rowOptions > summary {
+  position: absolute;
+  inset-block-start: .6rem;
+  inset-inline-end: .65rem;
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  place-items: center;
+  list-style: none;
+  cursor: pointer;
+  border: 1px solid var(--cliente-border);
+  border-radius: .7rem;
+  background: var(--cliente-card);
+  color: var(--cliente-card-text);
+}
+
+.rowOptions > summary::-webkit-details-marker { display: none; }
+.rowOptions > summary:hover { background: var(--cliente-surface-muted); }
+.rowActions { padding: .5rem 1rem .8rem; }
+
+@media (max-width: 639px) {
+  .kindFilters button { min-height: 2.75rem; }
+}
+
+@media (min-width: 640px) {
+  .headerActions > a { min-height: 2.4rem; }
+  .offerLink { grid-template-columns: minmax(0, 1fr) minmax(7rem, auto); align-items: center; }
+  .offerLink > :last-child { justify-self: end; text-align: end; }
+}

@@ -21,7 +21,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CardTitle, ClientActionButton, EmptyState, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import { catalogItemAvailability, catalogItemKind, catalogItemPrice, catalogItemSource, catalogKindLabels } from "@/lib/client-catalog-display";
-import { catalogBrowseContext, catalogBrowseHref, catalogProposalHref, type CatalogBrowseContext } from "@/lib/client-catalog-navigation";
+import { catalogBrowseContext, catalogBrowseHref, catalogEditorHref, catalogProposalHref, type CatalogBrowseContext } from "@/lib/client-catalog-navigation";
 import { catalogOfferConditions } from "@/lib/client-catalog-proposal";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { normalizeCommercialOfferUrl } from "@/lib/commercial-offer";
@@ -247,7 +247,7 @@ function OfferDetails({ docId, browse }: { docId: string; browse: CatalogBrowseC
           Voltar ao catálogo
         </Link>
         <div className="flex flex-wrap gap-2">
-          {canManage ? <Link href={`/cliente/painel/produtos-servicos/novo?docId=${encodeURIComponent(item.id)}${tenantId ? `&tenantId=${encodeURIComponent(tenantId)}` : ""}`}
+          {canManage ? <Link href={catalogEditorHref(tenantId, browse, { offerId: item.id, fromDetail: true })}
             className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-sm font-semibold hover:bg-[var(--cliente-surface-hover)]">
             <Edit3 className="h-4 w-4" aria-hidden="true" /> Editar ficha
           </Link> : null}
@@ -339,7 +339,7 @@ function OfferDetails({ docId, browse }: { docId: string; browse: CatalogBrowseC
           </details> : null}
 
           <PanelCard className="p-5">
-            <CardTitle title="Venda adicional" subtitle="Caminhos para aumentar ticket sem forcar a conversa." />
+            <CardTitle title="Ofertas relacionadas" />
             <div className="mt-4 space-y-3">
               <OfferBox label="Upsell" items={upsellItems.length ? upsellItems : item.upsellKeys || []} />
               <OfferBox label="Complementos" items={crossSellItems.length ? crossSellItems : item.crossSellKeys || []} />
