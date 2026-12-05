@@ -1,0 +1,28 @@
+.header, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem .75rem; }
+.header { justify-content: space-between; }
+.header h1 { color: var(--cliente-text); font-size: clamp(1.65rem, 4vw, 2.2rem); font-weight: 650; letter-spacing: -.04em; line-height: 1.15; }
+
+.metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; }
+.metrics :global(.client-metric-card) { min-width: 0; }
+.metrics :global(.client-metric-label) { white-space: normal; }
+.signalGrid { display: grid; gap: .6rem; margin-top: .65rem; }
+.signalGrid > a { min-width: 0; overflow-wrap: anywhere; }
+
+.alert, .fold, .editorPreview { border: 1px solid var(--cliente-border); border-radius: .9rem; padding: .7rem .85rem; }
+.alert { background: var(--cliente-danger-soft); font-size: .875rem; }
+.fold, .editorPreview { background: var(--cliente-card); }
+.fold, .editor h2 { scroll-margin-top: 6rem; }
+.fold summary, .ruleDetails summary, .editorPreview summary { padding-block: .45rem; cursor: pointer; font-size: .875rem; font-weight: 650; }
+.ruleDetails { margin-top: .55rem; }
+.editor h2 { margin-bottom: .5rem; font-size: 1.15rem; font-weight: 650; }
+.editor :is(input, textarea, select) { min-width: 0; max-width: 100%; }
+.editorPreview { min-width: 0; }
+
+@media (max-width: 639px) {
+  .editor :is(button, input, select) { min-height: 2.75rem; }
+  .editor :is(input, textarea, select) { font-size: 1rem; }
+}
+
+@media (min-width: 720px) {
+  .signalGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

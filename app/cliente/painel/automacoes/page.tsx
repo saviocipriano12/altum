@@ -1,35 +1,35 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
-import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useState } from "react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  BookOpenCheck,
+  RefreshCw,
   Loader2,
-  MessageSquareCode,
   MoveDown,
   MoveUp,
   Plus,
   Save,
   Search,
-  ShieldCheck,
   Trash2,
-  TriangleAlert,
   Workflow,
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   CardTitle,
-  EmptyState,
+  ClientActionButton,
   MetricCard,
   PanelCard,
-  SectionHeader,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 import { getBusinessProfile, type BusinessProfileId } from "@/lib/business-profiles";
+import type { TenantAutomationActionType } from "@/lib/server/automations";
+import { AUTOMATION_ACTION_LIMIT, automationActivation, automationFieldNumber, automationSearchText, isActiveAutomation } from "@/lib/client-automation-rules";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import styles from "./automation-workspace.module.css";
 
-type AutomationActionType = "create_task" | "add_note" | "add_tag" | "set_priority" | "send_message";
+type AutomationActionType = TenantAutomationActionType;
 type AutomationTrigger =
   | "lead_created"
   | "lead_stage_changed"
@@ -61,6 +61,10 @@ type AutomationItem = {
     tag?: string;
     priority?: string;
     taskType?: string;
+    stageId?: string;
+    ownerUserId?: string;
+    ownerName?: string;
+    reasonCode?: string;
     dueInHours?: number | null;
     waitInHours?: number | null;
     sequenceOrder?: number | null;
@@ -93,6 +97,7 @@ type QueueItem = {
 };
 
 type AutomationSummaryResponse = {
+  tenantId?: string;
   summary?: {
     activeAutomations?: number;
     monitoredConversations?: number;
@@ -131,6 +136,10 @@ type ActionDraft = {
   tag: string;
   priority: string;
   taskType: string;
+  stageId?: string;
+  ownerUserId?: string;
+  ownerName?: string;
+  reasonCode?: string;
   dueInHours: string;
   waitInHours: string;
   sequenceOrder: string;
@@ -165,7 +174,7 @@ type TenantSettingsPayload = {
 
 const TRIGGER_LABELS: Record<AutomationTrigger, string> = {
   lead_created: "Lead criado",
-  lead_stage_changed: "Mudanca de etapa",
+  lead_stage_changed: "Mudança de etapa",
   message_received: "Mensagem recebida",
   waiting_for_reply: "Sem resposta do time",
   ai_next_action: "Sinal operacional da IA",
@@ -175,6 +184,9 @@ const TRIGGER_LABELS: Record<AutomationTrigger, string> = {
 
 const ACTION_LABELS: Record<AutomationActionType, string> = {
   create_task: "Criar tarefa",
+  follow_up: "Agendar retorno",
+  move_stage: "Mover no funil",
+  alert_human: "Avisar a equipe",
   add_note: "Adicionar nota",
   add_tag: "Adicionar tag",
   set_priority: "Definir prioridade",
@@ -252,8 +264,7 @@ function createEmptyAction(type: AutomationActionType = "create_task"): ActionDr
 }
 
 function asNumber(value: string) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return automationFieldNumber(value) ?? 0;
 }
 
 function sortActionDrafts(actions: ActionDraft[]) {
@@ -273,10 +284,15 @@ function getActionSummary(action: {
   dueInHours?: number | null;
   waitInHours?: number | null;
   taskType?: string;
+  stageId?: string;
+  reasonCode?: string;
 }) {
-  if (action.type === "create_task") {
-    return `${action.title || "Tarefa automatica"} · vence em ${action.dueInHours || 0}h`;
+  if (action.type === "create_task" || action.type === "follow_up") {
+    const title = action.title || ACTION_LABELS[action.type];
+    return typeof action.dueInHours === "number" ? `${title} · vence em ${action.dueInHours} h` : title;
   }
+  if (action.type === "move_stage") return action.stageId ? getPipelineStageLabel(action.stageId) : "Escolha a etapa de destino";
+  if (action.type === "alert_human") return action.title || action.text || "Notificação para a equipe";
   if (action.type === "add_note") {
     return action.text || "Nota automatica";
   }
@@ -292,9 +308,7 @@ function getActionSummary(action: {
 function getCadenceLabel(waitInHours?: number | null) {
   const hours = Number(waitInHours || 0);
   if (hours <= 0) return "Agora";
-  if (hours < 24) return `T+${hours}h`;
-  const days = Number((hours / 24).toFixed(hours % 24 === 0 ? 0 : 1));
-  return `T+${days}d`;
+  return hours % 24 === 0 ? `Após ${hours / 24} ${hours === 24 ? "dia" : "dias"}` : `Após ${hours.toLocaleString("pt-BR")} h`;
 }
 
 function createEmptyDraft(): AutomationDraft {
@@ -302,8 +316,7 @@ function createEmptyDraft(): AutomationDraft {
     name: "",
     description: "",
     trigger: "lead_created",
-    enabled: true,
-    status: "active",
+    ...automationActivation(false),
     stageIn: [],
     sourceInInput: "",
     channelInInput: "",
@@ -320,8 +333,7 @@ function draftFromAutomation(item: AutomationItem): AutomationDraft {
     name: item.name || "",
     description: item.description || "",
     trigger: item.trigger || "lead_created",
-    enabled: item.enabled !== false,
-    status: item.status === "paused" ? "paused" : "active",
+    ...automationActivation(isActiveAutomation(item)),
     stageIn: item.conditions?.stageIn || [],
     sourceInInput: (item.conditions?.sourceIn || []).join(", "),
     channelInInput: (item.conditions?.channelIn || []).join(", "),
@@ -336,6 +348,10 @@ function draftFromAutomation(item: AutomationItem): AutomationDraft {
       tag: action.tag || "",
       priority: action.priority || "medium",
       taskType: action.taskType || "follow_up",
+      stageId: action.stageId,
+      ownerUserId: action.ownerUserId,
+      ownerName: action.ownerName,
+      reasonCode: action.reasonCode,
       dueInHours: typeof action.dueInHours === "number" ? String(action.dueInHours) : "",
       waitInHours: typeof action.waitInHours === "number" ? String(action.waitInHours) : "",
       sequenceOrder: typeof action.sequenceOrder === "number" ? String(action.sequenceOrder) : "",
@@ -369,8 +385,8 @@ function normalizeDraft(draft: AutomationDraft) {
         .split(",")
         .map((item) => item.trim().toLowerCase())
         .filter(Boolean),
-      scoreGte: draft.scoreGte ? Number(draft.scoreGte) : null,
-      waitAtLeastHours: draft.waitAtLeastHours ? Number(draft.waitAtLeastHours) : null,
+      scoreGte: automationFieldNumber(draft.scoreGte),
+      waitAtLeastHours: automationFieldNumber(draft.waitAtLeastHours),
     },
     actions: sortedActions
       .map((action) => ({
@@ -380,18 +396,14 @@ function normalizeDraft(draft: AutomationDraft) {
         tag: action.tag.trim().toLowerCase(),
         priority: action.priority.trim().toLowerCase(),
         taskType: action.taskType.trim().toLowerCase(),
-        dueInHours: action.dueInHours ? Number(action.dueInHours) : null,
-        waitInHours: action.waitInHours ? Number(action.waitInHours) : null,
-        sequenceOrder: action.sequenceOrder ? Number(action.sequenceOrder) : null,
-      }))
-      .filter((action) => {
-        if (action.type === "create_task") return Boolean(action.title);
-        if (action.type === "add_note") return Boolean(action.text);
-        if (action.type === "add_tag") return Boolean(action.tag);
-        if (action.type === "set_priority") return Boolean(action.priority);
-        if (action.type === "send_message") return Boolean(action.text);
-        return false;
-      }),
+        stageId: action.stageId,
+        ownerUserId: action.ownerUserId,
+        ownerName: action.ownerName,
+        reasonCode: action.reasonCode,
+        dueInHours: automationFieldNumber(action.dueInHours),
+        waitInHours: automationFieldNumber(action.waitInHours),
+        sequenceOrder: automationFieldNumber(action.sequenceOrder),
+      })),
   };
 }
 
@@ -616,8 +628,8 @@ function summarizeAutomationCadence(actions: AutomationItem["actions"]) {
   if (ordered.length === 0) return "Sem etapas configuradas.";
   return ordered
     .slice(0, 4)
-    .map((action) => `${getCadenceLabel(action.waitInHours)} · ${ACTION_LABELS[action.type]}`)
-    .join(" -> ");
+    .map(action => action.waitInHours ? `${ACTION_LABELS[action.type]} (${getCadenceLabel(action.waitInHours).toLowerCase()})` : ACTION_LABELS[action.type])
+    .join(" → ");
 }
 
 function getDraftConditionChips(draft: AutomationDraft) {
@@ -650,23 +662,51 @@ function getDraftConditionChips(draft: AutomationDraft) {
 }
 
 function getDraftActionIssue(action: ActionDraft) {
-  if (action.type === "create_task" && !action.title.trim()) return "Falta titulo da tarefa.";
+  if (action.type === "create_task" && !action.title.trim()) return "Informe o título da tarefa.";
+  if (action.type === "follow_up" && !action.title.trim() && !action.dueInHours.trim()) return "Informe o título ou o prazo do retorno.";
+  if (action.type === "move_stage" && !action.stageId?.trim()) return "Escolha uma etapa de destino.";
+  if (action.type === "alert_human" && !action.title.trim() && !action.text.trim() && !action.reasonCode?.trim()) return "Informe o título ou o texto do aviso.";
   if ((action.type === "add_note" || action.type === "send_message") && !action.text.trim()) {
-    return "Falta conteudo da mensagem ou nota.";
+    return "Informe o conteúdo da mensagem ou nota.";
   }
-  if (action.type === "add_tag" && !action.tag.trim()) return "Falta a tag para aplicar.";
-  if (action.type === "set_priority" && !action.priority.trim()) return "Falta a prioridade.";
+  if (action.type === "add_tag" && !action.tag.trim()) return "Informe a etiqueta a aplicar.";
+  if (action.type === "set_priority" && !action.priority.trim()) return "Escolha a prioridade.";
+  if ([action.waitInHours, action.dueInHours].some(value => value.trim() && (automationFieldNumber(value) ?? -1) < 0)) return "Use uma quantidade de horas igual ou maior que zero.";
+  if (action.sequenceOrder.trim() && (automationFieldNumber(action.sequenceOrder) ?? -1) < 0) return "Informe uma posição válida para a etapa.";
   return null;
 }
 
+function getDraftIssues(draft: AutomationDraft) {
+  const issues: string[] = [];
+  if (!draft.name.trim()) issues.push("Dê um nome para o fluxo.");
+  if (draft.trigger === "waiting_for_reply" && !draft.waitAtLeastHours.trim()) issues.push("Defina a janela mínima de espera.");
+  if (draft.waitAtLeastHours.trim() && (automationFieldNumber(draft.waitAtLeastHours) ?? -1) < 0) issues.push("Informe uma janela de espera válida.");
+  if (draft.scoreGte.trim() && automationFieldNumber(draft.scoreGte) === null) issues.push("Informe uma pontuação mínima válida.");
+  if (draft.trigger === "ai_next_action" && draft.actions.some(action => action.type === "send_message")) issues.push("Para um sinal da IA, escolha uma tarefa ou um aviso à equipe no lugar do envio automático.");
+  if (!draft.actions.length) issues.push("Adicione pelo menos uma etapa ao fluxo.");
+  if (draft.actions.length > AUTOMATION_ACTION_LIMIT) issues.push(`O fluxo pode ter até ${AUTOMATION_ACTION_LIMIT} etapas.`);
+  sortActionDrafts(draft.actions).forEach((action, index) => {
+    const issue = getDraftActionIssue(action);
+    if (issue) issues.push(`Etapa ${index + 1}. ${issue}`);
+  });
+  return issues;
+}
+
 export default function ClienteAutomacoesPage() {
+  const { tenant } = useClienteTenant();
+  return <AutomationWorkspace key={JSON.stringify([tenant?.tenantId, tenant?.userId, tenant?.tenantRole])} />;
+}
+
+function AutomationWorkspace() {
   const { tenant, hasCapability } = useClienteTenant();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [data, setData] = useState<AutomationSummaryResponse>({});
   const [businessProfileId, setBusinessProfileId] = useState<BusinessProfileId>("generic");
   const [editorOpen, setEditorOpen] = useState(false);
-  const [draft, setDraft] = useState<AutomationDraft>(createEmptyDraft());
+  const [draft, setDraft] = useState<AutomationDraft>(createEmptyDraft);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [processingScheduled, setProcessingScheduled] = useState(false);
@@ -676,6 +716,13 @@ export default function ClienteAutomacoesPage() {
   const [executionSearch, setExecutionSearch] = useState("");
   const [executionStatusFilter, setExecutionStatusFilter] = useState<ExecutionStatusFilter>("all");
   const [queueStatusFilter, setQueueStatusFilter] = useState<QueueStatusFilter>("all");
+  const loadRequest = useRef<AbortController | null>(null);
+  const mutation = useRef(false);
+  const workspaceActive = useRef(true);
+  const editorHeading = useRef<HTMLHeadingElement>(null);
+  const activity = useRef<HTMLDetailsElement>(null);
+  const templates = useRef<HTMLDetailsElement>(null);
+  const editorOpener = useRef<HTMLElement | null>(null);
 
   const canManage = hasCapability("manage_automations");
   const businessProfile = useMemo(() => getBusinessProfile(businessProfileId), [businessProfileId]);
@@ -686,35 +733,48 @@ export default function ClienteAutomacoesPage() {
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
-
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
+    const endpoint = `/api/tenant/${encodeURIComponent(tenant.tenantId)}`;
+    const get = <T,>(path: string) => fetchInboxJson<T>(signal => authedFetch(endpoint + path, {
+      signal: AbortSignal.any([signal, controller.signal]), cache: "no-store",
+    }), 18_000);
+    void get<TenantSettingsPayload>("/settings").then(({ response, payload }) => {
+      if (!controller.signal.aborted && response.ok && payload?.settings?.businessProfileId) {
+        setBusinessProfileId(payload.settings.businessProfileId as BusinessProfileId);
+      }
+    }).catch(() => undefined);
     try {
       setLoading(true);
-      setError(null);
-
-      const [res, settingsRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/automation-summary`),
-        authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
-      ]);
-      const payload = (await res.json()) as AutomationSummaryResponse;
-      const settingsPayload = (await settingsRes.json().catch(() => ({}))) as TenantSettingsPayload;
-
-      if (!res.ok) {
-        setError(payload.error || "Falha ao carregar automacoes.");
-        return;
+      setLoadError(null);
+      const { response, payload } = await get<AutomationSummaryResponse>("/automation-summary");
+      if (controller.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload?.automations) || (payload.tenantId && payload.tenantId !== tenant.tenantId)) {
+        if (response.status === 401 || response.status === 403) setData({});
+        setLoadError(payload?.error || "Não foi possível consultar as automações.");
+      } else {
+        setData(payload);
       }
-
-      setBusinessProfileId((settingsPayload.settings?.businessProfileId as BusinessProfileId) || "generic");
-      setData(payload);
     } catch {
-      setError("Falha ao carregar automacoes.");
+      if (!controller.signal.aborted) setLoadError("Não foi possível consultar as automações.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [tenant?.tenantId]);
 
   useEffect(() => {
+    workspaceActive.current = true;
     void loadData();
+    return () => {
+      workspaceActive.current = false;
+      loadRequest.current?.abort();
+    };
   }, [loadData]);
+
+  useEffect(() => {
+    if (editorOpen) editorHeading.current?.focus();
+  }, [editorOpen]);
 
   const summary = useMemo(() => data.summary || {}, [data.summary]);
   const queue = useMemo(() => summary.queue || {}, [summary.queue]);
@@ -732,10 +792,10 @@ export default function ClienteAutomacoesPage() {
   );
 
   const filteredAutomations = useMemo(() => {
-    const search = automationSearch.trim().toLowerCase();
+    const search = automationSearchText(automationSearch);
     return automations.filter((automation) => {
       if (triggerFilter !== "all" && automation.trigger !== triggerFilter) return false;
-      if (automationStatusFilter !== "all" && automation.status !== automationStatusFilter) return false;
+      if (automationStatusFilter !== "all" && isActiveAutomation(automation) !== (automationStatusFilter === "active")) return false;
       if (!search) return true;
 
       const haystack = [
@@ -746,23 +806,14 @@ export default function ClienteAutomacoesPage() {
         ...(automation.conditions?.channelIn || []),
         ...(automation.conditions?.aiNextActionIn || []),
       ]
-        .join(" ")
-        .toLowerCase();
+        .join(" ");
 
-      return haystack.includes(search);
+      return automationSearchText(haystack).includes(search);
     });
   }, [automationSearch, automations, automationStatusFilter, triggerFilter]);
 
-  const automationStats = useMemo(
-    () => ({
-      withCadence: automations.filter((automation) => automation.actions.some((action) => Number(action.waitInHours || 0) > 0)).length,
-      immediateOnly: automations.filter((automation) => automation.actions.every((action) => Number(action.waitInHours || 0) <= 0)).length,
-    }),
-    [automations]
-  );
-
   const filteredExecutions = useMemo(() => {
-    const search = executionSearch.trim().toLowerCase();
+    const search = automationSearchText(executionSearch);
     return executions.filter((execution) => {
       if (executionStatusFilter !== "all" && execution.status !== executionStatusFilter) return false;
       if (!search) return true;
@@ -776,10 +827,9 @@ export default function ClienteAutomacoesPage() {
         execution.trigger,
         execution.channel,
       ]
-        .join(" ")
-        .toLowerCase();
+        .join(" ");
 
-      return haystack.includes(search);
+      return automationSearchText(haystack).includes(search);
     });
   }, [executionSearch, executionStatusFilter, executions]);
 
@@ -797,17 +847,6 @@ export default function ClienteAutomacoesPage() {
       badge: string;
       tone: "neutral" | "success" | "warning" | "danger" | "info";
     }> = [];
-
-    if (Number(summary.activeAutomations || 0) === 0) {
-      items.push({
-        id: "inactive",
-        href: "/cliente/painel/automacoes",
-        title: "Nenhuma automacao ativa",
-        detail: "A operacao ainda nao tem fluxos ativos para follow-up, prioridade ou mensagens automaticas.",
-        badge: "setup",
-        tone: "warning",
-      });
-    }
 
     if (Number(summary.waitingReplyBacklog || 0) > 0) {
       items.push({
@@ -834,7 +873,7 @@ export default function ClienteAutomacoesPage() {
     if (Number(queue.deadLetter || 0) > 0) {
       items.push({
         id: "dead_letter",
-        href: "/cliente/painel/automacoes",
+        href: "#atividade-dos-fluxos",
         title: "Conversas com falha de processamento",
         detail: `${queue.deadLetter || 0} conversa(s) precisam de revisao antes de voltar ao fluxo normal.`,
         badge: "erro",
@@ -854,60 +893,83 @@ export default function ClienteAutomacoesPage() {
     }
 
     return items.slice(0, 5);
-  }, [queue.deadLetter, summary.activeAutomations, summary.aiEnabled, summary.slaBreached, summary.waitingReplyBacklog]);
+  }, [queue.deadLetter, summary.aiEnabled, summary.slaBreached, summary.waitingReplyBacklog]);
 
-  function applyTemplate(key: AutomationTemplateKey) {
-    setDraft(createTemplateDraft(key, businessProfile));
+  function openEditor(next: AutomationDraft) {
+    if (editorOpen || mutation.current) return;
+    editorOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setError(null);
+    setNotice(null);
+    setDraft(next);
     setEditorOpen(true);
   }
 
-  async function saveAutomation() {
-    if (!tenant?.tenantId || !canManage) return;
+  function closeEditor() {
+    setEditorOpen(false);
+    setDraft(createEmptyDraft());
+    setError(null);
+    window.requestAnimationFrame(() => editorOpener.current?.focus());
+  }
 
-    const payload = normalizeDraft(draft);
-    if (!payload.name || payload.actions.length === 0) {
-      setError("Defina nome e pelo menos uma acao valida para a automacao.");
+  function applyTemplate(key: AutomationTemplateKey) {
+    openEditor({ ...createTemplateDraft(key, businessProfile), ...automationActivation(false) });
+  }
+
+  async function saveAutomation() {
+    if (!tenant?.tenantId || !canManage || mutation.current) return;
+
+    const issues = getDraftIssues(draft);
+    if (issues.length) {
+      setError(issues[0]);
       return;
     }
+    const payload = normalizeDraft(draft);
+    mutation.current = true;
 
     try {
       setSaving(true);
       setError(null);
+      setNotice(null);
 
-      const url = draft.id
-        ? `/api/tenant/${tenant.tenantId}/automations/${draft.id}`
-        : `/api/tenant/${tenant.tenantId}/automations`;
+      const base = `/api/tenant/${encodeURIComponent(tenant.tenantId)}/automations`;
+      const url = draft.id ? `${base}/${encodeURIComponent(draft.id)}` : base;
       const method = draft.id ? "PATCH" : "POST";
 
-      const res = await authedFetch(url, {
+      const { response: res, payload: response } = await fetchInboxJson<{ error?: string; automationId?: string }>(signal => authedFetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      });
-
-      const response = (await res.json().catch(() => ({}))) as { error?: string };
+        signal,
+      }), 20_000);
+      if (!workspaceActive.current) return;
       if (!res.ok) {
-        throw new Error(response.error || "Falha ao salvar automacao.");
+        setError(response?.error || "Não foi possível salvar o fluxo.");
+        return;
       }
 
-      setDraft(createEmptyDraft());
-      setEditorOpen(false);
+      const id = response?.automationId || draft.id;
+      if (id) setData(current => ({ ...current, automations: [{ ...payload, id }, ...(current.automations || []).filter(rule => rule.id !== id)] }));
+      closeEditor();
+      setNotice(draft.id ? "Alterações salvas." : payload.enabled ? "Fluxo criado e ativado." : "Fluxo criado em pausa.");
       await loadData();
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Falha ao salvar automacao.");
+    } catch {
+      if (workspaceActive.current) setError("Não foi possível confirmar o salvamento. Atualize a lista antes de tentar novamente.");
     } finally {
+      mutation.current = false;
       setSaving(false);
     }
   }
 
-  async function patchAutomation(id: string, patch: Record<string, unknown>) {
-    if (!tenant?.tenantId || !canManage) return;
+  async function patchAutomation(id: string, patch: ReturnType<typeof automationActivation>) {
+    if (!tenant?.tenantId || !canManage || mutation.current) return;
+    mutation.current = true;
 
     try {
       setBusyId(id);
       setError(null);
+      setNotice(null);
 
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/automations/${id}`, {
+      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/automations/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
@@ -918,22 +980,29 @@ export default function ClienteAutomacoesPage() {
         throw new Error(response.error || "Falha ao atualizar automacao.");
       }
 
+      if (!workspaceActive.current) return;
+      setData(current => ({ ...current, automations: current.automations?.map(rule => rule.id === id ? { ...rule, ...patch } : rule) }));
+      setNotice(patch.enabled ? "Fluxo ativado." : "Fluxo pausado.");
       await loadData();
     } catch (patchError) {
       setError(patchError instanceof Error ? patchError.message : "Falha ao atualizar automacao.");
     } finally {
+      mutation.current = false;
       setBusyId(null);
     }
   }
 
-  async function deleteAutomation(id: string) {
-    if (!tenant?.tenantId || !canManage) return;
+  async function deleteAutomation(rule: AutomationItem) {
+    if (!tenant?.tenantId || !canManage || mutation.current || !window.confirm(`Remover o fluxo “${rule.name}”?`)) return;
+    const { id } = rule;
+    mutation.current = true;
 
     try {
       setBusyId(id);
       setError(null);
+      setNotice(null);
 
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/automations/${id}`, {
+      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/automations/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
 
@@ -942,10 +1011,14 @@ export default function ClienteAutomacoesPage() {
         throw new Error(response.error || "Falha ao remover automacao.");
       }
 
+      if (!workspaceActive.current) return;
+      setData(current => ({ ...current, automations: current.automations?.filter(rule => rule.id !== id) }));
+      setNotice("Fluxo removido.");
       await loadData();
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : "Falha ao remover automacao.");
     } finally {
+      mutation.current = false;
       setBusyId(null);
     }
   }
@@ -973,35 +1046,23 @@ export default function ClienteAutomacoesPage() {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="flex min-h-[45vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin text-[var(--cliente-accent)]" />
-      </div>
-    );
-  }
-
-  if (error && !Object.keys(data).length) {
-    return <EmptyState title="Falha ao carregar automacoes" description={error} />;
-  }
+  const activeCount = automations.filter(isActiveAutomation).length;
+  const listLoaded = Boolean(data.automations);
 
   return (
-    <div className="automacoes-refined client-daily-page space-y-6">
+    <div className="automacoes-refined client-daily-page space-y-4">
       {error ? (
-        <div className="rounded-[24px] border border-rose-400/18 bg-rose-500/8 px-4 py-3 text-sm text-rose-700 dark:text-rose-100">
+        <div role="alert" className={styles.alert}>
           {error}
         </div>
       ) : null}
 
-      <SectionHeader
-        title="Fluxos comerciais"
-        subtitle="Regras praticas para retomar conversas, criar tarefas, priorizar oportunidades e apoiar o time comercial."
-        action={
-          <div className="flex flex-wrap gap-2">
-            <StateBadge
-              label={summary.aiEnabled === false ? "assistente pausado" : "fluxos ativos"}
-              tone={summary.aiEnabled === false ? "warning" : "success"}
-            />
+      <header className={styles.header}>
+        <h1>Automações</h1>
+        <div className={styles.actions}>
+          <ClientActionButton type="button" disabled={loading || saving || Boolean(busyId)} onClick={() => void loadData()}>
+            <RefreshCw size={15} aria-hidden="true" /> Atualizar lista
+          </ClientActionButton>
             {canManage ? (
               <>
                 <button
@@ -1013,60 +1074,377 @@ export default function ClienteAutomacoesPage() {
                   {processingScheduled ? <Loader2 className="h-4 w-4 animate-spin" /> : <Workflow className="h-4 w-4" />}
                   Processar pendencias
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraft(createEmptyDraft());
-                    setEditorOpen((current) => !current);
-                  }}
-                  className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] px-3 py-2 text-sm font-medium text-[var(--cliente-accent)] transition hover:brightness-95"
-                >
-                  <Plus className="h-4 w-4" />
-                  Novo fluxo
-                </button>
+                <ClientActionButton type="button" tone="primary" disabled={editorOpen || !listLoaded || Boolean(busyId)} onClick={() => openEditor(createEmptyDraft())}>
+                  <Plus size={16} aria-hidden="true" /> Novo fluxo
+                </ClientActionButton>
               </>
             ) : null}
-          </div>
-        }
-      />
+        </div>
+      </header>
+      {notice ? <p role="status" className="text-sm">{notice}</p> : null}
+      {loadError ? <p role="alert" className={styles.alert}>{loadError}{listLoaded ? " A lista abaixo é da última consulta." : ""}</p> : null}
+      {loading ? <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} aria-hidden="true" className="animate-spin" /> Consultando fluxos…</p> : null}
 
-      <section className="rounded-[22px] border border-violet-200 bg-[linear-gradient(135deg,rgba(124,58,237,0.10),rgba(255,255,255,0.9))] p-4 shadow-[var(--cliente-shadow-soft)] md:flex md:items-center md:justify-between md:gap-6 md:p-5">
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-violet-600 text-white"><BookOpenCheck className="h-5 w-5" /></span>
-          <div>
-            <p className="text-sm font-extrabold text-[var(--cliente-card-text)]">Uma base para todos os canais</p>
-            <p className="mt-1 text-sm leading-5 text-[var(--cliente-card-text-muted)]">WhatsApp, Instagram e a IA comercial usam os mesmos produtos, FAQs, politicas e regras do negocio. Cada fluxo define apenas quando agir e para onde encaminhar.</p>
-          </div>
-        </div>
-        <div className="mt-4 flex items-center gap-2 md:mt-0">
-          <StateBadge label={`${summary.kbDocs || 0} itens na base`} tone={summary.kbDocs ? "ai" : "warning"} />
-          <Link href="/cliente/painel/produtos-servicos" className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs font-bold text-violet-700 transition hover:bg-violet-50">Abrir base</Link>
-        </div>
+      {listLoaded ? <>
+      <section aria-label="Resumo das automações" className={styles.metrics}>
+        <MetricCard label="Fluxos ativos" value={String(activeCount)} />
+        <MetricCard label="Fluxos pausados" value={String(automations.length - activeCount)} />
+        <a href="#atividade-dos-fluxos" onClick={() => { if (activity.current) activity.current.open = true; }}>
+          <MetricCard label="Falhas recentes" value={String(executionStats.errors)} />
+        </a>
       </section>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard label="Fluxos ativos" value={String(summary.activeAutomations || 0)} icon={Workflow} trend="regras habilitadas" />
-        <MetricCard label="Cadencias ativas" value={String(automationStats.withCadence)} icon={Workflow} trend={`${automationStats.immediateOnly} regra(s) imediatas`} />
-        <MetricCard
-          label="Aguardando resposta"
-          value={String(summary.waitingReplyBacklog || 0)}
-          icon={MessageSquareCode}
-          trend={`${summary.slaBreached || 0} fora do prazo`}
-        />
-        <MetricCard label="Alertas" value={String(executionStats.errors + (scheduled.deadLetter || 0))} icon={ShieldCheck} trend="pedem revisao" />
-      </section>
+      {editorOpen && canManage ? (
+        <section id="editor-do-fluxo" className={styles.editor}>
+          <h2 tabIndex={-1} ref={editorHeading}>{draft.id ? "Editar fluxo" : "Criar fluxo"}</h2>
+          <AutomationEditor
+            draft={draft}
+            setDraft={setDraft}
+            stageOptions={stageOptions.map((item) => item.id)}
+            saving={saving}
+            onCancel={closeEditor}
+            onSave={() => void saveAutomation()}
+          />
+        </section>
+      ) : null}
 
-      <section className="grid gap-3 xl:grid-cols-5">
-        {focusSignals.length === 0 ? (
-          <PanelCard className="p-4 xl:col-span-5">
-            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Fluxos sem alertas importantes</p>
-            <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
-              Nao ha conversa parada, atendimento fora do prazo ou alerta relevante neste recorte.
-            </p>
+      <section className="grid gap-4">
+        <PanelCard className="p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold">Fluxos cadastrados</h2>
+            <StateBadge
+              label={filteredAutomations.length === 1 ? "1 fluxo" : `${filteredAutomations.length} fluxos`}
+              tone="neutral"
+            />
+          </div>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-[1.2fr_0.7fr_0.7fr]">
+            <label className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cliente-card-text-soft)]" />
+              <input
+                aria-label="Buscar fluxo"
+                value={automationSearch}
+                onChange={(event) => setAutomationSearch(event.target.value)}
+                placeholder="Buscar fluxo"
+                className="client-input w-full py-2 pl-9 pr-3 text-sm"
+              />
+            </label>
+            <select
+              aria-label="Gatilho do fluxo"
+              value={triggerFilter}
+              onChange={(event) => setTriggerFilter(event.target.value as "all" | AutomationTrigger)}
+              className="client-input px-3 py-2 text-sm"
+            >
+              <option value="all">Todos os gatilhos</option>
+              {Object.entries(TRIGGER_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Situação do fluxo"
+              value={automationStatusFilter}
+              onChange={(event) => setAutomationStatusFilter(event.target.value as AutomationStatusFilter)}
+              className="client-input px-3 py-2 text-sm"
+            >
+              <option value="all">Todas as situações</option>
+              <option value="active">Ativos</option>
+              <option value="paused">Pausados</option>
+            </select>
+          </div>
+
+          {automations.length === 0 ? (
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-sm"><p>Nenhum fluxo cadastrado.</p>
+              {canManage ? <a href="#modelos-dos-fluxos" className="font-semibold underline" onClick={() => { if (templates.current) templates.current.open = true; }}>Escolher um modelo</a> : null}
+            </div>
+          ) : filteredAutomations.length === 0 ? (
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-sm"><p>Nenhum fluxo corresponde aos filtros atuais.</p>
+              <ClientActionButton type="button" onClick={() => { setAutomationSearch(""); setTriggerFilter("all"); setAutomationStatusFilter("all"); }}>Limpar filtros</ClientActionButton>
+            </div>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {filteredAutomations.map((automation) => (
+                <div
+                  key={automation.id}
+                  className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                  <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{automation.name}</p>
+                      {automation.description ? <p className="mt-1 break-words text-sm text-[var(--cliente-card-text-muted)]">{automation.description}</p> : null}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <StateBadge label={TRIGGER_LABELS[automation.trigger] || automation.trigger} tone="info" />
+                      <StateBadge label={isActiveAutomation(automation) ? "Ativo" : "Pausado"} tone={isActiveAutomation(automation) ? "success" : "neutral"} />
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {(automation.conditions?.stageIn || []).map((stage) => (
+                      <StateBadge key={`${automation.id}_${stage}`} label={getPipelineStageLabel(stage)} tone="neutral" />
+                    ))}
+                    {(automation.conditions?.sourceIn || []).slice(0, 3).map((source) => (
+                      <StateBadge key={`${automation.id}_${source}`} label={source} tone="neutral" />
+                    ))}
+                    {(automation.conditions?.channelIn || []).slice(0, 3).map((channel) => (
+                      <StateBadge key={`${automation.id}_channel_${channel}`} label={`canal ${channel}`} tone="neutral" />
+                    ))}
+                    {(automation.conditions?.aiNextActionIn || []).slice(0, 3).map((action) => (
+                      <StateBadge key={`${automation.id}_ai_${action}`} label={`IA ${action}`} tone="info" />
+                    ))}
+                    {typeof automation.conditions?.scoreGte === "number" ? (
+                      <StateBadge label={`score >= ${automation.conditions.scoreGte}`} tone="neutral" />
+                    ) : null}
+                    {typeof automation.conditions?.waitAtLeastHours === "number" ? (
+                      <StateBadge label={`espera >= ${automation.conditions.waitAtLeastHours}h`} tone="warning" />
+                    ) : null}
+                  </div>
+
+                  <div className="mt-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] px-3 py-3">
+                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-accent)]">Cadencia</p>
+                    <p className="mt-2 text-sm text-[var(--cliente-card-text)]">{summarizeAutomationCadence(automation.actions)}</p>
+                  </div>
+
+                  <details className={styles.ruleDetails}>
+                    <summary>{automation.actions.length === 1 ? "Ver 1 etapa" : `Ver ${automation.actions.length} etapas`}</summary>
+                    <div className="mt-2 space-y-2">
+                    {[...automation.actions]
+                      .sort((a, b) => {
+                        const orderDiff = Number(a.sequenceOrder || 0) - Number(b.sequenceOrder || 0);
+                        if (orderDiff !== 0) return orderDiff;
+                        return Number(a.waitInHours || 0) - Number(b.waitInHours || 0);
+                      })
+                      .map((action, index) => (
+                      <div
+                        key={`${automation.id}_${index}`}
+                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text-muted)]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-medium text-[var(--cliente-card-text)]">{ACTION_LABELS[action.type]}</p>
+                          <div className="flex flex-wrap gap-2">
+                            <StateBadge label={getCadenceLabel(action.waitInHours)} tone={Number(action.waitInHours || 0) > 0 ? "warning" : "success"} />
+                            {typeof action.sequenceOrder === "number" ? (
+                              <StateBadge label={`etapa ${action.sequenceOrder}`} tone="neutral" />
+                            ) : null}
+                          </div>
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{getActionSummary(action)}</p>
+                      </div>
+                    ))}
+                    </div>
+                  </details>
+
+                  {canManage ? (
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        aria-label={`Editar ${automation.name}`}
+                        disabled={editorOpen || Boolean(busyId)}
+                        onClick={() => openEditor(draftFromAutomation(automation))}
+                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyId) || editorOpen}
+                        onClick={() =>
+                          void patchAutomation(automation.id, automationActivation(!isActiveAutomation(automation)))
+                        }
+                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)] disabled:opacity-60"
+                      >
+                        {isActiveAutomation(automation) ? "Pausar" : "Ativar"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyId) || editorOpen}
+                        onClick={() => void deleteAutomation(automation)}
+                        className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-sm text-[var(--cliente-danger)] hover:bg-[var(--cliente-danger-soft)] disabled:opacity-60"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        Remover
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </PanelCard>
+
+        <details className={styles.fold} id="atividade-dos-fluxos" ref={activity}>
+          <summary>Atividade dos fluxos</summary>
+          <div className="mt-3 grid gap-4">
+          <PanelCard className="p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">Execuções recentes</h3>
+              <StateBadge label={executionStats.errors ? "com alertas" : "estavel"} tone={executionStats.errors ? "warning" : "success"} />
+            </div>
+
+            <div className="mt-4 grid gap-3 md:grid-cols-[1.1fr_0.7fr]">
+              <label className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cliente-card-text-soft)]" />
+                <input
+                  aria-label="Buscar execução"
+                  value={executionSearch}
+                  onChange={(event) => setExecutionSearch(event.target.value)}
+                  placeholder="Buscar por automacao, lead, chat, erro ou detalhe"
+                  className="client-input w-full py-2 pl-9 pr-3 text-sm"
+                />
+              </label>
+              <select
+                aria-label="Situação da execução"
+                value={executionStatusFilter}
+                onChange={(event) => setExecutionStatusFilter(event.target.value as ExecutionStatusFilter)}
+                className="client-input px-3 py-2 text-sm"
+              >
+                <option value="all">Todos os status</option>
+                <option value="done">Concluidas</option>
+                <option value="skipped">Ignoradas</option>
+                <option value="error">Com erro</option>
+              </select>
+            </div>
+
+            {executions.length === 0 ? (
+              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhuma execucao recente encontrada para esta operacao.</p>
+            ) : filteredExecutions.length === 0 ? (
+              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhuma execucao corresponde aos filtros atuais.</p>
+            ) : (
+              <div className="mt-4 space-y-2">
+                {filteredExecutions.map((execution) => (
+                  <div
+                    key={execution.id}
+                    className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium text-[var(--cliente-card-text)]">{execution.automationName || "Automacao"}</p>
+                        <p className="text-xs text-[var(--cliente-card-text-soft)]">
+                          {TRIGGER_LABELS[execution.trigger as AutomationTrigger] || "Fluxo comercial"}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {execution.channel ? <StateBadge label={formatChannelLabel(execution.channel)} tone="neutral" /> : null}
+                        {typeof execution.actionsExecuted === "number" ? (
+                          <StateBadge label={`${execution.actionsExecuted} acoes`} tone="info" />
+                        ) : null}
+                        <StateBadge label={formatExecutionStatusLabel(execution.status)} tone={getExecutionStatusTone(execution.status)} />
+                      </div>
+                    </div>
+                    <p className="mt-2 text-xs text-[var(--cliente-card-text-muted)]">{execution.detail || "Sem detalhe"}</p>
+                    <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{formatDateTime(execution.updatedAt)}</p>
+                    {execution.lastError ? <details className={styles.ruleDetails}>
+                      <summary>Detalhe da falha</summary>
+                      <p className="mt-1 break-words text-sm">{execution.lastError}</p>
+                    </details> : null}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {execution.leadId ? (
+                        <Link
+                          href={`/cliente/painel/crm?leadId=${encodeURIComponent(execution.leadId)}&tenantId=${encodeURIComponent(tenant?.tenantId || "")}`}
+                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
+                        >
+                          Abrir cliente
+                        </Link>
+                      ) : null}
+                      {execution.chatId ? (
+                        <Link
+                          href={`/cliente/painel/inbox?chatId=${encodeURIComponent(execution.chatId)}&tenantId=${encodeURIComponent(tenant?.tenantId || "")}`}
+                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
+                        >
+                          Abrir conversa
+                        </Link>
+                      ) : execution.leadId ? (
+                        <Link
+                          href={`/cliente/painel/inbox?leadId=${encodeURIComponent(execution.leadId)}&tenantId=${encodeURIComponent(tenant?.tenantId || "")}`}
+                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
+                        >
+                          Ver contexto da conversa
+                        </Link>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </PanelCard>
-        ) : (
-          focusSignals.map((item) => (
-            <Link
+
+          <PanelCard className="p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">Histórico recente do Assistente</h3>
+              <StateBadge label={queue.deadLetter ? "requer revisao" : "estavel"} tone={queue.deadLetter ? "warning" : "success"} />
+            </div>
+
+            <div className="mt-4 grid gap-3 md:grid-cols-[1fr_auto]">
+              <p className="text-sm text-[var(--cliente-card-text-muted)]">
+                Eventos recentes do assistente. Use os links para cair direto na conversa que precisa de atencao.
+              </p>
+              <select
+                aria-label="Situação do evento"
+                value={queueStatusFilter}
+                onChange={(event) => setQueueStatusFilter(event.target.value as QueueStatusFilter)}
+                className="client-input px-3 py-2 text-sm"
+              >
+                <option value="all">Todos os eventos</option>
+                <option value="pending">Pendentes</option>
+                <option value="processing">Processando</option>
+                <option value="retrying">Tentando de novo</option>
+                <option value="done">Concluidos</option>
+                <option value="dead_letter">Precisa revisao</option>
+              </select>
+            </div>
+
+            {(data.recentQueue || []).length === 0 ? (
+              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhum evento recente encontrado para esta operacao.</p>
+            ) : filteredQueue.length === 0 ? (
+              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhum evento corresponde aos filtros atuais.</p>
+            ) : (
+              <div className="mt-4 space-y-2">
+                {filteredQueue.map((job) => (
+                  <div
+                    key={job.id}
+                    className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium text-[var(--cliente-card-text)]">Conversa {job.chatId || "-"}</p>
+                        <p className="text-xs text-[var(--cliente-card-text-soft)]">Tentativas {job.attempts}</p>
+                      </div>
+                      <StateBadge label={formatQueueJobLabel(job.status)} tone={getQueueJobTone(job.status)} />
+                    </div>
+                    <p className="mt-2 text-[11px] text-[var(--cliente-card-text-soft)]">{formatDateTime(job.updatedAt)}</p>
+                    {job.lastError ? <details className={styles.ruleDetails}>
+                      <summary>Detalhe da falha</summary>
+                      <p className="mt-1 break-words text-sm">{job.lastError}</p>
+                    </details> : null}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {job.chatId ? <Link
+                        href={`/cliente/painel/inbox?chatId=${encodeURIComponent(job.chatId)}&tenantId=${encodeURIComponent(tenant?.tenantId || "")}`}
+                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
+                      >
+                        Abrir conversa
+                      </Link> : null}
+                      {job.status === "dead_letter" ? (
+                        <Link
+                          href="/cliente/painel/ia"
+                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
+                        >
+                          Revisar IA
+                        </Link>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </PanelCard>
+          </div>
+        </details>
+      </section>
+      {focusSignals.length ? <details className={styles.fold}>
+        <summary>Pontos de atenção</summary>
+        <div className={styles.signalGrid}>{focusSignals.map((item) => (
+            <Link onClick={() => { if (item.href.startsWith("#") && activity.current) activity.current.open = true; }}
               key={item.id}
               href={item.href}
               className="block rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
@@ -1079,9 +1457,8 @@ export default function ClienteAutomacoesPage() {
                 <StateBadge label={item.badge} tone={item.tone} />
               </div>
             </Link>
-          ))
-        )}
-      </section>
+          ))}</div>
+      </details> : null}
 
       <section className="hidden gap-4 xl:grid-cols-[1.1fr_0.9fr]">
         <PanelCard className="p-5">
@@ -1158,13 +1535,13 @@ export default function ClienteAutomacoesPage() {
         </PanelCard>
       </section>
 
-      <PanelCard className="p-5">
+      <details className={styles.fold}>
+        <summary>Perfil da operação</summary>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <CardTitle
-            title={`Modo do negocio: ${businessProfile.label}`}
-            subtitle="Os playbooks, etapas e sinais operacionais seguem o tipo de negocio configurado."
+            title={businessProfile.label}
+            subtitle="As sugestões de etapas seguem o perfil atual da empresa."
           />
-          <StateBadge label={businessProfile.id} tone="info" />
         </div>
         <div className="mt-4 grid gap-3 xl:grid-cols-[1fr_1fr]">
           <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
@@ -1180,17 +1557,11 @@ export default function ClienteAutomacoesPage() {
             <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">{businessProfile.commercialMotion}</p>
           </div>
         </div>
-      </PanelCard>
+      </details>
 
       {canManage ? (
-        <PanelCard className="p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <CardTitle
-              title="Playbooks prontos"
-              subtitle="Comece mais rapido com fluxos base de captacao, retomada, fechamento e onboarding."
-            />
-            <StateBadge label="atalhos de setup" tone="info" />
-          </div>
+        <details className={styles.fold} id="modelos-dos-fluxos" ref={templates}>
+          <summary>Modelos de fluxo</summary>
 
           <div className="mt-4 grid gap-3 xl:grid-cols-4 md:grid-cols-2">
             {(Object.entries(AUTOMATION_TEMPLATE_LABELS) as Array<
@@ -1204,356 +1575,19 @@ export default function ClienteAutomacoesPage() {
                 <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">{template.description}</p>
                 <button
                   type="button"
+                  disabled={editorOpen}
                   onClick={() => applyTemplate(key)}
                   className="mt-4 inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
                 >
                   <Plus className="h-4 w-4" />
-                  Usar playbook
+                  Usar modelo
                 </button>
               </div>
             ))}
           </div>
-        </PanelCard>
+        </details>
       ) : null}
-      {editorOpen && canManage ? (
-        <AutomationEditor
-          draft={draft}
-          setDraft={setDraft}
-          stageOptions={stageOptions.map((item) => item.id)}
-          saving={saving}
-          onCancel={() => {
-            setEditorOpen(false);
-            setDraft(createEmptyDraft());
-          }}
-          onSave={() => void saveAutomation()}
-        />
-      ) : null}
-
-      <section className="grid gap-4">
-        <PanelCard className="p-5">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">Fluxos cadastrados</h3>
-            <StateBadge
-              label={filteredAutomations.length ? `${filteredAutomations.length} visiveis` : "sem regras"}
-              tone={filteredAutomations.length ? "info" : "warning"}
-            />
-          </div>
-
-          <div className="mt-4 grid gap-3 md:grid-cols-[1.2fr_0.7fr_0.7fr]">
-            <label className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cliente-card-text-soft)]" />
-              <input
-                value={automationSearch}
-                onChange={(event) => setAutomationSearch(event.target.value)}
-                placeholder="Buscar fluxo por nome, gatilho, origem ou canal"
-                className="client-input w-full py-2 pl-9 pr-3 text-sm"
-              />
-            </label>
-            <select
-              value={triggerFilter}
-              onChange={(event) => setTriggerFilter(event.target.value as "all" | AutomationTrigger)}
-              className="client-input px-3 py-2 text-sm"
-            >
-              <option value="all">Todos os gatilhos</option>
-              {Object.entries(TRIGGER_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={automationStatusFilter}
-              onChange={(event) => setAutomationStatusFilter(event.target.value as AutomationStatusFilter)}
-              className="client-input px-3 py-2 text-sm"
-            >
-              <option value="all">Todos os status</option>
-              <option value="active">Ativas</option>
-              <option value="paused">Pausadas</option>
-            </select>
-          </div>
-
-          {automations.length === 0 ? (
-            <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhum fluxo comercial configurado ainda.</p>
-          ) : filteredAutomations.length === 0 ? (
-            <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhum fluxo corresponde aos filtros atuais.</p>
-          ) : (
-            <div className="mt-4 space-y-3">
-              {filteredAutomations.map((automation) => (
-                <div
-                  key={automation.id}
-                  className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                  <p className="text-sm font-semibold text-[var(--cliente-card-text)]">{automation.name}</p>
-                      <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{automation.description || "Sem descricao operacional."}</p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <StateBadge label={TRIGGER_LABELS[automation.trigger] || automation.trigger} tone="info" />
-                      <StateBadge label={automation.status} tone={automation.status === "paused" ? "warning" : "success"} />
-                    </div>
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {(automation.conditions?.stageIn || []).map((stage) => (
-                      <StateBadge key={`${automation.id}_${stage}`} label={getPipelineStageLabel(stage)} tone="neutral" />
-                    ))}
-                    {(automation.conditions?.sourceIn || []).slice(0, 3).map((source) => (
-                      <StateBadge key={`${automation.id}_${source}`} label={source} tone="neutral" />
-                    ))}
-                    {(automation.conditions?.channelIn || []).slice(0, 3).map((channel) => (
-                      <StateBadge key={`${automation.id}_channel_${channel}`} label={`canal ${channel}`} tone="neutral" />
-                    ))}
-                    {(automation.conditions?.aiNextActionIn || []).slice(0, 3).map((action) => (
-                      <StateBadge key={`${automation.id}_ai_${action}`} label={`IA ${action}`} tone="info" />
-                    ))}
-                    {typeof automation.conditions?.scoreGte === "number" ? (
-                      <StateBadge label={`score >= ${automation.conditions.scoreGte}`} tone="neutral" />
-                    ) : null}
-                    {typeof automation.conditions?.waitAtLeastHours === "number" ? (
-                      <StateBadge label={`espera >= ${automation.conditions.waitAtLeastHours}h`} tone="warning" />
-                    ) : null}
-                  </div>
-
-                  <div className="mt-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] px-3 py-3">
-                    <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--cliente-accent)]">Cadencia</p>
-                    <p className="mt-2 text-sm text-[var(--cliente-card-text)]">{summarizeAutomationCadence(automation.actions)}</p>
-                  </div>
-
-                  <div className="mt-3 space-y-2">
-                    {[...automation.actions]
-                      .sort((a, b) => {
-                        const orderDiff = Number(a.sequenceOrder || 0) - Number(b.sequenceOrder || 0);
-                        if (orderDiff !== 0) return orderDiff;
-                        return Number(a.waitInHours || 0) - Number(b.waitInHours || 0);
-                      })
-                      .map((action, index) => (
-                      <div
-                        key={`${automation.id}_${index}`}
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text-muted)]"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="font-medium text-[var(--cliente-card-text)]">{ACTION_LABELS[action.type]}</p>
-                          <div className="flex flex-wrap gap-2">
-                            <StateBadge label={getCadenceLabel(action.waitInHours)} tone={Number(action.waitInHours || 0) > 0 ? "warning" : "success"} />
-                            {typeof action.sequenceOrder === "number" ? (
-                              <StateBadge label={`etapa ${action.sequenceOrder}`} tone="neutral" />
-                            ) : null}
-                          </div>
-                        </div>
-                        <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{getActionSummary(action)}</p>
-                      </div>
-                    ))}
-                  </div>
-
-                  {canManage ? (
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraft(draftFromAutomation(automation));
-                          setEditorOpen(true);
-                        }}
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                      >
-                        Editar
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === automation.id}
-                        onClick={() =>
-                          void patchAutomation(automation.id, {
-                            enabled: !(automation.enabled !== false && automation.status !== "paused"),
-                            status: automation.status === "paused" ? "active" : "paused",
-                          })
-                        }
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)] disabled:opacity-60"
-                      >
-                        {automation.status === "paused" ? "Retomar" : "Pausar"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === automation.id}
-                        onClick={() => void deleteAutomation(automation.id)}
-                        className="inline-flex items-center gap-2 rounded-xl border border-rose-400/20 bg-rose-500/10 px-3 py-2 text-sm text-rose-100 transition hover:bg-rose-500/15 disabled:opacity-60"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        Remover
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          )}
-        </PanelCard>
-
-        <div className="hidden space-y-4">
-          <PanelCard className="p-5">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">Execucoes recentes</h3>
-              <StateBadge label={executionStats.errors ? "com alertas" : "estavel"} tone={executionStats.errors ? "warning" : "success"} />
-            </div>
-
-            <div className="mt-4 grid gap-3 md:grid-cols-[1.1fr_0.7fr]">
-              <label className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cliente-card-text-soft)]" />
-                <input
-                  value={executionSearch}
-                  onChange={(event) => setExecutionSearch(event.target.value)}
-                  placeholder="Buscar por automacao, lead, chat, erro ou detalhe"
-                  className="client-input w-full py-2 pl-9 pr-3 text-sm"
-                />
-              </label>
-              <select
-                value={executionStatusFilter}
-                onChange={(event) => setExecutionStatusFilter(event.target.value as ExecutionStatusFilter)}
-                className="client-input px-3 py-2 text-sm"
-              >
-                <option value="all">Todos os status</option>
-                <option value="done">Concluidas</option>
-                <option value="skipped">Ignoradas</option>
-                <option value="error">Com erro</option>
-              </select>
-            </div>
-
-            {executions.length === 0 ? (
-              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhuma execucao recente encontrada para esta operacao.</p>
-            ) : filteredExecutions.length === 0 ? (
-              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhuma execucao corresponde aos filtros atuais.</p>
-            ) : (
-              <div className="mt-4 space-y-2">
-                {filteredExecutions.map((execution) => (
-                  <div
-                    key={execution.id}
-                    className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-medium text-[var(--cliente-card-text)]">{execution.automationName || "Automacao"}</p>
-                        <p className="text-xs text-[var(--cliente-card-text-soft)]">
-                          {TRIGGER_LABELS[execution.trigger as AutomationTrigger] || execution.trigger || "Trigger"} | lead {execution.leadId || "-"}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {execution.channel ? <StateBadge label={formatChannelLabel(execution.channel)} tone="neutral" /> : null}
-                        {typeof execution.actionsExecuted === "number" ? (
-                          <StateBadge label={`${execution.actionsExecuted} acoes`} tone="info" />
-                        ) : null}
-                        <StateBadge label={formatExecutionStatusLabel(execution.status)} tone={getExecutionStatusTone(execution.status)} />
-                      </div>
-                    </div>
-                    <p className="mt-2 text-xs text-[var(--cliente-card-text-muted)]">{execution.detail || "Sem detalhe"}</p>
-                    <p className="mt-1 text-[11px] text-[var(--cliente-card-text-soft)]">{formatDateTime(execution.updatedAt)}</p>
-                    {execution.lastError ? (
-                      <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-                        <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>{execution.lastError}</span>
-                      </div>
-                    ) : null}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {execution.leadId ? (
-                        <Link
-                          href={`/cliente/painel/crm?leadId=${encodeURIComponent(execution.leadId)}`}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Abrir cliente
-                        </Link>
-                      ) : null}
-                      {execution.chatId ? (
-                        <Link
-                          href={`/cliente/painel/inbox?chatId=${encodeURIComponent(execution.chatId)}`}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Abrir conversa
-                        </Link>
-                      ) : execution.leadId ? (
-                        <Link
-                          href={`/cliente/painel/inbox?leadId=${encodeURIComponent(execution.leadId)}`}
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Ver contexto da conversa
-                        </Link>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </PanelCard>
-
-          <PanelCard className="p-5">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-[var(--cliente-card-text-muted)]">Historico recente do assistente</h3>
-              <StateBadge label={queue.deadLetter ? "requer revisao" : "estavel"} tone={queue.deadLetter ? "warning" : "success"} />
-            </div>
-
-            <div className="mt-4 grid gap-3 md:grid-cols-[1fr_auto]">
-              <p className="text-sm text-[var(--cliente-card-text-muted)]">
-                Eventos recentes do assistente. Use os links para cair direto na conversa que precisa de atencao.
-              </p>
-              <select
-                value={queueStatusFilter}
-                onChange={(event) => setQueueStatusFilter(event.target.value as QueueStatusFilter)}
-                className="client-input px-3 py-2 text-sm"
-              >
-                <option value="all">Todos os eventos</option>
-                <option value="pending">Pendentes</option>
-                <option value="processing">Processando</option>
-                <option value="retrying">Tentando de novo</option>
-                <option value="done">Concluidos</option>
-                <option value="dead_letter">Precisa revisao</option>
-              </select>
-            </div>
-
-            {(data.recentQueue || []).length === 0 ? (
-              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhum evento recente encontrado para esta operacao.</p>
-            ) : filteredQueue.length === 0 ? (
-              <p className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">Nenhum evento corresponde aos filtros atuais.</p>
-            ) : (
-              <div className="mt-4 space-y-2">
-                {filteredQueue.map((job) => (
-                  <div
-                    key={job.id}
-                    className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-medium text-[var(--cliente-card-text)]">Conversa {job.chatId || "-"}</p>
-                        <p className="text-xs text-[var(--cliente-card-text-soft)]">Tentativas {job.attempts}</p>
-                      </div>
-                      <StateBadge label={formatQueueJobLabel(job.status)} tone={getQueueJobTone(job.status)} />
-                    </div>
-                    <p className="mt-2 text-[11px] text-[var(--cliente-card-text-soft)]">{formatDateTime(job.updatedAt)}</p>
-                    {job.lastError ? (
-                      <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-                        <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>{job.lastError}</span>
-                      </div>
-                    ) : null}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <Link
-                        href={`/cliente/painel/inbox?chatId=${encodeURIComponent(job.chatId)}`}
-                        className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                      >
-                        Abrir conversa
-                      </Link>
-                      {job.status === "dead_letter" ? (
-                        <Link
-                          href="/cliente/painel/ia"
-                          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-                        >
-                          Revisar IA
-                        </Link>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </PanelCard>
-        </div>
-      </section>
+      </> : null}
     </div>
   );
 }
@@ -1578,32 +1612,18 @@ function AutomationEditor({
     () =>
       sortActionDrafts(draft.actions).map((action, index) => ({
         ...action,
+        sourceIndex: draft.actions.indexOf(action),
         sequenceOrder: action.sequenceOrder || String(index + 1),
       })),
     [draft.actions]
   );
   const conditionChips = useMemo(() => getDraftConditionChips(draft), [draft]);
-  const validationIssues = useMemo(() => {
-    const issues: string[] = [];
-    if (!draft.name.trim()) issues.push("Dê um nome claro para a automação.");
-    if (draft.trigger === "waiting_for_reply" && !draft.waitAtLeastHours.trim()) {
-      issues.push("Defina a janela minima de espera para regras sem resposta.");
-    }
-    if (draft.trigger === "ai_next_action" && orderedDraftActions.some((action) => action.type === "send_message")) {
-      issues.push("Sinais da IA ainda nao devem enviar mensagem automaticamente. Prefira tarefa, nota ou prioridade.");
-    }
-    if (orderedDraftActions.length === 0) issues.push("Adicione pelo menos uma ação ao fluxo.");
-    orderedDraftActions.forEach((action, index) => {
-      const issue = getDraftActionIssue(action);
-      if (issue) issues.push(`Etapa ${index + 1}: ${issue}`);
-    });
-    return issues;
-  }, [draft.name, draft.trigger, draft.waitAtLeastHours, orderedDraftActions]);
+  const validationIssues = useMemo(() => getDraftIssues(draft), [draft]);
   const totalWaitInHours = useMemo(
     () => orderedDraftActions.reduce((sum, action) => sum + asNumber(action.waitInHours), 0),
     [orderedDraftActions]
   );
-  const selectedAction = orderedDraftActions[selectedActionIndex] || orderedDraftActions[0] || null;
+  const selectedAction = draft.actions[selectedActionIndex] || draft.actions[0] || null;
 
   useEffect(() => {
     if (selectedActionIndex <= draft.actions.length - 1) return;
@@ -1637,28 +1657,22 @@ function AutomationEditor({
   return (
     <PanelCard className="p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <CardTitle
-          title={draft.id ? "Editar fluxo" : "Criar fluxo"}
-          subtitle="Defina quando o fluxo entra, quais contatos ele deve considerar e qual proxima acao acontece."
-        />
-        <button
-          type="button"
-          onClick={onCancel}
-          className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)]"
-        >
-          Cancelar
-        </button>
+        <label className="grid gap-1 text-sm">Situação ao salvar
+          <select value={isActiveAutomation(draft) ? "active" : "paused"} onChange={event => setDraft(current => ({ ...current, ...automationActivation(event.target.value === "active") }))}
+            className="client-input min-h-11 rounded-lg px-3 text-sm">
+            <option value="paused">Pausado</option>
+            <option value="active">Ativo</option>
+          </select>
+        </label>
+        <ClientActionButton type="button" disabled={saving} onClick={onCancel}>Cancelar edição</ClientActionButton>
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[1.3fr_0.7fr]">
-        <div className="rounded-3xl border border-[var(--cliente-border)] bg-[linear-gradient(180deg,rgba(232,80,2,0.14),rgba(12,12,12,0.94))] p-4">
+        <details className={styles.editorPreview}>
+          <summary>Prévia do fluxo</summary>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-[11px] uppercase tracking-[0.18em] text-[var(--cliente-accent)]">Construtor visual</p>
-              <h3 className="mt-2 text-lg font-semibold text-white">Fluxo operacional da regra</h3>
-              <p className="mt-1 max-w-2xl text-sm text-[var(--cliente-card-text-muted)]">
-                Modele entrada, filtros e cadencia de acoes sem sair da mesma tela. A leitura mostra o que acontece na pratica.
-              </p>
+              <h3 className="mt-2 text-sm font-semibold">Ordem de execução</h3>
             </div>
             <div className="flex flex-wrap gap-2">
               <StateBadge label={TRIGGER_LABELS[draft.trigger]} tone="info" />
@@ -1712,15 +1726,16 @@ function AutomationEditor({
                 <div className="mt-4 grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
                   {orderedDraftActions.map((action, index) => {
                     const issue = getDraftActionIssue(action);
-                    const isSelected = selectedActionIndex === index;
+                    const isSelected = selectedActionIndex === action.sourceIndex;
                     return (
                       <button
                         key={`flow_${index}`}
                         type="button"
-                        onClick={() => setSelectedActionIndex(index)}
+                        aria-pressed={isSelected}
+                        onClick={() => setSelectedActionIndex(action.sourceIndex)}
                         className={`rounded-2xl border p-4 text-left transition ${
                           isSelected
-                            ? "border-[var(--cliente-border-strong)] bg-[var(--cliente-accent-soft)] shadow-[0_0_0_1px_rgba(232,80,2,0.12)]"
+                            ? "border-[var(--cliente-selection)] bg-[var(--cliente-selection-soft)]"
                             : "border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] hover:bg-[var(--cliente-panel-soft)]"
                         }`}
                       >
@@ -1764,8 +1779,8 @@ function AutomationEditor({
                     <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
                       {getActionSummary({
                         ...selectedAction,
-                        dueInHours: selectedAction.dueInHours ? Number(selectedAction.dueInHours) : null,
-                        waitInHours: selectedAction.waitInHours ? Number(selectedAction.waitInHours) : null,
+                        dueInHours: automationFieldNumber(selectedAction.dueInHours),
+                        waitInHours: automationFieldNumber(selectedAction.waitInHours),
                       })}
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -1788,13 +1803,13 @@ function AutomationEditor({
                 <div className="mt-3 space-y-2">
                   {validationIssues.length ? (
                     validationIssues.map((issue) => (
-                      <div key={issue} className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
+                      <div key={issue} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-warning-soft)] px-3 py-2 text-sm">
                         {issue}
                       </div>
                     ))
                   ) : (
-                    <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100">
-                      Fluxo pronto para salvar. A cadência está consistente com o motor atual.
+                    <div className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-success-soft)] px-3 py-2 text-sm">
+                      Configuração preenchida.
                     </div>
                   )}
                 </div>
@@ -1811,19 +1826,22 @@ function AutomationEditor({
               </div>
             </div>
           </div>
-        </div>
+        </details>
 
         <div className="space-y-4">
           <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
                 <p className="text-[11px] uppercase tracking-[0.16em] text-[var(--cliente-card-text-soft)]">Nome e entrada do fluxo</p>
             <div className="mt-3 grid gap-3">
               <input
+                aria-label="Nome do fluxo"
+                maxLength={120}
                 value={draft.name}
                 onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
                 placeholder="Nome do fluxo"
                 className="client-input px-3 py-2 text-sm"
               />
               <select
+                aria-label="Gatilho"
                 value={draft.trigger}
                 onChange={(event) => setDraft((current) => ({ ...current, trigger: event.target.value as AutomationTrigger }))}
                 className="client-input px-3 py-2 text-sm"
@@ -1835,9 +1853,11 @@ function AutomationEditor({
                 ))}
               </select>
               <textarea
+                aria-label="Descrição do fluxo"
+                maxLength={280}
                 value={draft.description}
                 onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))}
-                placeholder="Descricao operacional da regra"
+                placeholder="Descrição do fluxo (opcional)"
                 className="client-input min-h-[120px] px-3 py-2 text-sm"
               />
             </div>
@@ -1961,15 +1981,16 @@ function AutomationEditor({
                   ],
                 }))
               }
+              disabled={draft.actions.length >= AUTOMATION_ACTION_LIMIT || saving}
               className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
             >
-              Adicionar acao
+              Adicionar etapa
             </button>
           </div>
         </div>
 
         <div className="mt-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-accent-soft)] p-3">
-          <p className="text-sm font-semibold text-white">Preview da cadencia</p>
+          <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Sequência das etapas</p>
           <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
             {orderedDraftActions.map((action, index) => (
               <div
@@ -1983,12 +2004,12 @@ function AutomationEditor({
                     tone={asNumber(action.waitInHours) > 0 ? "warning" : "success"}
                   />
                 </div>
-                <p className="mt-3 text-sm font-medium text-white">{ACTION_LABELS[action.type]}</p>
+                <p className="mt-3 text-sm font-medium text-[var(--cliente-card-text)]">{ACTION_LABELS[action.type]}</p>
                 <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">
                   {getActionSummary({
                     ...action,
-                    dueInHours: action.dueInHours ? Number(action.dueInHours) : null,
-                    waitInHours: action.waitInHours ? Number(action.waitInHours) : null,
+                    dueInHours: automationFieldNumber(action.dueInHours),
+                    waitInHours: automationFieldNumber(action.waitInHours),
                   })}
                 </p>
               </div>
@@ -2034,34 +2055,55 @@ function AutomationEditor({
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <input
+                    inputMode="numeric"
+                    aria-label={`Ordem da etapa ${index + 1}`}
                     value={action.sequenceOrder}
                     onChange={(event) => updateAction(index, { sequenceOrder: event.target.value })}
                     placeholder="Ordem (ex: 1)"
                     className="client-input px-3 py-2 text-sm"
                   />
                   <input
+                    inputMode="decimal"
+                    aria-label={`Espera da etapa ${index + 1} em horas`}
                     value={action.waitInHours}
                     onChange={(event) => updateAction(index, { waitInHours: event.target.value })}
                     placeholder="Espera antes da acao (h)"
                     className="client-input px-3 py-2 text-sm"
                   />
 
-                  {action.type === "create_task" ? (
+                  {action.type === "create_task" || action.type === "follow_up" ? (
                     <>
                       <input
                         value={action.title}
                         onChange={(event) => updateAction(index, { title: event.target.value })}
-                        placeholder="Titulo da tarefa"
+                        aria-label={`Título da etapa ${index + 1}`}
+                        maxLength={180}
+                        placeholder={action.type === "create_task" ? "Título da tarefa" : "Título do retorno"}
                         className="client-input px-3 py-2 text-sm"
                       />
                       <input
                         value={action.dueInHours}
                         onChange={(event) => updateAction(index, { dueInHours: event.target.value })}
+                        inputMode="decimal"
+                        aria-label={`Prazo em horas da etapa ${index + 1}`}
                         placeholder="Prazo em horas"
                         className="client-input px-3 py-2 text-sm"
                       />
                     </>
                   ) : null}
+
+                  {action.type === "move_stage" ? <select aria-label={`Etapa de destino da ação ${index + 1}`} value={action.stageId || ""}
+                    onChange={event => updateAction(index, { stageId: event.target.value })} className="client-input min-w-0 px-3 py-2 text-sm">
+                    <option value="">Etapa de destino</option>
+                    {[...new Set([...stageOptions, ...(action.stageId ? [action.stageId] : [])])].map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+                  </select> : null}
+
+                  {action.type === "alert_human" ? <>
+                    <input aria-label={`Título do aviso da etapa ${index + 1}`} value={action.title} maxLength={180} placeholder="Título do aviso"
+                      onChange={event => updateAction(index, { title: event.target.value })} className="client-input px-3 py-2 text-sm" />
+                    <textarea aria-label={`Texto do aviso da etapa ${index + 1}`} value={action.text} maxLength={1600} placeholder="Texto para a equipe"
+                      onChange={event => updateAction(index, { text: event.target.value })} className="client-input min-h-20 px-3 py-2 text-sm" />
+                  </> : null}
 
                   {action.type === "add_note" ? (
                     <textarea
@@ -2107,6 +2149,7 @@ function AutomationEditor({
                   <button
                     type="button"
                     onClick={() => moveAction(index, -1)}
+                    aria-label={`Subir etapa ${index + 1}`}
                     disabled={index === 0}
                     className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)] disabled:opacity-40"
                   >
@@ -2115,6 +2158,7 @@ function AutomationEditor({
                   <button
                     type="button"
                     onClick={() => moveAction(index, 1)}
+                    aria-label={`Descer etapa ${index + 1}`}
                     disabled={index === draft.actions.length - 1}
                     className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-muted)] disabled:opacity-40"
                   >
@@ -2148,11 +2192,14 @@ function AutomationEditor({
         </div>
       </div>
 
+      {validationIssues.length ? <ul aria-label="Pendências do fluxo" className="mt-4 list-disc space-y-1 pl-5 text-sm">
+        {validationIssues.map(issue => <li key={issue}>{issue}</li>)}
+      </ul> : null}
       <div className="mt-4 flex justify-end">
         <button
           type="button"
           onClick={onSave}
-          disabled={saving}
+          disabled={saving || validationIssues.length > 0}
           className="inline-flex items-center gap-2 rounded-xl bg-[var(--cliente-accent)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-60"
         >
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
