@@ -64,8 +64,11 @@ test("handoff acknowledgements reflect actual delivery/task receipts, never a pr
   const pending = handoffAcknowledgement({ recovery: true, notified: false, taskRecorded: true });
   assert.match(pending, /registrado.*painel/);
   assert.doesNotMatch(pending, /Já enviei|já chamei/);
+  const siteHandoff = handoffAcknowledgement({ notified: false, taskRecorded: true });
+  assert.match(siteHandoff, /pedido foi registrado para a equipe/);
+  assert.doesNotMatch(siteHandoff, /painel|WhatsApp/);
   const failed = handoffAcknowledgement({ notified: false, taskRecorded: false });
-  assert.match(failed, /Não consegui confirmar o encaminhamento/);
+  assert.match(failed, /não consegui confirmar o encaminhamento/i);
 });
 test("two-turn model then exact G; never first variant or GG", () => {
   const first = resolveCatalogConversation({ catalog: catalog(), inboundText: "Camisa Real Madrid 24/25", now });
