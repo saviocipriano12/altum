@@ -159,6 +159,7 @@ const BILLING_TYPES = [
   { value: "BOLETO", label: "Boleto bancário" },
   { value: "CREDIT_CARD", label: "Cartão de crédito" },
 ];
+const CHARGE_CONFIRMED_MESSAGE = "Emissão confirmada. Confira os dados da cobrança no detalhe.";
 
 function formatBillingLabel(value?: string | null) {
   const clean = String(value || "").toUpperCase();
@@ -356,6 +357,7 @@ function CommercialWorkspace() {
     setLoading(true);
     setError(null);
     const base = `/api/tenant/${tenantId}`;
+    let loadedFinance: FinanceItem[] | undefined;
     const sources = [
       {
         label: "clientes",
@@ -374,9 +376,13 @@ function CommercialWorkspace() {
       {
         label: "lançamentos",
         load: () => loadCommercialItems<FinanceItem>(`${base}/finance`, "Falha ao carregar lançamentos.")
-          .then(items => { if (isCurrent()) setFinance(items.filter(item => !isPlatformSubscriptionFinance(item, tenant?.subscriptionId)).sort(
-            (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
-          )); }),
+          .then(items => {
+            if (!isCurrent()) return;
+            loadedFinance = items.filter(item => !isPlatformSubscriptionFinance(item, tenant?.subscriptionId)).sort(
+              (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
+            );
+            setFinance(loadedFinance);
+          }),
       },
       {
         label: "revisões de cobrança",
@@ -389,6 +395,7 @@ function CommercialWorkspace() {
     const failed = sources.filter((_, index) => results[index].status === "rejected").map((source) => source.label);
     setFailedSources(failed);
     setLoading(false);
+    return loadedFinance;
   }, [leadFromQuery, tenant?.subscriptionId, tenantId]);
 
   useEffect(() => {
@@ -767,11 +774,18 @@ function CommercialWorkspace() {
       }
       setChargePreview(payload);
       setSalesLocation("finance", { recordId: payload.financeId });
-      setNotice("Emissão confirmada. Confira o link de pagamento no detalhe.");
+      setNotice(CHARGE_CONFIRMED_MESSAGE);
       await load();
     } catch (err) {
-      await load();
-      setError(err instanceof DOMException && err.name === "TimeoutError"
+      const records = await load();
+      const recovered = records?.find(item => item.commercialAgentActionId === action.id &&
+        item.leadId === action.leadId && item.asaasChargeId);
+      if (recovered) {
+        setSalesLocation("finance", { recordId: recovered.id, status: "all" });
+        setNotice(CHARGE_CONFIRMED_MESSAGE);
+        return;
+      }
+      setError(err instanceof TypeError || (err instanceof DOMException && err.name === "TimeoutError")
         ? "A emissão ainda está em verificação. Confira a mesma cobrança na fila antes de começar outra."
         : err instanceof Error ? err.message : "Não foi possível conferir a emissão.");
     } finally {
@@ -929,6 +943,7 @@ function CommercialWorkspace() {
   const details = (
     <div className={styles.detailBody}>
       {!wide && error ? <p role="alert" className={styles.muted}>{error}</p> : null}
+      {!wide && notice ? <div role="status"><CrmNotice tone="green">{notice}</CrmNotice></div> : null}
       {(linkedConversation || recordCustomerHref) && <div className={styles.recordActions}>
         {linkedConversation && <CrmLinkButton href={linkedConversation}>Voltar à conversa</CrmLinkButton>}
         {recordCustomerHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
@@ -1068,7 +1083,7 @@ function CommercialWorkspace() {
       {recordFromQuery && !shouldOpenProposal && !routeHasRecord && !loading && !failedSources.includes(activeTab === "proposals" ? "propostas" : "lançamentos") ?
         <div role="status"><CrmNotice>Este registro está indisponível nesta consulta. Confira as opções da lista.</CrmNotice></div> : null}
       {error ? <div role="alert"><CrmNotice tone="red">{error}</CrmNotice></div> : null}
-      {notice ? <div role="status"><CrmNotice tone="green">{notice}</CrmNotice></div> : null}
+      {notice && (wide || !selectedRecord || drawerMode !== "none") ? <div role="status"><CrmNotice tone="green">{notice}</CrmNotice></div> : null}
 
       {leadFromQuery ? <CrmPanel className={styles.context}>
         <CrmAvatar name={activeLeadFilter?.nome || "Cliente selecionado"} subtitle={activeLeadFilter?.empresa || activeLeadFilter?.telefone || activeLeadFilter?.email} />
