@@ -34,7 +34,7 @@ async function fixture() {
   const tenantId = `qa_asaas_paid_${randomUUID()}`, chargeId = `${tenantId}_charge`; tenants.push(tenantId);
   const lead = adminDb.collection('leads').doc(`${tenantId}_lead`), finance = adminDb.collection('financeiro').doc(`${tenantId}_finance`);
   await adminDb.collection('tenants').doc(tenantId).set({ tenantId, status: 'active', billingStatus: 'active' });
-  await adminDb.collection('tenant_entitlements').doc(tenantId).set({ tenantId, mode: 'custom', modules: { crm: true }, limits: {} });
+  await adminDb.collection('tenant_entitlements').doc(tenantId).set({ tenantId, mode: 'custom', modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection('pipeline').doc(tenantId).set({ tenantId, stages: [{ id: 'captado', label: 'Entrada' }, { id: 'escolha', label: 'Escolhendo' }, { id: 'ganho', label: 'Concluido', isTerminal: true }] });
   await lead.set({ tenantId, nome: 'Cliente ficticio Shopify', asaasChargeId: chargeId, pipelineStage: 'captado', stage: 'captado' });
   await finance.set({ tenantId, leadId: lead.id, asaasChargeId: chargeId, status: 'pendente', valor: 100 });
@@ -44,21 +44,27 @@ async function fixture() {
   return { tenantId, chargeId, lead, finance, body, ledger: adminDb.collection('asaas_webhook_events_internal').doc(ledgerId) };
 }
 function request(body: unknown, authenticated = true) { return new Request('http://127.0.0.1/qa-asaas', { method: 'POST', headers: { 'content-type': 'application/json', ...(authenticated ? { 'asaas-access-token': 'qa-fictitious-asaas-webhook-only' } : {}) }, body: JSON.stringify(body) }); }
-async function interrupted() {
-  const input = await fixture(), { DocumentReference } = await import('firebase-admin/firestore'), originalSet = DocumentReference.prototype.set, originalTx = adminDb.runTransaction;
+async function losePaymentCommitAcknowledgement(input: Awaited<ReturnType<typeof fixture>>) {
+  const originalTx = adminDb.runTransaction;
   let lost = false;
-  const sets = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof originalSet>) {
-    const result = await Reflect.apply(originalSet, this, args);
-    if (!lost && this.path === input.finance.path) { lost = true; throw new Error('QA_ASAAS_FINANCE_ACK_LOST'); }
-    return result;
-  });
-  const txs = mock.method(adminDb, 'runTransaction', async function(this: typeof adminDb, ...args: Parameters<typeof originalTx>) {
+  const hook = mock.method(adminDb, 'runTransaction', async function(this: typeof adminDb, ...args: Parameters<typeof originalTx>) {
     const result = await Reflect.apply(originalTx, this, args);
-    if (!lost && result && typeof result === 'object' && 'financePaidOccurrenceId' in result && result.financePaidOccurrenceId) { lost = true; throw new Error('QA_ASAAS_FINANCE_ACK_LOST'); }
+    if (!lost && result && typeof result === 'object' && 'commercialRoots' in result &&
+      (await input.ledger.get()).get('status') === 'completed') {
+      lost = true;
+      throw new Error('QA_ASAAS_PAYMENT_COMMIT_ACK_LOST');
+    }
     return result;
   });
-  try { assert.equal((await POST(request(input.body))).status, 500); } finally { sets.mock.restore(); txs.mock.restore(); }
-  assert.equal(lost, true); assert.equal((await input.finance.get()).data()?.status, 'pago');
+  try { assert.equal((await POST(request(input.body))).status, 500); } finally { hook.mock.restore(); }
+  assert.equal(lost, true);
+  assert.equal((await input.ledger.get()).get('status'), 'completed');
+}
+
+async function interrupted() {
+  const input = await fixture();
+  await losePaymentCommitAcknowledgement(input);
+  assert.equal((await input.finance.get()).get('status'), 'pago');
   return input;
 }
 test('verified Asaas invoice survives lost payment commit acknowledgement, provider retry and periodic recovery', async () => {
@@ -81,20 +87,8 @@ for (const billing of ['contract', 'subscription'] as const) {
       await adminDb.collection('tenants').doc(input.tenantId).update({ asaasSubscriptionId: subscription });
       Object.assign(input.body.payment, { subscription, externalReference: `altum:${input.tenantId}:operacao` });
     }
-    const { DocumentReference } = await import('firebase-admin/firestore'), originalSet = DocumentReference.prototype.set, originalTx = adminDb.runTransaction;
-    let lost = false;
-    const sets = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof originalSet>) {
-      const result = await Reflect.apply(originalSet, this, args);
-      if (!lost && this.path === input.finance.path) { lost = true; throw new Error('QA_BILLING_FINANCE_ACK_LOST'); }
-      return result;
-    });
-    const txs = mock.method(adminDb, 'runTransaction', async function(this: typeof adminDb, ...args: Parameters<typeof originalTx>) {
-      const result = await Reflect.apply(originalTx, this, args);
-      if (!lost && result && typeof result === 'object' && 'financePaidOccurrenceId' in result && result.financePaidOccurrenceId) { lost = true; throw new Error('QA_BILLING_FINANCE_ACK_LOST'); }
-      return result;
-    });
-    try { assert.equal((await POST(request(input.body))).status, 500); } finally { sets.mock.restore(); txs.mock.restore(); }
-    assert.equal(lost, true); assert.equal((await input.finance.get()).data()?.status, 'pago');
+    await losePaymentCommitAcknowledgement(input);
+    assert.equal((await input.finance.get()).get('status'), 'pago');
     assert.equal((await POST(request(input.body))).status, 200);
     await processPendingAutomationActions({ tenantId: input.tenantId });
     const tasks = await adminDb.collection('lead_tasks').where('tenantId', '==', input.tenantId).where('source', '==', 'tenant_automation').get();
@@ -121,29 +115,22 @@ test('commercial customer payment cannot reactivate Altum billing or bypass paus
 });
 
 const tasksFor = (input: Awaited<ReturnType<typeof fixture>>) => adminDb.collection('lead_tasks').where('tenantId', '==', input.tenantId).where('leadId', '==', input.lead.id).where('source', '==', 'tenant_automation').get();
+const revokeCrm = (tenantId: string) => adminDb.collection('tenant_entitlements').doc(tenantId)
+  .update({ 'modules.crm': false, 'modules.automation': false });
 const rootFor = async (input: Awaited<ReturnType<typeof fixture>>, type = 'crm_finance_paid_occurrence') => {
   const roots = await adminDb.collection('jobs').where('tenantId', '==', input.tenantId).where('type', '==', type).get();
   assert.equal(roots.size, 1); return roots.docs[0].ref;
 };
 
 async function waitingAfterLedger(billing?: 'contract' | 'subscription') {
-  const input = await fixture(), { DocumentReference } = await import('firebase-admin/firestore'), original = DocumentReference.prototype.set;
+  const input = await fixture();
   if (billing === 'contract') await input.finance.update({ contractAutoBilling: true });
   if (billing === 'subscription') {
     const subscription = `qa_sub_${randomUUID()}`;
     await adminDb.collection('tenants').doc(input.tenantId).update({ asaasSubscriptionId: subscription });
     Object.assign(input.body.payment, { subscription, externalReference: `altum:${input.tenantId}:operacao` });
   }
-  let lost = false;
-  const hook = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof original>) {
-    const data = args[0] as FirebaseFirestore.DocumentData;
-    if (this.path === input.ledger.path && lost && data.status === 'failed') throw new Error('QA_LEDGER_ERROR_WRITE_UNAVAILABLE');
-    const result = await Reflect.apply(original, this, args);
-    if (this.path === input.ledger.path && data.status === 'completed' && !lost) { lost = true; throw new Error('QA_ASAAS_LEDGER_ACK_LOST'); }
-    return result;
-  });
-  try { assert.equal((await POST(request(input.body))).status, 500); } finally { hook.mock.restore(); }
-  assert.equal(lost, true); assert.equal((await input.ledger.get()).data()?.status, 'completed');
+  await losePaymentCommitAcknowledgement(input);
   const root = await rootFor(input, billing ? 'asaas_billing_paid_occurrence' : undefined); assert.equal((await root.get()).data()?.status, 'ready');
   assert.equal((await tasksFor(input)).size, 0);
   return { ...input, root };
@@ -159,7 +146,7 @@ for (const revocation of ['purpose', 'type', 'binding', 'subscription', 'billing
       if (revocation === 'subscription') await adminDb.collection('tenants').doc(input.tenantId).update({ asaasSubscriptionId: 'another_subscription' });
       if (revocation === 'billing_flag') await input.finance.update({ contractAutoBilling: true });
       if (revocation === 'amount') await input.finance.update({ valor: 120 });
-      if (revocation === 'module') await adminDb.collection('tenant_entitlements').doc(input.tenantId).update({ 'modules.crm': false });
+      if (revocation === 'module') await revokeCrm(input.tenantId);
       if (revocation === 'tenant') await input.lead.update({ tenantId: `${input.tenantId}_other` });
       if (revocation === 'credential') process.env.ASAAS_WEBHOOK_TOKEN = 'qa-rotated-fictitious-token';
       const before = await input.lead.get();
@@ -195,10 +182,23 @@ for (const billing of ['contract', 'subscription'] as const) {
   });
 }
 
-test('incomplete provider ledger leaves committed work ready until the same event completes', async () => {
-  const input = await interrupted(), root = await rootFor(input);
+test('payment and follow-up roll back when the provider ledger cannot complete', async () => {
+  const input = await fixture(), { Transaction } = await import('firebase-admin/firestore');
+  const before = await input.finance.get(), originalSet = Transaction.prototype.set;
+  let blocked = false;
+  const hook = mock.method(Transaction.prototype, 'set', function(this: FirebaseFirestore.Transaction, ...args: Parameters<typeof originalSet>) {
+    if (args[0].path === input.ledger.path && args[1].status === 'completed') {
+      blocked = true;
+      throw new Error('QA_ASAAS_LEDGER_COMPLETION_UNAVAILABLE');
+    }
+    return Reflect.apply(originalSet, this, args);
+  });
+  try { assert.equal((await POST(request(input.body))).status, 500); } finally { hook.mock.restore(); }
+  assert.equal(blocked, true);
+  assert.equal((await input.ledger.get()).get('status'), 'failed');
   await processPendingAutomationActions({ tenantId: input.tenantId });
-  assert.equal((await root.get()).data()?.status, 'ready'); assert.equal((await root.get()).data()?.attempts, 0);
+  assert.ok((await input.finance.get()).updateTime!.isEqual(before.updateTime!));
+  assert.equal((await adminDb.collection('jobs').where('tenantId', '==', input.tenantId).where('type', '==', 'crm_finance_paid_occurrence').get()).size, 0);
   assert.equal((await tasksFor(input)).size, 0);
   assert.equal((await POST(request(input.body))).status, 200);
   await processPendingAutomationActions({ tenantId: input.tenantId });
@@ -208,9 +208,13 @@ test('incomplete provider ledger leaves committed work ready until the same even
 for (const change of ['commercial_to_billing', 'billing_to_commercial'] as const) {
   test(`a repeated paid fact cannot change its purpose from ${change} and release the old notification`, async () => {
     const input = await waitingAfterLedger(change === 'billing_to_commercial' ? 'contract' : undefined);
+    const customer = `qa_payer_${randomUUID()}`;
+    if (change === 'commercial_to_billing') {
+      await adminDb.collection('tenants').doc(input.tenantId).update({ asaasCustomerId: customer });
+    }
     if (change === 'billing_to_commercial') await input.finance.update({ contractAutoBilling: false });
     const body = { ...input.body, id: `evt_${randomUUID()}`, dateCreated: new Date(Date.parse(input.body.dateCreated) + 1000).toISOString(),
-      payment: { ...input.body.payment, ...(change === 'commercial_to_billing' ? { externalReference: `altum:${input.tenantId}:operacao` } : {}) } };
+      payment: { ...input.body.payment, ...(change === 'commercial_to_billing' ? { customer, externalReference: `altum:${input.tenantId}:operacao` } : {}) } };
     ledgers.push(createHash('sha256').update(body.id).digest('hex'));
     assert.equal((await POST(request(body))).status, 200);
     await processPendingAutomationActions({ tenantId: input.tenantId });
@@ -252,7 +256,7 @@ for (const revoked of ['ledger', 'proof_content', 'amount', 'module', 'credentia
     if (revoked === 'ledger') await input.ledger.update({ 'commercialPayment.fingerprint': 'qa-forged-proof' });
     if (revoked === 'proof_content') await input.ledger.update({ 'commercialPayment.method': 'QA_ALTERED_METHOD' });
     if (revoked === 'amount') await input.finance.update({ valor: 200 });
-    if (revoked === 'module') await adminDb.collection('tenant_entitlements').doc(input.tenantId).update({ 'modules.crm': false });
+    if (revoked === 'module') await revokeCrm(input.tenantId);
     if (revoked === 'credential') process.env.ASAAS_WEBHOOK_TOKEN = 'qa-rotated-authorization';
     if (revoked === 'authority') await input.root.update({ authority: 'tenant_actor' });
     const before = await input.lead.get();
@@ -342,7 +346,9 @@ async function leadOnlyFixture() {
 }
 async function platformLeadOnlyFixture(subscription: boolean) {
   const input = await leadOnlyFixture();
-  Object.assign(input.body.payment, { externalReference: `altum:${input.tenantId}:operacao` });
+  const customer = `qa_payer_${randomUUID()}`;
+  await adminDb.collection('tenants').doc(input.tenantId).update({ asaasCustomerId: customer });
+  Object.assign(input.body.payment, { customer, externalReference: `altum:${input.tenantId}:operacao` });
   if (subscription) {
     const subscriptionId = `qa_sub_${randomUUID()}`;
     await adminDb.collection('tenants').doc(input.tenantId).update({ asaasSubscriptionId: subscriptionId });
@@ -362,20 +368,9 @@ async function unlinkedInvoiceFixture(kind: 'commercial' | 'contract' | 'platfor
 }
 for (const kind of ['commercial', 'contract', 'platform'] as const) {
   test(`unlinked ${kind} invoice binds its unique customer atomically and recovers stage effects without finance_paid`, async () => {
-    const input = await unlinkedInvoiceFixture(kind), { DocumentReference } = await import('firebase-admin/firestore'), originalSet = DocumentReference.prototype.set, originalTx = adminDb.runTransaction;
-    let lost = false;
-    const sets = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof originalSet>) {
-      const result = await Reflect.apply(originalSet, this, args);
-      if (!lost && this.path === input.finance.path) { lost = true; throw new Error('QA_UNLINKED_INVOICE_ACK_LOST'); }
-      return result;
-    });
-    const txs = mock.method(adminDb, 'runTransaction', async function(this: typeof adminDb, ...args: Parameters<typeof originalTx>) {
-      const result = await Reflect.apply(originalTx, this, args);
-      if (!lost && result && typeof result === 'object' && 'financePaidOccurrenceId' in result && result.financePaidOccurrenceId) { lost = true; throw new Error('QA_UNLINKED_INVOICE_ACK_LOST'); }
-      return result;
-    });
-    try { assert.equal((await POST(request(input.body))).status, 500); } finally { sets.mock.restore(); txs.mock.restore(); }
-    assert.equal(lost, true); assert.equal((await POST(request(input.body))).status, 200);
+    const input = await unlinkedInvoiceFixture(kind);
+    await losePaymentCommitAcknowledgement(input);
+    assert.equal((await POST(request(input.body))).status, 200);
     await processPendingAutomationActions({ tenantId: input.tenantId });
     const roots = await adminDb.collection('jobs').where('tenantId', '==', input.tenantId).where('type', '==', kind === 'commercial' ? 'crm_finance_paid_occurrence' : 'asaas_billing_paid_occurrence').get();
     assert.equal(roots.size, 1); assert.equal(roots.docs[0].data().paymentWorkflow, 'stage_only'); assert.equal(roots.docs[0].data().status, 'done');
@@ -388,17 +383,8 @@ for (const kind of ['commercial', 'contract', 'platform'] as const) {
   });
 }
 async function waitingUnlinkedInvoice() {
-  const input = await unlinkedInvoiceFixture('commercial'), { DocumentReference } = await import('firebase-admin/firestore'), original = DocumentReference.prototype.set;
-  let lost = false;
-  const hook = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof original>) {
-    const data = args[0] as FirebaseFirestore.DocumentData;
-    if (this.path === input.ledger.path && lost && data.status === 'failed') throw new Error('QA_UNLINKED_LEDGER_ERROR_WRITE_UNAVAILABLE');
-    const result = await Reflect.apply(original, this, args);
-    if (this.path === input.ledger.path && data.status === 'completed' && !lost) { lost = true; throw new Error('QA_UNLINKED_LEDGER_ACK_LOST'); }
-    return result;
-  });
-  try { assert.equal((await POST(request(input.body))).status, 500); } finally { hook.mock.restore(); }
-  assert.equal(lost, true);
+  const input = await unlinkedInvoiceFixture('commercial');
+  await losePaymentCommitAcknowledgement(input);
   const parent = await rootFor(input), stage = adminDb.collection('jobs').doc(`${parent.id}_stage`);
   assert.equal((await parent.get()).data()?.status, 'done'); assert.equal((await stage.get()).data()?.status, 'ready');
   assert.equal((await tasksFor(input)).size, 0); return { ...input, parent, stage };
@@ -469,20 +455,9 @@ test('unlinked invoice occurrence failure rolls back customer association, payme
 });
 for (const subscription of [false, true]) {
   test(`platform lead without a linked invoice survives interrupted CRM commit with subscription=${subscription}`, async () => {
-    const input = await platformLeadOnlyFixture(subscription), { DocumentReference } = await import('firebase-admin/firestore'), originalSet = DocumentReference.prototype.set, originalTx = adminDb.runTransaction;
-    let lost = false;
-    const sets = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof originalSet>) {
-      const result = await Reflect.apply(originalSet, this, args);
-      if (!lost && this.path === input.lead.path) { lost = true; throw new Error('QA_PLATFORM_LEAD_ACK_LOST'); }
-      return result;
-    });
-    const txs = mock.method(adminDb, 'runTransaction', async function(this: typeof adminDb, ...args: Parameters<typeof originalTx>) {
-      const result = await Reflect.apply(originalTx, this, args);
-      if (!lost && result && typeof result === 'object' && 'paymentObservationId' in result && result.paymentObservationId) { lost = true; throw new Error('QA_PLATFORM_LEAD_ACK_LOST'); }
-      return result;
-    });
-    try { assert.equal((await POST(request(input.body))).status, 500); } finally { sets.mock.restore(); txs.mock.restore(); }
-    assert.equal(lost, true); assert.equal((await input.lead.get()).data()?.paymentStatus, 'pago');
+    const input = await platformLeadOnlyFixture(subscription);
+    await losePaymentCommitAcknowledgement(input);
+    assert.equal((await input.lead.get()).get('paymentStatus'), 'pago');
     assert.equal((await POST(request(input.body))).status, 200);
     await processPendingAutomationActions({ tenantId: input.tenantId });
     const roots = await adminDb.collection('jobs').where('tenantId', '==', input.tenantId).where('type', '==', 'crm_asaas_lead_payment').get();
@@ -498,35 +473,15 @@ for (const subscription of [false, true]) {
   });
 }
 async function interruptedLeadOnly() {
-  const input = await leadOnlyFixture(), { DocumentReference } = await import('firebase-admin/firestore'), originalSet = DocumentReference.prototype.set, originalTx = adminDb.runTransaction;
-  let lost = false;
-  const sets = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof originalSet>) {
-    const result = await Reflect.apply(originalSet, this, args);
-    if (!lost && this.path === input.lead.path) { lost = true; throw new Error('QA_ASAAS_LEAD_COMMIT_ACK_LOST'); }
-    return result;
-  });
-  const txs = mock.method(adminDb, 'runTransaction', async function(this: typeof adminDb, ...args: Parameters<typeof originalTx>) {
-    const result = await Reflect.apply(originalTx, this, args);
-    if (!lost && result && typeof result === 'object' && 'paymentObservationId' in result && result.paymentObservationId) { lost = true; throw new Error('QA_ASAAS_LEAD_COMMIT_ACK_LOST'); }
-    return result;
-  });
-  try { assert.equal((await POST(request(input.body))).status, 500); } finally { sets.mock.restore(); txs.mock.restore(); }
-  assert.equal(lost, true); assert.equal((await input.lead.get()).data()?.paymentStatus, 'pago');
+  const input = await leadOnlyFixture();
+  await losePaymentCommitAcknowledgement(input);
+  assert.equal((await input.lead.get()).get('paymentStatus'), 'pago');
   return input;
 }
 
 async function waitingPlatformLead() {
-  const input = await platformLeadOnlyFixture(true), { DocumentReference } = await import('firebase-admin/firestore'), original = DocumentReference.prototype.set;
-  let lost = false;
-  const hook = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof original>) {
-    const data = args[0] as FirebaseFirestore.DocumentData;
-    if (this.path === input.ledger.path && lost && data.status === 'failed') throw new Error('QA_PLATFORM_LEDGER_ERROR_WRITE_UNAVAILABLE');
-    const result = await Reflect.apply(original, this, args);
-    if (this.path === input.ledger.path && data.status === 'completed' && !lost) { lost = true; throw new Error('QA_PLATFORM_LEDGER_ACK_LOST'); }
-    return result;
-  });
-  try { assert.equal((await POST(request(input.body))).status, 500); } finally { hook.mock.restore(); }
-  assert.equal(lost, true); assert.equal((await input.ledger.get()).data()?.status, 'completed');
+  const input = await platformLeadOnlyFixture(true);
+  await losePaymentCommitAcknowledgement(input);
   const roots = await adminDb.collection('jobs').where('tenantId', '==', input.tenantId).where('type', '==', 'crm_asaas_lead_payment').get();
   assert.equal(roots.size, 1);
   const stage = adminDb.collection('jobs').doc(`${roots.docs[0].id}_stage`);
@@ -546,7 +501,7 @@ for (const change of ['subscription', 'binding', 'purpose', 'projection', 'linke
       if (change === 'projection') await projection.update({ valor: 200 });
       if (change === 'linked_invoice') await projection.update({ leadId: input.lead.id });
       if (change === 'actual_amount') await input.lead.update({ paymentValue: 200 });
-      if (change === 'module') await adminDb.collection('tenant_entitlements').doc(input.tenantId).update({ 'modules.crm': false });
+      if (change === 'module') await revokeCrm(input.tenantId);
       if (change === 'credential') process.env.ASAAS_WEBHOOK_TOKEN = 'qa-platform-rotated-token';
       if (change === 'customer_binding') { duplicate = adminDb.collection('leads').doc(`${input.tenantId}_duplicate`); await duplicate.set({ tenantId: input.tenantId, asaasChargeId: input.chargeId }); }
       const before = await input.lead.get();
@@ -649,15 +604,9 @@ test('lost contract reactivation acknowledgement preserves its receipt and does 
   const input = await fixture(); await input.finance.update({ contractAutoBilling: true });
   const tenant = adminDb.collection('tenants').doc(input.tenantId);
   await tenant.update({ status: 'blocked', billingStatus: 'blocked', blockedReason: 'billing_overdue' });
-  const original = adminDb.runTransaction;
-  let lost = false;
-  const hook = mock.method(adminDb, 'runTransaction', async function(this: typeof adminDb, ...args: Parameters<typeof original>) {
-    const result = await Reflect.apply(original, this, args);
-    if (!lost && result && typeof result === 'object' && 'reactivated' in result && result.reactivated) { lost = true; throw new Error('QA_BILLING_REACTIVATION_ACK_LOST'); }
-    return result;
-  });
-  try { assert.equal((await POST(request(input.body))).status, 500); } finally { hook.mock.restore(); }
-  assert.equal(lost, true); const before = await tenant.get(); assert.equal(before.data()?.status, 'active');
+  await losePaymentCommitAcknowledgement(input);
+  const before = await tenant.get();
+  assert.equal(before.get('status'), 'active');
   assert.equal((await POST(request(input.body))).status, 200);
   assert.ok((await tenant.get()).updateTime!.isEqual(before.updateTime!));
   assert.equal((await adminDb.collection('audit_logs').where('tenantId', '==', input.tenantId).where('type', '==', 'tenant_billing_reactivated').get()).size, 1);
@@ -693,17 +642,8 @@ test('lead-only Asaas payment commits a recoverable stage decision without inven
 });
 
 async function waitingLeadAfterLedger() {
-  const input = await leadOnlyFixture(), { DocumentReference } = await import('firebase-admin/firestore'), original = DocumentReference.prototype.set;
-  let lost = false;
-  const hook = mock.method(DocumentReference.prototype, 'set', async function(this: FirebaseFirestore.DocumentReference, ...args: Parameters<typeof original>) {
-    const data = args[0] as FirebaseFirestore.DocumentData;
-    if (this.path === input.ledger.path && lost && data.status === 'failed') throw new Error('QA_LEAD_LEDGER_ERROR_WRITE_UNAVAILABLE');
-    const result = await Reflect.apply(original, this, args);
-    if (this.path === input.ledger.path && data.status === 'completed' && !lost) { lost = true; throw new Error('QA_LEAD_LEDGER_ACK_LOST'); }
-    return result;
-  });
-  try { assert.equal((await POST(request(input.body))).status, 500); } finally { hook.mock.restore(); }
-  assert.equal(lost, true); assert.equal((await input.ledger.get()).data()?.status, 'completed');
+  const input = await leadOnlyFixture();
+  await losePaymentCommitAcknowledgement(input);
   const rows = await adminDb.collection('jobs').where('tenantId', '==', input.tenantId).where('type', '==', 'crm_finance_stage_transition').get();
   assert.equal(rows.size, 1); assert.equal(rows.docs[0].data().status, 'ready');
   return { ...input, root: rows.docs[0].ref };
@@ -726,7 +666,7 @@ for (const revoked of ['charge', 'contract_value', 'tenant', 'human_stage', 'led
     if (revoked === 'human_stage') await input.lead.update({ pipelineStage: 'escolha', stage: 'escolha', 'crmFieldOwnership.pipelineStage': { source: 'manual', locked: true, actorId: 'qa-human' } });
     if (revoked === 'ledger') await input.ledger.update({ 'commercialPayment.method': 'QA_TAMPERED' });
     if (revoked === 'invoice_added') await input.finance.set({ tenantId: input.tenantId, leadId: input.lead.id, asaasChargeId: input.chargeId, valor: 100, status: 'pendente' });
-    if (revoked === 'module') await adminDb.collection('tenant_entitlements').doc(input.tenantId).update({ 'modules.crm': false });
+    if (revoked === 'module') await revokeCrm(input.tenantId);
     if (revoked === 'credential') process.env.ASAAS_WEBHOOK_TOKEN = 'qa-revoked-lead-authorization';
     if (revoked === 'parent_authority') await adminDb.collection('jobs').doc((await input.root.get()).data()!.financePaidOccurrenceId).update({ authority: 'tenant_actor' });
     const before = await input.lead.get();
