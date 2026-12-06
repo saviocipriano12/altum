@@ -10,7 +10,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { PageHeader, PanelCard } from "@/app/cliente/painel/components/ui";
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
-import { SupportHandoff } from "./support-handoff";
+import { SupportHandoff, SupportRequestHistory } from "./support-handoff";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
@@ -126,6 +126,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [channelCheck, setChannelCheck] = useState<SupportChannelCheck | null>(null);
+  const [requestsRevision, setRequestsRevision] = useState(0);
   const request = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
 
@@ -357,7 +358,8 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         <ArrowLeft size={16} aria-hidden="true" /> {back === home ? "Voltar ao Início" : "Voltar à tela anterior"}
       </Link>
       <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com uma pessoa" subject="Assistente de suporte"
-        handoff={handoffSummary ? <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary} /> : undefined} />} />
+        handoff={<SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary}
+          onRequested={() => setRequestsRevision(current => current + 1)} />} />} />
       <PanelCard className="grid overflow-hidden">
         <div role="log" aria-label="Conversa com o suporte" aria-live="polite"
           className="grid min-h-52 max-h-[min(46dvh,32rem)] auto-rows-max items-start gap-3 overflow-y-auto overscroll-contain p-4 sm:p-5">
@@ -423,18 +425,19 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
           {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
           <div className="flex items-end gap-2">
             <label className="min-w-0 flex-1">
-              <span className="sr-only">Mensagem para o suporte</span>
+              <span className="sr-only">Mensagem para o assistente</span>
               <textarea value={question} onChange={(event) => setQuestion(event.target.value)} rows={2}
                 placeholder="Conte o que aconteceu" maxLength={SUPPORT_MESSAGE_LIMIT} disabled={Boolean(pending)}
                 className="block min-h-12 w-full resize-none rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-base focus-visible:outline-[var(--cliente-primary)]" />
             </label>
-            <button type="submit" disabled={!question.trim() || Boolean(pending)} aria-label="Enviar ao suporte"
+            <button type="submit" disabled={!question.trim() || Boolean(pending)} aria-label="Enviar ao assistente"
               className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)] disabled:opacity-50">
               <Send size={18} aria-hidden="true" />
             </button>
           </div>
         </form>
       </PanelCard>
+      <SupportRequestHistory tenantId={tenantId} revision={requestsRevision} />
     </div>
   );
 }

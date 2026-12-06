@@ -21,6 +21,9 @@ export type SupportReply = {
     { kind: "check_notifications" };
 };
 export type SupportHandoffReceipt = { reference: string; message: string };
+export type SupportDeliveryState = "pending" | "sent" | "review";
+export type SupportDeliveryReceipt = SupportHandoffReceipt & { delivery: SupportDeliveryState };
+export type SupportRequestEntry = SupportDeliveryReceipt & { summary: string; requestedAt: string | null };
 
 export function isSupportTopic(value: unknown): value is SupportTopic {
   return SUPPORT_TOPICS.some((topic) => topic === value);
