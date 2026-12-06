@@ -180,9 +180,10 @@ type Preview = {
     blockedByConsent: number;
     blockedByFrequency: number;
     missingPhone: number;
+    duplicatePhone: number;
     truncatedByLimit: boolean;
   };
-  sample: Array<{ leadId: string; nome: string; telefone: string; stage: string; origem: string; blockedByConsent?: boolean; blockedByFrequency?: boolean }>;
+  sample: Array<{ leadId: string; nome: string; telefone: string; stage: string; origem: string; blockedByConsent?: boolean; blockedByFrequency?: boolean; duplicatePhone?: boolean }>;
 };
 
 type ReviewedDispatch = {
@@ -2150,24 +2151,34 @@ function ChannelHealthNotice({ capability, loading, error, templateCount }: { ca
 }
 
 function PreflightResult({ preview }: { preview: Preview }) {
-  const protectedCount = preview.summary.blockedByConsent + preview.summary.blockedByFrequency + preview.summary.missingPhone;
-  const hasRecipients = preview.summary.estimatedSend > 0;
+  const { summary } = preview;
+  const hasRecipients = summary.estimatedSend > 0;
   const protections = [
-    { label: "Sem permissão", value: preview.summary.blockedByConsent },
-    { label: "Contatos recentes", value: preview.summary.blockedByFrequency },
-    { label: "Sem WhatsApp válido", value: preview.summary.missingPhone },
+    { label: "Sem permissão", value: summary.blockedByConsent },
+    { label: "Receberam campanha recentemente", value: summary.blockedByFrequency },
+    { label: "Sem WhatsApp válido", value: summary.missingPhone },
+    { label: "Com número repetido", value: summary.duplicatePhone },
   ].filter((item) => item.value > 0);
+  const excluded = summary.selectedByLimit - summary.estimatedSend;
   return (
-    <div className={`mt-5 rounded-2xl border p-5 ${hasRecipients ? "border-emerald-200 bg-emerald-50/70" : "border-amber-200 bg-amber-50/70"}`}>
-      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className={`text-base font-extrabold ${hasRecipients ? "text-emerald-900" : "text-amber-900"}`}>{hasRecipients ? "Público conferido. Sua campanha está pronta." : "Nenhum contato apto foi encontrado."}</p><p className="mt-1 text-sm text-slate-600">A Cyprian checou o público antes de colocar qualquer mensagem na fila.</p></div><StateBadge label={hasRecipients ? "seguro para enviar" : "revise o público"} tone={hasRecipients ? "success" : "warning"} /></div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-3"><LaunchMetric label="Pessoas encontradas" value={preview.summary.matchedFilters} /><LaunchMetric label="Receberão esta campanha" value={preview.summary.estimatedSend} /><LaunchMetric label="Protegidas automaticamente" value={protectedCount} /></div>
-      {protections.length ? <p className="mt-4 text-xs leading-5 text-slate-600">Não receberão agora: {protections.map((item) => `${item.value} ${item.label.toLowerCase()}`).join(" · ")}. Isso ajuda a preservar a saúde do número e a experiência dos contatos.</p> : null}
+    <div className="mt-5 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-[var(--cliente-card-text)] sm:p-5">
+      <div role="status">
+        <p className="text-lg font-bold">{hasRecipients ? `${summary.estimatedSend} ${summary.estimatedSend === 1 ? "número pronto" : "números prontos"} para receber` : "Nenhum número pronto para receber"}</p>
+        <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
+          {summary.truncatedByLimit ? `Foram revisados ${summary.selectedByLimit} de ${summary.matchedFilters} cadastros pelo limite da campanha.` : `${summary.selectedByLimit} ${summary.selectedByLimit === 1 ? "cadastro revisado" : "cadastros revisados"}.`}
+          {!hasRecipients ? " Revise os filtros ou os dados dos contatos." : null}
+        </p>
+      </div>
+      {excluded > 0 ? (
+        <details className="mt-3 border-t border-[var(--cliente-border)] pt-3">
+          <summary className="cursor-pointer py-1 text-sm font-semibold">{excluded} {excluded === 1 ? "cadastro ficou de fora" : "cadastros ficaram de fora"}</summary>
+          <ul className="mt-2 space-y-1 text-sm text-[var(--cliente-card-text-soft)]">
+            {protections.map(({ label, value }) => <li key={label} className="flex justify-between gap-3"><span>{label}</span><span className="tabular-nums">{value}</span></li>)}
+          </ul>
+        </details>
+      ) : null}
     </div>
   );
-}
-
-function LaunchMetric({ label, value }: { label: string; value: number }) {
-  return <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3"><p className="text-2xl font-extrabold text-slate-950">{value}</p><p className="mt-1 text-xs font-semibold text-slate-500">{label}</p></div>;
 }
 
 function SenderStep({ channels, selectedId, onSelect }: { channels: Channel[]; selectedId: string; onSelect: (channel: Channel) => void }) {
@@ -2949,7 +2960,6 @@ function ReviewStep({ editor, channel, preview, riskLevel }: { editor: Campaign;
     { label: "Jornada", value: audienceBehaviorLabel(editor.filters), done: true },
     { label: "Publico encontrado", value: preview ? `${preview.summary.matchedFilters} contatos na selecao` : "Simulacao pendente", done: Boolean(preview) },
     { label: "Publico apto", value: preview ? `${preview.summary.estimatedSend} contatos` : "Simulacao pendente", done: Boolean(preview) },
-    { label: "Bloqueios", value: preview ? `${preview.summary.blockedByConsent} opt-out | ${preview.summary.blockedByFrequency} contato recente | ${preview.summary.missingPhone} sem telefone` : "Verificado ao simular", done: Boolean(preview) },
     { label: "Conteudo", value: editor.deliveryMode === "template" ? editor.templateName || "Template pendente" : `${editor.messageTemplate.length} caracteres`, done: editor.deliveryMode === "template" ? Boolean(editor.templateName) : editor.messageTemplate.length > 9 },
     { label: "IA no retorno", value: editor.aiFollowup.offerName || editor.aiFollowup.exampleUrl || "Contexto nao definido", done: Boolean(editor.aiFollowup.offerName || editor.aiFollowup.exampleUrl || editor.aiFollowup.nextStep) },
     {

@@ -28,7 +28,7 @@ async function fixture(name: string, count = 2, immediate = false) {
 async function jobsFor(runId: string) { return adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).get(); }
 after(async () => {
   globalThis.fetch = originalFetch; mock.restoreAll();
-  for (const collection of ["outbound_campaigns", "outbound_campaign_runs", "outbound_campaign_jobs", "outbound_campaign_deliveries", "leads"]) {
+  for (const collection of ["outbound_campaigns", "outbound_campaign_runs", "outbound_campaign_jobs", "outbound_campaign_deliveries", "leads", "chats"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     await Promise.all(rows.docs.map(row => row.ref.delete()));
   }
@@ -240,6 +240,45 @@ test("review protects recipients outside the preview sample and changes to the c
   const latest = await previewOutboundCampaign(input);
   const confirmed = await enqueueOutboundCampaign({ ...input, reviewToken: latest.reviewToken });
   assert.equal(confirmed.queued, 14);
+});
+
+test("review queues a number once and respects a refusal registered on an alias outside the filter", async () => {
+  const stage = "review-duplicate-phone";
+  const { input, ref } = await fixture(stage, 8);
+  await ref.update({ filters: { stageIds: [stage] } });
+  const records = [
+    { telefone: "+55 (11) 95555-2001" },
+    { telefone: "5511955552001" },
+    { telefone: "5511955552002" },
+    { telefone: "+55 (11) 95555-2002", pipelineStage: "other", lastOutboundCampaignAt: new Date() },
+    { telefone: "5511955552003" },
+    { telefone: "120363123456789@g.us" },
+  ];
+  const leads = records.map((data, index) => ({
+    ref: adminDb.collection("leads").doc(`${input.campaignId}-${index}`),
+    data: { tenantId, pipelineStage: stage, ...data },
+  }));
+  await Promise.all(leads.map(({ ref, data }) => ref.set(data)));
+  await adminDb.collection("chats").doc(`${input.campaignId}-linked-chat`).set({
+    tenantId, leadId: leads[1].ref.id, channel: "whatsapp", channelId: "qa-channel", contactPhone: "5511955552001",
+  });
+  const preview = await previewOutboundCampaign(input);
+  assert.equal(preview.summary.estimatedSend, 2);
+  assert.equal(preview.summary.duplicatePhone, 1);
+  assert.equal(preview.summary.blockedByFrequency, 1);
+  assert.equal(preview.summary.missingPhone, 1);
+  assert.equal(preview.sample.find(item => item.leadId === leads[0].ref.id)?.duplicatePhone, true);
+
+  const alias = adminDb.collection("leads").doc(`${input.campaignId}-blocked-alias`);
+  await alias.set({ tenantId, pipelineStage: "other", telefone: "+55 (11) 95555-2003", whatsappOptOut: true });
+  await assert.rejects(enqueueOutboundCampaign({ ...input, reviewToken: preview.reviewToken }), CampaignReviewChangedError);
+
+  const updated = await previewOutboundCampaign(input);
+  assert.equal(updated.summary.estimatedSend, 1);
+  assert.equal(updated.summary.blockedByConsent, 1);
+  const run = await enqueueOutboundCampaign({ ...input, reviewToken: updated.reviewToken });
+  assert.equal(run.queued, 1);
+  assert.deepEqual((await jobsFor(run.runId)).docs.flatMap(job => job.get("leadIds")), [leads[1].ref.id]);
 });
 
 test("a scheduled recipient whose number changes is skipped before a delivery is created", async () => {
