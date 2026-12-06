@@ -228,7 +228,11 @@ export function ClienteCommandPalette({ onClose }: { onClose: (reason?: "navigat
       {willSearch && !current ? <p role="status" className="px-4 py-3 text-sm text-[var(--cliente-text-muted)]">Buscando na empresa…</p> : null}
       {current?.failed ? <div role="alert" className="mx-3 my-2 flex flex-wrap items-center gap-2 rounded-lg bg-[var(--cliente-danger-soft)] px-3 py-2 text-sm">
         <span>Não foi possível consultar os registros.</span>
-        <button type="button" onClick={() => { setRetry(value => value + 1); input.current?.focus(); }} className="min-h-9 font-semibold underline">Tentar novamente</button>
+        <button type="button" className="min-h-9 font-semibold underline"
+          onKeyDown={event => { if (event.key === "Enter") event.stopPropagation(); }}
+          onClick={() => { setRetry(value => value + 1); input.current?.focus(); }}>
+          Tentar novamente
+        </button>
       </div> : null}
       <Command.List label="Resultados da busca" className="client-scrollbar max-h-[calc(100dvh-12rem)] overflow-y-auto overscroll-contain px-2 pb-[max(.5rem,env(safe-area-inset-bottom))] sm:max-h-[min(58dvh,29rem)]">
         {!recordGroups.length && !navItems.length && !preferences.length && !current?.failed && (!willSearch || current?.data) ?
