@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   EmailAuthProvider, GoogleAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup, reload,
@@ -50,6 +50,7 @@ export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
 }) {
   const searchParams = useSearchParams();
   const cameFromConfirmation = searchParams.get("emailChanged") === "1";
+  const expiredLink = searchParams.get("emailLink") === "expired";
   const [email, setEmail] = useState(user.email || initialEmail);
   const [candidate, setCandidate] = useState("");
   const [pending, setPending] = useState<PendingEmail | null>(null);
@@ -73,7 +74,7 @@ export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
     if (formOpen.current) requestAnimationFrame(() => trigger.current?.focus());
   }
 
-  async function confirmCurrentAddress({ reconcile, showUnchanged }: { reconcile: boolean; showUnchanged: boolean }) {
+  const confirmCurrentAddress = useCallback(async ({ reconcile, showUnchanged }: { reconcile: boolean; showUnchanged: boolean }) => {
     await reload(user);
     if (auth.currentUser?.uid !== user.uid || !user.email) throw new Error("Sessão indisponível");
     const current = user.email;
@@ -90,20 +91,39 @@ export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
       if (changed || !currentPending || current === currentPending.destination) {
         cachePending(cacheKey, null);
         setPending(null);
+        setError("");
       }
       setStatus(changed || !currentPending ? "E-mail da conta conferido e confirmado." : "O endereço ainda aguarda confirmação.");
     } else if (showUnchanged) {
       setStatus("O endereço ainda aguarda confirmação. Confira a caixa de entrada ou solicite outro link.");
     }
-  }
+  }, [cacheKey, user]);
 
   useEffect(() => {
     if (!cameFromConfirmation || returnHandled.current) return;
     returnHandled.current = true;
     void confirmCurrentAddress({ reconcile: true, showUnchanged: false }).catch((error) => setError(emailError(error)));
     // Intentionally process the return from the confirmation once per mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameFromConfirmation]);
+  }, [cameFromConfirmation, confirmCurrentAddress]);
+
+  useEffect(() => {
+    if (!pending) return;
+    async function refreshOnReturn() {
+      if (document.visibilityState !== "visible" || inFlight.current || formOpen.current) return;
+      inFlight.current = true;
+      setBusy(true);
+      try {
+        await confirmCurrentAddress({ reconcile: false, showUnchanged: false });
+      } catch (caught) {
+        setError(emailError(caught));
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
+      }
+    }
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => document.removeEventListener("visibilitychange", refreshOnReturn);
+  }, [confirmCurrentAddress, pending]);
 
   async function checkStatus() {
     if (inFlight.current) return;
@@ -143,6 +163,11 @@ export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
       const sent = { destination, previous };
       setPending(sent);
       cachePending(cacheKey, sent);
+      if (expiredLink) {
+        const address = new URL(window.location.href);
+        address.searchParams.delete("emailLink");
+        window.history.replaceState(null, "", address);
+      }
       closeForm();
       setStatus("Link enviado. Abra a mensagem no novo endereço para confirmar a troca.");
     } catch (caught) {
@@ -158,8 +183,9 @@ export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
       <dt className="text-[var(--cliente-text-soft)]">Endereço usado para entrar</dt>
       <dd className="break-words font-medium">{email || "Não disponível"}</dd>
     </dl>
+    {expiredLink && <p role="status" className="mt-3 text-sm">O link que você abriu venceu. Solicite outro para confirmar a troca.</p>}
     {pending && <div className="mt-3 rounded-lg bg-[var(--cliente-panel-soft)] p-3 text-sm">
-      <p className="font-medium">Aguardando confirmação de {pending.destination}</p>
+      <p className="break-words font-medium">Aguardando confirmação de {pending.destination}</p>
       <p className="mt-1 text-[var(--cliente-text-muted)]">Entre com o endereço atual até confirmar o novo. Se você desistir, deixe o link expirar.</p>
       <button type="button" disabled={busy} onClick={() => void checkStatus()} className={`${buttonClass} mt-2`}>Conferir e-mail</button>
     </div>}
@@ -169,7 +195,7 @@ export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
           if (open) { closeForm(); setError(""); return; }
           setError(""); setStatus(""); setCandidate(pending?.destination || ""); setOpen(true);
         }} disabled={busy}>
-        {pending ? "Solicitar outro link" : "Alterar e-mail"}
+        {pending || expiredLink ? "Solicitar outro link" : "Alterar e-mail"}
       </button>
     )}
     {open && <form id={formId} className="mt-4 grid max-w-md gap-3" onSubmit={sendRequest}>
@@ -177,7 +203,7 @@ export function ChangeEmail({ user, initialEmail, tenantId, open, setOpen }: {
         autoCapitalize="none" spellCheck={false} maxLength={254} required disabled={busy} className={inputClass} /></label>
       {usesPassword && <label className="text-sm font-medium">Confirme sua senha atual<input name="currentPassword" type="password" autoComplete="current-password" required disabled={busy} className={inputClass} /></label>}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={busy} className={`${buttonClass} bg-[var(--cliente-primary)] text-white`}>
+        <button type="submit" disabled={busy} className={`${buttonClass} bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)]`}>
           {busy ? "Enviando…" : usesPassword ? "Enviar link de confirmação" : "Confirmar pelo Google e enviar link"}
         </button>
         <button type="button" disabled={busy} onClick={() => { closeForm(); setError(""); }} className={buttonClass}>Cancelar</button>

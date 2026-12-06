@@ -14,15 +14,20 @@ import { firebaseAuthErrorMessage, getFirebaseAuthErrorCode } from "@/lib/fireba
 type Result =
   | { kind: "working" }
   | { kind: "review"; email: string }
-  | { kind: "success"; wrongAccount?: boolean }
-  | { kind: "invalid"; message: string };
+  | { kind: "success"; wrongAccount?: boolean; email?: string }
+  | { kind: "invalid"; message: string; expired?: boolean };
 
 function invalidLink(caught: unknown, emailChange: boolean): Result {
   const code = getFirebaseAuthErrorCode(caught);
-  if (["auth/invalid-action-code", "auth/expired-action-code"].includes(code)) {
+  if (code === "auth/expired-action-code") {
+    return { kind: "invalid", expired: true, message: emailChange
+      ? "Este link venceu. Entre com seu endereço atual para solicitar outro."
+      : "Este link venceu. Solicite um novo e-mail para continuar." };
+  }
+  if (code === "auth/invalid-action-code") {
     return { kind: "invalid", message: emailChange
-      ? "Este link venceu ou já foi usado. Entre com seu endereço atual para pedir outro em Minha conta."
-      : "Este link venceu ou já foi usado." };
+      ? "Este link é inválido ou já foi usado. Entre com o endereço ativo para conferir em Minha conta."
+      : "Este link é inválido ou já foi usado." };
   }
   return { kind: "invalid", message: firebaseAuthErrorMessage(caught, "Não foi possível conferir este link. Se já concluiu a ação, entre para continuar.") };
 }
@@ -66,7 +71,8 @@ export function AcaoEmailClient({ mode, oobCode, tenantId, next }: { mode: strin
   const verifying = mode === "verifyEmail";
   const success = result.kind === "success";
   const accountParams = new URLSearchParams({ secao: "acesso" });
-  if (success && changingEmail) accountParams.set("emailChanged", "1");
+  if (success && emailChange) accountParams.set("emailChanged", "1");
+  if (changingEmail && result.kind === "invalid" && result.expired) accountParams.set("emailLink", "expired");
   const loginHref = clientLoginHref(emailChange ? `/cliente/painel/conta?${accountParams}` : next, tenantId);
 
   useEffect(() => {
@@ -88,11 +94,12 @@ export function AcaoEmailClient({ mode, oobCode, tenantId, next }: { mode: strin
 
   async function confirmNewEmail() {
     if (result.kind !== "review" || applyingChange.current) return;
+    const destination = result.email;
     applyingChange.current = true;
     setResult({ kind: "working" });
     try {
       await applyActionCode(auth, oobCode);
-      setResult({ kind: "success" });
+      setResult({ kind: "success", email: destination });
     } catch (caught) {
       setResult(invalidLink(caught, true));
     }
@@ -127,14 +134,16 @@ export function AcaoEmailClient({ mode, oobCode, tenantId, next }: { mode: strin
         <p className={styles.body}>{changingEmail ? "Entre com o novo endereço para acessar a Cyprian."
           : result.wrongAccount ? "Há outra conta aberta neste navegador. Troque de conta para continuar com o e-mail confirmado."
           : verifying ? "Continue para acessar sua empresa." : "Entre na Cyprian para continuar."}</p>
+        {result.email && <p className={styles.email}>{result.email}</p>}
         {exitError && <p role="alert" className={styles.feedback}>{exitError}</p>}
-        {result.wrongAccount || changingEmail ? <button type="button" className={styles.primary} onClick={() => void enterWithDifferentAccount()} disabled={leaving}>
+        {result.wrongAccount || emailChange ? <button type="button" className={styles.primary} onClick={() => void enterWithDifferentAccount()} disabled={leaving}>
           {result.wrongAccount ? "Trocar de conta" : "Entrar na Cyprian"}
         </button> : <Link href={loginHref} className={styles.primary}>{verifying ? "Continuar na Cyprian" : "Entrar na Cyprian"}</Link>}
       </div>}
       {result.kind === "invalid" && <div className={styles.stack}>
         <p role="status" className={styles.feedback}>{result.message}</p>
-        <Link href={loginHref} className={styles.primary}>{emailChange ? "Entrar para pedir outro link" : "Entrar na Cyprian"}</Link>
+        <Link href={loginHref} className={styles.primary}>{emailChange && result.expired ? "Entrar para pedir outro link"
+          : emailChange ? "Entrar em Minha conta" : "Entrar na Cyprian"}</Link>
         {verifying && <Link href={clientVerificationHref(next, tenantId)} className={styles.link}>Conferir confirmação de e-mail</Link>}
         {mode === "resetPassword" && <Link href="/cliente/esqueci-senha" className={styles.link}>Pedir outro link de senha</Link>}
       </div>}
