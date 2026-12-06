@@ -501,7 +501,9 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
           {tenantName ? <p>{tenantName}</p> : null}
         </header>
         <section className={styles.status} data-tone={paused ? "warning" : undefined}>
-          <h2 role="status">{paused ? "Fale com quem administra a assinatura" : "O painel está disponível"}</h2>
+          <div role="status">
+            <h2>{paused ? "Fale com quem administra a assinatura" : "O painel está disponível"}</h2>
+          </div>
           <p>{paused ? "Peça a quem administra a assinatura da empresa para conferir a pendência. Volte aqui para consultar se o painel foi liberado."
             : "Você pode continuar no painel. Quem administra a assinatura da empresa pode consultar os detalhes do faturamento."}</p>
           {success && !error ? <p role="status">{success}</p> : null}
