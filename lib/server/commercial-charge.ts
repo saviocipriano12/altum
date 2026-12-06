@@ -6,6 +6,11 @@ export function canonicalProposalRevenueId(tenantId: string, budgetId: string) {
   return `budget_revenue_${createHash("sha256").update(JSON.stringify([tenantId, budgetId])).digest("hex")}`;
 }
 
+export function asaasCommercialApprovalId(reference: unknown) {
+  if (typeof reference !== "string" || reference !== reference.trim()) return null;
+  return /^altum:([a-f0-9]{32}|agent_review_[a-f0-9]{64})$/.exec(reference)?.[1] ?? null;
+}
+
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, max);

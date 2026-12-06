@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseAsaasEventTime } from "@/lib/server/crm/asaas-event-time";
+import { asaasCommercialApprovalId } from "@/lib/server/commercial-charge";
 function clean(value: unknown, max = 180) { return typeof value === "string" ? value.trim().slice(0, max) : ""; }
 export function asaasCommercialEventState(event: unknown): string | null {
   if (["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED"].includes(String(event))) return "pago";
@@ -20,8 +21,15 @@ export function asaasCommercialPaymentProof(event: string, payment: Record<strin
   const eventTime = parseAsaasEventTime(occurredAt);
   const value = { protocol: 2, chargeId: clean(payment.id, 140), event, providerStatus: clean(payment.status, 80).toUpperCase(),
     amountCents: Number.isFinite(amount) && amount >= 0 ? Math.round(amount * 100) : null, method: clean(payment.billingType, 40).toUpperCase(),
-    ...eventTime, platformReference: clean(payment.externalReference, 400).startsWith("altum:"), authorityFingerprint: asaasWebhookAuthorityFingerprint() };
+    ...eventTime, platformReference: clean(payment.externalReference, 400).startsWith("altum:") &&
+      !asaasCommercialApprovalId(payment.externalReference), authorityFingerprint: asaasWebhookAuthorityFingerprint() };
   return { ...value, fingerprint: proofFingerprint(value) };
+}
+
+export function matchesEarlierAsaasReferenceClassification(previous: FirebaseFirestore.DocumentData | undefined,
+  current: ReturnType<typeof asaasCommercialPaymentProof>) {
+  return previous?.protocol === current.protocol && previous.platformReference === true &&
+    current.platformReference === false && previous.fingerprint === proofFingerprint({ ...current, platformReference: true });
 }
 export function isVerifiedAsaasPaidProof(value: FirebaseFirestore.DocumentData | undefined, chargeId: string) {
   return isVerifiedAsaasCommercialProof(value, chargeId) && ["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED"].includes(value!.event) &&

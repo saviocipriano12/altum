@@ -1,6 +1,7 @@
 import "server-only";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { isPlatformPlanId } from "@/lib/platform-plans";
+import { asaasCommercialApprovalId } from "@/lib/server/commercial-charge";
 
 function id(value: unknown, optional = false): string {
   if (optional && (value == null || value === "")) return "";
@@ -21,7 +22,9 @@ function reference(value: unknown) {
  * A unique stored subscription or invoice takes precedence over that fallback. */
 export async function resolveAsaasPaymentBinding(tx: FirebaseFirestore.Transaction, payment: Record<string, unknown>, chargeId: string) {
   if (id(payment.id) !== chargeId) throw new Error("ASAAS_CHARGE_CHANGED");
-  const declared = reference(payment.externalReference), subscriptionId = id(payment.subscription, true), customerId = id(payment.customer, true);
+  const approvalId = asaasCommercialApprovalId(payment.externalReference);
+  const declared = approvalId ? null : reference(payment.externalReference);
+  const subscriptionId = id(payment.subscription, true), customerId = id(payment.customer, true);
   const [invoices, chargeLeads, subscriptionOwners, customerOwners, customerCheckouts] = await Promise.all([
     tx.get(adminDb.collection("financeiro").where("asaasChargeId", "==", chargeId).limit(2)),
     tx.get(adminDb.collection("leads").where("asaasChargeId", "==", chargeId).limit(2)),
@@ -32,6 +35,10 @@ export async function resolveAsaasPaymentBinding(tx: FirebaseFirestore.Transacti
   if (invoices.size > 1 || chargeLeads.size > 1 || (subscriptionOwners?.size || 0) > 1) throw new Error("ASAAS_BINDING_AMBIGUOUS");
   if (customerOwners?.size === 101 || customerCheckouts?.size === 101) throw new Error("ASAAS_CUSTOMER_BINDING_REQUIRES_REVIEW");
   const invoice = invoices.empty ? null : invoices.docs[0], finance = invoice?.data() || null;
+  if (approvalId && (!finance || finance.commercialAgentActionId !== approvalId ||
+      finance.externalReference !== payment.externalReference || subscriptionId || finance.contractAutoBilling === true)) {
+    throw new Error("ASAAS_COMMERCIAL_REFERENCE_UNBOUND");
+  }
   const linkedLeadId = finance ? id(finance.leadId, true) : "";
   const linkedLead = linkedLeadId ? await tx.get(adminDb.collection("leads").doc(linkedLeadId)) : null;
   if (linkedLead && !linkedLead.exists) throw new Error("ASAAS_CUSTOMER_BINDING_MISSING");

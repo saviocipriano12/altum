@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test, { after, before } from "node:test";
 
 Object.assign(process.env, {
@@ -7,16 +7,20 @@ Object.assign(process.env, {
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
   ASAAS_API_URL: "https://asaas-fixture.invalid/v3", ASAAS_API_KEY: "local-fake-provider",
+  ASAAS_WEBHOOK_TOKEN: "local-fake-charge-webhook",
 });
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
 const { POST: issueCharge } = await import("../app/api/tenant/[tenantId]/finance/create-charge/route.ts");
 const { POST: prepareCharge } = await import("../app/api/tenant/[tenantId]/commercial-agent/actions/route.ts");
 const { PATCH: updateFinance } = await import("../app/api/tenant/[tenantId]/finance/[financeId]/route.ts");
+const { POST: receivePayment } = await import("../app/api/webhooks/asaas/route.ts");
+const { asaasCommercialPaymentProof } = await import("../lib/server/crm/asaas-commercial-proof.ts");
 const tenantId = `qa_charge_${randomUUID()}`, uid = `${tenantId}_operator`, leadId = `${tenantId}_lead`;
 const context = { params: Promise.resolve({ tenantId }) };
 const originalFetch = globalThis.fetch;
 const payments = new Map<string, { id: string; externalReference: string; invoiceUrl: string; billingType: string }>();
 const emitted: string[] = [];
+const ledgers: string[] = [];
 let providerMode = "lost-response";
 let token: string;
 
@@ -30,7 +34,8 @@ globalThis.fetch = (url, init) => {
     const { externalReference } = JSON.parse(String(init.body)) as { externalReference: string };
     emitted.push(externalReference);
     assert.equal(providerMode, "lost-response");
-    payments.set(externalReference, { id: "pay_simulated", externalReference, invoiceUrl: "https://example.test/pay", billingType: "BOLETO" });
+    payments.set(externalReference, { id: "pay_" + externalReference.slice("altum:".length), externalReference,
+      invoiceUrl: "https://example.test/pay", billingType: "BOLETO" });
     return Promise.reject(new Error("Simulated provider response lost"));
   }
   if (providerMode === "lookup-failed") return Promise.resolve(Response.json({}, { status: 503 }));
@@ -60,6 +65,7 @@ after(async () => {
     for (const record of records.docs) await adminDb.recursiveDelete(record.ref);
   }
   await adminAuth.deleteUser(uid);
+  for (const id of ledgers) await adminDb.collection("asaas_webhook_events_internal").doc(id).delete();
   await adminDb.terminate();
 });
 
@@ -98,7 +104,7 @@ test("the same approval reconciles a lost response without issuing another one-o
   const reconciled = await issue();
   assert.equal(reconciled.status, 200, await reconciled.clone().text());
   const result = await reconciled.json();
-  assert.equal(result.chargeId, "pay_simulated");
+  assert.equal(result.chargeId, payments.get(emitted[0])?.id);
   assert.equal(emitted.length, 1);
   const finance = await adminDb.collection("financeiro").doc(result.financeId).get();
   assert.equal(finance.data()?.status, "pendente");
@@ -149,6 +155,42 @@ for (const hasExistingRevenue of [true, false]) {
     assert.equal(emitted.length, previousCalls + 1);
     assert.equal((await budgetRevenue.get()).size, 1);
     assert.equal((await entry.ref.get()).get("status"), "pendente");
+
+    const providerReceipt = payments.get(emitted.at(-1)!)!;
+    const notification = {
+      id: randomUUID(), event: "PAYMENT_RECEIVED", dateCreated: new Date().toISOString(),
+      payment: { id: providerReceipt.id, externalReference: providerReceipt.externalReference,
+        status: "RECEIVED", value: input.amount, billingType: "BOLETO" },
+    };
+    const send = (event: typeof notification) => receivePayment(new Request("http://127.0.0.1/qa-asaas", {
+      method: "POST", headers: { "content-type": "application/json", "asaas-access-token": "local-fake-charge-webhook" },
+      body: JSON.stringify(event),
+    }));
+    if (hasExistingRevenue) {
+      const unbound = { ...notification, id: randomUUID(),
+        payment: { ...notification.payment, externalReference: `altum:${other.id}` } };
+      ledgers.push(createHash("sha256").update(unbound.id).digest("hex"));
+      assert.equal((await send(unbound)).status, 500);
+      assert.equal((await entry.ref.get()).get("status"), "pendente");
+    }
+    const ledgerId = createHash("sha256").update(notification.id).digest("hex");
+    ledgers.push(ledgerId);
+    if (!hasExistingRevenue) {
+      const proof = asaasCommercialPaymentProof(notification.event, notification.payment, notification.dateCreated);
+      const oldFacts = { protocol: proof.protocol, chargeId: proof.chargeId, event: proof.event, providerStatus: proof.providerStatus,
+        amountCents: proof.amountCents, method: proof.method, occurredAtMs: proof.occurredAtMs, clockDomain: proof.clockDomain,
+        platformReference: true, authorityFingerprint: proof.authorityFingerprint };
+      const fingerprint = createHash("sha256").update(JSON.stringify(oldFacts)).digest("hex");
+      await adminDb.collection("asaas_webhook_events_internal").doc(ledgerId).set({ event: notification.event,
+        chargeId: providerReceipt.id, status: "failed", error: "ASAAS_REFERENCE_INVALID",
+        commercialPayment: { ...oldFacts, fingerprint } });
+    }
+    const delivery = await send(notification);
+    assert.equal(delivery.status, 200, await delivery.clone().text());
+    const paid = await entry.ref.get();
+    assert.equal(paid.get("status"), "pago");
+    assert.equal((await (await send(notification)).json()).duplicate, true);
+    assert.ok(paid.updateTime?.isEqual((await entry.ref.get()).updateTime!));
   });
 }
 

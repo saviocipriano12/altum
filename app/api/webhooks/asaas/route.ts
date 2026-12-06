@@ -9,7 +9,8 @@ import { checkoutSubscriptionFields } from "@/lib/asaas-checkout-state";
 import { projectAsaasContractAccess } from "@/lib/asaas-contract-access";
 import { readAsaasProjectionContract } from "@/lib/server/asaas-contract-projection";
 import { isPlatformPlanId } from "@/lib/platform-plans";
-import { asaasCommercialPaymentProof } from "@/lib/server/crm/asaas-finance-occurrence";
+import { asaasCommercialPaymentProof, matchesEarlierAsaasReferenceClassification } from "@/lib/server/crm/asaas-commercial-proof";
+import { asaasCommercialApprovalId } from "@/lib/server/commercial-charge";
 import { processFinancePaidOccurrence } from "@/lib/server/crm/finance-paid-occurrence";
 import { processFinanceStageTransition } from "@/lib/server/crm/finance-stage-transition";
 import { holdAsaasCommercialContentConflict } from "@/lib/server/crm/asaas-commercial-order";
@@ -144,11 +145,16 @@ export async function POST(req: Request) {
     const commercialPayment = chargeId && event.startsWith("PAYMENT_") ? asaasCommercialPaymentProof(event, payment, body.dateCreated) : null;
     const duplicate = await adminDb.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(eventLedgerRef!);
+      const previous = snapshot.data();
+      const reclassifyRejectedReference = previous?.status === "failed" && previous.error === "ASAAS_REFERENCE_INVALID" &&
+        commercialPayment && asaasCommercialApprovalId(payment.externalReference) &&
+        matchesEarlierAsaasReferenceClassification(previous.commercialPayment, commercialPayment);
       if (commercialPayment && snapshot.data()?.commercialPayment && snapshot.data()?.commercialPayment.protocol !== commercialPayment.protocol) {
         await holdAsaasCommercialContentConflict(transaction, [chargeId, String(snapshot.data()?.chargeId || "")], eventKey, "legacy_proof_protocol_requires_review");
         return "legacy_proof";
       }
-      if (commercialPayment && snapshot.data()?.commercialPayment && snapshot.data()?.commercialPayment.fingerprint !== commercialPayment.fingerprint) {
+      if (!reclassifyRejectedReference && commercialPayment && previous?.commercialPayment &&
+          previous.commercialPayment.fingerprint !== commercialPayment.fingerprint) {
         await holdAsaasCommercialContentConflict(transaction, [chargeId, String(snapshot.data()?.chargeId || "")], eventKey);
         return "content_changed";
       }
@@ -161,6 +167,7 @@ export async function POST(req: Request) {
         event, chargeId: chargeId || null, checkoutId: checkoutId || null,
         subscriptionId: webhookSubscriptionId || null,
         ...(commercialPayment ? { commercialPayment } : {}),
+        ...(reclassifyRejectedReference ? { error: FieldValue.delete() } : {}),
         status: "processing", attempts: FieldValue.increment(1),
         ...(reopenKnownUnbound ? {
           reopenedFrom: "no_local_binding", reopenedAt: FieldValue.serverTimestamp(),
