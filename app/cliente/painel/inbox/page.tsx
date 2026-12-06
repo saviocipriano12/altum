@@ -4438,7 +4438,10 @@ export default function ClienteInboxPage() {
 
   const activeLead = detail?.chat?.id === selectedChatId ? detail?.lead || null : null;
   const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
-  const captureOrigin = commercialReturn(searchParams, tenant?.tenantId, activeLead?.id || activeChat?.leadId);
+  const incomingCommercialLink = commercialReturn(searchParams, tenant?.tenantId, activeLead?.id || activeChat?.leadId);
+  const returnLink = incomingCommercialLink?.page === "capture"
+    || (incomingCommercialLink?.page === "agenda" && searchParams.get("chatId") === activeChat?.id)
+    ? incomingCommercialLink : null;
   const canManageProposals = hasCapability("manage_commercial");
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");
   const leadTasks = detail?.leadTasks || [];
@@ -6231,9 +6234,9 @@ export default function ClienteInboxPage() {
                         tone={activeChat.aiState?.humanOwnerUserId || aiPaused ? "neutral" : "ai"} />
                     </span>}
                   </div>
-                  {captureOrigin?.page === "capture" ? (
-                    <Link href={captureOrigin.href} className="mt-1 inline-flex min-h-8 max-sm:min-h-11 items-center gap-1 text-xs font-semibold text-[var(--cliente-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cliente-primary)]">
-                      <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> {captureOrigin.label}
+                  {returnLink ? (
+                    <Link href={returnLink.href} className="mt-1 inline-flex min-h-8 max-sm:min-h-11 items-center gap-1 text-xs font-semibold text-[var(--cliente-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cliente-primary)]">
+                      <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> {returnLink.label}
                     </Link>
                   ) : null}
                 </div>

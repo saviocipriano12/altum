@@ -249,7 +249,7 @@ function UnifiedAgendaWorkspace() {
     });
   }
 
-  function followUpHref(task: FollowUpTask) {
+  function followUpHref(task: Pick<FollowUpTask, "id" | "leadId">) {
     return commercialHref("agenda", { tenantId, leadId: task.leadId, taskId: task.id, view: "returns",
       returnTo: task.leadId === leadIdFromQuery ? backLink?.href : undefined });
   }
@@ -289,7 +289,7 @@ function UnifiedAgendaWorkspace() {
   } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | { message: string; taskHref: string } | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
 
   const [appointmentForm, setAppointmentForm] = useState<AppointmentForm>({
@@ -697,7 +697,10 @@ function UnifiedAgendaWorkspace() {
       setStatusFilter("open");
       setSearch("");
       revealSavedDate(due);
-      setNotice(`Próximo retorno agendado com ${leadName}.`);
+      setNotice({
+        message: `Próximo retorno agendado com ${leadName}.`,
+        taskHref: followUpHref({ id: payload.taskId, leadId }),
+      });
       await loadAgenda();
     } catch {
       setError("Não foi possível confirmar o próximo retorno. Tente a mesma data para conferir a tentativa sem duplicar.");
@@ -830,7 +833,10 @@ function UnifiedAgendaWorkspace() {
       setStatusFilter("open");
       setSearch("");
       revealSavedDate(dueAt);
-      setNotice("Retorno agendado.");
+      setNotice({
+        message: "Retorno agendado.",
+        taskHref: followUpHref({ id: payload.taskId, leadId: taskLeadId }),
+      });
       await loadAgenda();
     } catch {
       setDrawerError("Não conseguimos confirmar o retorno. Tente novamente com os mesmos dados para conferir a tentativa sem duplicar.");
@@ -932,7 +938,16 @@ function UnifiedAgendaWorkspace() {
         />
 
         {error ? <CrmNotice tone="red">{error}</CrmNotice> : null}
-        {notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
+        {notice ? (
+          <CrmNotice tone="green">
+            {typeof notice === "string" ? notice : (
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>{notice.message}</span>
+                <Link href={notice.taskHref} className="font-semibold underline underline-offset-2">Ver retorno</Link>
+              </span>
+            )}
+          </CrmNotice>
+        ) : null}
         {canceledAppointment ? (
           <div ref={cancellationNotice} tabIndex={-1}>
             <CrmNotice tone="green">
