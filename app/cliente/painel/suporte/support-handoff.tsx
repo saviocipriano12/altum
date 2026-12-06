@@ -57,14 +57,18 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }
   const key = JSON.stringify(["cyprian-support-handoff", tenantId, userId]);
   const [draft, setDraft] = useState<HandoffDraft>({ summary: initialSummary, receipt: null });
   const [restored, setRestored] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"send" | "prepare" | null>(null);
+  const [contactsOpen, setContactsOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const textArea = useRef<HTMLTextAreaElement>(null);
+  const busy = action !== null;
 
   useEffect(() => {
-    setDraft(readDraft(key, initialSummary));
+    const saved = readDraft(key, initialSummary);
+    setDraft(saved);
+    if (saved.receipt?.delivery === "review") setContactsOpen(true);
     setRestored(true);
     return () => request.current?.abort();
   }, [key, initialSummary]);
@@ -88,24 +92,30 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }
         request.current || auth.currentUser?.uid !== userId) return;
     const controller = new AbortController();
     request.current = controller;
-    setBusy(true);
+    setAction(send ? "send" : "prepare");
     setError("");
     setMessage("");
     try {
       const payload = await saveRequest(tenantId, summary, send, controller.signal);
       if (controller.signal.aborted || auth.currentUser?.uid !== userId) return;
       setDraft({ summary, receipt: payload });
-      if (send) onRequested();
+      if (send) {
+        if (payload.delivery === "review") setContactsOpen(true);
+        onRequested();
+      }
       else setMessage(`Protocolo ${payload.reference} preparado. Escolha por onde enviar a mensagem.`);
     } catch (issue) {
       if (!controller.signal.aborted) {
-        if (send) onRequested();
+        if (send) {
+          setContactsOpen(true);
+          onRequested();
+        }
         setError(issue instanceof Error && issue.name === "Error" ? issue.message
           : "A resposta demorou. Seu resumo continua disponível para tentar novamente.");
       }
     } finally {
       if (request.current === controller) request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) setAction(null);
     }
   }
 
@@ -144,7 +154,7 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }
       <div className="flex flex-wrap items-center gap-2">
         {delivery === "sent" || delivery === "review" ? null : (
           <button type="submit" disabled={busy || !summary} className={primary}>
-            {busy ? "Aguarde…" : delivery === "pending" ? "Verificar ou tentar novamente" : "Enviar pedido"}
+            {action === "send" ? "Enviando…" : delivery === "pending" ? "Verificar ou tentar novamente" : "Enviar pedido"}
           </button>
         )}
         {ready && !delivery ? <button type="button" disabled={busy} className={secondary}
@@ -165,11 +175,11 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }
         {message || (delivery && ready ? `${deliveryLabel[delivery]}. Protocolo ${ready.reference}.` : "")}
       </p>
     </form>
-    {delivery === "sent" ? null : <details open={delivery === "review" || Boolean(error) || undefined}>
+    {delivery === "sent" ? null : <details open={contactsOpen} onToggle={event => setContactsOpen(event.currentTarget.open)}>
       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Outras formas de contato</summary>
       <div className="flex flex-wrap gap-2">
         {!ready ? <button type="button" disabled={!summary || busy} onClick={() => void prepare(false)} className={secondary}>
-          Preparar atendimento
+          {action === "prepare" ? "Preparando…" : "Preparar atendimento"}
         </button> : null}
         <button type="button" onClick={() => void copy()} disabled={!outbound || busy}
           className={`inline-flex items-center gap-1.5 ${secondary}`}>
