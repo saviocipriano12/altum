@@ -66,7 +66,7 @@ export function commercialSalesTab(value: string | null | undefined): Commercial
 
 const SALES_FILTERS = {
   proposals: ["Rascunho", "Enviado", "Aprovado", "Perdido", "Substituída", "Vencida"],
-  finance: ["pendente", "pago", "cancelado", "vencido", "estornado", "due_soon"],
+  finance: ["pendente", "pago", "cancelado", "vencido", "estornado", "estorno_em_andamento", "due_soon"],
 } satisfies Record<CommercialSalesTab, readonly string[]>;
 
 export function commercialSalesFilter(tab: CommercialSalesTab, value: string | null | undefined) {

@@ -11,6 +11,7 @@ export type SalesFinanceRecord = {
   asaasSubscriptionId?: string | null;
   contractAutoBilling?: boolean;
   asaasChargeId?: string | null;
+  asaasEvent?: string | null;
   commercialAgentActionId?: string | null;
   orcamentoId?: string | null;
   sourceMutationId?: string;
@@ -31,6 +32,16 @@ export function isProviderSalesFinance(item: SalesFinanceRecord) {
 export function isProjectedProposalRevenue(item: SalesFinanceRecord) {
   return Boolean(item.orcamentoId && !item.asaasChargeId &&
     (item.sourceMutationId || item.id.startsWith("budget_revenue_")));
+}
+
+export function commercialFinanceStatus(item: Pick<SalesFinanceRecord, "status" | "asaasChargeId" | "asaasEvent">) {
+  const status = item.status?.trim().toLowerCase();
+  if (status === "atrasado") return "vencido";
+  if (status === "cancelado" && item.asaasChargeId) {
+    if (item.asaasEvent === "PAYMENT_REFUNDED") return "estornado";
+    if (item.asaasEvent === "PAYMENT_REFUND_IN_PROGRESS") return "estorno_em_andamento";
+  }
+  return status;
 }
 
 function financeDueDay(item: SalesFinanceRecord) {

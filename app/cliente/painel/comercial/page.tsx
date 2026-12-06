@@ -38,7 +38,7 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesFilterKey, commercialSalesTabFrom, commercialSalesTabHref, type CommercialSalesTab } from "@/lib/client-commercial-navigation";
-import { isPlatformSubscriptionFinance, isProjectedProposalRevenue, isProviderSalesFinance, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
+import { commercialFinanceStatus, isPlatformSubscriptionFinance, isProjectedProposalRevenue, isProviderSalesFinance, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
 import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/proposal-create-attempt";
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
@@ -151,6 +151,7 @@ const FINANCE_STATUSES = [
 const FINANCE_FILTERS = [
   ...FINANCE_STATUSES,
   { value: "vencido", label: "Vencido" },
+  { value: "estorno_em_andamento", label: "Estorno em andamento" },
   { value: "estornado", label: "Estornado" },
   { value: "due_soon", label: "Vencem em até 5 dias" },
 ];
@@ -192,6 +193,7 @@ function budgetTone(status?: string) {
 function financeTone(status?: string) {
   if (status === "pago") return "green" as const;
   if (status === "cancelado") return "red" as const;
+  if (status === "estornado") return "neutral" as const;
   return "orange" as const;
 }
 
@@ -233,12 +235,7 @@ function proposalNextStep(budget: BudgetItem) {
 }
 
 function financeStatusLabel(item: FinanceItem) {
-  if (item.status === "pago") return "Pago";
-  if (item.status === "cancelado") return "Cancelado";
-  if (item.status === "vencido") return "Vencido";
-  if (item.status === "estornado") return "Estornado";
-  if (item.status === "pendente") return "Pendente";
-  return "Conferir situação";
+  return FINANCE_FILTERS.find(option => option.value === commercialFinanceStatus(item))?.label ?? "Conferir situação";
 }
 
 function paymentLink(value?: string) {
@@ -497,7 +494,7 @@ function CommercialWorkspace() {
     const term = deferredSearch.trim().toLowerCase();
     return finance.filter((item) => {
       if (activeTab === "finance" && activeStatus !== "all") {
-        const matchesStatus = activeStatus === "due_soon" ? upcomingChargeIds.has(item.id) : item.status === activeStatus;
+        const matchesStatus = activeStatus === "due_soon" ? upcomingChargeIds.has(item.id) : commercialFinanceStatus(item) === activeStatus;
         if (!matchesStatus) return false;
       }
       if (leadFromQuery && item.leadId !== leadFromQuery) return false;
@@ -889,6 +886,7 @@ function CommercialWorkspace() {
   const detailSubtitle = selectedBudget?.leadName || selectedFinance?.leadName || undefined;
   const selectedProviderFinance = Boolean(selectedFinance && isProviderSalesFinance(selectedFinance));
   const selectedRevenueProjection = Boolean(selectedFinance && isProjectedProposalRevenue(selectedFinance));
+  const selectedFinanceStatus = selectedFinance && commercialFinanceStatus(selectedFinance);
   const linkedFinance = selectedBudget ? finance.filter(item => item.orcamentoId === selectedBudget.id && item.leadId === selectedBudget.leadId) : [];
   const linkedProposal = selectedFinance?.orcamentoId && selectedFinance.leadId
     ? budgets.find(item => item.id === selectedFinance.orcamentoId && item.leadId === selectedFinance.leadId) : null;
@@ -897,8 +895,9 @@ function CommercialWorkspace() {
   const versions = selectedBudget ? budgets.filter(item => item.leadId === selectedBudget.leadId && (item.id === previousId || item.id === replacementId)) : [];
   const financeSummary = useMemo(() => filteredFinance.reduce((totals, row) => {
     if (row.tipo === "Despesa" || typeof row.valor !== "number") return totals;
-    if (row.status === "pago") totals.paid += row.valor;
-    if (row.status === "pendente" || row.status === "vencido") totals.pending += row.valor;
+    const status = commercialFinanceStatus(row);
+    if (status === "pago") totals.paid += row.valor;
+    if (status === "pendente" || status === "vencido") totals.pending += row.valor;
     return totals;
   }, { paid: 0, pending: 0 }), [filteredFinance]);
   const availableChargeActions = chargeActions.filter(action =>
@@ -914,11 +913,15 @@ function CommercialWorkspace() {
   const rows = activeTab === "proposals" ? filteredBudgets.map(item => ({
     id: item.id, name: item.titulo || "Proposta", caption: item.leadName, value: item.valorTotal,
     date: item.validade, dateLabel: "Válida até", state: proposalStatusLabel(proposalStatus(item)), tone: proposalBadgeTone(item), next: proposalNextStep(item),
-  })) : filteredFinance.map(item => ({
-    id: item.id, name: item.descricao || "Lançamento", caption: item.leadName || item.categoria, value: item.valor,
-    date: isProjectedProposalRevenue(item) ? undefined : item.vencimento, dateLabel: "Vence em", state: financeStatusLabel(item), tone: financeTone(item.status),
-    next: paymentLink(item.invoiceUrl) && item.status === "pendente" ? "Ver link de pagamento" : "Ver lançamento",
-  }));
+  })) : filteredFinance.map(item => {
+    const status = commercialFinanceStatus(item);
+    return {
+      id: item.id, name: item.descricao || "Lançamento", caption: item.leadName || item.categoria, value: item.valor,
+      date: isProjectedProposalRevenue(item) ? undefined : item.vencimento, dateLabel: status === "vencido" ? "Venceu em" : "Vence em",
+      state: financeStatusLabel(item), tone: financeTone(status),
+      next: paymentLink(item.invoiceUrl) && (status === "pendente" || status === "vencido") ? "Ver link de pagamento" : "Ver lançamento",
+    };
+  });
   const reviewItemName = review?.kind === "proposal" || review?.kind === "accept_proposal" ? review.item.titulo : review?.kind === "charge" ? review.item.title : review?.item.descricao;
   const reviewAmount = review?.kind === "proposal" || review?.kind === "accept_proposal" ? review.item.valorTotal : review?.kind === "charge" ? review.item.amount : review?.item.valor;
   const reviewTitle = review?.kind === "proposal" ? "Aprovar e enviar proposta"
@@ -1022,7 +1025,7 @@ function CommercialWorkspace() {
       ) : selectedFinance ? (
         <>
           <div className={styles.amountLine}>
-            <strong>{formatCrmMoney(selectedFinance.valor)}</strong><CrmBadge tone={financeTone(selectedFinance.status)}>{financeStatusLabel(selectedFinance)}</CrmBadge>
+            <strong>{formatCrmMoney(selectedFinance.valor)}</strong><CrmBadge tone={financeTone(selectedFinanceStatus)}>{financeStatusLabel(selectedFinance)}</CrmBadge>
           </div>
           <dl>
             {!selectedRevenueProjection ? <div><dt>Vencimento</dt><dd>{formatIsoDayPt(selectedFinance.vencimento)}</dd></div> : null}
@@ -1038,7 +1041,8 @@ function CommercialWorkspace() {
           {linkedProposal ? <div className={styles.recordActions}>
             <CrmButton type="button" onClick={() => selectRecord("proposals", linkedProposal.id)}>Ver proposta vinculada</CrmButton>
           </div> : null}
-          {(invoiceUrl || bankSlipUrl || selectedPix) && selectedFinance.status !== "cancelado" && selectedFinance.status !== "estornado" ? (
+          {(invoiceUrl || bankSlipUrl || selectedPix) && selectedFinanceStatus !== "cancelado" &&
+            selectedFinanceStatus !== "estornado" && selectedFinanceStatus !== "estorno_em_andamento" ? (
             <section className={styles.detailGroup}>
               <h3>Pagamento</h3>
               <div className={styles.recordActions}>

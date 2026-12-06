@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, crmChannelFilter, crmLeadSelection, selectInboxConversation } from "../lib/client-commercial-navigation.ts";
-import { upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
+import { commercialFinanceStatus, upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
 import { GET as legacyPipeline } from "../app/cliente/painel/pipeline/route.ts";
 
 test("the agenda return restores its selected calendar date and ignores invalid preferences", () => {
@@ -202,6 +202,17 @@ test("the upcoming charge filter uses the same billable records on the dashboard
   assert.deepEqual(result.map(row => [row.item.id, row.dueDay]), [
     ["today", "2026-12-05"], ["last-day", "2026-12-10"], ["issued-from-proposal", "2026-12-05"],
   ]);
+});
+
+test("commercial charges distinguish overdue, refunded and refund pending provider records", () => {
+  const asaasChargeId = "payment-1";
+  assert.equal(commercialFinanceStatus({ status: "atrasado", asaasChargeId }), "vencido");
+  assert.equal(commercialFinanceStatus({ status: "cancelado", asaasChargeId, asaasEvent: "PAYMENT_REFUNDED" }), "estornado");
+  assert.equal(commercialFinanceStatus({ status: "cancelado", asaasChargeId, asaasEvent: "PAYMENT_REFUND_IN_PROGRESS" }), "estorno_em_andamento");
+  assert.equal(commercialFinanceStatus({ status: "cancelado", asaasChargeId, asaasEvent: "PAYMENT_DELETED" }), "cancelado");
+  assert.equal(commercialFinanceStatus({ status: "pago", asaasChargeId, asaasEvent: "PAYMENT_REFUNDED" }), "pago");
+  assert.equal(commercialFinanceStatus({ status: "cancelado", asaasEvent: "PAYMENT_REFUNDED" }), "cancelado");
+  assert.equal(commercialSalesFilter("finance", "estorno_em_andamento"), "estorno_em_andamento");
 });
 
 test("queue context is kept in the tab and scoped to the actor and exact conversation", () => {
