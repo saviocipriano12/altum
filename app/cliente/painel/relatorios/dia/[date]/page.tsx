@@ -88,6 +88,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
   const [report, setReport] = useState<DailyReport>();
   const [busy, setBusy] = useState<Operation | null>("read");
   const [error, setError] = useState("");
+  const [deliveryError, setDeliveryError] = useState(false);
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState<DailyReportAttempt | null>(null);
   const [reviewed, setReviewed] = useState(false);
@@ -107,6 +108,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
     const readEndpoint = endpoint + "?dateKey=" + encodeURIComponent(dateKey);
     setBusy(mode);
     setError("");
+    setDeliveryError(mode === "send" || (mode === "read" && Boolean(shown)));
     setNotice("");
 
     function storedAttempt() {
@@ -230,7 +232,10 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
           else {
             remember(null, stored);
             if (outcome === "sent") setNotice("Envio confirmado no histórico do fechamento.");
-            if (outcome === "failed") setError(dailyReportSendError(current.sendError));
+            if (outcome === "failed") {
+              setDeliveryError(true);
+              setError(dailyReportSendError(current.sendError));
+            }
           }
         }
       } else if (navigator.locks) {
@@ -325,7 +330,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
         <Loader2 size={16} aria-hidden="true" className="animate-spin" />
         {busy === "send" ? "Enviando resumo…" : busy === "refresh" ? "Atualizando fechamento…" : "Consultando fechamento…"}
       </p> : null}
-      {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+      {error && (!deliveryError || !report) ? <p role="alert" className={styles.error}>{error}</p> : null}
       {notice ? <p role="status" className={styles.feedback}>{notice}</p> : null}
       {dateKey && !report && !busy && error ? <ClientActionButton type="button" onClick={() => void run("read")}>Tentar novamente</ClientActionButton> : null}
 
@@ -362,7 +367,8 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
           </div>
           {lastSent ? <p className="mt-2 text-sm">Último envio registrado em {displaySentAt(lastSent, report.timezone)}.</p> : null}
           {lastSent && sentRecipient && canSend ? <p className="mt-1 text-sm">Destinatário desse envio · {sentRecipient}</p> : null}
-          {reportFailed && !error ? <p className="mt-2 text-sm">{dailyReportSendError(report.sendError)}</p> : null}
+          {deliveryError && error ? <p role="alert" className={`${styles.error} mt-2`}>{error}</p>
+            : reportFailed ? <p className="mt-2 text-sm">{dailyReportSendError(report.sendError)}</p> : null}
           {canSend && recipient ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
             Destino da prévia · {recipient}
           </p> : null}
@@ -372,7 +378,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
             <p className={styles.message}>{report.whatsappText}</p>
           </details>
           <div className={styles.actions}>
-            {pending ? <ClientActionButton type="button" onClick={() => void run("read")} disabled={Boolean(busy)}>Conferir envio</ClientActionButton> : null}
+            {pending ? <ClientActionButton type="button" onClick={() => void run("read", report)} disabled={Boolean(busy)}>Conferir envio</ClientActionButton> : null}
             {canSend && (!pending || reviewed) ? <ClientActionButton type="button" tone={!pending ? "primary" : "secondary"}
               disabled={Boolean(busy) || !report.sendReview} onClick={() => prepareSend(Boolean(pending))}>
               <Send size={15} aria-hidden="true" /> {pending ? "Preparar novo envio" : wasSent ? "Reenviar resumo" : "Enviar resumo"}
