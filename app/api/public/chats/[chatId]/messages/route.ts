@@ -16,6 +16,8 @@ type Body = {
   requestId?: string;
 };
 
+const publicDeliveryStates = new Set(["sent", "delivered", "read"]);
+
 function clean(value: unknown, max = 4000) {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, max);
@@ -80,6 +82,7 @@ export async function GET(
       .collection("messages")
       .where("tenantId", "==", chat.data.tenantId)
       .where("chatId", "==", chatId)
+      .where("sender", "in", ["client", "agent"])
       .orderBy("createdAt", "desc")
       .orderBy(FieldPath.documentId(), "desc");
     const page = cursor ? query.startAfter(
@@ -90,19 +93,23 @@ export async function GET(
     const rows = docs.slice(0, pageSize);
     const oldest = rows.at(-1);
 
-    const items = rows.reverse()
-      .filter((doc) => doc.data().tenantId === chat.data.tenantId && doc.data().chatId === chatId)
-      .map((doc) => {
-        const data = doc.data() as Record<string, unknown>;
-        return {
-          id: doc.id,
-          sender: String(data.sender || "system"),
-          text: String(data.text || ""),
-          createdAt: toIso(data.createdAt),
-          ...(data.sender === "client" && typeof data.siteClientRequestId === "string" && data.siteProcessingQueuedAt
-            ? { requestId: data.siteClientRequestId } : {}),
-        };
-      });
+    const items = rows.reverse().flatMap((doc) => {
+      const data = doc.data() as Record<string, unknown>;
+      if (data.tenantId !== chat.data.tenantId || data.chatId !== chatId) return [];
+      if (data.sender === "agent") {
+        const delivery = String(data.deliveryStatus || data.status || "");
+        if ((delivery || data.outboundJobId) && !publicDeliveryStates.has(delivery)) return [];
+      }
+      return [{
+        id: doc.id,
+        sender: data.sender,
+        ...(data.sender === "agent" ? { author: data.aiGenerated === true || data.senderId === "altum_ai" ? "assistant" : "service" } : {}),
+        text: String(data.text || ""),
+        createdAt: toIso(data.createdAt),
+        ...(data.sender === "client" && typeof data.siteClientRequestId === "string" && data.siteProcessingQueuedAt
+          ? { requestId: data.siteClientRequestId } : {}),
+      }];
+    });
 
     return NextResponse.json({
       ok: true, chatId, items,

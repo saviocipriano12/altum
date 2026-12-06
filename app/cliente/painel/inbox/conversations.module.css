@@ -190,7 +190,7 @@
   .railHeading h1 { font-size: 1.35rem; }
   .railHeading .iconButton { width: 44px; height: 44px; }
   .composerPreference { display: none; }
-  .threadContext .threadControlState { display: none; }
+  .threadContext .threadControlState[data-handoff="false"] { display: none; }
   .surface .queueNav button { min-height: 37px; }
   .mobileMessageActionsButton { display: grid; width: 2.5rem; height: 2.5rem; flex-shrink: 0; place-items: center; border-radius: 999px; color: var(--cliente-card-text-muted); }
   .mobileMessageActionsButton:is(:hover, [aria-expanded="true"]) { background: var(--cliente-card); color: var(--cliente-card-text); }

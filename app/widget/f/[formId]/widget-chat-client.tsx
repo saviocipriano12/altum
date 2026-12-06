@@ -26,7 +26,8 @@ type Props = {
 
 type MessageItem = {
   id: string;
-  sender: string;
+  sender: "client" | "agent";
+  author?: "assistant" | "service";
   text: string;
   createdAt?: string | null;
   requestId?: string;
@@ -77,7 +78,8 @@ function mergeMessages(first: MessageItem[], second: MessageItem[]) {
   let changed = false;
   for (const item of second) {
     const previous = byId.get(item.id);
-    if (previous?.createdAt === item.createdAt && previous?.text === item.text && previous?.sender === item.sender && previous?.requestId === item.requestId) continue;
+    if (previous?.createdAt === item.createdAt && previous?.text === item.text && previous?.sender === item.sender &&
+        previous?.author === item.author && previous?.requestId === item.requestId) continue;
     byId.set(item.id, item);
     changed = true;
   }
@@ -558,6 +560,9 @@ export default function WidgetChatClient({
               {history === "ready" && messages.length === 0 ? <p className={styles.empty}>Envie uma mensagem para começar.</p> : null}
               <div role="log" aria-label="Mensagens da conversa" className={styles.messages}>
                 {messages.map((message) => <div key={message.id} className={styles.bubble} data-sender={message.sender}>
+                  {message.sender === "agent" ? <span className={styles.messageAuthor}>
+                    {message.author === "assistant" ? "Assistente virtual" : "Atendimento"}
+                  </span> : null}
                   <p>{message.text}</p>
                   {message.createdAt ? <time dateTime={message.createdAt}>{formatDate(message.createdAt)}</time> : null}
                 </div>)}

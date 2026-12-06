@@ -93,8 +93,11 @@ function requiredAuthorization(input: {
   sensitiveDataDetected: boolean;
 }) {
   if (input.shadowMode) return { authorization: "blocked" as const, reason: "shadow_mode_no_side_effects" };
+  if (input.kind === "create_handoff_task") {
+    return { authorization: "ready" as const, reason: "safety_handoff" };
+  }
   if (!input.tenantContextConfigured) return { authorization: "blocked" as const, reason: "tenant_context_not_configured" };
-  if (input.sensitiveDataDetected && input.kind !== "create_handoff_task") {
+  if (input.sensitiveDataDetected) {
     return { authorization: "blocked" as const, reason: "sensitive_data_no_automation" };
   }
   if (input.kind === "prepare_checkout") {
@@ -105,9 +108,6 @@ function requiredAuthorization(input: {
   }
   if (input.kind === "prepare_proposal_draft") {
     return { authorization: "approval_required" as const, reason: "contractual_draft_requires_review" };
-  }
-  if (input.kind === "create_handoff_task") {
-    return { authorization: "ready" as const, reason: "safety_handoff" };
   }
   if (input.autonomyMode === "copilot") {
     return { authorization: "approval_required" as const, reason: "copilot_never_executes_mutation" };

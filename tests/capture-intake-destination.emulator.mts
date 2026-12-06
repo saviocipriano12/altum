@@ -93,6 +93,12 @@ test("chat history starts with the newest page and recovers older messages witho
       tenantId, chatId: widget.chatId, sender: "client", text: String(index), createdAt: new Date(1_720_000_000_000),
     });
   }
+  for (let index = 0; index < 45; index++) {
+    batch.create(adminDb.collection("messages").doc(`${widget.chatId}_system_${index}`), {
+      tenantId, chatId: widget.chatId, sender: "system", text: "Aviso interno",
+      createdAt: new Date(1_720_000_001_000),
+    });
+  }
   await batch.commit();
   const url = new URL("http://localhost/messages");
   url.searchParams.set("token", widget.token);
@@ -108,6 +114,37 @@ test("chat history starts with the newest page and recovers older messages witho
   const older = await olderResponse.json();
   assert.equal(older.olderCursor, null);
   assert.deepEqual(older.items.map((item: { text: string }) => item.text), ["0", "1", "2", "3", "4"]);
+});
+
+test("public history distinguishes the assistant from service replies without exposing staff identities", async () => {
+  const form = await configureForm("public-reply-authors");
+  const { chatId, token } = await enter(startChat, form.id, "public-reply-authors");
+  const baseTime = 1_720_000_000_000;
+  const rows = [
+    { sender: "agent", senderId: "altum_ai", text: "Pedido encaminhado." },
+    { sender: "system", text: "Detalhes internos do encaminhamento." },
+    { sender: "agent", senderId: ownerId, text: "Vou conferir para você." },
+    { sender: "agent", senderId: "altum_ai", text: "Ainda na fila.", deliveryStatus: "queued", outboundJobId: "qa-queued" },
+    { sender: "agent", senderId: "altum_ai", text: "Interrompida durante a transferência.", deliveryStatus: "failed", outboundJobId: "qa-interrupted" },
+    { sender: "agent", senderId: ownerId, text: "Pagamento conferido.", deliveryStatus: "sent", outboundJobId: "qa-confirmed" },
+  ];
+  const batch = adminDb.batch();
+  for (const [index, row] of rows.entries()) {
+    batch.create(adminDb.collection("messages").doc(`${chatId}_reply_${index}`), {
+      tenantId, chatId, ...row, senderName: "Identidade interna", createdAt: new Date(baseTime + index),
+    });
+  }
+  await batch.commit();
+  const response = await getMessages(new Request(`http://localhost/messages?token=${token}`), {
+    params: Promise.resolve({ chatId }),
+  });
+  assert.equal(response.status, 200);
+  const { items } = await response.json();
+  assert.deepEqual(items, [
+    { id: `${chatId}_reply_0`, sender: "agent", author: "assistant", text: rows[0].text, createdAt: new Date(baseTime).toISOString() },
+    { id: `${chatId}_reply_2`, sender: "agent", author: "service", text: rows[2].text, createdAt: new Date(baseTime + 2).toISOString() },
+    { id: `${chatId}_reply_5`, sender: "agent", author: "service", text: rows[5].text, createdAt: new Date(baseTime + 5).toISOString() },
+  ]);
 });
 
 test("form and site chat place new customers in the configured stage with the current owner's name", async () => {

@@ -122,9 +122,11 @@ test("handoff de seguranca continua executavel em copilot", () => {
     autonomyMode: "copilot",
     specialist: specialist("copilot"),
     planner: { ...planner, decision: "handoff", stateAfter: "handoff", nextAction: "assumir_handoff_humano" },
-    tenantContextConfigured: true,
+    tenantContextConfigured: false,
   });
   assert.equal(actionPlanAllows(handoff, "create_handoff_task"), true);
+  assert.ok(handoff.gaps.includes("tenant_context_not_configured"));
+  assert.equal(handoff.steps.filter(step => step.authorization === "ready").length, 1);
 });
 
 test("dado financeiro sensivel bloqueia qualquer automacao comercial", () => {

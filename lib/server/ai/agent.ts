@@ -5534,13 +5534,12 @@ export async function handleIncomingMessage(
   const fallbackChoice = tenantContextConfigured
     ? decide({ inboundText, kbDocs, tenantAi: aiConfig })
     : {
-        decision: "respond" as const,
+        decision: "handoff" as const,
         reason: "tenant_context_not_configured",
         confidence: 0.98,
-        nextAction: "configurar_contexto_da_empresa",
+        nextAction: "confirmar_informacao_com_equipe",
         ledBy: "fallback" as const,
-        responseText:
-          "Olá! Ainda estou conhecendo esta empresa e não tenho informações confiáveis sobre produtos, serviços ou atendimento. Antes de orientar um cliente, configure a descrição do negócio e a base de conhecimento da empresa.",
+        responseText: null,
       };
   const conversationalChoice = tenantContextConfigured
     ? resolveConversationalChoice({
@@ -5578,7 +5577,7 @@ export async function handleIncomingMessage(
     rollout: aiConfig.rollout, tenantId, chatId, inboundText,
     hasModelResponse: Boolean(llmResult?.responseText?.trim()), hasCatalogResponse: Boolean(liveCatalogTurn),
   });
-  const choice = liveCatalogTurn || (safeTestFallback ? {
+  const choice = liveCatalogTurn || (!tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
     decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
     nextAction: "confirmar_pedido_com_vendedor", ledBy: "fallback" as const, responseText: null,
   } : needsOfferSelection

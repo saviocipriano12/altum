@@ -1080,7 +1080,7 @@ function getHandoffNotifyStatusHint(status: unknown) {
   return "";
 }
 
-function getAiStateDescription(chat: Pick<ChatItem, "aiState" | "isGroup"> | null | undefined) {
+function getAiStateDescription(chat: Pick<ChatItem, "aiState" | "isGroup" | "assignedUserName" | "ownerName"> | null | undefined) {
   if (!chat?.aiState) return "IA pronta para respostas automaticas nesta conversa.";
   const updatedByName = String(chat.aiState.updatedByName || "").trim();
   const pausedUntil = toDate(chat.aiState.pausedUntil);
@@ -1091,9 +1091,14 @@ function getAiStateDescription(chat: Pick<ChatItem, "aiState" | "isGroup"> | nul
   const lastDecisionReason = String(chat.aiState.lastDecisionReason || "").trim().toLowerCase();
   const lastDecisionReasonCode = String(chat.aiState.lastDecisionReasonCode || "").trim().toLowerCase();
 
-  if (chat.aiState.humanOwnerUserId && isStillPaused) {
-    const suffix = pausedUntil ? ` ate ${formatDateTime(pausedUntil)}` : "";
-    return `Atendimento humano ativo${updatedByName ? ` por ${updatedByName}` : ""}${suffix}.`;
+  if (chat.aiState.pauseReason === "handoff_requested" && isAiPaused(chat)) {
+    return "Pedido encaminhado. Aguardando alguém da equipe assumir a conversa.";
+  }
+
+  if (chat.aiState.humanOwnerUserId && isAiPaused(chat)) {
+    const ownerName = chat.assignedUserName || chat.ownerName;
+    const suffix = isStillPaused && pausedUntil ? ` até ${formatDateTime(pausedUntil)}` : "";
+    return `${ownerName ? `Atendimento com ${ownerName}` : "Atendimento humano"}. Respostas da IA pausadas${suffix}.`;
   }
 
   if (chat.aiState.aiEnabled === false || isStillPaused) {
@@ -3446,6 +3451,10 @@ export default function ClienteInboxPage() {
   const activeChatOwnerName = activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável";
   const aiPaused = useMemo(() => isAiPaused(activeChat), [activeChat]);
   const aiStateDescription = useMemo(() => getAiStateDescription(activeChat), [activeChat]);
+  const awaitingHuman = aiPaused && activeChat?.aiState?.pauseReason === "handoff_requested";
+  const humanOwnerId = activeChat?.aiState?.humanOwnerUserId;
+  const threadControlLabel = awaitingHuman ? "Aguardando equipe" : humanOwnerId ? "Equipe no controle" : aiPaused ? "IA pausada" : "IA ativa";
+  const canTakeoverThread = canOperate && (!humanOwnerId || awaitingHuman && humanOwnerId === viewerId);
   const commercialWorkflow = commercialCase?.workflow
     ? COMMERCIAL_WORKFLOW_COPY[commercialCase.workflow.state] : null;
   const canReturnToCommercialAgent = Boolean(commercialExecution?.status === "active" && commercialCase &&
@@ -4108,6 +4117,7 @@ export default function ClienteInboxPage() {
 
   async function handleTakeover() {
     if (!tenant?.tenantId || !selectedChatId || !canOperate) return;
+    const selection = selectedChatContextRef.current;
 
     setUpdatingAi(true);
     setError(null);
@@ -4121,15 +4131,16 @@ export default function ClienteInboxPage() {
         }),
       });
       const payload = (await res.json()) as { error?: string };
+      if (selectedChatContextRef.current !== selection) return;
       if (!res.ok) {
-        setError(payload.error || "Falha ao assumir transferencia.");
+        setError(payload.error || "Não foi possível assumir a conversa. Tente novamente.");
         if (res.status === 409) await refreshSelected(true);
         return;
       }
 
       await refreshSelected(true);
     } catch {
-      setError("Falha ao assumir transferencia.");
+      if (selectedChatContextRef.current === selection) setError("Atualize a conversa para conferir se o atendimento foi assumido.");
     } finally {
       setUpdatingAi(false);
     }
@@ -5030,12 +5041,12 @@ export default function ClienteInboxPage() {
             <div>
               <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Estado do assistente</p>
               <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
-                {commercialWorkflow?.description || aiStateDescription}
+                {awaitingHuman ? aiStateDescription : commercialWorkflow?.description || aiStateDescription}
               </p>
             </div>
             <StateBadge
-              label={commercialWorkflow?.label || (activeChat?.aiState?.humanOwnerUserId ? "Atendimento humano" : aiPaused ? "Assistente pausado" : "Assistente ativo")}
-              tone={commercialWorkflow?.tone || (activeChat?.aiState?.humanOwnerUserId ? "warning" : aiPaused ? "warning" : "ai")}
+              label={awaitingHuman ? threadControlLabel : commercialWorkflow?.label || threadControlLabel}
+              tone={awaitingHuman ? "warning" : commercialWorkflow?.tone || (humanOwnerId || aiPaused ? "warning" : "ai")}
             />
           </div>
           {handoffNotifyHint ? (
@@ -5638,7 +5649,7 @@ export default function ClienteInboxPage() {
       </dl>}
       {tenant?.tenantId && activeChat?.id && !activeChat.isGroup && hasCapability("manage_settings") ? <HistoryLinkControl
         key={`${tenant.tenantId}:${tenant.userId}:${activeChat.id}`} tenantId={tenant.tenantId} chatId={activeChat.id} /> : null}
-      <p className="mt-2 text-[var(--cliente-card-text-soft)]">{commercialCase?.owner?.kind === "human" ||
+      <p className="mt-2 text-[var(--cliente-card-text-soft)]">{awaitingHuman ? aiStateDescription : commercialCase?.owner?.kind === "human" ||
         commercialCase?.humanOverride || activeChat?.aiState?.humanOwnerUserId ? "Atendimento humano"
         : commercialExecution?.status === "suspended" ? "IA pausada para a empresa"
           : commercialExecution && commercialWorkflow ? commercialWorkflow.label
@@ -5670,8 +5681,8 @@ export default function ClienteInboxPage() {
       <div className="flex items-center justify-between gap-2">
         <h2>Atendimento & IA</h2>
         <StateBadge
-          label={activeChat?.aiState?.humanOwnerUserId ? "Humano" : aiPaused ? "IA pausada" : "IA ativa"}
-          tone={activeChat?.aiState?.humanOwnerUserId || aiPaused ? "warning" : "ai"}
+          label={threadControlLabel}
+          tone={humanOwnerId || aiPaused ? "warning" : "ai"}
         />
       </div>
 
@@ -6321,9 +6332,9 @@ export default function ClienteInboxPage() {
                     {activeChat ? <span className="hidden sm:inline-flex"><StateBadge label={activeResponseState.label} tone={activeResponseState.tone} /></span> : null}
                     <span className={styles.owner} title={activeChatOwnerName}>{activeChatOwnerName}</span>
                     {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
-                    {activeChat && !activeChat.isGroup && <span className={styles.threadControlState}>
-                      <StateBadge label={activeChat.aiState?.humanOwnerUserId ? "Equipe no controle" : aiPaused ? "IA pausada" : "IA ativa"}
-                        tone={activeChat.aiState?.humanOwnerUserId || aiPaused ? "neutral" : "ai"} />
+                    {activeChat && !activeChat.isGroup && <span className={styles.threadControlState}
+                      data-handoff={awaitingHuman || Boolean(humanOwnerId)} role="status">
+                      <StateBadge label={threadControlLabel} tone={awaitingHuman ? "warning" : humanOwnerId || aiPaused ? "neutral" : "ai"} />
                     </span>}
                   </div>
                   {returnLink ? (
@@ -6337,7 +6348,7 @@ export default function ClienteInboxPage() {
               <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 max-sm:ml-auto sm:flex-wrap sm:gap-2`}>
                 <div className="xl:hidden"><ClienteHelp compact /></div>
                 {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
-                {canOperate && !activeChat?.aiState?.humanOwnerUserId ? (
+                {canTakeoverThread ? (
                   <button
                     type="button"
                     onClick={() => void handleTakeover()}

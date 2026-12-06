@@ -142,7 +142,7 @@
 }
 
 .bubble[data-sender="client"] { justify-self: end; border-color: #f4d9c8; border-radius: .85rem .85rem .25rem .85rem; background: #fff0e6; }
-.bubble[data-sender="system"] { justify-self: center; border: 0; border-radius: .65rem; background: #f1ede7; color: var(--muted); font-size: .8125rem; }
+.messageAuthor { display: block; margin-bottom: .2rem; color: var(--muted); font-size: .75rem; font-weight: 600; }
 .bubble p { white-space: pre-wrap; }
 .bubble time { display: block; margin-top: .16rem; color: var(--muted); font-size: .6875rem; text-align: right; }
 

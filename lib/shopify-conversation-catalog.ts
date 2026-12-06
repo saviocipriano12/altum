@@ -142,7 +142,12 @@ export function catalogRecoveryTurn(turn: CommerceConversationTurn, reason: stri
 }
 
 export function handoffAcknowledgement(input: { recovery?: boolean; notified: boolean; taskRecorded: boolean }) {
-  const purpose = input.recovery ? "Quero te ajudar a encontrar o modelo mais adequado com apoio da equipe, sem indicar uma opção errada." : "Quero te ajudar a resolver isso com o apoio de uma pessoa da equipe.";
+  if (!input.recovery) {
+    if (input.notified) return "Encaminhei seu pedido à equipe. Se quiser, deixe mais detalhes por aqui.";
+    if (input.taskRecorded) return "Seu pedido foi registrado para a equipe. Você pode deixar mais detalhes nesta conversa.";
+    return "Ainda não consegui confirmar o encaminhamento. Você pode continuar por aqui.";
+  }
+  const purpose = "Quero te ajudar a encontrar o modelo mais adequado com apoio da equipe, sem indicar uma opção errada.";
   return input.notified ? `${purpose} Já enviei o contexto para o responsável continuar com você. Ainda não tenho confirmação de alternativa ou prazo.`
     : input.taskRecorded ? `${purpose} Deixei seu pedido registrado para atendimento humano no painel, mas não consegui confirmar o aviso por WhatsApp. Não tenho um prazo de retorno confirmado.`
       : `${purpose} Não consegui confirmar o encaminhamento para um vendedor agora. Se quiser, continuamos por aqui procurando outra opção, sem prometer disponibilidade.`;

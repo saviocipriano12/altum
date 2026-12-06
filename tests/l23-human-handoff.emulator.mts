@@ -32,6 +32,24 @@ async function fixture(){
  return{id,tenantId,chatId,messageId,leadId,owner};
 }
 type Fixture=Awaited<ReturnType<typeof fixture>>;
+
+test("an active assistant without business information hands off instead of asking the visitor to configure it", async () => {
+  const f = await fixture();
+  await db.collection("tenant_settings").doc(f.tenantId).update({ "ai.businessSummary": "" });
+  await db.collection("messages").doc(f.messageId).update({ text: "Quais são as condições para contratar o serviço?" });
+  const queued = await enqueueIncomingMessageJob({
+    tenantId: f.tenantId, chatId: f.chatId, messageId: f.messageId, dedupeKey: f.messageId, debounceMs: 0,
+  });
+  await processAiJobNow(queued.jobId);
+  const state = await db.collection("chat_state").doc(getChatStateDocId(f.tenantId, f.chatId)).get();
+  assert.equal(state.get("pauseReason"), "handoff_requested");
+  assert.equal(state.get("handoffQueueActive"), true);
+  const replies = await db.collection("messages").where("chatId", "==", f.chatId).where("sender", "==", "agent").get();
+  assert.equal(replies.size, 1);
+  assert.match(replies.docs[0].get("text"), /pedido foi registrado|encaminhei seu pedido/i);
+  assert.doesNotMatch(replies.docs[0].get("text"), /configure a descrição/i);
+  assert.equal(externalAttempts, 0);
+});
 async function state(f:Fixture){const out:Record<string,unknown>={};for(const col of["chats","messages","leads","chat_state","jobs","chat_outbound_jobs","crm_observation_jobs","lead_tasks","ai_logs","ai_usage_ledger","ai_learning_events","ai_conversation_state","ai_lead_memory"]){const snap=await db.collection(col).where("tenantId","==",f.tenantId).get();out[col]=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.id.localeCompare(b.id));}return JSON.parse(JSON.stringify(out));}
 async function record(name:string,f:Fixture,fn:(detail:Record<string,unknown>)=>Promise<void>){const before=await state(f),detail:Record<string,unknown>={};let error:string|null=null;try{await fn(detail);}catch(e){error=String(e);throw e;}finally{await appendFile(process.env.L01_EVIDENCE!+"/lab/l23-handoff.jsonl",JSON.stringify({name,run,before,detail,after:await state(f),pass:!error,error,externalAttempts})+"\n");}}
 function automation(f:Fixture):Extract<HandlerEffect,{kind:"automation"}>{return{kind:"automation",input:{tenantId:f.tenantId,chatId:f.chatId,leadId:f.leadId,sourceMessageId:f.messageId,trigger:"ai_next_action",aiNextAction:"assumir_handoff_humano",actorId:"ai_sales_agent",actorName:"Fictitious AI"}};}
