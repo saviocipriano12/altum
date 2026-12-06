@@ -43,13 +43,14 @@ function cropBlob(canvas: HTMLCanvasElement | null) {
   });
 }
 
-function ProfileForm({ base, mode, onSaved, onCancel }: {
-  base: ClientPersonalProfile;
+function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
+  initialProfile: ClientPersonalProfile;
   mode: EditMode;
   onSaved: (profile: ClientPersonalProfile, reloaded?: boolean) => void;
   onCancel: () => void;
 }) {
   const { endpoint } = useClientePersonalProfile();
+  const [base] = useState(initialProfile);
   const [name, setName] = useState(base.name);
   const [photoChoice, setPhotoChoice] = useState<PhotoChoice>("keep");
   const [source, setSource] = useState<HTMLImageElement | null>(null);
@@ -61,19 +62,22 @@ function ProfileForm({ base, mode, onSaved, onCancel }: {
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState<ClientPersonalProfile | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const inFlight = useRef(false);
   const selected = useRef(0);
   const cleanName = normalizePersonalName(name);
-  const dirty = cleanName !== base.name || photoChoice !== "keep";
+  const editingPhoto = mode === "photo";
+  const dirty = editingPhoto ? photoChoice !== "keep" : cleanName !== base.name;
+  const title = editingPhoto ? "Foto de perfil" : "Editar nome";
 
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    if (mode === "photo") photoInput.current?.focus();
+    (editingPhoto ? photoInput : nameInput).current?.focus();
     return () => element?.close();
-  }, [mode]);
+  }, [editingPhoto]);
 
   useEffect(() => {
     if (canvas.current && source && photoChoice === "replace") renderCrop(canvas.current, source, zoom, horizontal, vertical);
@@ -164,15 +168,14 @@ function ProfileForm({ base, mode, onSaved, onCancel }: {
 
   return <dialog ref={dialog} aria-labelledby="profile-editor-title" onCancel={(event) => { event.preventDefault(); cancelEdit(); }}
     className="m-auto max-h-[100dvh] w-full max-w-xl overflow-y-auto border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))] text-[var(--cliente-text)] shadow-xl backdrop:bg-slate-950/50 max-sm:h-[100dvh] sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100%-2rem)] sm:rounded-2xl sm:p-6">
-    <h3 id="profile-editor-title" className="text-lg font-semibold">Editar perfil</h3>
+    <h3 id="profile-editor-title" className="text-lg font-semibold">{title}</h3>
     <form className="mt-4 grid gap-4" onSubmit={save}>
-    <label className="grid gap-1 text-sm font-medium">
+    {!editingPhoto && <label className="grid gap-1 text-sm font-medium">
       Nome
-      <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" maxLength={CLIENT_PROFILE_NAME_MAX}
+      <input ref={nameInput} value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" maxLength={CLIENT_PROFILE_NAME_MAX}
         required disabled={saving} className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base" />
-    </label>
-    <fieldset disabled={saving} className="grid gap-3">
-      <legend className="mb-2 text-sm font-medium">Foto de perfil</legend>
+    </label>}
+    {editingPhoto && <fieldset aria-labelledby="profile-editor-title" disabled={saving} className="grid gap-3">
       {photoChoice === "replace" ? (
         <div className="grid gap-4 sm:grid-cols-[minmax(0,10rem)_1fr]">
           <canvas ref={canvas} width={CLIENT_AVATAR_EDGE} height={CLIENT_AVATAR_EDGE}
@@ -184,7 +187,7 @@ function ProfileForm({ base, mode, onSaved, onCancel }: {
           </div>
         </div>
       ) : (
-        <ClientePersonalAvatar name={cleanName || base.name} image={photoChoice === "remove" ? null : base.avatar} size="large" />
+        <ClientePersonalAvatar name={base.name} image={photoChoice === "remove" ? null : base.avatar} size="large" />
       )}
       <label className="grid gap-1 text-sm">
         Escolher foto
@@ -201,14 +204,14 @@ function ProfileForm({ base, mode, onSaved, onCancel }: {
         {base.avatar && photoChoice === "keep" && <button type="button" className={outlineClass} onClick={() => setPhotoChoice("remove")} disabled={preparing}>Remover foto</button>}
         {photoChoice !== "keep" && <button type="button" className={outlineClass} onClick={() => setPhotoChoice("keep")} disabled={preparing}>Desfazer alteração da foto</button>}
       </div>
-    </fieldset>
+    </fieldset>}
     {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
     {conflict && <button type="button" className={`${outlineClass} justify-self-start`} onClick={() => {
       if (window.confirm("Carregar o perfil atualizado e descartar as alterações desta edição?")) onSaved(conflict, true);
     }}>Carregar perfil atualizado</button>}
     <div className="flex flex-wrap gap-2">
       <button type="submit" disabled={!dirty || !cleanName || saving || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-white`}>
-        {saving ? "Salvando…" : "Salvar perfil"}
+        {saving ? "Salvando…" : editingPhoto ? "Salvar foto" : "Salvar nome"}
       </button>
       <button type="button" disabled={saving} onClick={cancelEdit} className={outlineClass}>Cancelar edição</button>
     </div>
@@ -247,14 +250,14 @@ export function EditProfile() {
         {role ? <div><dt>Seu acesso</dt><dd>{role}</dd></div> : null}
       </dl> : null}
       {profile ? <div className={styles.actions}>
-        <button type="button" aria-haspopup="dialog" className={outlineClass} onClick={event => edit("name", event.currentTarget)}>Editar perfil</button>
+        <button type="button" aria-haspopup="dialog" className={outlineClass} onClick={event => edit("name", event.currentTarget)}>Editar nome</button>
         <button type="button" aria-haspopup="dialog" className={outlineClass} onClick={event => edit("photo", event.currentTarget)}>Trocar foto</button>
       </div> : error ? <div className="text-sm"><p role="status">Não foi possível abrir a edição do perfil.</p>
           <button type="button" onClick={retry} className={`${outlineClass} mt-2`}>Tentar novamente</button>
         </div> : <p role="status" className="text-sm">Carregando opções do perfil…</p>}
       {result && <p role="status" className="text-sm">{result}</p>}
     {editing && profile && (
-      <ProfileForm base={profile} mode={editing} onCancel={closeEditor} onSaved={(updated, reloaded) => {
+      <ProfileForm initialProfile={profile} mode={editing} onCancel={closeEditor} onSaved={(updated, reloaded) => {
         setResult(reloaded ? "Dados do perfil recarregados." : "Perfil atualizado.");
         setProfile(updated);
         closeEditor();

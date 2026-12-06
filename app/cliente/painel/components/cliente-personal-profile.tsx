@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { personalInitials, type ClientPersonalProfile } from "@/lib/client-personal-profile";
@@ -15,10 +15,11 @@ type PersonalProfileContext = {
 
 const ProfileContext = createContext<PersonalProfileContext | null>(null);
 
-function ProfileScope({ endpoint, children }: { endpoint: string; children: ReactNode }) {
-  const [profile, setProfile] = useState<ClientPersonalProfile | null>(null);
+function ProfileScope({ endpoint, userId, children }: { endpoint: string; userId: string; children: ReactNode }) {
+  const [profile, setCurrentProfile] = useState<ClientPersonalProfile | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const updates = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -28,10 +29,39 @@ function ProfileScope({ endpoint, children }: { endpoint: string; children: Reac
         if (!response.ok) throw new Error("Perfil indisponível");
         return await response.json() as ClientPersonalProfile;
       })
-      .then((current) => { if (!signal.aborted) setProfile(current); })
+      .then((current) => {
+        if (signal.aborted) return;
+        setCurrentProfile(previous => previous && previous.revision >= current.revision ? previous : current);
+        setError(false);
+      })
       .catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   }, [attempt, endpoint]);
+
+  useEffect(() => {
+    const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(`cyprian:personal-profile:${userId}`) : null;
+    updates.current = channel;
+    function refresh() { setAttempt(value => value + 1); }
+    function refreshFromTab(event: MessageEvent) {
+      if (event.data === "updated") refresh();
+    }
+    function refreshWhenVisible() {
+      if (document.visibilityState === "visible") refresh();
+    }
+    channel?.addEventListener("message", refreshFromTab);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      channel?.close();
+      updates.current = null;
+    };
+  }, [userId]);
+
+  function setProfile(current: ClientPersonalProfile) {
+    setCurrentProfile(previous => previous && previous.revision > current.revision ? previous : current);
+    setError(false);
+    updates.current?.postMessage("updated");
+  }
 
   function retry() {
     setError(false);
@@ -45,7 +75,7 @@ export function ClientePersonalProfileProvider({ children }: { children: ReactNo
   const { tenant } = useClienteTenant();
   if (!tenant) return children;
   const endpoint = `/api/client-portal/profile?tenantId=${encodeURIComponent(tenant.tenantId)}`;
-  return <ProfileScope endpoint={endpoint} key={`${tenant.tenantId}:${tenant.userId}`}>{children}</ProfileScope>;
+  return <ProfileScope endpoint={endpoint} userId={tenant.userId} key={`${tenant.tenantId}:${tenant.userId}`}>{children}</ProfileScope>;
 }
 
 export function useClientePersonalProfile() {
