@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
-import { assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { activityDateIso } from "@/lib/crm-activity";
 import { withCommercialTaskIndex } from "@/lib/crm-task-index";
 import { TenantAccessError } from "@/lib/server/tenant";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { readShopifyPostSaleTaskOrder, shopifyPostSaleTaskWorkflow } from "@/lib/server/commerce/shopify-post-sale-task";
 
 export class TaskMutationError extends Error {
@@ -37,6 +38,10 @@ function parse(value: unknown, creating: boolean) {
   }
   if (patch.priority && !["low", "medium", "high"].includes(String(patch.priority))) throw new TaskMutationError(400, "invalid_task_priority", "Prioridade invalida.");
   if (own(body, "ownerUserId")) { if (!validId(body.ownerUserId)) throw new TaskMutationError(400, "invalid_task_owner", "Responsavel invalido."); patch.ownerUserId = body.ownerUserId; }
+  if (creating && own(body, "sourceChatId")) {
+    if (!validId(body.sourceChatId)) throw new TaskMutationError(400, "invalid_task_source", "Conversa de origem inválida.");
+    patch.sourceChatId = body.sourceChatId;
+  }
   if (own(body, "status")) {
     if (!["pending", "done", "canceled"].includes(String(body.status)) || creating && body.status !== "pending") throw new TaskMutationError(400, "invalid_task_status", "Estado da tarefa invalido.");
     patch.status = body.status;
@@ -76,6 +81,14 @@ export async function createCommercialTask(actor: Actor, body: unknown) {
       if (existing.data()?.creationRequestHash !== requestHash) throw new TaskMutationError(409, "task_request_conflict", "Este pedido ja foi usado para outra tarefa.");
       return { taskId: ref.id, deduped: true, version: Number(existing.data()?.version || 0) };
     }
+    if (typeof patch.sourceChatId === "string") {
+      await assertTenantModule(actor.tenantId, "inbox");
+      const source = await assertChatCommercialAccess({ tenantId: actor.tenantId, userId: actor.userId,
+        membership: context.membership, chatId: patch.sourceChatId, transaction: tx });
+      if (source.leadId !== actor.leadId || source.deletedAt || source.opportunityUnlinked === true) {
+        throw new TaskMutationError(409, "invalid_task_source", "A conversa mudou de vínculo. Abra a conversa atual antes de agendar.");
+      }
+    }
     const responsible = await owner(tx, actor, String(patch.ownerUserId || actor.userId), context.lead, hasTeamWideCommercialAccess(context.membership));
     // Legacy callers without a request ID retain pending-task deduplication, now
     // including the date and responsible user so distinct returns are not lost.
@@ -85,6 +98,7 @@ export async function createCommercialTask(actor: Actor, body: unknown) {
       const duplicate = pending.docs.find(doc => {
         const task = doc.data();
         return key(task.title) === key(patch.title) && key(task.type || "follow_up") === key(patch.type) && activityDateIso(task.dueAt) === activityDateIso(patch.dueAt) &&
+          (!patch.sourceChatId || task.sourceChatId === patch.sourceChatId) &&
           String(task.ownerUserId || context.lead.ownerId || actor.userId) === responsible.ownerUserId;
       });
       if (duplicate) return { taskId: duplicate.id, deduped: true, version: Number(duplicate.data().version || 0) };

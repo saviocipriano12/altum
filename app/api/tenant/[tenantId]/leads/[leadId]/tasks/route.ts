@@ -15,7 +15,11 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     await assertTenantModule(tenantId, "crm"); assertTenantRole(membership, "client_viewer");
     await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
     const snap = await readQueryPages(adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId));
-    const items = snap.docs.map((doc): Record<string, unknown> & { id: string; dueAt: string | null } => ({ ...doc.data(), id: doc.id, dueAt: activityDateIso(doc.data().dueAt), revision: `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` }))
+    const items = snap.docs.map((doc): Record<string, unknown> & { id: string; dueAt: string | null } => {
+      const data = doc.data();
+      delete data.sourceChatId;
+      return { ...data, id: doc.id, dueAt: activityDateIso(data.dueAt), revision: `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` };
+    })
       .sort((a,b) => Number(["done", "canceled"].includes(String(a.status))) - Number(["done", "canceled"].includes(String(b.status))) ||
         (a.dueAt ? Date.parse(a.dueAt) : Infinity) - (b.dueAt ? Date.parse(b.dueAt) : Infinity) || a.id.localeCompare(b.id));
     return NextResponse.json({ ok: true, tenantId, leadId, items });

@@ -5,13 +5,13 @@ const text = (value: unknown, max = 180) => typeof value === 'string' ? value.tr
 
 // Read only operational fields. Private channel credentials are not needed for
 // authorization, list enrichment, or command-center projections.
-export async function loadCurrentChatChannels(tenantId: string, records: RecordData[]) {
+export async function loadCurrentChatChannels(tenantId: string, records: RecordData[], transaction?: FirebaseFirestore.Transaction) {
   const ids = [...new Set(records.map(row => text(row.channelId)).filter(id => id && !id.includes('/')))];
   const channels = new Map<string, RecordData>();
   for (let i = 0; i < ids.length; i += 200) {
-    const docs = await adminDb.getAll(...ids.slice(i, i + 200).map(id => adminDb.collection('tenant_channels').doc(id)), {
-      fieldMask: ['tenantId', 'channelScope', 'ownerUserId', 'ownerUserName', 'displayName', 'phoneNumber', 'provider'],
-    });
+    const refs = ids.slice(i, i + 200).map(id => adminDb.collection('tenant_channels').doc(id));
+    const options = { fieldMask: ['tenantId', 'channelScope', 'ownerUserId', 'ownerUserName', 'displayName', 'phoneNumber', 'provider'] };
+    const docs = transaction ? await transaction.getAll(...refs, options) : await adminDb.getAll(...refs, options);
     for (const doc of docs) {
       const channel = doc.data();
       if (doc.exists && channel && channel.tenantId === tenantId) channels.set(doc.id, channel);
@@ -38,7 +38,7 @@ export function currentChatAuthority<T extends RecordData>(tenantId: string, rec
   };
 }
 
-export async function resolveCurrentChatRecords<T extends RecordData>(tenantId: string, records: T[]): Promise<T[]> {
-  const channels = await loadCurrentChatChannels(tenantId, records);
+export async function resolveCurrentChatRecords<T extends RecordData>(tenantId: string, records: T[], transaction?: FirebaseFirestore.Transaction): Promise<T[]> {
+  const channels = await loadCurrentChatChannels(tenantId, records, transaction);
   return records.map(row => currentChatAuthority(tenantId, row, channels)).filter((row): row is T => row !== null);
 }

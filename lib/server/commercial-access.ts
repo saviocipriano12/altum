@@ -28,8 +28,10 @@ export async function assertChatCommercialAccess(input: {
   userId: string;
   tenantId: string;
   chatId: string;
+  transaction?: FirebaseFirestore.Transaction;
 }): Promise<Record<string, unknown>> {
-  const snap = await adminDb.collection("chats").doc(clean(input.chatId, 180)).get();
+  const ref = adminDb.collection("chats").doc(clean(input.chatId, 180));
+  const snap = input.transaction ? await input.transaction.get(ref) : await ref.get();
   if (!snap.exists) {
     throw new TenantAccessError("chat_not_found", "Conversa nao encontrada.");
   }
@@ -39,7 +41,7 @@ export async function assertChatCommercialAccess(input: {
   }
   // A cached chat owner/scope must not bypass a channel transferred since the
   // chat was last updated. Resolve current channel authority on every admission.
-  const [current] = await resolveCurrentChatRecords(input.tenantId, [chat]);
+  const [current] = await resolveCurrentChatRecords(input.tenantId, [chat], input.transaction);
   if (!current) throw new TenantAccessError("chat_channel_tenant_mismatch", "O canal desta conversa não pertence a esta empresa.");
   assertAssignedCommercialRecordAccess(input.membership, input.userId, current);
   return current;

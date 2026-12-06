@@ -79,6 +79,9 @@ type FollowUpTask = {
   title: string;
   status: "pending" | "done";
   shopifyPostSale?: boolean;
+  hasConversationOrigin?: boolean;
+  conversationContext?: { chatId: string; latestReplyAt: string | null } | null;
+  conversationContextUnavailable?: boolean;
   version?: number;
   expectedRevision?: string;
   dueAt?: unknown;
@@ -222,23 +225,33 @@ function UnifiedAgendaWorkspace() {
   const hasAssistedMeetings = hasModule("assisted_meetings");
   const backLink = commercialReturn(searchParams, tenant?.tenantId, leadIdFromQuery);
   const fromConversation = backLink?.page === "inbox";
+  const sourceChatId = fromConversation && backLink
+    ? commercialRecordId(new URL(backLink.href, "https://cyprian.invalid").searchParams.get("chatId"))
+    : null;
 
-  function recordHref(page: "inbox" | "crm", leadId: string) {
+  function recordHref(page: "inbox" | "crm", leadId: string, task?: FollowUpTask) {
     const origin = leadId === leadIdFromQuery ? backLink : null;
-    if (origin?.page === page) return origin.href;
+    const chatId = page === "inbox" ? task?.conversationContext?.chatId : undefined;
+    if (origin?.page === page && (page !== "inbox" || !task?.hasConversationOrigin)) return origin.href;
     return commercialHref(page, {
       tenantId: tenant?.tenantId,
       leadId,
-      returnTo: origin?.href || commercialHref("agenda", {
+      chatId,
+      returnTo: (!chatId && origin?.href) || commercialHref("agenda", {
         tenantId: tenant?.tenantId,
         leadId,
-        appointmentId: leadId === leadIdFromQuery ? appointmentIdFromQuery : null,
-        taskId: leadId === leadIdFromQuery || !leadIdFromQuery ? taskIdFromQuery : null,
-        view: kindFilter === "appointments" ? "appointments" : kindFilter === "tasks" ? (statusFilter === "overdue" ? "overdue" : "returns") : undefined,
-        calendar: focusedRecord ? undefined : calendarMode,
-        date: focusedRecord ? undefined : agendaDateKey(selectedDate),
+        appointmentId: !task && leadId === leadIdFromQuery ? appointmentIdFromQuery : null,
+        taskId: task?.id ?? (leadId === leadIdFromQuery || !leadIdFromQuery ? taskIdFromQuery : null),
+        view: task ? "returns" : kindFilter === "appointments" ? "appointments" : kindFilter === "tasks" ? (statusFilter === "overdue" ? "overdue" : "returns") : undefined,
+        calendar: focusedRecord || task ? undefined : calendarMode,
+        date: focusedRecord || task ? undefined : agendaDateKey(selectedDate),
       }),
     });
+  }
+
+  function followUpHref(task: FollowUpTask) {
+    return commercialHref("agenda", { tenantId, leadId: task.leadId, taskId: task.id, view: "returns",
+      returnTo: task.leadId === leadIdFromQuery ? backLink?.href : undefined });
   }
 
   const [kindFilter, setKindFilter] = useState<"all" | "appointments" | "tasks">(initialKind);
@@ -272,6 +285,7 @@ function UnifiedAgendaWorkspace() {
   const [completedFollowUpPrompt, setCompletedFollowUpPrompt] = useState<{
     leadId: string;
     leadName: string;
+    task?: FollowUpTask;
   } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -392,13 +406,13 @@ function UnifiedAgendaWorkspace() {
     return id;
   }
 
-  const loadAgenda = useCallback(async () => {
+  const loadAgenda = useCallback(async (quiet = false) => {
     if (!tenantId || !active.current) return;
     const ticket = requests.current.begin(scope);
     if (!ticket) return;
     const current = () => requests.current.accepts(ticket, scope);
     const requestSignal = ticket.controller.signal;
-    setSources({
+    if (!quiet) setSources({
       appointments: taskIdFromQuery ? "idle" : "loading",
       tasks: appointmentIdFromQuery ? "idle" : "loading",
       leads: taskIdFromQuery ? "idle" : "loading",
@@ -410,6 +424,7 @@ function UnifiedAgendaWorkspace() {
     if (appointmentIdFromQuery) target.set("appointmentId", appointmentIdFromQuery);
     const followQuery = new URLSearchParams({ view: "agenda" });
     if (leadIdFromQuery) followQuery.set("leadId", leadIdFromQuery);
+    if (taskIdFromQuery) followQuery.set("taskId", taskIdFromQuery);
     const leadUrl = leadIdFromQuery
       ? `${base}/leads/${encodeURIComponent(leadIdFromQuery)}?view=compact`
       : `${base}/leads?limit=120&view=compact`;
@@ -437,7 +452,13 @@ function UnifiedAgendaWorkspace() {
         commit(items);
         setSources(previous => ({ ...previous, [source]: "ready" }));
       } catch {
-        if (current()) setSources(previous => ({ ...previous, [source]: "unavailable" }));
+        if (!current()) return;
+        if (quiet && source === "tasks") {
+          setTasks(previous => previous.map(task => task.id === taskIdFromQuery
+            ? { ...task, conversationContextUnavailable: true } : task));
+        } else {
+          setSources(previous => ({ ...previous, [source]: "unavailable" }));
+        }
       }
     }
 
@@ -458,6 +479,21 @@ function UnifiedAgendaWorkspace() {
       manager.cancelScope(scope);
     };
   }, [loadAgenda, scope]);
+
+  const watchLinkedTask = Boolean(taskIdFromQuery && tasks.some(task =>
+    task.id === taskIdFromQuery && task.status === "pending" && task.hasConversationOrigin));
+  useEffect(() => {
+    if (!watchLinkedTask) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible" && !writeLock.current) void loadAgenda(true);
+    };
+    const timer = window.setInterval(refresh, 25_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [loadAgenda, watchLinkedTask]);
 
   const unifiedItems = useMemo(() => {
     const term = deferredSearch.trim().toLowerCase();
@@ -600,6 +636,7 @@ function UnifiedAgendaWorkspace() {
         setCompletedFollowUpPrompt({
           leadId: task.leadId,
           leadName: task.lead?.nome || "o cliente",
+          task,
         });
       }
       await loadAgenda();
@@ -628,10 +665,12 @@ function UnifiedAgendaWorkspace() {
     }
   }
 
-  async function scheduleNextStepQuick(leadId: string, leadName: string, daysAhead: number) {
-    if (!tenant?.tenantId || !canOperate || writeLock.current) return;
+  async function scheduleNextStepQuick(daysAhead: number) {
+    if (!tenant?.tenantId || !canOperate || writeLock.current || !completedFollowUpPrompt) return;
+    const { leadId, leadName, task } = completedFollowUpPrompt;
     writeLock.current = true;
     setSaving(true);
+    setError(null);
     try {
       const due = new Date();
       due.setDate(due.getDate() + daysAhead);
@@ -641,6 +680,7 @@ function UnifiedAgendaWorkspace() {
         dueAt: due.toISOString(),
         priority: "medium",
         type: "follow_up",
+        sourceChatId: task?.conversationContext?.chatId,
       };
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(leadId)}/tasks`, {
         method: "POST",
@@ -766,6 +806,7 @@ function UnifiedAgendaWorkspace() {
         dueAt: dueAt?.toISOString(),
         priority: "medium",
         type: "follow_up",
+        ...(sourceChatId && taskLeadId === leadIdFromQuery ? { sourceChatId } : {}),
       };
       const res = await authedFetch(
         `/api/tenant/${tenant.tenantId}/leads/${encodeURIComponent(taskLeadId)}/tasks`,
@@ -811,6 +852,7 @@ function UnifiedAgendaWorkspace() {
     canViewInbox: hasModule("inbox"),
     onOpenPostSale: canOpenPostSale ? openPostSaleConversation : undefined,
     recordHref,
+    followUpHref,
   };
   const refreshButton = (
     <ClientActionButton type="button" tone="secondary" aria-label="Atualizar" disabled={loading} onClick={() => { setError(null); void loadAgenda(); }}>
@@ -921,36 +963,26 @@ function UnifiedAgendaWorkspace() {
               <CrmButton
                 type="button"
                 disabled={saving}
-                onClick={() =>
-                  void scheduleNextStepQuick(
-                    completedFollowUpPrompt.leadId,
-                    completedFollowUpPrompt.leadName,
-                    1
-                  )
-                }
+                onClick={() => void scheduleNextStepQuick(1)}
               >
                 Amanhã 10h
               </CrmButton>
               <CrmButton
                 type="button"
                 disabled={saving}
-                onClick={() =>
-                  void scheduleNextStepQuick(
-                    completedFollowUpPrompt.leadId,
-                    completedFollowUpPrompt.leadName,
-                    3
-                  )
-                }
+                onClick={() => void scheduleNextStepQuick(3)}
               >
                 Em 3 dias
               </CrmButton>
-              <Link
-                href={recordHref("inbox", completedFollowUpPrompt.leadId)}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
-              >
-                <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" />
-                Abrir conversa
-              </Link>
+              {hasModule("inbox") ? (
+                <Link
+                  href={recordHref("inbox", completedFollowUpPrompt.leadId, completedFollowUpPrompt.task)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-1.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" />
+                  {completedFollowUpPrompt.task?.conversationContext?.chatId ? "Abrir conversa" : "Ver conversas"}
+                </Link>
+              ) : null}
               <button
                 type="button"
                 onClick={() => setCompletedFollowUpPrompt(null)}
@@ -1306,7 +1338,7 @@ function UnifiedAgendaWorkspace() {
         open={drawerMode === "task"}
         onClose={closeDrawer}
         title="Novo retorno comercial"
-        subtitle="Crie um lembrete de acompanhamento vinculado a um cliente."
+        subtitle={sourceChatId ? "O retorno ficará vinculado à conversa de origem." : "Crie um lembrete de acompanhamento vinculado a um cliente."}
         width="md"
       >
         <form onSubmit={(event) => void createTask(event)} className="space-y-3">
@@ -1392,6 +1424,7 @@ function AgendaBucketSection({
   onOpenPostSale,
   canViewInbox,
   recordHref,
+  followUpHref,
 }: {
   title: string;
   tone: "danger" | "info" | "neutral" | "success";
@@ -1406,7 +1439,8 @@ function AgendaBucketSection({
   onPostponeTask: (task: FollowUpTask) => void;
   canViewInbox: boolean;
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
-  recordHref: (page: "inbox" | "crm", leadId: string) => string;
+  recordHref: (page: "inbox" | "crm", leadId: string, task?: FollowUpTask) => string;
+  followUpHref: (task: FollowUpTask) => string;
 }) {
   if (!items.length) return null;
 
@@ -1565,15 +1599,23 @@ function AgendaBucketSection({
                     {entry.bucket === "done" && <StateBadge label="Concluído" tone="success" />}
                   </div>
                   <div className="mt-1">
-                    <p className="break-words text-[13.5px] font-semibold text-[var(--cliente-text)]">
+                    <Link href={followUpHref(task)} className="break-words text-[13.5px] font-semibold text-[var(--cliente-text)] hover:underline">
                       {task.title || "Retorno comercial"}
-                    </p>
+                    </Link>
                   </div>
                   <p className="mt-0.5 break-words text-xs text-[var(--cliente-text-soft)] tabular-nums">
                     {task.lead?.nome || "Cliente"}
                     {task.lead?.empresa ? ` (${task.lead.empresa})` : ""}
                     {` · ${task.lead?.owner?.trim() || (task.lead?.ownerId ? "Responsável sem nome" : "Sem responsável")}`}
                   </p>
+                  {task.conversationContext?.latestReplyAt ? (
+                    <p role="status" className="mt-1 text-xs font-medium text-[var(--cliente-text)]">
+                      Cliente respondeu após o agendamento · {formatCrmDate(task.conversationContext.latestReplyAt)}
+                    </p>
+                  ) : null}
+                  {task.conversationContextUnavailable ? (
+                    <p role="status" className="mt-1 text-xs text-[var(--cliente-text-soft)]">Não foi possível verificar as respostas recentes agora.</p>
+                  ) : null}
                 </div>
               </div>
 
@@ -1588,14 +1630,14 @@ function AgendaBucketSection({
                 ) : null}
                 {!task.shopifyPostSale && canViewInbox && task.leadId ? (
                   <Link
-                    href={recordHref("inbox", task.leadId)}
+                    href={recordHref("inbox", task.leadId, task)}
                     className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                   >
-                    <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" /> Abrir conversa
+                    <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" /> {task.conversationContext ? "Abrir conversa" : "Ver conversas"}
                   </Link>
                 ) : null}
                 <Link
-                  href={recordHref("crm", task.leadId)}
+                  href={recordHref("crm", task.leadId, task)}
                   className="inline-flex min-h-11 items-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                 >
                   Ficha

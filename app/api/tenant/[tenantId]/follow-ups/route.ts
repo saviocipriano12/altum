@@ -9,11 +9,13 @@ import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { commercialActivityStatus } from "@/lib/crm-activity";
 import { shopifyPostSaleTaskWorkflow } from "@/lib/server/commerce/shopify-post-sale-task";
+import { readFollowUpConversationContexts } from "@/lib/server/crm/follow-up-conversation";
 
 type TaskItem = Record<string, unknown> & {
   id: string;
   tenantId?: string;
   leadId?: string;
+  sourceChatId?: unknown;
   title?: string;
   type?: string;
   priority?: string;
@@ -149,18 +151,24 @@ export async function GET(
     const params = new URL(req.url).searchParams;
     const agendaView = params.get("view") === "agenda";
     const leadId = commercialRecordId(params.get("leadId"));
+    const taskId = commercialRecordId(params.get("taskId"));
     if (params.has("leadId") && !leadId) {
       return NextResponse.json({ error: "A oportunidade informada é inválida." }, { status: 400 });
     }
-    await assertTenantModule(tenantId, agendaView ? "crm" : "automation");
+    if (params.has("taskId") && (!agendaView || !taskId)) {
+      return NextResponse.json({ error: "O retorno informado é inválido." }, { status: 400 });
+    }
+    const entitlements = await assertTenantModule(tenantId, agendaView ? "crm" : "automation");
     assertTenantRole(membership, "client_viewer");
 
     const taskQuery = adminDb.collection("lead_tasks").where("tenantId", "==", tenantId);
-    const snap = await readQueryPages(leadId ? taskQuery.where("leadId", "==", leadId) : taskQuery);
+    const docs = taskId ? [await adminDb.collection("lead_tasks").doc(taskId).get()]
+      : (await readQueryPages(leadId ? taskQuery.where("leadId", "==", leadId) : taskQuery)).docs;
 
-    const tasks = snap.docs
+    const tasks = docs
       .flatMap((doc): TaskItem[] => {
         const data = doc.data();
+        if (!data || data.tenantId !== tenantId || (leadId && data.leadId !== leadId) || !doc.updateTime) return [];
         const status = commercialActivityStatus(String(data.status || "pending").trim().toLowerCase());
         if (status === "canceled" ||
             (status === "suggested" && data.metadata?.workflow === shopifyPostSaleTaskWorkflow)) return [];
@@ -209,7 +217,20 @@ export async function GET(
     }
 
     const now = Date.now();
-    const items = tasks.filter((task) => leadsById.has(String(task.leadId || ""))).map((task) => {
+    const visibleTasks = tasks.filter((task) => leadsById.has(String(task.leadId || "")));
+    const linked = agendaView ? visibleTasks.filter(task => commercialRecordId(task.sourceChatId) && (taskId || task.status === "pending")) : [];
+    let contexts: Awaited<ReturnType<typeof readFollowUpConversationContexts>> | undefined;
+    let conversationContextUnavailable = false;
+    if (linked.length) {
+      try {
+        if (entitlements.modules.inbox) {
+          contexts = await readFollowUpConversationContexts(tenantId, user.uid, membership, linked);
+        }
+      } catch {
+        conversationContextUnavailable = true;
+      }
+    }
+    const items = visibleTasks.map((task) => {
       const lead = leadsById.get(String(task.leadId || ""));
       const dueAt = task.dueAt || null;
       const dueMillis = toMillis(dueAt);
@@ -254,6 +275,11 @@ export async function GET(
         silenceHours,
         status,
         shopifyPostSale: (task.metadata as { workflow?: unknown } | undefined)?.workflow === shopifyPostSaleTaskWorkflow,
+        ...(agendaView ? {
+          hasConversationOrigin: Boolean(commercialRecordId(task.sourceChatId)),
+          conversationContext: contexts?.get(task.id) ?? null,
+          conversationContextUnavailable: conversationContextUnavailable && Boolean(commercialRecordId(task.sourceChatId)),
+        } : {}),
         version: task.version,
         expectedRevision: task.expectedRevision,
         dueAt,
@@ -316,7 +342,7 @@ export async function GET(
         proposal: proposal.length,
       },
       items,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
