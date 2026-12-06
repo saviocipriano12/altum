@@ -40,6 +40,11 @@ export function resolveCommercialAssigneeId(record: Record<string, unknown>): st
   return "";
 }
 
+export function isOpenUnassignedConversation(chat: Record<string, unknown>) {
+  const status = typeof chat.status === "string" ? chat.status.trim().toLowerCase() : "";
+  return !["resolved", "archived", "closed", "merged"].includes(status) && !resolveCommercialAssigneeId(chat);
+}
+
 export function canAccessAssignedCommercialRecord(
   membership: TenantMembership,
   userId: string,

@@ -1,9 +1,10 @@
-import { filterEligibleOperators, filterLeadOwners, type TenantOperator } from "@/lib/inbox-routing-policy";
+import { evaluateInboxAssignment, filterLeadOwners, inboxAssignmentGate, type TenantOperator } from "@/lib/inbox-routing-policy";
 export { filterEligibleOperators } from "@/lib/inbox-routing-policy";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getTenantCapabilities, getTenantSettings, type TenantMembership } from "@/lib/server/tenant";
 import { inferClientAccessProfile } from "@/lib/client-access-profiles";
+import type { RoutingChannel, RoutingDraft, RoutingPreview, RoutingScenario } from "@/lib/inbox-routing-preview";
 
 function clean(value: unknown, max = 180) {
   if (typeof value !== "string") return "";
@@ -14,15 +15,15 @@ function normalizeTeamId(value: unknown) {
   return clean(value, 80).toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "");
 }
 
-function getLocalBusinessDateParts(timezone: string) {
+function getLocalBusinessDateParts(timezone: string, instant: Date) {
   const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone || "America/Sao_Paulo",
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   });
-  const parts = Object.fromEntries(formatter.formatToParts(new Date()).map((part) => [part.type, part.value]));
+  const parts = Object.fromEntries(formatter.formatToParts(instant).map((part) => [part.type, part.value]));
   return {
     weekday: String(parts.weekday || "").toLowerCase(),
     minutes: Number(parts.hour || 0) * 60 + Number(parts.minute || 0),
@@ -38,12 +39,19 @@ function parseHourToMinutes(value: string) {
   return hour * 60 + minute;
 }
 
-function isWithinBusinessHours(settings: Record<string, unknown> | null) {
-  const raw = clean(settings?.businessHours, 240) || "Seg-Sex 09:00-18:00";
+function isWithinBusinessHours(settings: Record<string, unknown> | null, instant = new Date()) {
+  const raw = (clean(settings?.businessHours, 240) || "Seg-Sex 09:00-18:00").normalize("NFD").replace(/\p{Diacritic}/gu, "");
   const match = raw.match(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/);
   const start = parseHourToMinutes(match?.[1] || "09:00") ?? 9 * 60;
   const end = parseHourToMinutes(match?.[2] || "18:00") ?? 18 * 60;
-  const { weekday, minutes } = getLocalBusinessDateParts(clean(settings?.timezone, 80) || "America/Sao_Paulo");
+  let local;
+  try {
+    local = getLocalBusinessDateParts(clean(settings?.timezone, 80) || "America/Sao_Paulo", instant);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    local = getLocalBusinessDateParts("America/Sao_Paulo", instant);
+  }
+  const { weekday, minutes } = local;
   const isWeekend = weekday === "sat" || weekday === "sun";
   const weekdaysOnly = /seg\s*[-a]\s*sex|mon\s*[-a]\s*fri/i.test(raw) || !/sab|dom|sat|sun/i.test(raw);
   if (weekdaysOnly && isWeekend) return false;
@@ -169,99 +177,82 @@ export async function listTenantOperators(tenantId: string): Promise<TenantOpera
 }
 
 async function getActiveLoadMap(tenantId: string, operators: TenantOperator[]) {
-  const chatsSnap = await adminDb
-    .collection("chats")
-    .where("tenantId", "==", tenantId)
-    .limit(600)
-    .get();
-
   const activeLoads = new Map<string, number>();
-  for (const operator of operators) {
-    activeLoads.set(operator.userId, 0);
+  const ownerIds = [...new Set(operators.map(operator => operator.userId))];
+  const chats = adminDb.collection("chats").where("tenantId", "==", tenantId);
+  const seen = new Set<string>();
+  for (let offset = 0; offset < ownerIds.length; offset += 30) {
+    const ids = ownerIds.slice(offset, offset + 30);
+    const snapshots = await Promise.all(["assignedTo", "ownerId"].map(field =>
+      chats.where(field, "in", ids).select("assignedTo", "ownerId", "status").get()));
+    for (const { docs } of snapshots) {
+      for (const doc of docs) {
+        if (seen.has(doc.id)) continue;
+        seen.add(doc.id);
+        const data = doc.data();
+        if (isClosedChatStatus(data.status)) continue;
+        const ownerId = clean(data.assignedTo || data.ownerId, 140);
+        if (ownerId) activeLoads.set(ownerId, (activeLoads.get(ownerId) || 0) + 1);
+      }
+    }
   }
-
-  for (const doc of chatsSnap.docs) {
-    const data = doc.data() as Record<string, unknown>;
-    if (isClosedChatStatus(data.status)) continue;
-
-    const ownerId = clean(data.assignedTo || data.ownerId, 140);
-    if (!ownerId || !activeLoads.has(ownerId)) continue;
-    activeLoads.set(ownerId, (activeLoads.get(ownerId) || 0) + 1);
-  }
-
   return activeLoads;
+}
+
+type AssignmentInput = { channel?: string | null; priority?: string | null; responsibility?: "conversation" | "lead"; requireChannelAccess?: boolean };
+
+async function loadAssignmentTeam(tenantId: string, input?: AssignmentInput) {
+  const all = await listTenantOperators(tenantId);
+  const operators = input?.responsibility === "lead" ? filterLeadOwners(all) : all;
+  return { operators, activeLoads: await getActiveLoadMap(tenantId, operators) };
 }
 
 export async function resolveInboundAssignment(
   tenantId: string,
-  input?: { channel?: string | null; priority?: string | null; responsibility?: "conversation" | "lead"; requireChannelAccess?: boolean }
+  input?: AssignmentInput,
 ) {
   const settings = await getTenantSettings(tenantId);
-  const rules = getInboxRules((settings || null) as Record<string, unknown> | null);
+  const storedRules = getInboxRules(settings);
+  if (inboxAssignmentGate(storedRules, !storedRules.businessHoursOnly || isWithinBusinessHours(settings))) return null;
+  const team = await loadAssignmentTeam(tenantId, input);
+  if (!team.operators.length) return null;
 
-  if (!rules.autoAssignOnInbound) {
-    return null;
-  }
-  if (rules.businessHoursOnly && !isWithinBusinessHours((settings || null) as Record<string, unknown> | null)) {
-    return null;
-  }
-
-  const allOperators = (await listTenantOperators(tenantId)).filter((operator) =>
-    !input?.requireChannelAccess || !input.channel || operator.allowedChannels.length === 0 || operator.allowedChannels.includes(input.channel)
-  );
-  const operators = input?.responsibility === "lead"
-    ? filterLeadOwners(allOperators)
-    : allOperators;
-  if (operators.length === 0) return null;
-  const activeLoads = await getActiveLoadMap(tenantId, operators);
-  const eligibleOperators = filterEligibleOperators({
-    operators,
-    activeLoads,
-    channel: input?.channel || null,
-    rules,
+  const settingsCollection = adminDb.collection("tenant_settings");
+  return adminDb.runTransaction(async tx => {
+    const canonical = await tx.get(settingsCollection.doc(tenantId));
+    const doc = canonical.exists ? canonical : (await tx.get(settingsCollection.where("tenantId", "==", tenantId).limit(1))).docs[0];
+    const current = doc?.data();
+    if (!current) return null;
+    const rules = getInboxRules(current);
+    const { operator } = evaluateInboxAssignment({
+      ...team, ...input, rules, withinBusinessHours: !rules.businessHoursOnly || isWithinBusinessHours(current),
+    });
+    if (!operator) return null;
+    tx.set(doc.ref, { rules: { inbox: {
+      lastAssignedUserId: operator.userId, lastAssignedAt: FieldValue.serverTimestamp(),
+    } } }, { merge: true });
+    return operator;
   });
-  if (eligibleOperators.length === 0) return null;
+}
 
-  let next: TenantOperator | null = null;
-
-  if (rules.assignmentMode === "round_robin") {
-    const ordered = [...eligibleOperators].sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
-    const currentIndex = ordered.findIndex((item) => item.userId === rules.lastAssignedUserId);
-    next = ordered[(currentIndex + 1) % ordered.length] || ordered[0];
-  } else if (rules.assignmentMode === "least_loaded") {
-    next = [...eligibleOperators].sort((a, b) => {
-      const aLoad = activeLoads.get(a.userId) || 0;
-      const bLoad = activeLoads.get(b.userId) || 0;
-      if (aLoad !== bLoad) return aLoad - bLoad;
-      if (rules.prioritizeHighPriority && clean(input?.priority, 20).toLowerCase() === "high") {
-        if (a.availability !== b.availability) {
-          if (a.availability === "online") return -1;
-          if (b.availability === "online") return 1;
-        }
-      }
-      return a.name.localeCompare(b.name, "pt-BR");
-    })[0];
-  } else {
-    return null;
-  }
-
-  if (!next) return null;
-
-  await adminDb.collection("tenant_settings").doc(tenantId).set(
-    {
-      tenantId,
-      rules: {
-        inbox: {
-          assignmentMode: rules.assignmentMode,
-          autoAssignOnInbound: true,
-          lastAssignedUserId: next.userId,
-          lastAssignedAt: FieldValue.serverTimestamp(),
-        },
-      },
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
-
-  return next;
+export async function previewInboundAssignment(tenantId: string, draft: RoutingDraft, channel: RoutingChannel, scenario: RoutingScenario): Promise<RoutingPreview> {
+  const input: AssignmentInput = channel === "site_chat"
+    ? { channel, requireChannelAccess: true } : { channel, responsibility: "lead" };
+  const [settings, team] = await Promise.all([getTenantSettings(tenantId), loadAssignmentTeam(tenantId, input)]);
+  const rules = { ...getInboxRules(settings), ...draft, defaultTeam: normalizeTeamId(draft.defaultTeam) || "comercial" };
+  const operators = scenario === "offline"
+    ? team.operators.map(operator => ({ ...operator, availability: "offline" as const })) : team.operators;
+  const activeLoads = scenario === "at_capacity"
+    ? new Map(operators.map(operator => [operator.userId, Math.max(operator.maxOpenChats || 0, team.activeLoads.get(operator.userId) || 0)])) : team.activeLoads;
+  const { operator, reason } = evaluateInboxAssignment({
+    ...input, operators, activeLoads, rules, priority: "medium",
+    withinBusinessHours: scenario !== "outside_hours" && (!rules.businessHoursOnly || isWithinBusinessHours(settings)),
+  });
+  return {
+    reason,
+    result: operator ? { operator: operator.name, team: operator.team, open: activeLoads.get(operator.userId) || 0, limit: operator.maxOpenChats } : null,
+    team: operators.map(operator => ({
+      name: operator.name, availability: operator.availability, open: activeLoads.get(operator.userId) || 0, limit: operator.maxOpenChats,
+    })),
+  };
 }

@@ -15,6 +15,7 @@ import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHr
 import { reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { handoffQueueHref } from "@/lib/handoff-queue";
+import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { readInboxMedia } from "@/lib/inbox-media-read";
 import { waitForInboxUpload, canFallbackInboxVideoUpload, sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, clearAcknowledgedMediaCaption, describeInboxMediaFailure, type InboxMediaAttempt } from "@/lib/inbox-upload";
 import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder } from "@/lib/inbox-recording";
@@ -3464,7 +3465,8 @@ export default function ClienteInboxPage() {
             : "";
       if (temperatureFilter !== "all" && normalizedTemperature !== temperatureFilter) return false;
       if (queueFilter === "sla_breached" && !getSlaState(chat).breached) return false;
-      if (queueFilter !== "all" && queueFilter !== "sla_breached" && (chat.queueStatus || "open") !== queueFilter) return false;
+      if (queueFilter === "unassigned" && !isOpenUnassignedConversation(chat)) return false;
+      if (queueFilter !== "all" && queueFilter !== "sla_breached" && queueFilter !== "unassigned" && (chat.queueStatus || "open") !== queueFilter) return false;
       if (aiFilter === "ai_active" && isAiPaused(chat)) return false;
       if (aiFilter === "ai_paused" && !isAiPaused(chat)) return false;
       if (aiFilter === "human_owned" && !chat.aiState?.humanOwnerUserId) return false;
@@ -4504,10 +4506,7 @@ export default function ClienteInboxPage() {
     buildTelUrl(activeLead?.telefone || activeChat?.contactPhone);
   const conversationsNeedingReply = chats.filter((chat) => getConversationResponseState(chat).label === "Precisa de resposta").length;
   const breachedConversations = chats.filter((chat) => getSlaState(chat).breached).length;
-  const unassignedConversations = chats.filter((chat) => {
-    const queue = String(chat.queueStatus || "").toLowerCase();
-    return queue === "unassigned" || (!chat.assignedTo && !chat.ownerId);
-  }).length;
+  const unassignedConversations = chats.filter(isOpenUnassignedConversation).length;
   const aiPausedConversations = chats.filter((chat) => isAiPaused(chat)).length;
   const linkedLeadConversations = chats.filter((chat) => chat.leadId).length;
   // Resize on typing, restored drafts, tab changes and width changes, without an inner scroll area.

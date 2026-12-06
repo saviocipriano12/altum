@@ -464,10 +464,12 @@ export function BrandIcon({
   id = "generic",
   size = "md",
   className = "",
+  monochrome = false,
 }: {
   id?: BrandIconId | string;
   size?: "sm" | "md" | "lg";
   className?: string;
+  monochrome?: boolean;
 }) {
   const brand = BRAND_ICON_META[(id as BrandIconId) || "generic"] || BRAND_ICON_META.generic;
   const sizeClass =
@@ -476,8 +478,8 @@ export function BrandIcon({
 
   return (
     <span
-      data-v4-solid={solid ? "" : undefined}
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[8px] border font-bold ${sizeClass} ${brand.className} ${className}`}
+      data-v4-solid={solid && !monochrome ? "" : undefined}
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[8px] border font-bold ${sizeClass} ${monochrome ? "border-transparent text-[var(--cliente-card-text)]" : brand.className} ${className}`}
       title={brand.label}
       aria-label={brand.label}
     >

@@ -170,6 +170,7 @@ export function commercialHref(page: CommercialPage, input: {
   submissionId?: string | null;
   view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue" | "entradas";
   crmChannel?: string | null;
+  inboxQueue?: "unassigned";
   calendar?: AgendaCalendarMode;
   date?: string;
   salesTab?: CommercialSalesTab;
@@ -187,6 +188,7 @@ export function commercialHref(page: CommercialPage, input: {
   if (tenantId) search.set("tenantId", tenantId);
   if (leadId) search.set("leadId", leadId);
   if (page === "inbox" && chatId) search.set("chatId", chatId);
+  if (page === "inbox" && input.inboxQueue) search.set("queue", input.inboxQueue);
   const submissionId = commercialRecordId(input.submissionId);
   if (page === "capture" && submissionId) search.set("submissionId", submissionId);
   if (page === "agenda") {

@@ -11,6 +11,7 @@ import { currentChatAuthority, loadCurrentChatChannels } from "@/lib/server/curr
 import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
 import { compareConversationOrder } from "@/lib/conversation-order";
 import { hydrateWhatsAppGroupNames } from "@/lib/server/messaging/whatsapp-group-name";
+import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 
 type ChatStateItem = {
   aiEnabled: boolean;
@@ -170,7 +171,7 @@ function matchesChatFilters(chat: ChatListItem, filters: ChatFilters) {
   if (filters.temperature !== "all" && normalizedTemperature(chat.leadTemperature || chat.leadHeat) !== filters.temperature) return false;
 
   const queueStatus = cleanString(chat.queueStatus, 40).toLowerCase() || "open";
-  if (filters.queue === "unassigned" && assigned) return false;
+  if (filters.queue === "unassigned" && !isOpenUnassignedConversation(chat)) return false;
   if (filters.queue === "assigned" && !assigned) return false;
   if (filters.queue !== "all" && filters.queue !== "unassigned" && filters.queue !== "assigned" && filters.queue !== "sla_breached" && queueStatus !== filters.queue) return false;
   if (filters.queue === "sla_breached") {

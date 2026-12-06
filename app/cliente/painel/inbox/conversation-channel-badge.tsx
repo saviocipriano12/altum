@@ -27,7 +27,7 @@ export function formatChannelAccount({ channel, label, phone }: ChannelIdentity)
 }
 
 function ChannelGlyph({ channel }: { channel: string }) {
-  if (NETWORKS.has(channel)) return <span aria-hidden="true"><BrandIcon id={channel} className={styles.channelIcon} /></span>;
+  if (NETWORKS.has(channel)) return <span aria-hidden="true"><BrandIcon id={channel} monochrome className={styles.channelIcon} /></span>;
   const Icon = SOURCES.get(channel)?.icon || MessageCircle;
   return <span className={styles.channelIcon} aria-hidden="true"><Icon /></span>;
 }

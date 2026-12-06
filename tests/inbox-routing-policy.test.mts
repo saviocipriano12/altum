@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterEligibleOperators } from "../lib/inbox-routing-policy.ts";
+import { evaluateInboxAssignment, filterEligibleOperators } from "../lib/inbox-routing-policy.ts";
+import { isOpenUnassignedConversation } from "../lib/commercial-record-access.ts";
 const operator = (userId, extra = {}) => ({ userId, name: userId, team: "sales", teamId: "sales", availability: "online", allowedChannels: [], maxOpenChats: null, ...extra });
 const rules = { defaultTeam: "sales", teams: [], preferOnlineAgents: true, strictChannelRouting: true, fallbackToAnyAgent: false };
 const eligible = (operators, extra = {}) => filterEligibleOperators({ operators, activeLoads: new Map(), channel: "whatsapp", rules, ...extra });
@@ -21,4 +22,30 @@ test("missing team without fallback leaves work unassigned", () => {
 });
 test("busy operator with channel permission is preferred over online operator without it", () => {
   assert.deepEqual(eligible([operator("a", { allowedChannels: ["instagram"] }), operator("b", { availability: "busy", allowedChannels: ["whatsapp"] })]).map(x => x.userId), ["b"]);
+});
+
+test("strict channel mode takes an eligible alternative team and keeps the channel restriction", () => {
+  const a = operator("a", { allowedChannels: ["instagram"] });
+  const b = operator("b", { teamId: "support", allowedChannels: ["whatsapp"] });
+  const alternative = { rules: { ...rules, fallbackToAnyAgent: true } };
+  assert.deepEqual(eligible([a, b], alternative).map(x => x.userId), ["b"]);
+  assert.deepEqual(eligible([a], alternative), []);
+});
+
+test("assignment explains when work stays in the company queue", () => {
+  const automatic = { ...rules, autoAssignOnInbound: true, businessHoursOnly: true,
+    assignmentMode: "least_loaded", prioritizeHighPriority: true, lastAssignedUserId: "" };
+  const a = operator("a", { maxOpenChats: 2 });
+  const input = { operators: [a], rules: automatic, withinBusinessHours: true, activeLoads: new Map([["a", 2]]) };
+  assert.equal(evaluateInboxAssignment(input).reason, "at_capacity");
+  assert.equal(evaluateInboxAssignment({ ...input, withinBusinessHours: false }).reason, "outside_hours");
+  assert.equal(evaluateInboxAssignment({ ...input, operators: [{ ...a, availability: "offline" }] }).reason, "offline");
+  assert.equal(evaluateInboxAssignment({ ...input, activeLoads: new Map([["a", 1]]) }).operator?.userId, "a");
+});
+
+test("unassigned waiting conversations stay visible after the response deadline", () => {
+  assert.equal(isOpenUnassignedConversation({ status: "open", assignedTo: null, queueStatus: "sla_breached" }), true);
+  assert.equal(isOpenUnassignedConversation({ status: "pending", queueStatus: "triage" }), true);
+  assert.equal(isOpenUnassignedConversation({ status: "open", ownerId: "legacy_owner" }), false);
+  assert.equal(isOpenUnassignedConversation({ status: "resolved", assignedTo: null }), false);
 });

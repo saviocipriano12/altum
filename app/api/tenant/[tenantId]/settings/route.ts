@@ -215,6 +215,8 @@ export async function POST(
     const nextInboxRules = {
       ...currentRules.inbox,
       ...(((body.rules || {}).inbox as Record<string, unknown>) || {}),
+      lastAssignedUserId: currentRules.inbox.lastAssignedUserId,
+      lastAssignedAt: currentRules.inbox.lastAssignedAt,
     };
 
     const patch: Record<string, unknown> = {
