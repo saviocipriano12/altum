@@ -13,11 +13,12 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { BILLING_TERMS_VERSION } from "@/lib/subscription-lifecycle";
+import { BILLING_TERMS_VERSION, canPaySubscriptionCharge } from "@/lib/subscription-lifecycle";
 import { awaitingCheckoutConfirmation, canStartSubscriptionCheckout } from "@/lib/client-subscription-checkout";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
 import { SubscriptionOverview, billingDate, type SubscriptionPayment, type SubscriptionInvoice, type SubscriptionActivity } from "@/components/client/subscription-overview";
+import { StripeCardAction } from "@/components/client/stripe-card-action";
 import { auth } from "@/firebaseConfig";
 import type { PlatformPlan, PlatformPlanId } from "@/lib/platform-plans";
 import { isPlanUpgrade } from "@/lib/platform-subscription-policy";
@@ -44,6 +45,9 @@ type BillingState = {
   nextDueDate: string | null;
   billingType: string | null;
   cardLastFour?: string | null;
+  provider?: "stripe" | "asaas" | null;
+  canUpdateStripeCard?: boolean;
+  cardUpdatePending?: boolean;
   value: number | null;
   providerAvailable: boolean;
   canManage: boolean;
@@ -111,6 +115,7 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
   const searchParams = useSearchParams();
   const accessReason = searchParams.get("reason") || "";
   const checkout = billingCheckoutResult(searchParams.get("checkout"));
+  const stripeCardReturn = ["returned", "cancelled"].includes(searchParams.get("card") || "");
   const nextParam = searchParams.get("next");
   const [storedNext, setStoredNext] = useState<string | null>(null);
   const next = nextParam || (checkout ? storedNext : null);
@@ -484,8 +489,10 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
 
   const blocked = billing ? Boolean(billing.accessDenial || billing.status === "blocked") : Boolean(accessReason);
   const status = billing ? billingStatus(billing) : null;
-  const needsPayment = (billing?.status === "past_due" || billing?.accessDenial?.code === "billing_grace_expired") &&
-    billing?.accessDenial?.code !== "tenant_billing_blocked";
+  const stripeBalance = billing?.provider === "stripe" && blocked && paymentsAvailable &&
+    payments.some(payment => canPaySubscriptionCharge(payment.status));
+  const needsPayment = stripeBalance || ((billing?.status === "past_due" || billing?.accessDenial?.code === "billing_grace_expired") &&
+    billing?.accessDenial?.code !== "tenant_billing_blocked");
   const trial = billing?.status === "trial" && !hasSubscription;
   const planName = activePlan?.name || billing?.planId || "Plano não informado";
   const statusInline = status?.tone === "success" && !checkoutPending;
@@ -555,7 +562,8 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
       {loading && !billing ? <p role="status" className={styles.muted}>Consultando assinatura…</p> : null}
       {status && !statusInline && !checkoutPending ? <section className={styles.status} data-tone={status.tone} aria-label="Situação da assinatura">
         <h2>{status.label}</h2>
-        {status.detail ? <p>{status.detail}</p> : null}
+        {stripeBalance ? <p>Confira a cobrança em aberto na Stripe. Se você já pagou, confira a situação antes de tentar novamente.</p>
+          : status.detail ? <p>{status.detail}</p> : null}
         {needsPayment ? <div className={styles.rowActions}>
           {hasSubscription ? <a href="#cobrancas-assinatura" className={styles.primary}>Ver cobranças</a> : null}
           <button type="button" onClick={() => void refreshBilling()} disabled={refreshing} className={hasSubscription ? styles.button : styles.primary}>{refreshing ? "Conferindo…" : "Conferir pagamento"}</button>
@@ -600,7 +608,12 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
           trial={trial} trialEndsAt={billing.trialEndsAt} accessEndsAt={billing.accessEndsAt}
           cancelled={billing.cancelAtPeriodEnd || billing.status === "cancelled" || billing.status === "cancel_scheduled"}
           providerAvailable={billing.providerAvailable} operationPending={billing.operationPending}
-          fiscalStatus={billing.fiscalStatus} billingType={billing.billingType} cardLastFour={billing.cardLastFour}
+          fiscalStatus={billing.fiscalStatus} billingType={billing.billingType} cardLastFour={billing.cardLastFour} provider={billing.provider}
+          cardAction={billing.provider === "stripe" && billing.canManage && billing.tenantId &&
+            (billing.canUpdateStripeCard || billing.cardUpdatePending || stripeCardReturn) ? (
+              <StripeCardAction key={billing.tenantId} tenantId={billing.tenantId} pending={billing.cardUpdatePending === true}
+                returned={stripeCardReturn} onUpdated={loadBilling} />
+            ) : null}
           payments={payments} paymentsAvailable={paymentsAvailable} historyError={historyError} loadingMore={loadingMore}
           onLoadMore={nextPaymentOffset !== null ? () => void loadMorePayments() : undefined}
           invoices={invoices} invoicesAvailable={invoicesAvailable} activity={activity}
@@ -612,7 +625,7 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
           <section className="grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {plans.map((plan) => {
               const current = !canSubscribe && billing?.planId === plan.id && (billing.status === "active" || billing.status === "paid" || billing.status === "past_due" || billing.status === "cancel_scheduled");
-              const upgrade = billing?.canManage && hasSubscription && (billing?.status === "active" || billing?.status === "paid") && isPlanUpgrade(billing?.planId, plan.id);
+              const upgrade = billing?.canManage && billing.provider !== "stripe" && hasSubscription && (billing?.status === "active" || billing?.status === "paid") && isPlanUpgrade(billing?.planId, plan.id);
               return (
                 <article key={plan.id} className={styles.panel}>
                   <div className="flex items-center justify-between gap-3">
@@ -670,7 +683,7 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
           </section>
         ) : null}
 
-        {billing?.canManage && hasSubscription && (["active", "paid", "past_due"].includes(billing.status) || billing.operationPending) ? (
+        {billing?.canManage && billing.provider !== "stripe" && hasSubscription && (["active", "paid", "past_due"].includes(billing.status) || billing.operationPending) ? (
           <section className={`mt-6 ${styles.panel}`}>
             {!showCancel ? (
               <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -694,7 +707,9 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
 
         {billing ? <details className={styles.details}>
           <summary>Política da assinatura</summary>
-          <p className={styles.muted}>Garantia comercial de reembolso da primeira mensalidade em até sete dias do primeiro pagamento, sem prejuízo dos direitos legais aplicáveis. Fora da garantia, o cancelamento interrompe a recorrência e preserva o período pago restante. Pagamentos em atraso têm três dias corridos de tolerância antes do bloqueio.</p>
+          <p className={styles.muted}>{billing.provider === "stripe"
+            ? "Consulte os termos da assinatura. O suporte pode orientar sobre cancelamento, reembolso e acesso."
+            : "Garantia comercial de reembolso da primeira mensalidade em até sete dias do primeiro pagamento, sem prejuízo dos direitos legais aplicáveis. Fora da garantia, o cancelamento interrompe a recorrência e preserva o período pago restante. Pagamentos em atraso têm três dias corridos de tolerância antes do bloqueio."}</p>
           <Link className={styles.textButton} href="/termos">Termos de uso</Link><Link className={styles.textButton} href="/privacidade">Privacidade</Link>
         </details> : null}
 

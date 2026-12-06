@@ -6,6 +6,7 @@ import { sendManualContractReminderByClientId } from "@/lib/server/contract-bill
 import { getStripeServer, stripeInvoiceRefs } from "@/lib/server/stripe-billing";
 import { mergeStripeRefs, stripeObjectId, stripeSubscriptionRefs } from "@/lib/server/stripe-payment-binding";
 import { commitStripeWebhookEvent } from "@/lib/server/stripe-webhook-commit";
+import { updateStripeSubscriptionCard } from "@/lib/server/stripe-card-update";
 
 import { refreshStripeInvoice, refreshStripeSubscription } from "@/lib/server/stripe-resource-refresh";
 
@@ -66,6 +67,14 @@ export async function POST(req: Request) {
     switch (event.type) {
       case "checkout.session.completed": {
         const session = event.data.object, subscriptionId = stripeObjectId(session.subscription), customerId = stripeObjectId(session.customer);
+        if (session.mode === "setup" && session.metadata?.source === "cyprian_subscription_card") {
+          const tenantId = session.metadata.tenantId;
+          if (/^[A-Za-z0-9_-]{1,180}$/.test(tenantId) && stripeObjectId(session.id)) {
+            const result = await updateStripeSubscriptionCard(tenantId, "sync", session.id);
+            if (result.state === "waiting" || result.state === "open") throw new Error("STRIPE_CARD_UPDATE_PENDING");
+          }
+          break;
+        }
         if (!subscriptionId && session.mode === "subscription") throw new Error("STRIPE_SUBSCRIPTION_PENDING");
         if (subscriptionId) {
           const refreshed = await refreshStripeSubscription(stripe, subscriptionId);

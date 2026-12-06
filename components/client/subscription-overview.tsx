@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { ArrowUpRight, CreditCard, RefreshCw } from "lucide-react";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { canPaySubscriptionCharge, fiscalLabel, PAID_STATUSES, paymentLabel } from "@/lib/subscription-lifecycle";
@@ -55,7 +56,7 @@ function PaymentRow({ payment, current }: { payment: SubscriptionPayment; curren
     </div>
     <div className={styles.rowActions}>
       {detailsUrl ? <a href={detailsUrl} target="_blank" rel="noopener noreferrer" className={styles.textButton}>
-        {payable && current ? "Abrir cobrança" : "Conferir no Asaas"} <ArrowUpRight size={14} aria-hidden="true" />
+        {payable && current ? "Abrir cobrança" : "Detalhes da cobrança"} <ArrowUpRight size={14} aria-hidden="true" />
       </a> : null}
       {receipt ? <a href={receipt} target="_blank" rel="noopener noreferrer" className={styles.textButton}>
         Recibo <ArrowUpRight size={14} aria-hidden="true" />
@@ -80,18 +81,21 @@ function PaymentRow({ payment, current }: { payment: SubscriptionPayment; curren
 
 export function SubscriptionOverview({
   planName, value, nextDueDate, accessEndsAt, trialEndsAt, trial, cancelled, providerAvailable, operationPending,
-  fiscalStatus, billingType, cardLastFour, payments, paymentsAvailable, invoices, invoicesAvailable,
+  fiscalStatus, billingType, cardLastFour, provider, cardAction, payments, paymentsAvailable, invoices, invoicesAvailable,
   activity, onRefresh, refreshing, hasSubscription, canManage, onLoadMore, loadingMore, historyError,
 }: {
   planName: string; value: number | null; nextDueDate: string | null; trialEndsAt: string | null;
   accessEndsAt: string | null; cancelled: boolean; trial: boolean;
   providerAvailable: boolean; operationPending: boolean; fiscalStatus: string; billingType: string | null;
   cardLastFour?: string | null;
+  provider?: "stripe" | "asaas" | null;
+  cardAction?: ReactNode;
   payments: SubscriptionPayment[]; paymentsAvailable: boolean; onLoadMore?: () => void; loadingMore: boolean; historyError: string;
   invoices: SubscriptionInvoice[]; invoicesAvailable: boolean;
   activity: SubscriptionActivity[]; onRefresh: () => void; refreshing: boolean; hasSubscription: boolean; canManage: boolean;
 }) {
   const method = paymentLabels[billingType ?? ""];
+  const providerLabel = provider === "stripe" ? "Stripe" : provider === "asaas" ? "Asaas" : null;
   const ordered = [...payments].sort((a, b) => {
     const byStatus = Number(canPaySubscriptionCharge(b.status)) - Number(canPaySubscriptionCharge(a.status));
     if (byStatus) return byStatus;
@@ -116,18 +120,18 @@ export function SubscriptionOverview({
             <dd>{billingDate(cancelled ? accessEndsAt : trial ? trialEndsAt : nextDueDate)}</dd></div>
         </dl>
         {operationPending ? <p className={styles.notice} role="status">Há uma solicitação em conferência. Consulte a assinatura antes de repetir a ação.</p> : null}
-        {hasSubscription && !providerAvailable ? <p className={styles.muted}>Asaas indisponível. Os dados disponíveis são os últimos registrados na Cyprian.</p> : null}
+        {hasSubscription && !providerAvailable ? <p className={styles.muted}>Consulta indisponível no provedor. Os dados disponíveis são os últimos registrados na Cyprian.</p> : null}
       </section>
       <section className={styles.panel} aria-labelledby="subscription-method-title">
         <h2 id="subscription-method-title">Forma de pagamento</h2>
         <p className={styles.method}><CreditCard size={19} aria-hidden="true" /> {method || (hasSubscription ? "Método indisponível" : "A definir")}
           {billingType === "CREDIT_CARD" && cardLastFour && /^\d{4}$/.test(cardLastFour) ? ` · final ${cardLastFour}` : ""}</p>
-        {hasSubscription && method ? <p className={styles.muted}>Provedor Asaas</p> : null}
-        {hasSubscription && canManage && !cancelled && (billingType === "CREDIT_CARD" || !method) ? (
+        {hasSubscription && providerLabel ? <p className={styles.muted}>Provedor {providerLabel}</p> : null}
+        {cardAction || (hasSubscription && canManage && !cancelled && (billingType === "CREDIT_CARD" || !method) ? (
           <ClienteHelp label={billingType === "CREDIT_CARD" ? "Ajuda para trocar cartão" : "Ajuda com a forma de pagamento"}
             subject="Forma de pagamento da assinatura Cyprian"
             guidance="Informe o nome da empresa para receber orientação. Nunca envie número do cartão, código de segurança ou senha por mensagem." />
-        ) : null}
+        ) : null)}
         {hasSubscription && (billingType === "PIX" || billingType === "BOLETO") ? <a className={styles.textButton} href="#cobrancas-assinatura">
           Conferir cobranças
         </a> : null}
@@ -135,7 +139,7 @@ export function SubscriptionOverview({
     </div>
     {hasSubscription ? <div className={styles.history}>
       <section className={styles.panel} aria-labelledby="cobrancas-assinatura">
-        <h2 id="cobrancas-assinatura" tabIndex={-1}>Cobranças e pagamentos</h2>
+        <h2 id="cobrancas-assinatura" tabIndex={-1}>{provider === "stripe" ? "Últimas cobranças" : "Cobranças e pagamentos"}</h2>
         {!paymentsAvailable ? <p className={styles.muted}>Consulta indisponível. {ordered.length ? "A lista mostra os últimos dados registrados." : "Atualize para consultar as cobranças."}</p> : null}
         {ordered.length ? <ul className={styles.historyList}>{ordered.map(payment => <PaymentRow key={payment.id} payment={payment} current={paymentsAvailable} />)}</ul>
           : paymentsAvailable ? <p className={styles.muted}>Nenhuma cobrança gerada para esta assinatura.</p> : null}
@@ -155,7 +159,8 @@ export function SubscriptionOverview({
             {invoice.pdfUrl ? <a href={invoice.pdfUrl} target="_blank" rel="noopener noreferrer" className={styles.textButton}>PDF</a> : null}
             {invoice.xmlUrl ? <a href={invoice.xmlUrl} target="_blank" rel="noopener noreferrer" className={styles.textButton}>XML</a> : null}
           </div> : null}
-        </li>)}</ul> : <p className={styles.muted}>{!invoicesAvailable ? "Não foi possível consultar as notas agora."
+        </li>)}</ul> : <p className={styles.muted}>{provider === "stripe" ? "Solicite suas notas fiscais ao suporte."
+          : !invoicesAvailable ? "Não foi possível consultar as notas agora."
           : fiscalStatus === "not_configured" ? "A emissão fiscal ainda não está ativa para esta assinatura." : "Nenhuma nota fiscal disponível."}</p>}
         <ClienteHelp label="Ajuda com nota fiscal" subject="Nota fiscal da assinatura Cyprian"
           guidance="Informe a empresa e qual nota você precisa consultar." />

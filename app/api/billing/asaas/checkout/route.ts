@@ -10,6 +10,7 @@ import { buildAsaasCheckoutUrl, buildAsaasRecurringCheckoutPayload } from "@/lib
 import { isValidBrazilianDocument, normalizeBrazilianDocument } from "@/lib/brazilian-document";
 import { PLATFORM_CATALOG_VERSION } from "@/lib/platform-plans";
 import { canReuseAsaasCheckout, hasManagedAsaasSubscription } from "@/lib/asaas-checkout-state";
+import { hasManagedStripeSubscription } from "@/lib/client-subscription-provider";
 
 function clean(value: unknown, max = 300) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -52,11 +53,14 @@ export async function POST(req: Request) {
     const apiKey = clean(process.env.ASAAS_API_KEY, 500);
     const apiUrl = clean(process.env.ASAAS_API_URL, 300) || "https://api.asaas.com/v3";
     const siteUrl = (clean(process.env.NEXT_PUBLIC_SITE_URL, 300) || "https://cyprian.company").replace(/\/$/, "");
-    if (!apiKey) return NextResponse.json({ error: "Checkout temporariamente indisponivel." }, { status: 503 });
-
     const tenantRef = adminDb.collection("tenants").doc(membership.tenantId);
     const tenantSnap = await tenantRef.get();
     const tenant = (tenantSnap.data() || {}) as Record<string, unknown>;
+    if (hasManagedStripeSubscription(tenant)) {
+      return NextResponse.json({ error: "Esta empresa possui uma assinatura Stripe. Abra o faturamento para gerenciá-la.",
+        code: "subscription_already_exists" }, { status: 409 });
+    }
+    if (!apiKey) return NextResponse.json({ error: "Checkout temporariamente indisponivel." }, { status: 503 });
     if (tenant.billingOperationPending) {
       return NextResponse.json({ error: "Existe uma solicitação financeira em conferência. Fale com a Cyprian." }, { status: 409 });
     }

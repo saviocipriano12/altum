@@ -23,6 +23,8 @@ import { canManageClientBilling, getTenantBillingAccessDenial, type RestrictedBi
 import { ASAAS_CHECKOUT_TTL_MINUTES, buildAsaasCheckoutUrl } from "@/lib/asaas-checkout";
 import type { AsaasInvoice } from "@/lib/vendor/asaas/invoice";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
+import { readStripeSubscriptionBilling } from "@/lib/server/stripe-card-update";
+import { subscriptionProvider } from "@/lib/client-subscription-provider";
 
 function clean(value: unknown, max = 240) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -86,7 +88,9 @@ export async function GET(req: Request) {
         status: 403, headers: { "Cache-Control": "private, no-store" },
       });
     }
-    const subscriptionId = clean(tenant.asaasSubscriptionId, 180);
+    const provider = subscriptionProvider(tenant);
+    const stripe = provider === "stripe";
+    const subscriptionId = stripe ? "" : clean(tenant.asaasSubscriptionId, 180);
     const paymentPath = `/subscriptions/${encodeURIComponent(subscriptionId)}/payments?limit=24`;
     if (searchParams.has("paymentOffset")) {
       const offset = Number(searchParams.get("paymentOffset"));
@@ -107,11 +111,12 @@ export async function GET(req: Request) {
     const checkoutId = clean(tenant.asaasCheckoutId, 180);
     const checkoutRead = tenant.billingStatus === "pending" && /^[A-Za-z0-9_-]+$/.test(checkoutId)
       ? adminDb.collection("asaas_checkouts").doc(checkoutId).get() : Promise.resolve(null);
-    const [usage, entitlements, providerResults, operations, checkout] = await Promise.all([
+    const [usage, entitlements, providerResults, operations, checkout, stripeBilling] = await Promise.all([
       getTenantCommercialUsage(membership.tenantId).catch(() => null),
       getTenantEntitlements(membership.tenantId), providerReads,
       adminDb.collection("billing_operations").where("tenantId", "==", membership.tenantId).limit(30).get(),
       checkoutRead,
+      stripe ? readStripeSubscriptionBilling(membership.tenantId).catch(() => null) : Promise.resolve(null),
     ]);
     const subscriptionResult = providerResults[0];
     const paymentsResult = providerResults[1];
@@ -133,7 +138,7 @@ export async function GET(req: Request) {
       pending: doc.data().status !== "completed" })).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     const paidEnd = paidAccessEnd(payments);
     const checkoutRecord = checkout?.data();
-    const checkoutStatus = checkoutRecord?.tenantId === membership.tenantId ? clean(checkoutRecord.status, 40) : null;
+    const checkoutStatus = !stripe && checkoutRecord?.tenantId === membership.tenantId ? clean(checkoutRecord.status, 40) : null;
     const checkoutCreatedAt = timestampToMillis(checkoutRecord?.createdAt) ?? 0;
     const checkoutAge = Date.now() - checkoutCreatedAt;
     const checkoutUrl = !tenant.billingOperationPending && (checkoutStatus === "pending" || checkoutStatus === "active") && checkoutCreatedAt
@@ -141,7 +146,7 @@ export async function GET(req: Request) {
       ? buildAsaasCheckoutUrl(checkoutId, process.env.ASAAS_API_URL || "https://api.asaas.com/v3") : null;
     const responseData = {
       ok: true,
-      paymentsAvailable: Boolean(paymentsPayload),
+      paymentsAvailable: stripe ? Boolean(stripeBilling?.payments) : Boolean(paymentsPayload),
       nextPaymentOffset: paymentsPayload?.hasMore && payments.length ? payments.length : null,
       invoicesAvailable,
       activity,
@@ -159,13 +164,17 @@ export async function GET(req: Request) {
         trialEndsAt: toIso(tenant.trialEndsAt),
         blockAt: toIso(tenant.billingBlockAt),
         accessEndsAt: toIso(tenant.accessEndsAt),
-        cancelAtPeriodEnd: Boolean(tenant.cancelAtPeriodEnd),
-        subscriptionId: subscriptionId || null,
-        nextDueDate: clean(subscription.nextDueDate, 40) || clean(tenant.asaasNextDueDate, 40) || null,
-        billingType: clean(subscription.billingType, 40) || clean(tenant.asaasBillingType, 40) || null,
-        cardLastFour: subscriptionCardLastFour(subscription.creditCard),
-        value: typeof subscription.value === "number" ? subscription.value : null,
-        providerAvailable,
+        provider,
+        cancelAtPeriodEnd: stripe ? stripeBilling?.cancelAtPeriodEnd === true : Boolean(tenant.cancelAtPeriodEnd),
+        subscriptionId: (stripe ? clean(tenant.stripeSubscriptionId, 180) : subscriptionId) || null,
+        nextDueDate: stripe ? stripeBilling?.nextDueDate || clean(tenant.stripeCurrentPeriodEnd, 40) || null
+          : clean(subscription.nextDueDate, 40) || clean(tenant.asaasNextDueDate, 40) || null,
+        billingType: stripe ? stripeBilling?.billingType ?? null : clean(subscription.billingType, 40) || clean(tenant.asaasBillingType, 40) || null,
+        cardLastFour: stripe ? stripeBilling?.cardLastFour ?? null : subscriptionCardLastFour(subscription.creditCard),
+        value: stripe ? stripeBilling?.value ?? null : typeof subscription.value === "number" ? subscription.value : null,
+        providerAvailable: stripe ? Boolean(stripeBilling) : providerAvailable,
+        canUpdateStripeCard: stripeBilling?.canUpdateCard === true,
+        cardUpdatePending: stripeBilling?.cardUpdatePending === true,
         fiscalStatus: clean(tenant.billingFiscalStatus, 80) || "not_configured",
         operationPending: Boolean(tenant.billingOperationPending),
         cancelProtocol: clean(tenant.cancelProtocol, 80) || null,
@@ -173,7 +182,7 @@ export async function GET(req: Request) {
         refundEligible: isWithinRefundWindow(toIso(tenant.subscriptionStartedAt) || toIso(tenant.firstPaymentAt)),
         canManage: membership.role === "client_owner" || membership.role === "client_admin",
       },
-      payments: payments.map(payment => paymentResponse(payment, payment === pixPayment ? pixCode : null)),
+      payments: stripe ? stripeBilling?.payments || [] : payments.map(payment => paymentResponse(payment, payment === pixPayment ? pixCode : null)),
       usage,
       limits: entitlements.limits,
       policy: { refundWindowDays: REFUND_WINDOW_DAYS, graceDays: 3 },
@@ -207,6 +216,9 @@ export async function PATCH(req: Request) {
     const { membership, tenantRef, tenant } = await billingContext(actor.uid, body.tenantId);
     if (!canManageClientBilling(membership.role)) {
       throw new SelfServiceAuthError(403, "billing_owner_required", billingOwnerRequired);
+    }
+    if (subscriptionProvider(tenant) === "stripe") {
+      return NextResponse.json({ error: "Fale com a Cyprian para mudar ou cancelar o plano Stripe." }, { status: 409 });
     }
     const action = clean(body.action, 40);
     const subscriptionId = clean(tenant.asaasSubscriptionId, 180);
