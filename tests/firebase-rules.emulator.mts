@@ -113,7 +113,7 @@ before(async () => {
 
 test("o CRM pode atualizar o contato e a autorização de campanha é gravada pelo servidor", async () => {
   const manager = environment.authenticatedContext(identities.tenantOwner).firestore();
-  const lead = doc(manager, "leads", "campaign-permission-rules");
+  const lead = doc(manager, "leads", `campaign-permission-rules-${Date.now()}`);
   const record = { tenantId: "tenant-a", nome: "Contato QA" };
   const permission = { allowed: true, phone: "5511955510111" };
   await assertFails(setDoc(lead, { ...record, whatsappCampaignConsent: permission }));
