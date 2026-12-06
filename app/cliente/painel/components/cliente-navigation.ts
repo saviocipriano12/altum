@@ -196,7 +196,7 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
     subTabs: [
       { href: "/cliente/painel/ia", label: "Controle", capability: "manage_ai", exact: true },
       { href: "/cliente/painel/conhecimento", label: "Conhecimento", capability: "manage_ai" },
-      { href: "/cliente/painel/handoffs", label: "Escaladas", capability: "manage_ai" },
+      { href: "/cliente/painel/handoffs", label: "Atendimento humano", capability: "respond_inbox" },
       {
         href: "/cliente/painel/automacoes",
         label: "Automações",

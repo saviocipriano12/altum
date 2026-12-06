@@ -112,7 +112,7 @@ const NAV_ITEMS: NavItem[] = [
     capability: "manage_ai",
     module: "ai",
   },
-  { key: "escaladas", label: "Escaladas do Assistente", href: "/cliente/painel/handoffs", icon: <Bot className="h-4 w-4" />, capability: "manage_ai", module: "ai" },
+  { key: "escaladas", label: "Pedidos de atendimento", href: "/cliente/painel/handoffs", icon: <Bot className="h-4 w-4" />, capability: "respond_inbox", module: "ai" },
   { key: "automacoes", label: "Automações", href: "/cliente/painel/automacoes", icon: <SlidersHorizontal className="h-4 w-4" />, capability: "manage_automations", module: "automation" },
   { key: "onboarding", label: "Implantação guiada", href: "/cliente/painel/onboarding", icon: <ListTodo className="h-4 w-4" />, capability: "manage_settings" },
   { key: "go_live", label: "Validação final", href: "/cliente/painel/go-live", icon: <ListTodo className="h-4 w-4" />, capability: "manage_settings" },

@@ -5,6 +5,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { assertChatStateScope } from "@/lib/chat-state-scope";
 import { writeScopedChatState } from "@/lib/server/chat-state-store";
+import { legacyHandoffTime } from "@/lib/server/handoff-queue-state";
 import { completeHandlerEffects, prepareHandlerHandoffEffects, resumeHandlerEffects, HandlerContinuationReviewError, type HandlerEffect } from "@/lib/server/ai/handler-continuation";
 import { prepareAiExecutionAuthority } from "@/lib/server/ai/execution-authority";
 import { readConversationTurn } from "@/lib/server/ai/conversation-turn-store";
@@ -2314,6 +2315,8 @@ export async function getChatState(tenantId: string, chatId: string, allowAutoRe
     (data.aiEnabled === false || Boolean(hasHumanOwner) || Boolean(data.pauseReason));
 
   if (shouldAutoResume && allowAutoResume) {
+    const legacyRequestedAt = data.pauseReason === "handoff_requested" && !snap.get("handoffRequestedAt")
+      ? legacyHandoffTime(data) : 0;
     const resumed = await writeScopedChatState(tenantId, chatId,
       {
         tenantId,
@@ -2322,6 +2325,7 @@ export async function getChatState(tenantId: string, chatId: string, allowAutoRe
         pausedUntil: null,
         humanOwnerUserId: null,
         pauseReason: null,
+        ...(legacyRequestedAt ? { handoffQueueActive: true, handoffRequestedAt: new Date(legacyRequestedAt) } : {}),
         updatedAt: FieldValue.serverTimestamp(),
       },
       { expectedVersion: snap.updateTime }

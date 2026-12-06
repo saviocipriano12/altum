@@ -48,6 +48,7 @@ export async function pauseForAiHandoff(input: { tenantId: string; chatId: strin
       ownerId: String(chat.data()?.assignedTo || chat.data()?.ownerId || "") || null };
     transaction.set(stateRef, { tenantId: input.tenantId, chatId: input.chatId, aiEnabled: false, pausedUntil: new Date(proof.pausedUntilMs),
       humanOwnerUserId: proof.ownerId, pauseReason: "handoff_requested", updatedBy: "altum_ai_handoff", updatedByName: "Assistente Altum",
+      handoffQueueActive: true, handoffRequestedAt: FieldValue.serverTimestamp(), handoffQueueVersion: null, handoffQueueReason: null,
       handoffPauseToken: proof.token, handoffSourceMessageId: input.sourceMessageId, handoffAckAuthorization: proof, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     return proof;
   });

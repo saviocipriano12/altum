@@ -129,7 +129,11 @@ export async function queueTenantChatText(input: QueuedText) {
         data.handoffSourceMessageId === aiSourceMessageId)) throw new HandoffPauseConflictError();
       const patch = { tenantId, chatId, aiEnabled: false, pausedUntil: new Date(handoffAckAuthorization.pausedUntilMs), humanOwnerUserId: handoffAckAuthorization.ownerId,
         pauseReason: "handoff_requested", updatedBy: "altum_ai_handoff", updatedByName: "Assistente Altum", handoffPauseToken: handoffAckAuthorization.token,
-        handoffSourceMessageId: aiSourceMessageId, handoffAckAuthorization, updatedAt: FieldValue.serverTimestamp() };
+        handoffSourceMessageId: aiSourceMessageId, handoffAckAuthorization,
+        ...(handoffPauseMatches(data, handoffAckAuthorization) ? {} : {
+          handoffQueueActive: true, handoffRequestedAt: FieldValue.serverTimestamp(), handoffQueueVersion: null, handoffQueueReason: null,
+        }),
+        updatedAt: FieldValue.serverTimestamp() };
       if (state.exists && state.updateTime) batch.update(stateRef, patch, { lastUpdateTime: state.updateTime }); else batch.create(stateRef, patch);
       for (const version of coordinator.versions) if (version.exists && version.updateTime) batch.update(version.ref, { tenantId }, { lastUpdateTime: version.updateTime });
     } : mcpApproval ? (batch, chat) => appendMcpMessageAcceptance(batch, { approval: mcpApproval, tenantId, chatId, ...identity, actor: input.actor, chat, payload: { kind: "text", text, replyToId } })

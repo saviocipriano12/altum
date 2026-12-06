@@ -1,441 +1,213 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-  Bot,
-  Headphones,
-  Loader2,
-  MessageSquareText,
-  RefreshCw,
-  Search,
-  UserCheck,
-  X,
-} from "lucide-react";
-import { authedFetch } from "@/app/lib/authed-fetch";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Headphones, Loader2, RefreshCw, Search } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
-import {
-  ClientActionButton,
-  EmptyState,
-  PageHeader,
-  PanelCard,
-  StatStrip,
-  StateBadge,
-} from "@/app/cliente/painel/components/ui";
+import { ConversationChannelBadge } from "@/app/cliente/painel/inbox/conversation-channel-badge";
+import { ClientActionButton, EmptyState, PageHeader, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
+import { authedFetch } from "@/app/lib/authed-fetch";
+import { commercialHref } from "@/lib/client-commercial-navigation";
+import { handoffQueueHref, type HandoffQueueRow } from "@/lib/handoff-queue";
+import { fetchInboxJson } from "@/lib/inbox-request";
 
-type ChatStateItem = {
-  aiEnabled: boolean;
-  pausedUntil?: unknown;
-  humanOwnerUserId?: string | null;
-  updatedAt?: unknown;
-};
+const filters = [
+  { id: "all", label: "Todos" },
+  { id: "waiting", label: "Sem responsável" },
+  { id: "assigned", label: "Com responsável" },
+] as const;
+const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 
-type ChatItem = {
-  id: string;
-  contactName?: string;
-  contactPhone?: string;
-  channel?: string;
-  lastMessage?: string;
-  lastMessageTime?: unknown;
-  status?: string;
-  priority?: string;
-  unreadCount?: number;
-  assignedUserId?: string;
-  queueStatus?: string;
-  leadId?: string;
-  isGroup?: boolean;
-  aiState?: ChatStateItem | null;
-};
-
-type AiLog = {
-  id: string;
-  chatId?: string;
-  decision?: "respond" | "ask_more" | "handoff" | "skip";
-  reason?: string;
-  createdAt?: unknown;
-  output?: string;
-};
-
-type TenantUser = {
-  id: string;
-  userId?: string;
-  name?: string;
-  email?: string;
-  availability?: "online" | "busy" | "offline";
-};
-
-type HandoffRow = {
-  chatId: string;
-  contactName: string;
-  contactPhone: string;
-  channel: string;
-  unreadCount: number;
-  leadId: string;
-  humanOwnerUserId: string;
-  humanOwnerName: string;
-  handoffReason: string;
-  handoffTime: number;
-  aiPaused: boolean;
-  preview: string;
-};
-
-function toMillis(value: unknown) {
-  if (!value) return 0;
-  if (typeof value === "number") return value;
-  if (
-    typeof value === "object" &&
-    value &&
-    "toDate" in value &&
-    typeof (value as { toDate?: () => Date }).toDate === "function"
-  ) {
-    return (value as { toDate: () => Date }).toDate().getTime();
-  }
-  if (
-    typeof value === "object" &&
-    value &&
-    "_seconds" in value &&
-    typeof (value as { _seconds?: number })._seconds === "number"
-  ) {
-    return ((value as { _seconds: number })._seconds || 0) * 1000;
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
-}
-
-function formatRelative(value: number) {
-  if (!value) return "recente";
-  const minutes = Math.max(1, Math.round((Date.now() - value) / 60_000));
+function formatWait(timestamp: number) {
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
+  if (minutes === 0) return "agora";
   if (minutes < 60) return `há ${minutes} min`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `há ${hours}h`;
-  return `há ${Math.round(hours / 24)}d`;
+  if (minutes < 1440) return `há ${Math.floor(minutes / 60)} h`;
+  return `há ${Math.floor(minutes / 1440)} d`;
 }
 
-function formatChannel(value?: string) {
-  const ch = String(value || "").toLowerCase();
-  if (ch === "instagram") return "Instagram";
-  if (ch === "messenger") return "Messenger";
-  if (ch === "site_chat") return "Chat do site";
-  return "WhatsApp";
-}
+const actionLink = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] px-3.5 text-sm font-semibold text-[var(--cliente-card-text)] hover:bg-[var(--cliente-surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cliente-primary)]";
 
-function humanizeReason(raw?: string) {
-  const text = String(raw || "").trim();
-  if (!text) return "Cliente pediu atendimento humano";
-  return text.replaceAll("_", " ");
+function HandoffQueue({ tenantId }: { tenantId: string }) {
+  const router = useRouter();
+  const params = useSearchParams();
+  const chatIdFilter = params.get("chatId") || "";
+  const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/handoffs`;
+  const [rows, setRows] = useState<HandoffQueueRow[] | null>(null);
+  const [search, setSearch] = useState(params.get("q") ?? "");
+  const [filter, setFilter] = useState<(typeof filters)[number]["id"]>("all");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [notice, setNotice] = useState<{ chatId: string; text: string } | null>(null);
+  const [acting, setActing] = useState<string | null>(null);
+  const loadingRequest = useRef<AbortController | null>(null);
+  const actionRequest = useRef<AbortController | null>(null);
+
+  const load = useCallback(async (quiet = false) => {
+    if (quiet && (loadingRequest.current || actionRequest.current)) return;
+    loadingRequest.current?.abort();
+    const controller = new AbortController();
+    loadingRequest.current = controller;
+    if (!quiet) setLoading(true);
+    try {
+      const { response, payload } = await fetchInboxJson<{ items?: HandoffQueueRow[]; error?: string }>(signal =>
+        authedFetch(endpoint, { signal: AbortSignal.any([controller.signal, signal]) }));
+      if (controller.signal.aborted) return;
+      if (!response.ok) throw new Error(payload.error || "Não foi possível carregar a fila.");
+      setRows(payload.items ?? []);
+      setLoadError("");
+    } catch (error) {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Não foi possível carregar a fila.");
+    } finally {
+      if (loadingRequest.current === controller) {
+        loadingRequest.current = null;
+        setLoading(false);
+      }
+    }
+  }, [endpoint]);
+
+  useEffect(() => {
+    void load();
+    const refresh = () => {
+      if (document.visibilityState === "visible") void load(true);
+    };
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      loadingRequest.current?.abort();
+      loadingRequest.current = null;
+      actionRequest.current?.abort();
+      actionRequest.current = null;
+    };
+  }, [load]);
+
+  async function claim(row: HandoffQueueRow) {
+    if (actionRequest.current) return;
+    const controller = new AbortController();
+    actionRequest.current = controller;
+    setActing(row.chatId);
+    setNotice(null);
+    try {
+      const { response, payload } = await fetchInboxJson<{ chatId?: string; error?: string }>(signal =>
+        authedFetch(endpoint, { method: "POST", signal: AbortSignal.any([controller.signal, signal]),
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatId: row.chatId, version: row.version }) }));
+      if (controller.signal.aborted) return;
+      if (response.ok && payload.chatId === row.chatId) {
+        router.push(commercialHref("inbox", { tenantId, chatId: row.chatId }));
+        return;
+      }
+      setNotice({ chatId: row.chatId, text: payload.error || "Não foi possível confirmar. Confira a fila e tente novamente." });
+      await load();
+    } catch {
+      if (!controller.signal.aborted) {
+        setNotice({ chatId: row.chatId, text: "A confirmação não chegou. Confira a fila antes de tentar novamente." });
+        await load();
+      }
+    } finally {
+      if (actionRequest.current === controller) {
+        actionRequest.current = null;
+        setActing(null);
+      }
+    }
+  }
+
+  const term = search.trim().toLocaleLowerCase("pt-BR");
+  const visible = (rows || []).filter(row => (!chatIdFilter || row.chatId === chatIdFilter) &&
+    (filter === "all" || (filter === "waiting" ? !row.ownerName : Boolean(row.ownerName))) &&
+    (!term || `${row.contactName} ${row.ownerName} ${row.reason}`.toLocaleLowerCase("pt-BR").includes(term)));
+  const showQueue = Boolean(rows?.length);
+
+  return (
+    <div className="mx-auto w-full max-w-5xl space-y-4">
+      <Link href={commercialHref("inbox", { tenantId })} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-semibold text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-hover)] focus-visible:outline-2">
+        <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Conversas
+      </Link>
+      <PageHeader title="Pedidos de atendimento" subtitle="A equipe atende os pedidos encaminhados pelo assistente."
+        actions={<ClientActionButton disabled={loading} onClick={() => void load()} className="rounded-xl">
+          {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-4 w-4" aria-hidden="true" />}
+          Atualizar fila
+        </ClientActionButton>} />
+
+      {loadError && <p role="alert" className="rounded-xl bg-[var(--cliente-danger-soft)] px-4 py-3 text-sm">{loadError}</p>}
+      {notice && !visible.some(row => row.chatId === notice.chatId) &&
+        <p role="status" className="rounded-xl bg-[var(--cliente-surface-muted)] px-4 py-3 text-sm">{notice.text}</p>}
+
+      {(showQueue || chatIdFilter) && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1" aria-label="Filtrar pedidos" role="group">
+            {filters.map(item => (
+              <ClientActionButton key={item.id} type="button" variant={item.id === filter ? "primary" : "ghost"}
+                className="rounded-full" aria-pressed={item.id === filter} onClick={() => setFilter(item.id)}>
+                {item.label}
+              </ClientActionButton>
+            ))}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <label className="relative block min-w-0 flex-1 sm:w-52">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cliente-card-text-muted)]" aria-hidden="true" />
+              <input type="search" aria-label="Buscar pedidos" value={search} onChange={event => setSearch(event.target.value)}
+                placeholder="Buscar pedidos" className="client-input h-11 w-full rounded-xl border pl-9 pr-2 text-base sm:text-sm" />
+            </label>
+            {chatIdFilter && <Link className={actionLink} href={handoffQueueHref(tenantId)}>Ver toda a fila</Link>}
+          </div>
+        </div>
+      )}
+
+      {rows === null && loading ? (
+        <div role="status" className="flex items-center justify-center gap-2 py-12 text-sm text-[var(--cliente-card-text-muted)]">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Carregando pedidos…
+        </div>
+      ) : rows !== null && visible.length === 0 ? (
+        <PanelCard className="p-5">
+          <EmptyState icon={Headphones} title={term || filter !== "all" || chatIdFilter ? "Nenhum pedido encontrado" : "Nenhum pedido na fila"}
+            description={chatIdFilter ? "Este pedido pode ter sido assumido ou encerrado." : term || filter !== "all" ? "Experimente outra busca ou filtro." : "Os próximos encaminhamentos do assistente aparecem aqui."} />
+        </PanelCard>
+      ) : visible.length > 0 ? (
+        <PanelCard className="overflow-hidden p-0">
+          <ul aria-label="Pedidos de atendimento">
+            {visible.map(row => (
+              <li key={row.chatId} className="flex min-w-0 flex-col gap-3 border-b border-[var(--cliente-border)] p-4 last:border-b-0 min-[900px]:flex-row min-[900px]:items-center">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <h2 className="min-w-0 break-words text-sm font-semibold">{row.contactName}</h2>
+                    <ConversationChannelBadge channel={row.channel} />
+                    {row.priority === "high" && <StateBadge label="Prioridade alta" tone="warning" />}
+                  </div>
+                  <p className="break-words text-sm text-[var(--cliente-card-text-muted)]">{row.reason}</p>
+                  <p className="break-words text-xs text-[var(--cliente-card-text-muted)]">
+                    <time dateTime={new Date(row.requestedAt).toISOString()} title={dateFormat.format(row.requestedAt)}>Encaminhado {formatWait(row.requestedAt)}</time>
+                    {" · "}{row.ownerName || "Sem responsável"}{" · "}{row.aiPaused ? "IA pausada" : "IA sem pausa"}
+                  </p>
+                  {notice?.chatId === row.chatId && <p role="status" className="break-words text-sm font-medium">{notice.text}</p>}
+                </div>
+                {row.canClaim ? (
+                  <ClientActionButton type="button" variant="primary" onClick={() => void claim(row)} disabled={Boolean(acting)}
+                    className="min-h-11 w-full rounded-xl min-[900px]:w-auto">
+                    {acting === row.chatId ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Assumindo…</> : "Assumir e abrir conversa"}
+                  </ClientActionButton>
+                ) : row.canOpen ? (
+                  <Link className={actionLink} href={commercialHref("inbox", { tenantId, chatId: row.chatId })}>
+                    Abrir conversa <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </PanelCard>
+      ) : null}
+    </div>
+  );
 }
 
 export default function ClienteHandoffsPage() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const { tenant, hasCapability } = useClienteTenant();
-  const canOperate = hasCapability("respond_inbox");
-  const canViewAiLogs = hasCapability("manage_ai");
-
-  const [loading, setLoading] = useState(true);
-  const [actingChatId, setActingChatId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [chats, setChats] = useState<ChatItem[]>([]);
-  const [logs, setLogs] = useState<AiLog[]>([]);
-  const [users, setUsers] = useState<TenantUser[]>([]);
-
-  const [search, setSearch] = useState(searchParams.get("q") || "");
-  const [filter, setFilter] = useState<"all" | "unassigned" | "unread" | "paused">("all");
-  const chatIdFilter = searchParams.get("chatId") || "";
-
-  const loadData = useCallback(async () => {
-    if (!tenant?.tenantId) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const [chatsRes, logsRes, usersRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/chats`),
-        canViewAiLogs
-          ? authedFetch(`/api/tenant/${tenant.tenantId}/ai-logs`)
-          : Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 })),
-        authedFetch(`/api/tenant/${tenant.tenantId}/users`),
-      ]);
-      const chatsPayload = (await chatsRes.json()) as { items?: ChatItem[]; error?: string };
-      const logsPayload = (await logsRes.json().catch(() => ({}))) as { items?: AiLog[] };
-      const usersPayload = (await usersRes.json().catch(() => ({}))) as { items?: TenantUser[] };
-
-      if (!chatsRes.ok) throw new Error(chatsPayload.error || "Falha ao carregar conversas.");
-      setChats(chatsPayload.items || []);
-      setLogs(logsPayload.items || []);
-      setUsers(usersPayload.items || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao carregar fila humana.");
-    } finally {
-      setLoading(false);
-    }
-  }, [canViewAiLogs, tenant?.tenantId]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  const usersById = useMemo(
-    () =>
-      new Map(
-        users.map((u) => [
-          String(u.userId || u.id || ""),
-          String(u.name || u.email || "Atendente"),
-        ])
-      ),
-    [users]
-  );
-
-  const latestHandoffByChat = useMemo(() => {
-    const map = new Map<string, AiLog>();
-    logs
-      .filter((item) => item.decision === "handoff" && item.chatId)
-      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
-      .forEach((item) => {
-        const key = String(item.chatId || "");
-        if (!map.has(key)) map.set(key, item);
-      });
-    return map;
-  }, [logs]);
-
-  const rows = useMemo<HandoffRow[]>(() => {
-    return chats
-      .filter((chat) => !chat.isGroup)
-      .map((chat) => {
-        const latestLog = latestHandoffByChat.get(chat.id);
-        const humanOwnerUserId = String(chat.aiState?.humanOwnerUserId || "");
-        const pausedUntilMs = toMillis(chat.aiState?.pausedUntil);
-        const aiPaused = chat.aiState?.aiEnabled === false || pausedUntilMs > Date.now();
-        if (!latestLog && !humanOwnerUserId && !aiPaused) return null;
-
-        return {
-          chatId: chat.id,
-          contactName: String(chat.contactName || chat.contactPhone || "Cliente"),
-          contactPhone: String(chat.contactPhone || ""),
-          channel: String(chat.channel || "whatsapp"),
-          unreadCount: Number(chat.unreadCount || 0),
-          leadId: String(chat.leadId || ""),
-          humanOwnerUserId,
-          humanOwnerName: humanOwnerUserId ? usersById.get(humanOwnerUserId) || "Atendente" : "Sem responsável",
-          handoffReason: humanizeReason(
-            latestLog?.reason || (humanOwnerUserId ? "Assumido pela equipe" : "IA pausada nesta conversa")
-          ),
-          handoffTime: toMillis(latestLog?.createdAt || chat.aiState?.updatedAt || chat.lastMessageTime),
-          aiPaused,
-          preview: String(chat.lastMessage || latestLog?.output || ""),
-        };
-      })
-      .filter((item): item is HandoffRow => Boolean(item))
-      .sort((a, b) => b.handoffTime - a.handoffTime);
-  }, [chats, latestHandoffByChat, usersById]);
-
-  const filteredRows = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (chatIdFilter && row.chatId !== chatIdFilter) return false;
-      if (filter === "unassigned" && row.humanOwnerUserId) return false;
-      if (filter === "unread" && row.unreadCount <= 0) return false;
-      if (filter === "paused" && !row.aiPaused) return false;
-      if (!term) return true;
-      return `${row.contactName} ${row.contactPhone} ${row.handoffReason} ${row.humanOwnerName}`
-        .toLowerCase()
-        .includes(term);
-    });
-  }, [chatIdFilter, filter, rows, search]);
-
-  async function handleAction(chatIdToUpdate: string, action: "takeover" | "resume") {
-    if (!tenant?.tenantId || !canOperate) return;
-    setActingChatId(chatIdToUpdate);
-    setError(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/chats/${chatIdToUpdate}/ai-state`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, pausedMinutes: 240 }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) throw new Error(payload.error || "Falha ao atualizar conversa.");
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao atualizar conversa.");
-    } finally {
-      setActingChatId(null);
-    }
+  if (!tenant?.tenantId) return null;
+  if (!hasCapability("respond_inbox")) {
+    return <PanelCard className="p-5"><EmptyState icon={Headphones} title="Fila de atendimento restrita"
+      description="Peça ao administrador o acesso para responder conversas." /></PanelCard>;
   }
-
-  const unassignedCount = rows.filter((r) => !r.humanOwnerUserId).length;
-  const unreadCount = rows.filter((r) => r.unreadCount > 0).length;
-
-  return (
-    <div className="space-y-4">
-      <PageHeader
-        eyebrow="Assistente Cyprian"
-        title="Pediram atendimento humano"
-        subtitle="Clientes que a IA encaminhou para sua equipe assumir, negociar ou destravar."
-        actions={
-          <ClientActionButton type="button" variant="secondary" onClick={() => void loadData()}>
-            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            Atualizar
-          </ClientActionButton>
-        }
-      />
-
-      <StatStrip
-        items={[
-          { label: "Total na fila humana", value: String(rows.length), tone: rows.length > 0 ? "info" : "neutral" },
-          {
-            label: "Sem responsável",
-            value: String(unassignedCount),
-            tone: unassignedCount > 0 ? "warning" : "success",
-          },
-          {
-            label: "Com mensagens novas",
-            value: String(unreadCount),
-            tone: unreadCount > 0 ? "danger" : "neutral",
-          },
-        ]}
-      />
-
-      {error ? (
-        <div className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">
-          {error}
-        </div>
-      ) : null}
-
-      <PanelCard className="p-3.5">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-1 rounded-[8px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-0.5">
-            {[
-              { id: "all" as const, label: "Todos" },
-              { id: "unassigned" as const, label: "Sem dono" },
-              { id: "unread" as const, label: "Não lidos" },
-              { id: "paused" as const, label: "IA pausada" },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFilter(item.id)}
-                className={
-                  filter === item.id
-                    ? "rounded-[6px] bg-[var(--cliente-card)] px-2.5 py-1 text-[12px] font-semibold text-[var(--cliente-card-text)] shadow-xs"
-                    : "rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-[var(--cliente-card-text-muted)] hover:text-[var(--cliente-card-text)]"
-                }
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <label className="relative flex-1 sm:w-[260px]">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cliente-card-text-soft)]" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar cliente ou motivo..."
-                className="client-input h-8 w-full rounded-[7px] border pl-8 pr-2.5 text-[16px] outline-none sm:text-[12.5px]"
-              />
-            </label>
-            {chatIdFilter ? (
-              <ClientActionButton
-                type="button"
-                variant="ghost"
-                onClick={() => router.replace("/cliente/painel/handoffs")}
-              >
-                <X className="h-3.5 w-3.5" />
-                Limpar
-              </ClientActionButton>
-            ) : null}
-          </div>
-        </div>
-      </PanelCard>
-
-      <PanelCard className="overflow-hidden p-0">
-        {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="h-5 w-5 animate-spin text-[var(--cliente-primary)]" />
-          </div>
-        ) : filteredRows.length === 0 ? (
-          <div className="p-8">
-            <EmptyState
-              icon={Headphones}
-              title="Nenhum cliente aguardando humano"
-              description="Quando a IA identificar negociação sensível ou pedido de atendente, a conversa aparece aqui na hora."
-            />
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--cliente-border)]">
-            {filteredRows.map((row) => (
-              <article
-                key={row.chatId}
-                className="flex flex-col gap-3 px-4 py-3.5 transition hover:bg-[var(--cliente-surface-muted)] lg:flex-row lg:items-center lg:justify-between"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="truncate text-[13.5px] font-semibold text-[var(--cliente-card-text)]">
-                      {row.contactName}
-                    </p>
-                    <StateBadge label={formatChannel(row.channel)} tone="neutral" />
-                    {row.unreadCount > 0 ? (
-                      <StateBadge label={`${row.unreadCount} nova(s)`} tone="success" />
-                    ) : null}
-                    <StateBadge
-                      label={row.humanOwnerUserId ? row.humanOwnerName : "Sem responsável"}
-                      tone={row.humanOwnerUserId ? "info" : "warning"}
-                    />
-                  </div>
-                  <p className="mt-1 text-[12px] font-medium text-[var(--cliente-warning)]">
-                    Motivo: {row.handoffReason} · {formatRelative(row.handoffTime)}
-                  </p>
-                  {row.preview ? (
-                    <p className="mt-0.5 line-clamp-1 text-[12px] text-[var(--cliente-card-text-muted)]">
-                      “{row.preview}”
-                    </p>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                  {canOperate && !row.humanOwnerUserId ? (
-                    <ClientActionButton
-                      type="button"
-                      variant="secondary"
-                      disabled={actingChatId === row.chatId}
-                      onClick={() => void handleAction(row.chatId, "takeover")}
-                    >
-                      <UserCheck className="h-3.5 w-3.5" />
-                      Assumir
-                    </ClientActionButton>
-                  ) : null}
-
-                  {canOperate && row.aiPaused ? (
-                    <ClientActionButton
-                      type="button"
-                      variant="secondary"
-                      disabled={actingChatId === row.chatId}
-                      onClick={() => void handleAction(row.chatId, "resume")}
-                    >
-                      <Bot className="h-3.5 w-3.5 text-[var(--cliente-ai)]" />
-                      Devolver p/ IA
-                    </ClientActionButton>
-                  ) : null}
-
-                  <Link
-                    href={`/cliente/painel/inbox?chatId=${encodeURIComponent(row.chatId)}`}
-                    data-v4-solid=""
-                    className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--cliente-primary)] px-3 text-[12.5px] font-medium text-white transition hover:brightness-95"
-                  >
-                    <MessageSquareText className="h-3.5 w-3.5" />
-                    Responder
-                  </Link>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </PanelCard>
-    </div>
-  );
+  return <HandoffQueue key={tenant.tenantId} tenantId={tenant.tenantId} />;
 }

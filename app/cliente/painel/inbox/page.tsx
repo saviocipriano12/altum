@@ -14,6 +14,7 @@ import styles from "./conversations.module.css";
 import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { handoffQueueHref } from "@/lib/handoff-queue";
 import { readInboxMedia } from "@/lib/inbox-media-read";
 import { waitForInboxUpload, canFallbackInboxVideoUpload, sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, clearAcknowledgedMediaCaption, describeInboxMediaFailure, type InboxMediaAttempt } from "@/lib/inbox-upload";
 import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder } from "@/lib/inbox-recording";
@@ -4086,6 +4087,7 @@ export default function ClienteInboxPage() {
       const payload = (await res.json()) as { error?: string };
       if (!res.ok) {
         setError(payload.error || "Falha ao assumir transferencia.");
+        if (res.status === 409) await refreshSelected(true);
         return;
       }
 
@@ -5956,6 +5958,11 @@ export default function ClienteInboxPage() {
               </div>
 
             </div>
+            {canOperate && hasModule("ai") ? (
+              <Link href={handoffQueueHref(tenant?.tenantId)} className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-[var(--cliente-card-text)] hover:bg-[var(--cliente-surface-hover)] focus-visible:outline-2">
+                <MessageSquare className="h-4 w-4" aria-hidden="true" /> Pedidos de atendimento
+              </Link>
+            ) : null}
 
             <div className="mt-3 space-y-3 sm:mt-4">
               <div role="search" aria-label="Conversas" className="client-input inbox-mobile-search flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm text-[var(--cliente-card-text-muted)] focus-within:ring-2 focus-within:ring-[var(--cliente-border-strong)]">

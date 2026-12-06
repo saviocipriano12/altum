@@ -6,8 +6,19 @@ import { buildManualQueuePatch } from "@/lib/server/chat-operations";
 import { prepareAiExecutionAuthority } from "@/lib/server/ai/execution-authority";
 import { isCommercialOsManaged } from "@/lib/server/commercial-os/activation-readiness";
 import { stageManualCommercialAssignment } from "@/lib/server/commercial-os/manual-assignment";
+import { activeHandoff, canClaimUnassignedHandoff } from "@/lib/server/handoff-queue-state";
+import { canAccessAssignedCommercialRecord } from "@/lib/commercial-record-access";
+import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
+import { TenantAccessError } from "@/lib/server/tenant";
+import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 
 export class CommercialChatResumeError extends Error {}
+
+export class HandoffClaimConflict extends Error {
+  constructor(readonly ownerName = "") {
+    super(ownerName ? `Esta conversa está com ${ownerName}.` : "Este pedido mudou. Confira a fila antes de continuar.");
+  }
+}
 
 type StateWriteOptions = { expectedVersion?: FirebaseFirestore.Timestamp; expectedChatGeneration?: FirebaseFirestore.Timestamp };
 
@@ -37,11 +48,33 @@ export function commitHumanChatControl(input: {
   tenantId: string; chatId: string; expectedChatGeneration: FirebaseFirestore.Timestamp;
   action: "pause" | "takeover" | "resume";
   actor: { id: string; name: string }; owner: { id: string; name: string }; pausedUntil: Date | null;
+  claimVersion?: string;
+  protectAssignedOwner?: boolean;
 }) {
   const messageRef = adminDb.collection("messages").doc();
   return adminDb.runTransaction(async tx => {
     const prepared = await prepareChatStateWrite(tx, input.tenantId, input.chatId, { expectedChatGeneration: input.expectedChatGeneration });
     const chat = prepared.chat.data()!;
+    const state = prepared.snapshot.data() || {};
+    const handoff = activeHandoff(chat, state, prepared.chat.createTime);
+    if (input.claimVersion) {
+      const [membership, [current]] = await Promise.all([
+        assertTransactionalTenantAuthority(tx, { tenantId: input.tenantId, userId: input.actor.id, module: "ai", capability: "respond_inbox" }),
+        resolveCurrentChatRecords(input.tenantId, [chat], tx),
+      ]);
+      if (!current || !canClaimUnassignedHandoff(current, input.actor.id)) {
+        throw new TenantAccessError("commercial_record_access_denied", "Você não pode assumir esta conversa.");
+      }
+      if (!handoff || handoff.version !== input.claimVersion) throw new HandoffClaimConflict();
+      if (handoff.ownerId) {
+        if (handoff.ownerId === input.actor.id &&
+            canAccessAssignedCommercialRecord(membership, input.actor.id, current)) return { chat, changed: false };
+        throw new HandoffClaimConflict(handoff.ownerName || "outro atendente");
+      }
+    }
+    if (input.protectAssignedOwner && handoff?.ownerId && handoff.ownerId !== input.actor.id) {
+      throw new HandoffClaimConflict(handoff.ownerName || "outro atendente");
+    }
     if (input.action === "resume" && chat.isGroup === true) throw new ChatStateContextError();
     const resume = input.action === "resume";
     if (resume) {
@@ -55,6 +88,8 @@ export function commitHumanChatControl(input: {
       aiEnabled: resume, pausedUntil: resume ? null : input.pausedUntil,
       humanOwnerUserId: resume ? null : input.owner.id,
       pauseReason: resume ? null : input.action === "takeover" ? "human_takeover" : "manual_pause",
+      ...(resume ? { handoffQueueActive: false, handoffRequestedAt: FieldValue.delete(), handoffQueueVersion: null, handoffQueueReason: null } :
+        handoff ? { handoffQueueActive: true, handoffRequestedAt: new Date(handoff.requestedAt), handoffQueueVersion: handoff.version } : {}),
       updatedBy: input.actor.id, updatedByName: input.actor.name, updatedAt: FieldValue.serverTimestamp(),
     });
     if (!resume) tx.update(prepared.chatRef, {
@@ -69,6 +104,6 @@ export function commitHumanChatControl(input: {
         ? `Handoff assumido por ${input.owner.name}. IA pausada temporariamente.` : `IA pausada por ${input.owner.name}.`,
       createdAt: FieldValue.serverTimestamp(),
     });
-    return chat;
+    return { chat, changed: true };
   });
 }

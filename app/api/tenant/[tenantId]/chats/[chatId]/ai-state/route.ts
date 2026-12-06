@@ -5,7 +5,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { getChatState } from "@/lib/server/ai/agent";
 import { enqueueIncomingMessageJob, kickAiQueueNow, processAiJobNow, triggerAiQueueWorker } from "@/lib/server/ai/queue";
-import { CommercialChatResumeError, commitHumanChatControl, writeScopedChatState } from "@/lib/server/chat-state-store";
+import { CommercialChatResumeError, commitHumanChatControl, HandoffClaimConflict, writeScopedChatState } from "@/lib/server/chat-state-store";
 import { ChatStateContextError, ChatStateIdentityError } from "@/lib/chat-state-scope";
 import { recordLeadConversionStep } from "@/lib/server/conversion-trail";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
@@ -264,8 +264,9 @@ export async function POST(
           ? await resolveTenantOwnerMeta(tenantId, body.humanOwnerUserId, user.name)
           : { userId: user.uid, name: user.name };
 
-      const committedChat = await commitHumanChatControl({ tenantId, chatId, expectedChatGeneration: chatGeneration,
-        action, actor: { id: user.uid, name: user.name }, owner: { id: targetOwner.userId, name: targetOwner.name }, pausedUntil });
+      const { chat: committedChat } = await commitHumanChatControl({ tenantId, chatId, expectedChatGeneration: chatGeneration,
+        action, actor: { id: user.uid, name: user.name }, owner: { id: targetOwner.userId, name: targetOwner.name }, pausedUntil,
+        protectAssignedOwner: action === "takeover" && !body.humanOwnerUserId });
 
       if (action === "takeover") {
         const relatedLeadId = cleanString(committedChat.leadId, 180);
@@ -293,7 +294,7 @@ export async function POST(
     let resumedPendingMessage = false;
 
     if (action === "resume") {
-      const resumedChat = await commitHumanChatControl({ tenantId, chatId, expectedChatGeneration: chatGeneration,
+      const { chat: resumedChat } = await commitHumanChatControl({ tenantId, chatId, expectedChatGeneration: chatGeneration,
         action, actor: { id: user.uid, name: user.name }, owner: { id: user.uid, name: user.name }, pausedUntil: null });
 
       const currentState = await getChatState(tenantId, chatId);
@@ -355,6 +356,9 @@ export async function POST(
       state: serializeState(updatedState),
     });
   } catch (error) {
+    if (error instanceof HandoffClaimConflict) {
+      return NextResponse.json({ error: error.message, code: "handoff_claim_changed" }, { status: 409 });
+    }
     if (error instanceof CommercialChatResumeError) {
       return NextResponse.json({ error: "A operação comercial controla as respostas da IA desta conversa.",
         code: "commercial_os_manages_ai" }, { status: 409 });

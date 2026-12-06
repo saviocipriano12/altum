@@ -613,6 +613,7 @@ export async function PATCH(
 
     if (nextStatus && CHAT_STATUSES.has(nextStatus) && nextStatus !== cleanString(chat.status, 40).toLowerCase()) {
       patch.status = nextStatus;
+      if (nextStatus === "resolved" || nextStatus === "archived") patch.lastServiceClosedAt = FieldValue.serverTimestamp();
       changes.push(`status: ${nextStatus}`);
     }
 

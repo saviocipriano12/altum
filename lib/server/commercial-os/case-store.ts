@@ -407,7 +407,11 @@ export async function transferCommercialCase(
       tx.update(handoffProjection.chatRef, handoffProjection.chatPatch);
       tx.set(handoffProjection.stateRef, { tenantId, chatId: caseSnapshot.data()!.primaryChatId,
         aiEnabled: false, humanOwnerUserId: handoffProjection.humanOwnerUserId, pausedUntil: null,
-        pauseReason: handoffProjection.humanOwnerUserId ? "commercial_os_handoff" : "commercial_os_return",
+        pauseReason: input.handoffPacket ? "commercial_os_handoff" :
+          handoffProjection.humanOwnerUserId ? "commercial_os_human_entry" : "commercial_os_return",
+        handoffQueueActive: Boolean(input.handoffPacket),
+        handoffRequestedAt: input.handoffPacket ? now : FieldValue.delete(),
+        handoffQueueVersion: null, handoffQueueReason: input.handoffPacket?.reason || null,
         updatedBy: operator?.userId ?? "commercial_os",
         updatedByName: operator ? "Equipe" : "Altum", updatedAt: now }, { merge: true });
       if (handoffProjection.leadRef) tx.update(handoffProjection.leadRef, {
