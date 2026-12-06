@@ -4603,14 +4603,17 @@ export default function ClienteInboxPage() {
   const unassignedConversations = chats.filter(isOpenUnassignedConversation).length;
   const aiPausedConversations = chats.filter((chat) => isAiPaused(chat)).length;
   const linkedLeadConversations = chats.filter((chat) => chat.leadId).length;
-  // Resize on typing, restored drafts, tab changes and width changes, without an inner scroll area.
+  // The field expands for short replies. CSS leaves room for the thread when a draft is long.
   useLayoutEffect(() => {
     const input = messageInputRef.current;
     if (!input) return;
     const resize = () => {
+      const scrollTop = input.scrollTop;
+      const caretAtEnd = document.activeElement === input && input.selectionEnd === input.value.length;
       input.style.height = "auto";
       const borderHeight = input.offsetHeight - input.clientHeight;
       input.style.height = `${input.scrollHeight + borderHeight}px`;
+      input.scrollTop = caretAtEnd ? input.scrollHeight : scrollTop;
     };
     resize();
     let width = input.clientWidth;
@@ -6583,7 +6586,16 @@ export default function ClienteInboxPage() {
                 disabled={!canOperate || isOffline || sending || sendingMedia || Boolean(messageText.trim())}
                 onUse={setMessageText} />
             ) : null}
-          {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" ? <aside className={styles.suggestion} aria-label="Sugestão da Cyprian"><div><strong><Bot size={15} /> Sugestão da Cyprian</strong><button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia || Boolean(messageText.trim()) || Boolean(mediaFiles.length)} onClick={() => setMessageText(current => current.trim() ? current : suggestedMessage)}>Usar rascunho</button></div><p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span></aside> : null}
+          {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" &&
+            !messageText.trim() && !mediaFiles.length && !recordingBusy ? (
+            <aside className={styles.suggestion} aria-label="Sugestão da Cyprian">
+              <div><strong><Bot size={15} /> Sugestão da Cyprian</strong>
+                <button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia}
+                  onClick={() => setMessageText(current => current.trim() ? current : suggestedMessage)}>Usar rascunho</button>
+              </div>
+              <p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span>
+            </aside>
+          ) : null}
           {selectedChatId ? (
             <div className={styles.composerTabs} role="group" aria-label="Tipo de composição">
               <button type="button" aria-pressed={composerMode === "message"} onClick={() => setComposerMode("message")}>Mensagem</button>

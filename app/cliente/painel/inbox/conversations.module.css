@@ -13,7 +13,14 @@
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-message-in) { background: var(--cliente-card) !important; color: var(--cliente-card-text) !important; border: 1px solid var(--cliente-border); box-shadow: none !important; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-message-out) { background: var(--cliente-message-out) !important; color: var(--cliente-card-text) !important; border: 1px solid var(--cliente-border-subtle); box-shadow: none !important; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-chat-input) { background: var(--cliente-surface-muted) !important; color: var(--cliente-card-text) !important; border-radius: 10px !important; }
-:global(.client-portal[data-client-style="v4"]) .surface :global(textarea.inbox-chat-input) { height: auto; max-height: none !important; overflow: hidden !important; resize: none; }
+.surface :global(textarea.inbox-chat-input) {
+  height: auto;
+  max-height: 8rem;
+  max-height: clamp(3rem, calc(var(--inbox-viewport-height, 100dvh) * .24), 8rem);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  resize: none;
+}
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-compose-row) { align-items: flex-end; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-channel-send),
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-channel-record) { background: var(--cliente-primary) !important; color: var(--cliente-on-primary) !important; border-radius: var(--cliente-radius-md) !important; }
@@ -133,6 +140,7 @@
 :global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card) { animation: none !important; }
 
 @media (max-width: 639px) {
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-wall) { min-height: 0; }
   .composerTabs button { min-height: 44px; }
   .headerActions > :is(.primaryButton,.secondaryButton) { display: none; }
 }
