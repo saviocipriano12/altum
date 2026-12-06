@@ -977,14 +977,14 @@ function UnifiedAgendaWorkspace() {
             <div className="flex flex-wrap items-center gap-2">
               <CrmButton
                 type="button"
-                disabled={saving}
+                disabled={saving || Boolean(busyId)}
                 onClick={() => void scheduleNextStepQuick(1)}
               >
                 Amanhã 10h
               </CrmButton>
               <CrmButton
                 type="button"
-                disabled={saving}
+                disabled={saving || Boolean(busyId)}
                 onClick={() => void scheduleNextStepQuick(3)}
               >
                 Em 3 dias
