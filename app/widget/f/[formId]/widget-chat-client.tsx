@@ -33,7 +33,7 @@ type MessageItem = {
   requestId?: string;
 };
 
-type HistoryPage = { items?: MessageItem[]; olderCursor?: string | null };
+type HistoryPage = { items?: MessageItem[]; olderCursor?: string | null; confirmedRequestId?: string };
 type Reply = { text: string; requestId?: string };
 type ContactFields = { nome: string; email: string; telefone: string; empresa: string; mensagem: string };
 type StartAttempt = ContactFields & {
@@ -67,9 +67,12 @@ function saveReply(chatId: string, draft: Reply) {
   } catch { /* A conversa continua utilizável sem armazenamento local. */ }
 }
 
-function historyRequest(chatId: string, token: string, signal: AbortSignal, before?: string) {
+function historyRequest(chatId: string, token: string, signal: AbortSignal, { before, pending }: {
+  before?: string; pending?: string;
+} = {}) {
   const params = new URLSearchParams({ token, limit: "40" });
   if (before) params.set("before", before);
+  if (pending) params.set("pending", pending);
   return fetch(`/api/public/chats/${encodeURIComponent(chatId)}/messages?${params}`, { cache: "no-store", signal });
 }
 
@@ -201,7 +204,7 @@ export default function WidgetChatClient({
       loading = true;
       try {
         const { response, payload } = await fetchInboxJson<HistoryPage>(signal =>
-          historyRequest(chatId, token, AbortSignal.any([signal, controller.signal])), 12000);
+          historyRequest(chatId, token, AbortSignal.any([signal, controller.signal]), { pending: currentReply.current.requestId }), 12000);
         if (controller.signal.aborted) return;
         if (response.ok && Array.isArray(payload.items)) {
           const items = payload.items;
@@ -212,7 +215,7 @@ export default function WidgetChatClient({
           }
           setHistory("ready");
           const pendingId = currentReply.current.requestId;
-          if (pendingId && items.some(item => item.requestId === pendingId)) {
+          if (pendingId && (payload.confirmedRequestId === pendingId || items.some(item => item.requestId === pendingId))) {
             const empty = { text: "" };
             currentReply.current = empty;
             setReply(empty);
@@ -401,7 +404,7 @@ export default function WidgetChatClient({
     setLoadingOlder(true);
     try {
       const { response, payload } = await fetchInboxJson<HistoryPage>(signal =>
-        historyRequest(chatId, token, AbortSignal.any([signal, controller.signal]), olderCursor), 12000);
+        historyRequest(chatId, token, AbortSignal.any([signal, controller.signal]), { before: olderCursor }), 12000);
       if (controller.signal.aborted) return;
       if (!response.ok || !Array.isArray(payload.items)) throw new Error();
       const panel = messagesPanel.current;

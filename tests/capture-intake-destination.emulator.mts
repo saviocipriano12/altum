@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test, { after, before, mock } from "node:test";
 
 Object.assign(process.env, {
@@ -16,6 +16,7 @@ const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { POST: startChat } = await import("../app/api/public/forms/[formId]/chat/start/route.ts");
 const { POST: submitForm } = await import("../app/api/public/forms/[formId]/submit/route.ts");
 const { GET: getMessages } = await import("../app/api/public/chats/[chatId]/messages/route.ts");
+const { enqueueIncomingMessageJob } = await import("../lib/server/ai/queue.ts");
 const { loadInboundAssignmentTeam, prepareInboundAssignment, previewInboundAssignment, reserveInboundAssignment } = await import("../lib/server/tenant-routing.ts");
 const tenantId = "qa_capture_destination_" + randomUUID();
 const ownerId = tenantId + "_owner";
@@ -145,6 +146,28 @@ test("public history distinguishes the assistant from service replies without ex
     { id: `${chatId}_reply_2`, sender: "agent", author: "service", text: rows[2].text, createdAt: new Date(baseTime + 2).toISOString() },
     { id: `${chatId}_reply_5`, sender: "agent", author: "service", text: rows[5].text, createdAt: new Date(baseTime + 5).toISOString() },
   ]);
+});
+
+test("a lost site reply acknowledgement resolves through the admitted job without changing the message", async () => {
+  const form = await configureForm("reply-receipt");
+  const { chatId, token, leadId } = await enter(startChat, form.id, "reply-receipt");
+  const pending = randomUUID();
+  const messageId = "site_" + createHash("sha256").update(JSON.stringify([tenantId, chatId, pending])).digest("hex");
+  const message = adminDb.collection("messages").doc(messageId);
+  await message.create({
+    tenantId, chatId, leadId, sender: "client", type: "text", channel: "site_chat",
+    text: "Receberam minha mensagem?", siteClientRequestId: pending, createdAt: new Date(),
+  });
+  const before = await message.get();
+  const read = (requestId: string) => getMessages(
+    new Request(`http://localhost/messages?${new URLSearchParams({ token, pending: requestId })}`),
+    { params: Promise.resolve({ chatId }) },
+  );
+  assert.equal((await (await read(pending)).json()).confirmedRequestId, undefined);
+  await enqueueIncomingMessageJob({ tenantId, chatId, messageId, source: "site_chat_widget" });
+  assert.equal((await (await read(pending)).json()).confirmedRequestId, pending);
+  assert.equal((await (await read(randomUUID())).json()).confirmedRequestId, undefined);
+  assert.ok((await message.get()).updateTime?.isEqual(before.updateTime!));
 });
 
 test("form and site chat place new customers in the configured stage with the current owner's name", async () => {

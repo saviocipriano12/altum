@@ -224,6 +224,19 @@ function normalizeStatus(value: unknown): JobStatus {
   return "reconciliation_required";
 }
 
+function getIncomingMessageJobId(dedupeKey: string) {
+  return sanitizeId(`${JOB_TYPE}_${dedupeKey}`);
+}
+
+export async function readIncomingMessageAdmission({ tenantId, chatId, messageId }: {
+  tenantId: string; chatId: string; messageId: string;
+}) {
+  const jobId = getIncomingMessageJobId(`${tenantId}_${messageId}`);
+  const data = (await adminDb.collection("jobs").doc(jobId).get()).data();
+  if (data?.type !== JOB_TYPE || data.tenantId !== tenantId || data.chatId !== chatId || data.messageId !== messageId) return null;
+  return { jobId, status: normalizeStatus(data.status) };
+}
+
 function canClaimStatus(status: JobStatus) {
   return status === "pending" || status === "retrying";
 }
@@ -380,7 +393,7 @@ export async function enqueueIncomingMessageJob(
   const { tenantId, chatId, messageId } = observationIdentity;
 
   const dedupeKey = input.dedupeKey?.trim() || `${tenantId}_${messageId}`;
-  const jobId = sanitizeId(`${JOB_TYPE}_${dedupeKey}`);
+  const jobId = getIncomingMessageJobId(dedupeKey);
   const maxAttempts = Math.min(10, Math.max(1, input.maxAttempts || DEFAULT_MAX_ATTEMPTS));
   const priority = Math.min(100, Math.max(0, input.priority || 50));
   const debounceMs = resolveConversationDebounceMs({

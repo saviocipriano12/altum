@@ -2,7 +2,7 @@ import { after, NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { enqueueIncomingMessageJob, processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
+import { enqueueIncomingMessageJob, processAiJobAfterSettle, readIncomingMessageAdmission, triggerAiQueueWorker } from "@/lib/server/ai/queue";
 import { runLeadAutomations } from "@/lib/server/automations";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { getTenantSettings } from "@/lib/server/tenant";
@@ -17,6 +17,11 @@ type Body = {
 };
 
 const publicDeliveryStates = new Set(["sent", "delivered", "read"]);
+const siteRequestId = /^[a-z0-9-]{24,48}$/i;
+
+function siteMessageId(tenantId: string, chatId: string, requestId: string) {
+  return `site_${createHash("sha256").update(JSON.stringify([tenantId, chatId, requestId])).digest("hex")}`;
+}
 
 function clean(value: unknown, max = 4000) {
   if (typeof value !== "string") return "";
@@ -74,13 +79,14 @@ export async function GET(
       return NextResponse.json({ error: "Chat nao encontrado." }, { status: 404 });
     }
 
+    const tenantId = String(chat.data.tenantId);
     const before = params.get("before");
     const cursor = before ? decodeConversationCursor(before) : null;
     if (before && !cursor) return NextResponse.json({ error: "Histórico indisponível para esse ponto." }, { status: 400 });
     const pageSize = params.get("limit") === "40" ? 40 : 120;
     const query = adminDb
       .collection("messages")
-      .where("tenantId", "==", chat.data.tenantId)
+      .where("tenantId", "==", tenantId)
       .where("chatId", "==", chatId)
       .where("sender", "in", ["client", "agent"])
       .orderBy("createdAt", "desc")
@@ -89,13 +95,18 @@ export async function GET(
       cursor.version === 2 ? new Timestamp(cursor.seconds, cursor.nanoseconds) : Timestamp.fromMillis(cursor.timestampMs),
       cursor.documentId,
     ) : query;
-    const { docs } = await page.limit(pageSize + 1).get();
+    const pending = params.get("pending");
+    const pendingMessageId = pending && siteRequestId.test(pending) ? siteMessageId(tenantId, chatId, pending) : null;
+    const [{ docs }, receipt] = await Promise.all([
+      page.limit(pageSize + 1).get(),
+      pendingMessageId ? readIncomingMessageAdmission({ tenantId, chatId, messageId: pendingMessageId }) : null,
+    ]);
     const rows = docs.slice(0, pageSize);
     const oldest = rows.at(-1);
 
     const items = rows.reverse().flatMap((doc) => {
       const data = doc.data() as Record<string, unknown>;
-      if (data.tenantId !== chat.data.tenantId || data.chatId !== chatId) return [];
+      if (data.tenantId !== tenantId || data.chatId !== chatId) return [];
       if (data.sender === "agent") {
         const delivery = String(data.deliveryStatus || data.status || "");
         if ((delivery || data.outboundJobId) && !publicDeliveryStates.has(delivery)) return [];
@@ -113,6 +124,7 @@ export async function GET(
 
     return NextResponse.json({
       ok: true, chatId, items,
+      ...(receipt ? { confirmedRequestId: pending } : {}),
       olderCursor: docs.length > pageSize && oldest ? encodeConversationCursor(oldest.get("createdAt"), oldest.id) : null,
     });
   } catch (error) {
@@ -140,7 +152,7 @@ export async function POST(
     if (!text) {
       return NextResponse.json({ error: "Campo obrigatorio: text." }, { status: 400 });
     }
-    if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-z0-9-]{24,48}$/i.test(requestId))) {
+    if (requestId !== undefined && (typeof requestId !== "string" || !siteRequestId.test(requestId))) {
       return NextResponse.json({ error: "Identificação de mensagem inválida." }, { status: 400 });
     }
 
@@ -152,7 +164,7 @@ export async function POST(
     const tenantSettings = await getTenantSettings(tenantId);
     const slaMinutes = resolveFirstResponseSlaMinutes(tenantSettings as Record<string, unknown> | null);
     const messages = adminDb.collection("messages");
-    const messageRef = requestId ? messages.doc(`site_${createHash("sha256").update(JSON.stringify([tenantId, chatId, requestId])).digest("hex")}`) : messages.doc();
+    const messageRef = requestId ? messages.doc(siteMessageId(tenantId, chatId, requestId)) : messages.doc();
     const needsAssignment = !chat.data.assignedTo && !chat.data.ownerId && !(requestId && (await messageRef.get()).exists);
     const routing = { channel: "site_chat", requireChannelAccess: true };
     const operators = needsAssignment ? await loadInboundAssignmentTeam(tenantId, routing) : [];
@@ -167,7 +179,7 @@ export async function POST(
         if (prior.tenantId !== tenantId || prior.chatId !== chatId || prior.sender !== "client" || prior.text !== text) {
           return { status: "conflict" } as const;
         }
-        return { status: "accepted", leadId: clean(prior.leadId, 140), processed: Boolean(prior.siteProcessingQueuedAt) } as const;
+        return { status: "accepted", leadId: clean(prior.leadId, 140), replay: true, legacyReceipt: Boolean(prior.siteProcessingQueuedAt) } as const;
       }
       const currentAssignee = clean(current.assignedTo || current.ownerId, 140);
       const selection = currentAssignee ? null : await prepareInboundAssignment(tx, tenantId, operators, routing);
@@ -206,16 +218,18 @@ export async function POST(
           slaDueAt: current.slaDueAt,
         }),
       });
-      return { status: "accepted", leadId, processed: false } as const;
+      return { status: "accepted", leadId, replay: false, legacyReceipt: false } as const;
     });
     if (!accepted) return NextResponse.json({ error: "Chat nao encontrado." }, { status: 404 });
     if (accepted.status === "conflict") {
       return NextResponse.json({ error: "Este envio já foi usado para outra mensagem." }, { status: 409 });
     }
-    if (accepted.processed) return NextResponse.json({ ok: true, chatId, messageId: messageRef.id });
-    const { leadId } = accepted;
+    if (accepted.legacyReceipt) return NextResponse.json({ ok: true, chatId, messageId: messageRef.id });
+    const { leadId, replay } = accepted;
+    const admission = { tenantId, chatId, messageId: messageRef.id };
+    const prior = replay ? await readIncomingMessageAdmission(admission) : null;
 
-    if (leadId) {
+    if (!prior && leadId) {
       await runLeadAutomations({
         tenantId,
         trigger: "message_received",
@@ -229,18 +243,18 @@ export async function POST(
       });
     }
 
-    const queue = await enqueueIncomingMessageJob({
-      tenantId,
-      chatId,
-      messageId: messageRef.id,
+    // The worker binds its admission to this message revision. Use its separate job as the receipt.
+    const queue = prior || await enqueueIncomingMessageJob({
+      ...admission,
       source: "site_chat_widget",
       dedupeKey: `${tenantId}_${messageRef.id}`,
     });
-    if (requestId) await messageRef.update({ siteProcessingQueuedAt: FieldValue.serverTimestamp() });
-    triggerAiQueueWorker({ limit: 8, drain: true });
-    after(async () => {
-      await processAiJobAfterSettle(queue.jobId, { source: "site_chat_widget" });
-    });
+    if (queue.status === "pending" || queue.status === "retrying") {
+      triggerAiQueueWorker({ limit: 8, drain: true });
+      after(async () => {
+        await processAiJobAfterSettle(queue.jobId, { source: "site_chat_widget" });
+      });
+    }
 
     return NextResponse.json({ ok: true, chatId, messageId: messageRef.id });
   } catch (error) {
