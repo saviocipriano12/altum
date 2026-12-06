@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
-const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
+  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
+const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
 const { deliverSocialReply, resumeSocialReply } = await import("../lib/server/social/reply-delivery.ts");
 const { socialReplyIdentity, socialReplyFingerprint, socialContactId } = await import("../lib/server/social/reply-contract.ts");
 const { processChatOutboundJobs } = await import("../lib/server/chat-outbound.ts");
@@ -13,6 +13,7 @@ const { createChatOutboundFingerprint } = await import("../lib/server/chat-outbo
 const { commitChatOutboundEnqueue } = await import("../lib/server/chat-outbound-enqueue.ts");
 const { appendSocialReplyAcceptance } = await import("../lib/server/social/reply-contract.ts");
 const tenantId = `qa_social_outbox_${Date.now()}`;
+const retryActorId = tenantId + "_reviewer";
 const originalFetch = globalThis.fetch;
 let calls = 0, outcome: "normal" | "lost" | "noid" = "normal", earlyRead = false;
 globalThis.fetch = async (url, init) => {
@@ -61,7 +62,8 @@ async function queue(input: Awaited<ReturnType<typeof fixture>>) {
 }
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const collection of ["social_reply_deliveries", "social_automations", "social_automation_logs", "social_automation_contacts", "chats", "messages", "tenant_channels", "chat_outbound_jobs", "chat_outbound_locks", "qa_test_provider_calls",
+  await adminAuth.deleteUser(retryActorId).catch(error => { assert.equal(error.code, "auth/user-not-found"); });
+  for (const collection of ["tenants", "tenant_users", "users", "tenant_entitlements", "social_reply_deliveries", "social_automations", "social_automation_logs", "social_automation_contacts", "chats", "messages", "tenant_channels", "chat_outbound_jobs", "chat_outbound_locks", "qa_test_provider_calls",
     "leads", "contact_profiles", "lead_events", "lead_tasks", "lead_intake_events", "tenant_settings", "automation_runs", "crm_observation_jobs", "audit_logs", "jobs"]) {
     const docs = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     for (const doc of docs.docs) await adminDb.recursiveDelete(doc.ref);
@@ -228,14 +230,22 @@ test("independent comment ledger prevents recreation after accepted job removal 
 
 test("manual retry can resume only a verified pre-provider failure using the frozen payload", async () => {
   const input = await fixture("safe-manual-retry"), queued = await queue(input), before = calls;
+  const actor = { tenantId, role: "client_owner", status: "active", name: "QA" };
+  await Promise.all([
+    adminAuth.createUser({ uid: retryActorId, email: retryActorId + "@demo.invalid" }),
+    adminDb.collection("users").doc(retryActorId).set(actor),
+    adminDb.collection("tenant_users").doc(tenantId + "_" + retryActorId).set({ ...actor, userId: retryActorId }),
+    adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", billingStatus: "active" }),
+    adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { inbox: true, crm: true, automation: true } }),
+  ]);
   await adminDb.collection("social_automations").doc(tenantId).update({ enabled: false });
   await processChatOutboundJobs({ jobId: queued.jobId });
   assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).data()?.status, "dead_letter"); assert.equal(calls, before);
   await adminDb.collection("social_automations").doc(tenantId).update({ enabled: true });
-  const result = await retrySocialAutomationLog({ tenantId, logId: input.reply.logId, actorId: "qa", actorName: "QA" });
+  const result = await retrySocialAutomationLog({ tenantId, logId: input.reply.logId, actorId: retryActorId, actorName: "QA" });
   assert.equal(result.status, "sent"); assert.equal(calls, before+1);
   assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).data()?.manualReprocessCount, 1);
-  assert.equal((await retrySocialAutomationLog({ tenantId, logId: input.reply.logId, actorId: "qa", actorName: "QA" })).status, "sent"); assert.equal(calls, before+1);
+  assert.equal((await retrySocialAutomationLog({ tenantId, logId: input.reply.logId, actorId: retryActorId, actorName: "QA" })).status, "sent"); assert.equal(calls, before+1);
 });
 
 test("early read status is never downgraded by private reply acknowledgement", async () => {
