@@ -15,6 +15,8 @@ import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
 import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
+import { loadCurrentTenantMemberNames } from "@/lib/server/current-tenant-member-names";
 
 type Body = {
   requestId?: string;
@@ -75,7 +77,11 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       .filter((appointment) => canAccessAssignedCommercialRecord(membership, user.uid, appointment))
       .sort((a, b) => new Date(String(a.startAt || 0)).getTime() - new Date(String(b.startAt || 0)).getTime());
 
-    return NextResponse.json({ ok: true, tenantId, items });
+    const names = await loadCurrentTenantMemberNames(tenantId, items.map(resolveCommercialAssigneeId));
+    return NextResponse.json({ ok: true, tenantId, items: items.map(appointment => {
+      const ownerName = names.get(resolveCommercialAssigneeId(appointment));
+      return ownerName ? { ...appointment, ownerName } : appointment;
+    }) });
   } catch (error) {
     if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code}, {status: error.status});
     if (error instanceof RouteAuthError) {

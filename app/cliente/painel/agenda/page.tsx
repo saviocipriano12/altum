@@ -31,11 +31,12 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import type { EditableAppointment } from "@/lib/appointment-update";
-import { hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
+import { hasTeamWideCommercialAccess, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
 import {
   ClientActionButton,
   ClientEmptyState,
@@ -65,6 +66,7 @@ type LeadItem = {
 };
 
 type AppointmentItem = EditableAppointment & {
+  ownerUserId?: string | null;
   leadCompany?: string | null;
   type?: string;
   location?: string | null;
@@ -215,6 +217,7 @@ function UnifiedAgendaWorkspace() {
         : "all";
 
   const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const { profile } = useClientePersonalProfile();
   const tenantId = tenant?.tenantId;
   const canOperate = hasCapability("edit_leads");
   const canAssignAppointment = canOperate && hasTeamWideCommercialAccess({
@@ -324,7 +327,9 @@ function UnifiedAgendaWorkspace() {
   const taskLead = leads.find((lead) => lead.id === taskLeadId);
   const linkedLeadPlaceholder = sources.leads === "loading" ? "Carregando cliente vinculado…" : "Cliente vinculado indisponível";
   const selfOwnerId = tenant?.userId ?? "";
-  const selfOwner = tenant?.userName?.trim() ? `Eu · ${tenant.userName.trim()}` : "Eu";
+  const profileName = profile?.name;
+  const personalName = profileName || tenant?.userName?.trim();
+  const selfOwner = personalName ? `Eu · ${personalName}` : "Eu";
   const ownerId = canAssignAppointment
     ? appointmentForm.ownerUserId || appointmentLead?.ownerId || selfOwnerId
     : selfOwnerId;
@@ -500,7 +505,9 @@ function UnifiedAgendaWorkspace() {
     const result: UnifiedItem[] = [];
 
     if (appointmentIdFromQuery || (!taskIdFromQuery && kindFilter !== "tasks")) {
-      for (const apt of appointments) {
+      for (const stored of appointments) {
+        const apt = selfOwnerId && profileName && resolveCommercialAssigneeId(stored) === selfOwnerId
+          ? { ...stored, ownerName: profileName } : stored;
         if (leadIdFromQuery && apt.leadId !== leadIdFromQuery) continue;
         const open = isOpenAppointment(apt);
         if (appointmentIdFromQuery ? apt.id !== appointmentIdFromQuery : (statusFilter !== "done") !== open) continue;
@@ -549,7 +556,7 @@ function UnifiedAgendaWorkspace() {
     }
 
     return result.sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity));
-  }, [appointments, tasks, kindFilter, statusFilter, deferredSearch, leadIdFromQuery, appointmentIdFromQuery, taskIdFromQuery, now]);
+  }, [appointments, tasks, kindFilter, statusFilter, deferredSearch, leadIdFromQuery, appointmentIdFromQuery, taskIdFromQuery, now, selfOwnerId, profileName]);
 
   const grouped = useMemo(() => {
     const overdue = unifiedItems.filter((i) => i.bucket === "overdue");

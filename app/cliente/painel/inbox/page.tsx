@@ -88,6 +88,8 @@ import { useInboxDraft } from "@/app/cliente/painel/hooks/use-inbox-draft";
 import { useInboxReadingPosition } from "@/app/cliente/painel/hooks/use-inbox-reading-position";
 import { useInboxWorkspaceHeight } from "@/app/cliente/painel/hooks/use-inbox-workspace-height";
 import { useInboxLiveMessages } from "@/app/cliente/painel/hooks/use-inbox-live-messages";
+import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { useInboxVisualViewport } from "@/app/cliente/painel/hooks/use-inbox-visual-viewport";
 import { useInboxMediaDraft, type QueuedMedia } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
 import {
@@ -2252,6 +2254,7 @@ function InboxTemplateComposer({ tenantId, userId, chatId, channelId, contact, d
 
 export default function ClienteInboxPage() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const { profile } = useClientePersonalProfile();
   const { experienceMode, setExperienceMode } = useClienteShell();
   const searchParams = useSearchParams();
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
@@ -2317,7 +2320,14 @@ export default function ClienteInboxPage() {
   const [requestingMicrophone, setRequestingMicrophone] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
 
-  const [chats, setChats] = useState<ChatItem[]>([]);
+  const [listedChats, setChats] = useState<ChatItem[]>([]);
+  const personalName = profile?.name;
+  const viewerId = tenant?.userId;
+  const presentChat = useCallback((chat: ChatItem) => {
+    return personalName && viewerId === resolveCommercialAssigneeId(chat)
+      ? { ...chat, ownerName: personalName, assignedUserName: personalName } : chat;
+  }, [personalName, viewerId]);
+  const chats = useMemo(() => personalName ? listedChats.map(presentChat) : listedChats, [listedChats, personalName, presentChat]);
   const [tenantChannels, setTenantChannels] = useState<TenantChannelItem[]>([]);
   const [siteChatPublished, setSiteChatPublished] = useState<boolean | null>(null);
   const [channelsState, setChannelsState] = useState<"loading" | "ready" | "error">("loading");
@@ -3431,7 +3441,8 @@ export default function ClienteInboxPage() {
     return null;
   }, [messages]);
 
-  const activeChat = detail?.chat?.id === selectedChat?.id ? (detail?.chat ?? null) : selectedChat;
+  const activeChatRecord = detail?.chat?.id === selectedChat?.id ? (detail?.chat ?? null) : selectedChat;
+  const activeChat = useMemo(() => activeChatRecord ? presentChat(activeChatRecord) : null, [activeChatRecord, presentChat]);
   const aiPaused = useMemo(() => isAiPaused(activeChat), [activeChat]);
   const aiStateDescription = useMemo(() => getAiStateDescription(activeChat), [activeChat]);
   const commercialWorkflow = commercialCase?.workflow
@@ -4499,7 +4510,9 @@ export default function ClienteInboxPage() {
     }
   }
 
-  const activeLead = detail?.chat?.id === selectedChatId ? detail?.lead || null : null;
+  const activeLeadRecord = detail?.chat?.id === selectedChatId ? detail?.lead || null : null;
+  const activeLead = useMemo(() => activeLeadRecord && personalName && viewerId === activeLeadRecord.ownerId
+    ? { ...activeLeadRecord, owner: personalName } : activeLeadRecord, [activeLeadRecord, personalName, viewerId]);
   const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
   const incomingCommercialLink = commercialReturn(searchParams, tenant?.tenantId, activeLead?.id || activeChat?.leadId);
   const returnLink = incomingCommercialLink?.page === "capture"
@@ -4515,7 +4528,8 @@ export default function ClienteInboxPage() {
   const leadFinance = detail?.leadFinance || [];
   const commercialSummary = detail?.commercialSummary || {};
   const chatNotes = detail?.notes || [];
-  const teamMembers = detail?.teamMembers || [];
+  const teamMembers = (detail?.teamMembers || []).map(member => personalName && member.userId === viewerId
+    ? { ...member, name: personalName } : member);
   const timeline = activeLead?.timeline || [];
   const commercialDossier = activeLead?.commercialDossier || null;
   const leadDocuments = activeLead?.documents || [];

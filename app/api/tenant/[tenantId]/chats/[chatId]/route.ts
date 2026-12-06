@@ -21,6 +21,8 @@ import { assertChatCommercialAccess, canAccessAssignedCommercialRecord, hasTeamW
 import { listTenantOperators } from "@/lib/server/tenant-routing";
 import { deriveSalesJourney } from "@/lib/sales-journey";
 import { persistConversationAssignment } from "@/lib/server/conversation-assignment";
+import { projectChatAssigneeName, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
+import { loadCurrentTenantMemberNames } from "@/lib/server/current-tenant-member-names";
 
 type ChatDoc = Record<string, unknown> & {
   tenantId?: string;
@@ -251,7 +253,7 @@ async function resolveLead(chat: ChatDoc, tenantId: string) {
     stage: typeof leadData.stage === "string" ? leadData.stage : "",
     pipelineStage: typeof leadData.pipelineStage === "string" ? leadData.pipelineStage : "captado",
     owner: typeof leadData.owner === "string" ? leadData.owner : "",
-    ownerId: typeof leadData.ownerId === "string" ? leadData.ownerId : "",
+    ownerId: resolveCommercialAssigneeId(leadData),
     score: typeof leadData.score === "number" ? leadData.score : null,
     priority: typeof leadData.priority === "string" ? leadData.priority : "",
     heat: typeof leadData.heat === "string" ? leadData.heat : "",
@@ -518,14 +520,17 @@ export async function GET(
     const commercialLead = lead ? (await adminDb.collection("leads").doc(lead.id).get()).data() : null;
     const canReadLeadProposals = Boolean(commercialLead && commercialLead.tenantId === tenantId &&
       hasTenantCapability(membership, "manage_commercial") && canAccessAssignedCommercialRecord(membership, user.uid, commercialLead));
-    const [leadTasks, leadNotes, leadBudgets, leadFinance] = lead
-      ? await Promise.all([
+    const commercialOwnerId = commercialLead?.tenantId === tenantId ? resolveCommercialAssigneeId(commercialLead) : "";
+    const [names, commercialRecords] = await Promise.all([
+      loadCurrentTenantMemberNames(tenantId, [resolveCommercialAssigneeId(chat), commercialOwnerId]),
+      lead ? Promise.all([
           listLeadTasks(tenantId, lead.id),
           listLeadNotes(tenantId, lead.id),
           canReadLeadProposals ? listLeadBudgets(tenantId, lead.id) : [],
           listLeadFinance(tenantId, lead.id),
-        ])
-      : [[], [], [], []];
+        ]) : [[], [], [], []] as const,
+    ]);
+    const [leadTasks, leadNotes, leadBudgets, leadFinance] = commercialRecords;
     const commercialSummary = buildCommercialSummary(leadBudgets, leadFinance);
     const salesJourney = lead
       ? deriveSalesJourney({ lead, chats: [chat], settings: settings as Record<string, unknown> })
@@ -536,7 +541,7 @@ export async function GET(
       tenantId,
       chat: {
         id: chatId,
-        ...chat,
+        ...projectChatAssigneeName(chat, names),
         contactName:
           cleanString(chat.contactName, 180) ||
           contactProfile?.name ||
@@ -552,7 +557,7 @@ export async function GET(
           "",
         tags: parseTags(chat.tags),
       },
-      lead,
+      lead: lead && { ...lead, owner: names.get(commercialOwnerId) || lead.owner },
       leadTasks,
       leadNotes,
       leadBudgets: leadBudgets.slice(0, 6),

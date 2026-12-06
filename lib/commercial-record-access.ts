@@ -40,6 +40,15 @@ export function resolveCommercialAssigneeId(record: Record<string, unknown>): st
   return "";
 }
 
+export function projectChatAssigneeName<T extends Record<string, unknown>>(chat: T, names: ReadonlyMap<string, string>) {
+  const id = resolveCommercialAssigneeId(chat);
+  if (!id && Object.prototype.hasOwnProperty.call(chat, "assignedTo")) {
+    return { ...chat, ownerId: null, ownerName: null, assignedUserName: null };
+  }
+  const name = names.get(id);
+  return name ? { ...chat, ownerName: name, assignedUserName: name } : chat;
+}
+
 export function isOpenUnassignedConversation(chat: Record<string, unknown>) {
   const status = typeof chat.status === "string" ? chat.status.trim().toLowerCase() : "";
   return !["resolved", "archived", "closed", "merged"].includes(status) && !resolveCommercialAssigneeId(chat);

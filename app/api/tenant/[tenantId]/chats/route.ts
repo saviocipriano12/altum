@@ -11,7 +11,8 @@ import { currentChatAuthority, loadCurrentChatChannels } from "@/lib/server/curr
 import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
 import { compareConversationOrder } from "@/lib/conversation-order";
 import { hydrateWhatsAppGroupNames } from "@/lib/server/messaging/whatsapp-group-name";
-import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
+import { isOpenUnassignedConversation, projectChatAssigneeName, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
+import { loadCurrentTenantMemberNames } from "@/lib/server/current-tenant-member-names";
 
 type ChatStateItem = {
   aiEnabled: boolean;
@@ -165,7 +166,7 @@ function matchesChatFilters(chat: ChatListItem, filters: ChatFilters) {
   if (filters.priority !== "all" && (cleanString(chat.priority, 40).toLowerCase() || "low") !== filters.priority) return false;
   if (filters.channel !== "all" && (cleanString(chat.channel, 60).toLowerCase() || "whatsapp") !== filters.channel) return false;
   if (filters.channelId !== "all" && cleanString(chat.channelId, 180) !== filters.channelId) return false;
-  const assigned = cleanString(chat.assignedTo || chat.ownerId, 180);
+  const assigned = resolveCommercialAssigneeId(chat);
   if (filters.assignedUserId !== "all" && assigned !== filters.assignedUserId) return false;
   if (filters.leadId && cleanString(chat.leadId, 180) !== filters.leadId) return false;
   if (filters.temperature !== "all" && normalizedTemperature(chat.leadTemperature || chat.leadHeat) !== filters.temperature) return false;
@@ -187,14 +188,18 @@ function matchesChatFilters(chat: ChatListItem, filters: ChatFilters) {
   if (filters.ai === "ai_paused" && !paused) return false;
   if (filters.ai === "human_owned" && !chat.aiState?.humanOwnerUserId) return false;
 
-  if (filters.search) {
-    const tags = Array.isArray(chat.tags) ? chat.tags : [];
-    const haystack = [chat.contactName, chat.contactPhone, chat.contactCompany, chat.channel, chat.lastMessage, chat.ownerName, chat.assignedUserName, ...tags]
-      .map((value) => cleanString(value, 400).toLowerCase())
-      .join(" ");
-    if (!haystack.includes(filters.search)) return false;
-  }
   return true;
+}
+
+function matchesChatSearch(chat: ChatListItem, search: string) {
+  const tags = Array.isArray(chat.tags) ? chat.tags : [];
+  return [chat.contactName, chat.contactPhone, chat.contactCompany, chat.channel, chat.lastMessage, chat.ownerName, chat.assignedUserName, ...tags]
+    .map(value => cleanString(value, 400).toLowerCase()).join(" ").includes(search);
+}
+
+async function includeAssigneeNames(tenantId: string, items: ChatListItem[]) {
+  const names = await loadCurrentTenantMemberNames(tenantId, items.map(resolveCommercialAssigneeId));
+  return items.map(chat => projectChatAssigneeName(chat, names));
 }
 
 async function getChatEnrichmentForPage(
@@ -348,7 +353,7 @@ export async function GET(
     );
 
     const hasMore = snap.size > scanLimit;
-    const items: ChatListItem[] = scannedDocs
+    const candidates: ChatListItem[] = scannedDocs
       .filter(doc => currentChatAuthority(tenantId, doc.data(), channelMap) !== null)
       .map((doc) => ({
         id: doc.id,
@@ -398,7 +403,11 @@ export async function GET(
       .filter((chat) => matchesChatFilters(chat, filters))
       .sort((a, b) => compareConversationOrder({ id: b.id, timestamp: b.lastMessageTime }, { id: a.id, timestamp: a.lastMessageTime }));
 
-    const pageItems = items.slice(0, pageLimit);
+    const items = filters.search
+      ? (await includeAssigneeNames(tenantId, candidates)).filter(chat => matchesChatSearch(chat, filters.search))
+      : candidates;
+    const page = items.slice(0, pageLimit);
+    const pageItems = filters.search ? page : await includeAssigneeNames(tenantId, page);
     await hydrateWhatsAppGroupNames(tenantId, pageItems);
     const pageWasFilledBeforeScanEnded = items.length > pageLimit;
     const lastPageItem = pageItems[pageItems.length - 1];
