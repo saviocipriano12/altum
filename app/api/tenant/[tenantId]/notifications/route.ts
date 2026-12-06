@@ -8,6 +8,7 @@ import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "
 import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
 import { billingDashboardHref } from "@/lib/client-billing-redirect";
 import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
+import { inboxResponseState } from "@/lib/inbox-response-state";
 
 type NotificationTone = "danger" | "warning" | "info" | "success";
 
@@ -115,15 +116,13 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     const currentChats = await resolveCurrentChatRecords(tenantId,
       (chatsSnap?.docs || []).map((doc): Record<string, unknown> => ({ ...doc.data(), id: doc.id })));
     const chats = currentChats.filter((item) => canAccessAssignedCommercialRecord(membership, user.uid, item));
-    const waitingChats = chats.filter((chat) => {
-      const status = clean(chat.status, 40).toLowerCase();
-      if (status === "resolved" || status === "archived") return false;
-      return status !== "merged" && status !== "closed" && toMillis(chat.lastClientMessageAt) > toMillis(chat.lastAgentMessageAt);
-    });
-    const overdueChats = waitingChats.filter((chat) => {
-      const dueAt = toMillis(chat.slaDueAt) || toMillis(chat.lastClientMessageAt) + 15 * 60_000;
-      return dueAt > 0 && dueAt <= now;
-    });
+    const waitingChats: typeof chats = [];
+    const overdueChats: typeof chats = [];
+    for (const chat of chats) {
+      const { state } = inboxResponseState(chat, now);
+      if (state === "late") overdueChats.push(chat);
+      else if (state === "waiting") waitingChats.push(chat);
+    }
     const overdue = overdueChats.length > 0;
     const pendingChats = overdue ? overdueChats : waitingChats;
     if (pendingChats.length) {
@@ -139,7 +138,8 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
           : count === 1 ? "Conversa aguardando resposta" : `${count} conversas aguardando resposta`,
         description: chatId ? "Abra a conversa para continuar o atendimento."
           : overdue ? "Responda primeiro quem já ultrapassou o tempo combinado." : "Há clientes aguardando a equipe neste momento.",
-        href: chatId ? commercialHref("inbox", { chatId }) : overdue ? "/cliente/painel/inbox?queue=sla_breached" : "/cliente/painel/inbox",
+        href: chatId ? commercialHref("inbox", { chatId })
+          : `/cliente/painel/inbox?queue=${overdue ? "sla_breached" : "awaiting_reply"}&useSavedFilters=0`,
         tone: overdue ? "danger" : "warning",
         occurredAt: iso(occurred),
       });

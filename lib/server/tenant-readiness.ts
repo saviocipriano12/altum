@@ -29,6 +29,7 @@ export type TenantReadinessSummary = {
   activeChannels: number;
   connectedChannels: number;
   operationalChannels: number;
+  configuredMessagingChannels: number;
   activeForms: number;
   activeBacklog: number;
   activeAutomations: number;
@@ -384,7 +385,11 @@ function isChannelOperational(item: Record<string, unknown>) {
   const connectionStatus = clean(item.connectionStatus, 40).toLowerCase();
   if (connectionStatus === "ready" || item.routingReady === true) return true;
   if (type === "meta_ads") return connectionStatus === "connected" || item.syncReady === true;
-  return item.inboundReady === true || item.outboundReady === true;
+  return item.inboundReady === true && item.outboundReady === true;
+}
+
+function isMessagingChannel(item: Record<string, unknown>) {
+  return ["whatsapp", "instagram", "messenger"].includes(clean(item.type, 40).toLowerCase());
 }
 
 function normalizeSeverity(value: unknown): AiOperationalSeverity {
@@ -494,7 +499,9 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
   const managedTeams = inboxRules.teams.length;
   const activeChannels = channels.filter((item) => clean(item.status, 40) === "active").length;
   const connectedChannels = channels.filter(isChannelConnected).length;
-  const operationalChannels = channels.filter(isChannelOperational).length;
+  const messagingChannels = channels.filter(isMessagingChannel);
+  const configuredMessagingChannels = messagingChannels.length;
+  const operationalChannels = messagingChannels.filter(isChannelOperational).length;
   const activeForms = forms.filter((item) => clean(item.status, 40) === "active").length;
   const activeBacklog = chats.filter((item) => {
     const status = clean(item.status, 40).toLowerCase();
@@ -757,19 +764,19 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     buildCriterion({
       id: "channel_connected",
       href: "/cliente/painel/configuracoes/canais",
-      title: "Canal conectado",
-      description: "Go-live real exige pelo menos um canal de atendimento externo pronto para receber e responder demanda.",
+      title: "Canal de atendimento",
+      description: "Conecte um canal externo para conversar com clientes pela Cyprian.",
       status:
         operationalChannels > 0
           ? "ready"
-          : activeChannels > 0 || activeForms > 0
+          : configuredMessagingChannels > 0 || activeForms > 0
             ? "warning"
             : "pending",
       badge:
         operationalChannels > 0
           ? `${operationalChannels} pronto(s)`
-          : activeChannels > 0
-            ? `${activeChannels} configurado(s)`
+          : configuredMessagingChannels > 0
+            ? "Revisar conexão"
             : activeForms > 0
               ? `${activeForms} formulario(s)`
               : "sem entrada real",
@@ -779,9 +786,11 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
       evidence:
         operationalChannels > 0
           ? `${operationalChannels} canal(is) ativo(s) com roteamento pronto para a operacao.`
-          : activeForms > 0
-            ? "Existe captacao ativa, mas ainda falta um canal conversacional operacional para o go-live definitivo."
-            : "Nenhum canal de atendimento esta operacional neste tenant.",
+          : configuredMessagingChannels > 0
+            ? "Confira a conexão do canal para poder receber e responder mensagens."
+            : activeForms > 0
+              ? "A captação do site está ativa. Falta conectar um canal externo de atendimento."
+              : "Conecte WhatsApp, Instagram ou Messenger para receber e responder mensagens.",
       target: "Minimo de 1 canal com roteamento pronto.",
     }),
     buildCriterion({
@@ -957,6 +966,7 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     activeChannels,
     connectedChannels,
     operationalChannels,
+    configuredMessagingChannels,
     activeForms,
     activeBacklog,
     activeAutomations,

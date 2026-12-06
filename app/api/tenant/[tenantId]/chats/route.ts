@@ -8,6 +8,7 @@ import { assertTenantAccess, assertTenantRole, TenantAccessError } from "@/lib/s
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { currentChatAuthority, loadCurrentChatChannels } from "@/lib/server/current-chat-authority";
+import { inboxResponseState } from "@/lib/inbox-response-state";
 import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
 import { compareConversationOrder } from "@/lib/conversation-order";
 import { hydrateWhatsAppGroupNames } from "@/lib/server/messaging/whatsapp-group-name";
@@ -134,7 +135,7 @@ function readChatFilters(url: URL): ChatFilters {
     search: cleanString(url.searchParams.get("q"), 120).toLowerCase(),
     status: allowed("status", ["all", "open", "pending", "resolved", "archived"]),
     priority: allowed("priority", ["all", "low", "medium", "high"]),
-    queue: allowed("queue", ["all", "sla_breached", "unassigned", "assigned_waiting", "assigned", "triage"]),
+    queue: allowed("queue", ["all", "sla_breached", "awaiting_reply", "unassigned", "assigned_waiting", "assigned", "triage"]),
     ai: allowed("ai", ["all", "ai_active", "ai_paused", "human_owned"]),
     conversationType: allowed("conversationType", ["all", "groups", "contacts"]),
     channel: cleanString(url.searchParams.get("channel"), 60).toLowerCase() || "all",
@@ -174,13 +175,11 @@ function matchesChatFilters(chat: ChatListItem, filters: ChatFilters) {
   const queueStatus = cleanString(chat.queueStatus, 40).toLowerCase() || "open";
   if (filters.queue === "unassigned" && !isOpenUnassignedConversation(chat)) return false;
   if (filters.queue === "assigned" && !assigned) return false;
-  if (filters.queue !== "all" && filters.queue !== "unassigned" && filters.queue !== "assigned" && filters.queue !== "sla_breached" && queueStatus !== filters.queue) return false;
-  if (filters.queue === "sla_breached") {
-    const status = cleanString(chat.status, 40).toLowerCase() || "open";
-    const clientAt = toTime(chat.lastClientMessageAt);
-    const agentAt = toTime(chat.lastAgentMessageAt);
-    const dueAt = toTime(chat.slaDueAt) || (clientAt ? clientAt + 15 * 60_000 : 0);
-    if (["resolved", "archived"].includes(status) || !clientAt || agentAt >= clientAt || !dueAt || dueAt > Date.now()) return false;
+  if (filters.queue === "sla_breached" || filters.queue === "awaiting_reply") {
+    const { state } = inboxResponseState(chat);
+    if (state !== "late" && (filters.queue === "sla_breached" || state !== "waiting")) return false;
+  } else if (!["all", "unassigned", "assigned"].includes(filters.queue) && queueStatus !== filters.queue) {
+    return false;
   }
 
   const paused = chat.isGroup === true || Boolean(chat.aiState && (chat.aiState.aiEnabled === false || isFuture(chat.aiState.pausedUntil)));

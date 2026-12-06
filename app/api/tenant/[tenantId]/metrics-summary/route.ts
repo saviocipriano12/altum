@@ -12,6 +12,9 @@ import {
 import { assertTenantAccess, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
+import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
+import { inboxResponseState } from "@/lib/inbox-response-state";
 
 type GenericRow = { id: string } & Record<string, unknown>;
 
@@ -504,10 +507,10 @@ export async function GET(
       id: doc.id,
       ...(doc.data() as Record<string, unknown>),
     }));
-    const allChats: GenericRow[] = chatsSnap.docs.map((doc) => ({
+    const allChats = await resolveCurrentChatRecords(tenantId, chatsSnap.docs.map((doc): GenericRow => ({
+      ...doc.data(),
       id: doc.id,
-      ...(doc.data() as Record<string, unknown>),
-    }));
+    })));
     const allMessages: GenericRow[] = messagesSnap.docs.map((doc) => ({
       id: doc.id,
       ...(doc.data() as Record<string, unknown>),
@@ -519,7 +522,7 @@ export async function GET(
     const teamWideScope = hasTeamWideCommercialAccess(membership);
     const visible = (record: GenericRow) => canAccessAssignedCommercialRecord(membership, user.uid, record);
     const leads = teamWideScope ? allLeads : allLeads.filter(visible);
-    const chats = (teamWideScope ? allChats : allChats.filter(visible)).filter((chat) => !String(chat.mergedIntoChatId || "").trim());
+    const chats = allChats.filter(chat => visible(chat) && !String(chat.mergedIntoChatId || "").trim());
     const visibleChatIds = new Set(chats.map((chat) => chat.id));
     const messages = allMessages.filter((message) => visibleChatIds.has(String(message.chatId || "")));
     const appointments = teamWideScope ? allAppointments : allAppointments.filter(visible);
@@ -681,13 +684,13 @@ export async function GET(
     };
     const now = Date.now();
     const activeChats = chats.filter((item) => !isClosedChatStatus(item.status));
-    const overdueChats = activeChats.filter((item) => {
-      const dueAt = toDate(item.slaDueAt);
-      return Boolean(dueAt && dueAt.getTime() < now);
-    });
-    const unassignedChats = activeChats.filter(
-      (item) => !String(item.assignedTo || item.ownerId || "").trim()
-    );
+    const responseStates = new Map(activeChats.map(chat => [chat.id, inboxResponseState(chat, now).state]));
+    const overdueChats = activeChats.filter(chat => responseStates.get(chat.id) === "late");
+    const awaitingReply = activeChats.filter(chat => {
+      const state = responseStates.get(chat.id);
+      return state === "late" || state === "waiting";
+    }).length;
+    const unassignedChats = activeChats.filter(isOpenUnassignedConversation);
     const pendingChats = activeChats.filter((item) => String(item.status || "").toLowerCase() === "pending");
     const queueBreakdown = {
       triage: activeChats.filter((item) => normalizeQueueStatus(item.queueStatus) === "triage").length,
@@ -816,9 +819,8 @@ export async function GET(
             handoffChats: 0,
           };
         current.activeChats += 1;
-        if (!String(chat.assignedTo || chat.ownerId || "").trim()) current.unassignedChats += 1;
-        const dueAt = toDate(chat.slaDueAt);
-        if (dueAt && dueAt.getTime() < now) current.overdueChats += 1;
+        if (isOpenUnassignedConversation(chat)) current.unassignedChats += 1;
+        if (responseStates.get(chat.id) === "late") current.overdueChats += 1;
         const state = chatStates.get(String(chat.id || ""));
         if (String(state?.humanOwnerUserId || "").trim()) current.handoffChats += 1;
         acc.set(channel, current);
@@ -884,6 +886,7 @@ export async function GET(
         overdueChats: overdueChats.length,
         unassignedChats: unassignedChats.length,
         pendingChats: pendingChats.length,
+        awaitingReply,
         queueBreakdown,
         aiBreakdown,
         channelOperations,

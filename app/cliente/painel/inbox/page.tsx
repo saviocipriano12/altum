@@ -16,6 +16,7 @@ import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateP
 import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachmentAccept, inboxAttachmentLimits,
   inboxAttachmentMediaType, prepareInboxAttachment } from "@/lib/inbox-attachments";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { inboxResponseState } from "@/lib/inbox-response-state";
 import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { readInboxMedia } from "@/lib/inbox-media-read";
@@ -542,7 +543,7 @@ const STATUS_FILTERS = ["all", "open", "pending", "resolved", "archived"] as con
 const STATUS_OPTIONS = ["open", "pending", "resolved", "archived"] as const;
 const PRIORITY_OPTIONS = ["low", "medium", "high"] as const;
 const PRIORITY_FILTERS = ["all", ...PRIORITY_OPTIONS] as const;
-const QUEUE_FILTERS = ["all", "sla_breached", "unassigned", "assigned_waiting", "assigned", "triage"] as const;
+const QUEUE_FILTERS = ["all", "sla_breached", "awaiting_reply", "unassigned", "assigned_waiting", "assigned", "triage"] as const;
 const AI_FILTERS = ["all", "ai_active", "ai_paused", "human_owned"] as const;
 const TASK_TYPES = ["follow_up", "ligacao", "reuniao", "proposta", "pendencia"] as const;
 const TASK_PRIORITIES = ["low", "medium", "high"] as const;
@@ -870,7 +871,7 @@ function formatStatusLabel(status?: string) {
 function formatQueueStatusLabel(queueStatus?: string) {
   const value = String(queueStatus || "").toLowerCase();
   if (value === "sla_breached") return "Prazo vencido";
-  if (value === "assigned_waiting") return "Aguardando resposta";
+  if (value === "assigned_waiting" || value === "awaiting_reply") return "Aguardando resposta";
   if (value === "assigned") return "Em atendimento";
   if (value === "unassigned") return "Sem responsavel";
   if (value === "triage") return "Triagem";
@@ -1175,31 +1176,14 @@ function shouldOfferAiRetry(chat: Pick<ChatItem, "aiState" | "isGroup"> | null |
 }
 
 function getSlaState(chat: ChatItem) {
-  if (chat.isGroup) {
-    return { breached: false, label: "grupo" };
+  const now = Date.now();
+  const timing = inboxResponseState(chat, now);
+  if (timing.state === "late") return { breached: true, label: "prazo vencido" };
+  if (timing.state === "waiting") {
+    return { breached: false, label: `${Math.ceil((timing.dueAt - now) / 60000)}m para responder` };
   }
-  const status = String(chat.status || "open").toLowerCase();
-  if (status === "resolved" || status === "archived") {
-    return { breached: false, label: "resolvida" };
-  }
-
-  const clientAt = toDate(chat.lastClientMessageAt);
-  const agentAt = toDate(chat.lastAgentMessageAt);
-  const explicitDueAt = toDate(chat.slaDueAt);
-  if (!clientAt) {
-    return { breached: false, label: "sem prazo" };
-  }
-  if (agentAt && agentAt.getTime() >= clientAt.getTime()) {
-    return { breached: false, label: "em dia" };
-  }
-
-  const dueAt = explicitDueAt || new Date(clientAt.getTime() + 15 * 60 * 1000);
-  const remainingMs = dueAt.getTime() - Date.now();
-  if (remainingMs <= 0) {
-    return { breached: true, label: "prazo vencido" };
-  }
-
-  return { breached: false, label: `${Math.ceil(remainingMs / 60000)}m para responder` };
+  const label = { group: "grupo", closed: "resolvida", idle: "sem prazo", replied: "em dia" }[timing.state];
+  return { breached: false, label };
 }
 
 function getConversationResponseState(chat: ChatItem) {
@@ -3524,9 +3508,13 @@ export default function ClienteInboxPage() {
             ? "cold"
             : "";
       if (temperatureFilter !== "all" && normalizedTemperature !== temperatureFilter) return false;
-      if (queueFilter === "sla_breached" && !getSlaState(chat).breached) return false;
       if (queueFilter === "unassigned" && !isOpenUnassignedConversation(chat)) return false;
-      if (queueFilter !== "all" && queueFilter !== "sla_breached" && queueFilter !== "unassigned" && (chat.queueStatus || "open") !== queueFilter) return false;
+      if (queueFilter === "sla_breached" || queueFilter === "awaiting_reply") {
+        const { state } = inboxResponseState(chat);
+        if (state !== "late" && (queueFilter === "sla_breached" || state !== "waiting")) return false;
+      } else if (queueFilter !== "all" && queueFilter !== "unassigned" && (chat.queueStatus || "open") !== queueFilter) {
+        return false;
+      }
       if (aiFilter === "ai_active" && isAiPaused(chat)) return false;
       if (aiFilter === "ai_paused" && !isAiPaused(chat)) return false;
       if (aiFilter === "human_owned" && !chat.aiState?.humanOwnerUserId) return false;
@@ -6076,7 +6064,7 @@ export default function ClienteInboxPage() {
               <nav className={styles.queueNav} aria-label="Conversas na lista">
                 <button type="button" aria-pressed={!unreadOnly && queueFilter === "all" && assignedUserFilter === "all" && conversationTypeFilter === "all"} onClick={() => { clearConversationFilters(); }}>Todas</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "contacts" && !unreadOnly && queueFilter === "all"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); }}>Clientes</button>
-                <button type="button" aria-pressed={queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); setQueueFilter("assigned_waiting"); }}>Aguardando</button>
+                <button type="button" aria-pressed={queueFilter === "awaiting_reply" || queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setQueueFilter("awaiting_reply"); }}>A responder</button>
                 <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas {unreadChats.length > 0 && <span title="Conversas carregadas com mensagens não lidas" className={styles.unreadCount}>{unreadChats.length}</span>}</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "groups"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("groups"); }}>Grupos</button>
               </nav>

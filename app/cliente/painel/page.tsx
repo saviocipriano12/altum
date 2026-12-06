@@ -25,6 +25,9 @@ import {
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 import { commercialHref } from "@/lib/client-commercial-navigation";
 import { clientReadinessHref } from "@/lib/client-readiness-navigation";
+import { billingDashboardHref } from "@/lib/client-billing-redirect";
+import { inboxResponseState } from "@/lib/inbox-response-state";
+import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { commercialValueCoverage } from "@/lib/crm-commercial-record";
@@ -144,12 +147,7 @@ type MetricsSummaryPayload = {
     activeChats?: number;
     overdueChats?: number;
     unassignedChats?: number;
-    pendingChats?: number;
-    queueBreakdown?: {
-      unassigned?: number;
-      assignedWaiting?: number;
-      slaBreached?: number;
-    };
+    awaitingReply?: number;
   };
   ai?: {
     responded?: number;
@@ -164,8 +162,6 @@ type AutomationSummaryPayload = {
   summary?: {
     activeAutomations?: number;
     kbDocs?: number;
-    waitingReplyBacklog?: number;
-    slaBreached?: number;
     finance?: {
       dueSoonCount?: number;
       dueSoonTotal?: number;
@@ -178,14 +174,10 @@ type ReadinessPayload = {
   summary?: {
     pilotReady?: boolean;
     readinessScore?: number;
-  };
-  onboarding?: {
-    progressPct?: number;
+    configuredMessagingChannels?: number;
   };
   blockers?: Array<{
     id: string;
-    href: string;
-    title: string;
     description: string;
     tone: BadgeTone;
   }>;
@@ -311,6 +303,7 @@ function CommercialOverview() {
     hasCapability("manage_users") ||
     hasCapability("manage_settings");
   const canConfigure = hasCapability("manage_settings");
+  const canConfigureChannels = canConfigure && hasCapability("manage_channels");
   const canEditLeads = hasCapability("edit_leads");
   const canAskCyprian = hasModule("ai") && hasCapability("manage_ai");
   const tenantId = tenant?.tenantId;
@@ -330,6 +323,7 @@ function CommercialOverview() {
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [hasMoreLeads, setHasMoreLeads] = useState(false);
   const [chats, setChats] = useState<ChatItem[]>([]);
+  const [hasMoreChats, setHasMoreChats] = useState(false);
   const [followUps, setFollowUps] = useState<FollowUpsResponse>({});
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [metricsSummary, setMetricsSummary] = useState<MetricsSummaryPayload>({});
@@ -375,7 +369,10 @@ function CommercialOverview() {
     }
 
     const primary: Promise<void>[] = [];
-    if (showInbox) primary.push(loadSection<{ items?: ChatItem[] }>("Conversas", "chats?view=compact&limit=100", payload => setChats(payload.items || [])));
+    if (showInbox) primary.push(loadSection<{ items?: ChatItem[]; hasMore?: boolean }>("Conversas", "chats?view=compact&limit=100", payload => {
+      setChats(payload.items || []);
+      setHasMoreChats(payload.hasMore === true);
+    }));
     if (showCrm) {
       primary.push(loadSection<FollowUpsResponse>("Retornos", "follow-ups?view=agenda", setFollowUps));
       primary.push(loadSection<{ items?: AppointmentItem[] }>("Agenda", "appointments", payload => setAppointments(payload.items || [])));
@@ -395,10 +392,11 @@ function CommercialOverview() {
       ]);
       if (signal.aborted) return;
       window.clearTimeout(secondaryTimer);
-      const secondary = [loadSection<MetricsSummaryPayload>("Indicadores", "metrics-summary", payload => {
+      const secondary: Promise<void>[] = [];
+      if (showCrm) secondary.push(loadSection<MetricsSummaryPayload>("Indicadores", "metrics-summary", payload => {
         setMetricsSummary(payload);
         setHasMetrics(true);
-      })];
+      }));
       if (canViewSuggestions) secondary.push(loadSection<ProactiveResponse>("Sugestões da IA", "ai-proactive", setProactive));
       if (canConfigure) {
         secondary.push(loadSection<AutomationSummaryPayload>("Automações", "automation-summary", setAutomationSummary, showInbox));
@@ -433,7 +431,6 @@ function CommercialOverview() {
   const metrics = metricsSummary.metrics || {};
   const traffic = metricsSummary.traffic || {};
   const operations = metricsSummary.operations || {};
-  const queueBreakdown = operations.queueBreakdown || {};
   const aiMetrics = metricsSummary.ai || {};
   const automation = automationSummary.summary || {};
   const followUpSummary = followUps.summary || {};
@@ -511,12 +508,18 @@ function CommercialOverview() {
           (chat) => !["closed", "resolved", "archived"].includes(String(chat.status || "").toLowerCase())
         ).length
       : num(operations.activeChats);
-  const pendingChats = num(operations.pendingChats ?? queueBreakdown.assignedWaiting ?? automation.waitingReplyBacklog);
-  const pendingChatHref = operations.pendingChats == null
-    ? "/cliente/painel/inbox?queue=assigned_waiting"
-    : "/cliente/painel/inbox?status=pending";
-  const overdueChats = num(operations.overdueChats ?? queueBreakdown.slaBreached ?? automation.slaBreached);
-  const unassignedChats = num(operations.unassignedChats ?? queueBreakdown.unassigned);
+  const sample = chats.reduce((counts, chat) => {
+    const { state } = inboxResponseState(chat, snapshotAt);
+    if (state === "late") counts.overdue++;
+    if (state === "late" || state === "waiting") counts.awaiting++;
+    if (isOpenUnassignedConversation(chat)) counts.unassigned++;
+    return counts;
+  }, { overdue: 0, awaiting: 0, unassigned: 0 });
+  const hasQueueTotals = operations.awaitingReply != null && !unavailableSections.includes("Indicadores");
+  const awaitingReply = hasQueueTotals ? num(operations.awaitingReply) : sample.awaiting;
+  const overdueChats = hasQueueTotals ? num(operations.overdueChats) : sample.overdue;
+  const unassignedChats = hasQueueTotals ? num(operations.unassignedChats) : sample.unassigned;
+  const partialQueue = showInbox && !hasQueueTotals && hasMoreChats;
   const aiResponded = num(aiMetrics.responded);
   const followUpOverdue = num(followUpSummary.overdue);
   const now = new Date(snapshotAt);
@@ -527,6 +530,8 @@ function CommercialOverview() {
   }).length;
   const readinessScore = num(readiness.summary?.readinessScore);
   const pilotReady = readiness.summary?.pilotReady === true;
+  const setupInProgress = readiness.setup?.status === "in_progress";
+  const startSetup = readiness.setup?.status === "not_started" && (welcome || (trial && readiness.summary?.pilotReady === false));
   const teamPerformance = operations.teamPerformance || [];
 
   const funnelStages = useMemo(() => {
@@ -608,17 +613,19 @@ function CommercialOverview() {
     if (overdueChats > 0) {
       items.push({
         id: "sla",
-        title: overdueChats === 1 ? "1 conversa com resposta atrasada" : `${overdueChats} conversas com resposta atrasada`,
-        href: "/cliente/painel/inbox?queue=sla_breached",
+        title: partialQueue ? "Conversas com resposta atrasada"
+          : overdueChats === 1 ? "1 conversa com resposta atrasada" : `${overdueChats} conversas com resposta atrasada`,
+        href: "/cliente/painel/inbox?queue=sla_breached&useSavedFilters=0",
         tone: "danger",
       });
     }
 
-    if (pendingChats > 0) {
+    if (awaitingReply > 0 && overdueChats === 0) {
       items.push({
         id: "waiting",
-        title: pendingChats === 1 ? "1 conversa aguardando resposta" : `${pendingChats} conversas aguardando resposta`,
-        href: pendingChatHref,
+        title: partialQueue ? "Conversas aguardando resposta"
+          : awaitingReply === 1 ? "1 conversa aguardando resposta" : `${awaitingReply} conversas aguardando resposta`,
+        href: "/cliente/painel/inbox?queue=awaiting_reply&useSavedFilters=0",
         tone: "warning",
       });
     }
@@ -626,8 +633,9 @@ function CommercialOverview() {
     if (canViewTeam && unassignedChats > 0) {
       items.push({
         id: "unassigned",
-        title: unassignedChats === 1 ? "1 conversa sem responsável" : `${unassignedChats} conversas sem responsável`,
-        href: "/cliente/painel/inbox?queue=unassigned",
+        title: partialQueue ? "Conversas sem responsável"
+          : unassignedChats === 1 ? "1 conversa sem responsável" : `${unassignedChats} conversas sem responsável`,
+        href: "/cliente/painel/inbox?queue=unassigned&useSavedFilters=0",
         tone: "warning",
       });
     }
@@ -656,20 +664,30 @@ function CommercialOverview() {
       });
     }
 
-    const blocker = (readiness.blockers || [])[0];
-    if (canConfigure && tenantId && blocker) {
+    const channelBlocker = readiness.blockers?.find(item => item.id === "channel_connected");
+    if (canConfigure && (setupInProgress || startSetup)) {
       items.push({
-        id: `blocker-${blocker.id}`,
-        title: blocker.title,
-        detail: blocker.description,
-        href: clientReadinessHref(tenantId, blocker.id),
-        badge: "Implantação",
-        tone: blocker.tone,
+        id: "setup",
+        title: setupInProgress ? "Preparação da empresa em andamento" : "Prepare sua empresa para atender",
+        detail: setupInProgress ? "Retome as respostas salvas para revisar o plano." : "Informe o que sua empresa vende para preparar a operação.",
+        action: setupInProgress ? "Continuar preparação" : "Preparar minha empresa",
+        href: "/cliente/painel/onboarding",
+        tone: "info",
+      });
+    } else if (showInbox && canConfigureChannels && tenantId && channelBlocker) {
+      const isConfigured = num(readiness.summary?.configuredMessagingChannels) > 0;
+      items.push({
+        id: "channel",
+        title: isConfigured ? "Canal de atendimento precisa de atenção" : "Falta conectar um canal de atendimento",
+        detail: channelBlocker.description,
+        action: isConfigured ? "Ver o que falta" : "Ver como conectar",
+        href: clientReadinessHref(tenantId, channelBlocker.id),
+        tone: channelBlocker.tone,
       });
     }
 
-    const order = ["sla", "followups", "waiting", "unassigned", "stale"];
-    const rank = (item: HomePriority) => item.tone === "danger" ? -1 : order.includes(item.id) ? order.indexOf(item.id) : order.length;
+    const order = ["sla", "followups", "waiting", "unassigned", "setup", "channel", "stale"];
+    const rank = (item: HomePriority) => order.includes(item.id) ? order.indexOf(item.id) : order.length;
     return items.sort((left, right) => rank(left) - rank(right));
   })();
 
@@ -711,35 +729,22 @@ function CommercialOverview() {
         },
       ];
 
-  const visit = (href: string) => {
-    const [path, query] = href.split("?", 2);
-    const params = new URLSearchParams(query);
-    if (tenantId) params.set("tenantId", tenantId);
-    return params.size ? `${path}?${params}` : path;
-  };
+  const visit = (href: string) => billingDashboardHref(href, tenantId);
   const visiblePriorities = priorityActions.filter(item => {
     if (["sla", "waiting", "unassigned"].includes(item.id)) return showInbox;
-    if (item.id.startsWith("blocker-")) return canConfigure;
+    if (item.id === "setup" || item.id === "channel") return true;
     if (item.id.startsWith("proactive-")) return canViewSuggestions;
     return showCrm;
   }).map(item => ({ ...item, href: visit(item.href) }));
-  const setupInProgress = readiness.setup?.status === "in_progress";
-  const needsFirstSetup = trial && readiness.setup?.status === "not_started" && readiness.summary?.pilotReady === false;
-  const showSetup = canConfigure && readiness.setup?.status !== "ready" && (setupInProgress || welcome || needsFirstSetup);
   const sectionPending = (section: string) => !loadedSections.includes(section) && !unavailableSections.includes(section);
-  const needsInboxFallback = showInbox && canConfigure && (
-    (operations.pendingChats ?? queueBreakdown.assignedWaiting) == null ||
-    (operations.overdueChats ?? queueBreakdown.slaBreached) == null
-  );
   const prioritySources = [
-    ...(showInbox ? ["Indicadores"] : []),
+    ...(showInbox ? ["Conversas", ...(showCrm ? ["Indicadores"] : [])] : []),
     ...(showCrm ? ["Clientes", "Retornos"] : []),
     ...(canConfigure ? ["Configuração"] : []),
-    ...(needsInboxFallback ? ["Automações"] : []),
     ...(canViewSuggestions ? ["Sugestões da IA"] : []),
   ];
   const prioritiesPending = prioritySources.some(sectionPending);
-  const prioritiesUnavailable = prioritySources.some(section => unavailableSections.includes(section));
+  const prioritiesUnavailable = partialQueue || prioritySources.some(section => unavailableSections.includes(section));
   const prioritiesAvailable = prioritySources.some(section => loadedSections.includes(section) && !unavailableSections.includes(section));
   const agendaPending = showCrm && sectionPending("Agenda");
   const activityPending = (showInbox && sectionPending("Conversas")) ||
@@ -767,7 +772,7 @@ function CommercialOverview() {
   const visibleStats = statItems.filter(item => {
     if (item.href?.includes("/inbox")) return showInbox;
     if (item.href?.includes("/crm") || item.href?.includes("/agenda")) return showCrm;
-    return hasCapability("manage_commercial") || hasCapability("view_metrics");
+    return showCrm && (hasCapability("manage_commercial") || hasCapability("view_metrics"));
   }).map(item => {
     const source = item.label === "Em negociação" || item.label === "Minha carteira ativa" ? "Clientes"
       : item.label === "Retornos de hoje" ? "Retornos"
@@ -808,7 +813,6 @@ function CommercialOverview() {
         meetings={meetings}
         scheduledToday={scheduledToday}
         metrics={visibleStats}
-        setup={showSetup ? { href: visit("/cliente/painel/onboarding"), resumed: setupInProgress } : undefined}
       />
       {canAskCyprian && (
         <Link href={visit("/cliente/painel/perguntar-cyprian")} className="inline-flex min-h-11 items-center gap-2 self-start justify-self-start rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3.5 text-sm font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)]">

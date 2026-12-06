@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, CalendarDays, Check, ChevronDown, ChevronRight, CircleAlert, Clock3, MessageSquare, Plus, RefreshCw, Users } from "lucide-react";
+import { ArrowRight, CalendarDays, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardList, Clock3, MessageSquare, Plug, Plus, RefreshCw, Users } from "lucide-react";
 import { StateBadge, type BadgeTone, type StatStripItem } from "./components/ui";
 import styles from "./home.module.css";
 
@@ -7,6 +7,7 @@ export type HomePriority = {
   id: string;
   title: string;
   detail?: string;
+  action?: string;
   href: string;
   badge?: string;
   tone: BadgeTone;
@@ -42,15 +43,21 @@ type Props = {
   meetings: UpcomingMeeting[];
   scheduledToday: number;
   metrics: HomeMetric[];
-  setup?: { href: string; resumed: boolean };
 };
 
+function PriorityIcon({ item, size }: { item: HomePriority; size: number }) {
+  if (item.id === "setup") return <ClipboardList size={size} aria-hidden="true" />;
+  if (item.id === "channel") return <Plug size={size} aria-hidden="true" />;
+  if (item.href.includes("/inbox")) return <MessageSquare size={size} aria-hidden="true" />;
+  if (item.href.includes("/crm")) return <Users size={size} aria-hidden="true" />;
+  return <Clock3 size={size} aria-hidden="true" />;
+}
+
 function PriorityLink({ item }: { item: HomePriority }) {
-  const Icon = item.href.includes("/inbox") ? MessageSquare : item.href.includes("/crm") ? Users : Clock3;
   return (
     <li>
       <Link href={item.href} data-tone={item.tone} className={styles.actionRow}>
-        <span className={styles.actionIcon}><Icon size={17} aria-hidden="true" /></span>
+        <span className={styles.actionIcon}><PriorityIcon item={item} size={17} /></span>
         <span className="min-w-0 break-words">
           <span className="block text-sm font-semibold sm:text-[15px]">{item.title}</span>
           {item.detail ? <span className="mt-0.5 block text-xs leading-relaxed text-[var(--cliente-text-muted)]">{item.detail}</span> : null}
@@ -76,13 +83,13 @@ function PriorityFocus({ item }: { item: HomePriority }) {
   return (
     <Link href={item.href} className={styles.priorityFocus} data-tone={item.tone}>
       <span className={styles.focusIcon}>
-        {item.href.includes("/inbox") ? <MessageSquare size={19} aria-hidden="true" /> : <Clock3 size={19} aria-hidden="true" />}
+        <PriorityIcon item={item} size={19} />
       </span>
       <span className={styles.focusCopy}>
         {item.badge ? <StateBadge label={item.badge} tone={item.tone} /> : null}
         <span className={styles.focusTitle}>{item.title}</span>
         {item.detail ? <span className={styles.focusDetail}>{item.detail}</span> : null}
-        <span className={styles.focusAction}>{priorityActionLabels[item.id] ?? "Ver detalhes"}</span>
+        <span className={styles.focusAction}>{item.action ?? priorityActionLabels[item.id] ?? "Ver detalhes"}</span>
       </span>
       <span className={styles.focusArrow}><ArrowRight size={18} aria-hidden="true" /></span>
     </Link>
@@ -91,7 +98,7 @@ function PriorityFocus({ item }: { item: HomePriority }) {
 
 export default function HomeToday({
   workspaceName, canViewTeam, metricsScope, today, lastUpdated, refreshing, unavailableSections, onRefresh,
-  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, prioritiesPending, prioritiesAvailability, agendaPending, meetings, scheduledToday, metrics, setup,
+  inboxHref, clientsHref, agendaHref, createActivityHref, priorities, prioritiesPending, prioritiesAvailability, agendaPending, meetings, scheduledToday, metrics,
 }: Props) {
   const [firstPriority, ...otherPriorities] = priorities;
   const partialUpdate = prioritiesPending || agendaPending || unavailableSections.length > 0;
@@ -119,13 +126,6 @@ export default function HomeToday({
           </button>
         </div>
       </header>
-
-      {setup && <Link href={setup.href} className={styles.setupLink}>
-        <span><strong>{setup.resumed ? "Continuar preparação" : "Preparar minha empresa"}</strong>
-          <span>{setup.resumed ? "Retome as respostas salvas para revisar e aplicar o plano." : "Conte o que sua empresa vende e revise a estrutura inicial."}</span>
-        </span>
-        <ArrowRight size={19} aria-hidden="true" />
-      </Link>}
 
       {unavailableSections.length > 0 && (
         <div className="flex flex-wrap items-start justify-between gap-x-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-warning-soft)] px-4 py-2 text-sm text-[var(--cliente-text)]">

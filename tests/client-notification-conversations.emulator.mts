@@ -9,6 +9,9 @@ Object.assign(process.env, {
 });
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
 const { GET } = await import("../app/api/tenant/[tenantId]/notifications/route.ts");
+const { GET: listChats } = await import("../app/api/tenant/[tenantId]/chats/route.ts");
+const { GET: metricsSummary } = await import("../app/api/tenant/[tenantId]/metrics-summary/route.ts");
+const { GET: readinessSnapshot } = await import("../app/api/tenant/[tenantId]/readiness/route.ts");
 
 test("conversation alerts open an exact authorized chat or the queue for several waiting customers", async () => {
   const suffix = randomUUID();
@@ -19,13 +22,18 @@ test("conversation alerts open an exact authorized chat or the queue for several
   const firstId = tenantId + "_first";
   const secondId = tenantId + "_second";
   const staleId = tenantId + "_personal";
+  const repliedId = tenantId + "_replied";
+  const groupId = tenantId + "_group";
   const movedChannel = tenantId + "_moved_channel";
   const tenant = adminDb.collection("tenants").doc(tenantId);
   const member = adminDb.collection("tenant_users").doc(tenantId + "_" + userId);
   const user = adminDb.collection("users").doc(userId);
   const channel = adminDb.collection("tenant_channels").doc(movedChannel);
+  const adChannel = adminDb.collection("tenant_channels").doc(tenantId + "_ads");
   const chats = adminDb.collection("chats");
-  const waiting = { tenantId, channel: "site_chat", status: "open", assignedTo: userId, lastClientMessageAt: new Date() };
+  const now = new Date();
+  const waiting = { tenantId, channel: "site_chat", status: "open", assignedTo: userId, lastClientMessageAt: now, lastMessageTime: now };
+  const expired = new Date(now.getTime() - 1000);
 
   try {
     await adminAuth.createUser({ uid: userId, email: mailbox, password, emailVerified: true });
@@ -34,8 +42,11 @@ test("conversation alerts open an exact authorized chat or the queue for several
     batch.set(member, { tenantId, userId, role: "client_agent", status: "active" });
     batch.set(user, { tenantId, role: "client_agent", status: "active" });
     batch.set(channel, { tenantId, type: "whatsapp", channelScope: "personal", ownerUserId: "teammate", status: "active" });
+    batch.set(adChannel, { tenantId, type: "meta_ads", status: "active", connectionStatus: "ready" });
     batch.set(chats.doc(firstId), waiting);
     batch.set(chats.doc(staleId), { ...waiting, channel: "whatsapp", channelId: movedChannel, channelOwnerUserId: userId });
+    batch.set(chats.doc(repliedId), { ...waiting, status: "pending", slaDueAt: expired, lastAgentMessageAt: now });
+    batch.set(chats.doc(groupId), { ...waiting, isGroup: true, slaDueAt: expired });
     await batch.commit();
     const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -43,9 +54,10 @@ test("conversation alerts open an exact authorized chat or the queue for several
     });
     assert.equal(login.status, 200);
     const token = (await login.json()).idToken;
+    const request = (path: string) => new Request("http://localhost/" + path, { headers: { Authorization: "Bearer " + token } });
+    const context = () => ({ params: Promise.resolve({ tenantId }) });
     const read = async () => {
-      const response = await GET(new Request("http://localhost/notifications", { headers: { Authorization: "Bearer " + token } }),
-        { params: Promise.resolve({ tenantId }) });
+      const response = await GET(request("notifications"), context());
       assert.equal(response.status, 200);
       const { items } = await response.json() as { items: { category: string; href: string; title: string }[] };
       return items.filter(item => item.category === "conversation");
@@ -60,13 +72,38 @@ test("conversation alerts open an exact authorized chat or the queue for several
     await chats.doc(secondId).set(waiting);
     const aggregate = await read();
     assert.equal(aggregate[0].title, "2 conversas aguardando resposta");
-    assert.equal(new URL(aggregate[0].href, "http://localhost").searchParams.get("chatId"), null);
+    const aggregateQuery = new URL(aggregate[0].href, "http://localhost").searchParams;
+    assert.equal(aggregateQuery.get("chatId"), null);
+    assert.equal(aggregateQuery.get("queue"), "awaiting_reply");
+    assert.equal(aggregateQuery.get("useSavedFilters"), "0");
+
+    await chats.doc(firstId).update({ slaDueAt: expired });
+    const overdue = await read();
+    assert.equal(overdue[0].title, "Conversa esperando além do prazo");
+    assert.equal(new URL(overdue[0].href, "http://localhost").searchParams.get("chatId"), firstId);
+    for (const [queue, expected] of [["sla_breached", [firstId]], ["awaiting_reply", [firstId, secondId]]] as const) {
+      const response = await listChats(request("chats?queue=" + queue), context());
+      assert.equal(response.status, 200);
+      const { items } = await response.json() as { items: { id: string }[] };
+      assert.deepEqual(items.map(item => item.id).sort(), [...expected].sort());
+    }
+    const metrics = await metricsSummary(request("metrics-summary"), context());
+    assert.equal(metrics.status, 200);
+    const { operations } = await metrics.json();
+    assert.equal(operations.awaitingReply, 2);
+    assert.equal(operations.overdueChats, 1);
+
+    const readiness = await readinessSnapshot(request("readiness"), context());
+    assert.equal(readiness.status, 200);
+    const { summary, blockers } = await readiness.json();
+    assert.equal(summary.operationalChannels, 0);
+    assert.ok(blockers.some((item: { id: string }) => item.id === "channel_connected"));
     await chats.doc(secondId).update({ status: "resolved" });
     await chats.doc(firstId).update({ status: "resolved" });
     assert.deepEqual(await read(), []);
   } finally {
-    await Promise.all([tenant.delete(), member.delete(), user.delete(), channel.delete(),
-      ...[firstId, secondId, staleId].map(id => chats.doc(id).delete())]);
+    await Promise.all([tenant.delete(), member.delete(), user.delete(), channel.delete(), adChannel.delete(),
+      ...[firstId, secondId, staleId, repliedId, groupId].map(id => chats.doc(id).delete())]);
     await adminAuth.deleteUser(userId).catch((error: { code?: string }) => {
       if (error.code !== "auth/user-not-found") throw error;
     });

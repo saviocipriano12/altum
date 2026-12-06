@@ -307,9 +307,9 @@ test("client notification center is tenant-scoped, entitlement-aware and actiona
   assert.match(api, /assertTenantAccess/);
   assert.match(api, /getTenantEntitlements/);
   assert.match(api, /tenant_notification_state/);
-  assert.match(api, /cliente\(s\) esperando além do prazo/);
+  assert.match(api, /Conversa esperando além do prazo/);
   assert.match(api, /oportunidade\(s\) quentes/);
-  assert.match(component, /Central de notificacoes/);
+  assert.match(component, /Central de notificações/);
   assert.match(component, /useAdaptivePolling/);
   assert.match(topbar, /<ClienteNotifications/);
 });
@@ -318,7 +318,7 @@ test("go-live readiness accepts the canonical health status written by channel c
   const readiness = readFileSync(join(process.cwd(), "lib/server/tenant-readiness.ts"), "utf8");
   assert.match(readiness, /function isChannelConnected/);
   assert.match(readiness, /connectionStatus === "ready"/);
-  assert.match(readiness, /channels\.filter\(isChannelOperational\)/);
+  assert.match(readiness, /messagingChannels\.filter\(isChannelOperational\)/);
   assert.match(readiness, /filter\(\(item\) => !isChannelOperational\(item\)\)/);
 });
 
