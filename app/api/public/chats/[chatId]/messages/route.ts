@@ -6,7 +6,7 @@ import { enqueueIncomingMessageJob, processAiJobAfterSettle, triggerAiQueueWorke
 import { runLeadAutomations } from "@/lib/server/automations";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { getTenantSettings } from "@/lib/server/tenant";
-import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { loadInboundAssignmentTeam, prepareInboundAssignment } from "@/lib/server/tenant-routing";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
 
@@ -147,7 +147,8 @@ export async function POST(
     const messages = adminDb.collection("messages");
     const messageRef = requestId ? messages.doc(`site_${createHash("sha256").update(JSON.stringify([tenantId, chatId, requestId])).digest("hex")}`) : messages.doc();
     const needsAssignment = !chat.data.assignedTo && !chat.data.ownerId && !(requestId && (await messageRef.get()).exists);
-    const inboundAssignee = needsAssignment ? await resolveInboundAssignment(tenantId, { channel: "site_chat", requireChannelAccess: true }) : null;
+    const routing = { channel: "site_chat", requireChannelAccess: true };
+    const operators = needsAssignment ? await loadInboundAssignmentTeam(tenantId, routing) : [];
     const accepted = await adminDb.runTransaction(async (tx) => {
       const [chatRecord, existingMessage] = await Promise.all([
         tx.get(chat.chatRef), requestId ? tx.get(messageRef) : null,
@@ -162,8 +163,11 @@ export async function POST(
         return { status: "accepted", leadId: clean(prior.leadId, 140), processed: Boolean(prior.siteProcessingQueuedAt) } as const;
       }
       const currentAssignee = clean(current.assignedTo || current.ownerId, 140);
+      const selection = currentAssignee ? null : await prepareInboundAssignment(tx, tenantId, operators, routing);
+      const inboundAssignee = selection?.operator;
       const assignedTo = currentAssignee || inboundAssignee?.userId || null;
       const leadId = clean(current.leadId, 140);
+      selection?.commit();
       tx.create(messageRef, {
         chatId,
         tenantId,

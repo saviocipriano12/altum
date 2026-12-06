@@ -15,7 +15,8 @@ import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } fro
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { CaptureRequestConflict, recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
-import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { loadInboundAssignmentTeam, prepareInboundAssignment, prepareInboundReservationConsumption,
+  preparePreferredSiteAssignment, reserveInboundAssignment } from "@/lib/server/tenant-routing";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { recordNativeGrowthEvent } from "@/lib/server/growth/record-event";
 
@@ -129,10 +130,13 @@ export async function POST(
     const existingOwnerId = clean(existingLead.ownerId || existingLead.assignedTo || existingLead.ownerUserId, 140);
     const configuredOwner = existingOwnerId ? null : await resolveCaptureFormOwner(tenantId, clean(form.defaultOwnerId, 140));
     const siteChatRouting = { channel: "site_chat", requireChannelAccess: true };
-    const inboundAssignee = existingOwnerId || configuredOwner
+    // A fresh submission can share a CRM record without sharing a chat.
+    const chats = adminDb.collection("chats");
+    const chatRef = startKey ? chats.doc(`site_chat_${startKey}`) : chats.doc();
+    const originalReservation = existingOwnerId || configuredOwner
       ? null
-      : await resolveInboundAssignment(tenantId, siteChatRouting);
-    const defaultOwner = configuredOwner || inboundAssignee;
+      : await reserveInboundAssignment(tenantId, chatRef.id, siteChatRouting);
+    const defaultOwner = configuredOwner || originalReservation;
 
     const intake = await recordInboundLead({
       tenantId,
@@ -191,20 +195,10 @@ export async function POST(
     const leadOwnerId = clean(resolvedLead.ownerId || resolvedLead.assignedTo || resolvedLead.ownerUserId, 140);
 
     const newToken = randomUUID();
-    // The widget resumes a previous conversation using its saved token. A fresh
-    // form submission can link to the same CRM record without reopening its chat.
-    const chats = adminDb.collection("chats");
-    const chatRef = startKey ? chats.doc(`site_chat_${startKey}`) : chats.doc();
     const initialMessage = mensagem ? adminDb.collection("messages").doc() : null;
-    let newChatAssignee: { userId: string; name: string } | null = null;
-    if (leadOwnerId) {
-      const chatOwner = configuredOwner?.userId === leadOwnerId
-        ? configuredOwner
-        : inboundAssignee?.userId === leadOwnerId
-          ? { ...inboundAssignee, canRespondInSiteChat: true }
-          : await resolveCaptureFormOwner(tenantId, leadOwnerId);
-      newChatAssignee = chatOwner?.canRespondInSiteChat ? chatOwner : await resolveInboundAssignment(tenantId, siteChatRouting);
-    }
+    const knownOwner = configuredOwner?.userId === leadOwnerId ? configuredOwner
+      : existingOwnerId && existingOwnerId === leadOwnerId ? await resolveCaptureFormOwner(tenantId, leadOwnerId) : null;
+    const operators = await loadInboundAssignmentTeam(tenantId, siteChatRouting);
     const chatPayload: Record<string, unknown> = {
       tenantId,
       leadId: intake.leadId,
@@ -216,20 +210,11 @@ export async function POST(
       contactEmail: email || clean(resolvedLead.email, 180),
       company: empresa || clean(resolvedLead.empresa, 180),
       priority: "medium",
-      assignedTo: newChatAssignee?.userId || null,
-      ownerId: newChatAssignee?.userId || null,
-      ownerName: newChatAssignee?.name || null,
-      assignedUserName: newChatAssignee?.name || null,
       publicAccessToken: newToken,
       ...(initialMessage ? { siteStartMessageId: initialMessage.id } : {}),
       publicAccessTokenCreatedAt: FieldValue.serverTimestamp(),
       lastMessage: mensagem || "Conversa iniciada no site",
       lastMessageTime: FieldValue.serverTimestamp(),
-      ...buildIncomingChatOperationalPatch({
-        status: "open",
-        assignedTo: newChatAssignee?.userId,
-        slaMinutes,
-      }),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
@@ -245,7 +230,22 @@ export async function POST(
         return { token: current.publicAccessToken, messageId: clean(current.siteStartMessageId, 140), queued: Boolean(current.siteStartQueuedAt), created: false };
       }
       if (captured?.get("chatId")) throw new CaptureRequestConflict();
-      entry.create(chatRef, chatPayload);
+      const slot = await prepareInboundReservationConsumption(entry, tenantId, chatRef.id);
+      const preferred = !slot?.operator && knownOwner?.canRespondInSiteChat
+        ? await preparePreferredSiteAssignment(entry, tenantId, knownOwner.userId) : null;
+      const automatic = !slot?.operator && !preferred ? await prepareInboundAssignment(entry, tenantId, operators, siteChatRouting) : null;
+      const assigned = slot?.operator || preferred?.operator || automatic?.operator;
+      slot?.commit();
+      preferred?.commit();
+      automatic?.commit();
+      entry.create(chatRef, {
+        ...chatPayload,
+        assignedTo: assigned?.userId || null,
+        ownerId: assigned?.userId || null,
+        ownerName: assigned?.name || null,
+        assignedUserName: assigned?.name || null,
+        ...buildIncomingChatOperationalPatch({ status: "open", assignedTo: assigned?.userId, slaMinutes }),
+      });
       if (initialMessage) entry.create(initialMessage, {
         chatId: chatRef.id, tenantId, leadId: intake.leadId, sender: "client", text: mensagem,
         type: "text", status: "received", channel: "site_chat", createdAt: FieldValue.serverTimestamp(),

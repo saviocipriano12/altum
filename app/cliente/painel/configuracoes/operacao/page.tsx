@@ -114,6 +114,7 @@ function RoutingSimulation({ tenantId, draft }: { tenantId: string; draft: Opera
                 <p className="text-sm text-[var(--cliente-card-text-muted)]">
                   {current.result.team} · {current.result.open} {current.result.open === 1 ? "conversa aberta" : "conversas abertas"}
                   {current.result.limit ? ` de ${current.result.limit}` : ""}
+                  {current.result.reserved > 0 && ` · ${current.result.reserved} em atribuição`}
                 </p>
               </>
             ) : (
@@ -135,6 +136,7 @@ function RoutingSimulation({ tenantId, draft }: { tenantId: string; draft: Opera
                   <span className="break-words font-medium">{person.name}</span>
                   <span className="text-xs text-[var(--cliente-card-text-muted)]">
                     {availability[person.availability]} · {person.open}{person.limit ? ` de ${person.limit}` : " sem limite"}
+                    {person.reserved > 0 && ` · ${person.reserved} em atribuição`}
                   </span>
                 </li>
               ))}

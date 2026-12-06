@@ -29,7 +29,7 @@ export type RoutingDraft = {
 };
 
 export type RoutingPreview = {
-  result: { operator: string; team: string; open: number; limit: number | null } | null;
+  result: { operator: string; team: string; open: number; reserved: number; limit: number | null } | null;
   reason: InboxAssignmentReason | null;
-  team: Array<{ name: string; availability: TenantOperator["availability"]; open: number; limit: number | null }>;
+  team: Array<{ name: string; availability: TenantOperator["availability"]; open: number; reserved: number; limit: number | null }>;
 };

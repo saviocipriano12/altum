@@ -16,6 +16,7 @@ const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { POST: startChat } = await import("../app/api/public/forms/[formId]/chat/start/route.ts");
 const { POST: submitForm } = await import("../app/api/public/forms/[formId]/submit/route.ts");
 const { GET: getMessages } = await import("../app/api/public/chats/[chatId]/messages/route.ts");
+const { loadInboundAssignmentTeam, prepareInboundAssignment, previewInboundAssignment, reserveInboundAssignment } = await import("../lib/server/tenant-routing.ts");
 const tenantId = "qa_capture_destination_" + randomUUID();
 const ownerId = tenantId + "_owner";
 const receiverId = tenantId + "_receiver";
@@ -43,7 +44,7 @@ after(async () => {
   for (const collection of ["tenants", "tenant_settings", "pipeline", "users", "tenant_users", "capture_forms", "capture_submissions",
     "leads", "lead_identities", "lead_tasks", "lead_notes", "chats", "messages", "contacts", "contact_identity_aliases", "growth_events", "jobs"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
-    await Promise.all(rows.docs.map((row) => collection === "leads" ? adminDb.recursiveDelete(row.ref) : row.ref.delete()));
+    await Promise.all(rows.docs.map((row) => ["leads", "tenant_settings"].includes(collection) ? adminDb.recursiveDelete(row.ref) : row.ref.delete()));
   }
   await adminDb.terminate();
 });
@@ -184,4 +185,61 @@ test("site chat distribution respects the operator's channel even when general f
   const result = await enter(startChat, form.id, "auto-routed-customer");
   assert.equal((await adminDb.collection("leads").doc(result.leadId).get()).get("ownerId"), ownerId);
   assert.equal((await adminDb.collection("chats").doc(result.chatId).get()).get("assignedTo"), receiverId);
+});
+
+test("simultaneous widget starts respect the last slot and a repeated start keeps the original chat", async () => {
+  const settings = adminDb.collection("tenant_settings").doc(tenantId);
+  const chats = adminDb.collection("chats");
+  const own = (await chats.where("tenantId", "==", tenantId).where("assignedTo", "==", receiverId).get()).docs
+    .filter(row => row.get("status") !== "resolved" && row.get("status") !== "archived").length;
+  await Promise.all([
+    adminDb.collection("tenant_users").doc(`${tenantId}_${ownerId}`).update({ allowedChannels: ["whatsapp"] }),
+    adminDb.collection("tenant_users").doc(`${tenantId}_${receiverId}`).update({ maxOpenChats: own + 1, status: "active", allowedChannels: ["site_chat"] }),
+    settings.set({ tenantId, rules: { inbox: { autoAssignOnInbound: true, assignmentMode: "least_loaded" } } }),
+  ]);
+  const form = await configureForm("last-slot", "");
+  const names = ["last-slot-first", "last-slot-second"];
+  const requests = ["a".repeat(32), "b".repeat(32)];
+  const results = await Promise.all(names.map((name, index) => enter(startChat, form.id, name, requests[index])));
+  const states = await adminDb.getAll(...results.map(result => chats.doc(result.chatId)));
+  assert.equal(states.filter(row => row.get("assignedTo") === receiverId).length, 1);
+  const winner = states.findIndex(row => row.get("assignedTo") === receiverId);
+  const waiting = states[1 - winner];
+  assert.equal(waiting.get("assignedTo"), null);
+  assert.equal(waiting.get("queueStatus"), "unassigned");
+  assert.deepEqual(await enter(startChat, form.id, names[winner], requests[winner]), results[winner]);
+  const anotherSession = await enter(startChat, form.id, names[winner], "c".repeat(32));
+  assert.equal(anotherSession.leadId, results[winner].leadId);
+  assert.equal((await chats.doc(anotherSession.chatId).get()).get("assignedTo"), null);
+  assert.equal((await adminDb.collection("leads").doc(anotherSession.leadId).get()).get("ownerId"), receiverId);
+  await states[winner].ref.update({ status: "resolved" });
+  const next = await enter(startChat, form.id, "after-release", "d".repeat(32));
+  assert.equal((await chats.doc(next.chatId).get()).get("assignedTo"), receiverId);
+  assert.equal((await settings.collection("inbound_routing_reservations").get()).size, 0);
+});
+
+test("an in-flight widget reserves capacity against other assignments until it expires", async () => {
+  const routing = { channel: "site_chat", requireChannelAccess: true };
+  const settings = adminDb.collection("tenant_settings").doc(tenantId);
+  const reservations = settings.collection("inbound_routing_reservations");
+  const open = (await adminDb.collection("chats").where("tenantId", "==", tenantId).where("assignedTo", "==", receiverId).get()).docs
+    .filter(row => row.get("status") !== "resolved" && row.get("status") !== "archived").length;
+  await adminDb.collection("tenant_users").doc(`${tenantId}_${receiverId}`).update({ maxOpenChats: open + 1 });
+  const id = tenantId + "_interrupted";
+  assert.equal((await reserveInboundAssignment(tenantId, id, routing))?.userId, receiverId);
+  assert.equal((await reserveInboundAssignment(tenantId, id, routing))?.userId, receiverId);
+  assert.equal((await reservations.get()).size, 1);
+  const team = await loadInboundAssignmentTeam(tenantId, routing);
+  const preview = () => adminDb.runTransaction(tx => prepareInboundAssignment(tx, tenantId, team, routing));
+  assert.equal(await preview(), null);
+  const simulation = await previewInboundAssignment(tenantId, {
+    assignmentMode: "least_loaded", autoAssignOnInbound: true, prioritizeHighPriority: true, preferOnlineAgents: true,
+    strictChannelRouting: true, fallbackToAnyAgent: true, businessHoursOnly: false, defaultTeam: "comercial",
+  }, "site_chat", "current");
+  assert.equal(simulation.reason, "at_capacity");
+  assert.equal(simulation.team.find(person => person.name === "Pessoa do atendimento")?.reserved, 1);
+  await reservations.doc(id).update({ expiresAt: new Date(Date.now() - 1000) });
+  assert.equal((await preview())?.operator.userId, receiverId);
+  assert.equal((await reserveInboundAssignment(tenantId, id + "_next", routing))?.userId, receiverId);
+  assert.equal((await reservations.doc(id).get()).exists, false);
 });

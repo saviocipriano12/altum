@@ -123,6 +123,30 @@ function isClosedChatStatus(value: unknown) {
   return ["resolved", "archived", "closed", "merged"].includes(status);
 }
 
+function readOperator(data: Record<string, unknown>, userData: Record<string, unknown>): TenantOperator | null {
+  const role = clean(data.role, 40).toLowerCase();
+  if (data.status !== "active" || !["client_owner", "client_admin", "client_agent"].includes(role) ||
+      userData.status === "blocked" || userData.status === "inactive") return null;
+  const capabilities = getTenantCapabilities({
+    role: role as TenantMembership["role"], status: "active",
+    capabilities: (Array.isArray(data.capabilities) ? data.capabilities : []) as TenantMembership["capabilities"],
+    capabilitiesConfigured: Object.prototype.hasOwnProperty.call(data, "capabilities"),
+  });
+  const userId = clean(data.userId, 140);
+  if (!userId || !capabilities.includes("respond_inbox")) return null;
+  const limit = Math.round(Number(data.maxOpenChats));
+  return {
+    userId,
+    name: clean(userData.name, 140) || clean(data.name, 140) || "Usuario",
+    team: clean(data.team, 80) || "operacao",
+    teamId: normalizeTeamId(data.team) || "operacao",
+    availability: normalizeAvailability(data.availability),
+    allowedChannels: parseStringList(data.allowedChannels),
+    maxOpenChats: Number.isFinite(limit) && limit > 0 ? Math.min(200, limit) : null,
+    isSeller: inferClientAccessProfile({ role, accessProfile: clean(data.accessProfile, 40), capabilities }).id === "seller",
+  };
+}
+
 export async function listTenantOperators(tenantId: string): Promise<TenantOperator[]> {
   const snap = await adminDb
     .collection("tenant_users")
@@ -133,42 +157,11 @@ export async function listTenantOperators(tenantId: string): Promise<TenantOpera
 
   const items: Array<TenantOperator | null> = await Promise.all(
     snap.docs.map(async (doc): Promise<TenantOperator | null> => {
-      const data = doc.data() as Record<string, unknown>;
-      const role = clean(data.role, 40).toLowerCase();
-      if (!["client_owner", "client_admin", "client_agent"].includes(role)) return null;
-
-      const capabilities = getTenantCapabilities({
-        role: role as TenantMembership["role"], status: "active",
-        capabilities: (Array.isArray(data.capabilities) ? data.capabilities : []) as TenantMembership["capabilities"],
-        capabilitiesConfigured: Object.prototype.hasOwnProperty.call(data, "capabilities"),
-      });
-      if (!capabilities.includes("respond_inbox")) return null;
-
+      const data = doc.data();
       const userId = clean(data.userId, 140);
-      if (!userId) return null;
-
+      if (!userId || userId.includes("/")) return null;
       const userSnap = await adminDb.collection("users").doc(userId).get();
-      const userData = userSnap.exists ? (userSnap.data() as Record<string, unknown>) : {};
-
-      if (userData.status === "blocked") return null;
-
-      return {
-        userId,
-        name: clean(userData.name, 140) || clean(data.name, 140) || "Usuario",
-        team: clean(data.team, 80) || "operacao",
-        teamId: normalizeTeamId(data.team) || "operacao",
-        availability: normalizeAvailability(data.availability),
-        allowedChannels: parseStringList(data.allowedChannels),
-        maxOpenChats: (() => {
-          const parsed = Number(data.maxOpenChats);
-          return Number.isFinite(parsed) && parsed > 0 ? Math.min(200, Math.round(parsed)) : null;
-        })(),
-        isSeller: inferClientAccessProfile({
-          role,
-          accessProfile: clean(data.accessProfile, 40),
-          capabilities,
-        }).id === "seller",
-      } satisfies TenantOperator;
+      return readOperator(data, userSnap.data() || {});
     })
   );
 
@@ -177,15 +170,17 @@ export async function listTenantOperators(tenantId: string): Promise<TenantOpera
     .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
 }
 
-async function getActiveLoadMap(tenantId: string, operators: TenantOperator[]) {
+async function getActiveLoadMap(tx: FirebaseFirestore.Transaction, tenantId: string, operators: TenantOperator[]) {
   const activeLoads = new Map<string, number>();
   const ownerIds = [...new Set(operators.map(operator => operator.userId))];
   const chats = adminDb.collection("chats").where("tenantId", "==", tenantId);
   const seen = new Set<string>();
   for (let offset = 0; offset < ownerIds.length; offset += 30) {
     const ids = ownerIds.slice(offset, offset + 30);
-    const snapshots = await Promise.all(["assignedTo", "ownerId"].map(field =>
-      chats.where(field, "in", ids).select("assignedTo", "ownerId", "status").get()));
+    const snapshots = await Promise.all(["assignedTo", "ownerId"].map(field => {
+      const query = chats.where(field, "in", ids).select("assignedTo", "ownerId", "status");
+      return tx.get(query);
+    }));
     for (const { docs } of snapshots) {
       for (const doc of docs) {
         if (seen.has(doc.id)) continue;
@@ -201,59 +196,175 @@ async function getActiveLoadMap(tenantId: string, operators: TenantOperator[]) {
 }
 
 type AssignmentInput = { channel?: string | null; priority?: string | null; responsibility?: "conversation" | "lead"; requireChannelAccess?: boolean };
+const INBOUND_RESERVATION_MS = 5 * 60_000;
 
-async function loadAssignmentTeam(tenantId: string, input?: AssignmentInput) {
+async function listAssignmentTeam(tenantId: string, input?: AssignmentInput) {
   const all = await listTenantOperators(tenantId);
-  const operators = input?.responsibility === "lead" ? filterLeadOwners(all) : all;
-  return { operators, activeLoads: await getActiveLoadMap(tenantId, operators) };
+  return input?.responsibility === "lead" ? filterLeadOwners(all) : all;
 }
 
-export async function resolveInboundAssignment(
+export async function loadInboundAssignmentTeam(
   tenantId: string,
   input?: AssignmentInput,
 ) {
   const settings = await getTenantSettings(tenantId);
   const storedRules = getInboxRules(settings);
-  if (inboxAssignmentGate(storedRules, !storedRules.businessHoursOnly || isWithinBusinessHours(settings))) return null;
-  const team = await loadAssignmentTeam(tenantId, input);
-  if (!team.operators.length) return null;
+  if (inboxAssignmentGate(storedRules, !storedRules.businessHoursOnly || isWithinBusinessHours(settings))) return [];
+  return listAssignmentTeam(tenantId, input);
+}
 
+function reservationsFor(tenantId: string) {
+  return adminDb.collection("tenant_settings").doc(tenantId).collection("inbound_routing_reservations");
+}
+
+async function prepareCapacityFence(tx: FirebaseFirestore.Transaction, tenantId: string) {
+  const fence = adminDb.collection("tenant_settings").doc(tenantId).collection("inbound_routing_control").doc("capacity");
+  await tx.get(fence);
+  return () => tx.set(fence, { updatedAt: FieldValue.serverTimestamp() });
+}
+
+async function readCapacity(tx: FirebaseFirestore.Transaction, tenantId: string, operators: TenantOperator[], now: Date) {
+  const pendingQuery = reservationsFor(tenantId).where("expiresAt", ">", now).select("userId");
+  const [open, pending] = await Promise.all([
+    getActiveLoadMap(tx, tenantId, operators), tx.get(pendingQuery),
+  ]);
+  const reserved = new Map<string, number>();
+  for (const row of pending.docs) {
+    const userId = clean(row.get("userId"), 140);
+    if (userId) reserved.set(userId, (reserved.get(userId) || 0) + 1);
+  }
+  const activeLoads = new Map(operators.map(({ userId }) => [userId, (open.get(userId) || 0) + (reserved.get(userId) || 0)]));
+  return { activeLoads, open, reserved };
+}
+
+/** Prepare the choice in the transaction that will commit the slot. The
+ * caller still has room for its own reads before advancing the cursor. */
+export async function prepareInboundAssignment(tx: FirebaseFirestore.Transaction, tenantId: string,
+  operators: TenantOperator[], input?: AssignmentInput) {
+  if (!operators.length) return null;
   const settingsCollection = adminDb.collection("tenant_settings");
+  const canonical = await tx.get(settingsCollection.doc(tenantId));
+  const doc = canonical.exists ? canonical : (await tx.get(settingsCollection.where("tenantId", "==", tenantId).limit(1))).docs[0];
+  const current = doc?.data();
+  if (!current) return null;
+  const rules = getInboxRules(current);
+  const withinBusinessHours = !rules.businessHoursOnly || isWithinBusinessHours(current);
+  if (inboxAssignmentGate(rules, withinBusinessHours)) return null;
+  const claimSlot = await prepareCapacityFence(tx, tenantId);
+  const { activeLoads } = await readCapacity(tx, tenantId, operators, new Date());
+  const { operator } = evaluateInboxAssignment({ operators, activeLoads, ...input, rules, withinBusinessHours });
+  if (!operator) return null;
+  return {
+    operator,
+    commit: () => {
+      claimSlot();
+      tx.set(doc.ref, { rules: { inbox: {
+        lastAssignedUserId: operator.userId, lastAssignedAt: FieldValue.serverTimestamp(),
+      } } }, { merge: true });
+    },
+  };
+}
+
+export async function resolveInboundAssignment(tenantId: string, input?: AssignmentInput) {
+  const operators = await loadInboundAssignmentTeam(tenantId, input);
+  if (!operators.length) return null;
   return adminDb.runTransaction(async tx => {
-    const canonical = await tx.get(settingsCollection.doc(tenantId));
-    const doc = canonical.exists ? canonical : (await tx.get(settingsCollection.where("tenantId", "==", tenantId).limit(1))).docs[0];
-    const current = doc?.data();
-    if (!current) return null;
-    const rules = getInboxRules(current);
-    const { operator } = evaluateInboxAssignment({
-      ...team, ...input, rules, withinBusinessHours: !rules.businessHoursOnly || isWithinBusinessHours(current),
-    });
-    if (!operator) return null;
-    tx.set(doc.ref, { rules: { inbox: {
-      lastAssignedUserId: operator.userId, lastAssignedAt: FieldValue.serverTimestamp(),
-    } } }, { merge: true });
-    return operator;
+    const prepared = await prepareInboundAssignment(tx, tenantId, operators, input);
+    prepared?.commit();
+    return prepared?.operator || null;
   });
+}
+
+/** A widget start prepares the CRM intake before it can create the chat.
+ * Hold the slot across that gap using the identity of the new chat. */
+export async function reserveInboundAssignment(tenantId: string, chatId: string, input: AssignmentInput) {
+  const operators = await loadInboundAssignmentTeam(tenantId, input);
+  if (!operators.length) return null;
+  const reservations = reservationsFor(tenantId);
+  const ref = reservations.doc(chatId);
+  return adminDb.runTransaction(async tx => {
+    const [chat, pending] = await Promise.all([tx.get(adminDb.collection("chats").doc(chatId)), tx.get(ref)]);
+    if (chat.exists) return null;
+    const previous = pending.data();
+    const now = new Date();
+    const existing = operators.find(operator => operator.userId === previous?.userId);
+    if (existing && previous?.expiresAt?.toMillis?.() > now.getTime()) return existing;
+    const prepared = await prepareInboundAssignment(tx, tenantId, operators, input);
+    const expired = await tx.get(reservations.where("expiresAt", "<=", now).limit(8));
+    for (const row of expired.docs) {
+      if (row.id !== chatId || !prepared) tx.delete(row.ref);
+    }
+    if (!prepared) return null;
+    tx.set(ref, { userId: prepared.operator.userId, expiresAt: new Date(Date.now() + INBOUND_RESERVATION_MS) });
+    prepared.commit();
+    return prepared.operator;
+  });
+}
+
+export async function prepareInboundReservationConsumption(tx: FirebaseFirestore.Transaction, tenantId: string,
+  chatId: string) {
+  const ref = reservationsFor(tenantId).doc(chatId);
+  const pending = (await tx.get(ref)).data();
+  if (!pending) return null;
+  const claimSlot = await prepareCapacityFence(tx, tenantId);
+  const userId = clean(pending?.userId, 140);
+  const verified = pending.expiresAt?.toMillis?.() > Date.now() ? await readSiteOperator(tx, tenantId, userId) : null;
+  const operator = verified?.availability === "offline" ? null : verified;
+  return {
+    operator,
+    commit: () => {
+      if (operator) claimSlot();
+      tx.delete(ref);
+    },
+  };
+}
+
+async function readSiteOperator(tx: FirebaseFirestore.Transaction, tenantId: string, userId: string) {
+  if (!userId || userId.includes("/")) return null;
+  const [membership, user] = await Promise.all([
+    tx.get(adminDb.collection("tenant_users").doc(`${tenantId}_${userId}`)),
+    tx.get(adminDb.collection("users").doc(userId)),
+  ]);
+  const member = membership.data();
+  if (member?.tenantId !== tenantId || member.userId !== userId) return null;
+  const operator = readOperator(member, user.data() || {});
+  return operator && (!operator.allowedChannels.length || operator.allowedChannels.includes("site_chat")) ? operator : null;
+}
+
+export async function preparePreferredSiteAssignment(tx: FirebaseFirestore.Transaction, tenantId: string, userId: string) {
+  const operator = await readSiteOperator(tx, tenantId, userId);
+  if (!operator || operator.availability === "offline") return null;
+  if (operator.maxOpenChats === null) return { operator, commit: () => {} };
+  const commit = await prepareCapacityFence(tx, tenantId);
+  const { activeLoads } = await readCapacity(tx, tenantId, [operator], new Date());
+  if ((activeLoads.get(userId) || 0) >= operator.maxOpenChats) return null;
+  return { operator, commit };
 }
 
 export async function previewInboundAssignment(tenantId: string, draft: RoutingDraft, channel: RoutingChannel, scenario: RoutingScenario): Promise<RoutingPreview> {
   const input: AssignmentInput = channel === "site_chat"
     ? { channel, requireChannelAccess: true } : { channel, responsibility: "lead" };
-  const [settings, team] = await Promise.all([getTenantSettings(tenantId), loadAssignmentTeam(tenantId, input)]);
+  const [settings, team] = await Promise.all([getTenantSettings(tenantId), listAssignmentTeam(tenantId, input)]);
+  const { activeLoads: currentLoads, open, reserved } = await adminDb.runTransaction(
+    tx => readCapacity(tx, tenantId, team, new Date()), { readOnly: true },
+  );
   const rules = { ...getInboxRules(settings), ...draft, defaultTeam: normalizeTeamId(draft.defaultTeam) || "comercial" };
   const operators = scenario === "offline"
-    ? team.operators.map(operator => ({ ...operator, availability: "offline" as const })) : team.operators;
+    ? team.map(operator => ({ ...operator, availability: "offline" as const })) : team;
   const activeLoads = scenario === "at_capacity"
-    ? new Map(operators.map(operator => [operator.userId, Math.max(operator.maxOpenChats || 0, team.activeLoads.get(operator.userId) || 0)])) : team.activeLoads;
+    ? new Map(operators.map(operator => [operator.userId, Math.max(operator.maxOpenChats || 0, currentLoads.get(operator.userId) || 0)])) : currentLoads;
   const { operator, reason } = evaluateInboxAssignment({
     ...input, operators, activeLoads, rules, priority: "medium",
     withinBusinessHours: scenario !== "outside_hours" && (!rules.businessHoursOnly || isWithinBusinessHours(settings)),
   });
   return {
     reason,
-    result: operator ? { operator: operator.name, team: operator.team, open: activeLoads.get(operator.userId) || 0, limit: operator.maxOpenChats } : null,
+    result: operator ? { operator: operator.name, team: operator.team, open: open.get(operator.userId) || 0,
+      reserved: reserved.get(operator.userId) || 0, limit: operator.maxOpenChats } : null,
     team: operators.map(operator => ({
-      name: operator.name, availability: operator.availability, open: activeLoads.get(operator.userId) || 0, limit: operator.maxOpenChats,
+      name: operator.name, availability: operator.availability,
+      open: scenario === "at_capacity" ? (activeLoads.get(operator.userId) || 0) - (reserved.get(operator.userId) || 0) : open.get(operator.userId) || 0,
+      reserved: reserved.get(operator.userId) || 0, limit: operator.maxOpenChats,
     })),
   };
 }
