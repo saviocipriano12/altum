@@ -195,8 +195,12 @@ test("the upcoming charge filter uses the same billable records on the dashboard
     { ...due, id: "subscription", asaasSubscriptionId: "plan-cyprian" },
     { ...due, id: "asaas_subscription_legacy", asaasSubscriptionId: "plan-legacy", contractAutoBilling: true },
     { ...due, id: "malformed", vencimento: "2026-12-99" },
+    { ...due, id: "proposal-forecast", orcamentoId: "proposal-a", sourceMutationId: "approved-a" },
+    { ...due, id: "issued-from-proposal", orcamentoId: "proposal-b", sourceMutationId: "approved-b", asaasChargeId: "asaas-b" },
   ], "2026-12-05", "plan-cyprian");
-  assert.deepEqual(result.map(row => [row.item.id, row.dueDay]), [["today", "2026-12-05"], ["last-day", "2026-12-10"]]);
+  assert.deepEqual(result.map(row => [row.item.id, row.dueDay]), [
+    ["today", "2026-12-05"], ["last-day", "2026-12-10"], ["issued-from-proposal", "2026-12-05"],
+  ]);
 });
 
 test("queue context is kept in the tab and scoped to the actor and exact conversation", () => {

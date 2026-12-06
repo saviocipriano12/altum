@@ -10,6 +10,10 @@ export type SalesFinanceRecord = {
   dueDate?: unknown;
   asaasSubscriptionId?: string | null;
   contractAutoBilling?: boolean;
+  asaasChargeId?: string | null;
+  commercialAgentActionId?: string | null;
+  orcamentoId?: string | null;
+  sourceMutationId?: string;
 };
 
 export function isPlatformSubscriptionFinance(
@@ -18,6 +22,14 @@ export function isPlatformSubscriptionFinance(
 ) {
   return (item.contractAutoBilling === true && item.id.startsWith("asaas_subscription_")) ||
     Boolean(subscriptionId && item.asaasSubscriptionId === subscriptionId);
+}
+
+export function isProviderSalesFinance(item: SalesFinanceRecord) {
+  return Boolean(item.asaasChargeId || item.commercialAgentActionId);
+}
+
+export function isProjectedProposalRevenue(item: SalesFinanceRecord) {
+  return Boolean(item.orcamentoId && item.sourceMutationId && !isProviderSalesFinance(item));
 }
 
 function financeDueDay(item: SalesFinanceRecord) {
@@ -44,7 +56,7 @@ export function upcomingSalesCharges<T extends SalesFinanceRecord>(items: T[], t
   const upcoming: Array<{ item: T; dueDay: string }> = [];
   for (const item of items) {
     if (item.tipo?.toLowerCase() === "despesa" || item.status?.toLowerCase() !== "pendente" ||
-        isPlatformSubscriptionFinance(item, subscriptionId)) continue;
+        isPlatformSubscriptionFinance(item, subscriptionId) || isProjectedProposalRevenue(item)) continue;
     const dueDay = financeDueDay(item);
     if (dueDay && dueDay >= today && dueDay <= lastDay) upcoming.push({ item, dueDay });
   }

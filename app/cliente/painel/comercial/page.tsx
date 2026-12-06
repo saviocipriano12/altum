@@ -38,7 +38,7 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesFilterKey, commercialSalesTabFrom, commercialSalesTabHref, type CommercialSalesTab } from "@/lib/client-commercial-navigation";
-import { isPlatformSubscriptionFinance, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
+import { isPlatformSubscriptionFinance, isProjectedProposalRevenue, isProviderSalesFinance, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
 import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/proposal-create-attempt";
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
@@ -102,9 +102,7 @@ type FinanceItem = SalesFinanceRecord & {
   leadName?: string;
   meioPagamento?: string;
   billingType?: string;
-  orcamentoId?: string | null;
-  asaasChargeId?: string | null;
-  commercialAgentActionId?: string | null;
+  dataPagamento?: unknown;
   invoiceUrl?: string;
   bankSlipUrl?: string;
   updatedAt?: unknown;
@@ -140,6 +138,7 @@ type CommercialChargeAction = {
 type ActiveTab = CommercialSalesTab;
 type DrawerMode = "none" | "proposal" | "charge" | "finance";
 type CommercialReview = { kind: "proposal"; item: BudgetItem } |
+  { kind: "accept_proposal"; item: BudgetItem } |
   { kind: "charge"; item: CommercialChargeAction } |
   { kind: "finance"; item: FinanceItem; status: string };
 
@@ -175,7 +174,8 @@ function nextBusinessDate(days = 3) {
   return localDay(date);
 }
 
-function formatIsoDayPt(value?: string) {
+function formatIsoDayPt(value: unknown) {
+  if (typeof value !== "string") return toCrmDate(value)?.toLocaleDateString("pt-BR") ?? "—";
   if (!value) return "—";
   const parsed = new Date(`${value}T00:00:00`);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString("pt-BR");
@@ -246,10 +246,6 @@ function paymentLink(value?: string) {
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
   } catch { return undefined; }
-}
-
-function providerFinance(item: FinanceItem) {
-  return Boolean(item.asaasChargeId || item.commercialAgentActionId);
 }
 
 function canReconcileCharge(action: CommercialChargeAction) {
@@ -614,24 +610,24 @@ function CommercialWorkspace() {
     }
   }
 
-  async function updateBudgetStatus(budgetId: string, nextStatus: string) {
+  async function updateBudgetStatus(budget: BudgetItem, nextStatus: string) {
     if (!tenant?.tenantId || !canOperate || operation.current) return;
     operation.current = true;
     setError(null); setNotice(null);
-    setBusyId(budgetId);
+    setBusyId(budget.id);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/budgets/${budgetId}`, {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/budgets/${budget.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           status: nextStatus,
-          expectedRevision: budgets.find((item) => item.id === budgetId)?.revision ?? 0,
+          expectedRevision: budget.revision ?? 0,
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
       if (res.status === 409) await load();
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar proposta.");
-      setNotice(`Proposta marcada como ${nextStatus}.`);
+      setNotice(nextStatus === "Aprovado" ? "Aceite registrado." : `Situação da proposta atualizada para ${proposalStatusLabel(nextStatus).toLowerCase()}.`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Falha ao atualizar proposta.");
@@ -667,7 +663,7 @@ function CommercialWorkspace() {
 
   async function updateFinanceStatus(financeId: string, nextStatus: string, expectedStatus: string) {
     const item = finance.find(item => item.id === financeId);
-    if (!tenant?.tenantId || !canOperate || operation.current || !item || providerFinance(item)) return;
+    if (!tenant?.tenantId || !canOperate || operation.current || !item || isProviderSalesFinance(item)) return;
     operation.current = true;
     setError(null); setNotice(null);
     setBusyId(financeId);
@@ -699,7 +695,7 @@ function CommercialWorkspace() {
         setError("Confira a versão aprovada e o valor da proposta antes de preparar a cobrança.");
         return;
       }
-      const alreadyCharged = finance.some(item => item.orcamentoId === budget.id && (providerFinance(item) || item.status === "pago"));
+      const alreadyCharged = finance.some(item => item.orcamentoId === budget.id && (isProviderSalesFinance(item) || item.status === "pago"));
       if (alreadyCharged || failedSources.includes("lançamentos")) {
         setError("Confira os lançamentos da proposta antes de preparar outra cobrança.");
         return;
@@ -877,7 +873,8 @@ function CommercialWorkspace() {
   const recordCustomerHref = selectedLeadId && commercialHref("crm", { tenantId, leadId: selectedLeadId, returnTo: saleReturn });
   const detailTitle = selectedBudget?.titulo || selectedFinance?.descricao || "Detalhe da venda";
   const detailSubtitle = selectedBudget?.leadName || selectedFinance?.leadName || undefined;
-  const selectedProviderFinance = Boolean(selectedFinance && providerFinance(selectedFinance));
+  const selectedProviderFinance = Boolean(selectedFinance && isProviderSalesFinance(selectedFinance));
+  const selectedRevenueProjection = Boolean(selectedFinance && isProjectedProposalRevenue(selectedFinance));
   const linkedFinance = selectedBudget ? finance.filter(item => item.orcamentoId === selectedBudget.id && item.leadId === selectedBudget.leadId) : [];
   const linkedProposal = selectedFinance?.orcamentoId && selectedFinance.leadId
     ? budgets.find(item => item.id === selectedFinance.orcamentoId && item.leadId === selectedFinance.leadId) : null;
@@ -894,7 +891,7 @@ function CommercialWorkspace() {
     (!leadFromQuery || leadFromQuery === action.leadId) && ["pending_approval", "approved", "executing", "execution_failed"].includes(action.status || ""));
   const displayedChargeActions = activeTab === "finance" ? availableChargeActions : [];
   const hasLinkedChargeAction = Boolean(selectedBudget && availableChargeActions.some(action => action.payload?.budgetId === selectedBudget.id));
-  const hasIssuedCharge = linkedFinance.some(item => providerFinance(item) || item.status === "pago");
+  const hasIssuedCharge = linkedFinance.some(item => isProviderSalesFinance(item) || item.status === "pago");
   const invoiceUrl = paymentLink(selectedFinance?.invoiceUrl);
   const bankSlipUrl = paymentLink(selectedFinance?.bankSlipUrl);
   const selectedPix = chargePreview?.financeId === selectedFinance?.id ? chargePreview?.pix?.payload : undefined;
@@ -902,21 +899,29 @@ function CommercialWorkspace() {
     : FINANCE_FILTERS.find(option => option.value === activeStatus)?.label;
   const rows = activeTab === "proposals" ? filteredBudgets.map(item => ({
     id: item.id, name: item.titulo || "Proposta", caption: item.leadName, value: item.valorTotal,
-    date: item.validade, state: proposalStatusLabel(proposalStatus(item)), tone: proposalBadgeTone(item), next: proposalNextStep(item),
+    date: item.validade, dateLabel: "Válida até", state: proposalStatusLabel(proposalStatus(item)), tone: proposalBadgeTone(item), next: proposalNextStep(item),
   })) : filteredFinance.map(item => ({
     id: item.id, name: item.descricao || "Lançamento", caption: item.leadName || item.categoria, value: item.valor,
-    date: item.vencimento, state: financeStatusLabel(item), tone: financeTone(item.status),
+    date: isProjectedProposalRevenue(item) ? undefined : item.vencimento, dateLabel: "Vence em", state: financeStatusLabel(item), tone: financeTone(item.status),
     next: paymentLink(item.invoiceUrl) && item.status === "pendente" ? "Ver link de pagamento" : "Ver lançamento",
   }));
-  const reviewItemName = review?.kind === "proposal" ? review.item.titulo : review?.kind === "charge" ? review.item.title : review?.item.descricao;
-  const reviewAmount = review?.kind === "proposal" ? review.item.valorTotal : review?.kind === "charge" ? review.item.amount : review?.item.valor;
+  const reviewItemName = review?.kind === "proposal" || review?.kind === "accept_proposal" ? review.item.titulo : review?.kind === "charge" ? review.item.title : review?.item.descricao;
+  const reviewAmount = review?.kind === "proposal" || review?.kind === "accept_proposal" ? review.item.valorTotal : review?.kind === "charge" ? review.item.amount : review?.item.valor;
   const reviewTitle = review?.kind === "proposal" ? "Aprovar e enviar proposta"
-    : review?.kind === "charge" ? "Emitir link de pagamento" : review?.status === "cancelado" ? "Cancelar lançamento manual" : "Atualizar lançamento manual";
+    : review?.kind === "accept_proposal" ? "Registrar aceite da proposta"
+    : review?.kind === "charge" ? "Emitir link de pagamento"
+    : review?.status === "pago" ? "Registrar pagamento recebido"
+    : review?.status === "cancelado" ? "Cancelar lançamento manual" : "Atualizar lançamento manual";
+  const reviewConfirmLabel = review?.kind === "proposal" ? "Confirmar envio"
+    : review?.kind === "accept_proposal" ? "Confirmar aceite"
+    : review?.kind === "charge" ? "Confirmar emissão"
+    : review?.status === "pago" ? "Confirmar recebimento" : "Confirmar alteração";
 
   function confirmReview() {
     if (!review || operation.current) return;
     reviewDialog.current?.close();
     if (review.kind === "proposal") void approveAndDeliverBudget(review.item);
+    if (review.kind === "accept_proposal") void updateBudgetStatus(review.item, "Aprovado");
     if (review.kind === "charge") void executeApprovedCharge(review.item);
     if (review.kind === "finance") void updateFinanceStatus(review.item.id, review.status, review.item.status?.trim() || "");
   }
@@ -960,7 +965,11 @@ function CommercialWorkspace() {
           </div>
           {canOperate && selectedBudget.source !== "commercial_os" && !supersededProposal(selectedBudget) ? (
             <label className={styles.muted}>Situação da proposta
-              <CrmSelect value={selectedBudget.status || "Rascunho"} onChange={event => void updateBudgetStatus(selectedBudget.id, event.target.value)}
+              <CrmSelect value={selectedBudget.status || "Rascunho"} onChange={event => {
+                const status = event.target.value;
+                if (status === "Aprovado") setReview({ kind: "accept_proposal", item: selectedBudget });
+                else void updateBudgetStatus(selectedBudget, status);
+              }}
                 disabled={Boolean(busyId) || loading} className="mt-1 block max-w-full">
                 {BUDGET_STATUSES.map(status => <option key={status} value={status}>{proposalStatusLabel(status)}</option>)}
               </CrmSelect>
@@ -986,13 +995,13 @@ function CommercialWorkspace() {
             <p className={styles.docText}>{selectedBudget.resumo}</p>
           </section> : null}
           <section className={styles.detailGroup}>
-            <h3>Cobranças vinculadas</h3>
+            <h3>Recebimentos vinculados</h3>
             {linkedFinance.length ? <ul>{linkedFinance.map(item => <li key={item.id}>
               <CrmButton type="button" onClick={() => selectRecord("finance", item.id)}>
-                {financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
+                {isProjectedProposalRevenue(item) && item.status === "pendente" ? "A receber" : financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
               </CrmButton>
-            </li>)}</ul> : <p className={styles.muted}>{failedSources.includes("lançamentos") ? "Cobranças indisponíveis nesta consulta."
-              : loading ? "Conferindo cobranças…" : "Nenhuma cobrança vinculada nesta lista."}</p>}
+            </li>)}</ul> : <p className={styles.muted}>{failedSources.includes("lançamentos") ? "Recebimentos indisponíveis nesta consulta."
+              : loading ? "Conferindo recebimentos…" : "Nenhum recebimento vinculado nesta lista."}</p>}
           </section>
         </>
       ) : selectedFinance ? (
@@ -1001,10 +1010,16 @@ function CommercialWorkspace() {
             <strong>{formatCrmMoney(selectedFinance.valor)}</strong><CrmBadge tone={financeTone(selectedFinance.status)}>{financeStatusLabel(selectedFinance)}</CrmBadge>
           </div>
           <dl>
-            <div><dt>Vencimento</dt><dd>{formatIsoDayPt(selectedFinance.vencimento)}</dd></div>
-            <div><dt>Forma de pagamento</dt><dd>{formatBillingLabel(selectedFinance.billingType || selectedFinance.meioPagamento)}</dd></div>
-            <div><dt>Origem</dt><dd>{selectedProviderFinance ? "Asaas" : "Lançamento manual"}</dd></div>
+            {!selectedRevenueProjection ? <div><dt>Vencimento</dt><dd>{formatIsoDayPt(selectedFinance.vencimento)}</dd></div> : null}
+            {selectedFinance.dataPagamento && selectedFinance.status === "pago" ? <div><dt>Data do recebimento</dt><dd>{formatIsoDayPt(selectedFinance.dataPagamento)}</dd></div> : null}
+            {!selectedRevenueProjection || selectedFinance.meioPagamento ? <div><dt>Forma de pagamento</dt><dd>{formatBillingLabel(selectedFinance.billingType || selectedFinance.meioPagamento)}</dd></div> : null}
+            <div><dt>Origem</dt><dd>{selectedProviderFinance ? "Asaas" : selectedRevenueProjection ? "Aceite da proposta" : "Lançamento manual"}</dd></div>
           </dl>
+          {selectedRevenueProjection && selectedFinance.status === "pendente" ? (
+            <p className={styles.muted}>O aceite criou um valor a receber.
+              {canOperate && linkedProposal && canChargeProposal(linkedProposal) ? " Você pode preparar um link de pagamento na proposta vinculada." : ""}
+            </p>
+          ) : null}
           {linkedProposal ? <div className={styles.recordActions}>
             <CrmButton type="button" onClick={() => selectRecord("proposals", linkedProposal.id)}>Ver proposta vinculada</CrmButton>
           </div> : null}
@@ -1020,7 +1035,7 @@ function CommercialWorkspace() {
             </section>
           ) : null}
           {selectedProviderFinance ? <p className={styles.muted}>A situação acompanha a confirmação do Asaas.</p> : canOperate ? (
-            <label className={styles.muted}>Situação do lançamento manual
+            <label className={styles.muted}>Situação do recebimento
               <CrmSelect value={selectedFinance.status || "pendente"} disabled={Boolean(busyId) || loading}
                 onChange={event => setReview({ kind: "finance", item: selectedFinance, status: event.target.value })} className="mt-1 block max-w-full">
                 {FINANCE_STATUSES.map(status => <option key={status.value} value={status.value}>{status.label}</option>)}
@@ -1137,7 +1152,7 @@ function CommercialWorkspace() {
               <span className={styles.recordName}><strong>{row.name}</strong>{row.caption ? <small>{row.caption}</small> : null}</span>
               <span className={styles.recordState}><CrmBadge tone={row.tone}>{row.state}</CrmBadge></span>
               <span className={styles.recordValue}>{formatCrmMoney(row.value)}</span>
-              <span className={styles.recordDate}>{row.date && <span className={styles.datePrefix}>{activeTab === "finance" ? "Vence em " : "Válida até "}</span>}{formatIsoDayPt(row.date)}</span>
+              <span className={styles.recordDate}>{row.date && <span className={styles.datePrefix}>{row.dateLabel} </span>}{formatIsoDayPt(row.date)}</span>
               <span className={styles.recordNext}>{row.next}</span>
               <ChevronRight className={styles.chevron} size={16} aria-hidden="true" />
             </button>)}
@@ -1177,12 +1192,16 @@ function CommercialWorkspace() {
           {review.kind === "proposal" ? <>
             <p className={`${styles.muted} mt-2`}>{review.item.leadName || "Cliente vinculado"} · Validade {formatIsoDayPt(review.item.validade)}</p>
             {review.item.resumo ? <p className={`${styles.docText} mt-2`}>{review.item.resumo}</p> : null}
-          </> : review.kind === "charge" ? (
+          </> : review.kind === "accept_proposal" ? (
+            <p className={`${styles.muted} mt-2`}>Confirme se {review.item.leadName || "o cliente"} aceitou a proposta. O aceite vincula um valor a receber à venda. O link de pagamento é preparado em uma etapa separada.</p>
+          ) : review.kind === "charge" ? (
             <p className={`${styles.muted} mt-2`}>{leads.find(lead => lead.id === review.item.leadId)?.nome || "Cliente vinculado"} · {formatBillingLabel(review.item.payload?.billingType)} · Vencimento {formatIsoDayPt(review.item.payload?.dueDate || undefined)}</p>
+          ) : review.status === "pago" ? (
+            <p className={`${styles.muted} mt-2`}>Confirme se o cliente já pagou. A Cyprian vai registrar o valor como recebido.</p>
           ) : <p className={`${styles.muted} mt-2`}>{financeStatusLabel(review.item)} → {financeStatusLabel({ ...review.item, status: review.status })}</p>}
           <div className={styles.recordActions}>
             <CrmButton type="button" autoFocus onClick={() => reviewDialog.current?.close()}>Voltar</CrmButton>
-            <CrmButton type="button" tone="primary" onClick={confirmReview}>{review.kind === "proposal" ? "Confirmar envio" : review.kind === "charge" ? "Confirmar emissão" : "Confirmar alteração"}</CrmButton>
+            <CrmButton type="button" tone="primary" onClick={confirmReview}>{reviewConfirmLabel}</CrmButton>
           </div>
         </> : null}
       </dialog>
