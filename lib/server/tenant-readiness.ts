@@ -789,7 +789,7 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
           : configuredMessagingChannels > 0
             ? "Confira a conexão do canal para poder receber e responder mensagens."
             : activeForms > 0
-              ? "A captação do site está ativa. Falta conectar um canal externo de atendimento."
+              ? "A captação do site está ativa."
               : "Conecte WhatsApp, Instagram ou Messenger para receber e responder mensagens.",
       target: "Minimo de 1 canal com roteamento pronto.",
     }),

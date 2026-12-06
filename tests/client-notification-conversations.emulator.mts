@@ -41,7 +41,8 @@ test("conversation alerts open an exact authorized chat or the queue for several
     batch.set(tenant, { name: "Equipe fictícia", status: "active", billingStatus: "active" });
     batch.set(member, { tenantId, userId, role: "client_agent", status: "active" });
     batch.set(user, { tenantId, role: "client_agent", status: "active" });
-    batch.set(channel, { tenantId, type: "whatsapp", channelScope: "personal", ownerUserId: "teammate", status: "active" });
+    batch.set(channel, { tenantId, type: "whatsapp", channelScope: "personal", ownerUserId: "teammate", status: "active",
+      connectionStatus: "webhook_pending", outboundReady: true });
     batch.set(adChannel, { tenantId, type: "meta_ads", status: "active", connectionStatus: "ready" });
     batch.set(chats.doc(firstId), waiting);
     batch.set(chats.doc(staleId), { ...waiting, channel: "whatsapp", channelId: movedChannel, channelOwnerUserId: userId });
@@ -98,6 +99,13 @@ test("conversation alerts open an exact authorized chat or the queue for several
     const { summary, blockers } = await readiness.json();
     assert.equal(summary.operationalChannels, 0);
     assert.ok(blockers.some((item: { id: string }) => item.id === "channel_connected"));
+
+    await channel.update({ connectionStatus: "ready", inboundReady: true });
+    const available = await readinessSnapshot(request("readiness"), context());
+    assert.equal(available.status, 200);
+    const ready = await available.json();
+    assert.equal(ready.summary.operationalChannels, 1);
+    assert.ok(ready.blockers.every((item: { id: string }) => item.id !== "channel_connected"));
     await chats.doc(secondId).update({ status: "resolved" });
     await chats.doc(firstId).update({ status: "resolved" });
     assert.deepEqual(await read(), []);
