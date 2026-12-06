@@ -66,7 +66,6 @@ type LeadItem = {
 };
 
 type AppointmentItem = EditableAppointment & {
-  ownerUserId?: string | null;
   leadCompany?: string | null;
   type?: string;
   location?: string | null;

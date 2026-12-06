@@ -521,16 +521,13 @@ export async function GET(
     const canReadLeadProposals = Boolean(commercialLead && commercialLead.tenantId === tenantId &&
       hasTenantCapability(membership, "manage_commercial") && canAccessAssignedCommercialRecord(membership, user.uid, commercialLead));
     const commercialOwnerId = commercialLead?.tenantId === tenantId ? resolveCommercialAssigneeId(commercialLead) : "";
-    const [names, commercialRecords] = await Promise.all([
+    const [names, leadTasks, leadNotes, leadBudgets, leadFinance] = await Promise.all([
       loadCurrentTenantMemberNames(tenantId, [resolveCommercialAssigneeId(chat), commercialOwnerId]),
-      lead ? Promise.all([
-          listLeadTasks(tenantId, lead.id),
-          listLeadNotes(tenantId, lead.id),
-          canReadLeadProposals ? listLeadBudgets(tenantId, lead.id) : [],
-          listLeadFinance(tenantId, lead.id),
-        ]) : [[], [], [], []] as const,
+      lead ? listLeadTasks(tenantId, lead.id) : [],
+      lead ? listLeadNotes(tenantId, lead.id) : [],
+      lead && canReadLeadProposals ? listLeadBudgets(tenantId, lead.id) : [],
+      lead ? listLeadFinance(tenantId, lead.id) : [],
     ]);
-    const [leadTasks, leadNotes, leadBudgets, leadFinance] = commercialRecords;
     const commercialSummary = buildCommercialSummary(leadBudgets, leadFinance);
     const salesJourney = lead
       ? deriveSalesJourney({ lead, chats: [chat], settings: settings as Record<string, unknown> })
