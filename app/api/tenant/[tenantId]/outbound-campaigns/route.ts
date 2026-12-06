@@ -105,15 +105,20 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       }))
       .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 
+    const now = Date.now();
     const runs = runsSnap.docs
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
         const summary = data.summary && typeof data.summary === "object" ? (data.summary as Record<string, unknown>) : {};
+        const status = String(data.status || "");
+        const scheduledAt = toIso(data.scheduledAt);
         return {
           id: doc.id,
           campaignId: String(data.campaignId || ""),
           campaignName: String(data.campaignName || "Campanha outbound"),
           channel: "whatsapp",
+          status: status === "scheduled" && scheduledAt && Date.parse(scheduledAt) <= now ? "queued" : status,
+          scheduledAt,
           summary: {
             sent: Number(summary.sent || 0),
             skipped: Number(summary.skipped || 0),

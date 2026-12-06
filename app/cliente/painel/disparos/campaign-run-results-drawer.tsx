@@ -12,6 +12,7 @@ const statusLabels = {
   scheduled: { label: "Agendado", tone: "neutral", group: "pending" },
   queued: { label: "Na fila", tone: "neutral", group: "pending" },
   paused: { label: "Pausado", tone: "warning", group: "pending" },
+  cancelled: { label: "Cancelado", tone: "neutral", group: "cancelled" },
   pending_confirmation: { label: "Aguardando confirmação", tone: "warning", group: "pending" },
   sent: { label: "Enviado", tone: "success", group: "sent" },
   delivered: { label: "Entregue", tone: "success", group: "sent" },
@@ -31,7 +32,7 @@ function searchable(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").trim().toLocaleLowerCase("pt-BR");
 }
 
-export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaignName, date, onClose, onOpenRecovery }: {
+export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaignName, date, onClose, onOpenRecovery, onCancelled }: {
   tenantId: string;
   campaignId: string;
   runId: string;
@@ -39,6 +40,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
   date?: string;
   onClose: () => void;
   onOpenRecovery?: (draft: Record<string, unknown>) => void;
+  onCancelled: () => void;
 }) {
   const labelId = useId();
   const [request, setRequest] = useState(0);
@@ -48,11 +50,19 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [visible, setVisible] = useState(PAGE_SIZE);
-  const [preparing, setPreparing] = useState(false);
-  const preparation = useRef<AbortController | null>(null);
+  const [mutation, setMutation] = useState<"recovery" | "cancel" | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const actionRequest = useRef<AbortController | null>(null);
+  const pendingCancellation = useRef(false);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const keepButton = useRef<HTMLButtonElement>(null);
   const url = `/api/tenant/${encodeURIComponent(tenantId)}/outbound-campaigns/${encodeURIComponent(campaignId)}/runs/${encodeURIComponent(runId)}`;
 
-  useEffect(() => () => preparation.current?.abort(), []);
+  useEffect(() => () => actionRequest.current?.abort(), []);
+
+  useEffect(() => {
+    if (confirmCancel) keepButton.current?.focus();
+  }, [confirmCancel]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -72,6 +82,10 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
         }
         setResult(payload);
         setError(null);
+        if (payload.cancelled && pendingCancellation.current) {
+          pendingCancellation.current = false;
+          onCancelled();
+        }
       } catch (failure) {
         if (!controller.signal.aborted) setError(failure instanceof Error && failure.name === "Error"
           ? failure.message : "Não foi possível consultar o resultado. Tente novamente.");
@@ -81,7 +95,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     }
     void load();
     return () => controller.abort();
-  }, [tenantId, campaignId, runId, request, url]);
+  }, [tenantId, campaignId, runId, request, url, onCancelled]);
 
   function refresh() {
     setLoading(true);
@@ -90,10 +104,10 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
   }
 
   async function prepareRecovery() {
-    if (preparation.current || !onOpenRecovery) return;
+    if (actionRequest.current || !onOpenRecovery) return;
     const controller = new AbortController();
-    preparation.current = controller;
-    setPreparing(true);
+    actionRequest.current = controller;
+    setMutation("recovery");
     setError(null);
     try {
       const response = await authedFetch(url, { method: "POST", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) });
@@ -117,8 +131,50 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
       if (!controller.signal.aborted) setError(failure instanceof Error && failure.name === "Error"
         ? failure.message : "A recuperação ficou sem confirmação. Tente abrir o rascunho novamente.");
     } finally {
-      preparation.current = null;
-      if (!controller.signal.aborted) setPreparing(false);
+      actionRequest.current = null;
+      if (!controller.signal.aborted) setMutation(null);
+    }
+  }
+
+  async function cancelDispatch() {
+    if (actionRequest.current || loading || !result?.cancelScheduledAt) return;
+    const controller = new AbortController();
+    actionRequest.current = controller;
+    pendingCancellation.current = true;
+    setMutation("cancel");
+    setError(null);
+    try {
+      const response = await authedFetch(url, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cancel_scheduled" }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
+      });
+      const payload = await response.json().catch(() => null) as {
+        tenantId?: string; campaignId?: string; runId?: string; status?: string; error?: string;
+      } | null;
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        if ([401, 403, 404].includes(response.status)) setResult(null);
+        throw new Error(payload?.error || "Não foi possível confirmar o cancelamento. Atualize o resultado.");
+      }
+      if (payload?.status !== "cancelled" || payload.tenantId !== tenantId || payload.campaignId !== campaignId || payload.runId !== runId) {
+        throw new Error("A confirmação ficou incompleta. Atualize o resultado para conferir o agendamento.");
+      }
+      pendingCancellation.current = false;
+      refresh();
+      onCancelled();
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setResult(current => current ? { ...current, cancelScheduledAt: null } : null);
+        setError(failure instanceof Error && failure.name === "Error"
+          ? failure.message : "A confirmação demorou. Atualize o resultado para conferir o agendamento.");
+      }
+    } finally {
+      actionRequest.current = null;
+      if (!controller.signal.aborted) {
+        setConfirmCancel(false);
+        setMutation(null);
+      }
     }
   }
 
@@ -130,7 +186,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={campaignName} showAvatar={false}>
       <div className="flex flex-wrap items-center justify-end gap-3">
         {date ? <p className="mr-auto text-sm text-[var(--cliente-card-text-soft)]">Disparo de {date}</p> : null}
-        <ClientActionButton tone="secondary" onClick={refresh} disabled={loading || preparing}>
+        <ClientActionButton tone="secondary" onClick={refresh} disabled={loading || Boolean(mutation)}>
           <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loading ? "motion-safe:animate-spin" : ""}`} /> Atualizar
         </ClientActionButton>
       </div>
@@ -138,6 +194,32 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
       {error ? <p role="alert" className="mt-3 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">{error}</p> : null}
       {result ? (
         <div className="mt-5 space-y-4">
+          {result.cancelled ? <p role="status" className="rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm">Agendamento cancelado.</p> : null}
+          {result.cancelScheduledAt ? (
+            <section aria-labelledby={`${labelId}-schedule`} className="space-y-2 rounded-xl border border-[var(--cliente-border)] px-3 py-3">
+              <h3 id={`${labelId}-schedule`} className="text-sm font-semibold">
+                Envio agendado para {new Date(result.cancelScheduledAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}
+              </h3>
+              {confirmCancel ? (
+                <>
+                  <p className="text-sm text-[var(--cliente-card-text-soft)]">Se o cancelamento for confirmado, ninguém deste disparo receberá a mensagem. A campanha volta a ser um rascunho.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <ClientActionButton ref={keepButton} type="button" tone="secondary" disabled={Boolean(mutation)} onClick={() => {
+                      setConfirmCancel(false);
+                      requestAnimationFrame(() => cancelButton.current?.focus());
+                    }}>Manter agendamento</ClientActionButton>
+                    <ClientActionButton type="button" tone="danger" disabled={loading || Boolean(mutation)} onClick={() => void cancelDispatch()}>
+                      {mutation === "cancel" ? "Cancelando…" : "Confirmar cancelamento"}
+                    </ClientActionButton>
+                  </div>
+                </>
+              ) : (
+                <ClientActionButton ref={cancelButton} type="button" tone="secondary" disabled={loading || Boolean(mutation)} onClick={() => setConfirmCancel(true)}>
+                  Cancelar agendamento
+                </ClientActionButton>
+              )}
+            </section>
+          ) : null}
           {!result.audienceKnown ? <p className="text-sm text-[var(--cliente-card-text-soft)]">Este disparo tem somente os registros individuais disponíveis no histórico.</p> : null}
           {result.preflightExcluded ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
             {result.preflightExcluded} {result.preflightExcluded === 1 ? "contato ficou fora da fila na revisão do público." : "contatos ficaram fora da fila na revisão do público."}
@@ -148,8 +230,8 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
               <p className="text-sm text-[var(--cliente-card-text-soft)]">
                 {result.recovery.eligibleCount} {result.recovery.eligibleCount === 1 ? "falha confirmada" : "falhas confirmadas"}
               </p>
-              {onOpenRecovery ? <ClientActionButton tone="secondary" onClick={() => void prepareRecovery()} disabled={preparing || loading}>
-                {preparing ? "Preparando rascunho…" : "Preparar recuperação"}
+              {onOpenRecovery ? <ClientActionButton tone="secondary" onClick={() => void prepareRecovery()} disabled={Boolean(mutation) || loading}>
+                {mutation === "recovery" ? "Preparando rascunho…" : "Preparar recuperação"}
               </ClientActionButton> : <p className="text-sm text-[var(--cliente-card-text-soft)]">Salve a edição atual para abrir outro rascunho.</p>}
             </div>
           ) : null}
@@ -169,6 +251,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
                   <option value="all">Todas as situações</option>
                   <option value="sent">Enviados, entregues e lidos</option>
                   <option value="pending">Em andamento</option>
+                  {result.cancelled ? <option value="cancelled">Cancelados</option> : null}
                   <option value="skipped">Ignorados</option>
                   <option value="failed">Falhas</option>
                   <option value="unavailable">Sem detalhe</option>

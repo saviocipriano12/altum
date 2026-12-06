@@ -357,7 +357,7 @@ export function ClientActionButton({
   variant,
   className = "",
   ...props
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+}: React.ComponentPropsWithRef<"button"> & {
   tone?: ActionButtonTone;
   variant?: ActionButtonTone;
 }) {

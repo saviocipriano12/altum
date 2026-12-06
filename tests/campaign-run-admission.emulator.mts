@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
-const { admitCampaignRun, CampaignRecoveryError, CampaignReviewChangedError } = await import("../lib/server/campaign-run-admission.ts");
+const { admitCampaignRun, CampaignRecoveryError, CampaignReviewChangedError, CampaignRunCancellationError, cancelScheduledCampaignRun } = await import("../lib/server/campaign-run-admission.ts");
 const { normalizeOutboundCampaign, enqueueOutboundCampaign, previewOutboundCampaign, prepareCampaignRecovery, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
 const { campaignDeliveryId } = await import("../lib/server/campaign-recipient-contract.ts");
 const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
@@ -49,6 +49,48 @@ test("different concurrent request keys cannot reserve two active campaign runs"
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   const runs = await adminDb.collection("outbound_campaign_runs").where("tenantId", "==", tenantId).where("campaignId", "==", input.campaignId).get();
   assert.equal(runs.size, 1);
+});
+
+test("cancelling a future campaign preserves its history, blocks the old attempt and returns the campaign to draft", async () => {
+  const { input, ref } = await fixture("cancel-future");
+  const { runId } = await admitCampaignRun(input);
+  const scope = { ...input, runId };
+  assert.ok((await getCampaignRunResults(scope))?.cancelScheduledAt);
+  const outcomes = await Promise.all([cancelScheduledCampaignRun(scope), cancelScheduledCampaignRun(scope)]);
+  assert.deepEqual(outcomes.map(result => result.status), ["cancelled", "cancelled"]);
+  const campaign = (await ref.get()).data()!;
+  assert.equal(campaign.activeRunId, null);
+  assert.equal(campaign.scheduledAt, null);
+  assert.equal(campaign.status, "draft");
+  assert.equal(campaign.executionStatus, "idle");
+  const result = await getCampaignRunResults(scope);
+  assert.ok(result?.cancelled);
+  assert.equal(result.cancelScheduledAt, null);
+  assert.ok(result.recipients.every(recipient => recipient.status === "cancelled"));
+  assert.equal(result.recovery, null);
+  await assert.rejects(admitCampaignRun(input), CampaignRunCancellationError);
+  const jobs = await jobsFor(runId);
+  assert.ok(jobs.docs.every(job => job.get("status") === "cancelled"));
+  // A writer using a stale pause snapshot cannot put a cancelled run back in service.
+  const stale = jobs.docs[0];
+  await stale.ref.update({ status: "ready", dueAt: new Date(Date.now() - 60_000) });
+  await processOutboundCampaignJobs({ tenantId, runId, limit: 5 });
+  const after = await stale.ref.get();
+  assert.equal(after.get("status"), "cancelled");
+  assert.equal(after.get("attempts"), 0);
+});
+
+test("cancellation refuses an attempted batch and a mismatched campaign scope", async () => {
+  const { input, ref } = await fixture("cancel-started");
+  const { runId } = await admitCampaignRun(input);
+  const job = (await jobsFor(runId)).docs[0];
+  await job.ref.update({ attempts: 1 });
+  await assert.rejects(cancelScheduledCampaignRun({ ...input, runId, campaignId: "other" }),
+    error => error instanceof CampaignRunCancellationError && error.status === 404);
+  await assert.rejects(cancelScheduledCampaignRun({ ...input, runId }),
+    error => error instanceof CampaignRunCancellationError && error.status === 409);
+  assert.equal((await ref.get()).get("activeRunId"), runId);
+  assert.equal((await job.ref.get()).get("status"), "ready");
 });
 
 test("replay retains accepted audience, timing and content even after campaign edits", async () => {
@@ -115,12 +157,14 @@ test("foreign campaign cannot be reserved and malformed keys never call the plan
   await assert.rejects(admitCampaignRun({ ...input, clientRequestId: "bad/key", plan: async () => { assert.fail("invalid key reached planner"); } }), /invalido/);
 });
 
-test("500 rate-one batches can be admitted without exceeding a Firestore batch limit", async () => {
+test("500 rate-one batches can be admitted and cancelled without exceeding a Firestore batch limit", async () => {
   const { input } = await fixture("maximum", 500); const result = await admitCampaignRun(input);
   assert.equal(result.jobs, 500); assert.equal((await jobsFor(result.runId)).size, 500);
   const report = await getCampaignRunResults({ ...input, runId: result.runId });
   assert.equal(report?.recipients.length, 500);
   assert.ok(report?.recipients.every(recipient => recipient.status === "scheduled"));
+  assert.equal((await cancelScheduledCampaignRun({ ...input, runId: result.runId })).status, "cancelled");
+  assert.ok((await jobsFor(result.runId)).docs.every(job => job.get("status") === "cancelled"));
 });
 
 test("public enqueue uses the durable planner and a retry never needs a second audience scan", async () => {
@@ -281,6 +325,12 @@ test("recovery creates one draft and one execution limited to confirmed failures
   const winningRequest = contenders[0].status === "fulfilled" ? request : { ...request, clientRequestId: "confirm-recovery-2" };
   assert.equal((await enqueueOutboundCampaign(winningRequest)).runId, accepted.runId);
   assert.equal((await getCampaignRunResults(scope))?.recovery?.started, true);
+  assert.equal((await cancelScheduledCampaignRun({ ...send, runId: accepted.runId })).status, "cancelled");
+  assert.equal((await getCampaignRunResults(scope))?.recovery?.started, false);
+  assert.equal((await prepareCampaignRecovery({ ...scope, actor: input.actor })).id, draft.id);
+  const reviewedAgain = await previewOutboundCampaign(send);
+  const replacement = await enqueueOutboundCampaign({ ...send, clientRequestId: "confirm-recovery-again", reviewToken: reviewedAgain.reviewToken });
+  assert.notEqual(replacement.runId, accepted.runId);
   await adminDb.collection("outbound_campaigns").doc(draft.id).delete();
   await assert.rejects(prepareCampaignRecovery({ ...scope, actor: input.actor }), CampaignRecoveryError);
 });

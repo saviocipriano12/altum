@@ -844,7 +844,8 @@ export async function dispatchOutboundCampaign(input: {
   const { campaignRef } = await loadCampaignContext(input);
   const runRef = adminDb.collection("outbound_campaign_runs").doc(input.runId), run = await runRef.get();
   const plan = run.data()?.admissionPlan as CampaignRunPlan | undefined;
-  if (run.data()?.tenantId !== input.tenantId || run.data()?.campaignId !== input.campaignId || run.data()?.admissionProtocol !== 1 || !plan ||
+  if (run.data()?.tenantId !== input.tenantId || run.data()?.campaignId !== input.campaignId || run.data()?.status === "cancelled" ||
+    run.data()?.admissionProtocol !== 1 || !plan ||
     run.data()?.admissionPlanHash !== createChatOutboundFingerprint([plan])) throw new Error("Execucao de campanha antiga ou sem manifesto exige revisao antes de enviar.");
   const campaign = plan.campaign;
   if (campaign.deliveryMode === "template" && !campaign.templateName.trim()) {
@@ -1142,7 +1143,8 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
         tx.get(adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).limit(1000))]);
       if (run.data()?.tenantId !== tenantId || run.data()?.campaignId !== campaignId || campaign.data()?.tenantId !== tenantId ||
         jobs.docs.some(job => job.data().tenantId !== tenantId || job.data().campaignId !== campaignId)) throw new Error("Finalizacao de campanha fora do tenant.");
-      if (jobs.docs.some(job => ["staging", "ready", "processing", "paused", "delivery_pending"].includes(String(job.data().status))) ||
+      if (run.data()?.status === "cancelled" ||
+        jobs.docs.some(job => ["staging", "ready", "processing", "paused", "delivery_pending"].includes(String(job.data().status))) ||
         (run.data()?.admissionProtocol === 1 && jobs.size !== run.data()?.totalJobs)) return;
       const summary = (run.data()?.summary || {}) as Record<string, unknown>;
       const finalStatus = Number(summary.failed || 0) > 0 && Number(summary.sent || 0) === 0 ? "failed" : "completed";
@@ -1156,6 +1158,15 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
     const claimed = await adminDb.runTransaction(async (transaction) => {
       const fresh = await transaction.get(jobDoc.ref);
       if (!fresh.exists || String(fresh.data()?.status || "") !== "ready") return null;
+      const job = fresh.data()!;
+      const candidateRunId = clean(job.runId, 180);
+      if (candidateRunId && candidateRunId === job.runId && !candidateRunId.includes("/")) {
+        const run = await transaction.get(adminDb.collection("outbound_campaign_runs").doc(candidateRunId));
+        if (run.get("tenantId") === job.tenantId && run.get("campaignId") === job.campaignId && run.get("status") === "cancelled") {
+          transaction.update(jobDoc.ref, { status: "cancelled", updatedAt: FieldValue.serverTimestamp() });
+          return null;
+        }
+      }
       transaction.set(
         jobDoc.ref,
         {
@@ -1192,7 +1203,7 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
       continue;
     }
     if (!runSnap.exists || runSnap.data()?.tenantId !== tenantId || runSnap.data()?.campaignId !== campaignId || campaignData?.activeRunId !== runId ||
-      ["completed", "failed"].includes(String(runSnap.data()?.status))) {
+      ["completed", "failed", "cancelled"].includes(String(runSnap.data()?.status))) {
       await jobDoc.ref.update({ status: "failed", error: "campaign_run_scope_or_activity_changed", updatedAt: FieldValue.serverTimestamp() });
       results.push({ jobId: jobDoc.id, status: "failed", error: "campaign_run_scope_or_activity_changed" }); continue;
     }

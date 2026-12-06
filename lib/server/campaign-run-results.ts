@@ -1,6 +1,6 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { confirmedCampaignFailureNumber, type CampaignRecipientException, type CampaignRunResults } from "@/lib/campaign-run-results";
-import { readCampaignRunPlan } from "./campaign-run-admission";
+import { isFutureCampaignRun, readCampaignRunPlan } from "./campaign-run-admission";
 import { campaignDeliveryId } from "./campaign-recipient-contract";
 import { readTimestampMs } from "./whatsapp-compliance";
 
@@ -35,7 +35,8 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
   const plan = readCampaignRunPlan(run);
   const leadIds = plan?.jobs.flatMap(job => job.leadIds) || [];
   const batchRefs = plan?.jobs.map((_, index) => adminDb.collection("outbound_campaign_jobs").doc(`${runId}_${index}`)) || [];
-  const activeRun = !["completed", "failed"].includes(run.status);
+  const cancelled = run.status === "cancelled";
+  const activeRun = !cancelled && !["completed", "failed"].includes(run.status);
   const deliveries = adminDb.collection("outbound_campaign_deliveries");
   const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "leadName", "status", "deliveryStatus", "metaMessageId", "sentAt", "phone"];
 
@@ -87,18 +88,21 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
       const exception = exceptions.get(id);
       if (exception) return row(id, receipt, { status: exception.status, reason: exception.reason });
       const status = pending.has(id) ? "pending_confirmation"
-        : batch?.status === "paused" && activeRun ? "paused"
+        : cancelled ? "cancelled" : batch?.status === "paused" && activeRun ? "paused"
           : waiting && activeRun ? (dueAt > now ? "scheduled" : "queued")
             : "unavailable";
       return row(id, receipt, { status, reason: null });
     });
   }) : Array.from(receiptByLead, ([id, receipt]) => row(id, receipt, receiptOutcome(receipt) || { status: "unavailable", reason: null }));
 
-  const recovery = plan && !plan.campaign.recovery && !activeRun
+  const recovery = plan && !plan.campaign.recovery && !activeRun && !cancelled
     ? {
         eligibleCount: leadIds.filter(leadId => confirmedCampaignFailureNumber(receiptByLead.get(leadId), { ...input, leadId })).length,
         started: Boolean(run.recoveryRunId),
       }
     : null;
-  return { tenantId, runId, campaignId, preflightExcluded: plan?.summary.skipped ?? null, audienceKnown: Boolean(plan), recovery, recipients };
+  return {
+    tenantId, runId, campaignId, preflightExcluded: plan?.summary.skipped ?? null, audienceKnown: Boolean(plan),
+    cancelled, cancelScheduledAt: plan && isFutureCampaignRun(run, plan) ? plan.scheduledAt : null, recovery, recipients,
+  };
 }

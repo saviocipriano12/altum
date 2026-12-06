@@ -1,5 +1,5 @@
 export type CampaignRecipientStatus =
-  | "scheduled" | "queued" | "paused" | "pending_confirmation"
+  | "scheduled" | "queued" | "paused" | "cancelled" | "pending_confirmation"
   | "sent" | "delivered" | "read" | "skipped" | "failed" | "unavailable";
 
 export type CampaignRecipientReason =
@@ -36,6 +36,8 @@ export type CampaignRunResults = {
   campaignId: string;
   preflightExcluded: number | null;
   audienceKnown: boolean;
+  cancelled: boolean;
+  cancelScheduledAt: string | null;
   recovery: { eligibleCount: number; started: boolean } | null;
   recipients: Array<{
     id: string;

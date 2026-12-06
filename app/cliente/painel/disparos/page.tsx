@@ -196,6 +196,8 @@ type Run = {
   campaignId: string;
   campaignName: string;
   createdAt?: string | null;
+  status?: string;
+  scheduledAt?: string | null;
   summary: { sent: number; skipped: number; failed: number; pending?: number; totalMatched: number };
 };
 
@@ -802,6 +804,7 @@ export default function BulkMessagingPage() {
   useEffect(() => {
     void load();
   }, [load]);
+  const reloadCampaignsAfterCancellation = useCallback(() => void load(true), [load]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -1189,6 +1192,12 @@ export default function BulkMessagingPage() {
           setPreview(null);
           setReview(null);
         }
+        if (payload.code === "CAMPAIGN_RUN_CANCELLATION_UNAVAILABLE") {
+          acknowledgeCampaignDispatch(window.localStorage, scope, attempt.id);
+          setPreview(null);
+          setReview(null);
+          void load(true);
+        }
         throw new Error(payload.error || "Falha ao iniciar disparo.");
       }
       if (typeof payload.runId !== "string" || !payload.runId || payload.tenantId !== tenantId || payload.campaignId !== editor.id) {
@@ -1356,6 +1365,7 @@ export default function BulkMessagingPage() {
       date={runSelection.run.createdAt ? formatDate(runSelection.run.createdAt) : undefined}
       onClose={() => setRunSelection(null)}
       onOpenRecovery={canOpenRecovery ? openRecoveryDraft : undefined}
+      onCancelled={reloadCampaignsAfterCancellation}
     />
   ) : null;
 
@@ -1851,10 +1861,16 @@ function RecentCampaignResults({ runs, onOpenRun }: { runs: Run[]; onOpenRun?: (
       {runs.slice(0, visible).map(run => (
         <article key={run.id} className="rounded-2xl bg-[var(--cliente-surface-muted)] p-3">
           <p className="break-words text-sm font-bold text-[var(--cliente-card-text)]">{run.campaignName}</p>
-          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-            {run.summary.sent} {run.summary.sent === 1 ? "enviado" : "enviados"} · {run.summary.skipped} {run.summary.skipped === 1 ? "ignorado" : "ignorados"} · {run.summary.failed} {run.summary.failed === 1 ? "falha" : "falhas"}
-            {typeof run.summary.pending === "number" ? ` · ${run.summary.pending} ${run.summary.pending === 1 ? "pendente" : "pendentes"}` : ""} · {formatDate(run.createdAt)}
-          </p>
+          {run.status === "cancelled" ? (
+            <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Cancelado · {formatDate(run.createdAt)}</p>
+          ) : run.status === "scheduled" && run.scheduledAt ? (
+            <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Agendado para {formatDate(run.scheduledAt)}</p>
+          ) : (
+            <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+              {run.summary.sent} {run.summary.sent === 1 ? "enviado" : "enviados"} · {run.summary.skipped} {run.summary.skipped === 1 ? "ignorado" : "ignorados"} · {run.summary.failed} {run.summary.failed === 1 ? "falha" : "falhas"}
+              {typeof run.summary.pending === "number" ? ` · ${run.summary.pending} ${run.summary.pending === 1 ? "pendente" : "pendentes"}` : ""} · {formatDate(run.createdAt)}
+            </p>
+          )}
           {onOpenRun ? (
             <ClientActionButton type="button" tone="secondary" className="mt-2" aria-label={`Ver destinatários de ${run.campaignName}, ${formatDate(run.createdAt)}`} onClick={() => onOpenRun(run)}>
               Ver destinatários <ChevronRight aria-hidden="true" className="h-4 w-4" />
