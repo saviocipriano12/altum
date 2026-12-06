@@ -50,6 +50,7 @@ test("rotas administrativas exigem capacidade explicita", () => {
   assert.equal(getClientRouteAccessRule("/cliente/painel/configuracoes/usuarios")?.capability, "manage_users");
   assert.equal(getClientRouteAccessRule("/cliente/painel/configuracoes/canais")?.capability, "manage_channels");
   assert.equal(getClientRouteAccessRule("/cliente/painel/ia")?.capability, "manage_ai");
+  assert.equal(getClientRouteAccessRule("/cliente/painel/handoffs")?.capability, "respond_inbox");
   assert.equal(getClientRouteAccessRule("/cliente/painel/inbox"), null);
 });
 
