@@ -290,7 +290,7 @@ export async function reserveInboundAssignment(tenantId: string, conversationKey
     if (chat.exists) return null;
     const previous = pending.data();
     const now = new Date();
-    if (previous?.expiresAt?.toMillis?.() > now.getTime()) {
+    if (previous && previous.expiresAt?.toMillis?.() > now.getTime()) {
       if ((previous.channel || "site_chat") !== channel) return null;
       const existing = operators.find(operator => operator.userId === previous.userId);
       if (existing) return existing;
