@@ -32,7 +32,8 @@ import { type InstagramMessageContext } from "@/lib/instagram-message-context";
 import { whatsAppConversationName } from "@/lib/whatsapp-group-name";
 
 import Link from "next/link";
-import { closeConversationMessage, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, readInboxQueue, rememberInboxQueue } from "@/lib/client-commercial-navigation";
+import { closeConversationMessage, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn,
+  readInboxQueue, rememberInboxQueue, selectInboxConversation } from "@/lib/client-commercial-navigation";
 import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
@@ -2342,7 +2343,11 @@ export default function ClienteInboxPage() {
     setSendOnEnter(Boolean(composerPreferenceKey) && readClientPreference(composerPreferenceKey) === "send");
   }, [composerPreferenceKey]);
   const [outboundChannelId, setOutboundChannelId] = useState("");
-  const [selectedChatId, setSelectedChatId] = useState<string | null>(() => searchParams.get("chatId"));
+  const selectedChatId = commercialRecordId(searchParams.get("chatId"));
+  const setSelectedChatId = useCallback((chatId: string | null) => {
+    const href = selectInboxConversation(new URL(window.location.href), chatId);
+    if (href) window.history.replaceState(null, "", href);
+  }, []);
   const dismissedLeadLink = useRef<string | null>(null);
   const activeChannelsScope = tenant?.tenantId && tenant?.userId ? JSON.stringify([tenant.tenantId, tenant.userId]) : "";
   const queueOpened = Boolean(activeChannelsScope && firstQueueReadScope === activeChannelsScope);
@@ -2392,11 +2397,12 @@ export default function ClienteInboxPage() {
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const [waitingCustomerOnly, setWaitingCustomerOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const [queueRestored, setQueueRestored] = useState(false);
+  const [restoredQueueScope, setRestoredQueueScope] = useState("");
   const queueResumeChat = searchParams.get("resumeQueue") === "1" ? searchParams.get("chatId") : null;
-  const queueReady = !queueResumeChat || queueRestored;
+  const queueResumeScope = JSON.stringify([tenant?.tenantId, tenant?.userId, queueResumeChat]);
+  const queueReady = !queueResumeChat || restoredQueueScope === queueResumeScope;
   useEffect(() => {
-    if (!queueResumeChat || queueRestored || !tenant?.tenantId || !tenant.userId) return;
+    if (queueReady || !queueResumeChat || !tenant?.tenantId || !tenant.userId) return;
     const saved = readInboxQueue(tenant.tenantId, tenant.userId, queueResumeChat);
     if (saved) {
       setSearch(saved.search);
@@ -2404,15 +2410,15 @@ export default function ClienteInboxPage() {
       setUnreadOnly(saved.unreadOnly);
       setWaitingCustomerOnly(saved.waitingCustomerOnly);
     }
-    setQueueRestored(true);
-  }, [queueResumeChat, queueRestored, tenant?.tenantId, tenant?.userId]);
+    setRestoredQueueScope(queueResumeScope);
+  }, [queueReady, queueResumeChat, queueResumeScope, tenant?.tenantId, tenant?.userId]);
   function rememberQueue() {
     if (tenant?.tenantId && tenant.userId && selectedChatId) {
       rememberInboxQueue(tenant.tenantId, tenant.userId, selectedChatId, { search, unreadOnly, waitingCustomerOnly });
       const url = new URL(window.location.href);
       if (url.searchParams.get("chatId") !== selectedChatId || url.searchParams.get("resumeQueue") === "1") return;
       url.searchParams.set("resumeQueue", "1");
-      setQueueRestored(true);
+      setRestoredQueueScope(JSON.stringify([tenant.tenantId, tenant.userId, selectedChatId]));
       window.history.replaceState(null, "", url);
     }
   }
@@ -2752,16 +2758,13 @@ export default function ClienteInboxPage() {
         setChatHasMore(payload.hasMore === true && Boolean(payload.nextCursor));
       }
       setChats((current) => append || options?.preserveExisting ? mergeChats(current, nextChats) : nextChats);
-      setSelectedChatId((current) => {
-        // A selected chat may be older than the newest limited page.
-        // Its detail endpoint remains responsible for access verification.
-        if (current) return current;
-        if (leadIdFromQuery && dismissedLeadLink.current !== leadLinkScope) {
-          const leadChat = nextChats.find((chat) => chat.leadId === leadIdFromQuery);
-          if (leadChat) return leadChat.id;
-        }
-        return null;
-      });
+      // A link can open a chat outside the current page or filters.
+      const currentLink = new URLSearchParams(window.location.search);
+      if (leadIdFromQuery && currentLink.get("leadId") === leadIdFromQuery && !currentLink.has("chatId") &&
+        dismissedLeadLink.current !== leadLinkScope) {
+        const leadChat = nextChats.find((chat) => chat.leadId === leadIdFromQuery);
+        if (leadChat) setSelectedChatId(leadChat.id);
+      }
       return nextChats;
     } catch (loadError) {
       if (!scopeSignal.aborted && !silent) {
@@ -2780,7 +2783,7 @@ export default function ClienteInboxPage() {
         }
       }
     }
-  }, [activeChannelsScope, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, filtersHydrated, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, queueReady, statusFilter, temperatureFilter, tenant?.tenantId]);
+  }, [activeChannelsScope, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, filtersHydrated, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, queueReady, setSelectedChatId, statusFilter, temperatureFilter, tenant?.tenantId]);
 
   const loadTenantChannels = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -3151,7 +3154,7 @@ export default function ClienteInboxPage() {
         selectedChatLoadGateRef.current.finish(loadToken);
       }
     },
-    [tenant?.tenantId, tenant?.userId, readTextAttempt, acknowledgeTextAttempt]
+    [tenant?.tenantId, tenant?.userId, readTextAttempt, acknowledgeTextAttempt, setSelectedChatId]
   );
 
   const loadOlderMessages = useCallback(async () => {
@@ -3236,11 +3239,6 @@ export default function ClienteInboxPage() {
   useEffect(() => {
     if (!filtersHydrated) return;
     const next = new URLSearchParams(window.location.search);
-    if (next.get("chatId") !== selectedChatId) {
-      for (const key of ["postSaleTaskId", "messageId", "messageGeneration", "messageRevision"]) next.delete(key);
-    }
-    if (selectedChatId) next.set("chatId", selectedChatId);
-    else next.delete("chatId");
     const filters = {
       status: statusFilter,
       priority: priorityFilter,
@@ -3267,7 +3265,6 @@ export default function ClienteInboxPage() {
     filtersHydrated,
     priorityFilter,
     queueFilter,
-    selectedChatId,
     statusFilter,
     temperatureFilter,
   ]);

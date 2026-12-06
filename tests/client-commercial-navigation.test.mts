@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, crmChannelFilter, crmLeadSelection } from "../lib/client-commercial-navigation.ts";
+import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, crmChannelFilter, crmLeadSelection, selectInboxConversation } from "../lib/client-commercial-navigation.ts";
 import { upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
 import { GET as legacyPipeline } from "../app/cliente/painel/pipeline/route.ts";
 
@@ -21,6 +21,15 @@ test("the agenda return restores its selected calendar date and ignores invalid 
 const tenantId = "workspace-1";
 const leadId = "lead-1";
 const query = (href: string) => new URL(href, "https://cyprian.invalid").searchParams;
+
+test("opening another conversation preserves the company and queue without carrying over a previous message", () => {
+  const current = new URL("/cliente/painel/inbox?tenantId=workspace-1&chatId=a&messageId=m&messageGeneration=1&messageRevision=2&postSaleTaskId=t&resumeQueue=1&queue=assigned#thread", "https://cyprian.invalid");
+  assert.equal(selectInboxConversation(current, "b"), "/cliente/painel/inbox?tenantId=workspace-1&chatId=b&queue=assigned#thread");
+  assert.equal(selectInboxConversation(current, null), "/cliente/painel/inbox?tenantId=workspace-1&queue=assigned#thread");
+  assert.equal(selectInboxConversation(current, "a"), null);
+  assert.equal(selectInboxConversation(current, "other/path"), null);
+  assert.equal(selectInboxConversation(new URL("https://cyprian.invalid/cliente/painel/crm"), "b"), null);
+});
 function normalizedHref(href: string) {
   const url = new URL(href, "https://cyprian.invalid");
   url.searchParams.sort();

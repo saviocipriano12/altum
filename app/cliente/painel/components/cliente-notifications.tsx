@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Bell, CheckCheck, Loader2 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -41,15 +41,30 @@ const toneClass = {
   success: "bg-[var(--cliente-success)]",
 };
 
-export function ClienteNotifications() {
+const desktopQuery = "(min-width: 1024px)";
+
+function subscribeToDesktop(change: () => void) {
+  const query = window.matchMedia(desktopQuery);
+  query.addEventListener("change", change);
+  return () => query.removeEventListener("change", change);
+}
+
+export function ClienteNotifications({ compact = false }: { compact?: boolean }) {
   const { tenant } = useClienteTenant();
+  const desktop = useSyncExternalStore<boolean | null>(subscribeToDesktop, () => window.matchMedia(desktopQuery).matches, () => null);
   const tenantId = tenant?.tenantId || "";
+  if (!tenantId || desktop === null || desktop === compact) return null;
+  return <TenantNotifications key={JSON.stringify([tenantId, tenant?.userId])} tenantId={tenantId} compact={compact} />;
+}
+
+function TenantNotifications({ tenantId, compact }: { tenantId: string; compact: boolean }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [unread, setUnread] = useState(0);
   const [error, setError] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
 
   const loadNotifications = useCallback(
     async (silent = true) => {
@@ -94,7 +109,9 @@ export function ClienteNotifications() {
       if (!panelRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape" || !panelRef.current?.contains(document.activeElement)) return;
+      setOpen(false);
+      launcher.current?.focus();
     };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", closeOnEscape);
@@ -122,20 +139,24 @@ export function ClienteNotifications() {
   });
 
   return (
-    <div ref={panelRef} className="relative">
+    <div ref={panelRef} className={compact ? "shrink-0" : "relative"}>
       <button
+        ref={launcher}
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-label={unread ? `Notificações: ${unread} não lidas` : "Notificações"}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="relative inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] text-[var(--cliente-text-muted)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+        className={`relative inline-flex items-center justify-center text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)] ${compact
+          ? "h-11 w-11 rounded-lg"
+          : "h-8 w-8 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-soft)] hover:border-[var(--cliente-border-strong)]"}`}
       >
-        <Bell className="h-3.5 w-3.5" />
+        <Bell className={compact ? "h-[18px] w-[18px]" : "h-3.5 w-3.5"} aria-hidden="true" />
         {unread ? (
           <span
             data-v4-solid
-            className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cliente-danger)] px-1 text-[9px] font-bold text-white tabular-nums"
+            aria-hidden="true"
+            className={`absolute inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cliente-danger)] px-1 text-[9px] font-bold text-white tabular-nums ${compact ? "right-1 top-1" : "-right-1 -top-1"}`}
           >
             {Math.min(unread, 9)}
             {unread > 9 ? "+" : ""}
@@ -147,7 +168,7 @@ export function ClienteNotifications() {
         <div
           role="dialog"
           aria-label="Central de notificações"
-          className="client-popover absolute right-0 top-[calc(100%+6px)] z-[70] w-[min(92vw,372px)] overflow-hidden rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-hard)]"
+          className={`client-popover absolute top-[calc(100%+6px)] z-[70] overflow-hidden rounded-[10px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-hard)] ${compact ? "inset-x-3 ml-auto max-w-[372px]" : "right-0 w-[min(92vw,372px)]"}`}
         >
           <div className="flex items-center justify-between gap-3 border-b border-[var(--cliente-border)] px-3.5 py-2.5">
             <div>

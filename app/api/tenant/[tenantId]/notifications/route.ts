@@ -5,6 +5,9 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
+import { billingDashboardHref } from "@/lib/client-billing-redirect";
+import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
 
 type NotificationTone = "danger" | "warning" | "info" | "success";
 
@@ -50,7 +53,7 @@ function notificationId(prefix: string, count: number, occurredAt: number) {
   return `${prefix}:${count}:${Math.floor(occurredAt / 60_000)}`;
 }
 
-function internalAlert(item: Record<string, unknown>): NotificationItem {
+function internalAlert(item: Record<string, unknown>, chatIds: Set<string>): NotificationItem {
   const type = clean(item.type, 100).toLowerCase();
   const occurredAt = iso(item.lastOccurredAt || item.updatedAt || item.createdAt);
   if (type.includes("commercial_action")) {
@@ -66,7 +69,9 @@ function internalAlert(item: Record<string, unknown>): NotificationItem {
     };
   }
   if (type.includes("handoff")) {
-    return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Atendimento aguardando sua equipe", description: "A Cyprian pediu ajuda humana em uma conversa.", href: "/cliente/painel/inbox?ai=human_owned", tone: "warning", occurredAt };
+    const chatId = commercialRecordId(item.chatId);
+    const href = chatId && chatIds.has(chatId) ? commercialHref("inbox", { chatId }) : "/cliente/painel/inbox?ai=human_owned";
+    return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Atendimento aguardando sua equipe", description: "A Cyprian pediu ajuda humana em uma conversa.", href, tone: "warning", occurredAt };
   }
   if (type.includes("quota") || type.includes("usage")) {
     return { id: `assistant:${clean(item.id, 160)}`, category: "assistant", title: "Uso da IA precisa de atenção", description: "O limite contratado está próximo ou foi atingido.", href: "/cliente/painel/ia", tone: "warning", occurredAt };
@@ -107,22 +112,37 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     const notifications: NotificationItem[] = [];
     const now = Date.now();
     const teamWide = hasTeamWideCommercialAccess(membership);
-    const chats = (chatsSnap?.docs || []).map((doc): Record<string, unknown> => ({ id: doc.id, ...doc.data() })).filter((item) => teamWide || canAccessAssignedCommercialRecord(membership, user.uid, item));
+    const currentChats = await resolveCurrentChatRecords(tenantId,
+      (chatsSnap?.docs || []).map((doc): Record<string, unknown> => ({ ...doc.data(), id: doc.id })));
+    const chats = currentChats.filter((item) => canAccessAssignedCommercialRecord(membership, user.uid, item));
     const waitingChats = chats.filter((chat) => {
       const status = clean(chat.status, 40).toLowerCase();
       if (status === "resolved" || status === "archived") return false;
-      return toMillis(chat.lastClientMessageAt) > toMillis(chat.lastAgentMessageAt);
+      return status !== "merged" && status !== "closed" && toMillis(chat.lastClientMessageAt) > toMillis(chat.lastAgentMessageAt);
     });
     const overdueChats = waitingChats.filter((chat) => {
       const dueAt = toMillis(chat.slaDueAt) || toMillis(chat.lastClientMessageAt) + 15 * 60_000;
       return dueAt > 0 && dueAt <= now;
     });
-    if (overdueChats.length) {
-      const occurred = latestTime(overdueChats, ["lastClientMessageAt", "updatedAt"]);
-      notifications.push({ id: notificationId("overdue_chats", overdueChats.length, occurred), category: "conversation", title: `${overdueChats.length} cliente(s) esperando além do prazo`, description: "Responda primeiro quem já ultrapassou o tempo combinado.", href: "/cliente/painel/inbox?queue=sla_breached", tone: "danger", occurredAt: iso(occurred) });
-    } else if (waitingChats.length) {
-      const occurred = latestTime(waitingChats, ["lastClientMessageAt", "updatedAt"]);
-      notifications.push({ id: notificationId("waiting_chats", waitingChats.length, occurred), category: "conversation", title: `${waitingChats.length} conversa(s) precisam de resposta`, description: "Há clientes aguardando a equipe neste momento.", href: "/cliente/painel/inbox", tone: "warning", occurredAt: iso(occurred) });
+    const overdue = overdueChats.length > 0;
+    const pendingChats = overdue ? overdueChats : waitingChats;
+    if (pendingChats.length) {
+      const count = pendingChats.length;
+      const chatId = count === 1 ? commercialRecordId(pendingChats[0].id) : null;
+      const occurred = latestTime(pendingChats, ["lastClientMessageAt", "updatedAt"]);
+      const prefix = overdue ? "overdue_chats" : "waiting_chats";
+      notifications.push({
+        id: notificationId(chatId ? `${prefix}:${chatId}` : prefix, count, occurred),
+        category: "conversation",
+        title: overdue
+          ? count === 1 ? "Conversa esperando além do prazo" : `${count} conversas esperando além do prazo`
+          : count === 1 ? "Conversa aguardando resposta" : `${count} conversas aguardando resposta`,
+        description: chatId ? "Abra a conversa para continuar o atendimento."
+          : overdue ? "Responda primeiro quem já ultrapassou o tempo combinado." : "Há clientes aguardando a equipe neste momento.",
+        href: chatId ? commercialHref("inbox", { chatId }) : overdue ? "/cliente/painel/inbox?queue=sla_breached" : "/cliente/painel/inbox",
+        tone: overdue ? "danger" : "warning",
+        occurredAt: iso(occurred),
+      });
     }
 
     const leads = (leadsSnap?.docs || []).map((doc): Record<string, unknown> => ({ id: doc.id, ...doc.data() })).filter((item) => teamWide || canAccessAssignedCommercialRecord(membership, user.uid, item));
@@ -158,11 +178,12 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       notifications.push({ id: notificationId("overdue_finance", overdueFinance.length, occurred), category: "billing", title: `${overdueFinance.length} pagamento(s) vencido(s)`, description: "Revise as cobranças pendentes e programe o próximo contato.", href: "/cliente/painel/crm", tone: "danger", occurredAt: iso(occurred) });
     }
 
+    const chatIds = new Set(chats.map(chat => commercialRecordId(chat.id)).filter((id): id is string => id !== null));
     const internalRaw = (teamWide ? (alertsSnap?.docs || []) : [])
       .map((doc): Record<string, unknown> => ({ id: doc.id, ...doc.data() }))
       .filter((item) => clean(item.status, 40).toLowerCase() !== "resolved")
       .slice(0, 12)
-      .map(internalAlert);
+      .map(item => internalAlert(item, chatIds));
     const internalGroups = new Map<string, NotificationItem & { occurrences: number }>();
     for (const item of internalRaw) {
       const key = `${item.title}:${item.href}`;
@@ -190,7 +211,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       .slice(0, 12);
     const state = stateSnap.exists ? stateSnap.data() as Record<string, unknown> : {};
     const readIds = new Set(Array.isArray(state.readIds) ? state.readIds.map((item) => clean(item, 220)).filter(Boolean) : []);
-    const withReadState = items.map((item) => ({ ...item, read: readIds.has(item.id) }));
+    const withReadState = items.map((item) => ({ ...item, href: billingDashboardHref(item.href, tenantId), read: readIds.has(item.id) }));
 
     return NextResponse.json({
       ok: true,

@@ -255,6 +255,16 @@ export function commercialConversationOrigin(params: UrlParams, tenantId: string
   return readReturn(appendQuery(PATHS.inbox, current), tenantId)?.href ?? null;
 }
 
+export function selectInboxConversation(current: URL, selectedChatId: string | null) {
+  if (selectedChatId !== null && !commercialRecordId(selectedChatId)) return null;
+  if (current.pathname !== PATHS.inbox || current.searchParams.get("chatId") === selectedChatId) return null;
+  const query = new URLSearchParams(current.search);
+  for (const key of ["postSaleTaskId", "messageId", "messageGeneration", "messageRevision", "resumeQueue"]) query.delete(key);
+  if (selectedChatId) query.set("chatId", selectedChatId);
+  else query.delete("chatId");
+  return appendQuery(PATHS.inbox, query) + current.hash;
+}
+
 type InboxQueueState = { search: string; unreadOnly: boolean; waitingCustomerOnly: boolean };
 type QueueStorage = Pick<Storage, "getItem" | "setItem">;
 

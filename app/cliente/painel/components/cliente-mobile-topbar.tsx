@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
+import { ClienteNotifications } from "@/app/cliente/painel/components/cliente-notifications";
 import { Menu, Search } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -56,6 +57,7 @@ export function ClienteMobileTopbar({ onOpenMenu, menuOpen }: Props) {
         >
           <Search className="h-4.5 w-4.5" />
         </button>
+        <ClienteNotifications compact />
         <ClienteHelp compact />
       </div>
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
-import dynamic from "next/dynamic";
+import { ClienteNotifications } from "@/app/cliente/painel/components/cliente-notifications";
 import { usePathname } from "next/navigation";
 import { Search, Sparkles } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -12,11 +12,6 @@ import {
   isRouteMatch,
   resolveActiveFamily,
 } from "@/app/cliente/painel/components/cliente-navigation";
-
-const ClienteNotifications = dynamic(
-  () => import("@/app/cliente/painel/components/cliente-notifications").then((mod) => mod.ClienteNotifications),
-  { ssr: false, loading: () => null }
-);
 
 export function ClienteTopbar() {
   const pathname = usePathname() || "/cliente/painel";
@@ -31,7 +26,6 @@ export function ClienteTopbar() {
       (!tab.module || hasModule(tab.module))
   );
 
-  const isInbox = pathname.startsWith("/cliente/painel/inbox");
   const canAskCyprian = hasModule("ai") && BUSINESS_ASK_CAPABILITIES.some(hasCapability);
 
   return (
@@ -104,7 +98,7 @@ export function ClienteTopbar() {
           ) : null}
 
           <ClienteHelp />
-          {!isInbox ? <ClienteNotifications /> : null}
+          <ClienteNotifications />
         </div>
       </div>
     </header>
