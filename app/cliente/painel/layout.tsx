@@ -136,7 +136,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
     >
       <a href="#client-main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[80] focus:rounded-lg focus:bg-[var(--cliente-card)] focus:p-3">Pular para o conteúdo</a>
       <ClienteSidebar isOpen={sidebarOpen} onClose={closeSidebar} />
-      <ClienteMobileTopbar onOpenMenu={openSidebar} />
+      <ClienteMobileTopbar onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
       <div className="hidden lg:block">
         <ClienteTopbar />
       </div>

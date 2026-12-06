@@ -11,9 +11,9 @@ import {
   resolveActiveFamily,
 } from "@/app/cliente/painel/components/cliente-navigation";
 
-type Props = { onOpenMenu: () => void };
+type Props = { onOpenMenu: () => void; menuOpen: boolean };
 
-export function ClienteMobileTopbar({ onOpenMenu }: Props) {
+export function ClienteMobileTopbar({ onOpenMenu, menuOpen }: Props) {
   const pathname = usePathname() || "/cliente/painel";
   const { tenant, hasCapability, hasModule } = useClienteTenant();
 
@@ -38,6 +38,7 @@ export function ClienteMobileTopbar({ onOpenMenu }: Props) {
           aria-label="Abrir menu"
           aria-haspopup="dialog"
           aria-controls="cliente-sidebar"
+          aria-expanded={menuOpen}
         >
           <Menu className="h-5 w-5" />
         </button>

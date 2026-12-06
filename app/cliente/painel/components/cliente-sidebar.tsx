@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { signOut } from "firebase/auth";
 import {
   ChevronsUpDown,
@@ -56,6 +56,8 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
   const [isDesktop, setIsDesktop] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
+  const layoutToggle = useRef<HTMLButtonElement>(null);
+  const restoreToggleFocus = useRef(false);
   const accountButton = useRef<HTMLButtonElement>(null);
   const accountRef = useRef<HTMLDivElement | null>(null);
 
@@ -63,6 +65,17 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
   const canManageSettings = hasCapability("manage_settings");
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Operação";
   const operatorName = profile?.name || tenant?.userName || "Operador";
+
+  function toggleSidebarLayout() {
+    restoreToggleFocus.current = document.activeElement === layoutToggle.current;
+    setSidebarCollapsed(!compactMode);
+  }
+
+  useLayoutEffect(() => {
+    if (!restoreToggleFocus.current) return;
+    restoreToggleFocus.current = false;
+    layoutToggle.current?.focus({ preventScroll: true });
+  }, [compactMode]);
 
   function openSearch(trigger: HTMLButtonElement) {
     onClose();
@@ -226,7 +239,8 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
           {!compactMode ? (
             <button
               type="button"
-              onClick={() => setSidebarCollapsed(true)}
+              ref={layoutToggle}
+              onClick={toggleSidebarLayout}
               className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)] lg:inline-flex"
               aria-label="Recolher barra lateral"
               title="Recolher menu"
@@ -252,7 +266,8 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
             <>
               <button
                 type="button"
-                onClick={() => setSidebarCollapsed(false)}
+                ref={layoutToggle}
+                onClick={toggleSidebarLayout}
                 className="hidden h-8 w-8 items-center justify-center rounded-[7px] text-[var(--cliente-text-soft)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)] lg:inline-flex"
                 aria-label="Expandir barra lateral"
                 title="Expandir menu"

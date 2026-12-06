@@ -27,6 +27,7 @@ function SearchDialog() {
       if (!modal || modal.open || document.querySelector(modalSelector)) return;
       const trigger = event instanceof CustomEvent ? event.detail : document.activeElement;
       launcher.current = trigger instanceof HTMLElement ? trigger : null;
+      modal.returnValue = "";
       modal.showModal();
       setOpen(true);
     };
@@ -59,23 +60,26 @@ function SearchDialog() {
     return () => { active = false; };
   }, [open, Content, attempt]);
 
-  const close = () => dialog.current?.close();
+  const close = (reason?: "navigation") => dialog.current?.close(reason);
 
   return (
     <dialog ref={dialog} aria-labelledby="cyprian-search-title"
-      onClose={() => {
+      onClose={event => {
         if (dialog.current?.open) return;
         setOpen(false);
         setFailed(false);
         const trigger = launcher.current;
-        if (trigger?.isConnected && trigger.getClientRects().length) trigger.focus();
-        else document.querySelector<HTMLElement>("#client-main")?.focus();
+        if (event.currentTarget.returnValue === "navigation" || !trigger?.isConnected || !trigger.getClientRects().length) {
+          document.querySelector<HTMLElement>("#client-main")?.focus({ preventScroll: true });
+        } else {
+          trigger.focus();
+        }
       }}
       onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
       className="fixed inset-x-0 top-[env(safe-area-inset-top)] m-0 max-h-[calc(100dvh-env(safe-area-inset-top))] w-full max-w-none overflow-hidden border-0 bg-[var(--cliente-card)] text-[var(--cliente-text)] backdrop:bg-black/45 sm:inset-x-auto sm:left-1/2 sm:top-[10dvh] sm:w-[min(37rem,calc(100%_-_2rem))] sm:max-h-[80dvh] sm:-translate-x-1/2 sm:rounded-2xl sm:border sm:border-[var(--cliente-border)] sm:shadow-[var(--cliente-shadow-hard)]">
       <header className="flex items-center justify-between px-3 pt-2 sm:px-4">
         <h2 id="cyprian-search-title" className="text-sm font-semibold">Buscar na Cyprian</h2>
-        <button type="button" onClick={close} aria-label="Fechar busca"
+        <button type="button" onClick={() => close()} aria-label="Fechar busca"
           className="grid size-11 place-items-center rounded-lg hover:bg-[var(--cliente-surface-hover)]">
           <X size={18} aria-hidden="true" />
         </button>

@@ -150,7 +150,7 @@ const NAV_ITEMS: NavItem[] = [
 
 const groupStyle = "[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--cliente-text-soft)]";
 
-export function ClienteCommandPalette({ onClose }: { onClose: () => void }) {
+export function ClienteCommandPalette({ onClose }: { onClose: (reason?: "navigation") => void }) {
   const [query, setQuery] = useState("");
   const [retry, setRetry] = useState(0);
   const [response, setResponse] = useState<{ key: string; data?: PanelSearchResponse; failed?: boolean }>();
@@ -190,7 +190,7 @@ export function ClienteCommandPalette({ onClose }: { onClose: () => void }) {
   function go(href: string) {
     const path = tenantId && panelSearchHref(href, tenantId);
     if (!path) return;
-    onClose();
+    onClose("navigation");
     router.push(path);
   }
 
