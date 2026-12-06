@@ -19,7 +19,7 @@ import { getTenantCommercialUsage } from "@/lib/server/tenant-usage";
 import { cancelPlatformSubscription } from "@/lib/server/subscription-cancellation";
 import { deliverSubscriptionReceipts } from "@/lib/server/subscription-notifications";
 import { billingLink, canPaySubscriptionCharge, paidAccessEnd, subscriptionCardLastFour } from "@/lib/subscription-lifecycle";
-import { getTenantBillingAccessDenial } from "@/lib/tenant-billing-access";
+import { canManageClientBilling, getTenantBillingAccessDenial, type RestrictedBillingAccess } from "@/lib/tenant-billing-access";
 import { ASAAS_CHECKOUT_TTL_MINUTES, buildAsaasCheckoutUrl } from "@/lib/asaas-checkout";
 import type { AsaasInvoice } from "@/lib/vendor/asaas/invoice";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
@@ -50,11 +50,7 @@ async function billingContext(uid: string, tenantIdHint?: unknown) {
   };
 }
 
-function assertBillingOwner(role: unknown) {
-  if (role !== "client_owner" && role !== "client_admin") {
-    throw new SelfServiceAuthError(403, "billing_owner_required", "Apenas o responsavel pela conta pode alterar a assinatura.");
-  }
-}
+const billingOwnerRequired = "O faturamento está disponível para quem administra a assinatura.";
 
 type PaymentPage = { data?: Array<Record<string, unknown>>; hasMore?: boolean };
 
@@ -79,7 +75,17 @@ export async function GET(req: Request) {
     const actor = await requireFirebaseUser(req);
     const { searchParams } = new URL(req.url);
     const { membership, tenant } = await billingContext(actor.uid, searchParams.get("tenantId"));
-    assertBillingOwner(membership.role);
+    if (!canManageClientBilling(membership.role)) {
+      const billingAccess: RestrictedBillingAccess = {
+        tenantId: membership.tenantId,
+        tenantName: clean(tenant.name, 180),
+        paused: Boolean(getTenantBillingAccessDenial(tenant)),
+      };
+      const context = searchParams.has("paymentOffset") || searchParams.has("download") ? {} : { billingAccess };
+      return NextResponse.json({ error: billingOwnerRequired, code: "billing_owner_required", ...context }, {
+        status: 403, headers: { "Cache-Control": "private, no-store" },
+      });
+    }
     const subscriptionId = clean(tenant.asaasSubscriptionId, 180);
     const paymentPath = `/subscriptions/${encodeURIComponent(subscriptionId)}/payments?limit=24`;
     if (searchParams.has("paymentOffset")) {
@@ -199,7 +205,9 @@ export async function PATCH(req: Request) {
     const actor = await requireFirebaseUser(req);
     const body = (await req.json()) as ActionBody & { tenantId?: unknown };
     const { membership, tenantRef, tenant } = await billingContext(actor.uid, body.tenantId);
-    assertBillingOwner(membership.role);
+    if (!canManageClientBilling(membership.role)) {
+      throw new SelfServiceAuthError(403, "billing_owner_required", billingOwnerRequired);
+    }
     const action = clean(body.action, 40);
     const subscriptionId = clean(tenant.asaasSubscriptionId, 180);
     if (!subscriptionId) {

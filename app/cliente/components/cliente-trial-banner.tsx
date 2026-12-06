@@ -6,6 +6,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { billingEntryHref, subscriptionHref } from "@/lib/client-billing-redirect";
+import { canManageClientBilling } from "@/lib/tenant-billing-access";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -36,6 +37,7 @@ export function ClienteTrialBanner() {
   }
 
   const pending = status === "pending";
+  const canManageBilling = canManageClientBilling(tenant?.tenantRole);
   const title = isPastDue
     ? "Pagamento em atraso"
     : isCancelScheduled
@@ -46,14 +48,14 @@ export function ClienteTrialBanner() {
           ? "Pagamento em processamento"
           : `${remainingDays} dia${remainingDays === 1 ? "" : "s"} restante${remainingDays === 1 ? "" : "s"} no teste`;
   const detail = isPastDue
-    ? `Regularize ate ${billingBlockAt ? new Date(billingBlockAt).toLocaleDateString("pt-BR") : "o fim da tolerancia"} para evitar o bloqueio.`
+    ? `Regularize até ${billingBlockAt ? new Date(billingBlockAt).toLocaleDateString("pt-BR") : "o fim do prazo"} para evitar a pausa do acesso.`
     : isCancelScheduled
-      ? `Seu acesso continua ate ${accessEndsAt ? new Date(accessEndsAt).toLocaleDateString("pt-BR") : "o fim do periodo contratado"}.`
+      ? `Seu acesso continua até ${accessEndsAt ? new Date(accessEndsAt).toLocaleDateString("pt-BR") : "o fim do período contratado"}.`
       : isRefundPending
-        ? "O acesso sera encerrado quando o Asaas confirmar o estorno."
+        ? "O acesso será encerrado quando o Asaas confirmar o estorno."
         : pending
-          ? "O acesso sera atualizado assim que o Asaas confirmar."
-          : "Escolha um plano antes do fim do trial para continuar sem interrupcao.";
+          ? "O acesso será atualizado assim que o Asaas confirmar."
+          : "Escolha um plano antes do fim do teste para continuar sem interrupção.";
   const search = searchParams.toString();
   const next = pathname + (search ? `?${search}` : "");
   const billingHref = subscriptionHref({ tenantId: tenant?.tenantId, next });
@@ -65,11 +67,12 @@ export function ClienteTrialBanner() {
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold">{title}</p>
-          <p className="mt-1 text-xs leading-5 text-[var(--cliente-text-muted)]">{detail}</p>
+          <p className="mt-1 text-xs leading-5 text-[var(--cliente-text-muted)]">{canManageBilling ? detail
+            : "Você ainda pode usar o painel. Fale com quem administra a assinatura da empresa para saber como seguir."}</p>
         </div>
       </div>
       <Link href={billingHref} className="mt-3 grid min-h-11 place-items-center rounded-xl bg-[var(--cliente-primary)] px-3 text-xs font-semibold text-[var(--cliente-on-primary)] transition hover:bg-[var(--cliente-primary-hover)]">
-        {isPastDue ? "Regularizar agora" : pending || isCancelScheduled || isRefundPending ? "Ver assinatura" : "Conhecer planos"}
+        {canManageBilling ? (isPastDue ? "Regularizar agora" : pending || isCancelScheduled || isRefundPending ? "Ver assinatura" : "Conhecer planos") : "Acompanhar acesso"}
       </Link>
     </aside>
   );

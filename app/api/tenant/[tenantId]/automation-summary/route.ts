@@ -11,6 +11,7 @@ import {
 } from "@/lib/server/ai/observability";
 import { assertTenantAccess, TenantAccessError, getTenantSettings } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { isPlatformSubscriptionFinance } from "@/lib/client-commercial-finance";
 
 type JobItem = {
   id: string;
@@ -89,6 +90,7 @@ export async function GET(
       tasksSnap,
       appointmentsSnap,
       financeSnap,
+      tenantSnap,
     ] =
       await Promise.all([
         getTenantSettings(tenantId),
@@ -103,6 +105,7 @@ export async function GET(
         adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).limit(320).get(),
         adminDb.collection("appointments").where("tenantId", "==", tenantId).limit(180).get(),
         adminDb.collection("financeiro").where("tenantId", "==", tenantId).limit(500).get(),
+        adminDb.collection("tenants").doc(tenantId).get(),
       ]);
 
     const ai =
@@ -264,7 +267,12 @@ export async function GET(
       const status = String(item.status || "scheduled").toLowerCase();
       return status === "scheduled" || status === "confirmed";
     }).length;
-    const financeRows = financeSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
+    const subscriptionId = tenantSnap.get("asaasSubscriptionId");
+    const financeRows = financeSnap.docs.filter((doc) => !isPlatformSubscriptionFinance({
+      id: doc.id,
+      asaasSubscriptionId: doc.get("asaasSubscriptionId"),
+      contractAutoBilling: doc.get("contractAutoBilling"),
+    }, typeof subscriptionId === "string" ? subscriptionId : null)).map((doc) => doc.data() as Record<string, unknown>);
     const nowDayStart = dayStartUtcMs(new Date(now));
     const financeDueSoonItems = financeRows.filter((item) => {
       const status = String(item.status || "").toLowerCase();

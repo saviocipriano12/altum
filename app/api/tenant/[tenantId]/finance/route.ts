@@ -12,6 +12,8 @@ import {
 } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertLeadCommercialAccess, canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { isPlatformSubscriptionFinance } from "@/lib/client-commercial-finance";
+import { canManageClientBilling } from "@/lib/tenant-billing-access";
 type FinanceItem = {
   id: string;
   updatedAt?: unknown;
@@ -75,17 +77,19 @@ export async function GET(
     await assertTenantModule(tenantId, "crm");
     assertTenantRole(membership, "client_viewer");
 
-    const snap = await adminDb
-      .collection("financeiro")
-      .where("tenantId", "==", tenantId)
-      .limit(240)
-      .get();
+    const canManageBilling = canManageClientBilling(membership.role);
+    const [snap, tenant] = await Promise.all([
+      adminDb.collection("financeiro").where("tenantId", "==", tenantId).limit(240).get(),
+      canManageBilling ? null : adminDb.collection("tenants").doc(tenantId).get(),
+    ]);
+    const subscriptionId = clean(tenant?.get("asaasSubscriptionId"), 180);
 
     const allItems: FinanceItem[] = snap.docs
       .map((doc): FinanceItem => ({
-        id: doc.id,
         ...(doc.data() as Record<string, unknown>),
+        id: doc.id,
       }))
+      .filter((item) => canManageBilling || !isPlatformSubscriptionFinance(item, subscriptionId))
       .sort((a, b) => toTime(b.updatedAt || b.createdAt) - toTime(a.updatedAt || a.createdAt));
     let items = allItems;
     if (!hasTeamWideCommercialAccess(membership)) {

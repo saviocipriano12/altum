@@ -1,3 +1,13 @@
+export type RestrictedBillingAccess = {
+  tenantId: string;
+  tenantName: string;
+  paused: boolean;
+};
+
+export function canManageClientBilling(role: unknown) {
+  return role === "client_owner" || role === "client_admin";
+}
+
 function millis(value: unknown): number | null {
   if (!value) return null;
   if (value instanceof Date) return value.getTime();

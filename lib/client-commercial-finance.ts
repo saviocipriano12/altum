@@ -12,9 +12,12 @@ export type SalesFinanceRecord = {
   contractAutoBilling?: boolean;
 };
 
-export function isPlatformSubscriptionFinance(item: SalesFinanceRecord, subscriptionId?: string | null) {
-  return Boolean(item.asaasSubscriptionId && (item.asaasSubscriptionId === subscriptionId ||
-    (item.contractAutoBilling && item.id.startsWith("asaas_subscription_"))));
+export function isPlatformSubscriptionFinance(
+  item: { id: string; asaasSubscriptionId?: unknown; contractAutoBilling?: unknown },
+  subscriptionId?: string | null,
+) {
+  return (item.contractAutoBilling === true && item.id.startsWith("asaas_subscription_")) ||
+    Boolean(subscriptionId && item.asaasSubscriptionId === subscriptionId);
 }
 
 function financeDueDay(item: SalesFinanceRecord) {

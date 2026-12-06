@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
-import { getTenantSettings } from "@/lib/server/tenant";
+import { canManageClientBilling } from "@/lib/tenant-billing-access";
 
 function cleanDocId(value: unknown, max = 180) {
   if (typeof value !== "string") return "";
@@ -18,28 +18,6 @@ function timestampToIso(value: unknown) {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-async function safeGetDoc(collection: string, docId: string) {
-  const id = cleanDocId(docId);
-  if (!id) return {};
-
-  try {
-    const snap = await adminDb.collection(collection).doc(id).get();
-    return snap.exists ? (snap.data() as Record<string, unknown>) : {};
-  } catch (error) {
-    console.warn(`Falha ao buscar ${collection}/${id} no portal:`, error);
-    return {};
-  }
-}
-
-async function safeGetTenantSettings(tenantId: string) {
-  try {
-    return await getTenantSettings(tenantId);
-  } catch (error) {
-    console.warn("Falha ao carregar tenant settings no portal:", tenantId, error);
-    return null;
-  }
-}
-
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
@@ -48,23 +26,9 @@ export async function GET(req: Request) {
       tenantId: tenantId || undefined,
     });
 
-    const [tenantData, settings] = await Promise.all([
-      safeGetDoc("tenants", portalUser.tenantId),
-      safeGetTenantSettings(portalUser.tenantId),
-    ]);
-    const legacyClientId =
-      cleanDocId(portalUser.clientId) ||
-      cleanDocId(tenantData.legacyClientId) ||
-      cleanDocId(tenantData.clientId);
-    const legacyClientData = await safeGetDoc("clientes", legacyClientId);
-
-    const clientData = {
-      ...legacyClientData,
-      ...tenantData,
-      ...(settings || {}),
-      id: portalUser.tenantId,
-      tenantId: portalUser.tenantId,
-    };
+    const tenantSnap = await adminDb.collection("tenants").doc(portalUser.tenantId).get();
+    const tenantData = tenantSnap.data() || {};
+    const canManageBilling = canManageClientBilling(portalUser.tenantRole);
 
     return NextResponse.json({
       ok: true,
@@ -83,19 +47,21 @@ export async function GET(req: Request) {
         // substituir a configuração comercial feita pelo admin.
         entitlements: portalUser.entitlements,
       },
-      client: clientData,
+      client: { id: portalUser.tenantId, tenantId: portalUser.tenantId, name: portalUser.tenantName },
       billing: {
         status: cleanDocId(tenantData.billingStatus, 40) || "active",
-        provider: cleanDocId(tenantData.billingProvider, 40) || null,
-        planId: cleanDocId(tenantData.platformPlan, 80) || null,
-        pendingPlanId: cleanDocId(tenantData.pendingPlan, 80) || null,
         trialEndsAt: timestampToIso(tenantData.trialEndsAt),
         blockAt: timestampToIso(tenantData.billingBlockAt),
         accessEndsAt: timestampToIso(tenantData.accessEndsAt),
-        cancelAtPeriodEnd: Boolean(tenantData.cancelAtPeriodEnd),
-        subscriptionId: cleanDocId(tenantData.asaasSubscriptionId, 180) || null,
+        ...(canManageBilling ? {
+          provider: cleanDocId(tenantData.billingProvider, 40) || null,
+          planId: cleanDocId(tenantData.platformPlan, 80) || null,
+          pendingPlanId: cleanDocId(tenantData.pendingPlan, 80) || null,
+          cancelAtPeriodEnd: Boolean(tenantData.cancelAtPeriodEnd),
+          subscriptionId: cleanDocId(tenantData.asaasSubscriptionId, 180) || null,
+        } : {}),
       },
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof PortalAuthError) {
       return NextResponse.json(

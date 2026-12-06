@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { isPortalRole, PortalAuthError, requirePortalIdentity } from "@/app/lib/server/portal-auth";
 import { listTenantMembershipsForUser } from "@/lib/server/tenant";
-import { getTenantBillingAccessDenial } from "@/lib/tenant-billing-access";
+import { canManageClientBilling, getTenantBillingAccessDenial } from "@/lib/tenant-billing-access";
 
 const noStore = { "Cache-Control": "private, no-store" };
 
@@ -55,7 +55,7 @@ export async function GET(req: Request) {
         access: company?.signupSource === "self_service" && !decoded.email_verified ? "verify_email"
           : billing ? "billing" : "available",
         billingReason: billing?.code ?? null,
-        canManageBilling: membership.role === "client_owner" || membership.role === "client_admin",
+        canManageBilling: canManageClientBilling(membership.role),
       }];
     }).sort((a, b) => Number(b.default) - Number(a.default) || a.name.localeCompare(b.name, "pt-BR"));
     return NextResponse.json({ workspaces }, { headers: noStore });
