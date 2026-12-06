@@ -6684,7 +6684,7 @@ export default function ClienteInboxPage() {
               ) : null}
 
               {mediaFiles.length ? (
-                <div className="mb-2 flex max-h-36 gap-2 overflow-x-auto rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
+                <div className={`${styles.attachmentTray} mb-2 flex gap-2 overflow-auto rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]`}>
                   {mediaFiles.map((media, index) => (
                     <div key={media.id} className={cn("relative flex shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--cliente-surface-muted)] p-1.5 text-[var(--cliente-card-text-muted)]", media.previewUrl && media.file.type.startsWith("audio/") ? "w-48 sm:w-56" : "w-24")}>
                       <div className="flex h-16 items-center justify-center overflow-hidden rounded-xl bg-[var(--cliente-card)]">
