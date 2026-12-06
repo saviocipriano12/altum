@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Camera, ImagePlus } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -231,9 +231,15 @@ export function EditProfile() {
   const role = tenant?.tenantRole ? roleLabels[tenant.tenantRole] : undefined;
   const name = profile?.name || tenant?.userName || "Usuário";
 
+  useLayoutEffect(() => {
+    if (editing || !editButton.current) return;
+    const button = editButton.current;
+    editButton.current = null;
+    button.focus({ preventScroll: true });
+  }, [editing]);
+
   function closeEditor() {
     setEditing(null);
-    requestAnimationFrame(() => editButton.current?.focus());
   }
 
   function edit(mode: EditMode, button: HTMLButtonElement) {
