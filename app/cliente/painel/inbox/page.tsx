@@ -6293,7 +6293,7 @@ export default function ClienteInboxPage() {
           ) : null}
           <div className="inbox-thread-header inbox-chat-header max-h-[45%] shrink-0 overflow-y-auto border-b border-[var(--cliente-border)] p-2.5 pt-[calc(env(safe-area-inset-top)+0.625rem)] sm:p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-              <div className="flex min-w-0 flex-1 items-center gap-2 sm:basis-56 sm:gap-3">
+              <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:flex-1 sm:basis-56 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => {
@@ -6334,7 +6334,7 @@ export default function ClienteInboxPage() {
                 </div>
               </div>
 
-              <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 sm:flex-wrap sm:gap-2`}>
+              <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 max-sm:ml-auto sm:flex-wrap sm:gap-2`}>
                 <div className="xl:hidden"><ClienteHelp compact /></div>
                 {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
                 {canOperate && !activeChat?.aiState?.humanOwnerUserId ? (
