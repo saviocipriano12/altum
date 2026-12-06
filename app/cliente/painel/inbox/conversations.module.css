@@ -174,7 +174,7 @@
 
 .threadTitle { overflow: hidden; color: var(--cliente-card-text); text-overflow: ellipsis; white-space: nowrap; font-size: clamp(1rem, 1.55vw, 1.35rem); font-weight: 650; letter-spacing: -.025em; }
 .threadContext { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; color: var(--cliente-card-text-soft); font-size: .75rem; }
-.threadContext .owner { max-width: 23ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.threadContext .owner { max-width: min(100%, 23ch); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .threadDay { display: flex; align-items: center; gap: .65rem; margin: .7rem 0 .85rem; color: var(--cliente-card-text-muted); font-size: .72rem; font-weight: 550; }
 .threadDay::before, .threadDay::after { content: ""; flex: 1; height: 1px; background: var(--cliente-border); }
 .composerPreference { margin-left: auto; display: flex; min-height: 32px; align-items: center; gap: .4rem; padding: 0 .35rem; font-size: .75rem; color: var(--cliente-card-text-muted); }
@@ -190,7 +190,6 @@
   .railHeading h1 { font-size: 1.35rem; }
   .railHeading .iconButton { width: 44px; height: 44px; }
   .composerPreference { display: none; }
-  .threadContext .owner { display: none; }
   .threadContext .threadControlState { display: none; }
   .surface .queueNav button { min-height: 37px; }
   .mobileMessageActionsButton { display: grid; width: 2.5rem; height: 2.5rem; flex-shrink: 0; place-items: center; border-radius: 999px; color: var(--cliente-card-text-muted); }

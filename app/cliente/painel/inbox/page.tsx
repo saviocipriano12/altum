@@ -3443,6 +3443,7 @@ export default function ClienteInboxPage() {
 
   const activeChatRecord = detail?.chat?.id === selectedChat?.id ? (detail?.chat ?? null) : selectedChat;
   const activeChat = useMemo(() => activeChatRecord ? presentChat(activeChatRecord) : null, [activeChatRecord, presentChat]);
+  const activeChatOwnerName = activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável";
   const aiPaused = useMemo(() => isAiPaused(activeChat), [activeChat]);
   const aiStateDescription = useMemo(() => getAiStateDescription(activeChat), [activeChat]);
   const commercialWorkflow = commercialCase?.workflow
@@ -6318,7 +6319,7 @@ export default function ClienteInboxPage() {
                   <div className={`${styles.threadContext} mt-1`}>
                     <ConversationChannelBadge {...channelIdentity} />
                     {activeChat ? <span className="hidden sm:inline-flex"><StateBadge label={activeResponseState.label} tone={activeResponseState.tone} /></span> : null}
-                    <span className={styles.owner}>{activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável"}</span>
+                    <span className={styles.owner} title={activeChatOwnerName}>{activeChatOwnerName}</span>
                     {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
                     {activeChat && !activeChat.isGroup && <span className={styles.threadControlState}>
                       <StateBadge label={activeChat.aiState?.humanOwnerUserId ? "Equipe no controle" : aiPaused ? "IA pausada" : "IA ativa"}
