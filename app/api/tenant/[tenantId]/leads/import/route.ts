@@ -20,7 +20,6 @@ type ImportBody = {
   defaultPipelineStage?: unknown;
   defaultOwnerId?: unknown;
   defaultOwnerName?: unknown;
-  defaultConsentWhatsApp?: unknown;
   defaultConsentEmail?: unknown;
 };
 
@@ -88,7 +87,7 @@ function parseBoolean(value: unknown): boolean | null {
   if (!normalized) return null;
 
   if (["1", "true", "sim", "yes", "y", "ok", "aceito", "autorizado"].includes(normalized)) return true;
-  if (["0", "false", "nao", "no", "n", "recusado", "optout"].includes(normalized)) return false;
+  if (["0", "false", "nao", "no", "n", "recusado", "optout", "opt_out"].includes(normalized)) return false;
   return null;
 }
 
@@ -246,6 +245,8 @@ function normalizeCustomFieldKey(key: string) {
   return normalized.slice(0, 80);
 }
 
+const WHATSAPP_CONSENT_COLUMNS = ["consent_whatsapp", "whatsapp_consent", "whatsapp_optin", "optin_whatsapp", "aceite_whatsapp"];
+
 const KNOWN_KEYS = new Set([
   "nome",
   "name",
@@ -293,10 +294,7 @@ const KNOWN_KEYS = new Set([
   "stage",
   "pipeline_stage",
   "etapa",
-  "consent_whatsapp",
-  "whatsapp_optin",
-  "optin_whatsapp",
-  "aceite_whatsapp",
+  ...WHATSAPP_CONSENT_COLUMNS,
   "consent_email",
   "email_optin",
   "optin_email",
@@ -311,7 +309,6 @@ function parseImportRow(
     pipelineStage: string;
     ownerId: string;
     ownerName: string;
-    consentWhatsApp: boolean | null;
     consentEmail: boolean | null;
     importBatchId: string;
     importBatchTag: string;
@@ -337,9 +334,8 @@ function parseImportRow(
   );
   const ownerId = readFirst(row.values, ["owner_id", "responsavel_id"]) || defaults.ownerId;
   const ownerName = readFirst(row.values, ["owner_name", "responsavel"]) || defaults.ownerName;
-  const consentWhatsApp =
-    parseBoolean(readFirst(row.values, ["consent_whatsapp", "whatsapp_optin", "optin_whatsapp", "aceite_whatsapp"])) ??
-    defaults.consentWhatsApp;
+  const permissions = WHATSAPP_CONSENT_COLUMNS.map(column => parseBoolean(row.values[column]));
+  const consentWhatsApp = permissions.includes(false) ? false : permissions.includes(true) ? true : null;
   const consentEmail =
     parseBoolean(readFirst(row.values, ["consent_email", "email_optin", "optin_email", "aceite_email"])) ??
     defaults.consentEmail;
@@ -360,10 +356,11 @@ function parseImportRow(
   customFields.import_batch_tag = defaults.importBatchTag;
   customFields.import_row_number = row.row;
   customFields.import_source = "crm_import_csv";
-  if (consentWhatsApp !== null) customFields.consent_whatsapp = consentWhatsApp;
-  if (consentEmail !== null) customFields.consent_email = consentEmail;
-  customFields.consent_source = "crm_import";
-  customFields.consent_observed_at = new Date().toISOString();
+  if (consentEmail !== null) {
+    customFields.consent_email = consentEmail;
+    customFields.consent_source = "crm_import";
+    customFields.consent_observed_at = new Date().toISOString();
+  }
 
   return {
     row: row.row,
@@ -414,7 +411,6 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       pipelineStage: normalizePipelineStageId(clean(body.defaultPipelineStage, 80) || "captado"),
       ownerId: clean(body.defaultOwnerId, 140),
       ownerName: clean(body.defaultOwnerName, 140),
-      consentWhatsApp: parseBoolean(body.defaultConsentWhatsApp),
       consentEmail: parseBoolean(body.defaultConsentEmail),
       importBatchId: `crm_${Date.now()}`,
       importBatchTag: `imp_${Date.now().toString(36)}`,
@@ -530,6 +526,9 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
           empresa: row.empresa,
           mensagem: row.mensagem,
           customFields: row.customFields,
+          ...(row.consentWhatsApp !== null ? {
+            campaignConsentImport: { allowed: row.consentWhatsApp, actorId: user.uid, batchId: defaults.importBatchId },
+          } : {}),
           notes: row.notes,
           tags: Array.from(new Set(["importacao_base", defaults.importBatchTag, ...row.tags])),
           defaultOwnerId: row.ownerId || null,

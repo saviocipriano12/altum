@@ -42,7 +42,10 @@ export async function deliverCampaignRecipient(input: {
   if (!before.exists || before.data()?.tenantId !== input.tenantId || before.data()?.chatId !== data.chatId || before.data()?.requestFingerprint !== fingerprint) throw new CampaignRecipientBlockedError("Tarefa aceita removida ou alterada; nao sera recriada.");
   await processChatOutboundJobs({ jobId: identity.jobId, limit: 1 });
   const [job, message] = await adminDb.getAll(jobRef, adminDb.collection("messages").doc(identity.messageId));
-  if (job.data()?.status === "dead_letter") throw new CampaignRecipientBlockedError(String(job.data()?.error || "Entrega bloqueada."));
+  if (job.data()?.status === "dead_letter") {
+    const compliance = ["CONTACT_OPT_OUT", "CAMPAIGN_CONTACT_BLOCKED"].includes(String(job.data()?.errorCode));
+    throw new CampaignRecipientBlockedError(String(job.data()?.error || "Entrega bloqueada."), compliance ? "compliance" : "blocked");
+  }
   if (job.data()?.status !== "completed") throw new CampaignRecipientPendingError(ref.id);
   if (message.data()?.tenantId !== input.tenantId || message.data()?.chatId !== data.chatId || !message.data()?.metaMessageId) throw new CampaignRecipientPendingError(ref.id);
   return { ...identity, deliveryId: ref.id, chatId: data.chatId, metaMessageId: String(message.data()!.metaMessageId), phoneNumberId: String(message.data()!.channelPhoneNumberId || request.phoneNumberId),

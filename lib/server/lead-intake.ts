@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { normalizePhoneBR } from "@/app/lib/server/phone";
+import { normalizePhone, normalizePhoneBR } from "@/app/lib/server/phone";
 import { INTAKE_CREATED_JOB_TYPE, intakeCreationJobId, processIntakeCreation } from "@/lib/server/crm/intake-occurrence";
 import { buildBasicAssistedTouches, readLeadAssistedTouches } from "@/lib/server/attribution";
 import { syncLeadCommercialState } from "@/lib/server/crm/operations";
@@ -12,6 +12,7 @@ import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
 import { contactLinkReader, contactLinkedLeadIds } from "@/lib/server/crm/contact-links";
+import { hasWhatsAppOptOut } from "@/lib/server/whatsapp-compliance";
 
 export type LeadAttributionInput = {
   source?: string;
@@ -67,6 +68,7 @@ type RecordInboundLeadInput = {
   mensagem?: string;
   customFields?: Record<string, string | number | boolean | null>;
   notes?: string[];
+  campaignConsentImport?: { allowed: boolean; actorId: string; batchId: string };
   tags?: string[] | string;
   defaultOwnerId?: string | null;
   defaultOwnerName?: string | null;
@@ -590,7 +592,7 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
     Object.entries(input.customFields || {})
       .map(([key, value]) => {
         const normalizedKey = clean(key, 80).toLowerCase().replace(/\s+/g, "_");
-        if (!normalizedKey) return null;
+        if (!normalizedKey || ["consent_whatsapp", "whatsapp_consent", "marketing_consent"].includes(normalizedKey)) return null;
         if (typeof value === "boolean") return [normalizedKey, value] as const;
         if (typeof value === "number" && Number.isFinite(value)) return [normalizedKey, value] as const;
         const text = clean(value, 4000);
@@ -670,6 +672,12 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
   if (!currentMatch && latest.exists) throw new Error("Identidade mudou durante criacao; revisar intake.");
   const created = !latest.exists;
   const existingData = latest.exists ? latest.data() as Record<string, unknown> : {};
+  const importedConsent = input.campaignConsentImport;
+  const currentPhone = clean(existingData.telefone, 40) || telefone;
+  const consentMatchesPhone = /^[1-9]\d{9,14}$/.test(telefone)
+    && !/@g\.us$/i.test(clean(input.telefone, 40)) && normalizePhoneBR(currentPhone) === telefone;
+  const applyCampaignConsent = sourceType === "crm_import" && importedConsent && consentMatchesPhone
+    && (!importedConsent.allowed || !hasWhatsAppOptOut(existingData));
   const acceptedBindings = bindings.filter((binding, index) => {
     const accepted = binding.field === "email"
       ? clean(existingData.email, 180).toLowerCase() || email
@@ -739,6 +747,14 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
           ? (existingData.customFields as Record<string, unknown>)
           : {}),
         ...customFields,
+      } } : {}),
+      ...(applyCampaignConsent && importedConsent ? { whatsappCampaignConsent: {
+        allowed: importedConsent.allowed,
+        phone: normalizePhone(currentPhone),
+        source: "crm_import",
+        recordedBy: importedConsent.actorId,
+        importBatchId: importedConsent.batchId,
+        recordedAt: FieldValue.serverTimestamp(),
       } } : {}),
       ...(!clean(existingData.notes, 4000) ? { notes: notesParts.join(" | ") } : {}),
       updatedAt: FieldValue.serverTimestamp(),

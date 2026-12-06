@@ -111,6 +111,21 @@ before(async () => {
   await seedAuthorizationFixtures();
 });
 
+test("o CRM pode atualizar o contato e a autorização de campanha é gravada pelo servidor", async () => {
+  const manager = environment.authenticatedContext(identities.tenantOwner).firestore();
+  const lead = doc(manager, "leads", "campaign-permission-rules");
+  const record = { tenantId: "tenant-a", nome: "Contato QA" };
+  const permission = { allowed: true, phone: "5511955510111" };
+  await assertFails(setDoc(lead, { ...record, whatsappCampaignConsent: permission }));
+  await assertSucceeds(setDoc(lead, record));
+  await assertFails(updateDoc(lead, { whatsappCampaignConsent: permission }));
+  await environment.withSecurityRulesDisabled(async context => {
+    await updateDoc(doc(context.firestore(), "leads", lead.id), { whatsappCampaignConsent: permission });
+  });
+  await assertSucceeds(updateDoc(lead, { nome: "Nome revisado" }));
+  await assertFails(updateDoc(lead, { "whatsappCampaignConsent.allowed": false }));
+});
+
 test("conversas e mensagens seguem a atribuição atual e o canal pessoal", async () => {
   const agentA = environment.authenticatedContext(identities.tenantAgent).firestore();
   const agentB = environment.authenticatedContext(identities.tenantAgentB).firestore();

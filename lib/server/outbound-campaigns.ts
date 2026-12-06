@@ -3,7 +3,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhone } from "@/app/lib/server/phone";
 import type { ChatDispatchActor } from "@/lib/server/chat-dispatch";
 import type { WhatsAppTemplateHeaderMedia } from "@/app/lib/server/whatsapp-channel";
-import { evaluateWhatsAppBulkCompliance, readTimestampMs } from "@/lib/server/whatsapp-compliance";
+import { evaluateWhatsAppBulkCompliance, hasWhatsAppCampaignPermission, readTimestampMs } from "@/lib/server/whatsapp-compliance";
 import { buildOutboundJobSchedule } from "@/lib/server/outbound-scheduling";
 import { matchesGrowthSegmentCondition, normalizeGrowthSegmentConditions, type GrowthSegmentCondition } from "@/lib/server/growth/segment-engine";
 import { admitCampaignRun, campaignBatchMatchesPlan, CampaignRecoveryError, CampaignReviewChangedError, readCampaignRecoveryPlan, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
@@ -108,6 +108,7 @@ type OutboundAudienceSummary = {
   maxRecipients: number;
   estimatedSend: number;
   blockedByConsent: number;
+  missingConsent: number;
   blockedByFrequency: number;
   missingPhone: number;
   duplicatePhone: number;
@@ -775,12 +776,17 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
   const phoneFor = (data: Record<string, unknown>) => {
     const raw = clean(data.telefone, 40);
     const phone = normalizePhone(raw);
-    return !/@g\.us$/i.test(raw) && /^[1-9]\d{7,14}$/.test(phone) ? phone : "";
+    return !/@g\.us$/i.test(raw) && /^[1-9]\d{9,14}$/.test(phone) ? phone : "";
   };
-  const candidates = audience.selected.map(item => ({ ...item, phone: phoneFor(item.data) }));
+  const candidates = audience.selected.map(item => ({
+    ...item,
+    phone: phoneFor(item.data),
+    permission: hasWhatsAppCampaignPermission(item.data),
+  }));
+  const selectedPhones = new Set(candidates.map(item => item.phone).filter(Boolean));
   const representativeByPhone = new Map<string, { id: string; linked: boolean }>();
-  for (const { id, data, phone } of candidates) {
-    if (!phone) continue;
+  for (const { id, data, phone, permission } of candidates) {
+    if (!phone || !permission) continue;
     const chat = readObject(data.__outboundChat);
     const linked = chat.channel === "whatsapp" && chat.channelId === campaign.channelId
       && normalizePhone(clean(chat.contactPhone, 40)) === phone;
@@ -789,7 +795,7 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
   }
   for (const item of recoveryLeads ? [...tenantLeads, ...recoveryLeads] : tenantLeads) {
     const phone = phoneFor(item.data);
-    if (!representativeByPhone.has(phone) || phoneBlocks.get(phone) === "opt_out") continue;
+    if (!selectedPhones.has(phone) || phoneBlocks.get(phone) === "opt_out") continue;
     const chat = readObject(item.data.__outboundChat);
     const sameWhatsApp = chat.channel === "whatsapp" && normalizePhone(clean(chat.contactPhone, 40)) === phone;
     for (const record of sameWhatsApp ? [item.data, chat] : [item.data]) {
@@ -801,15 +807,18 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
 
   const eligiblePhones = new Map<string, string>();
   let blockedByConsent = 0;
+  let missingConsent = 0;
   let blockedByFrequency = 0;
   let missingPhone = 0;
   let duplicatePhone = 0;
 
   const selected = candidates.map(item => {
-    const { phone, id } = item;
-    const decision = phoneBlocks.get(phone) ?? (!phone ? "missing_phone" : representativeByPhone.get(phone)?.id === id ? "allowed" : "duplicate_phone");
+    const { phone, id, permission } = item;
+    const decision = phoneBlocks.get(phone) ?? (!phone ? "missing_phone" : !permission ? "missing_consent"
+      : representativeByPhone.get(phone)?.id === id ? "allowed" : "duplicate_phone");
     switch (decision) {
       case "opt_out": blockedByConsent += 1; break;
+      case "missing_consent": missingConsent += 1; break;
       case "frequency_cap": blockedByFrequency += 1; break;
       case "missing_phone": missingPhone += 1; break;
       case "duplicate_phone": duplicatePhone += 1; break;
@@ -825,6 +834,7 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
     maxRecipients: campaign.maxRecipients,
     estimatedSend: eligiblePhones.size,
     blockedByConsent,
+    missingConsent,
     blockedByFrequency,
     missingPhone,
     duplicatePhone,
@@ -832,7 +842,7 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
   };
 
   const reviewToken = createChatOutboundFingerprint([
-    "campaign-audience-review-v2", campaign.tenantId, campaign.id,
+    "campaign-audience-review-v3", campaign.tenantId, campaign.id,
     campaignVersion.seconds, campaignVersion.nanoseconds, summary.matchedFilters,
     selected.map(({ id, phone, decision }) => [id, phone, decision]),
   ]);
@@ -850,6 +860,7 @@ export async function previewOutboundCampaign(input: { tenantId: string; campaig
     stage: clean(item.data.pipelineStage, 80) || clean(item.data.stage, 80),
     origem: readLeadSource(item.data),
     blockedByConsent: item.decision === "opt_out",
+    missingConsent: item.decision === "missing_consent",
     blockedByFrequency: item.decision === "frequency_cap",
     duplicatePhone: item.decision === "duplicate_phone",
   }));
@@ -915,6 +926,8 @@ export async function dispatchOutboundCampaign(input: {
       if (reviewedPhone && reviewedPhone !== recipientPhoneFingerprint(input.tenantId, item.id, phone)) {
         throw new CampaignRecipientBlockedError("O telefone do contato mudou após a revisão.", "reviewed_phone_changed");
       }
+      const compliance = evaluateWhatsAppBulkCompliance(item.data, { requireCampaignPermission: true });
+      if (!compliance.allowed) throw new CampaignRecipientBlockedError(compliance.reason, "compliance");
       const renderedBodyParams = interpolateBodyParams(campaign.bodyParams, item.data);
       const renderedMessage =
         campaign.deliveryMode === "template"

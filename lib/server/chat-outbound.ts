@@ -31,7 +31,7 @@ import { normalizeHandoffAckAuthorization, handoffPauseMatches, handoffAcknowled
 import { normalizePhone } from "@/app/lib/server/phone";
 import { normalizeMcpMessageApproval, appendMcpMessageAcceptance, assertMcpMessageDeliveryAllowed, type McpMessageApproval } from "@/lib/server/mcp/message-approval";
 import { normalizeCampaignRequest, campaignRequestFingerprint, campaignDeliveryId, campaignRecipientRequestId, appendCampaignRecipientAcceptance,
-  assertCampaignRecipientAllowed, persistCampaignRecipientResult, CampaignDeliveryDeferredError, type CampaignRecipientRequest } from "@/lib/server/campaign-recipient-contract";
+  assertCampaignRecipientAllowed, persistCampaignRecipientResult, CampaignDeliveryDeferredError, CampaignRecipientBlockedError, type CampaignRecipientRequest } from "@/lib/server/campaign-recipient-contract";
 import { prepareCampaignAsset, type CampaignAsset } from "@/lib/server/campaign-media-artifact";
 import { assertSocialReplyAllowed, sendSocialReply, persistSocialReplyResult } from "./social/reply-contract";
 import { assertEcommerceActionDeliveryAllowed, EcommerceActionAuthorizationError, type EcommerceDeliveryAuthority } from "./commerce/shopify-action-authority";
@@ -898,6 +898,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
       const ecommerceBlocked = error instanceof EcommerceActionAuthorizationError && !deliveryAttempted;
       const stageBlocked = error instanceof StageAutomationAuthorizationError && !deliveryAttempted;
       const consentBlocked = error instanceof ContactOptOutError && !deliveryAttempted;
+      const campaignComplianceBlocked = error instanceof CampaignRecipientBlockedError && error.reasonCode === "compliance" && !deliveryAttempted;
       const humanBlocked = error instanceof HumanOutboundAuthorityError && !deliveryAttempted;
       const postSaleBlocked = error instanceof PostSaleOutboundAuthorityError && !deliveryAttempted;
       const automationBlocked = (error instanceof AutomationOperationalAuthorityError || error instanceof LegacyAutomationDeliveryError) && !deliveryAttempted;
@@ -905,6 +906,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         : humanBlocked ? { status: "dead_letter" as const, errorCode: "HUMAN_AUTHORITY_REVOKED", retryAt: null }
         : postSaleBlocked ? { status: "dead_letter" as const, errorCode: error.code, retryAt: null }
         : consentBlocked ? { status: "dead_letter" as const, errorCode: "CONTACT_OPT_OUT", retryAt: null }
+        : campaignComplianceBlocked ? { status: "dead_letter" as const, errorCode: "CAMPAIGN_CONTACT_BLOCKED", retryAt: null }
         : stageBlocked ? { status: "dead_letter" as const, errorCode: "STAGE_AUTHORITY_BLOCKED", retryAt: null }
         : ecommerceBlocked ? { status: "dead_letter" as const, errorCode: "ECOMMERCE_AUTHORITY_BLOCKED", retryAt: null }
         : deferredAutomation ? { status: "retrying" as const, errorCode: "AUTOMATION_PREPARING", retryAt: error.retryAt }

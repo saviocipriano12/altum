@@ -257,7 +257,7 @@ export async function POST(req: Request) {
         if(operation?.mode==="send"||dryRun){
           const phone=normalizePhone(lead.telefone);
           if(!phone)throw new RouteAuthError(400,"invalid_phone","Lead sem telefone valido.");
-          const compliance=evaluateWhatsAppBulkCompliance(lead);
+          const compliance=evaluateWhatsAppBulkCompliance(lead,{requireCampaignPermission:true});
           if(!compliance.allowed){
             if(operation)await noteLegacyWhatsAppFailure(operation);
             results.push({leadId,phone,status:"skipped",reason:compliance.reason});continue;
@@ -274,7 +274,7 @@ export async function POST(req: Request) {
           const descriptor=await beginLegacyWhatsAppAttempt(selectedOperation,async tx=>{
             const latest=await tx.get(adminDb.collection("leads").doc(leadId)),fresh=latest.data()as LeadDoc|undefined;
             if(!fresh||!latest.createTime?.isEqual(leadSnapshot.createTime!))throw new LegacyWhatsAppOperationError("LEGACY_SOURCE_CHANGED",409,"O lead mudou de identidade.");
-            const check=evaluateWhatsAppBulkCompliance(fresh);
+            const check=evaluateWhatsAppBulkCompliance(fresh,{requireCampaignPermission:true});
             if(!check.allowed)throw new LegacyWhatsAppOperationError("LEGACY_COMPLIANCE_BLOCKED",409,check.reason);
             const params=bodyParamTemplates.map(param=>renderTemplate(param,fresh)).filter(Boolean);
             const messageText=mode==="template"?buildTemplateDisplayText({templateName,languageCode,bodyParams:params,headerMedia}):renderTemplate(text,fresh);

@@ -82,7 +82,8 @@ async function fixture(name: string, mode: "text" | "template" | "media" | "head
   const phone = options?.shared?.phone || `55110000${String(++sequence).padStart(5, "0")}`;
   await adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", status: "active", provider: provider === "meta" ? "meta_whatsapp" : provider === "legacy" ? "custom_gateway" : "evolution",
     phoneNumberId: "qa-campaign-number", accessToken: "qa-only", metadata: { gatewayEndpoint: `https://${provider === "legacy" ? "legacy-campaign" : "evolution-campaign"}.invalid/send`, sessionId: "qa-instance" } });
-  await adminDb.collection("leads").doc(leadId).set({ tenantId, nome: "Cliente QA", telefone: phone, ownerId: "qa-seller", ownerName: "Vendedor QA" });
+  await adminDb.collection("leads").doc(leadId).set({ tenantId, nome: "Cliente QA", telefone: phone,
+    whatsappCampaignConsent: { allowed: true, phone }, ownerId: "qa-seller", ownerName: "Vendedor QA" });
   await adminDb.collection("chats").doc(chatId).set({ tenantId, leadId, channelId, channel: "whatsapp", channelPhoneNumberId: "qa-campaign-number", contactPhone: phone,
     ownerId: "qa-seller", assignedTo: "qa-seller", lastClientMessageAt: new Date() });
   await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chatId)).set({ tenantId, chatId, aiEnabled: true, humanOwnerUserId: null });
@@ -142,13 +143,16 @@ for (const missing of [false, true]) test(`uncertain recipient outcome never res
   } finally { unknown = false; omitId = false; }
 });
 
-for (const change of ["optout", "phone", "channel"] as const) test(`queued campaign rechecks ${change} before sending`, async () => {
+for (const change of ["optout", "permission", "phone", "channel"] as const) test(`queued campaign rechecks ${change} before sending`, async () => {
   const input = await fixture(`blocked-${change}`), queued = await queue(input), before = sends;
   if (change === "optout") await adminDb.collection("leads").doc(input.leadId).update({ doNotContact: true });
+  if (change === "permission") await adminDb.collection("leads").doc(input.leadId).update({ whatsappCampaignConsent: null });
   if (change === "phone") await adminDb.collection("leads").doc(input.leadId).update({ telefone: "5511000000099" });
   if (change === "channel") await adminDb.collection("chats").doc(input.chatId).update({ channel: "instagram" });
   await processChatOutboundJobs({ jobId: queued.jobId }); assert.equal(sends, before);
-  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).data()?.status, "dead_letter");
+  const stopped = await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get();
+  assert.equal(stopped.get("status"), "dead_letter");
+  if (change === "permission") assert.equal(stopped.get("errorCode"), "CAMPAIGN_CONTACT_BLOCKED");
 });
 
 test("pause waits without consuming delivery failures and resumes the same task", async () => {

@@ -178,12 +178,13 @@ type Preview = {
     maxRecipients: number;
     estimatedSend: number;
     blockedByConsent: number;
+    missingConsent: number;
     blockedByFrequency: number;
     missingPhone: number;
     duplicatePhone: number;
     truncatedByLimit: boolean;
   };
-  sample: Array<{ leadId: string; nome: string; telefone: string; stage: string; origem: string; blockedByConsent?: boolean; blockedByFrequency?: boolean; duplicatePhone?: boolean }>;
+  sample: Array<{ leadId: string; nome: string; telefone: string; stage: string; origem: string; blockedByConsent?: boolean; missingConsent?: boolean; blockedByFrequency?: boolean; duplicatePhone?: boolean }>;
 };
 
 type ReviewedDispatch = {
@@ -1011,7 +1012,6 @@ export default function BulkMessagingPage() {
           defaultChannel: "whatsapp",
           defaultSourceLabel: `Disparo em massa - ${file.name}`.slice(0, 120),
           defaultPipelineStage: "captado",
-          defaultConsentWhatsApp: true,
         }),
       });
       const payload = (await response.json()) as { summary?: AudienceImportSummary; error?: string };
@@ -2154,7 +2154,8 @@ function PreflightResult({ preview }: { preview: Preview }) {
   const { summary } = preview;
   const hasRecipients = summary.estimatedSend > 0;
   const protections = [
-    { label: "Sem permissão", value: summary.blockedByConsent },
+    { label: "Recusaram o recebimento", value: summary.blockedByConsent },
+    { label: "Sem autorização registrada", value: summary.missingConsent },
     { label: "Receberam campanha recentemente", value: summary.blockedByFrequency },
     { label: "Sem WhatsApp válido", value: summary.missingPhone },
     { label: "Com número repetido", value: summary.duplicatePhone },
@@ -2166,7 +2167,8 @@ function PreflightResult({ preview }: { preview: Preview }) {
         <p className="text-lg font-bold">{hasRecipients ? `${summary.estimatedSend} ${summary.estimatedSend === 1 ? "número pronto" : "números prontos"} para receber` : "Nenhum número pronto para receber"}</p>
         <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
           {summary.truncatedByLimit ? `Foram revisados ${summary.selectedByLimit} de ${summary.matchedFilters} cadastros pelo limite da campanha.` : `${summary.selectedByLimit} ${summary.selectedByLimit === 1 ? "cadastro revisado" : "cadastros revisados"}.`}
-          {!hasRecipients ? " Revise os filtros ou os dados dos contatos." : null}
+        {!hasRecipients && summary.missingConsent > 0 ? " Na etapa Público, importe a autorização de quem aceitou receber campanhas por WhatsApp." : null}
+        {!hasRecipients && !summary.missingConsent ? " Revise os filtros ou os dados dos contatos." : null}
         </p>
       </div>
       {excluded > 0 ? (
@@ -2275,7 +2277,7 @@ function AudienceStep({
   return (
     <div>
       <h3 className="text-lg font-bold text-[var(--cliente-card-text)]">Quem deve receber?</h3>
-      <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Escolha primeiro o motivo do contato. A Cyprian exclui automaticamente opt-out, telefone inválido e contatos recentes.</p>
+      <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Escolha o público. A revisão inclui apenas números autorizados a receber campanhas por WhatsApp.</p>
 
       <div className="mt-5">
         <div className="flex items-center justify-between gap-3">
@@ -2324,7 +2326,12 @@ function AudienceStep({
         <summary className="cursor-pointer list-none text-sm font-bold text-[var(--cliente-card-text)]">Tenho uma lista pronta ou quero refinar este público <span className="ml-1 text-xs font-normal text-[var(--cliente-card-text-soft)]">opcional</span></summary>
         <div className="mt-4 rounded-[18px] border border-dashed border-emerald-300 bg-emerald-500/8 p-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div><p className="text-sm font-bold text-[var(--cliente-card-text)]">Importar uma lista de contatos</p><p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Excel, CSV ou TXT. Use colunas como nome, telefone, empresa e etiquetas — ou apenas um telefone por linha.</p></div>
+            <div>
+              <p className="text-sm font-bold text-[var(--cliente-card-text)]">Importar contatos</p>
+              <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">Use Excel, CSV ou TXT. Na coluna <code>consent_whatsapp</code>, escreva <strong>sim</strong> para quem autorizou campanhas e <strong>não</strong> para quem recusou. Uma lista só de números atualiza o CRM sem registrar autorizações.</p>
+              <a className="mt-2 inline-block text-xs font-semibold text-[var(--cliente-card-text)] underline underline-offset-4"
+                href="data:text/csv;charset=utf-8,nome%3Btelefone%3Bconsent_whatsapp%0D%0A" download="cyprian-contatos.csv">Baixar planilha modelo</a>
+            </div>
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-white"><FileText className="h-4 w-4" />{importing ? "Lendo lista..." : "Escolher lista"}<input type="file" accept=".csv,.txt,.xls,.xlsx,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" disabled={importing} onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportFile(file); event.currentTarget.value = ""; }} /></label>
           </div>
           {importSummary ? <div className="mt-3 grid gap-2 sm:grid-cols-4"><ImportStat label="Importados" value={importSummary.processed} /><ImportStat label="Novos" value={importSummary.created} /><ImportStat label="Atualizados" value={importSummary.updated} /><ImportStat label="Ignorados" value={importSummary.skipped + importSummary.errors} danger={importSummary.errors > 0} /></div> : null}

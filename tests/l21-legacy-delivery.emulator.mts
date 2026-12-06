@@ -25,7 +25,7 @@ async function fixture(name:string){
  await adminDb.collection("tenant_settings").doc(tenant).set({tenantId:tenant,defaultWhatsAppChannelId:channel,ai:{enabled:false}});await adminDb.collection("tenant_entitlements").doc(tenant).set({tenantId:tenant,mode:"custom",modules:allTenantModules(true),limits:{}});
  for(const[c,p]of[[channel,phoneId],[alternate,id+"_otherPhone"]])await adminDb.collection("tenant_channels").doc(c).set({tenantId:tenant,type:"whatsapp",provider:"meta_whatsapp",status:"active",phoneNumberId:p,wabaId:id+"_waba",accessToken:"FICTITIOUS_L21_ONLY",channelScope:"shared"});
  await adminDb.collection("chats").doc(chat).set({tenantId:tenant,channel:"whatsapp",channelId:channel,channelPhoneNumberId:phoneId,contactPhone:phone,contactName:"Fictitious L21 recipient",leadId:lead,ownerId:uid,assignedTo:uid,status:"open",lastClientMessageAt:new Date()});
- await adminDb.collection("leads").doc(lead).set({tenantId:tenant,nome:"Fictitious L21 recipient",telefone:phone,ownerId:uid,assignedTo:uid,status:"novo"});
+ await adminDb.collection("leads").doc(lead).set({tenantId:tenant,nome:"Fictitious L21 recipient",telefone:phone,whatsappCampaignConsent:{allowed:true,phone},ownerId:uid,assignedTo:uid,status:"novo"});
  return{id,tenant,foreign,channel,alternate,chat,lead,uid,token,phone,phoneId};
 }
 type Fixture=Awaited<ReturnType<typeof fixture>>;

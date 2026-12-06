@@ -328,9 +328,9 @@ service cloud.firestore {
     match /leads/{leadId} {
       allow read: if canReadCommercialRecord(resource.data.tenantId, resource.data);
       allow create: if canWriteCommercialRecord(request.resource.data.tenantId) &&
-        !request.resource.data.keys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId']);
+        !request.resource.data.keys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId', 'whatsappCampaignConsent']);
       allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId']);
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId', 'whatsappCampaignConsent']);
       allow delete: if canWriteCommercialRecord(resource.data.tenantId);
 
       match /events/{eventId} {

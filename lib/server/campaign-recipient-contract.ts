@@ -62,7 +62,7 @@ async function check(request: CampaignRecipientRequest, tenantId: string, chatId
     normalizePhone(String(chat.data()?.contactPhone || "")) !== request.phone || chat.data()?.isGroup === true || (chat.data()?.leadId && chat.data()?.leadId !== request.leadId) ||
     channel.data()?.tenantId !== tenantId || channel.data()?.type !== "whatsapp" || channel.data()?.status !== "active" ||
     providerKey(channel.data()?.provider) !== request.provider || String(channel.data()?.phoneNumberId || "") !== request.phoneNumberId) throw new CampaignRecipientBlockedError("Canal ou destinatario alterado.");
-  const compliance = evaluateWhatsAppBulkCompliance(lead.data()!);
+  const compliance = evaluateWhatsAppBulkCompliance(lead.data()!, { requireCampaignPermission: true });
   const chatCompliance = evaluateWhatsAppBulkCompliance(chat.data()!);
   if (!compliance.allowed || !chatCompliance.allowed) throw new CampaignRecipientBlockedError(compliance.reason || chatCompliance.reason, "compliance");
   if (lead.data()?.campaignDeliveryReservation && lead.data()?.campaignDeliveryReservation.jobId !== jobId) throw new CampaignRecipientBlockedError("Outra entrega do contato ainda exige confirmacao.");

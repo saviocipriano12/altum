@@ -1,3 +1,5 @@
+import { normalizePhone } from "@/app/lib/server/phone";
+
 export const WHATSAPP_BULK_MIN_INTERVAL_HOURS = 72;
 export const WHATSAPP_BULK_MIN_INTERVAL_MS = WHATSAPP_BULK_MIN_INTERVAL_HOURS * 60 * 60 * 1000;
 
@@ -61,10 +63,12 @@ export function hasWhatsAppOptOut(record: Record<string, unknown>) {
   }
 
   const consent = readObject(record.consent);
+  const campaignConsent = readObject(record.whatsappCampaignConsent);
   const customFields = readObject(record.customFields);
 
   if (
     isFalseConsent(consent.whatsapp) ||
+    campaignConsent.allowed === false ||
     isFalseConsent(consent.marketing) ||
     isFalseConsent(customFields.consent_whatsapp) ||
     isFalseConsent(customFields.whatsapp_consent) ||
@@ -74,6 +78,12 @@ export function hasWhatsAppOptOut(record: Record<string, unknown>) {
   }
 
   return readTags(record.tags).some((tag) => OPT_OUT_TAGS.has(tag));
+}
+
+export function hasWhatsAppCampaignPermission(record: Record<string, unknown>) {
+  const permission = readObject(record.whatsappCampaignConsent);
+  const phone = normalizePhone(clean(record.telefone, 40));
+  return Boolean(phone && permission.allowed === true && permission.phone === phone);
 }
 
 export function readTimestampMs(value: unknown): number | null {
@@ -106,13 +116,21 @@ export function readTimestampMs(value: unknown): number | null {
 
 export function evaluateWhatsAppBulkCompliance(
   record: Record<string, unknown>,
-  options: { nowMs?: number; minIntervalMs?: number } = {}
+  options: { nowMs?: number; minIntervalMs?: number; requireCampaignPermission?: boolean } = {}
 ) {
   if (hasWhatsAppOptOut(record)) {
     return {
       allowed: false,
       reason: "Contato bloqueado por opt-out ou lista de nao contato.",
       code: "opt_out",
+    };
+  }
+
+  if (options.requireCampaignPermission && !hasWhatsAppCampaignPermission(record)) {
+    return {
+      allowed: false,
+      reason: "Contato sem autorização registrada para campanhas neste número.",
+      code: "missing_consent",
     };
   }
 

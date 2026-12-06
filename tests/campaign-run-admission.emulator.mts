@@ -26,6 +26,7 @@ async function fixture(name: string, count = 2, immediate = false) {
   return { input: { tenantId, campaignId, actor: { id: "qa-manager", name: "Gestor QA" }, clientRequestId: `request-${name}-0001`, scheduledAt: new Date(scheduledAt), plan: async () => plan }, plan, ref };
 }
 async function jobsFor(runId: string) { return adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).get(); }
+const confirmedPermission = (phone: string) => ({ allowed: true, phone: phone.replace(/\D/g, "") });
 after(async () => {
   globalThis.fetch = originalFetch; mock.restoreAll();
   for (const collection of ["outbound_campaigns", "outbound_campaign_runs", "outbound_campaign_jobs", "outbound_campaign_deliveries", "leads", "chats"]) {
@@ -202,7 +203,9 @@ test("500 rate-one batches can be admitted and cancelled without exceeding a Fir
 test("public enqueue uses the durable planner and a retry never needs a second audience scan", async () => {
   const { input, ref } = await fixture("integration", 1);
   await ref.update({ maxRecipients: 1 });
-  await adminDb.collection("leads").doc(`${input.campaignId}_lead`).set({ tenantId, telefone: "5511000000080", nome: "QA", createdAt: new Date() });
+  await adminDb.collection("leads").doc(`${input.campaignId}_lead`).set({
+    tenantId, telefone: "5511000000080", whatsappCampaignConsent: confirmedPermission("5511000000080"), nome: "QA", createdAt: new Date(),
+  });
   const { reviewToken } = await previewOutboundCampaign(input);
   const first = await enqueueOutboundCampaign({ ...input, reviewToken });
   await ref.update({ messageTemplate: "Outra versão" });
@@ -216,6 +219,7 @@ test("review protects recipients outside the preview sample and changes to the c
   const recipients = Array.from({ length: 14 }, (_, index) => adminDb.collection("leads").doc(`${input.campaignId}-${String(index).padStart(2, "0")}`));
   await Promise.all(recipients.map((lead, index) => lead.set({
     tenantId, telefone: `55110000001${String(index).padStart(2, "0")}`, pipelineStage: "review-full-audience",
+    whatsappCampaignConsent: confirmedPermission(`55110000001${String(index).padStart(2, "0")}`),
   })));
 
   await assert.rejects(enqueueOutboundCampaign(input), CampaignReviewChangedError);
@@ -223,7 +227,7 @@ test("review protects recipients outside the preview sample and changes to the c
   assert.equal(reviewed.sample.length, 12);
   const outsideSample = recipients.find(lead => !reviewed.sample.some(item => item.leadId === lead.id));
   assert.ok(outsideSample);
-  await outsideSample.update({ telefone: "5511000000199" });
+  await outsideSample.update({ telefone: "5511000000199", whatsappCampaignConsent: confirmedPermission("5511000000199") });
 
   const updated = await previewOutboundCampaign(input);
   assert.deepEqual(updated.sample, reviewed.sample);
@@ -253,10 +257,12 @@ test("review queues a number once and respects a refusal registered on an alias 
     { telefone: "+55 (11) 95555-2002", pipelineStage: "other", lastOutboundCampaignAt: new Date() },
     { telefone: "5511955552003" },
     { telefone: "120363123456789@g.us" },
+    { telefone: "5511955552004", customFields: { consent_whatsapp: true } },
+    { telefone: "5511955552005", whatsappCampaignConsent: confirmedPermission("5511955552199") },
   ];
   const leads = records.map((data, index) => ({
     ref: adminDb.collection("leads").doc(`${input.campaignId}-${index}`),
-    data: { tenantId, pipelineStage: stage, ...data },
+    data: { tenantId, pipelineStage: stage, ...(index < 5 ? { whatsappCampaignConsent: confirmedPermission(data.telefone) } : {}), ...data },
   }));
   await Promise.all(leads.map(({ ref, data }) => ref.set(data)));
   await adminDb.collection("chats").doc(`${input.campaignId}-linked-chat`).set({
@@ -267,6 +273,7 @@ test("review queues a number once and respects a refusal registered on an alias 
   assert.equal(preview.summary.duplicatePhone, 1);
   assert.equal(preview.summary.blockedByFrequency, 1);
   assert.equal(preview.summary.missingPhone, 1);
+  assert.equal(preview.summary.missingConsent, 2);
   assert.equal(preview.sample.find(item => item.leadId === leads[0].ref.id)?.duplicatePhone, true);
 
   const alias = adminDb.collection("leads").doc(`${input.campaignId}-blocked-alias`);
@@ -285,7 +292,8 @@ test("a scheduled recipient whose number changes is skipped before a delivery is
   const { input, ref } = await fixture("review-phone-changed", 1);
   const lead = adminDb.collection("leads").doc(`${input.campaignId}_lead`);
   await ref.update({ filters: { stageIds: ["review-phone-changed"] } });
-  await lead.set({ tenantId, telefone: "+55 (11) 00000-0180", pipelineStage: "review-phone-changed" });
+  await lead.set({ tenantId, telefone: "+55 (11) 00000-0180", pipelineStage: "review-phone-changed",
+    whatsappCampaignConsent: confirmedPermission("5511000000180") });
   const reviewed = await previewOutboundCampaign(input);
   await lead.update({ telefone: "5511000000180" });
   const confirmed = await enqueueOutboundCampaign({ ...input, reviewToken: reviewed.reviewToken });
@@ -353,6 +361,7 @@ test("recovery creates one draft and one execution limited to confirmed failures
   await Promise.all([
     ...ids.map((id, index) => adminDb.collection("leads").doc(id).set({
       tenantId, telefone: index === 4 ? phone(9) : phone(index), nome: `Contato ${index}`,
+      whatsappCampaignConsent: confirmedPermission(phone(index)),
       ...(index === 5 ? { doNotContact: true } : index === 6 ? { lastOutboundCampaignAt: new Date() } : {}),
     })),
     ...receipts.map((receipt, index) => receipt.set({
