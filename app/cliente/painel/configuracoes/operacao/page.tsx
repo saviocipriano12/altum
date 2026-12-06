@@ -88,13 +88,13 @@ function RoutingSimulation({ tenantId, draft }: { tenantId: string; draft: Opera
       <form className="mt-4 space-y-3" onSubmit={simulate}>
         <label className="block space-y-1 text-sm font-medium">
           Canal
-          <select className={field} value={channel} onChange={event => setChannel(event.target.value as RoutingChannel)}>
+          <select aria-label="Canal" className={field} value={channel} onChange={event => setChannel(event.target.value as RoutingChannel)}>
             {Object.entries(ROUTING_CHANNELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="block space-y-1 text-sm font-medium">
           Cenário
-          <select className={field} value={scenario} onChange={event => setScenario(event.target.value as RoutingScenario)}>
+          <select aria-label="Cenário" className={field} value={scenario} onChange={event => setScenario(event.target.value as RoutingScenario)}>
             {Object.entries(ROUTING_SCENARIOS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
@@ -204,7 +204,11 @@ function RoutingSettings({ tenantId, canManage }: { tenantId: string; canManage:
     reload();
     return () => loadController.current?.abort();
   }, [reload]);
-  useEffect(() => { if (reviewing) reviewRef.current?.focus(); }, [reviewing]);
+  useEffect(() => {
+    if (!reviewing || !reviewRef.current) return;
+    reviewRef.current.scrollIntoView({ block: "center" });
+    reviewRef.current.focus({ preventScroll: true });
+  }, [reviewing]);
 
   const teams = [...new Map([{ id: "comercial", name: "Comercial" }, ...teamOptions].map(team => [team.id, team])).values()];
   if (form.defaultTeam && !teams.some(team => team.id === form.defaultTeam)) teams.push({ id: form.defaultTeam, name: form.defaultTeam });
@@ -264,7 +268,7 @@ function RoutingSettings({ tenantId, canManage }: { tenantId: string; canManage:
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="block space-y-1 text-sm font-medium">
                         Como distribuir
-                        <select className={field} value={effectiveMode(form)} onChange={event => {
+                        <select aria-label="Como distribuir" className={field} value={effectiveMode(form)} onChange={event => {
                           const assignmentMode = event.target.value as OperationForm["assignmentMode"];
                           edit({ assignmentMode, autoAssignOnInbound: assignmentMode !== "manual" });
                         }}>
@@ -273,7 +277,7 @@ function RoutingSettings({ tenantId, canManage }: { tenantId: string; canManage:
                       </label>
                       <label className="block space-y-1 text-sm font-medium">
                         Time padrão
-                        <select className={field} value={form.defaultTeam} onChange={event => edit({ defaultTeam: event.target.value })}>
+                        <select aria-label="Time padrão" className={field} value={form.defaultTeam} onChange={event => edit({ defaultTeam: event.target.value })}>
                           {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
                         </select>
                       </label>
@@ -281,7 +285,7 @@ function RoutingSettings({ tenantId, canManage }: { tenantId: string; canManage:
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="block space-y-1 text-sm font-medium">
                         Quando distribuir
-                        <select className={field} value={String(form.businessHoursOnly)} onChange={event => edit({ businessHoursOnly: event.target.value === "true" })}>
+                        <select aria-label="Quando distribuir" className={field} value={String(form.businessHoursOnly)} onChange={event => edit({ businessHoursOnly: event.target.value === "true" })}>
                           <option value="false">A qualquer hora</option>
                           <option value="true">Só no horário comercial</option>
                         </select>

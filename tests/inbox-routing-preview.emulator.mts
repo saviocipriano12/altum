@@ -61,6 +61,7 @@ test("routing simulation uses real availability and exact loads without moving c
       linked.set({ tenantId, assignedTo: ana.uid, ownerId: ana.uid, status: "open" }),
       old.set({ tenantId, ownerId: ana.uid, status: "open" }),
       chats.doc(tenantId + "_z_closed").set({ tenantId, assignedTo: bia.uid, status: "resolved" }),
+      chats.doc(tenantId + "_z_unassigned").set({ tenantId, assignedTo: null, ownerId: bia.uid, status: "open" }),
     ]);
     const before = await settings.get();
     const preview = async (scenario: string, patch: Partial<RoutingDraft> = {}, channel = "site_chat") => {
@@ -76,7 +77,7 @@ test("routing simulation uses real availability and exact loads without moving c
     assert.equal((await preview("outside_hours", { businessHoursOnly: true })).reason, "outside_hours");
     assert.equal((await preview("current", { autoAssignOnInbound: false })).reason, "manual");
     assert.ok((await settings.get()).updateTime!.isEqual(before.updateTime!));
-    assert.equal((await chats.where("tenantId", "==", tenantId).count().get()).data().count, 604);
+    assert.equal((await chats.where("tenantId", "==", tenantId).count().get()).data().count, 605);
     assert.equal((await simulate(request(bia.token, { channel: "site_chat", scenario: "current", draft }), context)).status, 403);
     assert.equal((await simulate(request(ana.token, { channel: "site_chat", scenario: "unknown", draft }), context)).status, 400);
     assert.equal((await resolveInboundAssignment(tenantId, { channel: "site_chat", requireChannelAccess: true }))?.userId, bia.uid);

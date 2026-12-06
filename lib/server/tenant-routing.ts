@@ -4,6 +4,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getTenantCapabilities, getTenantSettings, type TenantMembership } from "@/lib/server/tenant";
 import { inferClientAccessProfile } from "@/lib/client-access-profiles";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import type { RoutingChannel, RoutingDraft, RoutingPreview, RoutingScenario } from "@/lib/inbox-routing-preview";
 
 function clean(value: unknown, max = 180) {
@@ -191,7 +192,7 @@ async function getActiveLoadMap(tenantId: string, operators: TenantOperator[]) {
         seen.add(doc.id);
         const data = doc.data();
         if (isClosedChatStatus(data.status)) continue;
-        const ownerId = clean(data.assignedTo || data.ownerId, 140);
+        const ownerId = resolveCommercialAssigneeId(data);
         if (ownerId) activeLoads.set(ownerId, (activeLoads.get(ownerId) || 0) + 1);
       }
     }

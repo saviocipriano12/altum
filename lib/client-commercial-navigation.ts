@@ -16,7 +16,7 @@ const BASE = "https://cyprian.invalid";
 const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   capture: [...COMMON, "submissionId", "view"],
-  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
+  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
   crm: [...COMMON, "view", "channel"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab", "recordId", "proposalStatus", "financeStatus"],
@@ -188,7 +188,10 @@ export function commercialHref(page: CommercialPage, input: {
   if (tenantId) search.set("tenantId", tenantId);
   if (leadId) search.set("leadId", leadId);
   if (page === "inbox" && chatId) search.set("chatId", chatId);
-  if (page === "inbox" && input.inboxQueue) search.set("queue", input.inboxQueue);
+  if (page === "inbox" && input.inboxQueue) {
+    search.set("queue", input.inboxQueue);
+    search.set("useSavedFilters", "0");
+  }
   const submissionId = commercialRecordId(input.submissionId);
   if (page === "capture" && submissionId) search.set("submissionId", submissionId);
   if (page === "agenda") {

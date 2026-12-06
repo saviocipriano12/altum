@@ -2458,6 +2458,7 @@ export default function ClienteInboxPage() {
   const statusFromQuery = searchParams.get("status");
   const priorityFromQuery = searchParams.get("priority");
   const queueFromQuery = searchParams.get("queue");
+  const useSavedFilters = searchParams.get("useSavedFilters") !== "0";
   const aiFromQuery = searchParams.get("ai");
   const channelFromQuery = searchParams.get("channel");
   const channelAccountFromQuery = searchParams.get("channelAccount");
@@ -2471,6 +2472,20 @@ export default function ClienteInboxPage() {
   const showContextPanel = Boolean(selectedChatId);
   const showDesktopContextPanel = Boolean(selectedChatId) && pinConversationContext;
   const returnFocusChatId = useRef<string | null>(null);
+
+  const clearConversationFilters = useCallback(() => {
+    setStatusFilter("all");
+    setPriorityFilter("all");
+    setQueueFilter("all");
+    setAiFilter("all");
+    setConversationTypeFilter("all");
+    setChannelFilter("all");
+    setChannelInstanceFilter("all");
+    setAssignedUserFilter("all");
+    setTemperatureFilter("all");
+    setWaitingCustomerOnly(false);
+    setUnreadOnly(false);
+  }, []);
 
   useEffect(() => {
     const syncNetwork = () => setIsOffline(navigator.onLine === false);
@@ -2500,6 +2515,13 @@ export default function ClienteInboxPage() {
   useEffect(() => {
     if (!tenant?.tenantId) return;
     setFiltersHydrated(false);
+    if (!useSavedFilters) {
+      clearConversationFilters();
+      const requestedQueue = new URLSearchParams(window.location.search).get("queue") as QueueFilter;
+      if (QUEUE_FILTERS.includes(requestedQueue)) setQueueFilter(requestedQueue);
+      setFiltersHydrated(true);
+      return;
+    }
     try {
       const raw = window.localStorage.getItem(`altum:inbox-filters:${tenant.tenantId}`);
       const saved = raw ? JSON.parse(raw) as Record<string, unknown> : {};
@@ -2518,10 +2540,10 @@ export default function ClienteInboxPage() {
     } finally {
       setFiltersHydrated(true);
     }
-  }, [allowAdvanced, tenant?.tenantId]);
+  }, [allowAdvanced, clearConversationFilters, tenant?.tenantId, useSavedFilters]);
 
   useEffect(() => {
-    if (!tenant?.tenantId || !filtersHydrated) return;
+    if (!tenant?.tenantId || !filtersHydrated || !useSavedFilters) return;
     window.localStorage.setItem(`altum:inbox-filters:${tenant.tenantId}`, JSON.stringify({
       status: statusFilter,
       priority: priorityFilter,
@@ -2534,7 +2556,7 @@ export default function ClienteInboxPage() {
       temperature: temperatureFilter,
       expanded: showAdvancedFilters,
     }));
-  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, filtersHydrated, priorityFilter, queueFilter, showAdvancedFilters, statusFilter, temperatureFilter, tenant?.tenantId]);
+  }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, filtersHydrated, priorityFilter, queueFilter, showAdvancedFilters, statusFilter, temperatureFilter, tenant?.tenantId, useSavedFilters]);
 
   const releaseRecording = useCallback(() => {
     recordingGateRef.current.invalidate();
@@ -4550,20 +4572,6 @@ export default function ClienteInboxPage() {
     setSearch("");
     setListSearch("");
     searchInput.current?.focus();
-  }
-
-  function clearConversationFilters() {
-    setStatusFilter("all");
-    setPriorityFilter("all");
-    setQueueFilter("all");
-    setAiFilter("all");
-    setConversationTypeFilter("all");
-    setChannelFilter("all");
-    setChannelInstanceFilter("all");
-    setAssignedUserFilter("all");
-    setTemperatureFilter("all");
-    setWaitingCustomerOnly(false);
-    setUnreadOnly(false);
   }
 
   const shouldRenderContextPanel = showDetailsDrawer || (showDesktopContextPanel && isWideContextViewport);
