@@ -28,8 +28,8 @@ function HelpShortcut({ href, children }: { href: string | null; children: strin
   </Link>;
 }
 
-export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidance, handoff }: {
-  compact?: boolean; label?: string; subject?: string; guidance?: string; handoff?: ReactNode;
+export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidance, handoff, billingRestricted = false }: {
+  compact?: boolean; label?: string; subject?: string; guidance?: string; handoff?: ReactNode; billingRestricted?: boolean;
 }) {
   const workspace = useContext(ClienteHelpWorkspace);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -159,10 +159,10 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
               {workspace?.personalWhatsApp && <HelpShortcut href={personalHref}>Abrir Meu WhatsApp</HelpShortcut>}
             </details>
             <details><summary>Onde vejo as cobranças da Cyprian?</summary>
-              <p>{workspace && !workspace.billing
+              <p>{billingRestricted || (workspace && !workspace.billing)
                 ? "Peça a quem administra a assinatura para consultar as cobranças e a forma de pagamento."
                 : "Em Plano e faturamento, consulte as cobranças e a seção Forma de pagamento."}</p>
-              {workspace?.billing && <HelpShortcut href={billingHref}>Abrir Plano e faturamento</HelpShortcut>}
+              {workspace?.billing && !billingRestricted && <HelpShortcut href={billingHref}>Abrir Plano e faturamento</HelpShortcut>}
             </details>
           </section>
         </div>}

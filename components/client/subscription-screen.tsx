@@ -512,11 +512,12 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
             </button> : <Link href={backHref} onClick={forgetBillingReturn} className={styles.primary}>
               <ArrowLeft size={16} aria-hidden="true" /> {backLabel}
             </Link>}
-            <ClienteHelp label="Falar com suporte" subject="Plano e faturamento" />
+            <ClienteHelp label="Falar com suporte" subject="Plano e faturamento" billingRestricted
+              guidance={paused ? "Informe o nome da empresa e diga que o acesso está pausado." : undefined} />
           </div>
         </section>
         <div className={styles.rowActions}>
-          <Link href={workspaceChooserHref(company)} className={styles.textButton}>Trocar empresa</Link>
+          <Link href={workspaceChooserHref(company, billingPath)} className={styles.textButton}>Trocar empresa</Link>
           <button type="button" onClick={() => void leaveAccount()} className={styles.textButton}>Sair da conta</button>
         </div>
       </div>
