@@ -18,7 +18,8 @@ import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { readInboxMedia } from "@/lib/inbox-media-read";
 import { waitForInboxUpload, canFallbackInboxVideoUpload, sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, clearAcknowledgedMediaCaption, describeInboxMediaFailure, type InboxMediaAttempt } from "@/lib/inbox-upload";
-import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder } from "@/lib/inbox-recording";
+import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder,
+  watchInboxRecordingInterruptions, type InboxRecordingInterruption } from "@/lib/inbox-recording";
 import { updateInboxNewMessageNotice, inboxUnreadCount } from "@/lib/inbox-new-messages";
 import { InboxLoadGate, shouldLoadInboxIncrementally } from "@/lib/inbox-load-gate";
 import { startInboxAiTest } from "@/lib/inbox-ai-test";
@@ -2274,8 +2275,8 @@ export default function ClienteInboxPage() {
   const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingGateRef = useRef(new InboxRecordingGate());
-  const audioChunksRef = useRef<Blob[]>([]);
-  const recordingStoppedByOperator = useRef(false);
+  const removeRecordingListeners = useRef<(() => void) | null>(null);
+  const finishRecording = useRef<((reason: InboxRecordingInterruption | "review") => void) | null>(null);
   const messagesRef = useRef<MessageItem[]>([]);
   const liveMessageVersionRef = useRef(0);
   const removedMessageIdsRef = useRef(new Set<string>());
@@ -2302,6 +2303,7 @@ export default function ClienteInboxPage() {
   const textSendInFlight = useRef(false);
   const [retryingOutboundJobId, setRetryingOutboundJobId] = useState<string | null>(null);
   const [recordingAudio, setRecordingAudio] = useState(false);
+  const [recordingNotice, setRecordingNotice] = useState<string | null>(null);
   const [updatingAi, setUpdatingAi] = useState(false);
   const [retryingAi, setRetryingAi] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
@@ -2576,12 +2578,19 @@ export default function ClienteInboxPage() {
     }));
   }, [aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, conversationTypeFilter, filtersHydrated, priorityFilter, queueFilter, showAdvancedFilters, statusFilter, temperatureFilter, tenant?.tenantId, useSavedFilters]);
 
+  const releaseAudioDevice = useCallback(() => {
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    finishRecording.current = null;
+    removeRecordingListeners.current?.();
+    removeRecordingListeners.current = null;
+    releaseInboxRecorder(recorder);
+  }, []);
+
   const releaseRecording = useCallback(() => {
     recordingGateRef.current.invalidate();
-    releaseInboxRecorder(mediaRecorderRef.current);
-    mediaRecorderRef.current = null;
-    audioChunksRef.current = [];
-  }, []);
+    releaseAudioDevice();
+  }, [releaseAudioDevice]);
 
   const cancelAudioRecording = useCallback(() => {
     releaseRecording();
@@ -2593,6 +2602,7 @@ export default function ClienteInboxPage() {
     if (!selectedChatId) setShowDetailsDrawer(false);
     setRequestingMicrophone(false);
     setRecordingAudio(false);
+    setRecordingNotice(null);
     return releaseRecording;
   }, [selectedChatId, tenant?.tenantId, tenant?.userId, releaseRecording]);
 
@@ -3675,7 +3685,7 @@ export default function ClienteInboxPage() {
   async function startAudioRecording() {
     if (!canOperate || !selectedChatId || recordingBusy || !canSendMediaInChat || mediaFiles.length >= 10) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setError("Este navegador não permite gravar aqui. Você pode anexar um áudio pelo clipe.");
+      setRecordingNotice("Este navegador não permite gravar aqui. Você pode anexar um áudio pelo clipe.");
       return;
     }
 
@@ -3685,6 +3695,7 @@ export default function ClienteInboxPage() {
     const recordingToken = gate.begin();
     if (recordingToken === null) return;
     setError(null);
+    setRecordingNotice(null);
     setRequestingMicrophone(true);
     let acquiredStream: MediaStream | null = null;
     try {
@@ -3696,66 +3707,76 @@ export default function ClienteInboxPage() {
         gate.finish(recordingToken);
         return;
       }
+      if (document.visibilityState === "hidden") {
+        stream.getTracks().forEach(track => track.stop());
+        cancelAudioRecording();
+        setRecordingNotice("Volte à conversa e toque em Gravar áudio para começar.");
+        return;
+      }
       const mimeType = getSupportedAudioMimeType();
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      recordingStoppedByOperator.current = false;
+      const chunks: Blob[] = [];
+      let stoppedFor: InboxRecordingInterruption | "review" | null = null;
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (event) => {
-        if (gate.isCurrent(recordingToken) && event.data.size > 0) audioChunksRef.current.push(event.data);
+        if (gate.isCurrent(recordingToken) && event.data.size > 0) chunks.push(event.data);
       };
       recorder.onerror = () => {
         if (!gate.isCurrent(recordingToken)) return;
         cancelAudioRecording();
-        setError("A gravação foi interrompida. Confira o microfone e tente novamente.");
+        setRecordingNotice("A gravação foi interrompida. Confira o microfone e tente novamente.");
       };
       recorder.onstop = () => {
-        releaseInboxRecorder(recorder);
         if (!gate.isCurrent(recordingToken)) return;
         gate.finish(recordingToken);
-        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || audioChunksRef.current[0]?.type || "audio/webm" });
-        audioChunksRef.current = [];
-        mediaRecorderRef.current = null;
+        releaseAudioDevice();
+        const blob = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type || "audio/webm" });
         setRecordingAudio(false);
         if (selectedChatContextRef.current !== recordingContext) return;
         if (blob.size === 0) {
-          setError("A gravação ficou vazia. Confira o microfone e tente novamente.");
+          setRecordingNotice("A gravação ficou vazia. Confira o microfone e tente novamente.");
           return;
         }
-        if (!recordingStoppedByOperator.current) setError("O microfone parou. Revise o trecho gravado.");
         const extension = audioExtensionForMime(blob.type || recorder.mimeType);
         const file = new File([blob], `audio-${Date.now()}.${extension}`, { type: blob.type || "audio/webm" });
         const requestId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         if (file.size > getClientMediaLimit(file)) {
-          setError("O audio ultrapassou o tamanho permitido. Grave uma mensagem mais curta.");
+          setRecordingNotice("O áudio ultrapassou o tamanho permitido. Grave uma mensagem mais curta.");
           return;
         }
         setMediaFiles((current) => {
           if (current.length >= 10) return current;
           return [...current, { id: requestId, file, previewUrl: URL.createObjectURL(file), caption: "", recorded: true }];
         });
+        if (stoppedFor !== "review") {
+          setRecordingNotice(stoppedFor === "background"
+            ? "A gravação parou quando você saiu da tela. Ouça o trecho antes de enviar."
+            : "O microfone foi interrompido. Ouça o trecho antes de enviar.");
+        }
       };
 
       recorder.start();
+      finishRecording.current = (reason) => {
+        if (stoppedFor || !gate.isCurrent(recordingToken) || recorder.state === "inactive") return;
+        stoppedFor = reason;
+        try { recorder.stop(); }
+        catch {
+          cancelAudioRecording();
+          setRecordingNotice("Não foi possível concluir a gravação. Tente novamente.");
+        }
+      };
+      removeRecordingListeners.current = watchInboxRecordingInterruptions(document, stream.getAudioTracks(), finishRecording.current);
       setRecordingAudio(true);
       setError(null);
     } catch (error) {
       if (!gate.isCurrent(recordingToken)) return;
       if (!mediaRecorderRef.current) acquiredStream?.getTracks().forEach(track => track.stop());
       cancelAudioRecording();
-      setError(inboxMicrophoneError(error));
+      setRecordingNotice(inboxMicrophoneError(error));
     } finally {
       if (gate.isLatest(recordingToken)) setRequestingMicrophone(false);
     }
-  }
-
-  function stopAudioRecording() {
-    const recorder = mediaRecorderRef.current;
-    if (!recorder || recorder.state === "inactive") return;
-    recordingStoppedByOperator.current = true;
-    try { recorder.stop(); }
-    catch { cancelAudioRecording(); setError("Não foi possível concluir a gravação. Tente novamente."); }
   }
 
   async function handleCopyMessage(message: MessageItem) {
@@ -3994,6 +4015,10 @@ export default function ClienteInboxPage() {
   async function handleSendMedia(event: FormEvent) {
     event.preventDefault();
     if (!mediaFiles.length || !canOperate || !tenant?.tenantId || !selectedChatId) return;
+    if (navigator.onLine === false) {
+      setIsOffline(true);
+      return;
+    }
     if (postSaleProof) {
       setError("Envie o retorno como texto. Remova o anexo para enviar o rascunho.");
       return;
@@ -4017,6 +4042,7 @@ export default function ClienteInboxPage() {
         queuedForDelivery = true;
         if (index === 0 && attempt.composerText !== null) acknowledgedCaption = attempt;
         removeMediaSelection(media.id);
+        if (media.recorded && selectedChatContextRef.current === mediaContext) setRecordingNotice(null);
       }
     } catch (failure) {
       error = describeInboxMediaFailure(failure);
@@ -6564,6 +6590,14 @@ export default function ClienteInboxPage() {
                   }} /> Enter envia
                 </label>
               )}
+              {composerMode === "message" && messageText.trim() && !mediaFiles.length && !postSaleProof &&
+                !recordingBusy && canSendMediaInChat && canOperate ? (
+                <button type="button" aria-label="Gravar áudio" title="Gravar áudio e manter o texto"
+                  className={`${styles.audioDraftAction} inline-flex shrink-0 items-center gap-1.5`}
+                  disabled={sending || sendingMedia} onClick={() => void startAudioRecording()}>
+                  <Mic size={15} aria-hidden="true" /> <span className="hidden sm:inline">Gravar áudio</span>
+                </button>
+              ) : null}
             </div>
           ) : null}
           {isOffline && <p role="status" className="px-3 py-1 text-xs text-[var(--cliente-warning)]">
@@ -6649,7 +6683,10 @@ export default function ClienteInboxPage() {
                           <p className="truncate text-[10px] font-medium">{media.recorded ? "Áudio em rascunho" : media.file.name}</p>
                           {sendingMedia && index === 0 && mediaUploadProgress > 0 ? <p className="text-[10px] text-[var(--cliente-success)]">Enviando {mediaUploadProgress}%</p> : null}
                         </div>
-                        <button type="button" onClick={() => removeMediaSelection(media.id)} disabled={sendingMedia} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50" aria-label={media.recorded ? "Remover gravação" : `Remover ${media.file.name}`}>
+                        <button type="button" onClick={() => {
+                          removeMediaSelection(media.id);
+                          if (media.recorded) setRecordingNotice(null);
+                        }} disabled={sendingMedia} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50" aria-label={media.recorded ? "Remover gravação" : `Remover ${media.file.name}`}>
                           <X className="h-4 w-4" aria-hidden="true" />
                         </button>
                       </div>
@@ -6663,6 +6700,7 @@ export default function ClienteInboxPage() {
               ) : null}
 
               {mediaFiles.length > 0 && mediaTransfer?.error && <p role="alert" className="mb-2 text-xs">{mediaTransfer.error}</p>}
+              {recordingNotice ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">{recordingNotice}</p> : null}
               {recordedAudioFirst && messageText.trim() && !sendingMedia && (
                 <p role="status" className="mb-2 text-xs">O texto fica no rascunho ao enviar o áudio.</p>
               )}
@@ -6673,7 +6711,8 @@ export default function ClienteInboxPage() {
               ) : null}
 
               {recordingBusy && <InboxAudioRecorderControls waiting={requestingMicrophone}
-                onCancel={cancelAudioRecording} onReview={stopAudioRecording} />}
+                onCancel={() => { cancelAudioRecording(); setRecordingNotice(null); }}
+                onReview={() => finishRecording.current?.("review")} />}
 
             <div className="inbox-compose-row flex min-w-0 items-center gap-2">
               <button

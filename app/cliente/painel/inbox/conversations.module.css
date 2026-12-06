@@ -71,6 +71,7 @@
 .composerTabs { display: flex; gap: 4px; padding: 5px 12px; background: var(--cliente-card); flex-shrink: 0; border-top: 1px solid var(--cliente-border); }
 .composerTabs button { min-height: 30px; border-radius: 6px; padding: 5px 10px; color: var(--cliente-card-text-soft); font-size: 12px; font-weight: 500; }
 .composerTabs button[aria-pressed="true"] { color: var(--cliente-primary); background: var(--cliente-primary-soft); font-weight: 600; }
+.composerTabs .audioDraftAction { min-width: 44px; justify-content: center; margin-left: auto; }
 .noteComposer { background: var(--cliente-warning-soft); padding: 12px; }
 .noteComposer textarea { width: 100%; resize: vertical; min-height: 80px; padding: 10px; border-radius: 8px; background: var(--cliente-card); border: 1px solid var(--cliente-border); color: var(--cliente-card-text); }
 
@@ -132,6 +133,7 @@
 :global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card) { animation: none !important; }
 
 @media (max-width: 639px) {
+  .composerTabs button { min-height: 44px; }
   .headerActions > :is(.primaryButton,.secondaryButton) { display: none; }
 }
 

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder } from "../lib/inbox-recording.ts";
+import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder,
+  watchInboxRecordingInterruptions } from "../lib/inbox-recording.ts";
 
 test("a pending permission or active recording excludes a second microphone request", () => {
   const gate = new InboxRecordingGate();
@@ -81,4 +82,20 @@ test("microphone permission, missing hardware and busy devices give different re
   assert.match(inboxMicrophoneError(new DOMException("", "NotAllowedError")), /configurações do site/);
   assert.match(inboxMicrophoneError(new DOMException("", "NotFoundError")), /Conecte um microfone/);
   assert.match(inboxMicrophoneError(new DOMException("", "NotReadableError")), /outros aplicativos/);
+});
+
+test("leaving the page or losing microphone input stops the current recording with its own reason", () => {
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+  const track = new EventTarget();
+  const reasons: string[] = [];
+  const cleanup = watchInboxRecordingInterruptions(page, [track], reason => reasons.push(reason));
+  page.dispatchEvent(new Event("visibilitychange"));
+  page.visibilityState = "hidden";
+  page.dispatchEvent(new Event("visibilitychange"));
+  track.dispatchEvent(new Event("mute"));
+  track.dispatchEvent(new Event("ended"));
+  cleanup();
+  track.dispatchEvent(new Event("mute"));
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(reasons, ["background", "microphone", "microphone"]);
 });

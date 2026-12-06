@@ -36,6 +36,29 @@ export function releaseInboxRecorder(recorder: Pick<MediaRecorder, "onstop" | "o
   }
 }
 
+export type InboxRecordingInterruption = "background" | "microphone";
+
+export function watchInboxRecordingInterruptions(
+  page: EventTarget & { visibilityState: DocumentVisibilityState },
+  tracks: readonly EventTarget[],
+  interrupt: (reason: InboxRecordingInterruption) => void,
+) {
+  const onHidden = () => { if (page.visibilityState === "hidden") interrupt("background"); };
+  const onMicrophone = () => interrupt("microphone");
+  page.addEventListener("visibilitychange", onHidden);
+  tracks.forEach(track => {
+    track.addEventListener("mute", onMicrophone);
+    track.addEventListener("ended", onMicrophone);
+  });
+  return () => {
+    page.removeEventListener("visibilitychange", onHidden);
+    tracks.forEach(track => {
+      track.removeEventListener("mute", onMicrophone);
+      track.removeEventListener("ended", onMicrophone);
+    });
+  };
+}
+
 export function inboxMicrophoneError(error: unknown) {
   const name = error instanceof Error ? error.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
