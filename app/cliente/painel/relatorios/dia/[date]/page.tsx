@@ -23,12 +23,18 @@ type DailyReport = {
   timezone?: string;
   summaryText: string;
   whatsappText: string;
-  ownerPhone?: string;
   ownerName?: string;
+  ownerLastFour?: string;
+  sendReview?: string;
   sendStatus?: "not_sent" | "sent" | "failed";
   sendError?: string;
   sentAt?: unknown;
   updatedAt?: unknown;
+  dataUpdatedAt?: unknown;
+  deliveryUpdatedAt?: unknown;
+  sentReportDataAt?: unknown;
+  sentRecipientName?: string;
+  sentRecipientLastFour?: string;
   metrics?: Array<{ id: string; label: string; value: number; detail?: string; tone: Tone }>;
   highlights?: string[];
   alerts?: ReportAction[];
@@ -155,9 +161,9 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
         if (!alive() || !previous) return;
         const priorSend = dailyReportAttempt(previous).sent;
         const shownSend = shown ? dailyReportAttempt(shown).sent : null;
-        if (priorSend !== shownSend || (previous.sendStatus === "sent" && shown?.sendStatus !== "sent")) {
+        if (!previous.sendReview || previous.sendReview !== shown?.sendReview || priorSend !== shownSend) {
           if (stored && reconcileDailyReportAttempt(stored, previous) === "sent") remember(null, stored);
-          setNotice("A situação do envio mudou. Confira o fechamento antes de continuar.");
+          setNotice("O fechamento mudou. Confira a versão atual antes de continuar.");
           return;
         }
         if (stored && !allowUnknown) {
@@ -172,12 +178,12 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
 
       const { response, payload } = await readRequest<ReportResponse>(endpoint, controller, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(mode === "send" ? { dateKey, send: true } : { dateKey }),
+        body: JSON.stringify(mode === "send" ? { dateKey, send: true, expectedReview: previous?.sendReview } : { dateKey }),
       });
       if (!alive()) return;
       if (mode === "refresh") {
         if (!response.ok || !payload || !matches(payload, payload.report)) throw new Error("Não foi possível atualizar o fechamento.");
-        setReport({ ...payload.report, sentAt: payload.report.sentAt ?? previous?.sentAt });
+        setReport(payload.report);
         setNotice("Fechamento atualizado.");
         return;
       }
@@ -187,17 +193,21 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
       const hasMatchingResult = payload && matches(payload, returnedReport);
       if (response.ok && result?.sent === true && hasMatchingResult && returnedReport) {
         remember(null, started);
-        setReport({ ...returnedReport, sendStatus: "sent", sendError: undefined });
+        setReport(returnedReport);
         setNotice("Resumo enviado pelo WhatsApp.");
+        return;
+      }
+      if (response.status === 409 && hasMatchingResult && returnedReport) {
+        if (result?.reason !== "daily_report_in_progress") remember(null, started);
+        setReport(returnedReport);
+        setError(dailyReportSendError(result?.reason));
         return;
       }
       if ((response.ok || response.status === 422) && hasMatchingResult && (result?.skipped || result?.sent === false)) {
         remember(null, started);
         const message = dailyReportSendError(result.reason || result.error);
         setError(message);
-        if (previous && result.reason !== "daily_report_disabled") {
-          setReport({ ...previous, sendStatus: "failed", sendError: result.reason || result.error || message });
-        }
+        if (returnedReport) setReport(returnedReport);
         return;
       }
       if ([400, 401, 403, 404].includes(response.status)) {
@@ -258,9 +268,14 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
   const today = todayForDailyReport(new Date(), tenant?.companyTimeZone ?? report?.timezone);
   const selectedDate = parseAgendaDate(dateKey);
   const lastSent = dailyReportTimestamp(report?.sentAt);
+  const dataUpdatedAt = dailyReportTimestamp(report?.dataUpdatedAt);
+  const sentReportDataAt = dailyReportTimestamp(report?.sentReportDataAt);
+  const previewChanged = Boolean(lastSent && dataUpdatedAt && (sentReportDataAt ? sentReportDataAt !== dataUpdatedAt : dataUpdatedAt > lastSent));
   const wasSent = Boolean(lastSent || report?.sendStatus === "sent");
   const reportFailed = report?.sendStatus === "failed";
-  const contactEnd = report?.ownerPhone?.replace(/\D/g, "").slice(-4);
+  const contactEnd = report?.ownerLastFour;
+  const recipient = [report?.ownerName, contactEnd ? "final " + contactEnd : ""].filter(Boolean).join(" · ");
+  const sentRecipient = [report?.sentRecipientName, report?.sentRecipientLastFour ? "final " + report.sentRecipientLastFour : ""].filter(Boolean).join(" · ");
   const canOpenSettings = tenantId && hasCapability("manage_settings");
   const settingsHref = "/cliente/painel/configuracoes/empresa?" + new URLSearchParams({ tenantId: tenantId ?? "", secao: "resumo" });
 
@@ -318,6 +333,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
         <PanelCard className={styles.panel}>
           <h2>Resumo</h2>
           <p className="mt-2 text-sm leading-6 text-[var(--cliente-card-text-muted)]">{report.summaryText}</p>
+          {dataUpdatedAt ? <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">Dados consultados em {displaySentAt(dataUpdatedAt, report.timezone)}.</p> : null}
         </PanelCard>
         {report.metrics?.length ? <section aria-label="Indicadores do dia" className={styles.metrics}>
           {report.metrics.map(metric => <MetricCard key={metric.id} label={metric.label} value={metric.value.toLocaleString("pt-BR")} trend={metric.detail}
@@ -345,18 +361,20 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
               tone={pending ? "warning" : reportFailed ? "danger" : wasSent ? "success" : "neutral"} />
           </div>
           {lastSent ? <p className="mt-2 text-sm">Último envio registrado em {displaySentAt(lastSent, report.timezone)}.</p> : null}
+          {lastSent && sentRecipient && canSend ? <p className="mt-1 text-sm">Destinatário desse envio · {sentRecipient}</p> : null}
           {reportFailed && !error ? <p className="mt-2 text-sm">{dailyReportSendError(report.sendError)}</p> : null}
-          {canSend && (report.ownerName || contactEnd) ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
-            Destino neste fechamento · {[report.ownerName, contactEnd ? "final " + contactEnd : ""].filter(Boolean).join(" · ")}
+          {canSend && recipient ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">
+            Destino da prévia · {recipient}
           </p> : null}
           <details className={styles.preview}>
-            <summary>Prévia da mensagem</summary>
+            <summary>Prévia da mensagem atual</summary>
+            {previewChanged ? <p className="mt-2 text-sm text-[var(--cliente-card-text-muted)]">Esta prévia usa dados atualizados após a versão do último envio.</p> : null}
             <p className={styles.message}>{report.whatsappText}</p>
           </details>
           <div className={styles.actions}>
             {pending ? <ClientActionButton type="button" onClick={() => void run("read")} disabled={Boolean(busy)}>Conferir envio</ClientActionButton> : null}
             {canSend && (!pending || reviewed) ? <ClientActionButton type="button" tone={!pending ? "primary" : "secondary"}
-              disabled={Boolean(busy)} onClick={() => prepareSend(Boolean(pending))}>
+              disabled={Boolean(busy) || !report.sendReview} onClick={() => prepareSend(Boolean(pending))}>
               <Send size={15} aria-hidden="true" /> {pending ? "Preparar novo envio" : wasSent ? "Reenviar resumo" : "Enviar resumo"}
             </ClientActionButton> : null}
             {canOpenSettings ? <Link href={settingsHref} className={styles.settings}>Configurar envio</Link> : null}
@@ -368,7 +386,8 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
 
       <dialog className={styles.dialog} ref={confirmation} aria-labelledby="daily-send-title">
         <h2 id="daily-send-title">{wasSent || override ? "Confirmar novo envio" : "Enviar resumo pelo WhatsApp"}</h2>
-        <p>O resumo de {dateKey ? displayDate(dateKey) : "hoje"} será enviado ao responsável configurado pela empresa.</p>
+        <p>O resumo de {dateKey ? displayDate(dateKey) : "hoje"} será enviado pelo WhatsApp.</p>
+        {recipient ? <p>Destinatário · <strong>{recipient}</strong></p> : null}
         {override ? <p>Como a tentativa anterior segue sem confirmação, um novo envio pode chegar em duplicidade. Confira com o responsável antes de continuar.</p> : null}
         <div className={styles.actions}>
           <ClientActionButton type="button" onClick={() => confirmation.current?.close()}>Cancelar</ClientActionButton>

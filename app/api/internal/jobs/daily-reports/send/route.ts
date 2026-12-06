@@ -186,7 +186,6 @@ async function handle(req: Request) {
       const result = await sendDailyReportWhatsApp({
         tenantId,
         dateKey,
-        forceGenerate: false,
         dryRun,
       });
       results.push({

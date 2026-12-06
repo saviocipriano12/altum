@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { commercialHref, commercialReturn, crmChannelFilter, crmLeadSelection } from "@/lib/client-commercial-navigation";
+import { commercialHref, commercialReturn, crmChannelFilter, crmFocusFilter, crmLeadSelection, type CrmFocusFilter } from "@/lib/client-commercial-navigation";
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
 import { OpportunityConversationFields } from "./opportunity-conversation-fields";
 import { CrmAppointmentCard } from "./crm-appointment-card";
 import { CrmPostSaleCard } from "./crm-post-sale-card";
 import { isPostSaleWon, latestPostSaleOrder, postSaleOrderState } from "@/lib/crm-post-sale";
-import { commercialValueCoverage, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
+import { commercialValueCoverage, isHotCommercialOpportunity, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
 import { CommercialQualificationReview } from "@/components/client/commercial-qualification-review";
@@ -493,7 +493,7 @@ function signalQueries(ids: string[]) {
   if (query !== "view=signals") paths.push(`leads?${query}`);
   return paths;
 }
-type FocusFilter = "all" | "today" | "needs_response" | "proposal" | "no_owner" | "hot";
+type FocusFilter = CrmFocusFilter;
 
 const EMPTY_LEAD_FORM = {
   nome: "",
@@ -737,6 +737,7 @@ function CrmWorkspaceContent() {
   const { id: leadFromQuery, invalid: invalidLeadBookmark } = crmLeadSelection(searchParams);
   const viewFromQuery = searchParams.get("view");
   const channelFilter = crmChannelFilter(searchParams.get("channel"));
+  const focusFilter = crmFocusFilter(searchParams.get("focus"));
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const phoneViewport = useSyncExternalStore(observePhoneViewport, isPhoneViewport, defaultServerPhoneViewport);
   const phoneViewKey = tenant?.tenantId && tenant.userId ? `cyprian:crm-view:${tenant.tenantId}:${tenant.userId}` : "";
@@ -765,7 +766,7 @@ function CrmWorkspaceContent() {
   ) {
     const origin = commercialReturn(searchParams, tenant?.tenantId, leadId);
     if (page === "inbox" && !options.chatId && origin?.page === "inbox") return origin.href;
-    const returnTo = origin?.href || commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view, crmChannel: channelFilter });
+    const returnTo = origin?.href || commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view, crmChannel: channelFilter, crmFocus: focusFilter });
     return commercialHref(page, { tenantId: tenant?.tenantId, leadId, returnTo, ...options });
   }
   const canManagePipeline = hasCapability("manage_pipeline");
@@ -798,7 +799,6 @@ function CrmWorkspaceContent() {
   const [stageFilter, setStageFilter] = useState("all");
   const [heatFilter, setHeatFilter] = useState("all");
   const [ownerFilter, setOwnerFilter] = useState("all");
-  const [focusFilter, setFocusFilter] = useState<FocusFilter>("all");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -1229,7 +1229,7 @@ function CrmWorkspaceContent() {
       if (focusFilter === "needs_response" && !leadNeedsResponse(lead)) return false;
       if (focusFilter === "proposal" && !normalizeStage(lead).includes("proposta")) return false;
       if (focusFilter === "no_owner" && ownerKey(lead)) return false;
-      if (focusFilter === "hot" && String(lead.heat || "").toLowerCase() !== "quente" && lead.aiCommercialTemperature !== "hot") return false;
+      if (focusFilter === "hot" && !isHotCommercialOpportunity(lead)) return false;
       if (!term) return true;
       return `${lead.nome || ""} ${lead.opportunityTitle || ""} ${lead.empresa || ""} ${lead.email || ""} ${lead.telefone || ""} ${lead.owner || ""} ${lead.origem || ""} ${lead.sourceLabel || ""} ${lead.campaignName || ""}`.toLowerCase().includes(term);
     });
@@ -1348,7 +1348,7 @@ function CrmWorkspaceContent() {
       : leads.filter(leadNeedsResponse).length;
     const proposal = leads.filter((lead) => normalizeStage(lead).includes("proposta")).length;
     const noOwner = leads.filter((lead) => !ownerKey(lead)).length;
-    const hot = leads.filter((lead) => String(lead.heat || "").toLowerCase() === "quente" || lead.aiCommercialTemperature === "hot").length;
+    const hot = leads.filter(isHotCommercialOpportunity).length;
     return { today, needsResponse, proposal, noOwner, hot };
   }, [leads]);
   const responseFilterIncomplete = focusFilter === "needs_response" && prioritySummary.needsResponse === null;
@@ -1432,6 +1432,14 @@ function CrmWorkspaceContent() {
     const url = new URL(window.location.href);
     if (channel === "all") url.searchParams.delete("channel");
     else url.searchParams.set("channel", channel);
+    window.history.pushState(null, "", url);
+  }
+
+  function setFocusFilter(value: FocusFilter) {
+    if (value === focusFilter) return;
+    const url = new URL(window.location.href);
+    if (value === "all") url.searchParams.delete("focus");
+    else url.searchParams.set("focus", value);
     window.history.pushState(null, "", url);
   }
 
@@ -1767,7 +1775,7 @@ function CrmWorkspaceContent() {
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
     agendaHref={commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, view: "returns", calendar: "list",
-      returnTo: commercialHref("crm", { tenantId: tenant.tenantId, leadId: selectedLead.id, view, crmChannel: channelFilter }) })}
+      returnTo: commercialHref("crm", { tenantId: tenant.tenantId, leadId: selectedLead.id, view, crmChannel: channelFilter, crmFocus: focusFilter }) })}
     conversationHref={leadDestination("inbox", selectedLead.id)} onRefresh={() => void loadDetail(selectedLead.id)} /> : null;
   const stageControl = <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">
     <CrmSelect aria-label="Etapa da oportunidade" value={nextStage} onChange={event => setNextStage(event.target.value)} disabled={!canMoveStage || savingStage}>
@@ -2610,7 +2618,7 @@ function CrmWorkspaceContent() {
                 ["no_owner", "Sem responsável", prioritySummary.noOwner],
               ] as const).filter(([id]) => id !== "needs_response" || hasModule("inbox")).map(([id, label, count]) => (
                 <button key={id} type="button" aria-pressed={focusFilter === id}
-                  onClick={() => setFocusFilter(current => current === id ? "all" : id)}>
+                  onClick={() => setFocusFilter(focusFilter === id ? "all" : id)}>
                   {label}{count === null ? null : <span className={styles.filterNumber}>{count}</span>}
                 </button>
               ))}

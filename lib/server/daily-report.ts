@@ -1,13 +1,17 @@
 import { FieldValue } from "firebase-admin/firestore";
+import { createHash, randomUUID } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
 import {
   getWhatsAppChannelForTenant,
 } from "@/app/lib/server/whatsapp-channel";
 import { getTenantSettings, type TenantSettings } from "@/lib/server/tenant";
-import { normalizePipelineStageId } from "@/lib/pipeline";
 import { getWhatsAppMessagingProvider } from "@/lib/server/messaging/registry";
 import { companyDateKeyFormatter, resolveCompanyTimeZone } from "@/lib/company-time-zone";
+import { commercialHref } from "@/lib/client-commercial-navigation";
+import { isActiveCommercialOpportunity, isHotCommercialOpportunity } from "@/lib/crm-commercial-record";
+import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
+import { dailyReportTimestamp } from "@/lib/client-daily-report";
 
 export type DailyReportTone = "success" | "warning" | "danger" | "info" | "neutral" | "ai";
 
@@ -45,6 +49,11 @@ export type DailyReportDoc = {
   createdAt?: unknown;
   updatedAt?: unknown;
   sentAt?: unknown;
+  dataUpdatedAt?: unknown;
+  deliveryUpdatedAt?: unknown;
+  sentReportDataAt?: unknown;
+  sentRecipientName?: string;
+  sentRecipientLastFour?: string;
   sendStatus?: "not_sent" | "sent" | "failed";
   sendError?: string;
   templateName?: string;
@@ -55,6 +64,35 @@ type Row = { id: string } & Record<string, unknown>;
 
 const DEFAULT_TEMPLATE_NAME = "fechamento_dia_altum";
 const DEFAULT_TEMPLATE_LANGUAGE = "pt_BR";
+const DELIVERY_LOCK_MS = 2 * 60_000;
+
+function dailyReportPlanText(plan: DailyReportAction[]) {
+  return plan.slice(0, 3).map(item => item.title).join(" · ") || "Sem ações previstas para o próximo dia.";
+}
+
+function dailyReportReview(report: DailyReportDoc) {
+  return createHash("sha256").update(JSON.stringify([
+    report.tenantId, report.dateKey, report.timezone, report.whatsappText, report.summaryText,
+    report.ownerName, report.ownerPhone, report.templateName, report.templateLanguage,
+    dailyReportTimestamp(report.dataUpdatedAt), dailyReportTimestamp(report.sentAt), dailyReportTimestamp(report.deliveryUpdatedAt),
+  ])).digest("hex");
+}
+
+export function dailyReportView(report: DailyReportDoc, canSend: boolean) {
+  const { tenantId, dateKey, timezone, summaryText, whatsappText, metrics, highlights, alerts, tomorrowPlan, sendStatus,
+    sentAt, sendError, updatedAt, dataUpdatedAt, deliveryUpdatedAt, sentReportDataAt } = report;
+  const ownerLastFour = report.ownerPhone?.replace(/\D/g, "").slice(-4);
+  return { tenantId, dateKey, timezone, summaryText, whatsappText, metrics, highlights, alerts, tomorrowPlan, sendStatus,
+    sentAt, sendError: dailyReportPublicError(sendError), updatedAt, dataUpdatedAt, deliveryUpdatedAt, sentReportDataAt,
+    ...(canSend ? { ownerName: report.ownerName, ownerLastFour, sendReview: dailyReportReview(report),
+      sentRecipientName: report.sentRecipientName, sentRecipientLastFour: report.sentRecipientLastFour } : {}),
+  };
+}
+
+export function dailyReportPublicError(error?: string) {
+  if (!error || error === "owner_phone_missing" || error === "daily_report_channel_unavailable") return error;
+  return error.toLowerCase().includes("canal whatsapp ativo") ? "daily_report_channel_unavailable" : "daily_report_send_failed";
+}
 
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";
@@ -119,18 +157,6 @@ function reportDocId(tenantId: string, dateKey: string) {
 async function readRows(collectionName: string, tenantId: string, limit = 800): Promise<Row[]> {
   const snap = await adminDb.collection(collectionName).where("tenantId", "==", tenantId).limit(limit).get();
   return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }));
-}
-
-function stageLabel(value: unknown) {
-  const stage = normalizePipelineStageId(clean(value, 80) || "captado");
-  if (stage === "captado") return "captado";
-  if (stage === "contato") return "em contato";
-  if (stage === "qualificacao") return "em qualificacao";
-  if (stage === "proposta") return "em proposta";
-  if (stage === "fechamento") return "em fechamento";
-  if (stage === "ganho") return "ganho";
-  if (stage === "perdido") return "perdido";
-  return stage;
 }
 
 function resolveDailyReportSettings(settings: TenantSettings | null) {
@@ -204,7 +230,7 @@ export function shouldRunDailyReportNow(input: {
 
 function buildReportUrl(tenantId: string, dateKey: string) {
   const baseUrl = clean(process.env.NEXT_PUBLIC_SITE_URL, 240).replace(/\/+$/, "");
-  const path = `/cliente/painel/relatorios/dia/${dateKey}`;
+  const path = `/cliente/painel/relatorios/dia/${dateKey}?${new URLSearchParams({ tenantId })}`;
   return baseUrl ? `${baseUrl}${path}` : path;
 }
 
@@ -228,6 +254,7 @@ export async function generateDailyReport(input: {
   tenantId: string;
   dateKey?: string;
   persist?: boolean;
+  onlyIfMissing?: boolean;
 }) {
   const tenantId = clean(input.tenantId, 160);
   if (!tenantId) throw new Error("tenantId obrigatorio.");
@@ -267,24 +294,18 @@ export async function generateDailyReport(input: {
   const waitingChats = openChats.filter((item) => {
     const clientAt = toDate(item.lastClientMessageAt);
     const agentAt = toDate(item.lastAgentMessageAt);
-    return Boolean(clientAt && (!agentAt || agentAt.getTime() < clientAt.getTime()));
+    return item.isGroup !== true && Boolean(clientAt && (!agentAt || agentAt.getTime() < clientAt.getTime()));
   });
-  const slaBreached = openChats.filter((item) => {
+  const slaBreached = waitingChats.filter((item) => {
     const dueAt = toDate(item.slaDueAt);
     return Boolean(dueAt && dueAt.getTime() <= Date.now());
   });
-  const unassigned = openChats.filter((item) => !clean(item.assignedTo || item.ownerId, 120));
+  const unassigned = openChats.filter(isOpenUnassignedConversation);
+  const assignedWaiting = waitingChats.filter(item => item.queueStatus === "assigned_waiting");
 
   const newLeads = leads.filter((item) => isOnDay(item.createdAt));
-  const activeLeads = leads.filter((item) => {
-    const stage = normalizePipelineStageId(clean(item.pipelineStage || item.stage, 80) || "captado");
-    return stage !== "ganho" && stage !== "perdido";
-  });
-  const hotLeads = activeLeads.filter((item) => {
-    const heat = clean(item.heat, 40).toLowerCase();
-    const priority = clean(item.priority, 40).toLowerCase();
-    return heat === "quente" || heat === "hot" || priority === "high";
-  });
+  const activeLeads = leads.filter(isActiveCommercialOpportunity);
+  const hotLeads = leads.filter(isHotCommercialOpportunity);
   const stageEvents = leads.flatMap((lead) => {
     const timeline = Array.isArray(lead.timeline) ? lead.timeline : [];
     return timeline.filter((event) => event && typeof event === "object") as Row[];
@@ -346,27 +367,27 @@ export async function generateDailyReport(input: {
   if (slaBreached.length > 0) {
     alerts.push({
       id: "sla",
-      title: "Conversas com SLA estourado",
-      description: `${slaBreached.length} conversa(s) precisam de resposta ou redistribuicao.`,
-      href: "/cliente/painel/inbox?queue=sla_breached",
+      title: "Conversas com prazo de resposta vencido",
+      description: `${slaBreached.length} ${slaBreached.length === 1 ? "conversa passou" : "conversas passaram"} do prazo de resposta.`,
+      href: commercialHref("inbox", { tenantId, inboxQueue: "sla_breached" }),
       tone: "danger",
     });
   }
   if (unassigned.length > 0) {
     alerts.push({
       id: "unassigned",
-      title: "Conversas sem responsavel",
-      description: `${unassigned.length} conversa(s) estao sem dono definido.`,
-      href: "/cliente/painel/inbox?queue=unassigned",
+      title: "Conversas sem responsável",
+      description: `${unassigned.length} ${unassigned.length === 1 ? "conversa precisa" : "conversas precisam"} de um responsável.`,
+      href: commercialHref("inbox", { tenantId, inboxQueue: "unassigned" }),
       tone: "warning",
     });
   }
   if (overdueTasks.length > 0) {
     alerts.push({
       id: "overdue_tasks",
-      title: "Follow-ups vencidos",
-      description: `${overdueTasks.length} tarefa(s) comercial(is) ficaram atrasadas.`,
-      href: "/cliente/painel/follow-ups?status=pending",
+      title: "Retornos vencidos",
+      description: `${overdueTasks.length} ${overdueTasks.length === 1 ? "tarefa passou" : "tarefas passaram"} do prazo.`,
+      href: commercialHref("agenda", { tenantId, view: "overdue", calendar: "list" }),
       tone: "warning",
     });
   }
@@ -389,43 +410,37 @@ export async function generateDailyReport(input: {
     });
   }
 
-  const tomorrowPlan: DailyReportAction[] = [
-    {
+  const tomorrowPlan: DailyReportAction[] = [];
+  if (assignedWaiting.length) {
+    tomorrowPlan.push({
       id: "reply_waiting",
-      title: "Comecar pelas conversas aguardando",
-      description: `${waitingChats.length} conversa(s) parecem estar esperando resposta do time.`,
-      href: "/cliente/painel/inbox?queue=assigned_waiting",
-      tone: waitingChats.length ? "warning" : "success",
-    },
-    {
+      title: "Responder clientes na fila",
+      description: `${assignedWaiting.length} ${assignedWaiting.length === 1 ? "conversa aguarda" : "conversas aguardam"} a resposta da equipe.`,
+      href: commercialHref("inbox", { tenantId, inboxQueue: "assigned_waiting" }),
+      tone: "warning",
+    });
+  }
+  if (hotLeads.length) {
+    tomorrowPlan.push({
       id: "hot_leads",
       title: "Priorizar oportunidades quentes",
-      description: `${hotLeads.length} oportunidade(s) quentes ou de alta prioridade devem abrir o dia.`,
-      href: "/cliente/painel/crm?priority=high",
-      tone: hotLeads.length ? "info" : "neutral",
-    },
-    {
+      description: `${hotLeads.length} ${hotLeads.length === 1 ? "oportunidade quente está ativa" : "oportunidades quentes estão ativas"} na carteira.`,
+      href: commercialHref("crm", { tenantId, view: "list", crmFocus: "hot" }),
+      tone: "info",
+    });
+  }
+  if (tomorrowTasks.length || tomorrowAppointments.length) {
+    const [onlyTask] = tomorrowTasks;
+    const [onlyAppointment] = tomorrowAppointments;
+    const target = tomorrowTasks.length + tomorrowAppointments.length === 1
+      ? onlyTask ? { taskId: onlyTask.id } : { appointmentId: onlyAppointment.id }
+      : { calendar: "list" as const };
+    tomorrowPlan.push({
       id: "tomorrow_tasks",
       title: "Organizar agenda de amanhã",
       description: `${tomorrowTasks.length} ${tomorrowTasks.length === 1 ? "tarefa" : "tarefas"} e ${tomorrowAppointments.length} ${tomorrowAppointments.length === 1 ? "compromisso" : "compromissos"} previstos para amanhã.`,
-      href: "/cliente/painel/agenda",
-      tone: tomorrowTasks.length || tomorrowAppointments.length ? "warning" : "info",
-    },
-  ];
-
-  const strongestStage = activeLeads.reduce((acc, lead) => {
-    const label = stageLabel(lead.pipelineStage || lead.stage);
-    acc.set(label, (acc.get(label) || 0) + 1);
-    return acc;
-  }, new Map<string, number>());
-  const topStage = Array.from(strongestStage.entries()).sort((a, b) => b[1] - a[1])[0];
-  if (topStage) {
-    tomorrowPlan.push({
-      id: "stage_focus",
-      title: `Destravar etapa ${topStage[0]}`,
-      description: `${topStage[1]} oportunidade(s) ativas estao concentradas nessa etapa.`,
-      href: "/cliente/painel/crm?view=pipeline",
-      tone: "info",
+      href: commercialHref("agenda", { tenantId, ...target }),
+      tone: "warning",
     });
   }
 
@@ -433,20 +448,20 @@ export async function generateDailyReport(input: {
   const alertText = alerts.length
     ? alerts.slice(0, 3).map((item) => item.title).join("; ")
     : "Sem alerta critico no fechamento.";
-  const planText = tomorrowPlan.slice(0, 3).map((item) => item.title).join("; ");
+  const planText = dailyReportPlanText(tomorrowPlan);
   const summaryText =
     `Em ${formatDatePt(dateKey)}, a operação registrou ${chatsTouched.length} conversas, ${newLeads.length + submissionsToday.length} leads, ` +
-    `${budgetsToday.length} propostas, ${doneTasksToday.length} tarefas feitas e ${aiResponses + botMessages} acoes da IA.`;
+    `${budgetsToday.length} propostas, ${doneTasksToday.length} tarefas feitas e ${aiResponses + botMessages} ações da IA.`;
 
   const whatsappText = [
     `Fechamento do dia Cyprian - ${formatDatePt(dateKey)}`,
     "",
     summaryText,
     "",
-    `Pontos de atencao: ${alertText}`,
-    `Plano para amanha: ${planText}`,
+    `Pontos de atenção · ${alertText}`,
+    `Plano para amanhã · ${planText}`,
     "",
-    `Relatorio completo: ${reportUrl}`,
+    `Relatório completo · ${reportUrl}`,
   ].join("\n");
 
   const doc: DailyReportDoc = {
@@ -465,29 +480,44 @@ export async function generateDailyReport(input: {
     alerts: alerts.slice(0, 8),
     tomorrowPlan: tomorrowPlan.slice(0, 8),
     sendStatus: "not_sent",
+    dataUpdatedAt: new Date().toISOString(),
     templateName: dailySettings.templateName,
     templateLanguage: dailySettings.templateLanguage,
   };
 
-  if (input.persist !== false) {
-    await adminDb.collection("tenant_daily_reports").doc(doc.id).set(
-      {
-        ...doc,
-        updatedAt: FieldValue.serverTimestamp(),
-        createdAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  if (input.persist === false) return doc;
+  const ref = adminDb.collection("tenant_daily_reports").doc(doc.id);
+  return adminDb.runTransaction(async transaction => {
+    const saved = await transaction.get(ref);
+    const existing = saved.exists ? { ...saved.data(), id: doc.id } as DailyReportDoc : undefined;
+    if (existing && input.onlyIfMissing) return existing;
 
-  return doc;
+    const sendStatus = existing?.sendStatus === "failed" ? "failed"
+      : existing?.sentAt || existing?.sendStatus === "sent" ? "sent" : "not_sent";
+    const deliveryUpdatedAt = existing?.deliveryUpdatedAt ?? (sendStatus !== "not_sent" ? existing?.updatedAt : undefined);
+    const current: DailyReportDoc = {
+      ...doc, sendStatus,
+      ...(existing?.sentAt ? { sentAt: existing.sentAt } : {}),
+      ...(existing?.sentReportDataAt ? { sentReportDataAt: existing.sentReportDataAt } : {}),
+      ...(existing?.sentRecipientName ? { sentRecipientName: existing.sentRecipientName } : {}),
+      ...(existing?.sentRecipientLastFour ? { sentRecipientLastFour: existing.sentRecipientLastFour } : {}),
+      ...(deliveryUpdatedAt ? { deliveryUpdatedAt } : {}),
+      ...(existing?.sendError ? { sendError: existing.sendError } : {}),
+    };
+    transaction.set(ref, {
+      ...current,
+      updatedAt: FieldValue.serverTimestamp(),
+      ...(existing?.createdAt ? {} : { createdAt: FieldValue.serverTimestamp() }),
+    }, { merge: true });
+    return current;
+  });
 }
 
 export async function sendDailyReportWhatsApp(input: {
   tenantId: string;
   dateKey?: string;
-  forceGenerate?: boolean;
   forceSend?: boolean;
+  expectedReview?: string;
   dryRun?: boolean;
 }) {
   const tenantId = clean(input.tenantId, 160);
@@ -495,33 +525,64 @@ export async function sendDailyReportWhatsApp(input: {
   const timezone = resolveCompanyTimeZone(settings?.timezone);
   const dateKey = clean(input.dateKey, 10) || companyDateKeyFormatter(timezone)(new Date());
   const existing = await getDailyReport(tenantId, dateKey);
-  if (existing?.sendStatus === "sent" && !input.forceSend) {
+  if ((existing?.sendStatus === "sent" || existing?.sentAt) && !input.forceSend) {
     return { ok: true, skipped: true, reason: "already_sent", report: existing };
   }
 
-  const report =
-    input.forceGenerate ? await generateDailyReport({ tenantId, dateKey }) : existing || await generateDailyReport({ tenantId, dateKey });
+  const report = existing || await generateDailyReport({ tenantId, dateKey, onlyIfMissing: true });
   const dailySettings = resolveDailyReportSettings(settings);
+  if (input.expectedReview && (!existing || input.expectedReview !== dailyReportReview(report))) {
+    return { ok: false, skipped: true, reason: "daily_report_review_required", report };
+  }
+
+  if (input.expectedReview && (dailySettings.ownerPhone !== report.ownerPhone || dailySettings.ownerName !== report.ownerName
+    || dailySettings.templateName !== report.templateName || dailySettings.templateLanguage !== report.templateLanguage)) {
+    return { ok: false, skipped: true, reason: "daily_report_destination_changed", report };
+  }
 
   if (!dailySettings.enabled) {
     return { ok: true, skipped: true, reason: "daily_report_disabled", report };
   }
-  if (!dailySettings.ownerPhone) {
-    await adminDb.collection("tenant_daily_reports").doc(report.id).set(
-      {
-        sendStatus: "failed",
-        sendError: "owner_phone_missing",
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
-    return { ok: false, skipped: true, reason: "owner_phone_missing", report };
-  }
-
   if (input.dryRun) {
-    return { ok: true, dryRun: true, report };
+    return dailySettings.ownerPhone ? { ok: true, dryRun: true, report }
+      : { ok: false, skipped: true, reason: "owner_phone_missing", report };
   }
 
+  const ref = adminDb.collection("tenant_daily_reports").doc(report.id);
+  const attemptId = randomUUID();
+  const claim = await adminDb.runTransaction(async transaction => {
+    const snapshot = await transaction.get(ref);
+    const current = snapshot.data() as DailyReportDoc | undefined;
+    if (!current || dailyReportReview(current) !== dailyReportReview(report)) {
+      return { reason: "daily_report_review_required", report: current || report };
+    }
+    if (Number(snapshot.get("deliveryLock.expiresAt") || 0) > Date.now()) {
+      return { reason: "daily_report_in_progress", report: current };
+    }
+    transaction.update(ref, { deliveryLock: { id: attemptId, expiresAt: Date.now() + DELIVERY_LOCK_MS } });
+    return { reason: null, report: current };
+  });
+  if (claim.reason) return { ok: false, skipped: true, ...claim };
+
+  async function finish(fields: Record<string, unknown>) {
+    const committed = await adminDb.runTransaction(async transaction => {
+      const snapshot = await transaction.get(ref);
+      if (snapshot.get("deliveryLock.id") !== attemptId) return false;
+      transaction.update(ref, {
+        ...fields, deliveryLock: FieldValue.delete(), deliveryUpdatedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+    if (!committed) throw new Error("daily_report_confirmation_missing");
+    return await getDailyReport(tenantId, dateKey) || report;
+  }
+
+  if (!dailySettings.ownerPhone) {
+    const current = await finish({ sendStatus: "failed", sendError: "owner_phone_missing" });
+    return { ok: false, skipped: true, reason: "owner_phone_missing", report: current };
+  }
+
+  let payload: unknown;
   try {
     const channel = await getWhatsAppChannelForTenant(tenantId, { allowAgencyFallback: false });
     if (!channel) {
@@ -534,10 +595,10 @@ export async function sendDailyReportWhatsApp(input: {
         formatDatePt(dateKey),
         report.summaryText,
         report.alerts.length ? report.alerts.slice(0, 3).map((item) => item.title).join("; ") : "Sem alerta critico.",
-        report.tomorrowPlan.slice(0, 3).map((item) => item.title).join("; "),
+        dailyReportPlanText(report.tomorrowPlan),
         report.reportUrl,
       ];
-    const payload = provider.supportsTemplates
+    payload = provider.supportsTemplates
       ? await provider.sendTemplate({
           to: dailySettings.ownerPhone,
           templateName: dailySettings.templateName,
@@ -546,34 +607,16 @@ export async function sendDailyReportWhatsApp(input: {
         })
       : await provider.sendText({ to: dailySettings.ownerPhone, text: report.whatsappText });
 
-    await adminDb.collection("tenant_daily_reports").doc(report.id).set(
-      {
-        ownerPhone: dailySettings.ownerPhone,
-        ownerName: dailySettings.ownerName,
-        sendStatus: "sent",
-        sendError: "",
-        sentAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-        whatsappPayload: payload,
-      },
-      { merge: true }
-    );
-
-    return { ok: true, sent: true, report };
   } catch (error) {
     const message = error instanceof Error ? error.message : "daily_report_send_failed";
-    await adminDb.collection("tenant_daily_reports").doc(report.id).set(
-      {
-        ownerPhone: dailySettings.ownerPhone,
-        ownerName: dailySettings.ownerName,
-        sendStatus: "failed",
-        sendError: message,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
-    return { ok: false, sent: false, error: message, report };
+    const current = await finish({ sendStatus: "failed", sendError: message });
+    return { ok: false, sent: false, error: message, report: current };
   }
+
+  const current = await finish({ sendStatus: "sent", sendError: "", sentAt: FieldValue.serverTimestamp(),
+    sentReportDataAt: report.dataUpdatedAt ?? null, sentRecipientName: dailySettings.ownerName,
+    sentRecipientLastFour: dailySettings.ownerPhone.slice(-4), whatsappPayload: payload ?? null });
+  return { ok: true, sent: true, report: current };
 }
 
 export function getDefaultDailyReportConfig(settings: TenantSettings | null) {

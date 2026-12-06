@@ -1,4 +1,5 @@
 import { isExactCrmRecordId } from "./crm-observation-identity";
+import { normalizePipelineStageId } from "./pipeline";
 
 export type CommercialRecordIdentity = {
   contactId: string | null;
@@ -33,4 +34,14 @@ export function parseCommercialPotentialValue(value: unknown): { ok: true; value
   if (value === undefined || value === null || typeof value === "string" && !value.trim()) return { ok: true, value: null };
   const parsed = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1e12 ? { ok: true, value: parsed } : { ok: false };
+}
+
+export function isActiveCommercialOpportunity(row: { id: string; pipelineStage?: unknown; stage?: unknown }) {
+  const stage = normalizePipelineStageId(row.pipelineStage || row.stage || "captado");
+  return stage !== "ganho" && stage !== "perdido";
+}
+
+export function isHotCommercialOpportunity(row: { id: string; heat?: unknown; aiCommercialTemperature?: unknown; pipelineStage?: unknown; stage?: unknown }) {
+  const heat = typeof row.heat === "string" ? row.heat.trim().toLowerCase() : "";
+  return isActiveCommercialOpportunity(row) && (heat === "quente" || heat === "hot" || row.aiCommercialTemperature === "hot");
 }

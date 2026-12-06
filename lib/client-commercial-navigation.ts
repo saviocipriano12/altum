@@ -11,13 +11,14 @@ const PATHS = {
 
 type CommercialPage = keyof typeof PATHS;
 export type CommercialSalesTab = "proposals" | "finance";
+export type CrmFocusFilter = "all" | "today" | "needs_response" | "proposal" | "no_owner" | "hot";
 type UrlParams = URLSearchParams | { toString: () => string };
 const BASE = "https://cyprian.invalid";
 const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   capture: [...COMMON, "submissionId", "view"],
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai"],
-  crm: [...COMMON, "view", "channel"],
+  crm: [...COMMON, "view", "channel", "focus"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab", "recordId", "proposalStatus", "financeStatus"],
   followUps: [...COMMON],
@@ -48,6 +49,10 @@ export function crmChannelFilter(value: string | null | undefined) {
   const channel = value?.trim().toLowerCase();
   return channel && channel !== "all" && channel.length <= 60 && !/[\u0000-\u001f\u007f]/u.test(channel)
     ? channel : "all";
+}
+
+export function crmFocusFilter(value: string | null | undefined): CrmFocusFilter {
+  return value === "today" || value === "needs_response" || value === "proposal" || value === "no_owner" || value === "hot" ? value : "all";
 }
 
 function appendQuery(path: string, query: URLSearchParams) {
@@ -117,6 +122,7 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
         if (channel !== "all") search.set("channel", channel);
         continue;
       }
+      if (page === "crm" && param === "focus" && crmFocusFilter(value) === "all") continue;
       if (page === "agenda" && param === "calendar" && !agendaCalendarMode(value)) continue;
       if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (page === "proposals" && param === "tab" && value !== "finance") continue;
@@ -170,7 +176,8 @@ export function commercialHref(page: CommercialPage, input: {
   submissionId?: string | null;
   view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue" | "entradas";
   crmChannel?: string | null;
-  inboxQueue?: "unassigned";
+  crmFocus?: CrmFocusFilter;
+  inboxQueue?: "unassigned" | "assigned_waiting" | "sla_breached";
   calendar?: AgendaCalendarMode;
   date?: string;
   salesTab?: CommercialSalesTab;
@@ -203,6 +210,8 @@ export function commercialHref(page: CommercialPage, input: {
   if (page === "crm") {
     const channel = crmChannelFilter(input.crmChannel);
     if (channel !== "all") search.set("channel", channel);
+    const focus = crmFocusFilter(input.crmFocus);
+    if (focus !== "all") search.set("focus", focus);
   }
   if (page === "agenda" && !recordId && (create === "appointment" || (leadId && create === "return"))) search.set("create", create);
   if (page === "proposals") {
