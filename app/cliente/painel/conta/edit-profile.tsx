@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { Camera, ImagePlus } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClientePersonalAvatar, useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
@@ -17,6 +18,7 @@ type PhotoChoice = "keep" | "replace" | "remove";
 type EditMode = "name" | "photo";
 const buttonClass = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold disabled:opacity-60";
 const outlineClass = `${buttonClass} border border-[var(--cliente-border)] hover:bg-[var(--cliente-surface-hover)]`;
+const rangeClass = "h-7 w-full accent-[var(--cliente-selection)]";
 const roleLabels: Partial<Record<string, string>> = {
   client_owner: "Responsável pela empresa", client_admin: "Administrador",
   client_agent: "Atendente", client_viewer: "Somente leitura",
@@ -63,7 +65,9 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
   const [conflict, setConflict] = useState<ClientPersonalProfile | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const chooseButton = useRef<HTMLButtonElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const inFlight = useRef(false);
   const selected = useRef(0);
@@ -75,7 +79,7 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    (editingPhoto ? photoInput : nameInput).current?.focus();
+    (editingPhoto ? chooseButton.current : nameInput.current)?.focus();
     return () => element?.close();
   }, [editingPhoto]);
 
@@ -177,30 +181,28 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
     </label>}
     {editingPhoto && <fieldset aria-labelledby="profile-editor-title" disabled={saving} className="grid gap-3">
       {photoChoice === "replace" ? (
-        <div className="grid gap-4 sm:grid-cols-[minmax(0,10rem)_1fr]">
+        <div className="grid items-center gap-4 rounded-xl bg-[var(--cliente-panel-soft)] p-3 sm:grid-cols-[minmax(0,10rem)_1fr]">
           <canvas ref={canvas} width={CLIENT_AVATAR_EDGE} height={CLIENT_AVATAR_EDGE}
-            role="img" aria-label="Prévia do recorte da sua foto" className="aspect-square w-36 rounded-full border border-[var(--cliente-border)]" />
+            role="img" aria-label="Prévia do recorte da sua foto" className="mx-auto aspect-square w-36 rounded-full border border-[var(--cliente-border)] sm:mx-0" />
           <div className="grid gap-2">
-            <label className="grid text-sm">Zoom da foto<input type="range" min="1" max="3" step="0.05" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
-            <label className="grid text-sm">Posição horizontal<input type="range" min="0" max="100" value={horizontal} onChange={(event) => setHorizontal(Number(event.target.value))} /></label>
-            <label className="grid text-sm">Posição vertical<input type="range" min="0" max="100" value={vertical} onChange={(event) => setVertical(Number(event.target.value))} /></label>
+            <label className="grid text-sm">Zoom da foto<input className={rangeClass} type="range" min="1" max="3" step="0.05" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
+            <label className="grid text-sm">Posição horizontal<input className={rangeClass} type="range" min="0" max="100" value={horizontal} onChange={(event) => setHorizontal(Number(event.target.value))} /></label>
+            <label className="grid text-sm">Posição vertical<input className={rangeClass} type="range" min="0" max="100" value={vertical} onChange={(event) => setVertical(Number(event.target.value))} /></label>
           </div>
         </div>
       ) : (
         <ClientePersonalAvatar name={base.name} image={photoChoice === "remove" ? null : base.avatar} size="large" />
       )}
-      <label className="grid gap-1 text-sm">
-        Escolher foto
-        <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void choosePhoto(event)}
-          className="min-h-11 max-w-full rounded-lg text-sm file:mr-2 file:min-h-11 file:rounded-lg file:border-0 file:bg-[var(--cliente-panel-soft)] file:px-3 file:font-medium" />
-      </label>
-      <label className="grid gap-1 text-sm sm:hidden">
-        Tirar foto
-        <input type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={(event) => void choosePhoto(event)}
-          className="min-h-11 max-w-full rounded-lg text-sm file:mr-2 file:min-h-11 file:rounded-lg file:border-0 file:bg-[var(--cliente-panel-soft)] file:px-3 file:font-medium" />
-      </label>
+      <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void choosePhoto(event)} />
+      <input ref={cameraInput} type="file" accept="image/jpeg,image/png,image/webp" capture="user" hidden onChange={(event) => void choosePhoto(event)} />
       {preparing && <p role="status" className="text-sm">Preparando prévia…</p>}
       <div className="flex flex-wrap gap-2">
+        <button ref={chooseButton} type="button" className={outlineClass} onClick={() => photoInput.current?.click()}>
+          <ImagePlus size={16} aria-hidden="true" /> {photoChoice === "replace" ? "Escolher outra foto" : "Escolher foto"}
+        </button>
+        <button type="button" className={`${outlineClass} sm:hidden`} onClick={() => cameraInput.current?.click()}>
+          <Camera size={16} aria-hidden="true" /> Tirar foto
+        </button>
         {base.avatar && photoChoice === "keep" && <button type="button" className={outlineClass} onClick={() => setPhotoChoice("remove")} disabled={preparing}>Remover foto</button>}
         {photoChoice !== "keep" && <button type="button" className={outlineClass} onClick={() => setPhotoChoice("keep")} disabled={preparing}>Desfazer alteração da foto</button>}
       </div>
@@ -210,7 +212,7 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
       if (window.confirm("Carregar o perfil atualizado e descartar as alterações desta edição?")) onSaved(conflict, true);
     }}>Carregar perfil atualizado</button>}
     <div className="flex flex-wrap gap-2">
-      <button type="submit" disabled={!dirty || !cleanName || saving || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-white`}>
+      <button type="submit" disabled={!dirty || !cleanName || saving || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)] hover:bg-[var(--cliente-primary-hover)]`}>
         {saving ? "Salvando…" : editingPhoto ? "Salvar foto" : "Salvar nome"}
       </button>
       <button type="button" disabled={saving} onClick={cancelEdit} className={outlineClass}>Cancelar edição</button>
