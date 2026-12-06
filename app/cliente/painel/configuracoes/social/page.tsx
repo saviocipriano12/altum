@@ -236,7 +236,7 @@ function PolicyWorkspace({ tenantId, canManage, canManageChannels, canManageAi }
     if (!saved) return { label: "Consultando", tone: "neutral" as const };
     if (id === "seguidores") return { label: "Sem envio automático", tone: "neutral" as const };
     if (!saved.enabled) return { label: "Pausada", tone: "neutral" as const };
-    const enabled = configuredRules.some(rule => rule.enabled && (id !== "messenger" || !rule.mediaIds.length));
+    const enabled = configuredRules.some(rule => rule.enabled && (id !== "messenger" || (!rule.instagramAccount && !rule.mediaIds.length)));
     if (id === "mensagens" ? !saved.dmAutoReply : !saved.commentAutoReply && !enabled) {
       return { label: "Desligada", tone: "neutral" as const };
     }
@@ -252,7 +252,7 @@ function PolicyWorkspace({ tenantId, canManage, canManageChannels, canManageAi }
   function originFor(id: EventId) {
     if (id === "mensagens") return "Assistente · conversa privada";
     if (id === "seguidores") return "Registro social";
-    if (configuredRules.some(rule => rule.enabled && (id !== "messenger" || !rule.mediaIds.length))) return "Regras de comentário por prioridade";
+    if (configuredRules.some(rule => rule.enabled && (id !== "messenger" || (!rule.instagramAccount && !rule.mediaIds.length)))) return "Regras de comentário por prioridade";
     return "Resposta pública padrão";
   }
 
@@ -445,7 +445,7 @@ function PolicyWorkspace({ tenantId, canManage, canManageChannels, canManageAi }
 function RuleList({ rules, overlaps, messenger }: {
   rules: TenantSocialAutomationConfig["commentRules"]; overlaps: ReturnType<typeof overlappingCommentRules>; messenger: boolean;
 }) {
-  const enabled = rules.filter(rule => rule.enabled && (!messenger || rule.mediaIds.length === 0));
+  const enabled = rules.filter(rule => rule.enabled && (!messenger || (!rule.instagramAccount && rule.mediaIds.length === 0)));
   if (!enabled.length) return <p className={styles.secondary}>Nenhuma regra específica habilitada para esse recorte.</p>;
   return <ol className={styles.rows} aria-label="Regras habilitadas em ordem de prioridade">
     {enabled.map((rule, index) => {

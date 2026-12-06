@@ -19,8 +19,8 @@ test("automation screens present knowledge as shared across channels", async () 
   const automations = await source("app/cliente/painel/automacoes/page.tsx");
   const instagram = await source("app/cliente/painel/automacoes/instagram/page.tsx");
 
-  assert.match(automations, /Uma base para todos os canais/);
-  assert.match(instagram, /Conhecimento unico da empresa/);
+  assert.match(automations, /A base de conhecimento ainda esta vazia e limita IA e automacoes comerciais/);
+  assert.match(instagram, /Conhecimento único da empresa/);
   assert.match(instagram, /Comece por um modelo/);
   assert.match(instagram, /Ajustes locais do Instagram/);
 });

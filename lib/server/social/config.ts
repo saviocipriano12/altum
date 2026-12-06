@@ -15,7 +15,21 @@ export type SocialCommentRule = {
   keywords: string[];
   message: string;
   privateReply: boolean;
+  instagramAccount?: { channelId: string; accountId: string };
 };
+
+export function instagramRuleAccount(value: unknown): SocialCommentRule["instagramAccount"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { channelId, accountId } = value as Record<string, unknown>;
+  if (typeof channelId !== "string" || typeof accountId !== "string" ||
+    !/^[\w-]{1,180}$/.test(channelId) || !/^[\w-]{1,180}$/.test(accountId)) return undefined;
+  return { channelId, accountId };
+}
+
+export function ruleAppliesToSocialAccount(rule: SocialCommentRule, channel: { type: string; id: string; accountId?: string }) {
+  const account = rule.instagramAccount;
+  return !account || (channel.type === "instagram" && account.channelId === channel.id && account.accountId === channel.accountId);
+}
 
 export type TenantSocialAutomationConfig = {
   tenantId: string;
@@ -93,7 +107,8 @@ function cleanCommentRules(value: unknown): SocialCommentRule[] {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
     const source = entry as Record<string, unknown>;
     const message = cleanText(source.message, 900);
-    if (!message) return [];
+    const account = instagramRuleAccount(source.instagramAccount);
+    if (!message || (Object.hasOwn(source, "instagramAccount") && !account)) return [];
     return [{
       id: cleanText(source.id, 100) || `comment_rule_${index + 1}`,
       name: cleanText(source.name, 120) || `Automacao ${index + 1}`,
@@ -102,6 +117,7 @@ function cleanCommentRules(value: unknown): SocialCommentRule[] {
       keywords: parseKeywordList(source.keywords, []),
       message,
       privateReply: cleanBoolean(source.privateReply, true),
+      ...(account ? { instagramAccount: account } : {}),
     }];
   });
 }

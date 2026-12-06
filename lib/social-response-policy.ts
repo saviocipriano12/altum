@@ -43,12 +43,17 @@ export function overlappingCommentRules(rules: SocialCommentRule[]) {
   for (const [index, first] of enabled.entries()) {
     const firstWords = first.keywords.map(normalizeOptOutText).filter(Boolean);
     for (const later of enabled.slice(index + 1)) {
+      const firstAccount = first.instagramAccount;
+      const laterAccount = later.instagramAccount;
+      const sameAccount = firstAccount?.channelId === laterAccount?.channelId &&
+        firstAccount?.accountId === laterAccount?.accountId;
+      if (firstAccount && laterAccount && !sameAccount) continue;
       if (first.mediaIds.length && later.mediaIds.length && !later.mediaIds.some(id => first.mediaIds.includes(id))) continue;
       const coversPosts = !first.mediaIds.length || (later.mediaIds.length > 0 && later.mediaIds.every(id => first.mediaIds.includes(id)));
       const laterWords = later.keywords.map(normalizeOptOutText).filter(Boolean);
       const coversText = !first.keywords.length ||
         (laterWords.length > 0 && laterWords.every(word => firstWords.some(earlier => word.includes(earlier))));
-      overlaps.push({ first, later, fullyCovered: coversPosts && coversText });
+      overlaps.push({ first, later, fullyCovered: (!firstAccount || sameAccount) && coversPosts && coversText });
     }
   }
   return overlaps;

@@ -3,7 +3,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getMetaChannelForTenant } from "@/app/lib/server/meta-channel";
 import { createChatOutboundFingerprint, createChatOutboundIdentity } from "../chat-outbound-idempotency";
 import { normalizeOutboundText } from "../chat-outbound-payload";
-import { isWithinSocialActiveHours, normalizeTenantSocialAutomationConfig, textTriggersSocialOptOut } from "./config";
+import { isWithinSocialActiveHours, normalizeTenantSocialAutomationConfig, ruleAppliesToSocialAccount, textTriggersSocialOptOut } from "./config";
 
 export type SocialReply = { logId: string; eventId: string; channelId: string; channelType: "instagram" | "messenger";
   accountId: string; pageId: string; actorId: string; commentId: string; postId: string; text: string;
@@ -47,7 +47,8 @@ async function check(tenantId: string, chatId: string, reply: SocialReply, tx?: 
     [reply.accountId, reply.pageId].includes(reply.actorId)) throw blocked("Automacao desativada, horario ou consentimento revogado.");
   if (reply.ruleId) {
     const rule = config.commentRules.find(item => item.id === reply.ruleId);
-    if (!rule?.enabled || createChatOutboundFingerprint([rule]) !== reply.ruleFingerprint ||
+    if (!rule?.enabled || !ruleAppliesToSocialAccount(rule, { type: reply.channelType, id: reply.channelId, accountId: reply.accountId }) ||
+      createChatOutboundFingerprint([rule]) !== reply.ruleFingerprint ||
       (reply.channelType === "instagram" && rule.privateReply ? "private_comment" : "public_comment") !== reply.mode) throw blocked("Regra alterada ou revogada.");
   } else if (!config.commentAutoReply || reply.mode !== "public_comment") throw blocked("Resposta publica desativada.");
   return { log, configDoc, contact, channel, chat, config };

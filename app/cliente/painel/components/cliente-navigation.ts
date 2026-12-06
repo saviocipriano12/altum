@@ -157,7 +157,7 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
         href: "/cliente/painel/automacao-instagram",
         label: "Instagram",
         module: "social_automation",
-        capability: "manage_automations",
+        anyCapability: ["manage_automations", "manage_channels"],
       },
     ],
   },
@@ -257,6 +257,7 @@ const CLIENTE_SUPPORT_NAV: ClienteNavItem = {
 };
 
 export function isRouteMatch(pathname: string, href: string, exact = false) {
+  if (pathname === "/cliente/painel/automacoes/instagram") pathname = "/cliente/painel/automacao-instagram";
   if (href === "/cliente/painel" || exact) return pathname === href;
   return pathname === href || pathname.startsWith(`${href}/`);
 }

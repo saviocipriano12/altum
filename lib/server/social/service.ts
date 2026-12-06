@@ -4,6 +4,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { withCommercialTaskIndex } from "@/lib/crm-task-index";
 import type { MetaChannelConfig, MetaConversationChannelType } from "@/app/lib/server/meta-channel";
 import { getMetaChannelForTenant } from "@/app/lib/server/meta-channel";
+import { hasStoredSecret } from "@/app/lib/server/secret-crypto";
 import { runLeadAutomations } from "@/lib/server/automations";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
@@ -11,8 +12,10 @@ import { recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
 import {
+  instagramRuleAccount,
   isWithinSocialActiveHours,
   normalizeTenantSocialAutomationConfig,
+  ruleAppliesToSocialAccount,
   textTriggersSocialOptOut,
   type TenantSocialAutomationConfig,
 } from "@/lib/server/social/config";
@@ -120,11 +123,11 @@ function personalizeTemplate(template: string, actorName: string) {
   return template.replace(/\{\{\s*nome\s*\}\}/gi, firstName);
 }
 
-function findMatchingCommentRule(config: TenantSocialAutomationConfig, event: ParsedMetaSocialEvent) {
+function findMatchingCommentRule(config: TenantSocialAutomationConfig, event: ParsedMetaSocialEvent, channel: MetaChannelConfig) {
   if (event.eventType !== "comment") return null;
   const normalizedText = normalizeText(event.text);
   return config.commentRules.find((rule) => {
-    if (!rule.enabled) return false;
+    if (!rule.enabled || !ruleAppliesToSocialAccount(rule, { type: event.channelType, id: channel.id, accountId: channel.externalAccountId })) return false;
     if (rule.mediaIds.length > 0 && (!event.postId || !rule.mediaIds.includes(event.postId))) return false;
     return rule.keywords.length === 0 || rule.keywords.some((keyword) => normalizedText.includes(normalizeText(keyword)));
   }) || null;
@@ -265,6 +268,19 @@ export async function getTenantSocialAutomationConfig(tenantId: string) {
   return normalizeTenantSocialAutomationConfig(tenantId, configData, tenantSettings);
 }
 
+export class SocialRuleAccountError extends Error {}
+
+function instagramAccountFromChannel(data: Record<string, unknown>) {
+  const metadata = data.metadata as Record<string, unknown> | undefined;
+  return cleanText(data.externalAccountId || metadata?.instagramBusinessId, 180);
+}
+
+function isInstagramChannelAvailable(data: Record<string, unknown>) {
+  const connection = cleanText(data.connectionStatus, 40);
+  return data.type === "instagram" && data.status === "active" && hasStoredSecret(data.accessToken) &&
+    Boolean(instagramAccountFromChannel(data)) && (!connection || ["ready", "connected"].includes(connection));
+}
+
 export async function saveTenantSocialAutomationConfig(input: {
   tenantId: string;
   actorId: string;
@@ -273,16 +289,39 @@ export async function saveTenantSocialAutomationConfig(input: {
 }) {
   const tenantSettings = await getTenantSettings(input.tenantId);
   const config = normalizeTenantSocialAutomationConfig(input.tenantId, input.body, tenantSettings);
+  if (Array.isArray(input.body.commentRules) && input.body.commentRules.some(rule =>
+    rule && typeof rule === "object" && Object.hasOwn(rule, "instagramAccount") && !instagramRuleAccount(rule.instagramAccount))) {
+    throw new SocialRuleAccountError("Revise a conta de Instagram vinculada à regra.");
+  }
 
-  await adminDb.collection("social_automations").doc(input.tenantId).set(
-    {
+  const ref = adminDb.collection("social_automations").doc(input.tenantId);
+  await adminDb.runTransaction(async tx => {
+    const stored = normalizeTenantSocialAutomationConfig(input.tenantId, (await tx.get(ref)).data(), tenantSettings);
+    const previous = new Map(stored.commentRules.map(rule => [rule.id, rule]));
+    const accounts = new Map<string, string>();
+    for (const rule of config.commentRules) {
+      const old = previous.get(rule.id);
+      const account = rule.instagramAccount;
+      if (old?.instagramAccount && (old.instagramAccount.channelId !== account?.channelId || old.instagramAccount.accountId !== account?.accountId)) {
+        throw new SocialRuleAccountError("Uma regra vinculada deve permanecer na conta original.");
+      }
+      if (!account || !rule.enabled || (old?.enabled && old.instagramAccount)) continue;
+      if (!accounts.has(account.channelId)) {
+        const channel = (await tx.get(adminDb.collection("tenant_channels").doc(account.channelId))).data();
+        accounts.set(account.channelId, channel?.tenantId === input.tenantId && isInstagramChannelAvailable(channel)
+          ? instagramAccountFromChannel(channel) : "");
+      }
+      if (accounts.get(account.channelId) !== account.accountId) {
+        throw new SocialRuleAccountError("A conta selecionada precisa estar conectada. Revise a conexão antes de ativar a regra.");
+      }
+    }
+    tx.set(ref, {
       ...config,
       updatedAt: FieldValue.serverTimestamp(),
       updatedBy: input.actorId,
       updatedByName: input.actorName,
-    },
-    { merge: true }
-  );
+    }, { merge: true });
+  });
 
   return config;
 }
@@ -352,8 +391,9 @@ export async function getTenantSocialAutomationSummary(tenantId: string) {
         type: cleanText(data.type, 40).toLowerCase(),
         status: cleanText(data.status, 40).toLowerCase(),
         displayName: cleanText(data.displayName || data.name, 120),
-        externalAccountId: cleanText(data.externalAccountId, 200),
+        externalAccountId: data.type === "instagram" ? instagramAccountFromChannel(data) : cleanText(data.externalAccountId, 200),
         pageId: cleanText(data.pageId, 200),
+        availableForInstagramRules: isInstagramChannelAvailable(data),
         updatedAt: data.updatedAt || null,
       };
     })
@@ -836,15 +876,27 @@ async function generateSocialReply(input: {
   );
 }
 
-export async function listInstagramAutomationMedia(tenantId: string) {
-  const channel = await getMetaChannelForTenant(tenantId, "instagram");
+export async function listInstagramAutomationMedia(tenantId: string, channelId?: string, expectedAccountId?: string) {
+  if (channelId) {
+    if (!/^[\w-]{1,180}$/.test(channelId)) throw new SocialRuleAccountError("Escolha uma conta válida.");
+    const record = (await adminDb.collection("tenant_channels").doc(channelId).get()).data();
+    if (record?.tenantId !== tenantId || !isInstagramChannelAvailable(record)) {
+      throw new SocialRuleAccountError("A conta selecionada precisa ser reconectada para consultar as publicações.");
+    }
+    expectedAccountId ??= instagramAccountFromChannel(record);
+  }
+  const channel = await getMetaChannelForTenant(tenantId, "instagram", { channelId });
+  if (channelId && (channel?.id !== channelId || channel.externalAccountId !== expectedAccountId)) {
+    throw new SocialRuleAccountError("Não foi possível confirmar a conta selecionada.");
+  }
   if (!channel?.externalAccountId) return [];
-  const url = new URL(`https://graph.facebook.com/${VERSION}/${channel.externalAccountId}/media`);
+  const url = new URL(`https://graph.facebook.com/${VERSION}/${encodeURIComponent(channel.externalAccountId)}/media`);
   url.searchParams.set("fields", "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp");
   url.searchParams.set("limit", "30");
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${channel.accessToken}` },
     cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
   });
   const payload = (await response.json().catch(() => ({}))) as {
     data?: Array<Record<string, unknown>>;
@@ -1003,7 +1055,7 @@ export async function handleMetaSocialEvent(input: {
     return { status: "ignored_inactive_hours" as const };
   }
 
-  const matchingRule = findMatchingCommentRule(config, event);
+  const matchingRule = findMatchingCommentRule(config, event, channel);
   const shouldReply =
     (event.eventType === "comment" && (config.commentAutoReply || Boolean(matchingRule))) ||
     (event.eventType === "new_follower" && config.newFollowerMessageEnabled);

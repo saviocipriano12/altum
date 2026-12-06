@@ -9,6 +9,7 @@ import {
 import {
   getTenantSocialAutomationSummary,
   saveTenantSocialAutomationConfig,
+  SocialRuleAccountError,
 } from "@/lib/server/social/service";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
@@ -73,6 +74,9 @@ export async function PATCH(
     }
     if (error instanceof TenantAccessError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+    }
+    if (error instanceof SocialRuleAccountError) {
+      return NextResponse.json({ error: error.message, code: "instagram_rule_account" }, { status: 409 });
     }
     console.error("Erro ao salvar automacoes sociais:", error);
     return NextResponse.json({ error: "Falha ao salvar automacoes sociais." }, { status: 500 });

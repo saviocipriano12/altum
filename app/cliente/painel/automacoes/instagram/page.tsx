@@ -5,15 +5,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, CheckCircle2, Instagram, Loader2, MessageCircle, Plus, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { fetchInboxJson } from "@/lib/inbox-request";
+import { parseKeywordList } from "@/lib/server/social/config";
 import { ambiguousCommentRules, mergeSocialPolicyEdits, newCommentOverlaps, needsCommentPriorityReview,
-  type SocialCommentRule as CommentRule, type TenantSocialAutomationConfig as Config } from "@/lib/social-response-policy";
-type Log = { id: string; status?: string; actorName?: string; updatedAt?: string };
-type Channel = { id: string; type: string; status: string; displayName?: string };
+  socialLogDate, socialLogState, type SocialLog as Log, type SocialCommentRule as CommentRule, type TenantSocialAutomationConfig as Config } from "@/lib/social-response-policy";
+type Channel = { id: string; type: string; status: string; displayName?: string; externalAccountId?: string; availableForInstagramRules?: boolean };
 type Payload = { config?: Config; logs?: Log[]; channels?: Channel[]; error?: string };
 type Media = { id: string; caption: string; mediaType: string; thumbnailUrl: string; permalink: string; timestamp: string };
 type TemplateId = "dm" | "comment" | "pricing" | "scheduling";
 type Template = { id: TemplateId; title: string; description: string; trigger: string; message: string; keywords: string };
-type WizardState = { template: Template; step: number; keywords: string; message: string; scope: "all" | "selected"; mediaIds: string[]; privateReply: boolean };
+type WizardState = { id: string; accountId?: string; template: Template; step: number; keywords: string; message: string; scope: "all" | "selected"; mediaIds: string[]; privateReply: boolean };
+type MediaState = { key: string; items: Media[]; error: string; loading: boolean };
 
 const TEMPLATES: Template[] = [
   { id: "dm", title: "Responder novas DMs", description: "Acolha mensagens e respostas aos stories no Direct.", trigger: "Nova mensagem iniciada pela pessoa", message: "Ola! Obrigado por chamar. Como posso ajudar voce hoje?", keywords: "" },
@@ -21,12 +23,6 @@ const TEMPLATES: Template[] = [
   { id: "pricing", title: "Vender por palavra-chave", description: "Entregue preco, link ou oferta a quem comentar a palavra escolhida.", trigger: "Comentario com palavra-chave", message: "Oi, {{nome}}! Vi seu interesse. Vou te passar os detalhes desta oferta por aqui.", keywords: "quero, preco, valor" },
   { id: "scheduling", title: "Agendar pelo comentario", description: "Converta pedidos de contato em proximo passo comercial.", trigger: "Comentario pedindo contato ou agenda", message: "Oi, {{nome}}! Vamos encontrar o melhor horario. Qual periodo funciona para voce?", keywords: "agendar, reuniao, horario" },
 ];
-
-function dateTime(value?: string) {
-  if (!value) return "Sem registro";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Sem registro" : date.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-}
 
 export default function InstagramAutomationPage() {
   const { tenant } = useClienteTenant();
@@ -40,20 +36,23 @@ function InstagramAutomationWorkspace() {
   const [config, setConfig] = useState<Config | null>(null);
   const [logs, setLogs] = useState<Log[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
-  const [media, setMedia] = useState<Media[]>([]);
-  const [mediaLoaded, setMediaLoaded] = useState(false);
-  const [mediaLoading, setMediaLoading] = useState(false);
+  const [channelId, setChannelId] = useState("");
+  const [mediaState, setMediaState] = useState<MediaState | null>(null);
+  const [mediaRetry, setMediaRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [checkingProfile, setCheckingProfile] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [wizard, setWizard] = useState<WizardState | null>(null);
   const wizardTrigger = useRef<HTMLButtonElement | null>(null);
+  const saveLock = useRef(false);
 
   const load = useCallback(async () => {
     if (!tenant?.tenantId) return;
-    const response = await authedFetch(`/api/tenant/${tenant.tenantId}/social-automations`);
-    const payload = await response.json() as Payload;
+    const { response, payload } = await fetchInboxJson<Payload>(signal => authedFetch(
+      `/api/tenant/${encodeURIComponent(tenant.tenantId)}/social-automations`, { signal },
+    ), 18_000);
     if (!response.ok || !payload.config) throw new Error(payload.error || "Nao foi possivel carregar a automacao.");
     setConfig(payload.config); setLogs(payload.logs || []); setChannels(payload.channels || []);
   }, [tenant?.tenantId]);
@@ -66,19 +65,78 @@ function InstagramAutomationWorkspace() {
     if (trigger.isConnected) trigger.focus({ preventScroll: true });
   }, [wizard]);
 
-  const instagram = useMemo(() => channels.find((channel) => channel.type === "instagram"), [channels]);
-  const sent = logs.filter((log) => log.status === "sent").length;
-  const failed = logs.filter((log) => log.status === "failed").length;
-  const active = config?.enabled ? Number(config.dmAutoReply) + config.commentRules.filter(rule => rule.enabled).length : 0;
+  const profiles = useMemo(() => channels.filter((channel) => channel.type === "instagram"), [channels]);
+  const instagram = channelId ? profiles.find(channel => channel.id === channelId)
+    : profiles.find(channel => channel.availableForInstagramRules) ?? profiles[0];
+  const accountId = instagram?.externalAccountId;
+  const selectedId = instagram?.id;
+  const account = selectedId && accountId ? { channelId: selectedId, accountId } : undefined;
+  const accountReady = Boolean(account && instagram?.availableForInstagramRules);
+  const wizardAccountReady = accountReady && wizard?.accountId === accountId;
+  const mediaKey = wizardAccountReady && selectedId && accountId && wizard?.scope === "selected" && wizard.template.id !== "dm"
+    ? JSON.stringify([selectedId, accountId]) : null;
+  const currentMedia = mediaState?.key === mediaKey ? mediaState : null;
+  const rules = (config?.commentRules ?? []).filter(rule => !rule.instagramAccount || rule.instagramAccount.channelId === selectedId
+    || !profiles.some(profile => profile.id === rule.instagramAccount?.channelId));
+  const activity = logs.filter(log => log.channelType === "instagram");
+  const sent = activity.filter(log => log.status === "sent").length;
+  const failed = activity.filter(log => log.status === "failed").length;
+  const active = config?.enabled ? rules.filter(rule => rule.enabled &&
+    (!rule.instagramAccount || (accountReady && rule.instagramAccount.channelId === selectedId && rule.instagramAccount.accountId === accountId))).length : 0;
 
-  async function save(next: Config, successMessage: string) {
-    if (!tenant?.tenantId || !canManage || !config || saving) return false;
+  useEffect(() => {
+    if (!mediaKey || !tenant?.tenantId || !selectedId || !accountId) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ channelId: selectedId, accountId });
+    setMediaState({ key: mediaKey, items: [], error: "", loading: true });
+    void fetchInboxJson<{ media?: Media[]; error?: string }>(deadline => authedFetch(
+      `/api/tenant/${encodeURIComponent(tenant.tenantId)}/social-automations/media?${query}`,
+      { signal: AbortSignal.any([controller.signal, deadline]) },
+    ), 15_000).then(({ response, payload }) => {
+      if (controller.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload.media)) throw new Error(payload.error || "Não foi possível carregar as publicações.");
+      setMediaState({ key: mediaKey, items: payload.media, error: "", loading: false });
+    }).catch(caught => {
+      if (!controller.signal.aborted) setMediaState({
+        key: mediaKey, items: [], loading: false,
+        error: caught instanceof Error ? caught.message : "Não foi possível carregar as publicações.",
+      });
+    });
+    return () => controller.abort();
+  }, [tenant?.tenantId, mediaKey, selectedId, accountId, mediaRetry]);
+
+  async function save(next: Config, successMessage: string, newRule?: CommentRule) {
+    if (!tenant?.tenantId || !canManage || !config || saveLock.current) return false;
+    saveLock.current = true;
     setSaving(true); setError(""); setNotice("");
     try {
       const endpoint = `/api/tenant/${encodeURIComponent(tenant.tenantId)}/social-automations`;
       const check = await authedFetch(endpoint, { signal: AbortSignal.timeout(18_000) });
       const saved = await check.json() as Payload;
       if (!check.ok || saved.config?.tenantId !== tenant.tenantId) throw new Error("Não foi possível conferir a ordem atual das regras.");
+      if (saved.channels) setChannels(saved.channels);
+      if (newRule && saved.config.commentRules.some(rule => JSON.stringify(rule) === JSON.stringify(newRule))) {
+        setConfig(saved.config);
+        setNotice(saved.config.enabled ? successMessage : "Regra salva. As respostas sociais continuam pausadas.");
+        return true;
+      }
+      if (newRule?.instagramAccount && !saved.channels?.some(channel => channel.availableForInstagramRules &&
+        channel.id === newRule.instagramAccount?.channelId && channel.externalAccountId === newRule.instagramAccount.accountId)) {
+        throw new Error("Reconecte a conta selecionada. O texto da regra continua aqui.");
+      }
+      if (newRule?.instagramAccount && newRule.mediaIds.length) {
+        const { channelId, accountId } = newRule.instagramAccount;
+        const params = new URLSearchParams({ channelId, accountId });
+        const confirmed = await fetchInboxJson<{ media?: Media[] }>(signal => authedFetch(`${endpoint}/media?${params}`, { signal }), 15_000);
+        if (!confirmed.response.ok || !Array.isArray(confirmed.payload.media)) {
+          throw new Error("Não foi possível conferir as publicações. Aguarde e tente novamente.");
+        }
+        if (newRule.mediaIds.some(id => !confirmed.payload.media?.some(item => item.id === id))) {
+          setWizard(current => current ? { ...current, step: 1, mediaIds: [] } : null);
+          setMediaRetry(value => value + 1);
+          throw new Error("Uma publicação deixou de aparecer na conta. Confira a seleção para publicar.");
+        }
+      }
       const merged = mergeSocialPolicyEdits(config, saved.config, next);
       if (!merged) throw new Error("As regras mudaram em outra edição. Confira a configuração atual antes de publicar.");
       if (needsCommentPriorityReview(saved.config, merged) && ambiguousCommentRules(merged.commentRules)) {
@@ -92,80 +150,233 @@ function InstagramAutomationWorkspace() {
         signal: AbortSignal.timeout(22_000), body: JSON.stringify(merged) });
       const payload = await response.json() as Payload;
       if (!response.ok || payload.config?.tenantId !== tenant.tenantId) throw new Error(payload.error || "Não foi possível confirmar a publicação.");
+      if (newRule && !payload.config.commentRules.some(rule => rule.id === newRule.id)) {
+        throw new Error("A regra não aparece na configuração salva. Revise o limite de regras antes de repetir.");
+      }
       setConfig(payload.config); setNotice(payload.config.enabled ? successMessage : "Regra salva. As respostas sociais continuam pausadas."); return true;
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Nao foi possivel publicar."); return false; }
-    finally { setSaving(false); }
+    finally { saveLock.current = false; setSaving(false); }
   }
 
-  async function loadMedia() {
-    if (!tenant?.tenantId || mediaLoaded || mediaLoading) return;
-    setMediaLoading(true); setError("");
-    try {
-      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/social-automations/media`);
-      const payload = await response.json() as { media?: Media[]; error?: string };
-      if (!response.ok) throw new Error(payload.error || "Nao foi possivel carregar as publicacoes.");
-      setMedia(payload.media || []); setMediaLoaded(true);
-    } catch (caught) { setError(caught instanceof Error ? caught.message : "Falha ao carregar publicacoes."); }
-    finally { setMediaLoading(false); }
+  function chooseProfile(id: string) {
+    if (saving) return;
+    setChannelId(id);
+    setMediaState(null);
+    setMediaRetry(value => value + 1);
+    setWizard(current => current ? { ...current, mediaIds: [], accountId: profiles.find(profile => profile.id === id)?.externalAccountId } : null);
+    setError("");
+  }
+
+  async function checkProfile() {
+    if (checkingProfile || saving) return;
+    setCheckingProfile(true);
+    setError("");
+    try { await load(); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Não foi possível conferir a conexão."); }
+    finally { setCheckingProfile(false); }
   }
 
   function openTemplate(template: Template, trigger: HTMLButtonElement) {
     wizardTrigger.current = trigger;
     setError("");
-    setWizard({ template, step: 1, keywords: template.keywords, message: template.message, scope: "all", mediaIds: [], privateReply: template.id !== "dm" });
-    if (template.id !== "dm") void loadMedia();
+    setMediaState(null);
+    if (selectedId) setChannelId(selectedId);
+    setWizard({ id: crypto.randomUUID(), accountId, template, step: 1, keywords: template.keywords,
+      message: template.message, scope: "all", mediaIds: [], privateReply: template.id !== "dm" });
   }
 
   async function publish() {
     if (!config || !wizard) return;
     if (wizard.scope === "selected" && wizard.mediaIds.length === 0) { setError("Escolha ao menos uma publicacao."); return; }
-    const keywords = wizard.keywords.split(",").map((word) => word.trim().toLowerCase()).filter(Boolean);
     if (wizard.template.id === "dm") {
       if (await save({ ...config, dmAutoReply: true }, "Encaminhamento de mensagens para o Assistente habilitado.")) setWizard(null);
       return;
     }
+    if (!account || !wizardAccountReady) { setError("Confirme uma conta de Instagram conectada antes de publicar."); return; }
+    if (config.commentRules.length >= 30) { setError("Há 30 regras cadastradas. Remova uma regra antes de criar outra."); return; }
+    if (wizard.scope === "selected" && wizard.mediaIds.some(id => !currentMedia?.items.some(item => item.id === id))) {
+      setError("Revise as publicações selecionadas para esta conta.");
+      return;
+    }
     const rule: CommentRule = {
-      id: typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `rule_${Date.now()}`,
+      id: wizard.id,
       name: wizard.template.title,
       enabled: true,
       mediaIds: wizard.scope === "selected" ? wizard.mediaIds : [],
-      keywords,
-      message: wizard.message,
+      keywords: parseKeywordList(wizard.keywords, []),
+      message: wizard.message.trim(),
       privateReply: wizard.privateReply,
+      instagramAccount: account,
     };
-    if (await save({ ...config, commentRules: [...(config.commentRules || []), rule] }, `Regra “${wizard.template.title}” salva.`)) setWizard(null);
+    if (await save({ ...config, commentRules: [...config.commentRules, rule] }, `Regra “${wizard.template.title}” salva.`, rule)) setWizard(null);
   }
 
-  async function toggleDm() { if (config) await save({ ...config, dmAutoReply: !config.dmAutoReply }, "Regra atualizada."); }
   async function toggleRule(id: string) { if (config) await save({ ...config, commentRules: config.commentRules.map((rule) => rule.id === id ? { ...rule, enabled: !rule.enabled } : rule) }, "Automacao atualizada."); }
-  async function removeRule(id: string) { if (config) await save({ ...config, commentRules: config.commentRules.filter((rule) => rule.id !== id) }, "Automacao removida."); }
+  async function removeRule(id: string) {
+    const rule = config?.commentRules.find(item => item.id === id);
+    if (config && rule && window.confirm(`Remover a regra “${rule.name}”?`)) {
+      await save({ ...config, commentRules: config.commentRules.filter(item => item.id !== id) }, "Regra removida.");
+    }
+  }
 
   if (loading) return <div className="grid min-h-[24vh] place-items-center"><Loader2 className="h-6 w-6 animate-spin text-fuchsia-600" /></div>;
-  if (!config) return <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">{error || "Automacao indisponivel."}</div>;
+  if (!config) return <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+    <p role="alert">{error || "Automação indisponível."}</p>
+    <button type="button" className="min-h-11 font-semibold underline" disabled={checkingProfile} onClick={() => void checkProfile()}>Tentar novamente</button>
+  </div>;
 
-  return <div className="space-y-5" data-tour-key="instagram-content">
-    <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-xs font-black uppercase tracking-[0.15em] text-fuchsia-600">Instagram</p><h1 className="mt-1 text-2xl font-black">Automacoes</h1><p className="mt-1 text-sm text-[var(--cliente-text-muted)]">Escolha o gatilho, a publicacao e a mensagem. A Cyprian cuida do restante.</p></div><button onClick={event => openTemplate(TEMPLATES[1], event.currentTarget)} disabled={!canManage} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-black text-white disabled:opacity-50"><Plus className="h-4 w-4" /> Nova automacao</button></header>
-    {error ? <p className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-bold text-red-700">{error}</p> : null}
-    {notice ? <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-bold text-emerald-800">{notice}</p> : null}
-    <Link className="inline-flex min-h-11 items-center text-sm font-semibold text-[var(--cliente-primary)]"
-      href={`/cliente/painel/configuracoes/social?${new URLSearchParams({ tenantId: config.tenantId, secao: "instagram" })}`}>
-      Conferir política e prioridade das respostas
-    </Link>
-    <section className="grid gap-3 sm:grid-cols-4"><Stat label="Conta conectada" value={instagram?.status === "active" ? (instagram.displayName || "Ativa") : "Pendente"} good={instagram?.status === "active"} /><Stat label="Automacoes ativas" value={String(active)} good={active > 0} /><Stat label="Respostas enviadas" value={String(sent)} good={sent > 0} /><Stat label="Falhas recentes" value={String(failed)} /></section>
-    <section className="rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-5"><div className="flex items-center justify-between gap-4"><div><h2 className="font-black">Comece por um modelo</h2><p className="mt-1 text-sm text-[var(--cliente-text-muted)]">Nada e publicado antes da sua confirmacao.</p></div><span className="rounded-full bg-fuchsia-50 px-3 py-1 text-xs font-black text-fuchsia-700">Instagram</span></div><div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{TEMPLATES.map((template) => <button key={template.id} onClick={event => openTemplate(template, event.currentTarget)} disabled={!canManage} className="group rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4 text-left transition hover:-translate-y-0.5 hover:border-fuchsia-300 disabled:opacity-50"><span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-pink-100 text-pink-600"><Instagram className="h-4 w-4" /></span><p className="mt-4 text-sm font-black">{template.title}</p><p className="mt-2 text-xs leading-5 text-[var(--cliente-text-muted)]">{template.description}</p><span className="mt-4 inline-flex items-center gap-1 text-xs font-black text-fuchsia-700">Usar modelo <ArrowRight className="h-3.5 w-3.5" /></span></button>)}</div></section>
-    <section id="regras-comentarios" className="scroll-mt-16 grid gap-4 lg:grid-cols-[1.1fr_0.9fr]"><article className="rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-5"><h2 className="font-black">Em operacao</h2><div className="mt-4 space-y-3"><AutomationRow title="Responder mensagens no Direct" description="Responde somente depois que a pessoa inicia a conversa." active={config.dmAutoReply} onToggle={() => void toggleDm()} disabled={!canManage || saving} />{config.commentRules.map((rule) => <AutomationRow key={rule.id} title={rule.name} description={`${rule.mediaIds.length ? `${rule.mediaIds.length} publicacao(oes)` : "Todos os posts e reels"}${rule.keywords.length ? ` · palavras: ${rule.keywords.join(", ")}` : ""}`} active={rule.enabled} onToggle={() => void toggleRule(rule.id)} onRemove={() => void removeRule(rule.id)} disabled={!canManage || saving} />)}{!config.commentRules.length ? <p className="rounded-xl bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-text-muted)]">Crie uma automacao de comentario para escolher um post, reel ou todos.</p> : null}</div><div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs leading-5 text-amber-900"><strong>Novo seguidor:</strong> a Meta nao permite iniciar uma DM apenas porque uma pessoa seguiu o perfil. A alternativa oficial e usar comentario, resposta ao story ou uma mensagem iniciada pela pessoa.</div></article><article className="rounded-[24px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-5"><h2 className="font-black">Atividade recente</h2><div className="mt-4 space-y-2">{logs.slice(0, 6).map((log) => <div key={log.id} className="rounded-xl bg-[var(--cliente-panel-soft)] p-3"><div className="flex justify-between gap-3"><p className="text-sm font-bold">{log.actorName || "Interacao do Instagram"}</p><span className={`text-[10px] font-black uppercase ${log.status === "failed" ? "text-red-600" : "text-emerald-600"}`}>{log.status || "processado"}</span></div><p className="mt-1 text-xs text-[var(--cliente-text-muted)]">{dateTime(log.updatedAt)}</p></div>)}{!logs.length ? <p className="rounded-xl bg-[var(--cliente-panel-soft)] p-4 text-sm text-[var(--cliente-text-muted)]">As primeiras interacoes aparecerao aqui.</p> : null}</div></article></section>
-    <details className="rounded-[20px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4"><summary className="cursor-pointer text-sm font-black"><Settings2 className="mr-2 inline h-4 w-4" /> Ajustes locais do Instagram</summary><p className="mt-3 text-xs text-[var(--cliente-text-muted)]">Conhecimento unico da empresa: Instagram, WhatsApp e Assistente usam a mesma base aprovada.</p><div className="mt-4 flex flex-wrap gap-3 text-sm"><Link href="/cliente/painel/configuracoes/canais" prefetch className="rounded-xl border border-[var(--cliente-border)] px-4 py-2 font-bold">Gerenciar conta conectada</Link><Link href="/cliente/painel/conhecimento" prefetch className="rounded-xl border border-[var(--cliente-border)] px-4 py-2 font-bold">Revisar conhecimento da IA</Link></div></details>
-    {wizard ? <Wizard value={wizard} media={media} mediaLoading={mediaLoading} saving={saving} error={error} onChange={setWizard} onClose={() => setWizard(null)} onPublish={() => void publish()} /> : null}
+  const channelSettings = `/cliente/painel/configuracoes/canais?${new URLSearchParams({ tenantId: config.tenantId, ...(selectedId ? { channelId: selectedId } : {}) })}`;
+
+  return (
+    <div className="space-y-5" data-tour-key="instagram-content">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">Automações do Instagram</h1>
+          <p className="mt-1 text-sm text-[var(--cliente-text-muted)]">Escolha a conta e decida como responder aos comentários.</p>
+        </div>
+        {canManage ? <button type="button" onClick={event => openTemplate(TEMPLATES[1], event.currentTarget)}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--cliente-primary)] px-4 text-sm font-semibold text-white">
+          <Plus className="h-4 w-4" /> Nova automação
+        </button> : null}
+      </header>
+      {!wizard && error ? <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
+      {notice ? <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p> : null}
+      <section className="grid items-center gap-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="min-w-0">
+          <ProfileSelect profiles={profiles} selectedId={selectedId} onChange={chooseProfile} disabled={saving} />
+          <p className="mt-1 text-xs text-[var(--cliente-text-muted)]" role="status">
+            {accountReady ? "Conta disponível para novas regras." : instagram ? "A conta precisa de revisão antes de publicar." : "Conecte uma conta do Instagram para publicar."}
+          </p>
+        </div>
+        {!accountReady && canManage ? <Link href={channelSettings} className="inline-flex min-h-11 items-center text-sm font-semibold text-[var(--cliente-primary)]">Revisar conexão</Link> : null}
+      </section>
+      <section className="grid grid-cols-3 gap-2 sm:gap-3" aria-label="Resumo das automações">
+        <Stat label="Regras ativas" value={String(active)} />
+        <Stat label="Envios recentes" value={String(sent)} />
+        <Stat label="Falhas recentes" value={String(failed)} />
+      </section>
+      <section id="regras-comentarios" className="grid scroll-mt-20 gap-4 lg:grid-cols-[1.1fr_0.9fr]">
+        <article className="min-w-0 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">Regras de comentário</h2>
+            {!config.enabled ? <span className="text-xs text-[var(--cliente-text-muted)]">Respostas sociais pausadas</span> : null}
+          </div>
+          <div className="mt-3 space-y-2">
+            {rules.length ? rules.map(rule => {
+              const usable = !rule.instagramAccount ||
+                (accountReady && rule.instagramAccount.channelId === selectedId && rule.instagramAccount.accountId === accountId);
+              const target = rule.instagramAccount ? (usable ? instagram?.displayName || "Conta selecionada" : "Conta original indisponível") : "Canais sociais da empresa";
+              return <AutomationRow key={rule.id} title={rule.name}
+                description={`${target} · ${rule.mediaIds.length ? `${rule.mediaIds.length} publicação(ões)` : "Todas as publicações"} · ${rule.privateReply ? "Direct no Instagram" : "Comentário público"}`}
+                active={rule.enabled} state={!rule.enabled ? "Desligada" : !config.enabled ? "Pausada" : usable ? "Ativa" : "Conta indisponível"}
+                onToggle={() => void toggleRule(rule.id)} onRemove={() => void removeRule(rule.id)}
+                disabled={!canManage || saving} toggleDisabled={!rule.enabled && !usable} />;
+            }) : <p className="rounded-xl bg-[var(--cliente-panel-soft)] p-3 text-sm text-[var(--cliente-text-muted)]">Nenhuma regra de comentário para esta conta.</p>}
+          </div>
+          <Link className="mt-3 inline-flex min-h-11 items-center text-sm font-semibold text-[var(--cliente-primary)]"
+            href={`/cliente/painel/configuracoes/social?${new URLSearchParams({ tenantId: config.tenantId, secao: "instagram" })}`}>
+            Conferir política e prioridade das respostas
+          </Link>
+        </article>
+        <article className="min-w-0 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 sm:p-5">
+          <h2 className="font-semibold">Atividade recente do Instagram</h2>
+          <div className="mt-3 space-y-2">
+            {activity.slice(0, 6).map(log => <div key={log.id} className="rounded-xl bg-[var(--cliente-panel-soft)] p-3">
+              <div className="flex flex-wrap justify-between gap-2">
+                <p className="min-w-0 break-words text-sm font-medium">{log.actorName || "Interação do Instagram"}</p>
+                <span className="text-xs font-semibold">{socialLogState(log).label}</span>
+              </div>
+              <p className="mt-1 text-xs text-[var(--cliente-text-muted)]">{socialLogDate(log.updatedAt)}</p>
+            </div>)}
+            {!activity.length ? <p className="text-sm text-[var(--cliente-text-muted)]">Nenhuma interação recente no Instagram.</p> : null}
+          </div>
+        </article>
+      </section>
+      {canManage ? <section className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 sm:p-5">
+        <h2 className="font-semibold">Comece por um modelo</h2>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {TEMPLATES.map(template => <button type="button" key={template.id} onClick={event => openTemplate(template, event.currentTarget)}
+            className="min-h-11 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3 text-left hover:border-[var(--cliente-primary)]">
+            <span className="block text-sm font-semibold">{template.title}</span>
+            <span className="mt-1 block text-xs text-[var(--cliente-text-muted)]">{template.description}</span>
+          </button>)}
+        </div>
+      </section> : null}
+      <details className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4">
+        <summary className="cursor-pointer text-sm font-semibold"><Settings2 className="mr-2 inline h-4 w-4" /> Ajustes locais do Instagram</summary>
+        <p className="mt-3 text-sm text-[var(--cliente-text-muted)]">Conhecimento único da empresa para Instagram, WhatsApp e Assistente.</p>
+        <div className="mt-2 flex flex-wrap gap-4 text-sm">
+          <Link href={channelSettings} className="inline-flex min-h-11 items-center font-semibold">Gerenciar conta</Link>
+          <Link href="/cliente/painel/conhecimento" className="inline-flex min-h-11 items-center font-semibold">Revisar conhecimento da IA</Link>
+        </div>
+      </details>
+      {wizard ? <Wizard value={wizard} profiles={profiles} selectedId={selectedId} accountReady={wizardAccountReady}
+        needsAccountSelection={accountReady && !wizardAccountReady}
+        accountLabel={instagram?.displayName || "Conta do Instagram"} settingsHref={channelSettings}
+        checkingProfile={checkingProfile} onSelectProfile={chooseProfile} onCheckProfile={() => void checkProfile()}
+        media={currentMedia?.items ?? []} mediaLoading={Boolean(mediaKey && (!currentMedia || currentMedia.loading))}
+        mediaError={currentMedia?.error || ""} onRetryMedia={() => setMediaRetry(value => value + 1)}
+        saving={saving} error={error} onChange={setWizard} onClose={() => setWizard(null)} onPublish={() => void publish()} /> : null}
+    </div>
+  );
+}
+
+function ProfileSelect({ profiles, selectedId, onChange, disabled }: {
+  profiles: Channel[]; selectedId?: string; onChange: (id: string) => void; disabled?: boolean;
+}) {
+  return (
+    <label className="block text-xs font-semibold">
+      Conta do Instagram
+      <select value={selectedId ?? ""} disabled={disabled || !profiles.length} onChange={event => onChange(event.target.value)}
+        className="mt-1 min-h-11 w-full rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-sm">
+        <option value="" disabled>{profiles.length ? "Escolha uma conta" : "Nenhuma conta disponível"}</option>
+        {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.displayName || profile.externalAccountId || "Perfil do Instagram"}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return <div className="min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+    <p className="text-xs text-[var(--cliente-text-muted)]">{label}</p><p className="mt-1 text-xl font-semibold">{value}</p>
   </div>;
 }
 
-function Stat({ label, value, good = false }: { label: string; value: string; good?: boolean }) { return <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4"><p className="text-xs font-bold text-[var(--cliente-text-muted)]">{label}</p><p className={`mt-2 text-xl font-black ${good ? "text-emerald-600" : ""}`}>{value}</p></div>; }
-function AutomationRow({ title, description, active, onToggle, onRemove, disabled }: { title: string; description: string; active: boolean; onToggle: () => void; onRemove?: () => void; disabled: boolean }) { return <div className="flex items-center justify-between gap-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4"><div><p className="text-sm font-black">{title}</p><p className="mt-1 text-xs text-[var(--cliente-text-muted)]">{description}</p></div><div className="flex items-center gap-2">{onRemove ? <button onClick={onRemove} disabled={disabled} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={`Remover ${title}`}><Trash2 className="h-4 w-4" /></button> : null}<button onClick={onToggle} disabled={disabled} className={`relative h-7 w-12 rounded-full transition ${active ? "bg-emerald-500" : "bg-slate-300"}`} aria-label={`${active ? "Desligar" : "Ligar"} ${title}`}><span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition ${active ? "left-6" : "left-1"}`} /></button></div></div>; }
+function AutomationRow({ title, description, active, state, onToggle, onRemove, disabled, toggleDisabled }: {
+  title: string; description: string; active: boolean; state: string; onToggle: () => void; onRemove: () => void; disabled: boolean; toggleDisabled: boolean;
+}) {
+  return <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] p-3">
+    <div className="min-w-0">
+      <p className="break-words text-sm font-semibold">{title}</p>
+      <p className="mt-1 text-xs text-[var(--cliente-text-muted)]">{description}</p>
+      <p className="mt-1 text-xs font-medium">{state}</p>
+    </div>
+    <div className="flex items-center gap-2">
+      <button type="button" onClick={onRemove} disabled={disabled} aria-label={`Remover ${title}`}
+        className="grid h-11 w-11 place-items-center rounded-lg text-red-700 hover:bg-red-50 disabled:opacity-50"><Trash2 className="h-4 w-4" /></button>
+      <button type="button" onClick={onToggle} disabled={disabled || toggleDisabled}
+        className="min-h-11 rounded-lg border border-[var(--cliente-border)] px-3 text-xs font-semibold disabled:opacity-50"
+        aria-label={`${active ? "Desligar" : "Ligar"} ${title}`}>{active ? "Desligar" : "Ligar"}</button>
+    </div>
+  </div>;
+}
 
-function Wizard({ value, media, mediaLoading, saving, error, onChange, onClose, onPublish }: {
+function Wizard({ value, profiles, selectedId, accountReady, needsAccountSelection, accountLabel, settingsHref, checkingProfile, onSelectProfile, onCheckProfile,
+  media, mediaLoading, mediaError, onRetryMedia, saving, error, onChange, onClose, onPublish }: {
   value: WizardState;
+  profiles: Channel[];
+  selectedId?: string;
+  accountReady: boolean;
+  needsAccountSelection: boolean;
+  accountLabel: string;
+  settingsHref: string;
+  checkingProfile: boolean;
+  onSelectProfile: (id: string) => void;
+  onCheckProfile: () => void;
   media: Media[];
   mediaLoading: boolean;
+  mediaError: string;
+  onRetryMedia: () => void;
   saving: boolean;
   error: string;
   onChange: (value: WizardState) => void;
@@ -197,10 +408,33 @@ function Wizard({ value, media, mediaLoading, saving, error, onChange, onClose, 
     <div className={needsMedia ? "grid lg:grid-cols-[1fr_340px]" : ""}>
       <div className="p-5 sm:p-7">
         {error ? <p className="mb-4 text-sm text-red-700" role="alert">{error}</p> : null}
-        {value.step === 1 ? <StepTrigger value={value} media={media} mediaLoading={mediaLoading} onChange={onChange} />
+        {needsMedia ? <div className="mb-5 space-y-2">
+          <ProfileSelect profiles={profiles} selectedId={selectedId} onChange={id => {
+            if (value.step !== 1) onChange({ ...value, step: 1 });
+            onSelectProfile(id);
+          }} disabled={saving || checkingProfile} />
+          {!accountReady ? (
+            <div className="flex flex-wrap items-center gap-x-3 text-xs">
+              <p>{needsAccountSelection ? "Confirme o perfil para vincular este rascunho." : "A conta precisa estar conectada para publicar."}</p>
+              {needsAccountSelection && selectedId ? <button type="button" className="min-h-11 font-semibold underline"
+                disabled={saving} onClick={() => {
+                  onChange({ ...value, step: 1 });
+                  onSelectProfile(selectedId);
+                }}>Usar esta conta</button> : (
+                <>
+                  <Link href={settingsHref} target="_blank" rel="noopener" className="inline-flex min-h-11 items-center font-semibold underline">Revisar conexão em outra aba</Link>
+                  <button type="button" className="min-h-11 font-semibold underline" disabled={checkingProfile || saving}
+                    onClick={onCheckProfile}>{checkingProfile ? "Verificando…" : "Verificar conexão"}</button>
+                </>
+              )}
+            </div>
+          ) : null}
+        </div> : null}
+        {value.step === 1 ? <StepTrigger value={value} media={media} mediaLoading={mediaLoading}
+          mediaError={mediaError} onRetryMedia={onRetryMedia} onChange={onChange} />
           : value.step === 2 && !needsMedia ? <>
             <h3 className="font-semibold">Quem responde às mensagens?</h3>
-            <p className="mt-3 text-sm leading-6">As mensagens recebidas são encaminhadas ao Assistente conforme a política social e o estado da conversa.</p>
+            <p className="mt-3 text-sm leading-6">Este ajuste é compartilhado pelo Direct e pelo Messenger da empresa. O Assistente segue a política social e o estado da conversa.</p>
             <Link href="/cliente/painel/ia" className="mt-3 inline-flex min-h-11 items-center text-sm font-semibold text-[var(--cliente-primary)]">
               Configurar o Assistente
             </Link>
@@ -214,8 +448,9 @@ function Wizard({ value, media, mediaLoading, saving, error, onChange, onClose, 
             <h3 className="font-semibold">Revise a regra</h3>
             <div className="mt-5 space-y-3">
               <Review icon={<Sparkles className="h-4 w-4" />} label="Modelo" value={value.template.title} />
+              {needsMedia ? <Review icon={<Instagram className="h-4 w-4" />} label="Conta" value={accountLabel} /> : null}
               {needsMedia ? <Review icon={<Instagram className="h-4 w-4" />} label="Publicações"
-                value={value.scope === "all" ? "Todas" : `${value.mediaIds.length} selecionada(s)`} /> : null}
+                value={value.scope === "all" ? "Todas desta conta" : `${value.mediaIds.length} selecionada(s)`} /> : null}
               <Review icon={<MessageCircle className="h-4 w-4" />} label="Destino"
                 value={!needsMedia ? "Encaminhamento ao Assistente" : value.privateReply ? "Resposta privada no Direct" : "Resposta pública no comentário"} />
               {needsMedia ? <Review icon={<CheckCircle2 className="h-4 w-4" />} label="Mensagem" value={value.message} /> : null}
@@ -229,7 +464,7 @@ function Wizard({ value, media, mediaLoading, saving, error, onChange, onClose, 
           {value.step < 3 ? <button type="button" disabled={!canAdvance || saving} onClick={() => onChange({ ...value, step: value.step + 1 })}
             className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white disabled:opacity-50">
             Próximo <ArrowRight className="h-4 w-4" />
-          </button> : <button type="button" onClick={onPublish} disabled={saving}
+          </button> : <button type="button" onClick={onPublish} disabled={saving || checkingProfile || (needsMedia && !accountReady)}
             className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white disabled:opacity-50">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} Publicar
           </button>}
@@ -245,10 +480,61 @@ function Wizard({ value, media, mediaLoading, saving, error, onChange, onClose, 
   </dialog>;
 }
 
-function StepTrigger({ value, media, mediaLoading, onChange }: { value: WizardState; media: Media[]; mediaLoading: boolean; onChange: (value: WizardState) => void }) {
-  if (value.template.id === "dm") return <><h3 className="font-black">Quando deve acontecer?</h3><div className="mt-5 rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-sm font-bold">{value.template.trigger}</div></>;
-  return <><h3 className="font-black">Em quais publicacoes?</h3><div className="mt-5 grid gap-3 sm:grid-cols-2"><Choice selected={value.scope === "all"} title="Todos os posts e reels" onClick={() => onChange({ ...value, scope: "all", mediaIds: [] })} /><Choice selected={value.scope === "selected"} title="Somente as escolhidas" onClick={() => onChange({ ...value, scope: "selected" })} /></div>{value.scope === "selected" ? <div className="mt-5"><p className="text-xs font-black">Escolha uma ou mais publicacoes</p>{mediaLoading ? <div className="mt-4 flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Buscando no Instagram...</div> : <div className="mt-3 grid max-h-64 grid-cols-2 gap-3 overflow-auto sm:grid-cols-3">{media.map((item) => { const selected = value.mediaIds.includes(item.id); return <button key={item.id} onClick={() => onChange({ ...value, mediaIds: selected ? value.mediaIds.filter((id) => id !== item.id) : [...value.mediaIds, item.id] })} className={`overflow-hidden rounded-xl border-2 text-left ${selected ? "border-emerald-500 bg-emerald-50" : "border-slate-200"}`}><div className="h-24 bg-slate-100 bg-cover bg-center" style={item.thumbnailUrl ? { backgroundImage: `url("${item.thumbnailUrl.replace(/["\\]/g, "")}")` } : undefined} /><p className="line-clamp-2 p-2 text-[11px] font-bold">{item.caption || item.mediaType || "Publicacao"}</p></button>; })}{!media.length ? <p className="col-span-full rounded-xl bg-slate-50 p-4 text-sm text-slate-500">Nenhuma publicacao foi retornada. Confira a permissao de conteudo da conta Meta.</p> : null}</div>}</div> : null}<label className="mt-5 block text-xs font-black">Palavras que ativam (opcional)</label><input value={value.keywords} onChange={(event) => onChange({ ...value, keywords: event.target.value })} placeholder="Ex.: quero, catalogo, preco" className="mt-2 h-12 w-full rounded-xl border border-slate-200 px-4 text-sm outline-none focus:border-fuchsia-400" /><label className="mt-4 flex items-start gap-3 rounded-xl bg-fuchsia-50 p-4 text-sm"><input type="checkbox" checked={value.privateReply} onChange={(event) => onChange({ ...value, privateReply: event.target.checked })} className="mt-1" /><span><strong>Enviar no Direct</strong><br /><span className="text-xs text-slate-600">A Meta permite uma resposta privada ao comentario dentro da janela oficial.</span></span></label></>;
+function StepTrigger({ value, media, mediaLoading, mediaError, onRetryMedia, onChange }: {
+  value: WizardState; media: Media[]; mediaLoading: boolean; mediaError: string;
+  onRetryMedia: () => void; onChange: (value: WizardState) => void;
+}) {
+  if (value.template.id === "dm") return <><h3 className="font-semibold">Quando deve acontecer?</h3>
+    <p className="mt-3 rounded-xl bg-slate-50 p-3 text-sm">{value.template.trigger}</p></>;
+  return (
+    <>
+      <h3 className="font-semibold">Em quais publicações?</h3>
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <Choice selected={value.scope === "all"} title="Todas desta conta"
+          onClick={() => onChange({ ...value, scope: "all", mediaIds: [] })} />
+        <Choice selected={value.scope === "selected"} title="Somente as escolhidas"
+          onClick={() => onChange({ ...value, scope: "selected" })} />
+      </div>
+      {value.scope === "selected" ? (
+        <div className="mt-4">
+          <p className="text-xs font-semibold">Escolha uma ou mais publicações</p>
+          {mediaLoading ? <p role="status" className="mt-2 text-sm">Buscando publicações…</p> : mediaError ? (
+            <p role="alert" className="mt-2 text-sm text-red-800">{mediaError}{" "}
+              <button type="button" onClick={onRetryMedia} className="min-h-11 font-semibold underline">Tentar novamente</button>
+            </p>
+          ) : media.length ? (
+            <div className="mt-2 grid max-h-64 grid-cols-2 gap-2 overflow-auto sm:grid-cols-3">
+              {media.map(item => {
+                const selected = value.mediaIds.includes(item.id);
+                return <button type="button" key={item.id} aria-pressed={selected}
+                  onClick={() => onChange({ ...value, mediaIds: selected ? value.mediaIds.filter(id => id !== item.id) : [...value.mediaIds, item.id] })}
+                  className={`min-w-0 overflow-hidden rounded-xl border-2 text-left ${selected ? "border-emerald-600 bg-emerald-50" : "border-slate-200"}`}>
+                  {item.thumbnailUrl ? <div className="h-20 bg-slate-100 bg-cover bg-center" style={{ backgroundImage: `url("${item.thumbnailUrl.replace(/["\\]/g, "")}")` }} /> : null}
+                  <span className="line-clamp-2 break-words px-2 pt-2 text-xs font-semibold">{item.caption || item.mediaType || "Publicação"}</span>
+                  <span className="block px-2 pb-2 text-[11px] text-slate-600">{socialLogDate(item.timestamp)}</span>
+                </button>;
+              })}
+            </div>
+          ) : <p className="mt-2 text-sm text-slate-600">Nenhuma publicação disponível para esta seleção.</p>}
+        </div>
+      ) : null}
+      <label className="mt-4 block text-xs font-semibold">Palavras que ativam (opcional)
+        <input value={value.keywords} onChange={event => onChange({ ...value, keywords: event.target.value })}
+          placeholder="Ex. quero, catálogo, preço" className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 px-3 text-sm font-normal" />
+      </label>
+      <label className="mt-3 flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" checked={value.privateReply} onChange={event => onChange({ ...value, privateReply: event.target.checked })} />
+        Enviar no Direct em vez de responder no comentário
+      </label>
+    </>
+  );
 }
 
-function Choice({ selected, title, onClick }: { selected: boolean; title: string; onClick: () => void }) { return <button onClick={onClick} className={`flex items-center gap-3 rounded-2xl border-2 p-4 text-left text-sm font-bold ${selected ? "border-emerald-400 bg-emerald-50" : "border-slate-200"}`}><span className={`h-4 w-4 rounded-full border-4 ${selected ? "border-emerald-500" : "border-slate-300"}`} />{title}</button>; }
+function Choice({ selected, title, onClick }: { selected: boolean; title: string; onClick: () => void }) {
+  return <button type="button" aria-pressed={selected} onClick={onClick}
+    className={`min-h-11 rounded-xl border-2 px-3 text-left text-sm font-medium ${selected ? "border-emerald-600 bg-emerald-50" : "border-slate-200"}`}>
+    {title}
+  </button>;
+}
+
 function Review({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) { return <div className="flex gap-3 rounded-2xl bg-slate-50 p-4"><span className="mt-0.5 text-fuchsia-600">{icon}</span><div><p className="text-xs font-black text-slate-500">{label}</p><p className="mt-1 text-sm leading-6">{value}</p></div></div>; }
