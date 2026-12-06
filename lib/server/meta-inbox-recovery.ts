@@ -3,7 +3,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getMetaChannelForTenant, type MetaChannelConfig } from "@/app/lib/server/meta-channel";
 import { upsertContactProfile } from "./contact-profile";
-import { resolveInboundAssignment } from "./tenant-routing";
+import { prepareExternalInboxAssignment, reserveExternalInboxAssignment } from "./messaging/inbound-assignment";
 import { resolveCanonicalSocialChat, socialChatIdentityId } from "./social-chat-identity";
 import { resolveCanonicalSocialLead } from "./social-lead-identity";
 import { loadTenantPipelineConfig } from "./crm/pipeline";
@@ -88,7 +88,7 @@ export async function recoverRecentMetaInbox(tenantId: string, options: { chatId
           const chatIdentity = { tenantId, channel: type, channelId: channel.id, externalProfileId: externalId };
           const scope = { ...chatIdentity, contact: externalId, identityId: socialChatIdentityId(chatIdentity) };
           const unlinked = await isInboundOpportunityUnlinked(scope);
-          const assignee = unlinked ? null : await resolveInboundAssignment(tenantId, { channel: type, priority: "medium", responsibility: "lead" });
+          const assignee = unlinked ? null : await reserveExternalInboxAssignment(scope);
           const firstStage = unlinked ? "" : (await loadTenantPipelineConfig(tenantId)).stages[0]?.id || "captado";
           const lead = unlinked ? null : await resolveCanonicalSocialLead({ tenantId, channel: type, contactId,
             externalProfileId: externalId, assertOpportunityIntake: requireInboundOpportunityIntake(scope), createData: {
@@ -98,12 +98,24 @@ export async function recoverRecentMetaInbox(tenantId: string, options: { chatId
             createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() } }).catch(skipUnlinkedOpportunityIntake);
           const leadData = lead ? (await lead.leadRef.get()).data() : null, latest = messages[messages.length - 1];
           if (leadData && leadData.tenantId !== tenantId) throw new Error("meta_history_lead_scope_changed");
-          const ownerId = lead ? clean(leadData?.ownerId) || assignee?.userId || null : null;
-          const canonical = await resolveCanonicalSocialChat({ tenantId, channel: type, channelId: channel.id, externalProfileId: externalId, createData: {
-            tenantId, channel: type, channelId: channel.id, channelExternalAccountId: channel.externalAccountId || page,
-            contactExternalId: externalId, contactId, contactName, contactPhotoUrl: profile.photoUrl, leadId: lead?.leadRef.id ?? null, ownerId, assignedTo: ownerId,
-            status: "open", lastMessage: latest.text, lastMessageTime: new Date(latest.occurredAtMs),
-            createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() } });
+          const leadId = lead?.leadRef.id ?? null;
+          const canonical = await resolveCanonicalSocialChat({
+            ...chatIdentity,
+            createData: {
+              tenantId, channel: type, channelId: channel.id, channelExternalAccountId: channel.externalAccountId || page,
+              contactExternalId: externalId, contactId, contactName, contactPhotoUrl: profile.photoUrl, leadId,
+              status: "open", lastMessage: latest.text, lastMessageTime: new Date(latest.occurredAtMs),
+              createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+            },
+            prepareCreate: async tx => {
+              const assignment = await prepareExternalInboxAssignment(tx, tenantId, type, {}, {
+                identityId: scope.identityId, leadId, allowAutomatic: Boolean(leadId),
+              });
+              assignment.commit();
+              return { assignedTo: assignment.owner?.userId || null, ownerId: assignment.owner?.userId || null,
+                ownerName: assignment.owner?.name || null, assignedUserName: assignment.owner?.name || null };
+            },
+          });
           if (await refreshStoredMetaContactProfile({ channel, userId: externalId, chatId: canonical.chatRef.id, profile })) profilesUpdated++;
           for (const message of messages) {
             const existing = await adminDb.collection("messages").where("chatId", "==", canonical.chatRef.id).where("metaMessageId", "==", message.providerEventId).limit(5).get();

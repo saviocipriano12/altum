@@ -10,7 +10,8 @@ import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } fro
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
-import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { projectInboundChat } from "@/lib/server/messaging/inbound-chat-projection";
+import { resolveCanonicalSocialChat, socialChatIdentityId } from "@/lib/server/social-chat-identity";
 import {
   instagramRuleAccount,
   isWithinSocialActiveHours,
@@ -567,95 +568,49 @@ async function ensureSocialChatContext(input: {
       ? `[Social] Comentario em ${input.event.channelType}: ${input.event.text || "sem texto"}`
       : `[Social] Novo seguidor em ${input.event.channelType}: ${input.event.actorName}`;
 
-  const leadRef = adminDb.collection("leads").doc(input.leadId);
-  const leadSnap = await leadRef.get();
-  const leadData = leadSnap.exists ? (leadSnap.data() as Record<string, unknown>) : {};
-
-  let ownerId = cleanText(leadData.ownerId, 180) || null;
-  let ownerName = cleanText(leadData.owner, 180) || null;
-  if (!ownerId) {
-    const inboundAssignee = await resolveInboundAssignment(input.tenantId, {
-      channel: input.event.channelType,
-      priority: input.event.eventType === "comment" ? "high" : "medium",
-      responsibility: "lead",
-    });
-    if (inboundAssignee) {
-      ownerId = inboundAssignee.userId;
-      ownerName = inboundAssignee.name;
-      await leadRef.set(
-        {
-          ownerId,
-          owner: ownerName,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-  }
-
+  const receivedAt = Date.now();
   const tenantSettings = await getTenantSettings(input.tenantId);
   const slaMinutes = resolveFirstResponseSlaMinutes(tenantSettings as Record<string, unknown> | null);
-
-  const chatSnap = await adminDb
-    .collection("chats")
-    .where("tenantId", "==", input.tenantId)
-    .where("channel", "==", input.event.channelType)
-    .where("channelId", "==", input.channel.id)
-    .where("contactExternalId", "==", input.event.actorId)
-    .limit(1)
-    .get();
-
-  if (!chatSnap.empty) {
-    const chatDoc = chatSnap.docs[0];
-    await chatDoc.ref.set(
-      {
-        contactName: input.event.actorName,
-        leadId: input.leadId,
-        ownerId,
-        ownerName,
-        lastMessage: summary,
-        lastMessageTime: FieldValue.serverTimestamp(),
-        ...buildIncomingChatOperationalPatch({
-          status: "open",
-          assignedTo: ownerId,
-          slaMinutes,
-        }),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
-    return {
-      chatId: chatDoc.id,
-      ownerId,
-    };
-  }
-
-  const chatRef = await adminDb.collection("chats").add({
+  const scope = {
     tenantId: input.tenantId,
     channel: input.event.channelType,
     channelId: input.channel.id,
-    channelExternalAccountId: input.channel.externalAccountId || input.channel.pageId || "",
-    contactExternalId: input.event.actorId,
-    contactName: input.event.actorName,
-    leadId: input.leadId,
-    ownerId,
-    ownerName,
-    assignedTo: ownerId,
-    lastMessage: summary,
-    lastMessageTime: FieldValue.serverTimestamp(),
-    ...buildIncomingChatOperationalPatch({
-      status: "open",
-      assignedTo: ownerId,
-      slaMinutes,
-    }),
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
-
-  return {
-    chatId: chatRef.id,
-    ownerId,
+    externalProfileId: input.event.actorId,
   };
+  const { chatRef } = await resolveCanonicalSocialChat({
+    ...scope,
+    createData: {
+      tenantId: scope.tenantId,
+      channel: scope.channel,
+      channelId: scope.channelId,
+      channelExternalAccountId: input.channel.externalAccountId || input.channel.pageId || "",
+      contactExternalId: scope.externalProfileId,
+      contactName: input.event.actorName,
+      leadId: input.leadId,
+      ...buildIncomingChatOperationalPatch({ status: "open", assignedTo: null, slaMinutes }),
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+  });
+  const { ownerId } = await projectInboundChat({
+    ...scope,
+    chatId: chatRef.id,
+    text: summary,
+    incomingOccurredAtMs: receivedAt,
+    routing: {
+      identityId: socialChatIdentityId(scope),
+      leadId: input.leadId,
+      allowAutomatic: true,
+      priority: input.event.eventType === "comment" ? "high" : "medium",
+    },
+  }, (current, advances, assignedTo) => advances ? {
+    channelId: scope.channelId,
+    contactName: input.event.actorName,
+    ...(!current.opportunityUnlinked && !current.leadId ? { leadId: input.leadId } : {}),
+    ...buildIncomingChatOperationalPatch({ status: "open", assignedTo: assignedTo || null, slaMinutes }),
+    updatedAt: FieldValue.serverTimestamp(),
+  } : {});
+  return { chatId: chatRef.id, ownerId };
 }
 
 async function ensureSocialLeadAndChat(input: {

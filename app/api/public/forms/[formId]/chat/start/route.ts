@@ -16,7 +16,7 @@ import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { CaptureRequestConflict, recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { loadInboundAssignmentTeam, prepareInboundAssignment, prepareInboundReservationConsumption,
-  preparePreferredSiteAssignment, reserveInboundAssignment } from "@/lib/server/tenant-routing";
+  preparePreferredInboundAssignment, reserveInboundAssignment } from "@/lib/server/tenant-routing";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { recordNativeGrowthEvent } from "@/lib/server/growth/record-event";
 
@@ -232,7 +232,7 @@ export async function POST(
       if (captured?.get("chatId")) throw new CaptureRequestConflict();
       const slot = await prepareInboundReservationConsumption(entry, tenantId, chatRef.id);
       const preferred = !slot?.operator && knownOwner?.canRespondInSiteChat
-        ? await preparePreferredSiteAssignment(entry, tenantId, knownOwner.userId) : null;
+        ? await preparePreferredInboundAssignment(entry, tenantId, knownOwner.userId, siteChatRouting.channel) : null;
       const automatic = !slot?.operator && !preferred ? await prepareInboundAssignment(entry, tenantId, operators, siteChatRouting) : null;
       const assigned = slot?.operator || preferred?.operator || automatic?.operator;
       slot?.commit();

@@ -4,12 +4,13 @@ import { getMetaChannelForTenant, type MetaChannelConfig } from "@/app/lib/serve
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { getTenantSettings } from "@/lib/server/tenant";
-import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { reserveExternalInboxAssignment } from "@/lib/server/messaging/inbound-assignment";
+import { projectInboundChat } from "@/lib/server/messaging/inbound-chat-projection";
 import { runLeadAutomations } from "@/lib/server/automations";
 import { processIntakeCreation } from "@/lib/server/crm/intake-occurrence";
 import { resolveCanonicalSocialChat, socialChatIdentityId } from "@/lib/server/social-chat-identity";
 import { resolveCanonicalSocialLead } from "@/lib/server/social-lead-identity";
-import { isInboundOpportunityUnlinked, mergeInboundChatPreservingLead, requireInboundOpportunityIntake,
+import { isInboundOpportunityUnlinked, requireInboundOpportunityIntake,
   skipUnlinkedOpportunityIntake, updateExistingInboundOpportunity } from "@/lib/server/messaging/inbound-chat-lead";
 
 const VERSION = process.env.META_GRAPH_VERSION || "v21.0";
@@ -96,9 +97,9 @@ async function resolveLead(input: {
 }) {
   const scope = { ...input, channel: "messenger" as const, contact: input.externalProfileId,
     identityId: socialChatIdentityId({ ...input, channel: "messenger" }) };
-  const noOpportunity = { leadId: null, creationJobId: null, ownerId: null, ownerName: null };
+  const noOpportunity = { leadId: null, creationJobId: null, identityId: scope.identityId };
   if (await isInboundOpportunityUnlinked(scope)) return noOpportunity;
-  const assignee = await resolveInboundAssignment(input.tenantId, { channel: "messenger", priority: "medium", responsibility: "lead" });
+  const assignee = await reserveExternalInboxAssignment(scope);
   const canonical = await resolveCanonicalSocialLead({
     tenantId: input.tenantId,
     contactId: input.contactId,
@@ -135,8 +136,7 @@ async function resolveLead(input: {
   return {
     leadId: canonical.leadRef.id,
     creationJobId: canonical.creationJobId,
-    ownerId: clean(data.ownerId, 180) || assignee?.userId || null,
-    ownerName: clean(data.owner, 180) || assignee?.name || null,
+    identityId: scope.identityId,
   };
 }
 
@@ -146,8 +146,7 @@ async function upsertMessengerChat(input: {
   contactExternalId: string;
   contactName: string;
   leadId: string | null;
-  ownerId: string | null;
-  ownerName: string | null;
+  identityId: string;
   lastMessage: string;
   lastMessageAt: Date;
 }) {
@@ -155,7 +154,6 @@ async function upsertMessengerChat(input: {
   const slaMinutes = resolveFirstResponseSlaMinutes(tenantSettings as Record<string, unknown> | null);
   const operationalPatch = buildIncomingChatOperationalPatch({
     status: "open",
-    assignedTo: input.ownerId,
     slaMinutes,
   });
 
@@ -174,39 +172,29 @@ async function upsertMessengerChat(input: {
       contactPhotoUrl: null,
       lastMessage: input.lastMessage,
       lastMessageTime: input.lastMessageAt,
-      ownerId: input.ownerId,
-      ownerName: input.ownerName,
       leadId: input.leadId,
       ...operationalPatch,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     },
   });
-  if (canonical.created) {
-    return canonical.chatRef.id;
-  }
-
-  const doc = await canonical.chatRef.get();
-  const data = doc.data() as Record<string, unknown>;
-  const assignedTo = clean(data.assignedTo || data.ownerId, 180) || input.ownerId;
-  await mergeInboundChatPreservingLead({ chatRef: canonical.chatRef, tenantId: input.tenantId,
-    observedLeadId: data.leadId, discoveredLeadId: input.leadId, patch: {
+  const projection = await projectInboundChat({
+    chatId: canonical.chatRef.id, tenantId: input.tenantId, channel: "messenger", channelId: input.channel.id,
+    text: input.lastMessage, incomingOccurredAtMs: input.lastMessageAt.getTime(),
+    routing: { identityId: input.identityId, leadId: input.leadId, allowAutomatic: Boolean(input.leadId) },
+  }, (data, advances, assignedTo) => ({
       tenantId: input.tenantId,
       channel: "messenger",
       channelId: input.channel.id,
       channelExternalAccountId: input.channel.externalAccountId || input.channel.pageId || "",
       contactExternalId: input.contactExternalId,
       contactName: input.contactName || clean(data.contactName, 180),
-      lastMessage: input.lastMessage,
-      lastMessageTime: input.lastMessageAt,
-      ownerId: clean(data.ownerId, 180) || input.ownerId,
-      ownerName: clean(data.ownerName, 180) || input.ownerName,
-      ...buildIncomingChatOperationalPatch({ ...data, status: "open", assignedTo, slaMinutes }),
+      ...(advances && !data.opportunityUnlinked && !data.leadId && input.leadId ? { leadId: input.leadId } : {}),
+      ...(advances ? buildIncomingChatOperationalPatch({ ...data, status: "open", assignedTo, slaMinutes }) : {}),
       updatedAt: FieldValue.serverTimestamp(),
-    },
-  });
+  }));
 
-  return canonical.chatRef.id;
+  return { chatId: canonical.chatRef.id, ownerId: projection.ownerId, leadId: projection.leadId };
 }
 
 export async function syncRecentMessengerConversationsForTenant(tenantId: string) {
@@ -269,14 +257,13 @@ export async function syncRecentMessengerConversationsForTenant(tenantId: string
         contactId: initialContactId,
         contactName,
       });
-      const chatId = await upsertMessengerChat({
+      const { chatId, ownerId, leadId } = await upsertMessengerChat({
         tenantId: normalizedTenantId,
         channel,
         contactExternalId,
         contactName,
         leadId: lead.leadId,
-        ownerId: lead.ownerId,
-        ownerName: lead.ownerName,
+        identityId: lead.identityId,
         lastMessage: clean(latest.message, 1500),
         lastMessageAt: toDate(latest.created_time || conversation.updated_time),
       });
@@ -321,19 +308,19 @@ export async function syncRecentMessengerConversationsForTenant(tenantId: string
           text,
           sender: isClient ? "client" : "agent",
           type: "text",
-          ownerId: lead.ownerId,
+          ownerId,
           metaMessageId: messageId,
           source: "meta_graph_sync",
           createdAt: toDate(message.created_time),
         });
         synced += 1;
 
-        if (isClient && lead.leadId) {
+        if (isClient && leadId) {
           await runLeadAutomations({
             tenantId: normalizedTenantId,
             trigger: "message_received",
             sourceMessageId: ref.id,
-            leadId: lead.leadId,
+            leadId,
             chatId,
             channel: "messenger",
             messageText: text,

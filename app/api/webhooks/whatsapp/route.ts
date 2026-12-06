@@ -24,7 +24,7 @@ import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } fro
 import { findContactProfile, upsertContactProfile } from "@/lib/server/contact-profile";
 import { applyInboundCampaignAttribution, recordInboundLead } from "@/lib/server/lead-intake";
 import { getTenantSettings } from "@/lib/server/tenant";
-import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { reserveExternalInboxAssignment } from "@/lib/server/messaging/inbound-assignment";
 import { readGatewayWhatsAppGroup } from "@/lib/server/messaging/whatsapp-group";
 import { parseEvolutionWebhook, type EvolutionInbound } from "@/lib/server/messaging/evolution-webhook";
 import { admitEvolutionWebhook } from "@/lib/server/messaging/evolution-webhook-binding";
@@ -380,17 +380,12 @@ async function persistGenericWhatsAppInbound(input: {
   const unlinked = !isGroup && await isInboundOpportunityUnlinked(opportunityScope);
   const ownerFromLead = isGroup || unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId);
   let resolvedLeadId = ownerFromLead.leadId;
-  let resolvedOwnerId = input.channel.channelScope === "personal" && input.channel.ownerUserId
-    ? input.channel.ownerUserId
-    : ownerFromLead.ownerId || input.channel.ownerUserId || null;
-  let resolvedOwnerName = await resolveOwnerName(resolvedOwnerId);
+  const personalOwner = input.channel.channelScope === "personal" && input.channel.ownerUserId
+    ? { userId: input.channel.ownerUserId, name: input.channel.ownerUserName || await resolveOwnerName(input.channel.ownerUserId) || "Vendedor" } : null;
+  const allowAutomatic = !isGroup && !unlinked && input.channel.channelScope !== "personal" && input.channel.distributionEnabled !== false;
 
   if (!isGroup && !unlinked && !resolvedLeadId) {
-    const inboundAssignee = input.channel.channelScope === "personal" && input.channel.ownerUserId
-      ? { userId: input.channel.ownerUserId, name: input.channel.ownerUserName || await resolveOwnerName(input.channel.ownerUserId) || "Vendedor" }
-      : input.channel.distributionEnabled !== false
-        ? await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium", responsibility: "lead" })
-        : null;
+    const inboundAssignee = personalOwner || (allowAutomatic ? await reserveExternalInboxAssignment(opportunityScope) : null);
     const intake = await recordInboundLead({
       tenantId,
       sourceType: "whatsapp_inbound",
@@ -406,11 +401,7 @@ async function persistGenericWhatsAppInbound(input: {
       automationActorId: "whatsapp_gateway",
       automationActorName: "WhatsApp Gateway",
     }, requireInboundOpportunityIntake(opportunityScope)).catch(skipUnlinkedOpportunityIntake);
-    if (intake) {
-      resolvedLeadId = intake.leadId;
-      resolvedOwnerId = inboundAssignee?.userId || null;
-      resolvedOwnerName = inboundAssignee?.name || null;
-    }
+    if (intake) resolvedLeadId = intake.leadId;
   }
 
   const canonicalChat = await resolveCanonicalWhatsAppChat({
@@ -432,14 +423,13 @@ async function persistGenericWhatsAppInbound(input: {
       lastMessage: text,
       lastMessageTime: new Date(inbound.orderingTimestampMs),
       lastInboundOccurredAtMs: inbound.orderingTimestampMs,
-      ownerId: resolvedOwnerId,
-      ownerName: resolvedOwnerName,
-      assignedUserName: resolvedOwnerName,
+      ownerId: personalOwner?.userId || null,
+      ownerName: personalOwner?.name || null,
       leadId: resolvedLeadId,
       tenantId,
       ...buildIncomingChatOperationalPatch({
         status: "open",
-        assignedTo: resolvedOwnerId,
+        assignedTo: personalOwner?.userId,
         slaMinutes,
       }),
       createdAt: FieldValue.serverTimestamp(),
@@ -454,10 +444,10 @@ async function persistGenericWhatsAppInbound(input: {
     if (name && input.group) { input.group.groupName = name; contactName = name; }
   }
   const projection = await projectInboundChat({ tenantId, chatId, channelId: input.channel.id,
-    channel: "whatsapp", text, incomingOccurredAtMs: inbound.orderingTimestampMs }, async (chatData, advancesCursor) => {
-    const currentOwnerId = input.channel.channelScope === "personal" && input.channel.ownerUserId
-      ? input.channel.ownerUserId
-      : chatData.ownerId || chatData.assignedTo || resolvedOwnerId;
+    channel: "whatsapp", text, incomingOccurredAtMs: inbound.orderingTimestampMs,
+    routing: { identityId: opportunityScope.identityId, leadId: resolvedLeadId, personalOwner,
+      allowAutomatic: allowAutomatic && Boolean(resolvedLeadId), preferredOwnerId: !isGroup ? input.channel.ownerUserId : null },
+  }, (chatData, advancesCursor, assignedTo) => {
     return {
         isGroup,
         conversationType: isGroup ? "group" : "direct",
@@ -469,9 +459,6 @@ async function persistGenericWhatsAppInbound(input: {
         channelScope: input.channel.channelScope,
         channelOwnerUserId: input.channel.ownerUserId || null,
         updatedAt: FieldValue.serverTimestamp(),
-        ownerId: currentOwnerId,
-        ownerName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
-        assignedUserName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
         ...(isGroup ? { leadId: null }
           : advancesCursor && !chatData.opportunityUnlinked && !chatData.leadId && resolvedLeadId ? { leadId: resolvedLeadId } : {}),
         tenantId,
@@ -479,7 +466,7 @@ async function persistGenericWhatsAppInbound(input: {
           ? buildIncomingChatOperationalPatch({
               ...chatData,
               status: String(chatData.status || "open"),
-              assignedTo: currentOwnerId,
+              assignedTo,
               slaMinutes,
             })
           : {}),
@@ -487,8 +474,6 @@ async function persistGenericWhatsAppInbound(input: {
   });
   const outOfOrder = projection.outOfOrder;
   resolvedLeadId = projection.leadId;
-  resolvedOwnerId = projection.ownerId;
-  resolvedOwnerName = await resolveOwnerName(resolvedOwnerId);
 
   if (!isGroup) {
     const contactId = await upsertContactProfile({
@@ -991,11 +976,12 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
     const unlinked = await isInboundOpportunityUnlinked(opportunityScope);
     const ownerFromLead = unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId);
     let resolvedLeadId = ownerFromLead.leadId;
-    let resolvedOwnerId = ownerFromLead.ownerId;
-    let resolvedOwnerName = await resolveOwnerName(resolvedOwnerId);
+    const personalOwner = channel.channelScope === "personal" && channel.ownerUserId
+      ? { userId: channel.ownerUserId, name: channel.ownerUserName || await resolveOwnerName(channel.ownerUserId) || "Vendedor" } : null;
+    const allowAutomatic = !unlinked && channel.channelScope !== "personal" && channel.distributionEnabled !== false;
 
     if (!resolvedLeadId && !unlinked) {
-      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium", responsibility: "lead" });
+      const inboundAssignee = personalOwner || (allowAutomatic ? await reserveExternalInboxAssignment(opportunityScope) : null);
       const intake = await recordInboundLead({
         tenantId,
         sourceType: "whatsapp_inbound",
@@ -1019,25 +1005,7 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
         automationActorName: "WhatsApp Webhook",
       }, requireInboundOpportunityIntake(opportunityScope)).catch(skipUnlinkedOpportunityIntake);
 
-      if (intake) {
-        resolvedLeadId = intake.leadId;
-        resolvedOwnerId = inboundAssignee?.userId || null;
-        resolvedOwnerName = inboundAssignee?.name || null;
-      }
-    } else if (resolvedLeadId && !resolvedOwnerId) {
-      const inboundAssignee = await resolveInboundAssignment(tenantId, { channel: "whatsapp", priority: "medium", responsibility: "lead" });
-      if (inboundAssignee) {
-        resolvedOwnerId = inboundAssignee.userId;
-        resolvedOwnerName = inboundAssignee.name;
-
-        await updateExistingInboundOpportunity(opportunityScope, resolvedLeadId,
-          {
-            ownerId: inboundAssignee.userId,
-            owner: inboundAssignee.name,
-            updatedAt: FieldValue.serverTimestamp(),
-          },
-        );
-      }
+      if (intake) resolvedLeadId = intake.leadId;
     }
 
     if (resolvedLeadId && inbound.campaign) {
@@ -1065,15 +1033,16 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
         lastMessage: text,
         lastMessageTime: new Date(inbound.orderingTimestampMs),
         lastInboundOccurredAtMs: inbound.orderingTimestampMs,
-        ownerId: resolvedOwnerId,
-        ownerName: resolvedOwnerName,
-        assignedUserName: resolvedOwnerName,
+        ownerId: personalOwner?.userId || null,
+        ownerName: personalOwner?.name || null,
+        channelScope: channel.channelScope || "shared",
+        channelOwnerUserId: channel.ownerUserId || null,
         leadId: resolvedLeadId,
         tenantId,
         channelPhoneNumberId: channel.phoneNumberId,
         ...buildIncomingChatOperationalPatch({
           status: "open",
-          assignedTo: resolvedOwnerId,
+          assignedTo: personalOwner?.userId,
           slaMinutes,
         }),
         createdAt: FieldValue.serverTimestamp(),
@@ -1082,16 +1051,16 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
     });
     const chatId = canonicalChat.chatRef.id;
     const projection = await projectInboundChat({ tenantId, chatId, channelId: channel.id,
-      channel: "whatsapp", text, incomingOccurredAtMs: inbound.orderingTimestampMs }, async (chatData, advancesCursor) => {
-      const currentOwnerId = chatData.ownerId || chatData.assignedTo || resolvedOwnerId;
+      channel: "whatsapp", text, incomingOccurredAtMs: inbound.orderingTimestampMs,
+      routing: { identityId: opportunityScope.identityId, leadId: resolvedLeadId, personalOwner, allowAutomatic: allowAutomatic && Boolean(resolvedLeadId) },
+    }, (chatData, advancesCursor, assignedTo) => {
       return {
           contactName,
           channel: "whatsapp",
           channelId: channel.id,
           updatedAt: FieldValue.serverTimestamp(),
-          ownerId: currentOwnerId,
-          ownerName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
-          assignedUserName: currentOwnerId ? await resolveOwnerName(currentOwnerId) : null,
+          channelScope: channel.channelScope || "shared",
+          channelOwnerUserId: channel.ownerUserId || null,
           tenantId,
           channelPhoneNumberId: channel.phoneNumberId,
           ...(advancesCursor && !chatData.opportunityUnlinked && !chatData.leadId && resolvedLeadId ? { leadId: resolvedLeadId } : {}),
@@ -1099,7 +1068,7 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
             ? buildIncomingChatOperationalPatch({
                 ...chatData,
                 status: String(chatData.status || "open"),
-                assignedTo: currentOwnerId,
+                assignedTo,
                 slaMinutes,
               })
             : {}),

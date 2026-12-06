@@ -26,6 +26,7 @@ export async function resolveCanonicalSocialChat(input: {
   channelId: string;
   externalProfileId: string;
   createData: Record<string, unknown>;
+  prepareCreate?: (tx: FirebaseFirestore.Transaction) => Promise<FirebaseFirestore.DocumentData>;
 }) {
   const identityId = socialChatIdentityId(input);
   const identityRef = adminDb.collection("chat_identities").doc(identityId);
@@ -59,7 +60,10 @@ export async function resolveCanonicalSocialChat(input: {
     const chatRef: DocumentReference = legacyCandidate?.ref || chatsRef.doc(identityId);
     const chat = legacyCandidate || await transaction.get(chatRef);
     const created = !chat.exists;
-    if (created) transaction.set(chatRef, input.createData);
+    if (created) transaction.set(chatRef, {
+      ...input.createData,
+      ...await input.prepareCreate?.(transaction),
+    });
     transaction.set(identityRef, {
       tenantId: input.tenantId,
       channel: input.channel,

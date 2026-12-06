@@ -36,7 +36,7 @@ import {
   shouldAutoReplyToDm,
 } from "@/lib/server/social/service";
 import { getTenantSettings } from "@/lib/server/tenant";
-import { resolveInboundAssignment } from "@/lib/server/tenant-routing";
+import { reserveExternalInboxAssignment } from "@/lib/server/messaging/inbound-assignment";
 import {
   normalizeCanonicalInboundEvent,
   type CanonicalInboundAttachmentInput,
@@ -49,7 +49,7 @@ import { resolveMetaContactProfile, refreshStoredMetaContactProfile, isGenericMe
 import { refreshInstagramStoryMessage } from "@/lib/server/instagram-story-context";
 import { persistMetaOutgoingMessage } from "@/lib/server/meta-outgoing-message";
 import { isInboundOpportunityUnlinked, requireInboundOpportunityIntake,
-  skipUnlinkedOpportunityIntake, updateExistingInboundOpportunity } from "@/lib/server/messaging/inbound-chat-lead";
+  skipUnlinkedOpportunityIntake, updateExistingInboundOpportunity, type InboundOpportunityScope } from "@/lib/server/messaging/inbound-chat-lead";
 import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
 
 export const maxDuration = 300;
@@ -573,13 +573,6 @@ async function fetchLeadgenDetails(accessToken: string, leadgenId: string) {
   };
 }
 
-async function resolveOwnerName(ownerId: string | null) {
-  if (!ownerId) return null;
-  const snap = await adminDb.collection("users").doc(ownerId).get();
-  if (!snap.exists) return null;
-  return cleanString((snap.data() as { name?: unknown }).name, 160) || null;
-}
-
 function makeMetaContactName(channelType: MetaConversationChannelType, externalId: string) {
   const suffix = externalId.slice(-6) || externalId;
   return channelType === "instagram" ? `Instagram ${suffix}` : `Messenger ${suffix}`;
@@ -592,15 +585,15 @@ async function ensureLead(input: {
   externalProfileId: string;
   contactId: string | null;
   contactName: string;
-}, assertOpportunityIntake?: (tx: FirebaseFirestore.Transaction) => Promise<void>) {
-  const inboundAssignee = await resolveInboundAssignment(input.tenantId, { channel: input.channelType, priority: "medium", responsibility: "lead" });
+}, scope: InboundOpportunityScope) {
+  const inboundAssignee = await reserveExternalInboxAssignment(scope);
   const canonical = await resolveCanonicalSocialLead({
     tenantId: input.tenantId,
     contactId: input.contactId,
     channel: input.channelType,
     externalProfileId: input.externalProfileId,
     creationWorkflow: { channelId: input.channelId, actorId: "meta_webhook", actorName: "Meta Webhook" },
-    assertOpportunityIntake,
+    assertOpportunityIntake: requireInboundOpportunityIntake(scope),
     createData: {
       tenantId: input.tenantId,
       contactId: input.contactId,
@@ -621,12 +614,9 @@ async function ensureLead(input: {
       updatedAt: FieldValue.serverTimestamp(),
     },
   });
-  const lead = await canonical.leadRef.get();
   return {
     leadId: canonical.leadRef.id,
-    created: canonical.created,
     creationJobId: canonical.creationJobId,
-    ownerId: cleanString(lead.data()?.ownerId, 180) || inboundAssignee?.userId || null,
   };
 }
 
@@ -638,13 +628,12 @@ async function upsertChatForMetaEvent(input: {
   contactExternalId: string;
   contactName: string;
   contactPhotoUrl?: string | null;
-  ownerId: string | null;
+  identityId: string;
   leadId: string | null;
   lastMessage: string;
   lastMessageOccurredAtMs: number;
   slaMinutes: number;
 }) {
-  const ownerName = await resolveOwnerName(input.ownerId);
   const canonical = await resolveCanonicalSocialChat({
     tenantId: input.tenantId,
     channel: input.channelType,
@@ -661,12 +650,9 @@ async function upsertChatForMetaEvent(input: {
       lastMessage: input.lastMessage,
       lastMessageTime: new Date(input.lastMessageOccurredAtMs),
       lastInboundOccurredAtMs: input.lastMessageOccurredAtMs,
-      ownerId: input.ownerId,
-      ownerName,
       leadId: input.leadId,
       ...buildIncomingChatOperationalPatch({
         status: "open",
-        assignedTo: input.ownerId,
         slaMinutes: input.slaMinutes,
       }),
       createdAt: FieldValue.serverTimestamp(),
@@ -675,8 +661,9 @@ async function upsertChatForMetaEvent(input: {
   });
   const projection = await projectInboundChat({ tenantId: input.tenantId, chatId: canonical.chatRef.id,
     channelId: input.channelId, channel: input.channelType, text: input.lastMessage,
-    incomingOccurredAtMs: input.lastMessageOccurredAtMs }, async (chatData, advancesCursor) => {
-    const resolvedOwnerId = cleanString(chatData.ownerId, 180) || cleanString(chatData.assignedTo, 180) || input.ownerId || null;
+    incomingOccurredAtMs: input.lastMessageOccurredAtMs,
+    routing: { identityId: input.identityId, leadId: input.leadId, allowAutomatic: Boolean(input.leadId) },
+  }, (chatData, advancesCursor, assignedTo) => {
     return {
       tenantId: input.tenantId,
       channel: input.channelType,
@@ -685,10 +672,8 @@ async function upsertChatForMetaEvent(input: {
       contactExternalId: input.contactExternalId,
       contactName: isGenericMetaContactName(input.contactName) && !isGenericMetaContactName(chatData.contactName) ? chatData.contactName : input.contactName,
       contactPhotoUrl: input.contactPhotoUrl || chatData.contactPhotoUrl || null,
-      ownerId: resolvedOwnerId,
-      ownerName: await resolveOwnerName(resolvedOwnerId),
       ...(advancesCursor && !chatData.opportunityUnlinked && !chatData.leadId && input.leadId ? { leadId: input.leadId } : {}),
-      ...(advancesCursor ? buildIncomingChatOperationalPatch({ ...chatData, status: String(chatData.status || "open"), assignedTo: resolvedOwnerId, slaMinutes: input.slaMinutes }) : {}),
+      ...(advancesCursor ? buildIncomingChatOperationalPatch({ ...chatData, status: String(chatData.status || "open"), assignedTo, slaMinutes: input.slaMinutes }) : {}),
       updatedAt: FieldValue.serverTimestamp(),
     };
   });
@@ -968,8 +953,7 @@ export async function POST(req: Request) {
         externalProfileId: event.senderId,
         contactId: initialContactId,
         contactName,
-      }, requireInboundOpportunityIntake(opportunityScope)).catch(skipUnlinkedOpportunityIntake)) ??
-        { leadId: null, ownerId: null, creationJobId: null, created: false };
+      }, opportunityScope).catch(skipUnlinkedOpportunityIntake)) ?? { leadId: null, creationJobId: null };
       if (lead.leadId && inbound.campaign) {
         await applyInboundCampaignAttribution({
           tenantId: channel.tenantId,
@@ -984,20 +968,6 @@ export async function POST(req: Request) {
       if (lead.leadId) {
         await dispatchLeadConversionEvents({ tenantId: channel.tenantId, leadId: lead.leadId, reason: "lead_created" });
       }
-      if (lead.leadId && !lead.ownerId) {
-        const inboundAssignee = await resolveInboundAssignment(channel.tenantId, { channel: channel.type, priority: "medium", responsibility: "lead" });
-        if (inboundAssignee) {
-          lead.ownerId = inboundAssignee.userId;
-          await updateExistingInboundOpportunity(opportunityScope, lead.leadId,
-            {
-              ownerId: inboundAssignee.userId,
-              owner: inboundAssignee.name,
-              updatedAt: FieldValue.serverTimestamp(),
-            },
-          );
-        }
-      }
-
       const chat = await upsertChatForMetaEvent({
         tenantId: channel.tenantId,
         channelType: channel.type,
@@ -1006,7 +976,7 @@ export async function POST(req: Request) {
         contactExternalId: event.senderId,
         contactName,
         contactPhotoUrl,
-        ownerId: lead.ownerId,
+        identityId: opportunityScope.identityId,
         leadId: lead.leadId,
         lastMessage: inbound.text,
         lastMessageOccurredAtMs: inbound.orderingTimestampMs,

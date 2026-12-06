@@ -256,6 +256,7 @@ export async function prepareInboundAssignment(tx: FirebaseFirestore.Transaction
   if (!operator) return null;
   return {
     operator,
+    requiresChannelAccess: rules.strictChannelRouting || input?.requireChannelAccess === true,
     commit: () => {
       claimSlot();
       tx.set(doc.ref, { rules: { inbox: {
@@ -275,41 +276,60 @@ export async function resolveInboundAssignment(tenantId: string, input?: Assignm
   });
 }
 
-/** A widget start prepares the CRM intake before it can create the chat.
- * Hold the slot across that gap using the identity of the new chat. */
-export async function reserveInboundAssignment(tenantId: string, chatId: string, input: AssignmentInput) {
+/** Hold the slot while intake prepares the CRM record. The caller supplies
+ * either the widget chat ID or the external conversation's stable identity. */
+export async function reserveInboundAssignment(tenantId: string, conversationKey: string, input: AssignmentInput) {
   const operators = await loadInboundAssignmentTeam(tenantId, input);
   if (!operators.length) return null;
   const reservations = reservationsFor(tenantId);
-  const ref = reservations.doc(chatId);
+  const ref = reservations.doc(conversationKey);
+  const channel = input.channel || "site_chat";
   return adminDb.runTransaction(async tx => {
-    const [chat, pending] = await Promise.all([tx.get(adminDb.collection("chats").doc(chatId)), tx.get(ref)]);
+    const chats = adminDb.collection("chats");
+    const [chat, pending] = await Promise.all([tx.get(chats.doc(conversationKey)), tx.get(ref)]);
     if (chat.exists) return null;
     const previous = pending.data();
     const now = new Date();
-    const existing = operators.find(operator => operator.userId === previous?.userId);
-    if (existing && previous?.expiresAt?.toMillis?.() > now.getTime()) return existing;
+    if (previous?.expiresAt?.toMillis?.() > now.getTime()) {
+      if ((previous.channel || "site_chat") !== channel) return null;
+      const existing = operators.find(operator => operator.userId === previous.userId);
+      if (existing) return existing;
+    }
+    if (channel !== "site_chat") {
+      const identity = (await tx.get(adminDb.collection("chat_identities").doc(conversationKey))).data();
+      const chatId = clean(identity?.chatId, 180);
+      if (identity?.tenantId === tenantId && identity.channel === channel && chatId && !chatId.includes("/")) {
+        if ((await tx.get(chats.doc(chatId))).get("tenantId") === tenantId) return null;
+      }
+    }
     const prepared = await prepareInboundAssignment(tx, tenantId, operators, input);
     const expired = await tx.get(reservations.where("expiresAt", "<=", now).limit(8));
     for (const row of expired.docs) {
-      if (row.id !== chatId || !prepared) tx.delete(row.ref);
+      if (row.id !== conversationKey || !prepared) tx.delete(row.ref);
     }
     if (!prepared) return null;
-    tx.set(ref, { userId: prepared.operator.userId, expiresAt: new Date(Date.now() + INBOUND_RESERVATION_MS) });
+    tx.set(ref, {
+      userId: prepared.operator.userId, channel,
+      requiresChannelAccess: prepared.requiresChannelAccess, responsibility: input.responsibility || "conversation",
+      expiresAt: new Date(Date.now() + INBOUND_RESERVATION_MS),
+    });
     prepared.commit();
     return prepared.operator;
   });
 }
 
 export async function prepareInboundReservationConsumption(tx: FirebaseFirestore.Transaction, tenantId: string,
-  chatId: string) {
-  const ref = reservationsFor(tenantId).doc(chatId);
+  conversationKey: string, channel = "site_chat") {
+  const ref = reservationsFor(tenantId).doc(conversationKey);
   const pending = (await tx.get(ref)).data();
-  if (!pending) return null;
+  if (!pending || (pending.channel || "site_chat") !== channel) return null;
   const claimSlot = await prepareCapacityFence(tx, tenantId);
   const userId = clean(pending?.userId, 140);
-  const verified = pending.expiresAt?.toMillis?.() > Date.now() ? await readSiteOperator(tx, tenantId, userId) : null;
-  const operator = verified?.availability === "offline" ? null : verified;
+  const verified = pending.expiresAt?.toMillis?.() > Date.now() ? await readCurrentOperator(tx, tenantId, userId) : null;
+  const operator = verified && verified.availability !== "offline" &&
+      (pending.responsibility !== "lead" || verified.isSeller) &&
+      (channel !== "site_chat" && !pending.requiresChannelAccess || allowsChannel(verified, channel))
+    ? verified : null;
   return {
     operator,
     commit: () => {
@@ -319,7 +339,11 @@ export async function prepareInboundReservationConsumption(tx: FirebaseFirestore
   };
 }
 
-async function readSiteOperator(tx: FirebaseFirestore.Transaction, tenantId: string, userId: string) {
+function allowsChannel(operator: TenantOperator, channel: string) {
+  return !operator.allowedChannels.length || operator.allowedChannels.includes(channel);
+}
+
+async function readCurrentOperator(tx: FirebaseFirestore.Transaction, tenantId: string, userId: string) {
   if (!userId || userId.includes("/")) return null;
   const [membership, user] = await Promise.all([
     tx.get(adminDb.collection("tenant_users").doc(`${tenantId}_${userId}`)),
@@ -327,13 +351,12 @@ async function readSiteOperator(tx: FirebaseFirestore.Transaction, tenantId: str
   ]);
   const member = membership.data();
   if (member?.tenantId !== tenantId || member.userId !== userId) return null;
-  const operator = readOperator(member, user.data() || {});
-  return operator && (!operator.allowedChannels.length || operator.allowedChannels.includes("site_chat")) ? operator : null;
+  return readOperator(member, user.data() || {});
 }
 
-export async function preparePreferredSiteAssignment(tx: FirebaseFirestore.Transaction, tenantId: string, userId: string) {
-  const operator = await readSiteOperator(tx, tenantId, userId);
-  if (!operator || operator.availability === "offline") return null;
+export async function preparePreferredInboundAssignment(tx: FirebaseFirestore.Transaction, tenantId: string, userId: string, channel: string) {
+  const operator = await readCurrentOperator(tx, tenantId, userId);
+  if (!operator || operator.availability === "offline" || !allowsChannel(operator, channel)) return null;
   if (operator.maxOpenChats === null) return { operator, commit: () => {} };
   const commit = await prepareCapacityFence(tx, tenantId);
   const { activeLoads } = await readCapacity(tx, tenantId, [operator], new Date());
