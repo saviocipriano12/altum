@@ -12,7 +12,9 @@ import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
 import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
-import { reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
+import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
+import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachmentAccept, inboxAttachmentLimits,
+  inboxAttachmentMediaType, prepareInboxAttachment } from "@/lib/inbox-attachments";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
@@ -45,6 +47,7 @@ import {
   ArrowRight,
   BadgeDollarSign,
   Bot,
+  Camera,
   CalendarDays,
   Download,
   Ellipsis,
@@ -93,7 +96,7 @@ import { useInboxLiveMessages } from "@/app/cliente/painel/hooks/use-inbox-live-
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
 import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { useInboxVisualViewport } from "@/app/cliente/painel/hooks/use-inbox-visual-viewport";
-import { useInboxMediaDraft, type QueuedMedia } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
+import { useInboxMediaDraft } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
 import {
   CardTitle,
   EmptyState,
@@ -1500,24 +1503,8 @@ function MessageMediaFallback({
   );
 }
 
-function getClientMediaType(file: File) {
-  const mime = String(file.type || "").toLowerCase();
-  if (mime.startsWith("image/")) return "image" as const;
-  if (mime.startsWith("video/")) return "video" as const;
-  if (mime.startsWith("audio/")) return "audio" as const;
-  return "document" as const;
-}
-
 function safeUploadExtension(filename: string) {
   return String(filename || "").toLowerCase().match(/\.([a-z0-9]{1,8})$/)?.[1] || "bin";
-}
-
-function getClientMediaLimit(file: File) {
-  const type = getClientMediaType(file);
-  if (type === "image") return 8 * 1024 * 1024;
-  if (type === "video") return 32 * 1024 * 1024;
-  if (type === "audio") return 16 * 1024 * 1024;
-  return 24 * 1024 * 1024;
 }
 
 function getAudioTranscript(message: MessageItem) {
@@ -2272,6 +2259,8 @@ export default function ClienteInboxPage() {
   useInboxVisualViewport(conversationWorkspaceRef);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const attachmentDialogRef = useRef<HTMLDialogElement | null>(null);
   const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingGateRef = useRef(new InboxRecordingGate());
@@ -2304,6 +2293,7 @@ export default function ClienteInboxPage() {
   const [retryingOutboundJobId, setRetryingOutboundJobId] = useState<string | null>(null);
   const [recordingAudio, setRecordingAudio] = useState(false);
   const [recordingNotice, setRecordingNotice] = useState<string | null>(null);
+  const [attachmentNotices, setAttachmentNotices] = useState<string[]>([]);
   const [updatingAi, setUpdatingAi] = useState(false);
   const [retryingAi, setRetryingAi] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
@@ -2603,6 +2593,7 @@ export default function ClienteInboxPage() {
     setRequestingMicrophone(false);
     setRecordingAudio(false);
     setRecordingNotice(null);
+    setAttachmentNotices([]);
     return releaseRecording;
   }, [selectedChatId, tenant?.tenantId, tenant?.userId, releaseRecording]);
 
@@ -3503,6 +3494,11 @@ export default function ClienteInboxPage() {
   });
   const activeChannel = channelIdentity.channel?.trim().toLowerCase() || "whatsapp";
   const canSendMediaInChat = activeChannel === "whatsapp" && !whatsappWindowClosed;
+  const cloudAttachments = isWhatsAppCloudProvider(channelIdentity.provider);
+  const attachmentLimits = inboxAttachmentLimits(cloudAttachments);
+  const firstAttachment = mediaFiles[0];
+  const longAttachmentCaption = Boolean(firstAttachment && firstAttachment.caption === undefined &&
+    !firstAttachment.attempt && messageText.trim().length > INBOX_ATTACHMENT_CAPTION_LIMIT);
   const recordingBusy = recordingAudio || requestingMicrophone;
   useEffect(() => {
     if (recordingBusy && (!canOperate || !canSendMediaInChat || composerMode !== "message")) cancelAudioRecording();
@@ -3643,38 +3639,38 @@ export default function ClienteInboxPage() {
     });
   }
 
-  function handleFilesSelected(files: FileList | File[] | null) {
-    if (!files?.length) return;
-    const selected = Array.from(files);
-    const valid: QueuedMedia[] = [];
-    const invalid: string[] = [];
-    selected.forEach((file) => {
-      const limit = getClientMediaLimit(file);
-      if (file.size <= 0 || file.size > limit) {
-        invalid.push(file.name || "arquivo");
-        return;
-      }
-      valid.push({
-        id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        file,
-        previewUrl: /^(image|video|audio)\//.test(file.type) ? URL.createObjectURL(file) : "",
-      });
-    });
-    if (valid.length) {
-      setMediaFiles((current) => {
-        const next = [...current, ...valid];
-        next.slice(10).forEach((media) => {
-          if (media.previewUrl) URL.revokeObjectURL(media.previewUrl);
-        });
-        return next.slice(0, 10);
-      });
-    }
-    if (invalid.length) {
-      setError(`${invalid.length === 1 ? `“${invalid[0]}” não pôde ser anexado` : `${invalid.length} arquivos não puderam ser anexados`}. Confira o tamanho permitido.`);
+  function openAttachmentPicker() {
+    if (window.matchMedia("(max-width: 639px), (pointer: coarse)").matches && attachmentDialogRef.current?.showModal) {
+      attachmentDialogRef.current.showModal();
     } else {
-      setError(null);
+      fileInputRef.current?.click();
     }
-    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function handleFilesSelected(files: FileList | null) {
+    if (!files?.length) return;
+    const notices: string[] = [];
+    let overflow = 0;
+    setMediaFiles(current => {
+      const next = [...current];
+      Array.from(files).forEach(file => {
+        const result = prepareInboxAttachment(file, cloudAttachments);
+        if (result.error) {
+          notices.push(`“${file.name || "Arquivo"}” não foi anexado. ${result.error}`);
+        } else if (next.length >= INBOX_ATTACHMENT_COUNT) {
+          overflow++;
+        } else if (result.file) {
+          next.push({
+            id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            file: result.file,
+            previewUrl: /^(image|video|audio)\//.test(result.file.type) ? URL.createObjectURL(result.file) : "",
+          });
+        }
+      });
+      return next;
+    });
+    if (overflow) notices.unshift(`Limite de ${INBOX_ATTACHMENT_COUNT} anexos por envio. ${overflow === 1 ? "Um arquivo ficou de fora." : `${overflow} arquivos ficaram de fora.`}`);
+    setAttachmentNotices(notices);
   }
 
   function appendEmoji(emoji: string) {
@@ -3683,7 +3679,7 @@ export default function ClienteInboxPage() {
   }
 
   async function startAudioRecording() {
-    if (!canOperate || !selectedChatId || recordingBusy || !canSendMediaInChat || mediaFiles.length >= 10) return;
+    if (!canOperate || !selectedChatId || recordingBusy || !canSendMediaInChat || mediaFiles.length >= INBOX_ATTACHMENT_COUNT) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setRecordingNotice("Este navegador não permite gravar aqui. Você pode anexar um áudio pelo clipe.");
       return;
@@ -3741,12 +3737,12 @@ export default function ClienteInboxPage() {
         const extension = audioExtensionForMime(blob.type || recorder.mimeType);
         const file = new File([blob], `audio-${Date.now()}.${extension}`, { type: blob.type || "audio/webm" });
         const requestId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        if (file.size > getClientMediaLimit(file)) {
+        if (file.size > attachmentLimits.audio * 1024 * 1024) {
           setRecordingNotice("O áudio ultrapassou o tamanho permitido. Grave uma mensagem mais curta.");
           return;
         }
         setMediaFiles((current) => {
-          if (current.length >= 10) return current;
+          if (current.length >= INBOX_ATTACHMENT_COUNT) return current;
           return [...current, { id: requestId, file, previewUrl: URL.createObjectURL(file), caption: "", recorded: true }];
         });
         if (stoppedFor !== "review") {
@@ -3948,7 +3944,7 @@ export default function ClienteInboxPage() {
     };
     const { caption, replyToId } = attempt;
     onProgress(0);
-    const mediaType = getClientMediaType(file);
+    const mediaType = inboxAttachmentMediaType(file);
     const shouldUploadDirectly = mediaType === "video" || file.size >= 3 * 1024 * 1024;
     let result: { response: Response; payload: { error?: string } };
 
@@ -4012,7 +4008,7 @@ export default function ClienteInboxPage() {
     if (!result.response.ok) throw new Error(result.payload.error || "Não foi possível enviar o arquivo.");
   }
 
-  async function handleSendMedia(event: FormEvent) {
+  async function handleSendMedia(event: { preventDefault(): void }, includeCaption = true) {
     event.preventDefault();
     if (!mediaFiles.length || !canOperate || !tenant?.tenantId || !selectedChatId) return;
     if (navigator.onLine === false) {
@@ -4023,9 +4019,19 @@ export default function ClienteInboxPage() {
       setError("Envie o retorno como texto. Remova o anexo para enviar o rascunho.");
       return;
     }
+    if (includeCaption && longAttachmentCaption) return;
+    const invalidAttachments = mediaFiles.flatMap(({ file }) => {
+      const { error } = prepareInboxAttachment(file, cloudAttachments);
+      return error ? [`“${file.name || "Arquivo"}” ficou no rascunho. ${error}`] : [];
+    });
+    if (invalidAttachments.length) {
+      setAttachmentNotices(invalidAttachments);
+      return;
+    }
     const transfer = beginTransfer();
     if (!transfer) return;
     setError(null);
+    setAttachmentNotices([]);
     const mediaContext = selectedChatContextRef.current;
     const mediaDraftKey = inboxDraftKey(tenant.tenantId, tenant.userId, `chat:${selectedChatId}`);
     let acknowledgedCaption: InboxMediaAttempt | null = null;
@@ -4034,8 +4040,9 @@ export default function ClienteInboxPage() {
     try {
       for (const [index, media] of mediaFiles.entries()) {
         if (!transfer.isCurrent()) break;
-        const attempt = beginMediaAttempt(media.id, { caption: media.caption ?? (index === 0 ? messageText : ""),
-          replyToId: replyTo?.id || null, composerText: index === 0 && media.caption === undefined ? messageText : null });
+        const composerCaption = includeCaption && index === 0 && media.caption === undefined ? messageText : null;
+        const attempt = beginMediaAttempt(media.id, { caption: media.caption ?? composerCaption ?? "",
+          replyToId: replyTo?.id || null, composerText: composerCaption });
         if (!attempt) break;
         await sendMediaFile(media.file, attempt, media.id, transfer.progress);
         if (!transfer.isCurrent()) break;
@@ -6692,7 +6699,7 @@ export default function ClienteInboxPage() {
                       </div>
                     </div>
                   ))}
-                  <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sendingMedia || mediaFiles.length >= 10} className="flex h-[86px] w-16 shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--cliente-border-strong)] text-[var(--cliente-primary)] disabled:opacity-50" aria-label="Adicionar mais arquivos">
+                  <button type="button" onClick={openAttachmentPicker} disabled={sendingMedia || !canSendMediaInChat || mediaFiles.length >= INBOX_ATTACHMENT_COUNT} className="flex h-[86px] w-16 shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--cliente-border-strong)] text-[var(--cliente-primary)] disabled:opacity-50" aria-label="Adicionar mais arquivos">
                     <ImagePlus className="h-5 w-5" />
                     <span className="mt-1 text-[10px] font-semibold">Adicionar</span>
                   </button>
@@ -6700,6 +6707,15 @@ export default function ClienteInboxPage() {
               ) : null}
 
               {mediaFiles.length > 0 && mediaTransfer?.error && <p role="alert" className="mb-2 text-xs">{mediaTransfer.error}</p>}
+              {attachmentNotices.length > 0 ? <div role="status" className="mb-2 max-h-24 overflow-y-auto break-words text-xs text-[var(--cliente-warning)]">
+                <ul className="space-y-1">{attachmentNotices.slice(0, 3).map((notice, index) => <li key={index}>{notice}</li>)}</ul>
+                {attachmentNotices.length > 3 ? <p className="mt-1">Outros {attachmentNotices.length - 3} arquivos ficaram de fora.</p> : null}
+              </div> : null}
+              {longAttachmentCaption ? <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <p role="status">A legenda pode ter até 1.024 caracteres. Você pode reduzir o texto ou mantê-lo como rascunho.</p>
+                <button type="button" disabled={sending || sendingMedia || isOffline || !canSendMediaInChat || !canOperate}
+                  onClick={(event) => void handleSendMedia(event, false)} className={`${styles.secondaryButton} min-h-11`}>Enviar sem legenda</button>
+              </div> : null}
               {recordingNotice ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">{recordingNotice}</p> : null}
               {recordedAudioFirst && messageText.trim() && !sendingMedia && (
                 <p role="status" className="mb-2 text-xs">O texto fica no rascunho ao enviar o áudio.</p>
@@ -6726,11 +6742,12 @@ export default function ClienteInboxPage() {
               </button>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate || !canSendMediaInChat}
+                onClick={openAttachmentPicker}
+                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate ||
+                  !canSendMediaInChat || mediaFiles.length >= INBOX_ATTACHMENT_COUNT}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
                 aria-label="Anexar arquivo"
-                title={canSendMediaInChat ? "Anexar arquivo" : "Midia disponivel apenas dentro da janela WhatsApp"}
+                title={canSendMediaInChat ? `Até ${INBOX_ATTACHMENT_COUNT} anexos por envio` : "Mídia disponível em conversas de WhatsApp abertas para atendimento"}
               >
                 <Paperclip className="h-5 w-5" />
               </button>
@@ -6738,10 +6755,40 @@ export default function ClienteInboxPage() {
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept="image/*,video/*,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
+                accept={inboxAttachmentAccept(cloudAttachments)}
                 className="hidden"
-                onChange={(event) => handleFilesSelected(event.target.files)}
+                onChange={(event) => {
+                  handleFilesSelected(event.currentTarget.files);
+                  event.currentTarget.value = "";
+                }}
               />
+              <input ref={photoInputRef} type="file" accept={cloudAttachments ? "image/jpeg,image/png" : "image/*"}
+                capture="environment" className="hidden"
+                onChange={(event) => {
+                  handleFilesSelected(event.currentTarget.files);
+                  event.currentTarget.value = "";
+                }} />
+              <dialog key={arrivalScope} ref={attachmentDialogRef} aria-labelledby="inbox-attachment-title"
+                className="fixed inset-x-0 bottom-0 top-auto mx-auto mb-0 mt-auto max-h-[75dvh] w-full max-w-md overflow-auto rounded-t-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-[var(--cliente-card-text)] backdrop:bg-black/40">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h2 id="inbox-attachment-title" className="text-lg font-semibold">Anexar</h2>
+                  <button type="button" aria-label="Fechar anexos" className="grid h-11 w-11 place-items-center rounded-xl"
+                    onClick={() => attachmentDialogRef.current?.close()}><X size={18} aria-hidden="true" /></button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" className={`${styles.secondaryButton} min-h-11 justify-center gap-2`}
+                    onClick={() => { attachmentDialogRef.current?.close(); photoInputRef.current?.click(); }}>
+                    <Camera size={16} aria-hidden="true" /> Tirar foto
+                  </button>
+                  <button type="button" className={`${styles.secondaryButton} min-h-11 justify-center gap-2`}
+                    onClick={() => { attachmentDialogRef.current?.close(); fileInputRef.current?.click(); }}>
+                    <Paperclip size={16} aria-hidden="true" /> Escolher arquivos
+                  </button>
+                </div>
+                <p className="mt-3 text-xs text-[var(--cliente-card-text-muted)]">
+                  Fotos até {attachmentLimits.image} MB, vídeos até {attachmentLimits.video} MB, áudios até {attachmentLimits.audio} MB e documentos até {attachmentLimits.document} MB.
+                </p>
+              </dialog>
               <textarea
                 ref={messageInputRef}
                 aria-label="Mensagem"
@@ -6776,7 +6823,8 @@ export default function ClienteInboxPage() {
               ) : null}
               <button
                 type="submit"
-                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || (!messageText.trim() && !mediaFiles.length) || !canOperate}
+                disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone ||
+                  (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate}
                 className={cn(
                   "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
                   !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"

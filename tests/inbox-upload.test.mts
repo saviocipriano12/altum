@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { inboxAttachmentAccept, prepareInboxAttachment } from "../lib/inbox-attachments.ts";
 import { waitForInboxUpload, canFallbackInboxVideoUpload, clearAcknowledgedMediaCaption, describeInboxMediaFailure } from "../lib/inbox-upload.ts";
 
 test("media network failures describe uncertain delivery and page-only file retention", () => {
@@ -65,4 +66,28 @@ test("synchronous provider failure is surfaced and detached", async () => {
     error(new Error("storage denied")); return () => { detached = true; };
   }, cancel: () => true }, () => {}, 10), /storage denied/);
   assert.equal(detached, true);
+});
+test("attachment validation reports empty files, unsupported formats and the actual channel limit", () => {
+  assert.match(prepareInboxAttachment(new File([], "vazio.pdf"), true).error || "", /vazio/);
+  assert.match(prepareInboxAttachment(new File(["x"], "instalador.exe"), true).error || "", /Escolha PDF/);
+  assert.match(prepareInboxAttachment(new File(["x"], "foto.heic", { type: "image/heic" }), true).error || "", /JPG ou PNG/);
+  const heavy = new File([new Uint8Array(5 * 1024 * 1024 + 1)], "foto.png", { type: "image/png" });
+  assert.match(prepareInboxAttachment(heavy, true).error || "", /5 MB/);
+  assert.equal(prepareInboxAttachment(heavy, false).file, heavy);
+});
+
+test("attachment pickers preserve common files whose browsers omit or alias the MIME type", () => {
+  const photo = new File(["sample"], "IMG_1701.JPEG");
+  const prepared = prepareInboxAttachment(photo, true).file;
+  assert.equal(prepared?.type, "image/jpeg");
+  assert.equal(prepared?.name, photo.name);
+  const word = new File(["sample"], "Proposta.docx", { type: "application/zip" });
+  assert.equal(prepareInboxAttachment(word, true).file?.type, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  const zip = new File(["sample"], "exportacao.zip", { type: "application/x-zip-compressed" });
+  assert.match(prepareInboxAttachment(zip, true).error || "", /Escolha PDF/);
+  assert.equal(prepareInboxAttachment(zip, false).file?.type, "application/zip");
+  assert.ok(inboxAttachmentAccept(false).split(",").includes(".zip"));
+  assert.ok(!inboxAttachmentAccept(true).split(",").includes(".zip"));
+  const recording = new File(["sample"], "voice.webm", { type: "audio/webm;codecs=opus" });
+  assert.equal(prepareInboxAttachment(recording, true).file, recording);
 });
