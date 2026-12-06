@@ -64,7 +64,11 @@ export function redactSupportText(value: string) {
 }
 
 export function buildSupportHandoffSummary(turns: ReadonlyArray<{ role: "user" | "assistant"; text: string }>) {
-  return turns.slice(-4).map(({ role, text }) => {
+  const recent = turns.slice(-4);
+  const previousReport = recent.some(turn => turn.role === "user") ? undefined
+    : turns.slice(0, -4).reverse().find(turn => turn.role === "user");
+  const context = previousReport ? [previousReport, ...recent.slice(-3)] : recent;
+  return context.map(({ role, text }) => {
     const excerpt = redactSupportText(text).trim();
     if (!excerpt) return "";
     const label = role === "user" ? "Meu relato" : "Resposta do assistente";

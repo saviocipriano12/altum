@@ -10,6 +10,7 @@ Object.assign(process.env, {
 
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin");
 const { POST } = await import("../app/api/client-portal/support/channel/route");
+const { runTenantIntegrationHealthCheck } = await import("../lib/server/integrations/health");
 
 test("support checks and repairs only the selected messaging connection for an authorized operator", async () => {
   const originalFetch = globalThis.fetch;
@@ -17,6 +18,7 @@ test("support checks and repairs only the selected messaging connection for an a
   const tenantId = "support_channel_" + suffix;
   const foreignTenant = tenantId + "_foreign";
   const channel = adminDb.collection("tenant_channels");
+  const race = channel.doc(suffix + "_race");
   const refs: FirebaseFirestore.DocumentReference[] = [];
   const users: string[] = [];
   const subscriptions = new Set(["103"]);
@@ -31,6 +33,7 @@ test("support checks and repairs only the selected messaging connection for an a
     reads++;
     const token = new Headers(init?.headers).get("Authorization")?.replace("Bearer fixture-", "");
     if (target.pathname.endsWith("/me")) {
+      if (token === "109") await race.update({ connectionStatus: "ready" });
       return token === "expired" ? Response.json({ error: { code: 190, message: "secret-fixture-information" } }, { status: 400 })
         : Response.json({ id: token });
     }
@@ -126,6 +129,12 @@ test("support checks and repairs only the selected messaging connection for an a
     assert.equal((await (await call("unconfirmed", owner, "repair")).json()).state, "repair_unconfirmed");
     assert.equal((await channel.doc(suffix + "_unconfirmed").get()).get("connectionStatus"), "webhook_pending");
     assert.deepEqual(posts, ["101", "104"]);
+
+    await set(race, sample("109", { tenantId: tenantId + "_race" }));
+    const olderCheck = await runTenantIntegrationHealthCheck({ tenantId: tenantId + "_race" });
+    assert.equal(olderCheck.items[0]?.ok, false);
+    assert.match(olderCheck.items[0]?.reason || "", /mudou durante a consulta/);
+    assert.equal((await race.get()).get("connectionStatus"), "ready");
   } finally {
     globalThis.fetch = originalFetch;
     await Promise.allSettled([...refs.map(ref => ref.delete()), ...users.map(uid => adminAuth.deleteUser(uid))]);

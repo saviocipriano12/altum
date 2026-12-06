@@ -37,3 +37,15 @@ test("human handoff carries the issue and the assistant's result with access and
   assert.equal(new URL(contact.whatsappUrl).searchParams.get("text"), summary + " ✅");
   assert.match(decodeURIComponent(contact.emailUrl), /CY-123/);
 });
+test("the human handoff retains the customer's report after a sequence of diagnostic replies", () => {
+  const summary = buildSupportHandoffSummary([
+    { role: "user", text: "O Instagram da empresa não recebe mensagens." },
+    { role: "assistant", text: "Escolha o canal." },
+    { role: "assistant", text: "A outra conta está conectada." },
+    { role: "assistant", text: "O vínculo de recebimento está ausente na conta escolhida." },
+    { role: "assistant", text: "O vínculo foi confirmado após o reparo." },
+  ]);
+  assert.match(summary, /Meu relato: O Instagram da empresa não recebe mensagens\./);
+  assert.match(summary, /O vínculo foi confirmado após o reparo\./);
+  assert.doesNotMatch(summary, /Escolha o canal/);
+});

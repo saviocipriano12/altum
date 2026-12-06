@@ -150,6 +150,18 @@ function normalizeCustomerId(value: unknown) {
   return clean(value, 120).replace(/[^\d]/g, "");
 }
 
+export async function persistCurrentChannelHealth(snapshot: FirebaseFirestore.DocumentSnapshot,
+  patch: FirebaseFirestore.UpdateData<FirebaseFirestore.DocumentData>) {
+  if (!snapshot.updateTime) return false;
+  try {
+    await snapshot.ref.update(patch, { lastUpdateTime: snapshot.updateTime });
+    return true;
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && (error.code === 5 || error.code === 9)) return false;
+    throw error;
+  }
+}
+
 export async function verifyMetaAccessToken(accessToken: string, graphVersion: string) {
   const response = await fetch(`https://graph.facebook.com/${graphVersion}/me?fields=id`, {
     method: "GET",
@@ -395,16 +407,13 @@ export async function runTenantIntegrationHealthCheck(input: {
       }
     }
 
-    await doc.ref.set(
-      {
-        connectionStatus: result.status,
-        lastError: result.ok ? "" : clean(result.reason, 500),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    items.push(result);
+    const applied = await persistCurrentChannelHealth(doc, {
+      connectionStatus: result.status,
+      lastError: result.ok ? "" : clean(result.reason, 500),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    items.push(applied ? result : { ...result, ok: false, status: "degraded",
+      reason: "A conexão mudou durante a consulta. Verifique o status atual." });
   }
 
   for (const doc of commerceSnap.docs) {

@@ -3,7 +3,7 @@ import { decryptSecret } from "@/app/lib/server/secret-crypto";
 import { getMetaEnv } from "@/app/lib/server/integration-oauth";
 import { isOfficialWhatsAppProvider, whatsappChannelFromSnapshot } from "@/app/lib/server/whatsapp-channel";
 import type { SupportConnectionResult, SupportConnectionState } from "@/lib/client-support";
-import { subscribeMetaPageWebhook, verifyMetaAccessToken } from "./health";
+import { persistCurrentChannelHealth, subscribeMetaPageWebhook, verifyMetaAccessToken } from "./health";
 
 function outcome(state: SupportConnectionState, canRepair = false): SupportConnectionResult {
   return { state, canRepair };
@@ -67,12 +67,11 @@ export async function checkSupportChannelConnection(snapshot: FirebaseFirestore.
       });
       if (!result.ok || !(await readMessageSubscription(input))?.includes("messages")) return outcome("repair_unconfirmed");
     }
-    await snapshot.ref.update({
+    const applied = await persistCurrentChannelHealth(snapshot, {
       connectionStatus: "ready", lastError: "", lastHealthCheckAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    }, { lastUpdateTime: snapshot.updateTime });
-    return outcome("repaired");
-  } catch (error) {
-    if (error && typeof error === "object" && "code" in error && (error.code === 5 || error.code === 9)) return outcome("changed");
+    });
+    return outcome(applied ? "repaired" : "changed");
+  } catch {
     return outcome(repairRequested ? "repair_unconfirmed" : "unavailable");
   }
 }
