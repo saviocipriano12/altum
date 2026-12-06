@@ -27,7 +27,7 @@ import { type InstagramMessageContext } from "@/lib/instagram-message-context";
 import { whatsAppConversationName } from "@/lib/whatsapp-group-name";
 
 import Link from "next/link";
-import { closeConversationMessage, commercialConversationOrigin, commercialHref, commercialReturn, readInboxQueue, rememberInboxQueue } from "@/lib/client-commercial-navigation";
+import { closeConversationMessage, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, readInboxQueue, rememberInboxQueue } from "@/lib/client-commercial-navigation";
 import { readClientPreference, writeClientPreference } from "@/lib/client-storage";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
@@ -261,6 +261,12 @@ type LeadTask = {
   dueAt?: unknown;
   createdAt?: unknown;
 };
+
+type LeadTaskInput = { title: string; dueAt?: string; type: string; priority: string };
+type LeadTaskFeedback = {
+  scope: string;
+  form: "quick" | "custom";
+} & ({ taskId: string } | { error: string });
 
 type BudgetItem = {
   id: string;
@@ -2289,6 +2295,9 @@ export default function ClienteInboxPage() {
   const [savingNote, setSavingNote] = useState(false);
   const [savingLeadNote, setSavingLeadNote] = useState(false);
   const [savingLeadTask, setSavingLeadTask] = useState(false);
+  const leadTaskInFlight = useRef(false);
+  const leadTaskAttempts = useRef(new Map<string, LeadTaskInput & { requestId: string }>());
+  const [leadTaskFeedback, setLeadTaskFeedback] = useState<LeadTaskFeedback | null>(null);
   const [savingLeadStage, setSavingLeadStage] = useState(false);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
   const [distributing, setDistributing] = useState(false);
@@ -3244,6 +3253,10 @@ export default function ClienteInboxPage() {
     setDetail(null);
     setMessages([]);
     setReplyTo(null);
+    setLeadTaskTitle("");
+    setLeadTaskDueAt("");
+    setLeadTaskPriority("medium");
+    setLeadTaskType("follow_up");
     setLoadingDetail(Boolean(selectedChatId));
     setLoadingMessages(Boolean(selectedChatId));
     if (selectedChatId) void loadSelectedChat(selectedChatId);
@@ -4273,75 +4286,89 @@ export default function ClienteInboxPage() {
   }
 
   async function handleQuickFollowUp(preset: "today" | "tomorrow" | "three_days") {
-    if (!tenant?.tenantId || !detail?.lead?.id || !canOperate || savingLeadTask) return;
-    const due = new Date();
-    if (preset === "today") {
-      due.setHours(due.getHours() + 3, 0, 0, 0);
-    } else if (preset === "tomorrow") {
-      due.setDate(due.getDate() + 1);
-      due.setHours(10, 0, 0, 0);
-    } else {
-      due.setDate(due.getDate() + 3);
+    if (!activeLead) return;
+    const due = new Date(preset === "today" ? Date.now() + 3 * 60 * 60 * 1000 : Date.now());
+    if (preset !== "today") {
+      due.setDate(due.getDate() + (preset === "tomorrow" ? 1 : 3));
       due.setHours(10, 0, 0, 0);
     }
-
-    setSavingLeadTask(true);
-    setError(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${detail.lead.id}/tasks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: `Retornar contato com ${detail.lead.nome || activeChat?.contactName || "cliente"}`,
-          dueAt: due.toISOString(),
-          priority: "medium",
-          type: "follow_up",
-        }),
-      });
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao agendar retorno rápido.");
-        return;
-      }
-      await refreshSelected(false);
-    } catch {
-      setError("Falha ao agendar retorno rápido.");
-    } finally {
-      setSavingLeadTask(false);
-    }
+    await saveConversationTask("quick", {
+      title: `Retornar contato com ${activeLead.nome || activeChat?.contactName || "cliente"}`,
+      dueAt: due.toISOString(),
+      priority: "medium",
+      type: "follow_up",
+    }, preset);
   }
 
   async function handleCreateLeadTask(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !detail?.lead?.id || !leadTaskTitle.trim() || !canOperate) return;
+    if (!leadTaskTitle.trim()) return;
+    const due = leadTaskDueAt ? new Date(leadTaskDueAt) : null;
+    if (due && !Number.isFinite(due.getTime())) {
+      setLeadTaskFeedback({ scope: leadTaskScope, form: "custom", error: "Confira a data e a hora da tarefa." });
+      return;
+    }
+    await saveConversationTask("custom", {
+      title: leadTaskTitle.trim(),
+      dueAt: due?.toISOString(),
+      priority: leadTaskPriority,
+      type: leadTaskType,
+    });
+  }
 
+  async function saveConversationTask(form: LeadTaskFeedback["form"], input: LeadTaskInput, preset?: string) {
+    const selection = selectedChatContextRef.current;
+    const { tenantId, chatId } = selection;
+    if (!tenantId || !chatId || tenantId !== tenant?.tenantId || chatId !== selectedChatId || !activeLead?.id
+      || !canOperate || !canSchedule || savingLeadTask || leadTaskInFlight.current) return;
+
+    const leadId = activeLead.id;
+    const attemptKey = JSON.stringify([leadTaskScope, form, preset ?? input]);
+    const attempt = leadTaskAttempts.current.get(attemptKey) ?? { ...input, requestId: crypto.randomUUID() };
+    leadTaskAttempts.current.set(attemptKey, attempt);
+    const isCurrent = () => selectedChatContextRef.current === selection && !selection.controller?.signal.aborted;
+    leadTaskInFlight.current = true;
     setSavingLeadTask(true);
-    setError(null);
+    setLeadTaskFeedback(null);
+
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${detail.lead.id}/tasks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: leadTaskTitle.trim(),
-          dueAt: leadTaskDueAt ? new Date(leadTaskDueAt).toISOString() : undefined,
-          priority: leadTaskPriority,
-          type: leadTaskType,
-        }),
-      });
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao criar tarefa.");
+      const { response, payload } = await fetchInboxJson<{ ok?: boolean; taskId?: string; error?: string }>((signal) => authedFetch(
+        `/api/tenant/${tenantId}/leads/${encodeURIComponent(leadId)}/tasks`, {
+          method: "POST",
+          signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...attempt, sourceChatId: chatId }),
+        },
+      ));
+      if (!response.ok && [400, 401, 403, 404, 409, 422].includes(response.status)) {
+        if (isCurrent()) setLeadTaskFeedback({ scope: leadTaskScope, form, error: payload?.error || "Confira os dados e tente novamente." });
         return;
       }
+      const taskId = commercialRecordId(payload?.taskId);
+      if (!response.ok || payload?.ok !== true || !taskId) throw new Error("Tarefa sem confirmação");
 
-      setLeadTaskTitle("");
-      setLeadTaskDueAt("");
-      setLeadTaskPriority("medium");
-      setLeadTaskType("follow_up");
-      await refreshSelected(false);
+      leadTaskAttempts.current.delete(attemptKey);
+      if (!isCurrent()) return;
+      setLeadTaskFeedback({ scope: leadTaskScope, form, taskId });
+      if (form === "custom") {
+        setLeadTaskTitle("");
+        setLeadTaskDueAt("");
+        setLeadTaskPriority("medium");
+        setLeadTaskType("follow_up");
+      }
+      void refreshSelected(false);
     } catch {
-      setError("Falha ao criar tarefa.");
+      if (isCurrent()) {
+        setLeadTaskFeedback({
+          scope: leadTaskScope,
+          form,
+          error: form === "quick"
+            ? "Não foi possível confirmar o retorno. Escolha o mesmo prazo para conferir sem duplicar."
+            : "Não foi possível confirmar a tarefa. Envie os mesmos dados para conferir sem duplicar.",
+        });
+      }
     } finally {
+      leadTaskInFlight.current = false;
       setSavingLeadTask(false);
     }
   }
@@ -4444,6 +4471,8 @@ export default function ClienteInboxPage() {
     ? incomingCommercialLink : null;
   const canManageProposals = hasCapability("manage_commercial");
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");
+  const leadTaskScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId, activeLead?.id]);
+  const currentLeadTaskFeedback = leadTaskFeedback?.scope === leadTaskScope ? leadTaskFeedback : null;
   const leadTasks = detail?.leadTasks || [];
   const leadNotes = detail?.leadNotes || [];
   const leadBudgets = detail?.leadBudgets || [];
@@ -5251,27 +5280,30 @@ export default function ClienteInboxPage() {
               ))
             )}
 
-            {activeLead ? (
-              <form onSubmit={handleCreateLeadTask} className="space-y-3 border-t border-[var(--cliente-border)] pt-4">
+            {activeLead && canSchedule && canOperate ? (
+              <form aria-label="Nova tarefa do cliente" onSubmit={handleCreateLeadTask} className="space-y-3 border-t border-[var(--cliente-border)] pt-4">
                 <input
+                  aria-label="Título da tarefa"
                   value={leadTaskTitle}
                   onChange={(event) => setLeadTaskTitle(event.target.value)}
                   placeholder="Ex: Retornar proposta ainda hoje"
-                  disabled={!canOperate}
+                  disabled={savingLeadTask}
                   className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
                 />
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <input
+                    aria-label="Prazo da tarefa"
                     type="datetime-local"
                     value={leadTaskDueAt}
                     onChange={(event) => setLeadTaskDueAt(event.target.value)}
-                    disabled={!canOperate}
+                    disabled={savingLeadTask}
                     className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
                   />
                   <select
+                    aria-label="Tipo da tarefa"
                     value={leadTaskType}
                     onChange={(event) => setLeadTaskType(event.target.value as (typeof TASK_TYPES)[number])}
-                    disabled={!canOperate}
+                    disabled={savingLeadTask}
                     className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
                   >
                     {TASK_TYPES.map((taskType) => (
@@ -5281,9 +5313,10 @@ export default function ClienteInboxPage() {
                     ))}
                   </select>
                   <select
+                    aria-label="Prioridade da tarefa"
                     value={leadTaskPriority}
                     onChange={(event) => setLeadTaskPriority(event.target.value as (typeof TASK_PRIORITIES)[number])}
-                    disabled={!canOperate}
+                    disabled={savingLeadTask}
                     className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
                   >
                     {TASK_PRIORITIES.map((taskPriority) => (
@@ -5295,12 +5328,24 @@ export default function ClienteInboxPage() {
                 </div>
                 <button
                   type="submit"
-                  disabled={!canOperate || savingLeadTask || !leadTaskTitle.trim()}
+                  disabled={savingLeadTask || !leadTaskTitle.trim()}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
                 >
                   {savingLeadTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
                   Criar tarefa
                 </button>
+                {currentLeadTaskFeedback?.form === "custom" ? (
+                  "error" in currentLeadTaskFeedback ? (
+                    <p role="alert" className="text-xs text-[var(--cliente-danger)]">{currentLeadTaskFeedback.error}</p>
+                  ) : (
+                    <p role="status" className="text-xs">
+                      Tarefa criada.{" "}
+                      <Link className={styles.textButton} onNavigate={rememberQueue} href={commercialHref("agenda", {
+                        tenantId: tenant?.tenantId, leadId: activeLead.id, taskId: currentLeadTaskFeedback.taskId, view: "returns", returnTo: conversationOrigin,
+                      })}>Ver tarefa na Agenda</Link>
+                    </p>
+                  )
+                ) : null}
               </form>
             ) : null}
           </div>
@@ -5493,13 +5538,48 @@ export default function ClienteInboxPage() {
             }} /> : null}
       </section>
     ) : null}
-    {activeLead && !loadingDetail ? <>
-      <section className={styles.contextCard}>
-        <h2>Próxima ação registrada</h2>
-        {registeredTasks.length ? registeredTasks.map(task => <div key={task.id} className={styles.task}><strong>{task.title || "Retorno com o cliente"}</strong><p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem prazo definido"}</p><div className={styles.contextActions}><button type="button" className={styles.secondaryButton} disabled={!canOperate || updatingTaskId === task.id} onClick={() => void handleToggleLeadTask(task)}>{updatingTaskId === task.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Concluir</button></div></div>) : <p className="mt-3 text-[var(--cliente-card-text-soft)]">Nenhuma próxima ação registrada.</p>}
-        <Link className={`${styles.secondaryButton} mt-3`} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
+    {activeLead && !loadingDetail && hasModule("crm") ? (
+      <section className={styles.contextCard} aria-label="Próxima ação">
+        <h2>Próxima ação</h2>
+        {registeredTasks.length ? registeredTasks.map(task => (
+          <div key={task.id} className={`${styles.task} flex flex-wrap items-start justify-between gap-2`}>
+            <div className="min-w-0">
+              <Link className="break-words font-semibold hover:underline" onNavigate={rememberQueue} href={commercialHref("agenda", {
+                tenantId: tenant?.tenantId, leadId: activeLead.id, taskId: task.id, view: "returns", returnTo: conversationOrigin,
+              })}>{task.title || "Retorno com o cliente"}</Link>
+              <p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem prazo definido"}</p>
+            </div>
+            <button type="button" className={`${styles.secondaryButton} max-sm:min-h-11`} disabled={!canOperate || updatingTaskId === task.id}
+              onClick={() => void handleToggleLeadTask(task)}>
+              {updatingTaskId === task.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              Concluir
+            </button>
+          </div>
+        )) : <p className="mt-2 text-[var(--cliente-card-text-soft)]">Nenhuma próxima ação registrada.</p>}
+        {canSchedule && canOperate ? (
+          <div className={styles.contextActions} role="group" aria-label="Agendar retorno rápido" aria-busy={savingLeadTask}>
+            <button type="button" className={`${styles.secondaryButton} max-sm:min-h-11`} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("today")}>Em 3 horas</button>
+            <button type="button" className={`${styles.secondaryButton} max-sm:min-h-11`} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("tomorrow")}>Amanhã às 10h</button>
+            <button type="button" className={`${styles.secondaryButton} max-sm:min-h-11`} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("three_days")}>Em 3 dias</button>
+          </div>
+        ) : null}
+        {currentLeadTaskFeedback?.form === "quick" ? (
+          "error" in currentLeadTaskFeedback ? (
+            <p role="alert" className="mt-2 text-xs text-[var(--cliente-danger)]">{currentLeadTaskFeedback.error}</p>
+          ) : (
+            <p role="status" className="mt-2 text-xs">
+              Retorno agendado.{" "}
+              <Link className={styles.textButton} onNavigate={rememberQueue} href={commercialHref("agenda", {
+                tenantId: tenant?.tenantId, leadId: activeLead.id, taskId: currentLeadTaskFeedback.taskId, view: "returns", returnTo: conversationOrigin,
+              })}>Ver retorno na Agenda</Link>
+            </p>
+          )
+        ) : null}
+        <Link className={`${styles.secondaryButton} mt-2 max-sm:min-h-11`} onNavigate={rememberQueue} href={commercialHref("agenda", {
+          tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined,
+        })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
       </section>
-    </> : null}
+    ) : null}
     {aiBriefText && !loadingDetail ? (
       <details className={`${styles.contextCard} ${styles.aiContext}`}>
         <summary><Sparkles size={13} aria-hidden="true" /> Resumo da IA</summary>
@@ -5549,53 +5629,6 @@ export default function ClienteInboxPage() {
         )}
       </div>
     </section>
-
-    {activeLead && !loadingDetail ? (
-      <section className={styles.contextCard}>
-        <div className="flex items-center justify-between gap-2">
-          <h2>Próximo passo</h2>
-          {savingLeadTask ? <Loader2 size={13} className="animate-spin text-[var(--cliente-primary)]" /> : null}
-        </div>
-
-        {registeredTasks.length ? (
-          registeredTasks.map(task => (
-            <div key={task.id} className={styles.task}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <strong className="block truncate">{task.title || "Retorno com o cliente"}</strong>
-                  <p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem horário"}</p>
-                </div>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  disabled={!canOperate || updatingTaskId === task.id}
-                  onClick={() => void handleToggleLeadTask(task)}
-                >
-                  {updatingTaskId === task.id ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
-                  Feito
-                </button>
-              </div>
-            </div>
-          ))
-        ) : (
-          <p className="mt-1.5 text-xs text-[var(--cliente-warning)]">Nenhum retorno agendado — agende em 1 clique:</p>
-        )}
-
-        {canOperate ? (
-          <div className={styles.contextActions}>
-            <button type="button" className={styles.secondaryButton} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("today")}>
-              Hoje +3h
-            </button>
-            <button type="button" className={styles.secondaryButton} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("tomorrow")}>
-              Amanhã 10h
-            </button>
-            <button type="button" className={styles.secondaryButton} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("three_days")}>
-              +3 dias
-            </button>
-          </div>
-        ) : null}
-      </section>
-    ) : null}
 
     <section className={styles.contextCard}>
       <div className="flex items-center justify-between gap-2">
