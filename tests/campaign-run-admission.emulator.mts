@@ -7,7 +7,7 @@ const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { admitCampaignRun, CampaignRecoveryError, CampaignReviewChangedError, CampaignRunCancellationError, cancelScheduledCampaignRun } = await import("../lib/server/campaign-run-admission.ts");
 const { normalizeOutboundCampaign, enqueueOutboundCampaign, previewOutboundCampaign, prepareCampaignRecovery, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
 const { campaignDeliveryId } = await import("../lib/server/campaign-recipient-contract.ts");
-const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
+const { getCampaignRunResults, listScheduledCampaignRuns } = await import("../lib/server/campaign-run-results.ts");
 const tenantId = `qa_campaign_admission_${Date.now()}`;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
@@ -91,6 +91,38 @@ test("cancellation refuses an attempted batch and a mismatched campaign scope", 
     error => error instanceof CampaignRunCancellationError && error.status === 409);
   assert.equal((await ref.get()).get("activeRunId"), runId);
   assert.equal((await job.ref.get()).get("status"), "ready");
+});
+
+test("the scheduling view finds an old active run outside the capped history and sorts the current company's schedule", async () => {
+  const scheduleTenant = tenantId + "_schedule";
+  const runs = adminDb.collection("outbound_campaign_runs");
+  const due = new Date(Date.now() - 60_000);
+  const future = new Date(Date.now() + 60_000);
+  const records = [
+    ...Array.from({ length: 125 }, (_, index) => ({
+      id: `a_${scheduleTenant}_${String(index).padStart(3, "0")}`,
+      data: { tenantId: scheduleTenant, campaignId: "completed", status: "completed", createdAt: new Date() },
+    })),
+    { id: `z_${scheduleTenant}_future`, data: { tenantId: scheduleTenant, campaignId: "original", campaignName: "Renovação anual", status: "scheduled", scheduledAt: future } },
+    { id: `z_${scheduleTenant}_due`, data: { tenantId: scheduleTenant, campaignId: "first", status: "scheduled", scheduledAt: due } },
+    { id: `z_${scheduleTenant}_cancelled`, data: { tenantId: scheduleTenant, campaignId: "cancelled", status: "cancelled", scheduledAt: future } },
+    { id: `z_${scheduleTenant}_foreign`, data: { tenantId: scheduleTenant + "_foreign", campaignId: "foreign", status: "scheduled", scheduledAt: due } },
+  ];
+  const seed = adminDb.batch();
+  records.forEach(({ id, data }) => seed.set(runs.doc(id), data));
+  await seed.commit();
+  try {
+    const overview = await runs.where("tenantId", "==", scheduleTenant).limit(120).get();
+    assert.ok(overview.docs.every(doc => doc.get("status") === "completed"));
+    const schedules = await listScheduledCampaignRuns(scheduleTenant);
+    assert.deepEqual(schedules.map(item => [item.campaignId, item.scheduledAt, item.due]),
+      [["first", due.toISOString(), true], ["original", future.toISOString(), false]]);
+    assert.equal(schedules[1].campaignName, "Renovação anual");
+  } finally {
+    const cleanup = adminDb.batch();
+    records.forEach(({ id }) => cleanup.delete(runs.doc(id)));
+    await cleanup.commit();
+  }
 });
 
 test("replay retains accepted audience, timing and content even after campaign edits", async () => {

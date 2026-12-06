@@ -1,5 +1,5 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { confirmedCampaignFailureNumber, type CampaignRecipientException, type CampaignRunResults } from "@/lib/campaign-run-results";
+import { confirmedCampaignFailureNumber, isCampaignRecordId, type CampaignRecipientException, type CampaignRunResults, type ScheduledCampaignRun } from "@/lib/campaign-run-results";
 import { isFutureCampaignRun, readCampaignRunPlan } from "./campaign-run-admission";
 import { campaignDeliveryId } from "./campaign-recipient-contract";
 import { readTimestampMs } from "./whatsapp-compliance";
@@ -10,6 +10,28 @@ function documentId(value: unknown): value is string {
 
 function displayName(value: unknown) {
   return typeof value === "string" ? value.trim().slice(0, 160) : "";
+}
+
+export async function listScheduledCampaignRuns(tenantId: string): Promise<ScheduledCampaignRun[]> {
+  const snapshot = await adminDb.collection("outbound_campaign_runs")
+    .where("tenantId", "==", tenantId)
+    .where("status", "==", "scheduled")
+    .select("campaignId", "campaignName", "scheduledAt")
+    .get();
+  const now = Date.now();
+  const items: ScheduledCampaignRun[] = snapshot.docs.flatMap(doc => {
+    const { campaignId, campaignName, scheduledAt } = doc.data();
+    if (!isCampaignRecordId(campaignId) || !isCampaignRecordId(doc.id)) return [];
+    const time = readTimestampMs(scheduledAt);
+    const date = time === null ? null : new Date(time);
+    return [{
+      runId: doc.id, campaignId,
+      campaignName: displayName(campaignName) || "Campanha sem nome",
+      scheduledAt: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
+      due: time !== null && time <= now,
+    }];
+  });
+  return items.sort((left, right) => (left.scheduledAt ?? "~").localeCompare(right.scheduledAt ?? "~") || left.runId.localeCompare(right.runId));
 }
 
 type Outcome = Pick<CampaignRunResults["recipients"][number], "status" | "reason">;
@@ -102,7 +124,8 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
       }
     : null;
   return {
-    tenantId, runId, campaignId, preflightExcluded: plan?.summary.skipped ?? null, audienceKnown: Boolean(plan),
+    tenantId, runId, campaignId, campaignName: displayName(run.campaignName) || displayName(plan?.campaign.name),
+    preflightExcluded: plan?.summary.skipped ?? null, audienceKnown: Boolean(plan),
     cancelled, cancelScheduledAt: plan && isFutureCampaignRun(run, plan) ? plan.scheduledAt : null, recovery, recipients,
   };
 }

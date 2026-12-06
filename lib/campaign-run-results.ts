@@ -13,11 +13,15 @@ export type CampaignRecipientException = {
 
 export type CampaignRecoverySource = { sourceCampaignId: string; sourceRunId: string };
 
+export function isCampaignRecordId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 180 &&
+    value.trim() === value && !value.includes("/");
+}
+
 export function readCampaignRecoverySource(value: unknown): CampaignRecoverySource | null {
   if (!value || typeof value !== "object") return null;
   const { sourceCampaignId, sourceRunId } = value as Record<string, unknown>;
-  if (typeof sourceCampaignId !== "string" || typeof sourceRunId !== "string" ||
-    ![sourceCampaignId, sourceRunId].every(id => id.length > 0 && id.length <= 180 && id.trim() === id && !id.includes("/"))) return null;
+  if (!isCampaignRecordId(sourceCampaignId) || !isCampaignRecordId(sourceRunId)) return null;
   return { sourceCampaignId, sourceRunId };
 }
 
@@ -34,6 +38,7 @@ export type CampaignRunResults = {
   tenantId: string;
   runId: string;
   campaignId: string;
+  campaignName: string;
   preflightExcluded: number | null;
   audienceKnown: boolean;
   cancelled: boolean;
@@ -46,3 +51,20 @@ export type CampaignRunResults = {
     reason: CampaignRecipientReason | null;
   }>;
 };
+
+export type ScheduledCampaignRun = {
+  runId: string;
+  campaignId: string;
+  campaignName: string;
+  scheduledAt: string | null;
+  due: boolean;
+};
+
+export function scheduledCampaignsHref(tenantId: string, run?: Pick<ScheduledCampaignRun, "campaignId" | "runId">) {
+  const params = new URLSearchParams({ tenantId });
+  if (run) {
+    params.set("campanha", run.campaignId);
+    params.set("envio", run.runId);
+  }
+  return `/cliente/painel/disparos/agendados?${params}`;
+}

@@ -41,7 +41,7 @@ import {
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import { CampaignRunResultsDrawer } from "./campaign-run-results-drawer";
-import type { CampaignRecoverySource } from "@/lib/campaign-run-results";
+import { scheduledCampaignsHref, type CampaignRecoverySource } from "@/lib/campaign-run-results";
 
 type CampaignStatus = "draft" | "active" | "paused";
 type DeliveryMode = "text" | "template";
@@ -1378,6 +1378,7 @@ export default function BulkMessagingPage() {
           totals={totals}
           readyChannels={readyChannels.length}
           connectHref={readyChannels.length ? undefined : channelsHref}
+          schedulesHref={showRun && tenant ? scheduledCampaignsHref(tenant.tenantId) : undefined}
           canManage={canManage}
           onOpenRun={showRun}
           onCreate={createNew}
@@ -1712,6 +1713,7 @@ function CampaignOverview({
   totals,
   readyChannels,
   connectHref,
+  schedulesHref,
   canManage,
   onCreate,
   onStart,
@@ -1723,6 +1725,7 @@ function CampaignOverview({
   totals: { sent: number; failed: number; active: number };
   readyChannels: number;
   connectHref?: string;
+  schedulesHref?: string;
   canManage: boolean;
   onCreate: () => void;
   onStart: (starter: CampaignStarter) => void;
@@ -1734,11 +1737,14 @@ function CampaignOverview({
 
   return (
     <>
-      <MobileCampaignOverview campaigns={campaigns} runs={runs} totals={totals} readyChannels={readyChannels} connectHref={connectHref} canManage={canManage} onCreate={onCreate} onOpen={onOpen} onOpenRun={onOpenRun} />
+      <MobileCampaignOverview campaigns={campaigns} runs={runs} totals={totals} readyChannels={readyChannels} connectHref={connectHref} schedulesHref={schedulesHref} canManage={canManage} onCreate={onCreate} onOpen={onOpen} onOpenRun={onOpenRun} />
       <div className="hidden space-y-6 pb-24 lg:block lg:pb-8">
       <SectionHeader
         title="Disparos de WhatsApp"
-        action={canManage ? <ClientActionButton tone="primary" onClick={onCreate}><Plus className="h-4 w-4" /> Nova campanha</ClientActionButton> : null}
+        action={canManage ? <div className="flex flex-wrap gap-2">
+          {schedulesHref ? <CampaignSchedulesLink href={schedulesHref} /> : null}
+          <ClientActionButton tone="primary" onClick={onCreate}><Plus className="h-4 w-4" /> Nova campanha</ClientActionButton>
+        </div> : null}
       />
 
       <dl className="grid grid-cols-4 divide-x divide-[var(--cliente-border)] rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] py-3">
@@ -1791,12 +1797,21 @@ function CampaignOverview({
   );
 }
 
-function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, connectHref, canManage, onCreate, onOpen, onOpenRun }: {
+function CampaignSchedulesLink({ href }: { href: string }) {
+  return (
+    <Link href={href} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-[13px] font-medium hover:bg-[var(--cliente-surface-hover)] lg:min-h-9">
+      <Clock3 size={16} aria-hidden="true" /> Agendamentos
+    </Link>
+  );
+}
+
+function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, connectHref, schedulesHref, canManage, onCreate, onOpen, onOpenRun }: {
   campaigns: Campaign[];
   runs: Run[];
   totals: { sent: number; failed: number; active: number };
   readyChannels: number;
   connectHref?: string;
+  schedulesHref?: string;
   canManage: boolean;
   onCreate: () => void;
   onOpen: (campaignId: string) => void;
@@ -1809,6 +1824,7 @@ function MobileCampaignOverview({ campaigns, runs, totals, readyChannels, connec
           <h1 className="text-2xl font-bold tracking-tight text-[var(--cliente-card-text)]">Disparos</h1>
           {canManage && <ClientActionButton tone="primary" onClick={onCreate}><Plus aria-hidden="true" className="h-4 w-4" /> Nova</ClientActionButton>}
         </div>
+        {schedulesHref ? <div className="mt-3"><CampaignSchedulesLink href={schedulesHref} /></div> : null}
         <dl className="mt-4 grid grid-cols-3 gap-2">
           <div className="rounded-xl bg-[var(--cliente-primary-soft)] p-3"><dt className="text-xs">Enviados</dt><dd className="text-xl font-bold">{totals.sent}</dd></div>
           <div className="rounded-xl bg-[var(--cliente-success-soft)] p-3"><dt className="text-xs">Ativas</dt><dd className="text-xl font-bold">{totals.active}</dd></div>

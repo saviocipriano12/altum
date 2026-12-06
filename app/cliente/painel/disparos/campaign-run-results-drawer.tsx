@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -32,7 +33,7 @@ function searchable(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").trim().toLocaleLowerCase("pt-BR");
 }
 
-export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaignName, date, onClose, onOpenRecovery, onCancelled }: {
+export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaignName, date, onClose, onOpenRecovery, onCancelled, recoveryHref }: {
   tenantId: string;
   campaignId: string;
   runId: string;
@@ -41,6 +42,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
   onClose: () => void;
   onOpenRecovery?: (draft: Record<string, unknown>) => void;
   onCancelled: () => void;
+  recoveryHref?: string;
 }) {
   const labelId = useId();
   const [request, setRequest] = useState(0);
@@ -183,7 +185,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     && (!query || searchable(item.name).includes(query))) || [];
 
   return (
-    <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={campaignName} showAvatar={false}>
+    <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={result?.campaignName || campaignName} showAvatar={false}>
       <div className="flex flex-wrap items-center justify-end gap-3">
         {date ? <p className="mr-auto text-sm text-[var(--cliente-card-text-soft)]">Disparo de {date}</p> : null}
         <ClientActionButton tone="secondary" onClick={refresh} disabled={loading || Boolean(mutation)}>
@@ -232,7 +234,9 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
               </p>
               {onOpenRecovery ? <ClientActionButton tone="secondary" onClick={() => void prepareRecovery()} disabled={Boolean(mutation) || loading}>
                 {mutation === "recovery" ? "Preparando rascunho…" : "Preparar recuperação"}
-              </ClientActionButton> : <p className="text-sm text-[var(--cliente-card-text-soft)]">Salve a edição atual para abrir outro rascunho.</p>}
+              </ClientActionButton> : recoveryHref ? (
+                <Link href={recoveryHref} className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--cliente-primary)]">Abrir Disparos</Link>
+              ) : <p className="text-sm text-[var(--cliente-card-text-soft)]">Salve a edição atual para abrir outro rascunho.</p>}
             </div>
           ) : null}
           {result.recipients.length ? (
