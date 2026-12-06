@@ -26,6 +26,7 @@ type TenantSession = {
   userId: string;
   tenantId: string;
   tenantName?: string;
+  companyTimeZone?: string;
   tenantRole?: string;
   capabilities?: string[];
   entitlements?: TenantEntitlementsSnapshot;
@@ -50,6 +51,7 @@ type MeResponse = {
     email?: string;
     tenantId?: string;
     tenantName?: string;
+    companyTimeZone?: string;
     tenantRole?: string;
     clientId?: string;
     clientName?: string;
@@ -256,6 +258,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
           userId: user.uid,
           tenantId: portalUser.tenantId,
           tenantName: portalUser.tenantName,
+          companyTimeZone: portalUser.companyTimeZone,
           tenantRole: portalUser.tenantRole,
           capabilities: portalUser.capabilities || [],
           entitlements: portalUser.entitlements,

@@ -13,6 +13,7 @@ import {
 } from "@/lib/server/tenant";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
 import type { TenantEntitlementsSnapshot } from "@/lib/tenant-entitlements";
+import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
 
 export type PortalUserStatus = "active" | "blocked";
 export type PortalTenantRole =
@@ -45,6 +46,7 @@ export type PortalRequestUser = {
   name: string;
   tenantId: string;
   tenantName: string;
+  companyTimeZone: string;
   tenantRole: PortalTenantRole;
   clientId: string;
   clientName: string;
@@ -165,6 +167,7 @@ async function buildPortalUserFromMembershipUnchecked(
     name: personalName || decoded.name || "Cliente",
     tenantId: membership.tenantId,
     tenantName,
+    companyTimeZone: resolveCompanyTimeZone(settings?.timezone),
     tenantRole: normalizePortalRole(membership.role),
     clientId: membership.tenantId,
     clientName: tenantName,
@@ -328,7 +331,10 @@ export async function requirePortalRequestUser(
     error.tenantId = tenantId;
     throw error;
   }
-  const entitlements = await getTenantEntitlements(tenantId);
+  const [entitlements, settings] = await Promise.all([
+    getTenantEntitlements(tenantId),
+    getTenantSettings(tenantId),
+  ]);
 
   return {
     uid: decoded.uid,
@@ -336,6 +342,7 @@ export async function requirePortalRequestUser(
     name: personalName || portalData.name || decoded.name || "Cliente",
     tenantId,
     tenantName: portalData.tenantName || portalData.clientName || "Cliente",
+    companyTimeZone: resolveCompanyTimeZone(settings?.timezone),
     tenantRole: normalizePortalRole(portalData.role),
     clientId: String(portalData.clientId || tenantId),
     clientName: portalData.clientName || portalData.tenantName || "Cliente",

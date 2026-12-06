@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarClock, Loader2 } from "lucide-react";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { commercialActivityStatus } from "@/lib/crm-activity";
 import { nextFollowUpTime, postponedFollowUpDate } from "@/lib/follow-up-time";
-import { formatLocalCalendarTime, parseLocalDateTime } from "@/lib/local-calendar-time";
+import { differentCompanyTimeZone, formatLocalCalendarTime, parseLocalDateTime } from "@/lib/local-calendar-time";
 import { FollowUpUpdateError, hasFollowUpVersion, readCurrentFollowUp, updateFollowUp, type EditableFollowUp } from "@/lib/follow-up-update";
 import { CrmButton, CrmInput } from "./crm-workspace";
 import { CustomerProfileDrawer } from "./customer-profile-drawer";
@@ -15,6 +16,8 @@ export function FollowUpRescheduleDrawer({ tenantId, task, onClose, onSaved }: {
   onClose: (refresh?: boolean) => void;
   onSaved: (dueAt: Date) => void;
 }) {
+  const { tenant } = useClienteTenant();
+  const companyTimeZone = differentCompanyTimeZone(tenant?.companyTimeZone);
   const [baseline, setBaseline] = useState(task);
   const [scheduledTime, setScheduledTime] = useState(() => nextFollowUpTime(task.dueAt, "workday"));
   const [busy, setBusy] = useState<"saving" | "checking" | null>(null);
@@ -142,7 +145,11 @@ export function FollowUpRescheduleDrawer({ tenantId, task, onClose, onSaved }: {
             {scheduledTime && !preview ? "Escolha um horário válido no fuso do aparelho." : "O horário usa o fuso do seu aparelho."}
           </p>
           {preview && <div role="status" className="flex items-center gap-2 rounded-xl bg-[var(--cliente-surface-muted)] p-3 text-sm text-[var(--cliente-card-text)]">
-            <CalendarClock className="h-4 w-4 shrink-0" aria-hidden /> Novo prazo · {formatLocalCalendarTime(preview)}
+            <CalendarClock className="h-4 w-4 shrink-0" aria-hidden />
+            <div>
+              <p>Novo prazo · {formatLocalCalendarTime(preview)}</p>
+              {companyTimeZone ? <p>No fuso da empresa · {formatLocalCalendarTime(preview, "Sem prazo", companyTimeZone)}</p> : null}
+            </div>
           </div>}
         </fieldset>}
         {needsReview && <div role="status" className="space-y-2 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">

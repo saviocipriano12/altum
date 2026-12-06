@@ -38,6 +38,7 @@ export async function GET(req: Request) {
         name: portalUser.name,
         tenantId: portalUser.tenantId,
         tenantName: portalUser.tenantName,
+        companyTimeZone: portalUser.companyTimeZone,
         tenantRole: portalUser.tenantRole,
         clientId: portalUser.clientId,
         clientName: portalUser.clientName,

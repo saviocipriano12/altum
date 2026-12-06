@@ -1,6 +1,7 @@
 import { agendaDateKey, parseAgendaDate } from "./agenda-calendar";
 import { commercialReportRange } from "./client-report-summary";
 import { activityDateIso } from "./crm-activity";
+import { companyDateKeyFormatter, DEFAULT_COMPANY_TIME_ZONE } from "./company-time-zone";
 
 const reportsPath = "/cliente/painel/relatorios";
 
@@ -8,9 +9,9 @@ export function dailyReportDate(value: string | null | undefined) {
   return value && parseAgendaDate(value) ? value : null;
 }
 
-export function todayForDailyReport(now: Date, timezone = "America/Sao_Paulo") {
+export function todayForDailyReport(now: Date, timezone = DEFAULT_COMPANY_TIME_ZONE) {
   try {
-    const date = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+    const date = companyDateKeyFormatter(timezone)(now);
     return dailyReportDate(date) || agendaDateKey(now);
   } catch {
     return agendaDateKey(now);

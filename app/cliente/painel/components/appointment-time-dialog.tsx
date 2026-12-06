@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarClock, Loader2 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { appointmentRevision, readCurrentAppointment, type EditableAppointment } from "@/lib/appointment-update";
-import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
+import { differentCompanyTimeZone, formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
 import { CrmButton, CrmInput } from "./crm-workspace";
 import { CustomerProfileDrawer } from "./customer-profile-drawer";
 
@@ -30,6 +31,8 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
   onDismiss: (refresh?: boolean) => void;
   onConfirm: (startAt: Date, wasDraft: boolean) => void;
 }) {
+  const { tenant } = useClienteTenant();
+  const companyTimeZone = differentCompanyTimeZone(tenant?.companyTimeZone);
   const confirmingDraft = appointment.status === "draft";
   const [baseline, setBaseline] = useState(appointment);
   const [start, setStart] = useState(() => localDateTimeInput(appointmentRange(appointment).start));
@@ -183,7 +186,14 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
           {startDate && endDate && endDate > startDate && (
             <div role="status" className="flex items-start gap-2 rounded-xl bg-[var(--cliente-surface-muted)] p-3 text-sm">
               <CalendarClock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-              <p>Início · {formatLocalCalendarTime(startDate)}<br />Fim · {formatLocalCalendarTime(endDate)}</p>
+              <div className="space-y-2">
+                <p>{companyTimeZone ? <><strong>No seu aparelho</strong><br /></> : null}
+                  Início · {formatLocalCalendarTime(startDate)}<br />Fim · {formatLocalCalendarTime(endDate)}</p>
+                {companyTimeZone ? <p><strong>No fuso da empresa</strong><br />
+                  Início · {formatLocalCalendarTime(startDate, "Sem data", companyTimeZone)}<br />
+                  Fim · {formatLocalCalendarTime(endDate, "Sem data", companyTimeZone)}
+                </p> : null}
+              </div>
             </div>
           )}
           <p className="text-xs text-[var(--cliente-card-text-muted)]">

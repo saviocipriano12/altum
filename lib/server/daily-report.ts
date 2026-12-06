@@ -7,6 +7,7 @@ import {
 import { getTenantSettings, type TenantSettings } from "@/lib/server/tenant";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { getWhatsAppMessagingProvider } from "@/lib/server/messaging/registry";
+import { companyDateKeyFormatter, resolveCompanyTimeZone } from "@/lib/company-time-zone";
 
 export type DailyReportTone = "success" | "warning" | "danger" | "info" | "neutral" | "ai";
 
@@ -96,38 +97,9 @@ function toDate(value: unknown) {
   return null;
 }
 
-function inWindow(value: unknown, start: Date, end: Date) {
-  const date = toDate(value);
-  if (!date) return false;
-  const time = date.getTime();
-  return time >= start.getTime() && time <= end.getTime();
-}
-
 function isOpenStatus(value: unknown) {
   const status = clean(value, 40).toLowerCase();
   return status !== "resolved" && status !== "archived" && status !== "done" && status !== "cancelled" && status !== "canceled";
-}
-
-function dateKeyFor(date: Date, timezone: string) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
-}
-
-function tenantDayWindow(dateKey: string, timezone: string) {
-  if (timezone === "America/Sao_Paulo") {
-    return {
-      start: new Date(`${dateKey}T00:00:00-03:00`),
-      end: new Date(`${dateKey}T23:59:59.999-03:00`),
-    };
-  }
-
-  const localStart = new Date(`${dateKey}T00:00:00.000Z`);
-  const localEnd = new Date(`${dateKey}T23:59:59.999Z`);
-  return { start: localStart, end: localEnd };
 }
 
 function formatMoney(value: number) {
@@ -220,7 +192,7 @@ export function shouldRunDailyReportNow(input: {
   const dailySettings = resolveDailyReportSettings(settings);
   if (!dailySettings.enabled) return false;
 
-  const timezone = clean(settings?.timezone, 80) || "America/Sao_Paulo";
+  const timezone = resolveCompanyTimeZone(settings?.timezone);
   const targetMinutes = parseHourMinute(dailySettings.sendHour) ?? parseHourMinute("18:30");
   if (targetMinutes === null) return false;
 
@@ -261,9 +233,16 @@ export async function generateDailyReport(input: {
   if (!tenantId) throw new Error("tenantId obrigatorio.");
 
   const settings = await getTenantSettings(tenantId);
-  const timezone = clean(settings?.timezone, 80) || "America/Sao_Paulo";
-  const dateKey = clean(input.dateKey, 10) || dateKeyFor(new Date(), timezone);
-  const { start, end } = tenantDayWindow(dateKey, timezone);
+  const timezone = resolveCompanyTimeZone(settings?.timezone);
+  const companyDateKey = companyDateKeyFormatter(timezone);
+  const dateKey = clean(input.dateKey, 10) || companyDateKey(new Date());
+  const tomorrow = new Date(`${dateKey}T00:00:00Z`);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const tomorrowKey = Number.isFinite(tomorrow.getTime()) ? tomorrow.toISOString().slice(0, 10) : "";
+  const isOnDay = (value: unknown, day = dateKey) => {
+    const date = toDate(value);
+    return date !== null && Number.isFinite(date.getTime()) && companyDateKey(date) === day;
+  };
   const dailySettings = resolveDailyReportSettings(settings);
 
   const [chats, messages, leads, tasks, appointments, budgets, finance, aiLogs, jobs, submissions] = await Promise.all([
@@ -279,11 +258,11 @@ export async function generateDailyReport(input: {
     readRows("capture_submissions", tenantId, 500),
   ]);
 
-  const messagesToday = messages.filter((item) => inWindow(item.createdAt, start, end));
+  const messagesToday = messages.filter((item) => isOnDay(item.createdAt));
   const agentMessages = messagesToday.filter((item) => clean(item.sender, 40) === "agent").length;
   const clientMessages = messagesToday.filter((item) => clean(item.sender, 40) === "client").length;
   const botMessages = messagesToday.filter((item) => ["bot", "ai"].includes(clean(item.sender, 40))).length;
-  const chatsTouched = chats.filter((item) => inWindow(item.updatedAt || item.lastMessageTime, start, end));
+  const chatsTouched = chats.filter((item) => isOnDay(item.updatedAt || item.lastMessageTime));
   const openChats = chats.filter((item) => isOpenStatus(item.status));
   const waitingChats = openChats.filter((item) => {
     const clientAt = toDate(item.lastClientMessageAt);
@@ -296,7 +275,7 @@ export async function generateDailyReport(input: {
   });
   const unassigned = openChats.filter((item) => !clean(item.assignedTo || item.ownerId, 120));
 
-  const newLeads = leads.filter((item) => inWindow(item.createdAt, start, end));
+  const newLeads = leads.filter((item) => isOnDay(item.createdAt));
   const activeLeads = leads.filter((item) => {
     const stage = normalizePipelineStageId(clean(item.pipelineStage || item.stage, 80) || "captado");
     return stage !== "ganho" && stage !== "perdido";
@@ -311,40 +290,39 @@ export async function generateDailyReport(input: {
     return timeline.filter((event) => event && typeof event === "object") as Row[];
   }).filter((event) => {
     const text = `${clean(event.title, 120)} ${clean(event.type, 80)} ${clean(event.detail, 180)}`.toLowerCase();
-    return inWindow(event.createdAt, start, end) && /(etapa|stage|pipeline|kanban|mov)/.test(text);
+    return isOnDay(event.createdAt) && /(etapa|stage|pipeline|kanban|mov)/.test(text);
   });
 
-  const tasksToday = tasks.filter((item) => inWindow(item.createdAt || item.updatedAt, start, end));
-  const doneTasksToday = tasks.filter((item) => clean(item.status, 40) === "done" && inWindow(item.updatedAt || item.completedAt, start, end));
+  const tasksToday = tasks.filter((item) => isOnDay(item.createdAt || item.updatedAt));
+  const doneTasksToday = tasks.filter((item) => clean(item.status, 40) === "done" && isOnDay(item.updatedAt || item.completedAt));
   const overdueTasks = tasks.filter((item) => {
     if (clean(item.status, 40) === "done") return false;
     const dueAt = toDate(item.dueAt);
     return Boolean(dueAt && dueAt.getTime() < Date.now());
   });
-  const tomorrowStart = new Date(end.getTime() + 1);
-  const tomorrowEnd = new Date(tomorrowStart.getTime() + 24 * 60 * 60 * 1000 - 1);
-  const tomorrowTasks = tasks.filter((item) => clean(item.status, 40) !== "done" && inWindow(item.dueAt, tomorrowStart, tomorrowEnd));
-  const appointmentsToday = appointments.filter((item) => inWindow(item.startAt || item.createdAt, start, end));
+  const tomorrowTasks = tasks.filter((item) => clean(item.status, 40) !== "done" && isOnDay(item.dueAt, tomorrowKey));
+  const tomorrowAppointments = appointments.filter((item) =>
+    ["scheduled", "confirmed"].includes(clean(item.status, 40) || "scheduled") && isOnDay(item.startAt, tomorrowKey));
 
-  const budgetsToday = budgets.filter((item) => inWindow(item.createdAt || item.updatedAt, start, end));
+  const budgetsToday = budgets.filter((item) => isOnDay(item.createdAt || item.updatedAt));
   const openBudgets = budgets.filter((item) => {
     const status = clean(item.status, 40).toLowerCase();
     return status !== "aprovado" && status !== "approved" && status !== "recusado" && status !== "rejected" && status !== "cancelado";
   });
   const openBudgetValue = openBudgets.reduce((sum, item) => sum + toNumber(item.valorTotal || item.total || item.value), 0);
   const paidRevenueToday = finance
-    .filter((item) => ["paid", "pago", "recebido"].includes(clean(item.status, 40).toLowerCase()) && inWindow(item.updatedAt || item.paidAt, start, end))
+    .filter((item) => ["paid", "pago", "recebido"].includes(clean(item.status, 40).toLowerCase()) && isOnDay(item.updatedAt || item.paidAt))
     .reduce((sum, item) => sum + toNumber(item.valor || item.value), 0);
   const pendingRevenue = finance
     .filter((item) => ["pending", "pendente", "aberto"].includes(clean(item.status, 40).toLowerCase()))
     .reduce((sum, item) => sum + toNumber(item.valor || item.value), 0);
 
-  const aiLogsToday = aiLogs.filter((item) => inWindow(item.createdAt || item.updatedAt, start, end));
+  const aiLogsToday = aiLogs.filter((item) => isOnDay(item.createdAt || item.updatedAt));
   const aiResponses = aiLogsToday.filter((item) => clean(item.decision, 40) === "respond").length;
   const aiHandoffs = aiLogsToday.filter((item) => clean(item.decision, 40) === "handoff").length;
-  const aiJobsToday = jobs.filter((item) => String(item.type || "").includes("ai") && inWindow(item.updatedAt || item.createdAt, start, end));
+  const aiJobsToday = jobs.filter((item) => String(item.type || "").includes("ai") && isOnDay(item.updatedAt || item.createdAt));
   const failedAiJobs = aiJobsToday.filter((item) => ["failed", "dead_letter"].includes(clean(item.status, 40))).length;
-  const submissionsToday = submissions.filter((item) => inWindow(item.createdAt || item.submittedAt, start, end));
+  const submissionsToday = submissions.filter((item) => isOnDay(item.createdAt || item.submittedAt));
 
   const metrics: DailyReportMetric[] = [
     { id: "conversations", label: "Conversas movimentadas", value: chatsTouched.length, detail: `${agentMessages} respostas do time`, tone: "success" },
@@ -428,10 +406,10 @@ export async function generateDailyReport(input: {
     },
     {
       id: "tomorrow_tasks",
-      title: "Organizar agenda de amanha",
-      description: `${tomorrowTasks.length} tarefa(s) e ${appointmentsToday.length} compromisso(s) mapeados a partir da rotina.`,
+      title: "Organizar agenda de amanhã",
+      description: `${tomorrowTasks.length} ${tomorrowTasks.length === 1 ? "tarefa" : "tarefas"} e ${tomorrowAppointments.length} ${tomorrowAppointments.length === 1 ? "compromisso" : "compromissos"} previstos para amanhã.`,
       href: "/cliente/painel/agenda",
-      tone: tomorrowTasks.length ? "warning" : "info",
+      tone: tomorrowTasks.length || tomorrowAppointments.length ? "warning" : "info",
     },
   ];
 
@@ -514,8 +492,8 @@ export async function sendDailyReportWhatsApp(input: {
 }) {
   const tenantId = clean(input.tenantId, 160);
   const settings = await getTenantSettings(tenantId);
-  const timezone = clean(settings?.timezone, 80) || "America/Sao_Paulo";
-  const dateKey = clean(input.dateKey, 10) || dateKeyFor(new Date(), timezone);
+  const timezone = resolveCompanyTimeZone(settings?.timezone);
+  const dateKey = clean(input.dateKey, 10) || companyDateKeyFormatter(timezone)(new Date());
   const existing = await getDailyReport(tenantId, dateKey);
   if (existing?.sendStatus === "sent" && !input.forceSend) {
     return { ok: true, skipped: true, reason: "already_sent", report: existing };

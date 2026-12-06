@@ -372,7 +372,7 @@ function CommercialReports() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const dailyHref = dailyReportHref(tenantId, String(range), todayForDailyReport(new Date()));
+  const dailyHref = dailyReportHref(tenantId, String(range), todayForDailyReport(new Date(), tenant?.companyTimeZone));
   const reportPending = !metrics && !currentError;
   const queueHref = tenantId ? `/cliente/painel/inbox?tenantId=${encodeURIComponent(tenantId)}` : "/cliente/painel/inbox";
   const canOpenCampaigns = hasModule("marketing") && hasCapability("view_team_records");

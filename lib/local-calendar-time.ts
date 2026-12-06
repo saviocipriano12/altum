@@ -19,11 +19,15 @@ export function parseLocalDateTime(input: string) {
   return date;
 }
 
-export function formatLocalCalendarTime(value: unknown, fallback = "Sem prazo") {
+export function differentCompanyTimeZone(companyTimeZone?: string) {
+  return companyTimeZone === Intl.DateTimeFormat().resolvedOptions().timeZone ? undefined : companyTimeZone;
+}
+
+export function formatLocalCalendarTime(value: unknown, fallback = "Sem prazo", timeZone?: string) {
   const iso = activityDateIso(value);
   if (!iso) return fallback;
   return new Intl.DateTimeFormat("pt-BR", {
     weekday: "short", day: "2-digit", month: "2-digit", year: "numeric",
-    hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+    hour: "2-digit", minute: "2-digit", timeZone, timeZoneName: "short",
   }).format(new Date(iso));
 }

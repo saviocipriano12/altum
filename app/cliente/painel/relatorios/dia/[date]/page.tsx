@@ -255,7 +255,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
     };
   }, [dateKey, run, tenantId]);
 
-  const today = todayForDailyReport(new Date(), report?.timezone);
+  const today = todayForDailyReport(new Date(), tenant?.companyTimeZone ?? report?.timezone);
   const selectedDate = parseAgendaDate(dateKey);
   const lastSent = dailyReportTimestamp(report?.sentAt);
   const wasSent = Boolean(lastSent || report?.sendStatus === "sent");
