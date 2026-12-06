@@ -150,21 +150,22 @@ function normalizeCustomerId(value: unknown) {
   return clean(value, 120).replace(/[^\d]/g, "");
 }
 
-async function verifyMetaAccessToken(accessToken: string, graphVersion: string) {
+export async function verifyMetaAccessToken(accessToken: string, graphVersion: string) {
   const response = await fetch(`https://graph.facebook.com/${graphVersion}/me?fields=id`, {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: "no-store",
     signal: AbortSignal.timeout(10_000),
   });
-  const payload = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+  const payload = (await response.json().catch(() => ({}))) as { id?: string; error?: { message?: string; code?: number } };
   if (!response.ok) {
     return {
       ok: false,
-      reason: clean(payload.error?.message, 300) || "Falha ao validar token da Meta.",
+      reason: clean(payload?.error?.message, 300) || "Falha ao validar token da Meta.",
+      authorizationRequired: response.status === 401 || payload?.error?.code === 190 || payload?.error?.code === 102,
     };
   }
-  return { ok: true, reason: "" };
+  return { ok: true, reason: "", identity: clean(payload?.id, 180) };
 }
 
 async function verifyGoogleRefreshToken(refreshToken: string) {
@@ -207,13 +208,17 @@ function resolveMetaWebhookFields(channelType: "instagram" | "messenger") {
   return "messages,messaging_postbacks,messaging_optins,messaging_referrals,messaging_handovers,message_reads,message_deliveries,feed";
 }
 
-async function subscribeMetaPageWebhook(input: {
+export async function subscribeMetaPageWebhook(input: {
   channelType: "instagram" | "messenger";
   pageId: string;
   pageToken: string;
   graphVersion: string;
+  preserveFields?: string[];
 }) {
-  const fields = resolveMetaWebhookFields(input.channelType);
+  const configured = resolveMetaWebhookFields(input.channelType);
+  const fields = input.preserveFields
+    ? Array.from(new Set([...configured.split(",").map(field => field.trim()).filter(Boolean), ...input.preserveFields])).join(",")
+    : configured;
   const response = await fetch(
     `https://graph.facebook.com/${input.graphVersion}/${encodeURIComponent(input.pageId)}/subscribed_apps`,
     {
@@ -227,11 +232,11 @@ async function subscribeMetaPageWebhook(input: {
       signal: AbortSignal.timeout(10_000),
     }
   );
-  const payload = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
-  if (!response.ok) {
+  const payload = (await response.json().catch(() => ({}))) as { success?: boolean | string; error?: { message?: string } };
+  if (!response.ok || (payload?.success !== true && payload?.success !== "true")) {
     return {
       ok: false,
-      reason: clean(payload.error?.message, 300) || "Falha ao assinar webhook da pagina.",
+      reason: clean(payload?.error?.message, 300) || "Falha ao assinar webhook da pagina.",
     };
   }
   return { ok: true, reason: "" };

@@ -15,7 +15,7 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
-import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -37,6 +37,23 @@ type Turn = {
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
+type SupportChannelOption = { id: string; label: string };
+type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
+
+const channelNames = { whatsapp: "WhatsApp", instagram: "Instagram", messenger: "Messenger" } as const;
+const connectionGuidance: Record<SupportConnectionState, string> = {
+  credential_ok: "A Meta reconheceu a credencial desta conta. Para confirmar que as mensagens chegam à Cyprian, faça um teste no canal.",
+  paused: "A conexão está pausada. Abra a tela do canal para conferir antes de retomar.",
+  reconnect: "A conta precisa ser conectada novamente. Abra a tela do canal para confirmar a conta e autorizar o acesso.",
+  use_channel_settings: "Abra a tela do canal para verificar o pareamento. Se o WhatsApp pedir um QR Code, use o telefone vinculado para escanear.",
+  unavailable: "Não consegui confirmar a conexão agora. Tente verificar novamente ou fale com uma pessoa.",
+  receiving: "A Meta confirmou que esta conta está inscrita para encaminhar mensagens à Cyprian.",
+  webhook_missing: "O acesso à conta está válido, mas o vínculo que encaminha mensagens à Cyprian está ausente.",
+  status_outdated: "A Meta confirmou o vínculo da conta. A Cyprian ainda precisa atualizar a situação do canal.",
+  repaired: "O recebimento desta conta foi confirmado na Meta e atualizado na Cyprian. Você pode conferir a chegada das mensagens em Conversas.",
+  repair_unconfirmed: "Ainda não consegui confirmar o reparo. Teste a conexão novamente para conferir o estado atual.",
+  changed: "A conexão mudou durante a consulta. Teste novamente para conferir a situação atual.",
+};
 
 async function checkBrowserAlerts(tenantId: string, signal: AbortSignal): Promise<BrowserAlertResult> {
   if (!("Notification" in window) || !("PushManager" in window) || !("serviceWorker" in navigator)) {
@@ -108,6 +125,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const [question, setQuestion] = useState("");
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  const [channelCheck, setChannelCheck] = useState<SupportChannelCheck | null>(null);
   const request = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
 
@@ -126,9 +144,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   }, [restored, storageKey, turns]);
 
   function append(role: Turn["role"], text: string, reply?: SupportReply, browserAlertAction?: Turn["browserAlertAction"]) {
+    const id = crypto.randomUUID();
     setTurns((current) => [...current, {
-      id: crypto.randomUUID(), role, text, destination: reply?.destination, topic: reply?.topic, browserAlertAction,
+      id, role, text, destination: reply?.destination, topic: reply?.topic, browserAlertAction,
     }].slice(-16));
+    return id;
   }
 
   async function recheckBrowserAlerts(turn: Turn) {
@@ -162,18 +182,70 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   async function checkChannels(personal: boolean, target: SupportChannel | undefined, signal: AbortSignal) {
     const { response, payload } = await fetchInboxJson<{ items?: InboxConnectChannel[] }>((deadline) =>
       authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/channels`, { signal: AbortSignal.any([signal, deadline]) }), 15_000);
-    if (!response.ok || !Array.isArray(payload.items)) {
-      return "Não consegui consultar a conexão agora. Abra a tela de canais para conferir ou tente novamente.";
-    }
+    if (!response.ok || !Array.isArray(payload.items)) throw new Error("Falha ao consultar canais.");
     const visible = personal
       ? payload.items.filter((channel) => channel.type === "whatsapp" && channel.channelScope === "personal" && channel.ownerUserId === userId)
       : payload.items.filter((channel) => channel.channelScope !== "personal");
-    const status = inboxChannelStatus(target ? visible.filter((channel) => channel.type === target) : visible);
-    const label = target ? { whatsapp: "WhatsApp", instagram: "Instagram", messenger: "Messenger" }[target] : "canal de atendimento";
-    if (status === "empty") return `Não encontrei um cadastro para ${label}. Abra a tela do canal para concluir a conexão.`;
-    if (status === "waiting") return "A Cyprian aguarda a conexão de um canal. Abra Canais para retomar a confirmação ou o pareamento.";
-    if (status === "needs_attention") return "Os canais encontrados precisam de revisão. Abra Canais para identificar qual conexão requer atenção.";
-    return `A Cyprian registra uma conexão ativa em ${label}. Se as mensagens continuam sem chegar, confira o número ou a conta vinculada na tela do canal.`;
+    const matching = visible.filter((channel) => channel.type && Object.hasOwn(channelNames, channel.type) && (!target || channel.type === target));
+    const options = matching.map(channel => ({
+      id: channel.id,
+      label: channel.displayName?.trim().slice(0, 120) || channelNames[channel.type as SupportChannel],
+    }));
+    const status = inboxChannelStatus(matching);
+    const label = target ? channelNames[target] : "canal de atendimento";
+    if (status === "empty") return { options, text: `Não encontrei um cadastro para ${label}. Abra a tela do canal para concluir a conexão.` };
+    if (status === "waiting") return { options, text: "A Cyprian aguarda a conexão de um canal. Você pode testar o canal por aqui ou retomar o pareamento nas configurações." };
+    if (status === "needs_attention") return { options, text: "Os canais encontrados precisam de revisão. Teste a conta com problema por aqui." };
+    return { options, text: `A Cyprian registra uma conexão ativa em ${label}. Teste a conta por aqui para conferir o estado atual.` };
+  }
+
+  async function checkChannelProvider(turn: Turn, action: "check" | "repair") {
+    const selection = channelCheck;
+    if (!selection || selection.turnId !== turn.id || request.current || auth.currentUser?.uid !== userId ||
+      (action === "repair" && !selection.canRepair)) return;
+    const selected = selection.options.find(option => option.id === selection.selectedId);
+    if (!selected) return;
+    const label = redactSupportText(selected.label);
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
+    setError("");
+    setPending(action === "repair" ? "Revisando o recebimento deste canal…" : "Testando a conexão escolhida…");
+    try {
+      const { response, payload } = await fetchInboxJson<SupportConnectionResult & { tenantId?: string; channelId?: string }>(deadline =>
+        authedFetch(`/api/client-portal/support/channel?tenantId=${encodeURIComponent(tenantId)}`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channelId: selection.selectedId, action }), signal: AbortSignal.any([signal, deadline]),
+        }), 40_000);
+      if (signal.aborted || auth.currentUser?.uid !== userId) return;
+      if (!response.ok) {
+        if ([401, 403, 404].includes(response.status)) {
+          append("assistant", "Esta conexão deixou de estar disponível para seu perfil.", { topic: "channels", text: "", destination: turn.destination });
+          setChannelCheck(null);
+          return;
+        }
+        if (response.status === 429) {
+          setError("Aguarde alguns instantes antes de testar esta conta novamente.");
+          return;
+        }
+        throw new Error("Falha ao consultar a conexão.");
+      }
+      if (payload.tenantId !== tenantId || payload.channelId !== selection.selectedId || !Object.hasOwn(connectionGuidance, payload.state)) {
+        throw new Error("Resultado da verificação incompleto.");
+      }
+      const text = `${label} · ${connectionGuidance[payload.state]}`;
+      const turnId = append("assistant", text, { topic: "channels", text, destination: turn.destination });
+      setChannelCheck({ ...selection, turnId, canRepair: payload.canRepair === true });
+    } catch {
+      if (!signal.aborted && auth.currentUser?.uid === userId) {
+        const text = `${label} · ${action === "repair" ? connectionGuidance.repair_unconfirmed : connectionGuidance.unavailable}`;
+        const turnId = append("assistant", text, { topic: "channels", text, destination: turn.destination });
+        setChannelCheck({ ...selection, turnId, canRepair: false });
+      }
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (!signal.aborted) setPending("");
+    }
   }
 
   async function renameProfile(name: string, signal: AbortSignal) {
@@ -220,6 +292,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         setQuestion(text);
         return;
       }
+      setChannelCheck(null);
       append("user", redactSupportText(text));
       setQuestion("");
       if (!payload.action) {
@@ -234,18 +307,28 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         }
         return;
       }
+      if (payload.action.kind === "check_channels") {
+        try {
+          const result = await checkChannels(payload.action.personal, payload.action.channel, signal);
+          if (!signal.aborted && auth.currentUser?.uid === userId) {
+            const turnId = append("assistant", result.text, payload);
+            if (result.options.length) setChannelCheck({
+              turnId, options: result.options, selectedId: result.options[0].id, canRepair: false,
+            });
+          }
+        } catch {
+          if (!signal.aborted && auth.currentUser?.uid === userId) append("assistant", connectionGuidance.unavailable, payload);
+        }
+        return;
+      }
       let result: string;
       try {
-        result = payload.action.kind === "rename_profile"
-          ? await renameProfile(payload.action.name, signal)
-          : await checkChannels(payload.action.personal, payload.action.channel, signal);
+        result = await renameProfile(payload.action.name, signal);
       } catch {
-        result = payload.action.kind === "rename_profile"
-          ? "A conexão caiu antes da confirmação. Confira o nome em Minha conta."
-          : "A consulta aos canais ficou indisponível. Abra a tela de canais ou tente novamente.";
+        result = "A conexão caiu antes da confirmação. Confira o nome em Minha conta.";
       }
       if (!signal.aborted && auth.currentUser?.uid === userId && result) append("assistant", result, {
-        ...payload, destination: payload.action.kind === "rename_profile" ? "profile" : payload.destination,
+        ...payload, destination: "profile",
       });
     } catch {
       if (!signal.aborted) {
@@ -291,10 +374,35 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
           </div>}
           {turns.map((turn, index) => {
             const destination = turn.destination && Object.hasOwn(DESTINATIONS, turn.destination) ? DESTINATIONS[turn.destination] : null;
+            const currentCheck = turn.id === channelCheck?.turnId && index === turns.length - 1 ? channelCheck : null;
             return <div key={turn.id} className={`w-fit max-w-[90%] break-words rounded-xl px-3 py-2.5 text-sm ${turn.role === "user"
               ? "justify-self-end bg-[var(--cliente-primary-soft)]" : "bg-[var(--cliente-ai-soft)]"}`}>
               <span className="sr-only">{turn.role === "user" ? "Você: " : "Cyprian: "}</span>
               <p className="whitespace-pre-wrap">{turn.text}</p>
+              {currentCheck ? (
+                <div className="mt-2 grid gap-1.5">
+                  {currentCheck.options.length > 1 ? (
+                    <label className="grid gap-1.5 text-xs font-medium">
+                      Canal para testar
+                      <select value={currentCheck.selectedId} disabled={Boolean(pending)} onChange={event => {
+                        setChannelCheck({ ...currentCheck, selectedId: event.target.value, canRepair: false });
+                      }} className="min-h-11 w-full rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2 text-base sm:text-sm">
+                        {currentCheck.options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+                      </select>
+                    </label>
+                  ) : <p className="font-medium">{currentCheck.options[0]?.label}</p>}
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled={Boolean(pending)} onClick={() => void checkChannelProvider(turn, "check")}
+                      className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-left font-semibold disabled:opacity-60">
+                      Testar conexão
+                    </button>
+                    {currentCheck.canRepair ? <button type="button" disabled={Boolean(pending)} onClick={() => void checkChannelProvider(turn, "repair")}
+                      className="min-h-11 rounded-lg bg-[var(--cliente-ai)] px-3 text-left font-semibold text-white disabled:opacity-60">
+                      Tentar reparar recebimento
+                    </button> : null}
+                  </div>
+                </div>
+              ) : null}
               {(destination || turn.browserAlertAction) && <div className="mt-1 flex flex-wrap items-center gap-x-3">
                 {turn.role === "assistant" && turn.topic === "notifications" && index === turns.length - 1 && turn.browserAlertAction &&
                   <button type="button" disabled={Boolean(pending)} onClick={() => void recheckBrowserAlerts(turn)}

@@ -9,6 +9,9 @@ export const SUPPORT_TOPICS = ["profile", "access", "channels", "billing", "noti
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
 export type SupportDestination = "profile" | "access" | "channels" | "personal_channel" | "billing" | "notifications";
 export type SupportChannel = "whatsapp" | "instagram" | "messenger";
+export type SupportConnectionState = "credential_ok" | "paused" | "reconnect" | "use_channel_settings" |
+  "unavailable" | "receiving" | "webhook_missing" | "status_outdated" | "repaired" | "repair_unconfirmed" | "changed";
+export type SupportConnectionResult = { state: SupportConnectionState; canRepair: boolean };
 export type SupportReply = {
   text: string;
   topic: SupportTopic;
