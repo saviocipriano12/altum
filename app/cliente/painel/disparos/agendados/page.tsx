@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, RefreshCw, Search, X } from "lucide-react";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { authedFetch } from "@/app/lib/authed-fetch";
@@ -54,6 +54,7 @@ function ScheduledCampaignWorkspace({ tenantId, listHref }: { tenantId: string; 
     params.getAll("campanha").length === 1 && params.getAll("envio").length === 1;
   const schedulesHref = scheduledCampaignsHref(tenantId);
   const backLink = useRef<HTMLAnchorElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const restoreFocus = useRef(false);
 
   useEffect(() => {
@@ -121,14 +122,22 @@ function ScheduledCampaignWorkspace({ tenantId, listHref }: { tenantId: string; 
           {items.length ? (
             <>
               <div className="grid gap-2 px-4 py-3">
-                <label className="flex min-w-0 items-center gap-2 rounded-xl border border-[var(--cliente-border)] px-3">
-                  <Search size={16} aria-hidden="true" />
-                  <span className="sr-only">Buscar campanha agendada</span>
-                  <input type="search" value={search} placeholder="Buscar campanha" onChange={event => {
+                <div className="flex min-w-0 items-center gap-2 rounded-xl border border-[var(--cliente-border)] pl-3 pr-1 focus-within:ring-2 focus-within:ring-[var(--cliente-primary)]">
+                  <Search size={16} className="shrink-0 text-[var(--cliente-card-text-soft)]" aria-hidden="true" />
+                  <input ref={searchInput} type="search" aria-label="Buscar campanha agendada" value={search} placeholder="Buscar campanha" onChange={event => {
                     setSearch(event.target.value);
                     setVisible(PAGE_SIZE);
-                  }} className="min-h-11 w-full min-w-0 bg-transparent text-base outline-offset-2 sm:text-sm" />
-                </label>
+                  }} className="min-h-11 w-full min-w-0 appearance-none bg-transparent pr-2 text-base outline-none sm:text-sm [&::-webkit-search-cancel-button]:hidden" />
+                  {search ? (
+                    <button type="button" aria-label="Limpar busca" className="grid size-11 shrink-0 place-items-center rounded-lg text-[var(--cliente-card-text-soft)] hover:bg-[var(--cliente-surface-hover)]" onClick={() => {
+                      setSearch("");
+                      setVisible(PAGE_SIZE);
+                      searchInput.current?.focus();
+                    }}>
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
                 <p aria-live="polite" className="text-xs text-[var(--cliente-card-text-soft)]">
                   {matching.length} {matching.length === 1 ? "agendamento" : "agendamentos"}
                 </p>
