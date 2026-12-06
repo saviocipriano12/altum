@@ -7,11 +7,22 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBL
 const { adminDb, adminAuth, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
 const { queueTenantChatText } = await import("../lib/server/chat-outbound.ts");
 const { ChatOutboundPayloadError } = await import("../lib/server/chat-outbound-payload.ts");
+const { GET: history } = await import("../app/api/tenant/[tenantId]/chats/[chatId]/messages/route.ts");
 const routes = await Promise.all([import("../app/api/tenant/[tenantId]/chats/[chatId]/send/route.ts"),
   import("../app/api/tenant/[tenantId]/chats/[chatId]/send-media/route.ts"),
   import("../app/api/tenant/[tenantId]/chats/[chatId]/send-stored-media/route.ts"),
   import("../app/api/tenant/[tenantId]/chats/[chatId]/send-template/route.ts")]);
-const tenantId = `qa_request_id_${Date.now()}`, uid = `${tenantId}_owner`, chatId = `${tenantId}_chat`;
+const tenantId = `qa_request_id_${Date.now()}`, uid = `${tenantId}_owner`, chatId = `${tenantId}_chat`, colleague = `${tenantId}_colleague`;
+
+async function loginAs(userId: string) {
+  const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local-only", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: `${userId}@qa.invalid`, password: "QaRequestId2026!", returnSecureToken: true }),
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(login.status, 200);
+  return (await login.json()).idToken as string;
+}
 
 test("authenticated real route handlers reject invalid keys with 400 and no durable side effects", { timeout: 60000 }, async () => {
   try {
@@ -21,12 +32,7 @@ test("authenticated real route handlers reject invalid keys with 400 and no dura
     await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({ tenantId, userId: uid, role: "client_owner", status: "active" });
     await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, version: 1, mode: "custom", modules: { inbox: true, whatsapp: true }, limits: {} });
     await adminDb.collection("chats").doc(chatId).set({ tenantId, channel: "whatsapp", assignedTo: uid });
-    const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local-only", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: `${uid}@qa.invalid`, password: "QaRequestId2026!", returnSecureToken: true }), signal: AbortSignal.timeout(10000),
-    });
-    assert.equal(login.status, 200);
-    const token = (await login.json()).idToken;
+    const token = await loginAs(uid);
     for (const [index, route] of routes.entries()) {
       for (const key of ["short", "a".repeat(180) + "1", "a".repeat(180) + "2", "invalid/key-1234", 123, {}]) {
         const headers: Record<string, string> = { authorization: `Bearer ${token}` };
@@ -73,6 +79,22 @@ test("authenticated real route handlers reject invalid keys with 400 and no dura
     const accepted = await queueTenantChatText(input);
     assert.equal((await adminDb.collection("messages").doc(accepted.messageId).get()).data()?.text, original);
     assert.equal((await adminDb.collection("chat_outbound_jobs").doc(accepted.jobId).get()).data()?.text, original);
+
+    const historyFor = (pending: string, authToken: string) => history(new Request(
+      `http://127.0.0.1/qa?${new URLSearchParams({ pending })}`, { headers: { authorization: `Bearer ${authToken}` } },
+    ), { params: Promise.resolve({ tenantId, chatId }) });
+    const pendingReceipt = await historyFor(input.clientRequestId, token);
+    assert.equal(pendingReceipt.status, 200);
+    assert.deepEqual((await pendingReceipt.json()).receipt, {
+      requestId: input.clientRequestId, messageId: accepted.messageId, text: original, replyToId: null,
+    });
+    assert.equal((await (await historyFor("unknown-request-0001", token)).json()).receipt, undefined);
+    await adminAuth.createUser({ uid: colleague, email: `${colleague}@qa.invalid`, password: "QaRequestId2026!" });
+    await adminDb.collection("users").doc(colleague).set({ tenantId, uid: colleague, name: "Colleague QA", role: "client_owner", status: "active" });
+    await adminDb.collection("tenant_users").doc(`${tenantId}_${colleague}`).set({ tenantId, userId: colleague, role: "client_owner", status: "active" });
+    const byColleague = await historyFor(input.clientRequestId, await loginAs(colleague));
+    assert.equal(byColleague.status, 200);
+    assert.equal((await byColleague.json()).receipt, undefined);
     assert.equal((await queueTenantChatText(input)).replayed, true);
     await assert.rejects(queueTenantChatText({ ...input, text: original + "x" }), ChatOutboundPayloadError);
     assert.equal((await adminDb.collection("chats").doc(chatId).get()).data()?.outboundSequence, 1);
@@ -82,7 +104,9 @@ test("authenticated real route handlers reject invalid keys with 400 and no dura
       const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
       await Promise.all(rows.docs.map((row) => row.ref.delete()));
     }
-    await adminAuth.deleteUser(uid).catch((error: { code?: string }) => { if (error.code !== "auth/user-not-found") throw error; });
+    for (const userId of [uid, colleague]) {
+      await adminAuth.deleteUser(userId).catch((error: { code?: string }) => { if (error.code !== "auth/user-not-found") throw error; });
+    }
     await adminDb.terminate();
   }
 });

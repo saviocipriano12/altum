@@ -108,6 +108,19 @@ test("late acknowledgement preserves text edited while request was pending", () 
   assert.equal(store.acknowledge(key, "one").text, "Segunda");
 });
 
+test("a rejected first send preserves the draft while a retry reports that it reused the same key", () => {
+  const { storage } = fixture();
+  const store = new InboxDraftStore(storage);
+  store.setText(key, "Mensagem a corrigir");
+  const first = store.beginAttempt(key, "Mensagem a corrigir", null, () => "attempt-1");
+  assert.equal(first.reused, false);
+  const replay = store.beginAttempt(key, first.attempt.text, null, () => "must-not-be-used");
+  assert.equal(replay.reused, true);
+  assert.equal(replay.attempt.id, first.attempt.id);
+  assert.equal(store.acknowledge(key, first.attempt.id, false).text, "Mensagem a corrigir");
+  assert.equal(store.read(key).attempt, undefined);
+});
+
 test("a delivery-bound draft retains its proof across edits, reload and retry", () => {
   const { storage } = fixture();
   const proof = { taskId: "return-1", sourceEventId: "order-2", taskRevision: "123:456" };

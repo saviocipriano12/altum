@@ -84,6 +84,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
 import { inboxDraftKey } from "@/lib/inbox-drafts";
+import { samePostSaleDraftProof, type PostSaleDraftProof } from "@/lib/post-sale-draft-proof";
 import { useInboxDraft } from "@/app/cliente/painel/hooks/use-inbox-draft";
 import { useInboxReadingPosition } from "@/app/cliente/painel/hooks/use-inbox-reading-position";
 import { useInboxWorkspaceHeight } from "@/app/cliente/painel/hooks/use-inbox-workspace-height";
@@ -519,6 +520,7 @@ type TenantChannelsPayload = {
 
 type MessageListPayload = {
   items?: MessageItem[];
+  receipt?: { requestId: string; messageId: string; text: string; replyToId: string | null; postSaleProof?: PostSaleDraftProof };
   missingIds?: string[];
   hasMore?: boolean;
   nextCursor?: string | null;
@@ -2366,12 +2368,13 @@ export default function ClienteInboxPage() {
   const [commercialHandoff, setCommercialHandoff] = useState<CommercialHandoffView | null>(null);
   const [commercialCase, setCommercialCase] = useState<CommercialCaseView | null>(null);
   const [commercialHandoffError, setCommercialHandoffError] = useState(false);
-  const { text: messageText, postSaleProof, setText: setMessageText, beginAttempt: beginTextAttempt,
+  const { text: messageText, postSaleProof, attempt: textAttempt, setText: setMessageText, beginAttempt: beginTextAttempt, readAttempt: readTextAttempt,
     acknowledge: acknowledgeTextAttempt, completeLeadStart, isActive: isActiveDraft,
     persistenceFailed: draftPersistenceFailed } = useInboxDraft(
     tenant?.tenantId, tenant?.userId, selectedChatId ? `chat:${selectedChatId}` : searchParams.get("leadId") ? `lead:${searchParams.get("leadId")}` : null
   );
   const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
+  const [confirmedTextScope, setConfirmedTextScope] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const { files: mediaFiles, setFiles: setMediaFiles, beginAttempt: beginMediaAttempt, beginTransfer, transfer: mediaTransfer } =
     useInboxMediaDraft(tenant?.tenantId, tenant?.userId, selectedChatId);
@@ -3027,6 +3030,9 @@ export default function ClienteInboxPage() {
       async function readMessages() {
         try {
           const messageParams = new URLSearchParams({ limit: "100" });
+          const draftKey = tenantId && userId ? inboxDraftKey(tenantId, userId, `chat:${chatId}`) : "";
+          const pendingAttempt = draftKey ? readTextAttempt(draftKey) : undefined;
+          if (pendingAttempt) messageParams.set("pending", pendingAttempt.id);
           if (incrementalMessages && messageNewestCursorRef.current) {
             messageParams.set("direction", "newer");
             messageParams.set("cursor", messageNewestCursorRef.current);
@@ -3038,6 +3044,14 @@ export default function ClienteInboxPage() {
               setMessagesLoadError(messagesPayload.error || "Não foi possível carregar as mensagens.");
             }
             return false;
+          }
+          const receipt = messagesPayload.receipt;
+          if (pendingAttempt && receipt?.requestId === pendingAttempt.id && receipt.text === pendingAttempt.text &&
+              receipt.replyToId === pendingAttempt.replyToId && samePostSaleDraftProof(receipt.postSaleProof, pendingAttempt.postSaleProof) &&
+              readTextAttempt(draftKey)?.id === pendingAttempt.id) {
+            acknowledgeTextAttempt(draftKey, receipt.requestId);
+            setReplyTo(current => current?.id === pendingAttempt.replyToId ? null : current);
+            setConfirmedTextScope(JSON.stringify([tenantId, userId, chatId]));
           }
           let nextMessages = messagesPayload.items || [];
           if (incrementalMessages) {
@@ -3136,7 +3150,7 @@ export default function ClienteInboxPage() {
         selectedChatLoadGateRef.current.finish(loadToken);
       }
     },
-    [tenant?.tenantId, tenant?.userId]
+    [tenant?.tenantId, tenant?.userId, readTextAttempt, acknowledgeTextAttempt]
   );
 
   const loadOlderMessages = useCallback(async () => {
@@ -3788,7 +3802,7 @@ export default function ClienteInboxPage() {
     event.preventDefault();
     if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current) return;
     if (navigator.onLine === false) {
-      setError("Sem conexao. Seu texto foi mantido; envie quando a rede voltar.");
+      setIsOffline(true);
       return;
     }
     if (whatsappWindowClosed) {
@@ -3803,10 +3817,11 @@ export default function ClienteInboxPage() {
       && selectedChatContextRef.current.tenantId === sendTenantId;
     textSendInFlight.current = true;
     setSending(true);
+    setConfirmedTextScope(null);
     setError(null);
     try {
       const attempt = beginTextAttempt(normalizedText, replyTo?.id || null);
-      const { response: res, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${sendTenantId}/chats/${sendChatId}/send`, {
+      const { response: res, payload } = await fetchInboxJson<{ ok?: boolean; error?: string; clientRequestId?: string; messageId?: string }>((signal) => authedFetch(`/api/tenant/${sendTenantId}/chats/${sendChatId}/send`, {
         method: "POST",
         signal,
         headers: { "Content-Type": "application/json" },
@@ -3817,10 +3832,12 @@ export default function ClienteInboxPage() {
           postSaleProof: attempt.postSaleProof,
         }),
       }));
-      if (!res.ok) {
-        if (isCurrent()) setError(payload.error || "Falha ao enviar mensagem.");
+      if (res.status >= 400 && res.status < 500) {
+        if (!attempt.reused && ![408, 429].includes(res.status)) acknowledgeTextAttempt(attempt.draftKey, attempt.id, false);
+        if (isCurrent()) setError(payload.error || "Não foi possível enviar a mensagem.");
         return;
       }
+      if (!res.ok || !payload.ok || payload.clientRequestId !== attempt.id || !payload.messageId) throw new Error("Envio sem confirmação.");
 
       acknowledgeTextAttempt(attempt.draftKey, attempt.id);
       if (isCurrent()) {
@@ -3829,11 +3846,7 @@ export default function ClienteInboxPage() {
         if (isCurrent()) scrollMessagesToBottom("smooth");
       }
     } catch {
-      if (isCurrent()) {
-        setError("Verificando envio. Seu texto continua no editor.");
-        await refreshSelected(true).catch(() => undefined);
-        if (isCurrent()) setError("O envio ficou sem confirmação. Confira as últimas mensagens antes de repetir. Seu rascunho foi mantido.");
-      }
+      if (isCurrent()) void refreshSelected(true).catch(() => undefined);
     } finally {
       textSendInFlight.current = false;
       setSending(false);
@@ -6553,7 +6566,9 @@ export default function ClienteInboxPage() {
               )}
             </div>
           ) : null}
-          {isOffline && <p role="status" className="px-3 py-1 text-xs text-[var(--cliente-warning)]">Sem conexão. A conversa será atualizada quando a rede voltar.</p>}
+          {isOffline && <p role="status" className="px-3 py-1 text-xs text-[var(--cliente-warning)]">
+            {messageText.trim() ? "Sem conexão. Seu texto está no editor. Você pode enviar quando a rede voltar." : "Sem conexão. A conversa será atualizada quando a rede voltar."}
+          </p>}
           {newMessageNotice.scope === arrivalScope && newMessageNotice.ids.length > 0 ? (
             <div className="flex justify-center bg-[var(--cliente-card)] py-1" aria-live="polite">
               <button type="button" onClick={() => {
@@ -6578,7 +6593,13 @@ export default function ClienteInboxPage() {
             onSubmit={handleComposerSubmit}
             className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-2.5 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4"
           >
-            {draftPersistenceFailed ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">O navegador nao conseguiu salvar o rascunho. Nao feche esta pagina antes de enviar.</p> : null}
+            {draftPersistenceFailed ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">O rascunho está disponível enquanto esta página estiver aberta.</p> : null}
+            {!sending && textAttempt ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">
+              {textAttempt.text === messageText.trim() ? "Envio sem confirmação. Você pode tentar de novo com o mesmo texto."
+                : "Envio anterior sem confirmação. Confira o histórico antes de enviar o texto editado."}
+            </p> : !messageText.trim() && confirmedTextScope === arrivalScope ? (
+              <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-soft)]">Mensagem registrada no histórico.</p>
+            ) : null}
             <div className="relative">
               {emojiOpen ? (
                 <div className="absolute bottom-[calc(100%+0.5rem)] left-0 z-30 overflow-hidden rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-hard)]">
@@ -6686,7 +6707,10 @@ export default function ClienteInboxPage() {
                 ref={messageInputRef}
                 aria-label="Mensagem"
                 value={messageText}
-                onChange={(event) => setMessageText(event.target.value)}
+                onChange={(event) => {
+                  setConfirmedTextScope(null);
+                  setMessageText(event.target.value);
+                }}
                 placeholder={recordedAudioFirst ? "Mensagem para depois do áudio" : mediaFiles.length ? "Legenda para o primeiro arquivo" : canOperate ? "Mensagem" : "Sem permissao para responder"}
                 rows={1}
                 className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[var(--cliente-border-strong)]"

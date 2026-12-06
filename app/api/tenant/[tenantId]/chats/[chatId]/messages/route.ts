@@ -8,6 +8,7 @@ import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertChatCommercialAccess } from "@/lib/server/commercial-access";
 import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
 import { compareConversationOrder } from "@/lib/conversation-order";
+import { ChatOutboundRequestIdError, createChatOutboundIdentity } from "@/lib/server/chat-outbound-idempotency";
 
 const MEDIA_TYPES = new Set(["image", "audio", "document", "video"]);
 
@@ -158,9 +159,13 @@ export async function GET(
     if (ids.length > 100 || ids.some((id) => !id || id.length > 300 || id.includes("/"))) {
       return NextResponse.json({ error: "Identificadores de mensagens invalidos." }, { status: 400 });
     }
-    const messagesSnap = ids.length
-      ? { docs: await adminDb.getAll(...ids.map((id) => adminDb.collection("messages").doc(id))), size: ids.length }
-      : await listChatMessages({ tenantId, chatId, direction, cursor, legacySinceMs, limit: pageLimit });
+    const pendingRequestId = url.searchParams.get("pending");
+    const pending = pendingRequestId?.trim() ? createChatOutboundIdentity({ tenantId, chatId, clientRequestId: pendingRequestId }) : null;
+    const [messagesSnap, pendingJob] = await Promise.all([ids.length
+      ? adminDb.getAll(...ids.map((id) => adminDb.collection("messages").doc(id))).then(docs => ({ docs, size: ids.length }))
+      : listChatMessages({ tenantId, chatId, direction, cursor, legacySinceMs, limit: pageLimit }),
+      pending ? adminDb.collection("chat_outbound_jobs").doc(pending.jobId).get().then(doc => doc.data()) : null,
+    ]);
     if (messagesSnap.docs.some((doc) => doc.exists && (doc.data()?.tenantId !== tenantId || doc.data()?.chatId !== chatId))) {
       return NextResponse.json({ error: "Mensagem fora da conversa informada." }, { status: 403 });
     }
@@ -223,12 +228,18 @@ export async function GET(
     const oldestCursor = oldest ? encodeConversationCursor(oldest.createdAt, oldest.id) : null;
     const newestCursor = newest ? encodeConversationCursor(newest.createdAt, newest.id) : cursor ? rawCursor : null;
     const nextCursor = direction === "newer" ? newestCursor : oldestCursor;
+    const receipt = pending && pendingJob && pendingJob.tenantId === tenantId && pendingJob.chatId === chatId &&
+      pendingJob.kind === "text" && pendingJob.actorId === user.uid && pendingJob.clientRequestId === pending.clientRequestId &&
+      pendingJob.messageId === pending.messageId
+      ? { requestId: pending.clientRequestId, messageId: pending.messageId, text: pendingJob.text,
+          replyToId: pendingJob.replyToId || null, postSaleProof: pendingJob.postSaleProof } : null;
 
     return NextResponse.json({
       ok: true,
       tenantId,
       chatId,
       items,
+      ...(receipt ? { receipt } : {}),
       missingIds,
       direction,
       incremental: direction === "newer",
@@ -239,6 +250,9 @@ export async function GET(
       newestCursor,
     });
   } catch (error) {
+    if (error instanceof ChatOutboundRequestIdError) {
+      return NextResponse.json({ error: "Identificação de envio inválida.", code: error.code }, { status: 400 });
+    }
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

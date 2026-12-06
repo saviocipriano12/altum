@@ -76,13 +76,13 @@ export class InboxDraftStore {
       ? previous : { id: createId(), text, replyToId, ...(options ? { channelId: options.channelId } : {}),
         ...(draft.postSaleProof ? { postSaleProof: draft.postSaleProof } : {}) };
     const next = { ...draft, attempt, updatedAt: this.now() };
-    return { attempt, persisted: this.save(key, next) };
+    return { attempt, reused: attempt === previous, persisted: this.save(key, next) };
   }
 
-  acknowledge(key: string, attemptId: string) {
+  acknowledge(key: string, attemptId: string, accepted = true) {
     const draft = this.read(key);
     if (draft.attempt?.id !== attemptId) return draft;
-    const sentCurrent = draft.text.trim() === draft.attempt.text && samePostSaleDraftProof(draft.postSaleProof, draft.attempt.postSaleProof);
+    const sentCurrent = accepted && draft.text.trim() === draft.attempt.text && samePostSaleDraftProof(draft.postSaleProof, draft.attempt.postSaleProof);
     const next: InboxDraft = { version: 1, updatedAt: this.now(), text: sentCurrent ? "" : draft.text,
       ...(!sentCurrent && draft.postSaleProof ? { postSaleProof: draft.postSaleProof } : {}) };
     this.save(key, next);
