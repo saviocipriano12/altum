@@ -15,6 +15,7 @@ export type InboxConnectChannel = {
 };
 
 const INBOX_TYPES = ["whatsapp", "instagram", "messenger", "site_chat", "site_form"];
+const EXTERNAL_INBOX_TYPES = ["whatsapp", "instagram", "messenger"] as const;
 const QR_PROVIDERS = ["evolution", "evolution_api"];
 
 export function isInboxChannelConnected(channel: InboxConnectChannel) {
@@ -44,6 +45,20 @@ export function inboxChannelStatus(channels: InboxConnectChannel[]) {
   if (inboxChannels.some((channel) => channel.status !== "inactive" &&
       ["auth_pending", "connecting"].includes(channel.connectionStatus || ""))) return "waiting";
   return inboxChannels.length ? "needs_attention" : "empty";
+}
+
+export function inboxExternalConnections(channels: InboxConnectChannel[]) {
+  const connected = new Set<string>();
+  const pending = new Set<string>();
+  const attention = new Set<string>();
+  for (const channel of channels) {
+    const type = EXTERNAL_INBOX_TYPES.find((value) => value === channel.type);
+    if (!type || channel.status === "inactive") continue;
+    if (isInboxChannelConnected(channel)) connected.add(type);
+    else if (["auth_pending", "connecting", "webhook_pending"].includes(channel.connectionStatus || "")) pending.add(type);
+    else attention.add(type);
+  }
+  return { connected: connected.size > 0, pending: [...pending], attention: [...attention] };
 }
 
 export function inboxChannelNeedsAttention(channel: InboxConnectChannel) {

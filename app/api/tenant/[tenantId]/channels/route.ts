@@ -310,26 +310,36 @@ export async function GET(
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
     assertTenantRole(membership, "client_viewer");
+    const inboxView = new URL(req.url).searchParams.get("view") === "inbox";
+    if (inboxView) await assertTenantModule(tenantId, "inbox");
 
-    const [snap, chatsSnap, campaignSnapshotsSnap] = await Promise.all([
+    const [snap, chatsSnap, campaignSnapshotsSnap, siteChatPublished] = await Promise.all([
       adminDb
         .collection("tenant_channels")
         .where("tenantId", "==", tenantId)
         .limit(50)
         .get(),
-      adminDb
+      inboxView ? null : adminDb
         .collection("chats")
         .where("tenantId", "==", tenantId)
         .limit(800)
         .get(),
-      adminDb
+      inboxView ? null : adminDb
         .collection("campaign_snapshots")
         .where("tenantId", "==", tenantId)
         .limit(1800)
         .get(),
+      inboxView ? adminDb.collection("capture_forms")
+        .where("tenantId", "==", tenantId)
+        .where("status", "==", "active")
+        .select()
+        .limit(1)
+        .get()
+        .then(forms => !forms.empty)
+        .catch(() => null) : null,
     ]);
 
-    const channelStats = chatsSnap.docs.reduce<
+    const channelStats = (chatsSnap?.docs ?? []).reduce<
       Record<string, { chatCount: number; openChatCount: number; lastActivityAt: string | null }>
     >((acc, doc) => {
       const data = doc.data() as Record<string, unknown>;
@@ -363,7 +373,7 @@ export async function GET(
       return acc;
     }, {});
 
-    const campaignStatsByChannel = campaignSnapshotsSnap.docs.reduce<
+    const campaignStatsByChannel = (campaignSnapshotsSnap?.docs ?? []).reduce<
       Record<string, { snapshotCount: number; lastDateRef: string | null }>
     >((acc, doc) => {
       const data = doc.data() as Record<string, unknown>;
@@ -553,6 +563,7 @@ export async function GET(
       tenantId,
       items: visibleItems,
       managedProviders: { evolution: Boolean(getManagedEvolutionConfig()) },
+      ...(inboxView ? { siteChatPublished } : {}),
     });
   } catch (error) {
     if (error instanceof RouteAuthError) {

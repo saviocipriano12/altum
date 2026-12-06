@@ -11,7 +11,7 @@ import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount
 import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
-import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxChannelStatus, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
+import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { readInboxMedia } from "@/lib/inbox-media-read";
@@ -509,6 +509,7 @@ type TenantChannelItem = InboxConnectChannel & {
 type TenantChannelsPayload = {
   items?: TenantChannelItem[];
   managedProviders?: { evolution?: boolean };
+  siteChatPublished?: boolean | null;
   error?: string;
 };
 
@@ -525,6 +526,7 @@ type MessageListPayload = {
 const INBOX_CHANNEL_ORDER = ["whatsapp", "instagram", "messenger", "site_chat", "site_form"] as const;
 const QUICK_REACTION_EMOJIS = ["\u{1F44D}", "\u2764\uFE0F", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"];
 const INBOX_CHANNEL_SET = new Set<string>(INBOX_CHANNEL_ORDER);
+const channelList = new Intl.ListFormat("pt-BR");
 const STATUS_FILTERS = ["all", "open", "pending", "resolved", "archived"] as const;
 const STATUS_OPTIONS = ["open", "pending", "resolved", "archived"] as const;
 const PRIORITY_OPTIONS = ["low", "medium", "high"] as const;
@@ -2315,6 +2317,7 @@ export default function ClienteInboxPage() {
 
   const [chats, setChats] = useState<ChatItem[]>([]);
   const [tenantChannels, setTenantChannels] = useState<TenantChannelItem[]>([]);
+  const [siteChatPublished, setSiteChatPublished] = useState<boolean | null>(null);
   const [channelsState, setChannelsState] = useState<"loading" | "ready" | "error">("loading");
   const [channelsScope, setChannelsScope] = useState("");
   const channelsRequestRef = useRef<AbortController | null>(null);
@@ -2743,13 +2746,14 @@ export default function ClienteInboxPage() {
     channelsRequestRef.current = controller;
     setChannelsState("loading");
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels`, {
+      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels?view=inbox`, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
       });
       const payload = (await res.json()) as TenantChannelsPayload;
       if (controller.signal.aborted) return;
       if (!res.ok || payload.error || !Array.isArray(payload.items)) { setChannelsState("error"); return; }
       setTenantChannels(payload.items);
+      setSiteChatPublished(typeof payload.siteChatPublished === "boolean" ? payload.siteChatPublished : null);
       setManagedQrAvailable(payload.managedProviders?.evolution === true);
       setChannelsScope(JSON.stringify([tenant.tenantId, tenant.userId]));
       setChannelsState("ready");
@@ -2760,11 +2764,17 @@ export default function ClienteInboxPage() {
 
   useEffect(() => () => { channelsRequestRef.current?.abort(); }, [tenant?.tenantId, tenant?.userId]);
 
-  const channelSummary = channelsState === "ready" && channelsScope === activeChannelsScope ? inboxChannelStatus(tenantChannels) : null;
+  const hasCurrentChannels = channelsState === "ready" && channelsScope === activeChannelsScope;
+  const externalConnections = hasCurrentChannels ? inboxExternalConnections(tenantChannels) : null;
+  const canReceiveSiteChats = hasCurrentChannels && siteChatPublished === true;
+  const externalConnectionsNeedReview = Boolean(externalConnections &&
+    (externalConnections.attention.length || externalConnections.pending.length));
+  const showChannelStatus = externalConnections && (!externalConnections.connected || externalConnectionsNeedReview);
   const canManageChannels = hasCapability("manage_channels");
   const whatsAppAllowed = hasModule("whatsapp");
   const canManagePersonalChannel = hasCapability("manage_personal_channel") && whatsAppAllowed;
   const canConnectChannel = canManageChannels || canManagePersonalChannel;
+  const canManageSiteChat = hasModule("marketing") && hasCapability("manage_settings");
 
   useEffect(() => { setComposerMode("message"); }, [selectedChatId]);
 
@@ -3412,7 +3422,7 @@ export default function ClienteInboxPage() {
     [activeChat?.channelId, tenantChannels]
   );
   const channelIdentity = resolveInboxChannelIdentity(activeChat, selectedChat, activeChannelConfig);
-  const conversationChannelNeedsAttention = !!channelSummary && activeChannelConfig && inboxChannelNeedsAttention(activeChannelConfig);
+  const conversationChannelNeedsAttention = hasCurrentChannels && activeChannelConfig && inboxChannelNeedsAttention(activeChannelConfig);
   const canReconnectConversation = whatsAppAllowed && !!activeChannelConfig && !!tenant?.userId &&
     canPairInboxChannel(activeChannelConfig, { userId: tenant.userId, canManageChannels, canManagePersonalChannel });
   const channelsSettingsHref = tenant?.tenantId
@@ -4532,6 +4542,8 @@ export default function ClienteInboxPage() {
     waitingCustomerOnly,
   ].filter(Boolean).length;
   const queueIsFiltered = Boolean(listSearch || unreadOnly || activeFilterCount);
+  const waitingForFirstConversation = queueOpened && !loadingChats && !chats.length && !chatHasMore
+    && !chatListError && !queueIsFiltered && !leadIdFromQuery;
 
   function clearConversationSearch() {
     setSearch("");
@@ -6072,15 +6084,39 @@ export default function ClienteInboxPage() {
                 </div>
               ) : null}
               {channelsState === "error" ? <p role="status" className="text-xs">Não foi possível verificar os canais. <button type="button" className="underline" onClick={() => void loadTenantChannels()}>Tentar novamente</button></p> : null}
-              {channelSummary && channelSummary !== "connected" ? (
+              {showChannelStatus ? (
                 <div className="grid gap-1.5 rounded-lg bg-[var(--cliente-panel-soft)] p-3 text-sm text-[var(--cliente-text-muted)]">
-                  <p>{channelSummary === "empty" ? "Nenhum canal conectado para receber novas mensagens."
-                    : channelSummary === "waiting" ? "Um canal está aguardando confirmação." : "Revise a conexão dos canais para receber novas mensagens."}</p>
-                  {canConnectChannel ? (
-                    <button type="button" className={`${styles.secondaryButton} justify-self-start`} onClick={() => openConnectDialog()}>
-                      {channelSummary === "empty" ? "Escolher canal" : "Revisar conexão"}
-                    </button>
-                  ) : <p className="text-xs">Peça a um administrador da empresa para revisar os canais.</p>}
+                  <div role="status" className="grid gap-1">
+                    {canReceiveSiteChats ? <p className="font-medium text-[var(--cliente-card-text)]">Chat do site publicado</p> : null}
+                    {externalConnections.attention.length ? (
+                      <p>Revise a conexão de {channelList.format(externalConnections.attention.map(formatChannelLabel))}.</p>
+                    ) : null}
+                    {externalConnections.pending.length ? (
+                      <p>{channelList.format(externalConnections.pending.map(formatChannelLabel))} aguardando confirmação.</p>
+                    ) : null}
+                    {!canReceiveSiteChats && !externalConnections.connected && !externalConnectionsNeedReview ? (
+                      <p>WhatsApp, Instagram e Messenger sem conexão.</p>
+                    ) : null}
+                    {siteChatPublished === null ? <p>Não foi possível verificar o chat do site.</p> : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {externalConnectionsNeedReview && canManageChannels && tenant?.tenantId ? (
+                      <Link className={styles.secondaryButton} href={inboxChannelSettingsHref(tenant.tenantId, selectedChatId)}>Revisar canais</Link>
+                    ) : canConnectChannel ? (
+                      <button type="button" className={styles.secondaryButton} onClick={() => openConnectDialog()}>
+                        {externalConnectionsNeedReview ? "Revisar conexão" : "Conectar canal externo"}
+                      </button>
+                    ) : null}
+                    {siteChatPublished === false && !externalConnections.connected && canManageSiteChat ? (
+                      <Link className={styles.secondaryButton} href={commercialHref("capture", { tenantId: tenant?.tenantId })}>Configurar chat do site</Link>
+                    ) : null}
+                    {siteChatPublished === null ? (
+                      <button type="button" className="text-xs underline" onClick={() => void loadTenantChannels()}>Verificar novamente</button>
+                    ) : null}
+                  </div>
+                  {!canConnectChannel && (externalConnectionsNeedReview || (!canReceiveSiteChats && !canManageSiteChat)) ? (
+                    <p className="text-xs">Peça a um administrador para configurar os canais da empresa.</p>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -6122,7 +6158,7 @@ export default function ClienteInboxPage() {
                     : leadIdFromQuery && !queueIsFiltered
                       ? "Envie a primeira mensagem por um WhatsApp conectado para iniciar o atendimento."
                       : unreadOnly ? "Abra Todas para ver as demais conversas."
-                        : queueIsFiltered ? "Tente outro termo ou ajuste os filtros." : "As novas mensagens dos canais conectados vão aparecer aqui."}
+                        : queueIsFiltered ? "Tente outro termo ou ajuste os filtros." : "As novas mensagens vão aparecer aqui."}
                   action={leadIdFromQuery && canOperate && !chatHasMore && !queueIsFiltered ? (
                     <form onSubmit={handleStartLeadConversation} className="mx-auto max-w-md space-y-2 text-left">
                       <label className="block">
@@ -6202,15 +6238,9 @@ export default function ClienteInboxPage() {
         {!selectedChatId ? (
           <div className={`${styles.emptyThread} ${styles.desktopEmpty}`}>
             <MessageSquare className="h-10 w-10 text-[var(--cliente-primary)]" />
-            <h2>{channelSummary === "empty" ? "Comece conectando um canal" :
-              channelSummary === "waiting" ? "Conexão em andamento" :
-                channelSummary === "needs_attention" ? "Alguns canais precisam de atenção" : "Selecione uma conversa"}</h2>
-            <p>{channelSummary === "empty" ? "As mensagens recebidas vão aparecer aqui." : "Escolha uma conversa na lista para abrir o atendimento."}</p>
+            <h2>{waitingForFirstConversation ? "Aguardando a primeira conversa" : "Selecione uma conversa"}</h2>
+            <p>{waitingForFirstConversation ? "As novas mensagens vão aparecer na lista." : "Escolha uma conversa na lista para abrir o atendimento."}</p>
             <div className={styles.contextActions}>
-              {canConnectChannel && channelSummary && channelSummary !== "connected" &&
-                <button type="button" className={styles.primaryButton} onClick={() => openConnectDialog()}>
-                  {channelSummary === "empty" ? "Conectar canal" : "Revisar conexão"}
-                </button>}
               <Link href={commercialHref("crm", { tenantId: tenant?.tenantId })} className={styles.secondaryButton}>Buscar cliente</Link>
             </div>
           </div>

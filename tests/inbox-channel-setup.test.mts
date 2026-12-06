@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  canManageInboxQrChannel, canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelReturnHref,
+  canManageInboxQrChannel, canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelReturnHref, inboxExternalConnections,
   inboxChannelSettingsHref, inboxChannelStatus, resolveInboxChannelIdentity, takeInboxChannelProviderReturn, type InboxConnectChannel,
 } from "../lib/inbox-channel-setup.ts";
 import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn, restoreChannelProviderReturn } from "../lib/channel-provider-return.ts";
@@ -42,6 +42,22 @@ test("the channel summary uses confirmed evidence and distinguishes pairing and 
   assert.equal(inboxChannelStatus([base, { ...base, id: "second", connectionStatus: "ready" }]), "connected");
   assert.equal(inboxChannelNeedsAttention(base), true);
   assert.equal(inboxChannelNeedsAttention({ ...base, connectionStatus: "ready", inboundReady: false }), false);
+});
+
+test("external connection issues are independent of the site chat and of working accounts", () => {
+  const connections = inboxExternalConnections([
+    { ...base, id: "site", type: "site_chat", connectionStatus: "ready" },
+    { ...base, id: "ads", type: "meta_ads", connectionStatus: "error" },
+    { ...base, id: "inactive", status: "inactive" },
+    { ...base, id: "instagram", type: "instagram", connectionStatus: "webhook_pending" },
+    { ...base, id: "ready", connectionStatus: "ready" },
+    base,
+    { ...base, id: "another-broken-whatsapp", connectionStatus: "error" },
+  ]);
+  assert.deepEqual(connections, { connected: true, pending: ["instagram"], attention: ["whatsapp"] });
+  assert.deepEqual(inboxExternalConnections([{ ...base, type: "site_chat", connectionStatus: "ready" }]), {
+    connected: false, pending: [], attention: [],
+  });
 });
 
 test("settings and the OAuth landing page return to the exact conversation in the same company", () => {
