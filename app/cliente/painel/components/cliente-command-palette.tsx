@@ -218,11 +218,11 @@ export function ClienteCommandPalette({ onClose }: { onClose: (reason?: "navigat
   return (
     <Command shouldFilter={false} label="Busca da Cyprian">
       <div className="border-b border-[var(--cliente-border)] px-3 pb-3 sm:px-4">
-        <div className="flex min-h-11 items-center gap-2 rounded-lg bg-[var(--cliente-surface-muted)] px-3 focus-within:ring-2 focus-within:ring-[var(--cliente-selection)]">
+        <div className="flex min-h-11 items-center gap-2 rounded-lg bg-[var(--cliente-surface-muted)] px-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--cliente-primary)]">
           <Search size={17} aria-hidden="true" className="shrink-0 text-[var(--cliente-text-soft)]" />
           <Command.Input ref={input} value={query} onValueChange={setQuery} maxLength={120} enterKeyHint="search"
             placeholder="Buscar conversas, clientes ou telas"
-            className="min-w-0 flex-1 bg-transparent text-base outline-none sm:text-sm" />
+            className="min-w-0 flex-1 bg-transparent text-base outline-none focus-visible:outline-none! focus-visible:shadow-none! sm:text-sm" />
         </div>
       </div>
       {willSearch && !current ? <p role="status" className="px-4 py-3 text-sm text-[var(--cliente-text-muted)]">Buscando na empresa…</p> : null}
