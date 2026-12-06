@@ -4,6 +4,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError, getTenantSettings } from "@/lib/server/tenant";
 import {
+  canonicalProposalRevenueId,
   normalizeChargeAmount,
   normalizeChargeBillingType,
   resolveChargeDescription,
@@ -64,10 +65,9 @@ function chargeExecutionExpired(action: FirebaseFirestore.DocumentData | undefin
 function assertChargeableBudget(budget: FirebaseFirestore.DocumentData | undefined,
   input: { tenantId: string; leadId: string; amount: number }) {
   if (!budget || budget.tenantId !== input.tenantId || budget.leadId !== input.leadId ||
+      budget.status !== "Aprovado" || !sameMoney(budget.valorTotal, input.amount) ||
       budget.commercialNegotiation?.status === "counterproposal_sent" ||
-      (budget.source === "commercial_os" &&
-        (budget.status !== "Aprovado" || !budget.commercialOutcomeReviewId ||
-          !sameMoney(budget.valorTotal, input.amount)))) {
+      (budget.source === "commercial_os" && !budget.commercialOutcomeReviewId)) {
     throw new RouteAuthError(409, "charge_budget_not_current",
       "Confira a proposta vigente, o cliente e o valor aprovado antes de emitir a cobrança.");
   }
@@ -248,21 +248,31 @@ export async function POST(
         const freshBudget = await transaction.get(adminDb.collection("orcamentos").doc(budgetId));
         const proposal = freshBudget.data();
         assertChargeableBudget(proposal, { tenantId, leadId, amount });
-        if (proposal?.source === "commercial_os") {
-          const entries = await transaction.get(adminDb.collection("financeiro").where("tenantId", "==", tenantId)
-            .where("orcamentoId", "==", budgetId).limit(2));
-          const entry = entries.docs[0];
-          const finance = entry?.data();
-          if (entries.size !== 1 || finance?.leadId !== leadId || !sameMoney(finance.valor, amount) ||
-              finance.status !== "pendente" || finance.asaasChargeId ||
-              (finance.commercialAgentActionId && finance.commercialAgentActionId !== approvalActionId)) {
-            throw new RouteAuthError(409, "charge_finance_outdated",
-              "Confira o lançamento da proposta. Já pode haver uma cobrança em andamento.");
-          }
-          financeRef = entry.ref;
-          useCanonicalFinance = true;
-          transaction.update(financeRef, { commercialAgentActionId: approvalActionId,
-            externalReference, updatedAt: FieldValue.serverTimestamp() });
+        const entries = await transaction.get(adminDb.collection("financeiro").where("tenantId", "==", tenantId)
+          .where("orcamentoId", "==", budgetId).limit(2));
+        const entry = entries.docs[0];
+        const finance = entry?.data();
+        if (entries.size > 1 || (!entry && proposal?.source === "commercial_os") ||
+            (finance && ((finance.leadId != null && finance.leadId !== "" && finance.leadId !== leadId) ||
+              !sameMoney(finance.valor, amount) || finance.status !== "pendente" || finance.asaasChargeId ||
+              (finance.commercialAgentActionId && finance.commercialAgentActionId !== approvalActionId)))) {
+          throw new RouteAuthError(409, "charge_finance_outdated",
+            "Confira o lançamento da proposta. Já pode haver uma cobrança em andamento.");
+        }
+        const binding = { commercialAgentActionId: approvalActionId, externalReference, updatedAt: FieldValue.serverTimestamp() };
+        financeRef = entry?.ref || adminDb.collection("financeiro").doc(canonicalProposalRevenueId(tenantId, budgetId));
+        useCanonicalFinance = true;
+        if (entry) {
+          transaction.update(financeRef, binding);
+        } else {
+          const existing = await transaction.get(financeRef);
+          if (existing.exists) throw new RouteAuthError(409, "charge_finance_outdated", "Confira o lançamento vinculado à proposta.");
+          transaction.create(financeRef, {
+            ...binding, tenantId, leadId, leadName: customerName, ownerId: clean(lead.ownerId, 140) || user.uid,
+            descricao: description, tipo: "Receita", categoria: "Orcamento aprovado", status: "pendente",
+            valor: amount, orcamentoId: budgetId, referencia: `budget:${budgetId}`,
+            createdBy: user.uid, createdByName: user.name, createdAt: FieldValue.serverTimestamp(),
+          });
         }
       }
       transaction.set(actionRef, {
@@ -307,7 +317,18 @@ export async function POST(
           throw new Error("charge_waiting_for_provider_reconciliation");
         }
         if (errors.length) {
-          await actionRef.set({ status: "approved", lastExecutionError: errors[0]?.description || "Falha no Asaas.", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+          await adminDb.runTransaction(async transaction => {
+            const current = await transaction.get(actionRef);
+            if (current.get("status") !== "executing" || current.get("financeId") !== financeRef.id) return;
+            const finance = useCanonicalFinance ? await transaction.get(financeRef) : null;
+            if (finance?.get("asaasChargeId")) return;
+            if (finance?.get("commercialAgentActionId") === approvalActionId) {
+              transaction.update(financeRef, { commercialAgentActionId: FieldValue.delete(),
+                externalReference: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+            }
+            transaction.update(actionRef, { status: "approved", lastExecutionError: errors[0]?.description || "Falha no Asaas.",
+              updatedAt: FieldValue.serverTimestamp() });
+          });
           return NextResponse.json({ error: errors[0]?.description || "Falha ao gerar cobranca." }, { status: 400 });
         }
       }

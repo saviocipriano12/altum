@@ -6,6 +6,7 @@ import { RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
+import { canonicalProposalRevenueId } from "@/lib/server/commercial-charge";
 import { isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { loadTenantPipelineInTransaction, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 import { runPipelineStageSideEffects } from "@/lib/server/crm/stage-effects";
@@ -148,7 +149,7 @@ export async function commitProposalMutation(input: {
     if (approved || (budget.status === "Aprovado" && patch.valorTotal !== undefined)) {
       const matches = await tx.get(adminDb.collection("financeiro").where("tenantId", "==", input.tenantId).where("orcamentoId", "==", input.budgetId).limit(2));
       if (matches.size > 1) conflict("Ha lancamentos duplicados desta proposta. Concilie antes de aprovar.");
-      const stableId = `budget_revenue_${createHash("sha256").update(JSON.stringify([input.tenantId, input.budgetId])).digest("hex")}`;
+      const stableId = canonicalProposalRevenueId(input.tenantId, input.budgetId);
       const stable = await tx.get(adminDb.collection("financeiro").doc(stableId));
       if (stable.exists && (stable.data()?.tenantId !== input.tenantId || stable.data()?.orcamentoId !== input.budgetId)) conflict("Identidade financeira divergente; solicite revisao.");
       if (!matches.empty && stable.exists && matches.docs[0].id !== stable.id) conflict("Lancamentos financeiros conflitantes; concilie antes de continuar.");

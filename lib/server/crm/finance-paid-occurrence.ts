@@ -39,6 +39,9 @@ export async function commitManualFinanceMutation(input: {
   return adminDb.runTransaction(async tx => {
     const snapshot = await tx.get(ref), current = snapshot.data();
     if (!current || current.tenantId !== input.tenantId || !snapshot.updateTime?.isEqual(input.expectedVersion)) throw new FinanceMutationConflict("O lancamento mudou. Atualize antes de salvar.");
+    if (current.asaasChargeId || current.commercialAgentActionId) {
+      throw new FinanceMutationConflict("Acompanhe a cobrança pelo provedor de pagamento.");
+    }
     const profile = await tx.get(adminDb.collection("users").doc(input.actorId));
     if (!profile.exists || profile.data()?.status === "blocked") throw new TenantAccessError("finance_authority_revoked", "Acesso ao lancamento foi revogado.");
     if (current.leadId != null && typeof current.leadId !== "string") throw new TenantAccessError("finance_lead_invalid", "Vinculo comercial do lancamento invalido.");

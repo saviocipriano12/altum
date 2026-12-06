@@ -29,7 +29,8 @@ export function isProviderSalesFinance(item: SalesFinanceRecord) {
 }
 
 export function isProjectedProposalRevenue(item: SalesFinanceRecord) {
-  return Boolean(item.orcamentoId && item.sourceMutationId && !isProviderSalesFinance(item));
+  return Boolean(item.orcamentoId && !item.asaasChargeId &&
+    (item.sourceMutationId || item.id.startsWith("budget_revenue_")));
 }
 
 function financeDueDay(item: SalesFinanceRecord) {

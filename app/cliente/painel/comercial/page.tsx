@@ -1028,9 +1028,9 @@ function CommercialWorkspace() {
             {!selectedRevenueProjection ? <div><dt>Vencimento</dt><dd>{formatIsoDayPt(selectedFinance.vencimento)}</dd></div> : null}
             {selectedFinance.dataPagamento && selectedFinance.status === "pago" ? <div><dt>Data do recebimento</dt><dd>{formatIsoDayPt(selectedFinance.dataPagamento)}</dd></div> : null}
             {!selectedRevenueProjection || selectedFinance.meioPagamento ? <div><dt>Forma de pagamento</dt><dd>{formatBillingLabel(selectedFinance.billingType || selectedFinance.meioPagamento)}</dd></div> : null}
-            <div><dt>Origem</dt><dd>{selectedProviderFinance ? "Asaas" : selectedRevenueProjection ? "Aceite da proposta" : "Lançamento manual"}</dd></div>
+            <div><dt>Origem</dt><dd>{selectedFinance.asaasChargeId ? "Asaas" : selectedRevenueProjection ? "Aceite da proposta" : "Lançamento manual"}</dd></div>
           </dl>
-          {selectedRevenueProjection && selectedFinance.status === "pendente" ? (
+          {selectedRevenueProjection && selectedFinance.status === "pendente" && !selectedProviderFinance ? (
             <p className={styles.muted}>O aceite criou um valor a receber.
               {canOperate && linkedProposal && canChargeProposal(linkedProposal) ? " Você pode preparar um link de pagamento na proposta vinculada." : ""}
             </p>
@@ -1049,7 +1049,9 @@ function CommercialWorkspace() {
               {selectedPix ? <CopyBox label="Pix copia e cola" value={selectedPix} copied={copied === "pix"} onCopy={() => void copyValue("pix", selectedPix)} /> : null}
             </section>
           ) : null}
-          {selectedProviderFinance ? <p className={styles.muted}>A situação acompanha a confirmação do Asaas.</p> : canOperate ? (
+          {selectedProviderFinance ? <p className={styles.muted}>{selectedFinance.asaasChargeId
+            ? "A situação acompanha a confirmação do Asaas."
+            : "Acompanhe a confirmação na fila de emissão."}</p> : canOperate ? (
             <label className={styles.muted}>Situação do recebimento
               <CrmSelect value={selectedFinance.status || "pendente"} disabled={Boolean(busyId) || loading}
                 onChange={event => setReview({ kind: "finance", item: selectedFinance, status: event.target.value })} className="mt-1 block max-w-full">

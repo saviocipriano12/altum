@@ -1,4 +1,10 @@
+import { createHash } from "node:crypto";
+
 export type TenantChargeBillingType = "PIX" | "BOLETO" | "CREDIT_CARD";
+
+export function canonicalProposalRevenueId(tenantId: string, budgetId: string) {
+  return `budget_revenue_${createHash("sha256").update(JSON.stringify([tenantId, budgetId])).digest("hex")}`;
+}
 
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";

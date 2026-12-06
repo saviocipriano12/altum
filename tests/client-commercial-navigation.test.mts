@@ -196,6 +196,7 @@ test("the upcoming charge filter uses the same billable records on the dashboard
     { ...due, id: "asaas_subscription_legacy", asaasSubscriptionId: "plan-legacy", contractAutoBilling: true },
     { ...due, id: "malformed", vencimento: "2026-12-99" },
     { ...due, id: "proposal-forecast", orcamentoId: "proposal-a", sourceMutationId: "approved-a" },
+    { ...due, id: "budget_revenue_reserved", orcamentoId: "proposal-c", commercialAgentActionId: "awaiting-asaas" },
     { ...due, id: "issued-from-proposal", orcamentoId: "proposal-b", sourceMutationId: "approved-b", asaasChargeId: "asaas-b" },
   ], "2026-12-05", "plan-cyprian");
   assert.deepEqual(result.map(row => [row.item.id, row.dueDay]), [

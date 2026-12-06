@@ -55,7 +55,7 @@ before(async () => {
 
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const collection of ["financeiro", "commercial_agent_actions", "leads", "tenant_entitlements", "tenant_users", "users", "tenants"]) {
+  for (const collection of ["financeiro", "orcamentos", "commercial_agent_actions", "leads", "tenant_entitlements", "tenant_users", "users", "tenants"]) {
     const records = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     for (const record of records.docs) await adminDb.recursiveDelete(record.ref);
   }
@@ -69,8 +69,8 @@ function request(body: Record<string, unknown>) {
 
 const input = { leadId, amount: 125, dueDate: "2099-01-31", billingType: "BOLETO", description: "Análise fictícia" };
 
-async function preparedAction(dedupeKey: string) {
-  const response = await prepareCharge(request({ ...input, dedupeKey }), context);
+async function preparedAction(dedupeKey: string, budgetId?: string) {
+  const response = await prepareCharge(request({ ...input, dedupeKey, budgetId }), context);
   assert.equal(response.status, 201, await response.clone().text());
   const { action } = await response.json();
   const ref = adminDb.collection("commercial_agent_actions").doc(action.id);
@@ -115,6 +115,42 @@ test("the provider lookup must be available before issuing an approved payment",
   assert.equal(response.status, 502);
   assert.equal(emitted.length, calls);
 });
+
+for (const hasExistingRevenue of [true, false]) {
+  test(`a linked charge preserves one receivable with existing projection: ${hasExistingRevenue}`, async () => {
+    const budgetId = `${tenantId}_budget_${hasExistingRevenue}`;
+    const original = adminDb.collection("financeiro").doc(`${budgetId}_finance`);
+    const budgetRevenue = adminDb.collection("financeiro").where("tenantId", "==", tenantId).where("orcamentoId", "==", budgetId);
+    await adminDb.collection("orcamentos").doc(budgetId).set({ tenantId, leadId, status: "Aprovado", valorTotal: input.amount });
+    if (hasExistingRevenue) {
+      await original.set({ tenantId, leadId, orcamentoId: budgetId, tipo: "Receita", status: "pendente", valor: input.amount });
+    }
+    const first = await preparedAction(`${budgetId}_first`, budgetId);
+    const other = await preparedAction(`${budgetId}_other`, budgetId);
+    const issue = (approvalActionId: string) => issueCharge(request({ ...input, budgetId, approvalActionId }), context);
+    const previousCalls = emitted.length;
+    providerMode = "lost-response";
+    assert.equal((await issue(first.id)).status, 502);
+    assert.equal((await issue(other.id)).status, 409);
+    const reserved = await budgetRevenue.get();
+    assert.equal(reserved.size, 1);
+    const [entry] = reserved.docs;
+    assert.equal(entry.get("commercialAgentActionId"), first.id);
+    if (hasExistingRevenue) assert.equal(entry.id, original.id);
+    const manual = await updateFinance(new Request("http://127.0.0.1/qa", {
+      method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ status: "pago", expectedStatus: "pendente" }),
+    }), { params: Promise.resolve({ tenantId, financeId: entry.id }) });
+    assert.equal(manual.status, 409);
+    providerMode = "receipt-visible";
+    const confirmed = await issue(first.id);
+    assert.equal(confirmed.status, 200);
+    assert.equal((await confirmed.json()).financeId, entry.id);
+    assert.equal(emitted.length, previousCalls + 1);
+    assert.equal((await budgetRevenue.get()).size, 1);
+    assert.equal((await entry.ref.get()).get("status"), "pendente");
+  });
+}
 
 test("a cancellation reviewed while a manual entry was pending cannot cancel a newly recorded payment", async () => {
   const ref = adminDb.collection("financeiro").doc(`${tenantId}_manual`);
