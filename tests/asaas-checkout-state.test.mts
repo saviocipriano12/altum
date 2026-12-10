@@ -29,7 +29,8 @@ test("reutiliza checkout somente para o mesmo contrato comercial vigente", () =>
   assert.equal(canReuseAsaasCheckout(base), true);
   assert.equal(canReuseAsaasCheckout({ ...base, monthlyPrice: 797 }), false);
   assert.equal(canReuseAsaasCheckout({ ...base, expectedCatalogVersion: "2026-10" }), false);
-  assert.equal(canReuseAsaasCheckout({ ...base, now: 1_700_000 }), false);
+  assert.equal(canReuseAsaasCheckout({ ...base, now: 1_700_000 }), true);
+  assert.equal(canReuseAsaasCheckout({ ...base, now: 4_600_000 }), false);
 });
 
 test("webhook sem assinatura nao apaga identificadores ja persistidos", () => {

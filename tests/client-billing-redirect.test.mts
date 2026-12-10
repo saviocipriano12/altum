@@ -89,6 +89,7 @@ test("checkout availability uses the refreshed state before creating another che
   assert.equal(canStartSubscriptionCheckout({ ...trial, status: "active", subscriptionId: "already-paid" }, "success"), false);
   assert.equal(canStartSubscriptionCheckout({ ...trial, status: "pending", checkoutStatus: "closed" }, "success"), true);
   assert.equal(canStartSubscriptionCheckout({ ...trial, operationPending: true }, null), false);
+  assert.equal(canStartSubscriptionCheckout({ ...trial, checkoutOpening: true }, null), false);
   assert.equal(canStartSubscriptionCheckout({ ...trial, accessDenial: { code: "tenant_billing_blocked" } }, null), false);
   assert.equal(awaitingCheckoutConfirmation(trial, "success"), true);
   assert.equal(awaitingCheckoutConfirmation({ ...trial, status: "paid" }, "success"), false);

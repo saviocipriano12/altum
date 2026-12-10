@@ -63,7 +63,9 @@ Passo a passo operacional: [`docs/FIREBASE_CONFIGURACAO_PASSO_A_PASSO.md`](./FIR
 
 - [x] `ASAAS_API_KEY` e configuracao do webhook informadas como cadastradas na Vercel/Asaas em 2026-08-31. Ainda validar se Preview usa sandbox e Production usa a API de producao.
 - [ ] Corrigir a URL cadastrada no Asaas para `https://www.altumia.com.br/api/webhooks/asaas`, ativar o webhook e remover a penalizacao. A URL sem `www` respondeu `307` e nao deve ser usada pelo provedor.
-- [ ] Confirmar no webhook os eventos `CHECKOUT_PAID`, `CHECKOUT_CANCELED`, `CHECKOUT_EXPIRED`, `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED`, `PAYMENT_OVERDUE`, `PAYMENT_REFUND_IN_PROGRESS`, `PAYMENT_REFUNDED`, `SUBSCRIPTION_UPDATED`, `SUBSCRIPTION_INACTIVATED` e `SUBSCRIPTION_DELETED`.
+- [ ] Confirmar no webhook os eventos `CHECKOUT_CREATED`, `CHECKOUT_PAID`, `CHECKOUT_CANCELED`, `CHECKOUT_EXPIRED`, `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED`, `PAYMENT_OVERDUE`, `PAYMENT_REFUND_IN_PROGRESS`, `PAYMENT_REFUNDED`, `SUBSCRIPTION_UPDATED`, `SUBSCRIPTION_INACTIVATED` e `SUBSCRIPTION_DELETED`.
+- [ ] Confirmar no sandbox que a Cyprian recupera o link da tentativa original via `CHECKOUT_CREATED` quando a abertura sofre timeout, mantém a assinatura pendente e só libera o plano após confirmação de pagamento. [Eventos de checkout do Asaas](https://docs.asaas.com/docs/eventos-para-checkout)
+- Se a abertura ficar em conferência, localize o ID da tentativa nos logs internos e confira os eventos da conta Asaas do mesmo ambiente. Reenvie o evento original quando houver registro de criação, cancelamento ou expiração. Se a evidência for inconclusiva, mantenha a tentativa em conferência e encaminhe o caso para conciliação financeira.
 - [ ] Validar no sandbox: pagamento aprovado, recusado, pendente, atrasado, estornado e webhook repetido.
 - [ ] Confirmar que valor e plano adulterados no navegador nao alteram a cobranca oficial.
 - [ ] Confirmar que pagamento aprovado muda contrato, status do tenant e entitlements uma unica vez.

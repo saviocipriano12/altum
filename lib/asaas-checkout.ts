@@ -31,6 +31,7 @@ export function buildAsaasRecurringCheckoutPayload(input: {
   siteUrl: string;
   externalReference: string;
   tenantId?: string;
+  attemptId?: string;
   now?: Date;
 }) {
   const now = input.now || new Date();
@@ -38,6 +39,7 @@ export function buildAsaasRecurringCheckoutPayload(input: {
   const returnUrl = (status: string) => {
     const query = new URLSearchParams({ checkout: status });
     if (input.tenantId) query.set("tenantId", input.tenantId);
+    if (input.attemptId) query.set("attempt", input.attemptId);
     return `${input.siteUrl}/cliente/assinatura?${query}`;
   };
 

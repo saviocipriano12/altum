@@ -1,3 +1,5 @@
+import { ASAAS_CHECKOUT_TTL_MINUTES } from "./asaas-checkout";
+
 const MANAGED_BILLING_STATUSES = new Set([
   "active",
   "paid",
@@ -30,7 +32,7 @@ export function canReuseAsaasCheckout(input: {
   return Boolean(clean(input.checkoutUrl))
     && input.checkoutCreatedAt > 0
     && age >= 0
-    && age < 10 * 60 * 1000
+    && age < ASAAS_CHECKOUT_TTL_MINUTES * 60_000
     && clean(input.pendingPlan, 80) === input.planId
     && Number(input.pendingMonthlyPrice) === input.monthlyPrice
     && clean(input.catalogVersion, 80) === input.expectedCatalogVersion;

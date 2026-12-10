@@ -36,6 +36,7 @@ type BillingState = {
   planId: string;
   pendingPlanId: string | null;
   checkoutStatus?: string | null;
+  checkoutOpening?: boolean;
   checkoutUrl?: string | null;
   trialEndsAt: string | null;
   blockAt: string | null;
@@ -79,6 +80,8 @@ function billingReturnKey(tenantId: string) {
 
 function billingStatus(billing: BillingState) {
   const denial = billing.accessDenial?.code;
+  if (billing.checkoutOpening) return { label: "Link de pagamento em conferência", tone: "warning",
+    detail: "Se a abertura for confirmada, você poderá continuar por aqui." };
   if (billing.status === "refund_pending") return { label: "Estorno em andamento", tone: "warning",
     detail: "Acompanhe a confirmação do Asaas nas cobranças da assinatura." };
   if (billing.status === "pending") {
@@ -257,12 +260,13 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
   );
   const hasSubscription = Boolean(billing?.subscriptionId);
   const checkoutClosed = billing?.checkoutStatus === "closed";
+  const checkoutOpening = billing?.checkoutOpening === true;
   const checkoutPending = awaitingCheckoutConfirmation(billing, checkout);
   const canSubscribe = canStartSubscriptionCheckout(billing, checkout);
   const company = billing?.tenantId || restrictedAccess?.tenantId || tenantId;
   const automaticConfirmation = Boolean(
-    signedIn && !loading && billing?.tenantId && checkoutPending &&
-    (billing.status === "pending" || billing.status === "trial") &&
+    signedIn && !loading && billing?.tenantId &&
+    (checkoutOpening || checkoutPending && (billing.status === "pending" || billing.status === "trial")) &&
     billing.accessDenial?.code !== "tenant_billing_blocked" &&
     automaticChecks < CHECKOUT_CONFIRMATION_LIMIT,
   );
@@ -412,9 +416,18 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ planId, tenantId: company, termsVersion: BILLING_TERMS_VERSION }),
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
-      });
-      const payload = (await response.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
+      }).catch(() => null);
+      const payload = (await response?.json().catch(() => null)) as { checkoutUrl?: string; error?: string; code?: string } | null;
       if (request.signal.aborted || auth.currentUser?.uid !== user.uid) return;
+      if (!response || !payload || payload.code === "checkout_opening") {
+        checkoutDialog.current?.close();
+        const updated = await loadBilling(company).catch(() => null);
+        if (!request.signal.aborted && auth.currentUser?.uid === user.uid &&
+            (!updated || (!updated.checkoutOpening && canStartSubscriptionCheckout(updated, checkout)))) {
+          setError(payload?.error || "A resposta do checkout se perdeu. Confira a situação antes de tentar novamente.");
+        }
+        return;
+      }
       if (!response.ok || !payload.checkoutUrl) throw new Error(payload.error || "Não foi possível abrir o checkout.");
       rememberBillingReturn();
       window.location.assign(payload.checkoutUrl);
@@ -569,11 +582,12 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
           <button type="button" onClick={() => void refreshBilling()} disabled={refreshing} className={hasSubscription ? styles.button : styles.primary}>{refreshing ? "Conferindo…" : "Conferir pagamento"}</button>
           <ClienteHelp label="Falar com suporte" subject="Plano e faturamento" />
         </div> : null}
-        {billing?.status === "pending" && !checkoutClosed ? <div className={styles.rowActions}>
-          {billing.checkoutUrl ? <a className={styles.primary} href={billing.checkoutUrl} onClick={rememberBillingReturn}>Retomar checkout no Asaas</a> : null}
+        {checkoutOpening || billing?.status === "pending" && !checkoutClosed ? <div className={styles.rowActions}>
+          {billing?.checkoutUrl ? <a className={styles.primary} href={billing.checkoutUrl} onClick={rememberBillingReturn}>Retomar checkout no Asaas</a> : null}
           <button type="button" className={styles.button} onClick={() => void refreshBilling()} disabled={refreshing}>
-            {refreshing ? "Conferindo…" : "Conferir pagamento"}
+            {refreshing ? "Conferindo…" : checkoutOpening ? "Atualizar situação" : "Conferir pagamento"}
           </button>
+          {checkoutOpening ? <ClienteHelp label="Falar com suporte" subject="Link de pagamento" /> : null}
         </div> : null}
         {blocked && !needsPayment && (billing?.accessDenial?.code === "tenant_billing_blocked" || billing?.status === "blocked") ? <div className={styles.rowActions}>
           <ClienteHelp label="Falar com suporte" />
@@ -617,9 +631,10 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
           payments={payments} paymentsAvailable={paymentsAvailable} historyError={historyError} loadingMore={loadingMore}
           onLoadMore={nextPaymentOffset !== null ? () => void loadMorePayments() : undefined}
           invoices={invoices} invoicesAvailable={invoicesAvailable} activity={activity}
-          onRefresh={() => void refreshBilling()} refreshing={refreshing} hasSubscription={hasSubscription} canManage={billing.canManage} /> : null}
+          onRefresh={checkoutOpening ? undefined : () => void refreshBilling()} refreshing={refreshing}
+          hasSubscription={hasSubscription} canManage={billing.canManage} /> : null}
         {hasSubscription ? <div className="mt-3"><button type="button" onClick={() => void downloadBilling()} disabled={Boolean(submitting)} className={styles.textButton}>Exportar dados da assinatura</button></div> : null}
-        {billing && plans.length && !checkoutPending && (billing.status !== "pending" || checkoutClosed) ? <details className={styles.details} open={canSubscribe}>
+        {billing && plans.length && !checkoutPending && !checkoutOpening && (billing.status !== "pending" || checkoutClosed) ? <details className={styles.details} open={canSubscribe}>
           <summary>{hasSubscription && !canSubscribe ? "Comparar planos" : "Escolher seu plano"}</summary>
         {loading ? <Loader2 className="mx-auto mt-14 h-7 w-7 animate-spin text-[var(--cliente-primary)]" aria-hidden="true" /> : (
           <section className="grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-4">

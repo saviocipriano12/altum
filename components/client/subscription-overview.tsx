@@ -92,7 +92,7 @@ export function SubscriptionOverview({
   cardAction?: ReactNode;
   payments: SubscriptionPayment[]; paymentsAvailable: boolean; onLoadMore?: () => void; loadingMore: boolean; historyError: string;
   invoices: SubscriptionInvoice[]; invoicesAvailable: boolean;
-  activity: SubscriptionActivity[]; onRefresh: () => void; refreshing: boolean; hasSubscription: boolean; canManage: boolean;
+  activity: SubscriptionActivity[]; onRefresh?: () => void; refreshing: boolean; hasSubscription: boolean; canManage: boolean;
 }) {
   const method = paymentLabels[billingType ?? ""];
   const providerLabel = provider === "stripe" ? "Stripe" : provider === "asaas" ? "Asaas" : null;
@@ -110,9 +110,9 @@ export function SubscriptionOverview({
             <h2 id="subscription-plan-title">{trial ? "Seu teste" : "Seu plano"}</h2>
             <p className={styles.planName}>{planName}</p>
           </div>
-          <button type="button" className={styles.button} onClick={onRefresh} disabled={refreshing} aria-label="Atualizar assinatura">
+          {onRefresh ? <button type="button" className={styles.button} onClick={onRefresh} disabled={refreshing} aria-label="Atualizar assinatura">
             <RefreshCw size={16} aria-hidden="true" /> {refreshing ? "Conferindo…" : "Atualizar"}
-          </button>
+          </button> : null}
         </div>
         <dl className={styles.metrics}>
           {!trial ? <div><dt>Mensalidade</dt><dd>{amount(value)}</dd></div> : null}

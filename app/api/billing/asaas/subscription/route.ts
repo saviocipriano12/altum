@@ -20,7 +20,8 @@ import { cancelPlatformSubscription } from "@/lib/server/subscription-cancellati
 import { deliverSubscriptionReceipts } from "@/lib/server/subscription-notifications";
 import { billingLink, canPaySubscriptionCharge, paidAccessEnd, subscriptionCardLastFour } from "@/lib/subscription-lifecycle";
 import { canManageClientBilling, getTenantBillingAccessDenial, type RestrictedBillingAccess } from "@/lib/tenant-billing-access";
-import { ASAAS_CHECKOUT_TTL_MINUTES, buildAsaasCheckoutUrl } from "@/lib/asaas-checkout";
+import { ASAAS_CHECKOUT_TTL_MINUTES } from "@/lib/asaas-checkout";
+import { availableAsaasCheckoutUrl } from "@/lib/server/asaas-checkout-opening";
 import type { AsaasInvoice } from "@/lib/vendor/asaas/invoice";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
 import { readStripeSubscriptionBilling } from "@/lib/server/stripe-card-update";
@@ -141,9 +142,10 @@ export async function GET(req: Request) {
     const checkoutStatus = !stripe && checkoutRecord?.tenantId === membership.tenantId ? clean(checkoutRecord.status, 40) : null;
     const checkoutCreatedAt = timestampToMillis(checkoutRecord?.createdAt) ?? 0;
     const checkoutAge = Date.now() - checkoutCreatedAt;
-    const checkoutUrl = !tenant.billingOperationPending && (checkoutStatus === "pending" || checkoutStatus === "active") && checkoutCreatedAt
+    const checkoutOpening = !stripe && Boolean(tenant.asaasCheckoutAttemptId);
+    const checkoutUrl = !tenant.billingOperationPending && !checkoutOpening && (checkoutStatus === "pending" || checkoutStatus === "active") && checkoutCreatedAt
       && checkoutAge >= 0 && checkoutAge < ASAAS_CHECKOUT_TTL_MINUTES * 60_000
-      ? buildAsaasCheckoutUrl(checkoutId, process.env.ASAAS_API_URL || "https://api.asaas.com/v3") : null;
+      ? availableAsaasCheckoutUrl(checkoutId, process.env.ASAAS_API_URL || "https://api.asaas.com/v3", checkoutRecord) || null : null;
     const responseData = {
       ok: true,
       paymentsAvailable: stripe ? Boolean(stripeBilling?.payments) : Boolean(paymentsPayload),
@@ -160,6 +162,7 @@ export async function GET(req: Request) {
         planId: clean(tenant.platformPlan, 80) || "essencial",
         pendingPlanId: clean(tenant.pendingPlan, 80) || null,
         checkoutStatus,
+        checkoutOpening,
         checkoutUrl,
         trialEndsAt: toIso(tenant.trialEndsAt),
         blockAt: toIso(tenant.billingBlockAt),

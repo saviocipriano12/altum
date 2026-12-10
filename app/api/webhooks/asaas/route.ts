@@ -6,6 +6,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { applyPlatformPlanEntitlements } from "@/lib/server/platform-plan-entitlements";
 import { checkoutSubscriptionFields } from "@/lib/asaas-checkout-state";
+import { recoverAsaasCheckoutOpening } from "@/lib/server/asaas-checkout-opening";
 import { projectAsaasContractAccess } from "@/lib/asaas-contract-access";
 import { readAsaasProjectionContract } from "@/lib/server/asaas-contract-projection";
 import { isPlatformPlanId } from "@/lib/platform-plans";
@@ -264,7 +265,11 @@ export async function POST(req: Request) {
         const saved = (await tx.get(checkoutRef)).data();
         const paid = event === "CHECKOUT_PAID";
         const closed = event === "CHECKOUT_CANCELED" || event === "CHECKOUT_EXPIRED";
-        if (!saved) return finish(false, "unknown_checkout", paid);
+        if (!saved) {
+          if ((event === "CHECKOUT_CREATED" || closed) &&
+            await recoverAsaasCheckoutOpening(tx, checkoutId, checkout, closed ? "closed" : "active")) return finish(true);
+          return finish(false, "unknown_checkout", paid);
+        }
         if (saved.status === "paid" || saved.status === "closed") {
           return finish(false, "terminal_checkout", paid && saved.status === "closed");
         }
