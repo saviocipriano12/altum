@@ -16,6 +16,7 @@ import { newStageHookProgress, readStageHookProgress, canResumeStageHooks, canIn
 import { createStageHookRunner, stageHookErrorNeedsReview } from "@/lib/server/crm/stage-hook-execution";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { proposalDeliveryContentHash, proposalValidityState } from "@/lib/server/commercial-os/proposal-delivery-contract";
+import { proposalDeliveryRevision } from "@/lib/server/commercial-os/proposal-delivery-review";
 import { readCurrentHandoffSources } from "@/lib/server/commercial-os/handoff-evidence";
 
 const jobType = "crm_proposal_mutation";
@@ -37,6 +38,15 @@ export async function commitProposalMutation(input: {
   if (input.membership.tenantId !== input.tenantId || input.membership.userId !== input.actorId) invalid("Contexto comercial invalido.");
   const body = input.body;
   if (body.expectedRevision !== undefined && (!Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0)) invalid("Revisao da proposta invalida.");
+  const draftEdit = body.intent === "edit_draft";
+  const documentRevision = body.expectedDocumentRevision;
+  if ((draftEdit || documentRevision !== undefined) &&
+      (typeof documentRevision !== "string" || !/^\d+:\d+$/.test(documentRevision))) {
+    invalid("Atualize a proposta para conferir sua versão.");
+  }
+  if (draftEdit && (body.expectedRevision === undefined || body.status !== undefined)) {
+    invalid("O formulário de rascunho altera apenas o conteúdo da proposta.");
+  }
   if (body.status !== undefined && !statuses.has(clean(body.status, 40))) invalid("Status de proposta invalido.");
   if (body.titulo !== undefined && !clean(body.titulo)) invalid("Informe o titulo da proposta.");
   if (body.valorTotal !== undefined && body.valorTotal !== null && body.valorTotal !== "" &&
@@ -46,7 +56,8 @@ export async function commitProposalMutation(input: {
     const membership = await assertTransactionalTenantAuthority(tx, {
       tenantId: input.tenantId, userId: input.actorId, capability: "manage_commercial", module: "crm",
     });
-    const budget = (await tx.get(ref)).data();
+    const snapshot = await tx.get(ref);
+    const budget = snapshot.data();
     if (!budget) throw new RouteAuthError(404, "proposal_not_found", "Proposta nao encontrada.");
     if (budget.tenantId !== input.tenantId) throw new RouteAuthError(403, "proposal_company_mismatch", "Proposta fora desta empresa.");
     if (!validId(budget.leadId)) conflict("Proposta sem cliente valido; revise o vinculo.");
@@ -55,6 +66,14 @@ export async function commitProposalMutation(input: {
     assertAssignedCommercialRecordAccess(membership, input.actorId, lead);
     const currentRevision = Number(budget.revision || 0);
     if (!Number.isSafeInteger(currentRevision) || currentRevision < 0) conflict("Revisao historica invalida; solicite revisao.");
+    if (documentRevision !== undefined && documentRevision !== proposalDeliveryRevision(snapshot)) {
+      throw new RouteAuthError(409, "STALE_PROPOSAL_REVISION", "A proposta mudou. Confira a versão atual antes de continuar.");
+    }
+    if (draftEdit && (budget.status && budget.status !== "Rascunho" ||
+        budget.source === "commercial_os" || budget.commercialDelivery?.state ||
+        budget.commercialNegotiation?.status === "counterproposal_sent" || budget.commercialNegotiation?.supersededByProposalId)) {
+      conflict("Esta proposta não está mais disponível para edição do rascunho.");
+    }
     const patch: Record<string, unknown> = {};
     for (const [field, max] of [["titulo", 180], ["resumo", 4000], ["validade", 40]] as const) {
       if (body[field] !== undefined && clean(body[field], max) !== clean(budget[field], max)) patch[field] = clean(body[field], max) || null;
@@ -146,7 +165,8 @@ export async function commitProposalMutation(input: {
     const jobRef = adminDb.collection("jobs").doc(id), next = { ...budget, ...patch };
     let financeId: string | null = null, financeCreate: Record<string, unknown> | null = null;
     const approved = patch.status === "Aprovado";
-    if (approved || (budget.status === "Aprovado" && patch.valorTotal !== undefined)) {
+    const draftPriceChanged = draftEdit && patch.valorTotal !== undefined;
+    if (approved || draftPriceChanged || (budget.status === "Aprovado" && patch.valorTotal !== undefined)) {
       const matches = await tx.get(adminDb.collection("financeiro").where("tenantId", "==", input.tenantId).where("orcamentoId", "==", input.budgetId).limit(2));
       if (matches.size > 1) conflict("Ha lancamentos duplicados desta proposta. Concilie antes de aprovar.");
       const stableId = canonicalProposalRevenueId(input.tenantId, input.budgetId);
@@ -154,7 +174,10 @@ export async function commitProposalMutation(input: {
       if (stable.exists && (stable.data()?.tenantId !== input.tenantId || stable.data()?.orcamentoId !== input.budgetId)) conflict("Identidade financeira divergente; solicite revisao.");
       if (!matches.empty && stable.exists && matches.docs[0].id !== stable.id) conflict("Lancamentos financeiros conflitantes; concilie antes de continuar.");
       const existing = matches.docs[0] || (stable.exists ? stable : null), value = money(next.valorTotal);
-      if (value === null || value < 0) conflict("Informe um valor valido antes da aprovacao financeira.");
+      if (draftPriceChanged && existing) {
+        conflict("Esta proposta tem um lançamento vinculado. Confira a cobrança antes de alterar o valor.");
+      }
+      if (!draftPriceChanged && (value === null || value < 0)) conflict("Informe um valor valido antes da aprovacao financeira.");
       if (existing) {
         const financial = existing.data()!;
         if ((financial.leadId && financial.leadId !== budget.leadId) || financial.status === "cancelado" || money(financial.valor) !== value) conflict("A proposta diverge do financeiro. Concilie o lancamento existente antes de continuar.");

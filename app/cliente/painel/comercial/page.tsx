@@ -43,6 +43,7 @@ import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/p
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { canEditProposalDraft, ProposalDraftEditor } from "./proposal-draft-editor";
 import styles from "./sales-workspace.module.css";
 
 type LeadItem = {
@@ -289,6 +290,7 @@ function CommercialWorkspace() {
   const activeWorkspace = useRef(true);
   const [wide, setWide] = useState(false);
   const [review, setReview] = useState<CommercialReview | null>(null);
+  const [draftToEdit, setDraftToEdit] = useState<BudgetItem | null>(null);
   const detailTrigger = useRef<HTMLButtonElement | null>(null);
   const reviewDialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(false);
@@ -626,6 +628,7 @@ function CommercialWorkspace() {
         body: JSON.stringify({
           status: nextStatus,
           expectedRevision: budget.revision ?? 0,
+          expectedDocumentRevision: budget.deliveryRevision || undefined,
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
@@ -969,6 +972,10 @@ function CommercialWorkspace() {
             ) : null}
           </dl>
           <div className={styles.recordActions}>
+            {canOperate && canEditProposalDraft(selectedBudget) ? (
+              <CrmButton type="button" tone="primary" disabled={Boolean(busyId) || loading || failedSources.includes("propostas")}
+                onClick={() => { setNotice(null); setDraftToEdit(selectedBudget); }}>Editar rascunho</CrmButton>
+            ) : null}
             {canOperate && selectedBudget.source === "commercial_os" && selectedBudget.status === "Rascunho" &&
                 selectedBudget.deliveryRevision && !selectedBudget.commercialDelivery?.state && !expiredProposal(selectedBudget) && !supersededProposal(selectedBudget) ? (
               <CrmButton type="button" tone="primary" disabled={Boolean(busyId) || loading} onClick={() => setReview({ kind: "proposal", item: selectedBudget })}>Aprovar e enviar</CrmButton>
@@ -1206,6 +1213,11 @@ function CommercialWorkspace() {
         title={detailTitle} subtitle={detailSubtitle} scrollKey={selectedRecord?.id}>
         {details}
       </CustomerProfileDrawer>
+      {tenantId && canOperate && draftToEdit && selectedBudget?.id === draftToEdit.id ? (
+        <ProposalDraftEditor key={draftToEdit.id} tenantId={tenantId} item={draftToEdit}
+          onClose={refresh => { setDraftToEdit(null); if (refresh) void load(); }}
+          onSaved={() => { setDraftToEdit(null); setNotice("Rascunho salvo."); void load(); }} />
+      ) : null}
       <dialog ref={reviewDialog} className={styles.review} aria-labelledby="sales-review-title" onClose={() => setReview(null)} onKeyDown={event => event.stopPropagation()}>
         {review ? <>
           <h2 id="sales-review-title" className={styles.detailTitle}>{reviewTitle}</h2>

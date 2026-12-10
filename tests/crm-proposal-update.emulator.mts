@@ -8,7 +8,7 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBL
   ASAAS_API_URL: "http://127.0.0.1:9791", ASAAS_API_KEY: "qa-proposal-charge-only",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
-const { PATCH: update } = await import("../app/api/tenant/[tenantId]/budgets/[budgetId]/route.ts");
+const { GET: readProposal, PATCH: update } = await import("../app/api/tenant/[tenantId]/budgets/[budgetId]/route.ts");
 const { POST: createCharge } = await import("../app/api/tenant/[tenantId]/finance/create-charge/route.ts");
 const { commitProposalMutation, processProposalMutation, processPendingProposalMutations, assertProposalAutomationSource } = await import("../lib/server/crm/proposal-mutation.ts");
 const { assertTenantAccess } = await import("../lib/server/tenant.ts");
@@ -59,6 +59,53 @@ async function fixture(name: string, manual = true) {
 function request(body: unknown, authenticated = true) {
   return new Request("http://127.0.0.1/qa-proposal-update", { method: "PATCH", headers: { "content-type": "application/json", ...(authenticated ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
 }
+
+test("draft edits and acceptance require the version the user reviewed", async () => {
+  const input = await fixture("draft-version");
+  const readCurrent = () => readProposal(new Request("http://127.0.0.1/qa-proposal-update", {
+    headers: { authorization: `Bearer ${token}` },
+  }), input.context);
+  const original = await readCurrent();
+  assert.equal(original.status, 200);
+  const { item } = await original.json();
+  assert.equal(item.valorTotal, 100);
+  const missingVersion = await update(request({ intent: "edit_draft", expectedRevision: 0, valorTotal: 200 }), input.context);
+  assert.equal(missingVersion.status, 400);
+
+  // Older writers may update the document without incrementing the numeric revision.
+  await input.budget.update({ valorTotal: 150 });
+  const expected = { expectedRevision: 0, expectedDocumentRevision: item.deliveryRevision };
+  const staleEdit = await update(request({ ...expected, intent: "edit_draft", valorTotal: 200 }), input.context);
+  assert.equal(staleEdit.status, 409);
+  const staleApproval = await update(request({ ...expected, status: "Aprovado" }), input.context);
+  assert.equal(staleApproval.status, 409);
+  assert.equal((await input.budget.get()).get("valorTotal"), 150);
+  const finances = adminDb.collection("financeiro").where("tenantId", "==", tenantId).where("orcamentoId", "==", input.budgetId);
+  assert.equal((await finances.get()).size, 0);
+
+  const { item: current } = await (await readCurrent()).json();
+  const approved = await update(request({ expectedRevision: current.revision,
+    expectedDocumentRevision: current.deliveryRevision, status: "Aprovado" }), input.context);
+  assert.equal(approved.status, 200, await approved.text());
+  const { item: accepted } = await (await readCurrent()).json();
+  const approvedEdit = await update(request({ intent: "edit_draft", expectedRevision: accepted.revision,
+    expectedDocumentRevision: accepted.deliveryRevision, resumo: "Alteração após aceite" }), input.context);
+  assert.equal(approvedEdit.status, 409);
+  const finance = await finances.get();
+  assert.equal(finance.size, 1);
+  assert.equal(finance.docs[0].get("valor"), 150);
+
+  await input.budget.update({ status: "Rascunho" });
+  const { item: reopened } = await (await readCurrent()).json();
+  const newAmount = await update(request({ intent: "edit_draft", expectedRevision: reopened.revision,
+    expectedDocumentRevision: reopened.deliveryRevision, valorTotal: 250 }), input.context);
+  assert.equal(newAmount.status, 409);
+  assert.match((await newAmount.json()).error, /lançamento vinculado/);
+  assert.equal((await input.budget.get()).get("valorTotal"), 150);
+
+  await input.lead.update({ ownerId: "another-attendant" });
+  assert.equal((await readCurrent()).status, 403);
+});
 
 test("approved agentic proposal reserves one revenue and never charges the replaced version", async () => {
   const f = await fixture("agentic_charge_audit");
