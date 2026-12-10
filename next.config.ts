@@ -1,9 +1,15 @@
 import type { NextConfig } from "next";
 import { InboxQaWatchPlugin, extendInboxQaWatchIgnore } from "./scripts/inbox-qa-watch-plugin.mjs";
+import { checkPilotEnvironment, isPilotEnvironment } from "./scripts/pilot-environment.mjs";
 import { BUSINESS_ASK_PATH } from "./lib/client-business-chat";
 
 const projectRoot = process.cwd().replaceAll("\\", "/");
 const localQa = process.env.ALTUM_QA_EMULATORS === "1";
+const pilot = isPilotEnvironment(process.env);
+if (pilot) {
+  const errors = checkPilotEnvironment(process.env);
+  if (errors.length) throw new Error(["Configuração de homologação inválida.", ...errors].join("\n"));
+}
 if (localQa && (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID !== "demo-altum-qa-lab")) {
   throw new Error("QA server requires development and the isolated demo project.");
 }
@@ -123,6 +129,7 @@ const nextConfig = {
       {
         source: "/(.*)",
         headers: [
+          ...(pilot ? [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }] : []),
           { key: "Content-Security-Policy", value: contentSecurityPolicy("'none'") },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-DNS-Prefetch-Control", value: "on" },

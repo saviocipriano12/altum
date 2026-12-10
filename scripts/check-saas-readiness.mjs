@@ -1,6 +1,7 @@
 import nextEnv from "@next/env";
 import { access } from "node:fs/promises";
 import process from "node:process";
+import { checkPilotEnvironment, isPilotEnvironment } from "./pilot-environment.mjs";
 
 const { loadEnvConfig } = nextEnv;
 
@@ -96,6 +97,15 @@ async function fileExists(path) {
 }
 
 async function run() {
+  if (process.argv.includes("--pilot") || isPilotEnvironment(process.env)) {
+    const failures = checkPilotEnvironment(process.env);
+    for (const failure of failures) console.error(`FALTA - ${failure}`);
+    if (failures.length) process.exit(1);
+    if (process.argv.includes("--pilot")) {
+      console.log("Configuração de homologação aprovada. Valide os provedores e os fluxos no ambiente publicado.");
+      return;
+    }
+  }
   console.log("Prontidao SaaS (valores secretos nao sao exibidos)\n");
   const requiredEnvOk = requiredGroups.map((group) => printGroup(group, true)).every(Boolean);
   recommendedGroups.forEach((group) => printGroup(group, false));
