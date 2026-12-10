@@ -9,7 +9,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClientActionButton, MetricCard, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import { addAgendaDays, agendaDateKey, parseAgendaDate } from "@/lib/agenda-calendar";
 import {
-  dailyReportAttempt, dailyReportDate, dailyReportHref, dailyReportSendError, dailyReportTimestamp,
+  dailyReportAttempt, dailyReportDate, dailyReportHistoryHref, dailyReportHref, dailyReportSendError, dailyReportTimestamp,
   readDailyReportAttempt, reconcileDailyReportAttempt, todayForDailyReport, type DailyReportAttempt,
 } from "@/lib/client-daily-report";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -43,7 +43,9 @@ type DailyReport = {
 type ReportResponse = {
   ok?: boolean;
   tenantId?: string;
-  report?: DailyReport;
+  report?: DailyReport | null;
+  error?: string;
+  code?: string;
   result?: { sent?: boolean; skipped?: boolean; reason?: string; error?: string; report?: DailyReport };
 };
 type Operation = "read" | "refresh" | "send";
@@ -84,8 +86,11 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
   const search = useSearchParams();
   const tenantId = tenant?.tenantId;
   const range = search.get("rangeDays");
+  const fromHistory = search.get("from") === "fechamentos";
   const canSend = hasCapability("manage_settings") && hasCapability("view_metrics");
   const [report, setReport] = useState<DailyReport>();
+  const [missing, setMissing] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [busy, setBusy] = useState<Operation | null>("read");
   const [error, setError] = useState("");
   const [deliveryError, setDeliveryError] = useState(false);
@@ -105,7 +110,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
     foreground.current = controller;
     const alive = () => !controller.signal.aborted;
     const endpoint = "/api/tenant/" + encodeURIComponent(tenantId) + "/daily-reports";
-    const readEndpoint = endpoint + "?dateKey=" + encodeURIComponent(dateKey);
+    const readEndpoint = endpoint + "?dateKey=" + encodeURIComponent(dateKey) + "&stored=1";
     setBusy(mode);
     setError("");
     setDeliveryError(mode === "send" || (mode === "read" && Boolean(shown)));
@@ -133,17 +138,29 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
       if (alive()) setPending(attempt);
     }
 
-    function matches(payload: ReportResponse, row?: DailyReport): row is DailyReport {
+    function matches(payload: ReportResponse, row?: DailyReport | null): row is DailyReport {
       return Boolean(row?.dateKey === dateKey && (!payload.tenantId || payload.tenantId === tenantId) && (!row.tenantId || row.tenantId === tenantId));
     }
 
     async function consult() {
       const { response, payload } = await readRequest<ReportResponse>(readEndpoint, controller);
       if (!alive()) return;
+      if (response.ok && payload?.tenantId === tenantId && payload.report === null) {
+        setReport(undefined);
+        setMissing(true);
+        return;
+      }
       if (!response.ok || !payload || !matches(payload, payload.report)) {
-        if (response.status === 401 || response.status === 403) setReport(undefined);
+        if (response.status === 401 || response.status === 403) {
+          setReport(undefined);
+          setMissing(false);
+          setAccessDenied(true);
+        }
+        if (payload?.code === "daily_report_team_access") throw new Error(payload.error);
         throw new Error("Não foi possível consultar o fechamento.");
       }
+      setMissing(false);
+      setAccessDenied(false);
       setReport(payload.report);
       return payload.report;
     }
@@ -184,9 +201,16 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
       });
       if (!alive()) return;
       if (mode === "refresh") {
+        if (response.status === 401 || response.status === 403) {
+          setReport(undefined);
+          setMissing(false);
+          setAccessDenied(true);
+          throw new Error(payload?.error || "O acesso ao fechamento mudou.");
+        }
         if (!response.ok || !payload || !matches(payload, payload.report)) throw new Error("Não foi possível atualizar o fechamento.");
+        setMissing(false);
         setReport(payload.report);
-        setNotice("Fechamento atualizado.");
+        setNotice(shown ? "Fechamento atualizado." : "Fechamento gerado.");
         return;
       }
 
@@ -286,7 +310,7 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
 
   function moveTo(day: string) {
     const next = dailyReportDate(day);
-    if (next && next !== dateKey) router.push(dailyReportHref(tenantId, range, next));
+    if (next && next <= today && next !== dateKey) router.push(dailyReportHref(tenantId, range, next, fromHistory));
   }
 
   function prepareSend(allowUncertain = false) {
@@ -298,7 +322,8 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
     <div className={"client-daily-page space-y-4 pb-10 " + styles.page}>
       <header className={styles.header}>
         <div>
-          <Link href={dailyReportHref(tenantId, range)} className={styles.back}><ArrowLeft size={16} aria-hidden="true" /> Relatórios</Link>
+          <Link href={fromHistory && !accessDenied ? dailyReportHistoryHref(tenantId, range, dateKey) : dailyReportHref(tenantId, range)}
+            className={styles.back}><ArrowLeft size={16} aria-hidden="true" /> {fromHistory && !accessDenied ? "Fechamentos diários" : "Relatórios"}</Link>
           <h1>Fechamento do dia</h1>
         </div>
         {report ? <div className={styles.actions}>
@@ -309,19 +334,19 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
         </div> : null}
       </header>
 
-      <div className={styles.dateBar}>
+      {!accessDenied ? <div className={styles.dateBar}>
         <div className={styles.dateButtons} aria-label="Navegação por data" role="group">
           <button type="button" aria-label="Dia anterior" disabled={!selectedDate} onClick={() => selectedDate && moveTo(agendaDateKey(addAgendaDays(selectedDate, -1)))}>
             <ChevronLeft size={19} aria-hidden="true" />
           </button>
           <button type="button" aria-pressed={dateKey === today} onClick={() => moveTo(today)}>Hoje</button>
-          <button type="button" aria-label="Dia seguinte" disabled={!selectedDate} onClick={() => selectedDate && moveTo(agendaDateKey(addAgendaDays(selectedDate, 1)))}>
+          <button type="button" aria-label="Dia seguinte" disabled={!selectedDate || !dateKey || dateKey >= today} onClick={() => selectedDate && moveTo(agendaDateKey(addAgendaDays(selectedDate, 1)))}>
             <ChevronRight size={19} aria-hidden="true" />
           </button>
         </div>
-        <input type="date" aria-label="Data do fechamento" className="client-input" value={dateKey ?? ""} onChange={event => moveTo(event.target.value)} />
+        <input type="date" aria-label="Data do fechamento" className="client-input" value={dateKey ?? ""} max={today} onChange={event => moveTo(event.target.value)} />
         <p aria-live="polite">{dateKey ? displayDate(dateKey) : "Selecione uma data"}{report?.timezone ? " · " + displayTimezone(report.timezone) : ""}</p>
-      </div>
+      </div> : null}
 
       {!dateKey ? <PanelCard className={styles.panel}>
         <p role="alert">A data deste endereço é inválida. Escolha uma data no calendário ou abra o fechamento de hoje.</p>
@@ -332,7 +357,14 @@ function DailyReportWorkspace({ dateKey }: { dateKey: string | null }) {
       </p> : null}
       {error && (!deliveryError || !report) ? <p role="alert" className={styles.error}>{error}</p> : null}
       {notice ? <p role="status" className={styles.feedback}>{notice}</p> : null}
-      {dateKey && !report && !busy && error ? <ClientActionButton type="button" onClick={() => void run("read")}>Tentar novamente</ClientActionButton> : null}
+      {dateKey && !report && !busy && error && !accessDenied ? <ClientActionButton type="button" onClick={() => void run("read")}>Tentar novamente</ClientActionButton> : null}
+      {missing && !busy && !error ? <PanelCard className={styles.panel}>
+        <h2>{dateKey === today ? "O fechamento de hoje ainda não foi gerado" : "Dia sem fechamento salvo"}</h2>
+        {dateKey === today ? <ClientActionButton type="button" className="mt-3" onClick={() => void run("refresh")}>
+          Gerar fechamento
+        </ClientActionButton> : <p className="mt-2 text-sm">Consulte outra data no histórico.</p>}
+        <Link href={dailyReportHistoryHref(tenantId, range)} className={styles.back + " mt-3"}>Ver histórico</Link>
+      </PanelCard> : null}
 
       {report ? <>
         <PanelCard className={styles.panel}>

@@ -1,6 +1,11 @@
 {
   "indexes": [
     {
+      "collectionGroup": "tenant_daily_reports",
+      "queryScope": "COLLECTION",
+      "fields": [{ "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "dateKey", "order": "DESCENDING" }]
+    },
+    {
       "collectionGroup": "client_support_requests",
       "queryScope": "COLLECTION",
       "fields": [{ "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "userId", "order": "ASCENDING" }, { "fieldPath": "requestedAt", "order": "DESCENDING" }]

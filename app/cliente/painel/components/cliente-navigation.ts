@@ -173,7 +173,7 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
     matchPrefixes: ["/cliente/painel/metricas", "/cliente/painel/relatorios"],
     subTabs: [
       { href: "/cliente/painel/metricas", label: "Visão executiva", exact: true },
-      { href: "/cliente/painel/relatorios", label: "Relatórios diários" },
+      { href: "/cliente/painel/relatorios", label: "Relatórios comerciais" },
     ],
   },
   {

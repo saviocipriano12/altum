@@ -11,7 +11,7 @@ import { companyDateKeyFormatter, resolveCompanyTimeZone } from "@/lib/company-t
 import { commercialHref } from "@/lib/client-commercial-navigation";
 import { isActiveCommercialOpportunity, isHotCommercialOpportunity } from "@/lib/crm-commercial-record";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
-import { dailyReportTimestamp } from "@/lib/client-daily-report";
+import { dailyReportDate, dailyReportTimestamp, todayForDailyReport, type DailyReportHistory } from "@/lib/client-daily-report";
 
 export type DailyReportTone = "success" | "warning" | "danger" | "info" | "neutral" | "ai";
 
@@ -246,8 +246,25 @@ export async function listTenantsForDailyReports(limit = 100) {
 
 export async function getDailyReport(tenantId: string, dateKey: string) {
   const snap = await adminDb.collection("tenant_daily_reports").doc(reportDocId(tenantId, dateKey)).get();
-  if (!snap.exists) return null;
-  return { id: snap.id, ...(snap.data() as Record<string, unknown>) } as DailyReportDoc;
+  const row = snap.data();
+  if (!row || row.tenantId !== tenantId || row.dateKey !== dateKey) return null;
+  return { ...row, id: snap.id } as DailyReportDoc;
+}
+
+export async function getDailyReportHistory(tenantId: string, limit: number): Promise<DailyReportHistory> {
+  const settings = await getTenantSettings(tenantId);
+  const today = todayForDailyReport(new Date(), resolveCompanyTimeZone(settings?.timezone));
+  const saved = await adminDb.collection("tenant_daily_reports").where("tenantId", "==", tenantId)
+    .where("dateKey", "<=", today).orderBy("dateKey", "desc").limit(limit)
+    .select("dateKey", "metrics").get();
+  const entries = saved.docs.flatMap(doc => {
+    const report = doc.data() as DailyReportDoc;
+    if (!dailyReportDate(report.dateKey) || doc.id !== reportDocId(tenantId, report.dateKey)) return [];
+    const wonDeals = report.metrics?.find(metric => metric.id === "won_deals")?.value;
+    return [{ dateKey: report.dateKey,
+      ...(typeof wonDeals === "number" && Number.isFinite(wonDeals) && wonDeals >= 0 ? { wonDeals } : {}) }];
+  });
+  return { today, entries };
 }
 
 export async function generateDailyReport(input: {
@@ -348,11 +365,14 @@ export async function generateDailyReport(input: {
   const metrics: DailyReportMetric[] = [
     { id: "conversations", label: "Conversas movimentadas", value: chatsTouched.length, detail: `${agentMessages} respostas do time`, tone: "success" },
     { id: "new_leads", label: "Novos leads", value: newLeads.length + submissionsToday.length, detail: `${activeLeads.length} oportunidades ativas`, tone: "info" },
-    { id: "stage_moves", label: "Avancos no funil", value: stageEvents.length, detail: "mudancas de etapa registradas", tone: "info" },
+    { id: "stage_moves", label: "Avanços no funil", value: stageEvents.length, detail: "Mudanças de etapa registradas", tone: "info" },
     { id: "tasks_done", label: "Tarefas concluidas", value: doneTasksToday.length, detail: `${overdueTasks.length} vencidas`, tone: overdueTasks.length ? "warning" : "success" },
     { id: "proposals", label: "Propostas criadas", value: budgetsToday.length, detail: `${formatMoney(openBudgetValue)} em aberto`, tone: "ai" },
     { id: "ai_activity", label: "Acoes da IA", value: aiResponses + botMessages, detail: `${aiHandoffs} escaladas humanas`, tone: "ai" },
   ];
+  if (leads.length < 900) {
+    metrics.push({ id: "won_deals", label: "Oportunidades ganhas", value: leads.filter(item => isOnDay(item.wonAt)).length, tone: "success" });
+  }
 
   const highlights = [
     `${chatsTouched.length} conversa(s) movimentadas e ${clientMessages} mensagem(ns) de cliente no dia.`,
@@ -489,7 +509,8 @@ export async function generateDailyReport(input: {
   const ref = adminDb.collection("tenant_daily_reports").doc(doc.id);
   return adminDb.runTransaction(async transaction => {
     const saved = await transaction.get(ref);
-    const existing = saved.exists ? { ...saved.data(), id: doc.id } as DailyReportDoc : undefined;
+    const row = saved.data();
+    const existing = row?.tenantId === tenantId && row.dateKey === dateKey ? { ...row, id: doc.id } as DailyReportDoc : undefined;
     if (existing && input.onlyIfMissing) return existing;
 
     const sendStatus = existing?.sendStatus === "failed" ? "failed"

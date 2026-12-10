@@ -5,6 +5,16 @@ import { companyDateKeyFormatter, DEFAULT_COMPANY_TIME_ZONE } from "./company-ti
 
 const reportsPath = "/cliente/painel/relatorios";
 
+export type DailyReportHistoryEntry = {
+  dateKey: string;
+  wonDeals?: number;
+};
+
+export type DailyReportHistory = {
+  today: string;
+  entries: DailyReportHistoryEntry[];
+};
+
 export function dailyReportDate(value: string | null | undefined) {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return null;
   const date = new Date(`${value}T00:00:00Z`);
@@ -20,13 +30,36 @@ export function todayForDailyReport(now: Date, timezone = DEFAULT_COMPANY_TIME_Z
   }
 }
 
-export function dailyReportHref(tenantId?: string, range?: string | null, date?: string | null) {
+function dailyReportQuery(tenantId?: string, range?: string | null) {
   const query = new URLSearchParams();
   if (tenantId) query.set("tenantId", tenantId);
   const reportRange = commercialReportRange(range ?? null);
   if (reportRange !== 30) query.set("rangeDays", String(reportRange));
+  return query;
+}
+
+export function dailyReportHref(tenantId?: string, range?: string | null, date?: string | null, fromHistory = false) {
+  const query = dailyReportQuery(tenantId, range);
   const reportDate = dailyReportDate(date);
+  if (reportDate && fromHistory) query.set("from", "fechamentos");
   return `${reportsPath}${reportDate ? `/dia/${reportDate}` : ""}${query.size ? `?${query}` : ""}`;
+}
+
+export function dailyReportHistoryHref(tenantId?: string, range?: string | null, selected?: string | null) {
+  const query = dailyReportQuery(tenantId, range);
+  const selectedDate = dailyReportDate(selected);
+  if (selectedDate) query.set("day", selectedDate);
+  return `${reportsPath}/fechamentos${query.size ? `?${query}` : ""}`;
+}
+
+export function dailyReportDays(today: string, length: number) {
+  if (!dailyReportDate(today)) return [];
+  const anchor = new Date(`${today}T00:00:00Z`);
+  return Array.from({ length }, (_, index) => {
+    const day = new Date(anchor);
+    day.setUTCDate(day.getUTCDate() - index);
+    return day.toISOString().slice(0, 10);
+  });
 }
 
 type DeliveryState = { sendStatus?: string; sentAt?: unknown; updatedAt?: unknown; dataUpdatedAt?: unknown; deliveryUpdatedAt?: unknown };

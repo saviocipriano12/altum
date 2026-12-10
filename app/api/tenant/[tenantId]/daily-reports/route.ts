@@ -7,9 +7,11 @@ import {
   getTenantCapabilities,
   TenantAccessError,
 } from "@/lib/server/tenant";
-import { dailyReportPublicError, dailyReportView, generateDailyReport, getDailyReport, sendDailyReportWhatsApp } from "@/lib/server/daily-report";
+import { dailyReportPublicError, dailyReportView, generateDailyReport, getDailyReport, getDailyReportHistory, sendDailyReportWhatsApp } from "@/lib/server/daily-report";
 import { dailyReportDate } from "@/lib/client-daily-report";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
+import { commercialReportRange } from "@/lib/client-report-summary";
 
 type Body = {
   dateKey?: string;
@@ -18,33 +20,41 @@ type Body = {
   expectedReview?: string;
 };
 
-function readDateKey(req: Request) {
-  const { searchParams } = new URL(req.url);
-  return dailyReportDate(searchParams.get("dateKey") || searchParams.get("date"));
-}
-
 const noStore = { "Cache-Control": "private, no-store" };
+
+async function requireDailyReportAccess(req: Request, tenantId: string) {
+  const user = await requireRequestUser(req);
+  const membership = await assertTenantAccess(user.uid, tenantId);
+  await assertTenantModule(tenantId, "reports");
+  assertTenantRole(membership, "client_viewer");
+  assertTenantCapability(membership, "view_metrics");
+  const capabilities = getTenantCapabilities(membership);
+  if (!hasTeamWideCommercialAccess({ role: membership.role, capabilities })) {
+    throw new RouteAuthError(403, "daily_report_team_access", "O fechamento diário está disponível para quem acompanha os resultados da equipe.");
+  }
+  return { membership, canSend: capabilities.includes("manage_settings") };
+}
 
 export async function GET(
   req: Request,
   context: { params: Promise<{ tenantId: string }> }
 ) {
   try {
-    const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
-    const membership = await assertTenantAccess(user.uid, tenantId);
-    await assertTenantModule(tenantId, "reports");
-    assertTenantRole(membership, "client_viewer");
-    assertTenantCapability(membership, "view_metrics");
-
-    const dateKey = readDateKey(req);
+    const { canSend } = await requireDailyReportAccess(req, tenantId);
+    const { searchParams } = new URL(req.url);
+    if (searchParams.get("view") === "history") {
+      const history = await getDailyReportHistory(tenantId, commercialReportRange(searchParams.get("rangeDays")));
+      return NextResponse.json({ ok: true, tenantId, ...history }, { headers: noStore });
+    }
+    const dateKey = dailyReportDate(searchParams.get("dateKey") || searchParams.get("date"));
     if (!dateKey) {
       return NextResponse.json({ error: "Informe dateKey no formato YYYY-MM-DD." }, { status: 400 });
     }
 
     const existing = await getDailyReport(tenantId, dateKey);
-    const report = existing || await generateDailyReport({ tenantId, dateKey, onlyIfMissing: true });
-    return NextResponse.json({ ok: true, tenantId, report: dailyReportView(report, getTenantCapabilities(membership).includes("manage_settings")) }, { headers: noStore });
+    const report = existing || (searchParams.get("stored") === "1" ? null : await generateDailyReport({ tenantId, dateKey, onlyIfMissing: true }));
+    return NextResponse.json({ ok: true, tenantId, report: report ? dailyReportView(report, canSend) : null }, { headers: noStore });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
@@ -62,11 +72,8 @@ export async function POST(
   context: { params: Promise<{ tenantId: string }> }
 ) {
   try {
-    const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
-    const membership = await assertTenantAccess(user.uid, tenantId);
-    await assertTenantModule(tenantId, "reports");
-    assertTenantCapability(membership, "view_metrics");
+    const { membership, canSend } = await requireDailyReportAccess(req, tenantId);
 
     const body = (await req.json().catch(() => ({}))) as Body;
     const dateKey = dailyReportDate(typeof body.dateKey === "string" ? body.dateKey : null);
@@ -97,7 +104,7 @@ export async function POST(
     }
 
     const report = await generateDailyReport({ tenantId, dateKey: dateKey ?? undefined });
-    return NextResponse.json({ ok: true, tenantId, report: dailyReportView(report, getTenantCapabilities(membership).includes("manage_settings")) }, { headers: noStore });
+    return NextResponse.json({ ok: true, tenantId, report: dailyReportView(report, canSend) }, { headers: noStore });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

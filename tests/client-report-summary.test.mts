@@ -9,6 +9,8 @@ test("reports preserve authoritative zero values and distinguish unavailable met
   assert.equal(summary.activeChats, 0);
   assert.equal(summary.pendingChats, undefined);
   assert.equal(summary.qualifiedLeads, undefined);
+  assert.equal(summary.conversion, undefined);
+  assert.equal(commercialReportSummary({ metrics: { totalLeads: 2, conversionRate: 0 } }).conversion, 0);
   assert.equal(commercialReportSummary().paidRevenue, undefined);
 });
 

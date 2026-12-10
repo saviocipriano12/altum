@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dailyReportAttempt, dailyReportDate, dailyReportHref, dailyReportSendError, readDailyReportAttempt, reconcileDailyReportAttempt, todayForDailyReport } from "../lib/client-daily-report.ts";
+import { dailyReportAttempt, dailyReportDate, dailyReportDays, dailyReportHistoryHref, dailyReportHref, dailyReportSendError, readDailyReportAttempt, reconcileDailyReportAttempt, todayForDailyReport } from "../lib/client-daily-report.ts";
 
 test("the daily report preserves a date, workspace and historical report range", () => {
   assert.equal(dailyReportDate("2025-02-29"), null);
@@ -8,6 +8,9 @@ test("the daily report preserves a date, workspace and historical report range",
   assert.equal(todayForDailyReport(new Date("2026-12-05T00:30:00.000Z")), "2026-12-04");
   assert.equal(dailyReportHref("tenant-a", "7", "2026-12-05"), "/cliente/painel/relatorios/dia/2026-12-05?tenantId=tenant-a&rangeDays=7");
   assert.equal(dailyReportHref("tenant-a", "90"), "/cliente/painel/relatorios?tenantId=tenant-a&rangeDays=90");
+  assert.equal(dailyReportHref("tenant-a", "7", "2026-12-05", true), "/cliente/painel/relatorios/dia/2026-12-05?tenantId=tenant-a&rangeDays=7&from=fechamentos");
+  assert.equal(dailyReportHistoryHref("tenant-a", "7", "2026-12-05"), "/cliente/painel/relatorios/fechamentos?tenantId=tenant-a&rangeDays=7&day=2026-12-05");
+  assert.deepEqual(dailyReportDays("2024-03-01", 3), ["2024-03-01", "2024-02-29", "2024-02-28"]);
 });
 
 test("a prior send or unchanged failure cannot confirm the current attempt", () => {

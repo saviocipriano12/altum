@@ -22,12 +22,13 @@ export function commercialReportSummary(payload?: {
 }) {
   const metrics = payload?.metrics;
   const operations = payload?.operations;
+  const totalLeads = reportNumber(metrics?.totalLeads);
   return {
     paidRevenue: reportNumber(metrics?.paidRevenue),
-    totalLeads: reportNumber(metrics?.totalLeads),
+    totalLeads,
     wonLeads: reportNumber(metrics?.wonLeads),
     qualifiedLeads: reportNumber(metrics?.qualifiedLeads),
-    conversion: reportNumber(metrics?.conversionRate),
+    conversion: totalLeads !== undefined && totalLeads > 0 ? reportNumber(metrics?.conversionRate) : undefined,
     activeChats: reportNumber(operations?.activeChats),
     pendingChats: reportNumber(operations?.pendingChats),
     overdueChats: reportNumber(operations?.overdueChats),

@@ -23,7 +23,8 @@ import {
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { fetchInboxJson } from "@/lib/inbox-request";
-import { dailyReportHref, todayForDailyReport } from "@/lib/client-daily-report";
+import { dailyReportHistoryHref } from "@/lib/client-daily-report";
+import { hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
 import { commercialReportRange, commercialReportSummary, reportNumber, reportPercent, type CommercialReportRange } from "@/lib/client-report-summary";
 import styles from "./commercial-reports.module.css";
 
@@ -372,7 +373,8 @@ function CommercialReports() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const dailyHref = dailyReportHref(tenantId, String(range), todayForDailyReport(new Date(), tenant?.companyTimeZone));
+  const canReadClosings = hasCapability("view_metrics") && hasTeamWideCommercialAccess({ role: tenant?.tenantRole, capabilities: tenant?.capabilities ?? [] });
+  const dailyHref = dailyReportHistoryHref(tenantId, String(range));
   const reportPending = !metrics && !currentError;
   const queueHref = tenantId ? `/cliente/painel/inbox?tenantId=${encodeURIComponent(tenantId)}` : "/cliente/painel/inbox";
   const canOpenCampaigns = hasModule("marketing") && hasCapability("view_team_records");
@@ -382,7 +384,7 @@ function CommercialReports() {
       <header className={styles.header}>
         <h1>Relatórios comerciais</h1>
         <div className={styles.actions}>
-          <Link href={dailyHref} className={styles.actionLink}>Relatório diário</Link>
+          {canReadClosings ? <Link href={dailyHref} className={styles.actionLink}>Fechamentos diários</Link> : null}
           <ClientActionButton type="button" onClick={refreshAll} disabled={loading}>
             <RefreshCw size={15} aria-hidden="true" /> Atualizar
           </ClientActionButton>
@@ -410,7 +412,7 @@ function CommercialReports() {
           <MetricCard label="Receita registrada" value={brl(paidRevenue)} />
           <MetricCard label="Leads recebidos" value={count(totalLeads)} trend={qualifiedLeads === undefined ? undefined : `${count(qualifiedLeads)} qualificados`} />
           <MetricCard label="Vendas ganhas" value={count(wonLeads)} />
-          <MetricCard label="Conversão" value={reportPercent(conversion)} />
+          <MetricCard label="Conversão" value={reportPercent(conversion)} trend={totalLeads === 0 ? "Sem leads no período" : undefined} />
         </section>
         <p className="text-xs text-[var(--cliente-card-text-muted)]">A receita considera as cobranças criadas no período e marcadas como pagas.</p>
 

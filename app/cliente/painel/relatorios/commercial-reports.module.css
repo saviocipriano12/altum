@@ -93,6 +93,22 @@
 .facts div { min-width: 0; padding: .55rem .6rem; background: var(--cliente-surface-muted); border-radius: .6rem; }
 .facts dd { margin-top: .15rem; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+.closingList li + li { border-top: 1px solid var(--cliente-border); }
+.closingRow {
+  display: flex;
+  min-height: 3.4rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  padding: .55rem .35rem;
+  font-size: .875rem;
+}
+a.closingRow:hover { background: var(--cliente-surface-hover); }
+.closingRow[data-selected] { background: var(--cliente-selection-soft); }
+.closingRow time { display: block; font-weight: 630; }
+.closingRow time + span { display: block; color: var(--cliente-card-text-muted); font-size: .75rem; }
+.closingRow svg { flex: 0 0 auto; color: var(--cliente-card-text-muted); }
+
 @media (min-width: 640px) {
   .periodOptions button, .actionLink { min-height: 2.25rem; }
   .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }

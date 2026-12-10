@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { dailyReportDays, todayForDailyReport } from "../lib/client-daily-report.ts";
 
 assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
@@ -45,8 +46,8 @@ test("actionable plans, scoped previews and reviewed report delivery share one s
     return ref.set({ tenantId, ...data });
   };
 
-  async function tokenFor(role: "client_owner" | "client_viewer") {
-    const uid = `${tenantId}_${role}`;
+  async function tokenFor(role: "client_owner" | "client_viewer", team = false) {
+    const uid = `${tenantId}_${role}${team ? "_team" : ""}`;
     const email = `${uid}@qa.invalid`;
     const password = "DailyReportFixture-42!";
     const user = adminDb.collection("users").doc(uid);
@@ -56,7 +57,8 @@ test("actionable plans, scoped previews and reviewed report delivery share one s
     await adminAuth.createUser({ uid, email, password, emailVerified: true });
     await Promise.all([
       user.set({ tenantId, email, role, status: "active" }),
-      membership.set({ tenantId, userId: uid, role, status: "active", ...(role === "client_viewer" ? { capabilities: ["view_metrics"] } : {}) }),
+      membership.set({ tenantId, userId: uid, role, status: "active", ...(role === "client_viewer"
+        ? { capabilities: team ? ["view_metrics", "view_team_records"] : ["view_metrics"] } : {}) }),
     ]);
     const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-only", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
@@ -73,10 +75,30 @@ test("actionable plans, scoped previews and reviewed report delivery share one s
   }), scope);
 
   try {
-    const [owner, viewer] = await Promise.all([tokenFor("client_owner"), tokenFor("client_viewer"),
+    const [owner, viewer, personal] = await Promise.all([tokenFor("client_owner"), tokenFor("client_viewer", true), tokenFor("client_viewer"),
       company.set({ name: "Empresa de teste", status: "active", billingStatus: "active" }),
       settings.set({ tenantId, timezone: "America/Manaus", dailyReport: { ownerName: "Camila Ramos", ownerPhone: recipient } }),
     ]);
+    const today = todayForDailyReport(new Date(), "America/Manaus");
+    const [, yesterday, earlier] = dailyReportDays(today, 3);
+    const missing = await GET(new Request(`${endpoint}?dateKey=${today}&stored=1`, { headers: headers(owner) }), scope);
+    assert.equal(missing.status, 200);
+    assert.equal((await missing.json()).report, null);
+    assert.equal((await adminDb.collection("tenant_daily_reports").doc(`${tenantId}_${today}`).get()).exists, false);
+    const history = (token: string) => GET(new Request(`${endpoint}?view=history&rangeDays=7`, { headers: headers(token) }), scope);
+    await Promise.all([
+      seed("tenant_daily_reports", yesterday, { dateKey: yesterday, ownerPhone: recipient, metrics: [{ id: "won_deals", value: 0 }] }),
+      seed("tenant_daily_reports", earlier, { dateKey: earlier }),
+      seed("tenant_daily_reports", "2031-01-01", { dateKey: "2031-01-01" }),
+    ]);
+    const saved = await history(viewer);
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await saved.json()).entries, [
+      { dateKey: yesterday, wonDeals: 0 }, { dateKey: earlier },
+    ]);
+    assert.equal((await history(personal)).status, 403);
+    assert.equal((await read(personal)).status, 403);
+    assert.equal((await write(personal)).status, 403);
     const invalid = await read(owner, "2030-02-30");
     assert.equal(invalid.status, 400);
     const first = await read(owner);
@@ -99,13 +121,14 @@ test("actionable plans, scoped previews and reviewed report delivery share one s
       seed("lead_tasks", "return", { dueAt: upcoming, status: "pending" }),
       seed("leads", "hot", { heat: "quente", pipelineStage: "contato", createdAt: new Date("2030-03-06T17:00:00Z") }),
       seed("leads", "cold", { heat: "frio", priority: "high", pipelineStage: "contato" }),
-      seed("leads", "closed", { heat: "quente", pipelineStage: "ganho" }),
+      seed("leads", "closed", { heat: "quente", pipelineStage: "ganho", wonAt: new Date("2030-03-06T17:00:00Z") }),
       seed("chats", "waiting", { status: "open", queueStatus: "assigned_waiting", assignedTo: "agent",
         lastClientMessageAt: new Date(waitTime - 60_000), slaDueAt: new Date(waitTime + 60_000) }),
       seed("chats", "answered", { status: "open", queueStatus: "assigned_waiting", assignedTo: "agent",
         lastClientMessageAt: new Date(waitTime - 120_000), lastAgentMessageAt: new Date(waitTime - 60_000), slaDueAt: new Date(waitTime - 1) }),
     ]);
     const refreshed = (await (await write(owner)).json()).report;
+    assert.equal(refreshed.metrics.find((metric: { id: string }) => metric.id === "won_deals")?.value, 1);
     assert.deepEqual(refreshed.tomorrowPlan.map((item: { id: string }) => item.id), ["reply_waiting", "hot_leads", "tomorrow_tasks"]);
     assert.match(refreshed.tomorrowPlan[0].description, /^1 conversa aguarda/);
     assert.match(refreshed.tomorrowPlan[1].href, /focus=hot/);
