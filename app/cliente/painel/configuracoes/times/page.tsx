@@ -1956,7 +1956,7 @@ function PeopleDirectory({
             onChange={(event) => setSearch(event.target.value)}
             aria-label="Buscar pessoa"
             placeholder="Buscar pessoa"
-            className="w-full rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2.5 text-sm outline-none sm:w-64"
+            className="w-full rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2.5 text-sm outline-none focus-visible:border-[var(--cliente-selection)] sm:w-64"
           />
         </div>
         <div className="mt-4 space-y-2">
@@ -3120,11 +3120,15 @@ function Field({
   value,
   onChange,
   disabled,
+  type = "text",
+  required = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
+  type?: "text" | "email";
+  required?: boolean;
 }) {
   return (
     <label className="block space-y-1.5">
@@ -3132,6 +3136,8 @@ function Field({
         {label}
       </span>
       <input
+        type={type}
+        required={required}
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
