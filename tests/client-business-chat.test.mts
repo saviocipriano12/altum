@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendBusinessTurn, businessAnswer, businessChatHistory, businessChatKey, restoreBusinessChat } from "../lib/client-business-chat.ts";
+import { appendBusinessTurn, businessAnswer, businessChatHistory, businessChatKey, restoreBusinessChat, restoreBusinessChatInput } from "../lib/client-business-chat.ts";
+
+test("uma pergunta interrompida e um rascunho são recuperados sem aceitar armazenamento inválido", () => {
+  assert.deepEqual(restoreBusinessChatInput(JSON.stringify({ pending: { id: "rascunho", question: " Quais clientes? " } })), {
+    draft: "", pending: { id: "rascunho", question: "Quais clientes?" },
+  });
+  assert.deepEqual(restoreBusinessChatInput(JSON.stringify({ draft: " Qual o próximo passo? ", pending: { id: 42 } })), {
+    draft: " Qual o próximo passo? ", pending: null,
+  });
+  assert.deepEqual(restoreBusinessChatInput('{"pending":'), { draft: "", pending: null });
+});
 
 test("assistant history is scoped to the signed-in account, company and access", () => {
   const key = businessChatKey("company-a", "user-a", "company");

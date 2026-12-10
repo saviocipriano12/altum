@@ -8,7 +8,8 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClientActionButton, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import {
   BUSINESS_ASK_CAPABILITIES, BUSINESS_QUESTION_LIMIT, appendBusinessTurn, businessAnswer, businessChatHistory,
-  businessChatKey, restoreBusinessChat, type BusinessAnswer, type BusinessChatScope, type BusinessTurn,
+  businessChatKey, restoreBusinessChat, restoreBusinessChatInput, type BusinessAnswer,
+  type BusinessChatInput, type BusinessChatScope, type BusinessQuestion, type BusinessTurn,
 } from "@/lib/client-business-chat";
 import { hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -39,7 +40,7 @@ const SOURCE_LABELS: Record<string, string> = {
   campaigns: "Campanhas", campaign_snapshots: "Campanhas", ecommerce_connections: "Lojas",
 };
 
-type PendingQuestion = { id: string; question: string };
+const emptyInput: BusinessChatInput = { draft: "", pending: null };
 
 export default function PerguntarCyprianPage() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
@@ -64,8 +65,7 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
   tenantId: string; storageKey: string; scope: BusinessChatScope; canManage: boolean; canSeeReports: boolean;
 }) {
   const [turns, setTurns] = useState<BusinessTurn[]>([]);
-  const [pending, setPending] = useState<PendingQuestion | null>(null);
-  const [draft, setDraft] = useState("");
+  const [{ pending, draft }, setComposer] = useState<BusinessChatInput>(emptyInput);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
@@ -77,10 +77,20 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
   const latestAnswer = turns.at(-1)?.answer;
   const suggestions = latestAnswer?.suggestedQuestions.length ? latestAnswer.suggestedQuestions : STARTER_QUESTIONS;
   const empty = !turns.length && !pending;
+  const inputKey = `${storageKey}:input`;
 
   useEffect(() => {
     try {
-      setTurns(restoreBusinessChat(localStorage.getItem(storageKey), scope));
+      const history = restoreBusinessChat(localStorage.getItem(storageKey), scope);
+      setTurns(history);
+      const savedInput = restoreBusinessChatInput(sessionStorage.getItem(inputKey));
+      const question = savedInput.pending;
+      if (question && history.some(turn => turn.id === question.id)) {
+        sessionStorage.removeItem(inputKey);
+      } else {
+        setComposer(savedInput);
+        if (question) setError("A consulta foi interrompida. Você pode tentar novamente ou editar a pergunta.");
+      }
     } catch {
       setStorageUnavailable(true);
     }
@@ -89,7 +99,7 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
       request.current?.abort();
       request.current = null;
     };
-  }, [scope, storageKey]);
+  }, [scope, storageKey, inputKey]);
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -105,11 +115,21 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
     }
   }
 
-  async function ask(item: PendingQuestion) {
+  function persistInput(next: BusinessChatInput) {
+    setComposer(next);
+    try {
+      if (next.pending || next.draft) sessionStorage.setItem(inputKey, JSON.stringify(next));
+      else sessionStorage.removeItem(inputKey);
+    } catch {
+      setStorageUnavailable(true);
+    }
+  }
+
+  async function ask(item: BusinessQuestion) {
     if (!ready || denied || request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setPending(item);
+    persistInput({ draft: "", pending: item });
     setError("");
     setLoading(true);
     try {
@@ -124,8 +144,8 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
       if (response.status === 401 || response.status === 403) {
         setDenied(true);
         persist([]);
-        setPending(null);
-        setDraft(item.question);
+        persistInput(emptyInput);
+        setComposer({ draft: item.question, pending: null });
         setError("O acesso à consulta mudou. Atualize a página para conferir suas permissões.");
         return;
       }
@@ -135,7 +155,7 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
         return;
       }
       persist(appendBusinessTurn(turns, { ...item, answer }));
-      setPending(null);
+      persistInput(emptyInput);
     } catch {
       if (!controller.signal.aborted) setError("A consulta não foi concluída. Sua pergunta continua aqui.");
     } finally {
@@ -151,7 +171,6 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
     const question = draft.trim();
     if (!ready || denied || request.current || pending || !question) return;
     const id = globalThis.crypto?.randomUUID?.() || String(Date.now());
-    setDraft("");
     void ask({ id, question });
   }
 
@@ -159,25 +178,23 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
     if (!pending) return;
     request.current?.abort();
     request.current = null;
-    setDraft(pending.question);
-    setPending(null);
+    persistInput({ draft: pending.question, pending: null });
     setError("");
     setLoading(false);
-    input.current?.focus();
+    requestAnimationFrame(() => input.current?.focus());
   }
 
   function startNew() {
     if (loading || empty && !draft) return;
     if (!window.confirm("Iniciar outra conversa? O histórico desta consulta será apagado deste navegador.")) return;
     persist([]);
-    setPending(null);
+    persistInput(emptyInput);
     setError("");
-    setDraft("");
     input.current?.focus();
   }
 
   function chooseQuestion(question: string) {
-    setDraft(question);
+    persistInput({ draft: question, pending: null });
     input.current?.focus();
   }
 
@@ -223,7 +240,7 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
       <form onSubmit={submit} className={styles.composer}>
         <label htmlFor="cyprian-business-question">Sua pergunta</label>
         <textarea id="cyprian-business-question" ref={input} rows={2} maxLength={BUSINESS_QUESTION_LIMIT} value={draft}
-          onChange={event => setDraft(event.target.value)} disabled={!ready || Boolean(pending) || denied}
+          onChange={event => persistInput({ draft: event.target.value, pending: null })} disabled={!ready || Boolean(pending) || denied}
           onKeyDown={event => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -237,7 +254,7 @@ function BusinessChat({ tenantId, storageKey, scope, canManage, canSeeReports }:
             <Send size={15} aria-hidden="true" /> Enviar pergunta
           </ClientActionButton>
         </div>
-        {storageUnavailable ? <p className="text-xs text-[var(--cliente-card-text-muted)]">As respostas ficam disponíveis enquanto esta aba estiver aberta.</p> : null}
+        {storageUnavailable ? <p className="text-xs text-[var(--cliente-card-text-muted)]">A conversa fica disponível enquanto esta aba estiver aberta.</p> : null}
       </form>
     </PanelCard>
 

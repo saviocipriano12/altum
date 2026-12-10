@@ -16,6 +16,8 @@ export type BusinessAnswer = {
   asOf?: string;
 };
 export type BusinessTurn = { id: string; question: string; answer: BusinessAnswer };
+export type BusinessQuestion = { id: string; question: string };
+export type BusinessChatInput = { draft: string; pending: BusinessQuestion | null };
 
 export function businessChatKey(tenantId: string, userId: string, scope: BusinessChatScope) {
   return JSON.stringify(["cyprian:business-chat:v1", tenantId, userId, scope]);
@@ -64,6 +66,19 @@ export function restoreBusinessChat(value: string | null, scope: BusinessChatSco
     });
   } catch {
     return [];
+  }
+}
+
+export function restoreBusinessChatInput(value: string | null): BusinessChatInput {
+  try {
+    const saved = record(value ? JSON.parse(value) : null);
+    const item = record(saved.pending);
+    const id = text(item.id, 120);
+    const question = text(item.question);
+    if (id && question) return { draft: "", pending: { id, question } };
+    return { draft: typeof saved.draft === "string" ? saved.draft.slice(0, BUSINESS_QUESTION_LIMIT) : "", pending: null };
+  } catch {
+    return { draft: "", pending: null };
   }
 }
 
