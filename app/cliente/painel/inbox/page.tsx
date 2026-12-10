@@ -2265,10 +2265,8 @@ export default function ClienteInboxPage() {
   const [loadingChats, setLoadingChats] = useState(true);
   const [firstQueueReadScope, setFirstQueueReadScope] = useState("");
   const [loadingMoreChats, setLoadingMoreChats] = useState(false);
-  const [chatListError, setChatListError] = useState<{ message: string; cursor?: string } | null>(null);
+  const [chatListFailure, setChatListFailure] = useState<{ key: string; message: string; cursor?: string } | null>(null);
   const chatListRequest = useRef<{ key: string; controller: AbortController } | null>(null);
-  const [chatNextCursor, setChatNextCursor] = useState<string | null>(null);
-  const [chatHasMore, setChatHasMore] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
@@ -2304,14 +2302,19 @@ export default function ClienteInboxPage() {
   const [requestingMicrophone, setRequestingMicrophone] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
 
-  const [listedChats, setChats] = useState<ChatItem[]>([]);
+  const [chatListResult, setChatListResult] = useState<{
+    key: string;
+    items: ChatItem[];
+    nextCursor: string | null;
+  } | null>(null);
   const personalName = profile?.name;
   const viewerId = tenant?.userId;
   const presentChat = useCallback((chat: ChatItem) => {
     return personalName && viewerId === resolveCommercialAssigneeId(chat)
       ? { ...chat, ownerName: personalName, assignedUserName: personalName } : chat;
   }, [personalName, viewerId]);
-  const chats = useMemo(() => personalName ? listedChats.map(presentChat) : listedChats, [listedChats, personalName, presentChat]);
+  const listedChats = chatListResult?.items;
+  const chats = useMemo(() => personalName ? (listedChats || []).map(presentChat) : listedChats || [], [listedChats, personalName, presentChat]);
   const [tenantChannels, setTenantChannels] = useState<TenantChannelItem[]>([]);
   const [siteChatPublished, setSiteChatPublished] = useState<boolean | null>(null);
   const [channelsState, setChannelsState] = useState<"loading" | "ready" | "error">("loading");
@@ -2626,9 +2629,19 @@ export default function ClienteInboxPage() {
   }, [messages]);
 
   const chatListKey = JSON.stringify([
-    tenant?.tenantId, tenant?.userId, listSearch, statusFilter, priorityFilter, queueFilter, aiFilter,
+    tenant?.tenantId, tenant?.userId, tenant?.tenantRole, canViewTeamRecords, listSearch, statusFilter, priorityFilter, queueFilter, aiFilter,
     conversationTypeFilter, channelFilter, channelInstanceFilter, assignedUserFilter, temperatureFilter, leadIdFromQuery,
   ]);
+  const hasCurrentChatList = !searchPending && chatListResult?.key === chatListKey;
+  const chatNextCursor = hasCurrentChatList ? chatListResult.nextCursor : null;
+  const chatHasMore = Boolean(chatNextCursor);
+  const chatListError = !searchPending && chatListFailure?.key === chatListKey ? chatListFailure : null;
+  const waitingForChatList = searchPending || loadingChats || (!hasCurrentChatList && !chatListError);
+  const selectionScope = JSON.stringify([chatListKey, search.trim(), unreadOnly, waitingCustomerOnly, canOperate]);
+  useLayoutEffect(() => {
+    setSelectedChatIds(current => current.length ? [] : current);
+  }, [selectionScope]);
+
   useLayoutEffect(() => {
     const controller = new AbortController();
     chatListRequest.current = { key: chatListKey, controller };
@@ -2648,7 +2661,7 @@ export default function ClienteInboxPage() {
         setLoadingChats(true);
         setLoadingMoreChats(false);
       }
-      setChatListError(null);
+      setChatListFailure(null);
     }
     try {
       // A lista inicial precisa abrir a operacao, nao montar todos os sinais
@@ -2678,9 +2691,7 @@ export default function ClienteInboxPage() {
       const res = initialPage.response;
       let payload = initialPage.payload;
       const clearDeniedConversations = () => {
-        setChats([]);
-        setChatNextCursor(null);
-        setChatHasMore(false);
+        setChatListResult(null);
         setSelectedChatId(null);
         setDetail(null);
         setMessages([]);
@@ -2688,14 +2699,15 @@ export default function ClienteInboxPage() {
       };
 
       if (!res.ok) {
-        if (!silent) setChatListError({
-          message: payload.error || "Não foi possível carregar as conversas.",
-          cursor: options?.cursor || undefined,
+        const denied = res.status === 401 || res.status === 403;
+        if (!silent || denied) setChatListFailure({
+          key: chatListKey, message: payload.error || "Não foi possível carregar as conversas.",
+          cursor: denied ? undefined : options?.cursor || undefined,
         });
-        if (res.status === 401 || res.status === 403) clearDeniedConversations();
+        if (denied) clearDeniedConversations();
         return [];
       }
-      setChatListError(current => current && !current.cursor ? null : current);
+      setChatListFailure(current => current?.key === chatListKey && !current.cursor ? null : current);
 
       let nextChats = payload.items || [];
       const filteredRequest = Boolean(
@@ -2718,7 +2730,7 @@ export default function ClienteInboxPage() {
           if (scopeSignal.aborted) return [];
           if (response.status === 401 || response.status === 403) {
             clearDeniedConversations();
-            if (!silent) setChatListError({ message: continuation.error || "Confira seu acesso à empresa para continuar." });
+            setChatListFailure({ key: chatListKey, message: continuation.error || "Confira seu acesso à empresa para continuar." });
             return [];
           }
           if (!response.ok) throw new Error(continuation.error || "Não foi possível continuar a busca.");
@@ -2728,7 +2740,8 @@ export default function ClienteInboxPage() {
         } catch (loadError) {
           if (scopeSignal.aborted) return [];
           if (!silent && !scanSignal.aborted) {
-            setChatListError({
+            setChatListFailure({
+              key: chatListKey,
               message: loadError instanceof Error ? loadError.message : "Não foi possível continuar a busca.",
               cursor,
             });
@@ -2737,11 +2750,14 @@ export default function ClienteInboxPage() {
         }
       }
       if (scopeSignal.aborted) return [];
-      if (!options?.preserveExisting) {
-        setChatNextCursor(payload.nextCursor || null);
-        setChatHasMore(payload.hasMore === true && Boolean(payload.nextCursor));
-      }
-      setChats((current) => append || options?.preserveExisting ? mergeChats(current, nextChats) : nextChats);
+      setChatListResult(current => {
+        const sameList = current?.key === chatListKey;
+        return {
+          key: chatListKey,
+          items: sameList && (append || options?.preserveExisting) ? mergeChats(current.items, nextChats) : nextChats,
+          nextCursor: sameList && options?.preserveExisting ? current.nextCursor : payload.hasMore ? payload.nextCursor || null : null,
+        };
+      });
       // A link can open a chat outside the current page or filters.
       const currentLink = new URLSearchParams(window.location.search);
       if (leadIdFromQuery && currentLink.get("leadId") === leadIdFromQuery && !currentLink.has("chatId") &&
@@ -2752,7 +2768,8 @@ export default function ClienteInboxPage() {
       return nextChats;
     } catch (loadError) {
       if (!scopeSignal.aborted && !silent) {
-        setChatListError({
+        setChatListFailure({
+          key: chatListKey,
           message: loadError instanceof Error ? loadError.message : "Não foi possível carregar as conversas.",
           cursor: options?.cursor || undefined,
         });
@@ -3490,6 +3507,7 @@ export default function ClienteInboxPage() {
   );
 
   const matchingChats = useMemo(() => {
+    if (!hasCurrentChatList) return [];
     const normalizedSearch = listSearch.toLowerCase();
     return chats.filter((chat) => {
       if (conversationTypeFilter === "groups" && !chat.isGroup) return false;
@@ -3542,10 +3560,11 @@ export default function ClienteInboxPage() {
 
       return haystack.includes(normalizedSearch);
     });
-  }, [conversationTypeFilter, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chats, listSearch, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, waitingCustomerOnly]);
+  }, [conversationTypeFilter, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chats, hasCurrentChatList, listSearch, leadIdFromQuery, priorityFilter, queueFilter, statusFilter, temperatureFilter, waitingCustomerOnly]);
 
   const unreadChats = useMemo(() => matchingChats.filter(chat => inboxUnreadCount(chat.unreadCount)), [matchingChats]);
   const filteredChats = unreadOnly ? unreadChats : matchingChats;
+  const selectedVisibleChatIds = !canOperate || waitingForChatList ? [] : selectedChatIds.filter(id => filteredChats.some(chat => chat.id === id));
 
   useEffect(() => {
     const id = returnFocusChatId.current;
@@ -4229,11 +4248,12 @@ export default function ClienteInboxPage() {
 
       const savedPhotoUrl = metaForm.photoUrl.trim();
       if (savedPhotoUrl) {
-        setChats((current) =>
-          current.map((chat) =>
+        setChatListResult((current) => current && ({
+          ...current,
+          items: current.items.map((chat) =>
             chat.id === selectedChatId ? { ...chat, contactPhotoUrl: savedPhotoUrl } : chat
-          )
-        );
+          ),
+        }));
       }
 
       await refreshSelected(false);
@@ -4583,11 +4603,11 @@ export default function ClienteInboxPage() {
   const activeCallHref =
     buildWhatsAppUrl(activeLead?.telefone || activeChat?.contactPhone) ||
     buildTelUrl(activeLead?.telefone || activeChat?.contactPhone);
-  const conversationsNeedingReply = chats.filter((chat) => getConversationResponseState(chat).label === "Precisa de resposta").length;
-  const breachedConversations = chats.filter((chat) => getSlaState(chat).breached).length;
-  const unassignedConversations = chats.filter(isOpenUnassignedConversation).length;
-  const aiPausedConversations = chats.filter((chat) => isAiPaused(chat)).length;
-  const linkedLeadConversations = chats.filter((chat) => chat.leadId).length;
+  const conversationsNeedingReply = filteredChats.filter((chat) => getConversationResponseState(chat).label === "Precisa de resposta").length;
+  const breachedConversations = filteredChats.filter((chat) => getSlaState(chat).breached).length;
+  const unassignedConversations = filteredChats.filter(isOpenUnassignedConversation).length;
+  const aiPausedConversations = filteredChats.filter((chat) => isAiPaused(chat)).length;
+  const linkedLeadConversations = filteredChats.filter((chat) => chat.leadId).length;
   // The field expands for short replies. CSS leaves room for the thread when a draft is long.
   useLayoutEffect(() => {
     const input = messageInputRef.current;
@@ -4625,7 +4645,7 @@ export default function ClienteInboxPage() {
     waitingCustomerOnly,
   ].filter(Boolean).length;
   const queueIsFiltered = Boolean(listSearch || unreadOnly || activeFilterCount);
-  const waitingForFirstConversation = queueOpened && !loadingChats && !chats.length && !chatHasMore
+  const waitingForFirstConversation = queueOpened && !waitingForChatList && !filteredChats.length && !chatHasMore
     && !chatListError && !queueIsFiltered && !leadIdFromQuery;
 
   function clearConversationSearch() {
@@ -5859,11 +5879,11 @@ export default function ClienteInboxPage() {
       {tenant?.tenantId && canViewTeamRecords && queueOpened ? <CommercialOperationInbox key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId}
         canOperate={canOperate} /> : null}
 
-      <div className={cn("hidden gap-3 md:grid-cols-2 xl:grid-cols-5", showQueueOverview && "xl:grid")}>
+      {showQueueOverview && hasCurrentChatList && !waitingForChatList ? <div className="hidden gap-3 xl:grid xl:grid-cols-5">
         <InboxMetricCard
           label="Conversas ativas"
-          value={String(chats.length)}
-          detail={`${filteredChats.length} visiveis agora`}
+          value={String(filteredChats.length)}
+          detail="Visíveis no filtro atual"
           icon={PanelRightOpen}
           tone="info"
         />
@@ -5895,7 +5915,7 @@ export default function ClienteInboxPage() {
           icon={FolderKanban}
           tone="info"
         />
-      </div>
+      </div> : null}
 
       {error && !selectedChatId ? (
         <div role="alert" aria-live="assertive" className="inbox-notice inbox-notice-danger flex items-start gap-3 rounded-2xl border px-4 py-3 text-sm">
@@ -5946,16 +5966,16 @@ export default function ClienteInboxPage() {
               <div className={styles.railOptions}>
                 <div className="lg:hidden"><ClienteHelp compact /></div>
                 {canConnectChannel && <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={() => openConnectDialog()}><Plus className="h-4 w-4" /></button>}
-                {selectionMode && selectedChatIds.length ? (
+                {selectionMode && selectedVisibleChatIds.length ? (
                   <button
                     type="button"
-                    onClick={() => void deleteChats(selectedChatIds)}
+                    onClick={() => void deleteChats(selectedVisibleChatIds)}
                     disabled={deletingChats}
                     className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-rose-600 px-3 text-xs font-bold text-white disabled:opacity-60"
                     aria-label="Apagar conversas selecionadas"
                   >
                     {deletingChats ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                    {selectedChatIds.length}
+                    {selectedVisibleChatIds.length}
                   </button>
                 ) : null}
                 {canOperate ? (
@@ -6065,7 +6085,7 @@ export default function ClienteInboxPage() {
                 <button type="button" aria-pressed={!unreadOnly && queueFilter === "all" && assignedUserFilter === "all" && conversationTypeFilter === "all"} onClick={() => { clearConversationFilters(); }}>Todas</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "contacts" && !unreadOnly && queueFilter === "all"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); }}>Clientes</button>
                 <button type="button" aria-pressed={queueFilter === "awaiting_reply" || queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setQueueFilter("awaiting_reply"); }}>A responder</button>
-                <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas {unreadChats.length > 0 && <span title="Conversas carregadas com mensagens não lidas" className={styles.unreadCount}>{unreadChats.length}</span>}</button>
+                <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas {!waitingForChatList && unreadChats.length > 0 && <span title="Conversas carregadas com mensagens não lidas" className={styles.unreadCount}>{unreadChats.length}</span>}</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "groups"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("groups"); }}>Grupos</button>
               </nav>
               {showAdvancedFilters ? (
@@ -6196,7 +6216,7 @@ export default function ClienteInboxPage() {
             </div>
           </div>
           <div className={`${styles.conversationList} flex-1 overflow-x-hidden overflow-y-auto max-xl:pb-24`}>
-            {chatListError && !loadingChats && !searchPending ? (
+            {chatListError && !waitingForChatList ? (
               <div role="alert" className="m-2 flex flex-wrap items-center gap-2 rounded-lg bg-[var(--cliente-danger-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)]">
                 <span>{chatListError.message}</span>
                 <button type="button" className={styles.secondaryButton} disabled={loadingMoreChats}
@@ -6205,9 +6225,9 @@ export default function ClienteInboxPage() {
                 </button>
               </div>
             ) : null}
-            {searchPending || (loadingChats && listSearch) ? (
+            {waitingForChatList && (listSearch || searchPending) ? (
               <p className="p-3 text-sm text-[var(--cliente-card-text-muted)]" role="status">Buscando conversas…</p>
-            ) : loadingChats ? (
+            ) : waitingForChatList ? (
               <div className="space-y-1 p-2.5" role="status" aria-label="Carregando conversas">
                 {Array.from({ length: 7 }, (_, index) => (
                   <div key={index} className="flex min-h-[76px] items-center gap-3 rounded-2xl px-2.5 py-3">
@@ -6273,7 +6293,7 @@ export default function ClienteInboxPage() {
                     <input
                       type="checkbox"
                       aria-label={`Selecionar conversa de ${chat.contactName || chat.contactPhone || "contato"}`}
-                      checked={selectedChatIds.includes(chat.id)}
+                      checked={selectedVisibleChatIds.includes(chat.id)}
                       onChange={() => toggleChatSelection(chat.id)}
                       className="absolute left-3 top-1/2 z-10 h-5 w-5 -translate-y-1/2 accent-[#00a884]"
                     />
@@ -6289,7 +6309,7 @@ export default function ClienteInboxPage() {
                 </div>
               ))
             )}
-            {!searchPending && !loadingChats && chatHasMore && chatNextCursor && !chatListError?.cursor ? (
+            {!waitingForChatList && chatNextCursor && !chatListError?.cursor ? (
               <div className="p-3 text-center">
                 <button
                   type="button"

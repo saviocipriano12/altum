@@ -35,6 +35,7 @@ import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { canOpenClientSettings, CLIENT_SETTINGS_INDEX, matchesSettingsSearch } from "@/lib/client-settings-index";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { panelSearchGroups, panelSearchHref, type PanelSearchResponse } from "@/lib/client-panel-search";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
 import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 
@@ -171,11 +172,12 @@ export function ClienteCommandPalette({ onClose }: { onClose: (reason?: "navigat
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
         const params = new URLSearchParams({ q: phrase });
-        const result = await authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/search?${params}`, { signal, cache: "no-store" });
+        const { response: result, payload: data } = await fetchInboxJson<PanelSearchResponse>(signal =>
+          authedFetch(`/api/tenant/${encodeURIComponent(tenantId)}/search?${params}`, {
+            signal: AbortSignal.any([controller.signal, signal]), cache: "no-store",
+          }), 15_000);
         if (!result.ok) throw new Error("Falha na busca");
-        const data = await result.json() as PanelSearchResponse;
         if (data.tenantId !== tenantId) throw new Error("Resposta de outra empresa");
         if (!controller.signal.aborted) setResponse({ key: requestKey, data });
       } catch {
