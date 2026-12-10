@@ -5,6 +5,7 @@ import { getWhatsAppMessagingProvider } from "./messaging/registry";
 import { resolveCanonicalWhatsAppChat } from "./whatsapp-chat-identity";
 import { queueTenantCampaignRecipient, processChatOutboundJobs } from "./chat-outbound";
 import { createChatOutboundIdentity } from "./chat-outbound-idempotency";
+import { isCampaignComplianceBlockCode } from "@/lib/campaign-run-results";
 import { normalizeCampaignRequest, campaignDeliveryId, campaignRecipientRequestId, campaignRequestFingerprint,
   CampaignRecipientBlockedError, CampaignRecipientPendingError, type CampaignRecipientRequest } from "./campaign-recipient-contract";
 
@@ -43,7 +44,7 @@ export async function deliverCampaignRecipient(input: {
   await processChatOutboundJobs({ jobId: identity.jobId, limit: 1 });
   const [job, message] = await adminDb.getAll(jobRef, adminDb.collection("messages").doc(identity.messageId));
   if (job.data()?.status === "dead_letter") {
-    const compliance = ["CONTACT_OPT_OUT", "CAMPAIGN_CONTACT_BLOCKED"].includes(String(job.data()?.errorCode));
+    const compliance = isCampaignComplianceBlockCode(job.data()?.errorCode);
     throw new CampaignRecipientBlockedError(String(job.data()?.error || "Entrega bloqueada."), compliance ? "compliance" : "blocked");
   }
   if (job.data()?.status !== "completed") throw new CampaignRecipientPendingError(ref.id);

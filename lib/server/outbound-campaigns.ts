@@ -690,7 +690,7 @@ async function loadFailedRecipients(tenantId: string, source: CampaignRecoverySo
   const ids = plan.jobs.flatMap(job => job.leadIds);
   const receipts = await adminDb.getAll(...ids.map(id => adminDb.collection("outbound_campaign_deliveries")
     .doc(campaignDeliveryId(tenantId, source.sourceRunId, id))), {
-    fieldMask: ["tenantId", "campaignId", "runId", "leadId", "status", "deliveryStatus", "phone"],
+    fieldMask: ["tenantId", "campaignId", "runId", "leadId", "status", "deliveryStatus", "deliveryErrorCode", "phone"],
   });
   const byId = new Map(receipts.map(doc => [doc.id, doc.data()]));
   const failed = new Map<string, string>();

@@ -321,6 +321,8 @@ test("an inbound refusal on another WhatsApp channel stops the accepted campaign
   const outcome = await getCampaignRunResults(input);
   assert.equal(outcome?.recipients[0]?.status, "skipped");
   assert.equal(outcome?.recipients[0]?.reason, "compliance");
+  await adminDb.collection("outbound_campaign_runs").doc(input.runId).update({ status: "completed" });
+  assert.equal((await getCampaignRunResults(input))?.recovery?.eligibleCount, 0);
   assert.equal(sends, before);
 });
 

@@ -30,8 +30,12 @@ export function confirmedCampaignFailureNumber(receipt: Record<string, unknown> 
 }) {
   if (!receipt || receipt.tenantId !== scope.tenantId || receipt.campaignId !== scope.campaignId ||
     receipt.runId !== scope.runId || receipt.leadId !== scope.leadId || receipt.status !== "failed" ||
-    (receipt.deliveryStatus != null && receipt.deliveryStatus !== "failed")) return null;
+    (receipt.deliveryStatus != null && receipt.deliveryStatus !== "failed") || isCampaignComplianceBlockCode(receipt.deliveryErrorCode)) return null;
   return typeof receipt.phone === "string" && /^\d{10,15}$/.test(receipt.phone) ? receipt.phone : null;
+}
+
+export function isCampaignComplianceBlockCode(code: unknown) {
+  return code === "CONTACT_OPT_OUT" || code === "CAMPAIGN_CONTACT_BLOCKED";
 }
 
 export type CampaignRunResults = {

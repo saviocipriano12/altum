@@ -1,5 +1,5 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { confirmedCampaignFailureNumber, isCampaignRecordId, type CampaignRecipientException, type CampaignRunResults, type ScheduledCampaignRun } from "@/lib/campaign-run-results";
+import { confirmedCampaignFailureNumber, isCampaignComplianceBlockCode, isCampaignRecordId, type CampaignRecipientException, type CampaignRunResults, type ScheduledCampaignRun } from "@/lib/campaign-run-results";
 import { isFutureCampaignRun, readCampaignRunPlan } from "./campaign-run-admission";
 import { campaignDeliveryId } from "./campaign-recipient-contract";
 import { readTimestampMs } from "./whatsapp-compliance";
@@ -39,10 +39,13 @@ type Outcome = Pick<CampaignRunResults["recipients"][number], "status" | "reason
 function receiptOutcome(receipt: FirebaseFirestore.DocumentData | undefined): Outcome | null {
   if (!receipt) return null;
   const state = receipt.deliveryStatus || receipt.status;
+  const accepted = Boolean(receipt.metaMessageId || readTimestampMs(receipt.sentAt));
+  if (!accepted && (state === "skipped" || state === "failed") && isCampaignComplianceBlockCode(receipt.deliveryErrorCode)) {
+    return { status: "skipped", reason: "compliance" };
+  }
   if (state === "failed") return { status: "failed", reason: "delivery_failed" };
   if (state === "pending_confirmation" || state === "confirmation_pending") return { status: "pending_confirmation", reason: null };
   if (state === "queued") return { status: "queued", reason: null };
-  const accepted = Boolean(receipt.metaMessageId || readTimestampMs(receipt.sentAt));
   if (!accepted) return null;
   if (state === "delivered" || state === "read") return { status: state, reason: null };
   if (state === "sent") return { status: "sent", reason: null };
@@ -60,7 +63,7 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
   const cancelled = run.status === "cancelled";
   const activeRun = !cancelled && !["completed", "failed"].includes(run.status);
   const deliveries = adminDb.collection("outbound_campaign_deliveries");
-  const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "leadName", "status", "deliveryStatus", "metaMessageId", "sentAt", "phone"];
+  const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "leadName", "status", "deliveryStatus", "deliveryErrorCode", "metaMessageId", "sentAt", "phone"];
 
   const [receipts, batches, leads] = await Promise.all([
     plan ? adminDb.getAll(...leadIds.map(id => deliveries.doc(campaignDeliveryId(tenantId, runId, id))), { fieldMask: receiptFields })

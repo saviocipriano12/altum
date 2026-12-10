@@ -33,6 +33,7 @@ import { normalizeMcpMessageApproval, appendMcpMessageAcceptance, assertMcpMessa
 import { normalizeCampaignRequest, campaignRequestFingerprint, campaignDeliveryId, campaignRecipientRequestId, appendCampaignRecipientAcceptance,
   assertCampaignRecipientAllowed, persistCampaignRecipientResult, CampaignDeliveryDeferredError, CampaignRecipientBlockedError, type CampaignRecipientRequest } from "@/lib/server/campaign-recipient-contract";
 import { prepareCampaignAsset, type CampaignAsset } from "@/lib/server/campaign-media-artifact";
+import { isCampaignComplianceBlockCode } from "@/lib/campaign-run-results";
 import { assertSocialReplyAllowed, sendSocialReply, persistSocialReplyResult } from "./social/reply-contract";
 import { assertEcommerceActionDeliveryAllowed, EcommerceActionAuthorizationError, type EcommerceDeliveryAuthority } from "./commerce/shopify-action-authority";
 import { commerceSnapshotDigest } from "./commerce/event-identity";
@@ -558,10 +559,13 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
             ...(["delivered", "read"].includes(receiptStatus) ? { status: receiptStatus, deliveryStatus: receiptStatus } : {}),
           }, { merge: true });
         }
-        if (campaignRef && campaignDeliveryOwned && !campaignDelivery?.data()?.metaMessageId && patch.status !== "completed") transaction.set(campaignRef, {
-          status: patch.status === "reconciliation_required" ? "pending_confirmation" : patch.status === "dead_letter" ? "failed" : "queued",
-          deliveryError: patch.error || "", deliveryErrorCode: patch.errorCode || "", updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
+        if (campaignRef && campaignDeliveryOwned && !campaignDelivery?.data()?.metaMessageId && patch.status !== "completed") {
+          const skipped = patch.status === "dead_letter" && !job.data()?.providerAttemptStartedAt && isCampaignComplianceBlockCode(patch.errorCode);
+          transaction.set(campaignRef, {
+            status: skipped ? "skipped" : patch.status === "reconciliation_required" ? "pending_confirmation" : patch.status === "dead_letter" ? "failed" : "queued",
+            deliveryError: patch.error || "", deliveryErrorCode: patch.errorCode || "", updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
         if (socialRef && social?.data()?.tenantId === claimed.tenantId && social?.data()?.deliveryJobId === doc.id && !social?.data()?.externalMessageId) transaction.update(socialRef, {
           status: patch.status === "reconciliation_required" ? "pending_confirmation" : patch.status === "dead_letter" ? "failed" : "queued",
           error: patch.error || "", errorCode: patch.errorCode || "", updatedAt: FieldValue.serverTimestamp(),
