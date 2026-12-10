@@ -20,13 +20,21 @@ test("password recovery waits for the form to become interactive", async ({ brow
     await cold.close();
   }
 
+  let deliveryUnavailable = true;
   await page.route("**/api/auth/email/password-reset", async route => {
     expect(route.request().method()).toBe("POST");
     expect(route.request().postDataJSON()).toEqual({ email: "teste@example.invalid", tenantId: "qa-lab", next });
-    await route.fulfill({ status: 202, json: { ok: true } });
+    await route.fulfill(deliveryUnavailable ? { status: 503, json: { code: "auth_email_unavailable" } }
+      : { status: 202, json: { ok: true } });
   });
   await page.goto(path, { waitUntil: "domcontentloaded" });
-  await page.getByLabel("E-mail da sua conta").fill("teste@example.invalid");
+  const email = page.getByLabel("E-mail da sua conta");
+  await email.fill("teste@example.invalid");
+  await page.getByRole("button", { name: "Enviar link de redefinição" }).click();
+  await expect(page.locator("form").getByRole("alert")).toContainText("O envio de e-mails está indisponível");
+  await expect(email).toHaveValue("teste@example.invalid");
+
+  deliveryUnavailable = false;
   await page.getByRole("button", { name: "Enviar link de redefinição" }).click();
   await expect(page.getByRole("heading", { name: "Confira seu e-mail" })).toBeVisible();
 });

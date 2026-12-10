@@ -3,7 +3,7 @@ import { adminAuth } from "@/app/lib/server/firebase-admin";
 import { hasTrustedAuthEmailOrigin, sendVerificationEmail } from "@/lib/server/auth-email";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { requireFirebaseUser, SelfServiceAuthError } from "@/lib/server/self-service-auth";
-import { clientAccessContext } from "@/lib/client-access";
+import { AUTH_EMAIL_TEMPORARILY_UNAVAILABLE, clientAccessContext } from "@/lib/client-access";
 
 export async function POST(req: Request) {
   try {
@@ -41,9 +41,9 @@ export async function POST(req: Request) {
     if (error instanceof SelfServiceAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }
-    console.error("Falha ao enviar verificacao de e-mail:", error);
+    console.error("Falha ao enviar verificacao de e-mail:", error instanceof Error ? error.name : "erro inesperado");
     return NextResponse.json(
-      { error: "Nao foi possivel enviar o e-mail agora. Tente novamente em alguns minutos." },
+      { error: AUTH_EMAIL_TEMPORARILY_UNAVAILABLE, code: "auth_email_unavailable" },
       { status: 503 }
     );
   }

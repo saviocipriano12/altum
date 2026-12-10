@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { DEFAULT_PLATFORM_PLANS, PLATFORM_TRIAL_ACCESS, PLATFORM_TRIAL_DAYS } from "../lib/platform-plans.ts";
+import { clientVerificationHref } from "../lib/client-access.ts";
 
 async function source(path: string) {
   return readFile(new URL(`../${path}`, import.meta.url), "utf8");
@@ -71,8 +72,8 @@ test("client session exposes billing state without payment secrets", async () =>
 test("unverified password accounts are redirected before portal access", async () => {
   const login = await source("app/cliente/login/page.tsx");
   const portalAuth = await source("app/lib/server/portal-auth.ts");
-  assert.match(login, /!credential\.user\.emailVerified/);
-  assert.match(login, /cliente\/verificar-email/);
+  assert.match(login, /!user\.emailVerified && \(source === "password"[^\n]*\n\s*router\.replace\(clientVerificationHref\(next, tenantId\)\)/);
+  assert.equal(new URL(clientVerificationHref("/cliente/painel", "qa"), "https://cyprian.invalid").pathname, "/cliente/verificar-email");
   assert.match(portalAuth, /email_not_verified/);
 });
 
@@ -95,8 +96,10 @@ test("subscription management enforces refund, grace, upgrade and audit", async 
   assert.match(provider, /refundAttempted/);
   assert.match(provider, /method: "DELETE"/);
   assert.match(subscription, /audit_logs/);
-  assert.match(webhook, /billingStatus = "past_due"/);
-  assert.match(webhook, /getBillingBlockAt/);
+  assert.match(webhook, /await commitAsaasPaymentEvent\(/);
+  const payment = await source("lib/server/asaas-payment-event.ts");
+  assert.match(payment, /billingStatus: "past_due"/);
+  assert.match(payment, /billingBlockAt: getBillingBlockAt\(input\.payment\.dueDate\)/);
 });
 
 test("Firebase Admin accepts one secret JSON or three server-only variables", async () => {
@@ -124,7 +127,7 @@ test("password policy uses eight characters consistently", async () => {
   assert.match(reset, /confirmPasswordReset/);
 });
 
-test("password recovery uses a generic response and custom Altum action handler", async () => {
+test("password recovery uses a neutral response and the Cyprian action handler", async () => {
   const request = await source("app/cliente/esqueci-senha/esqueci-senha-form.tsx");
   const resetRoute = await source("app/api/auth/email/password-reset/route.ts");
   const verificationRoute = await source("app/api/auth/email/verification/route.ts");

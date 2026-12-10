@@ -60,7 +60,7 @@ function buildContinueUrl(kind: AuthEmailKind, continuation?: { next?: string | 
  * falha ao salvar a URL acionavel, preservamos todos os parametros assinados
  * e trocamos somente a pagina que processa a acao.
  */
-export function buildAltumActionUrl(firebaseActionLink: string) {
+function buildCyprianActionUrl(firebaseActionLink: string) {
   const generated = new URL(firebaseActionLink);
   const custom = new URL("/cliente/acao-email", getPublicSiteUrl());
   const allowedParameters = ["mode", "oobCode", "apiKey", "continueUrl", "lang", "tenantId"];
@@ -78,91 +78,88 @@ export function buildAltumActionUrl(firebaseActionLink: string) {
 
 function renderEmail(input: { kind: AuthEmailKind; name?: string; actionUrl: string }) {
   const name = clean(input.name, 120);
-  const greeting = name ? `Ola, ${escapeHtml(name)}!` : "Ola!";
+  const greeting = name ? `Olá, ${name}!` : "Olá!";
   const isVerification = input.kind === "verification";
   const title = isVerification ? "Confirme seu e-mail" : "Crie uma nova senha";
   const description = isVerification
-    ? "Confirme que este e-mail pertence a voce para liberar o acesso seguro a plataforma Cyprian."
-    : "Recebemos uma solicitacao para redefinir a senha da sua conta Cyprian.";
+    ? "Use o link abaixo para confirmar seu endereço e acessar sua empresa na Cyprian."
+    : "Use o link abaixo para criar uma nova senha para sua conta na Cyprian.";
   const button = isVerification ? "Verificar meu e-mail" : "Redefinir minha senha";
   const expiry = isVerification
-    ? "Se voce nao criou esta conta, ignore esta mensagem."
-    : "Se voce nao solicitou a redefinicao, ignore esta mensagem. Sua senha atual continuara valida.";
+    ? "Se você não criou esta conta, ignore esta mensagem."
+    : "Se você não solicitou a redefinição, ignore esta mensagem. Sua senha atual continua válida.";
   const safeActionUrl = escapeHtml(input.actionUrl);
 
   const html = `<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title></head>
-<body style="margin:0;background:#f4f7fb;font-family:Arial,Helvetica,sans-serif;color:#0f172a">
+<body style="margin:0;background:#f7f6f3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;color:#211f1c">
   <div style="display:none;max-height:0;overflow:hidden">${description}</div>
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f4f7fb;padding:32px 16px">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7f6f3;padding:32px 16px">
     <tr><td align="center">
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden">
-        <tr><td style="padding:28px 32px;background:linear-gradient(135deg,#0f172a,#172554 58%,#5b21b6);color:#ffffff">
-          <div style="font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#bfdbfe">Cyprian - Operacao comercial com IA</div>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;background:#ffffff;border:1px solid #e5e2db;border-radius:20px">
+        <tr><td style="padding:28px 24px 0">
+          <div style="font-size:15px;font-weight:700">Cyprian</div>
           <h1 style="margin:16px 0 0;font-size:28px;line-height:1.2">${title}</h1>
         </td></tr>
-        <tr><td style="padding:32px">
-          <p style="margin:0 0 14px;font-size:16px;font-weight:700">${greeting}</p>
-          <p style="margin:0 0 24px;font-size:15px;line-height:1.7;color:#475569">${description}</p>
-          <a href="${safeActionUrl}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:700;padding:14px 22px;border-radius:10px">${button}</a>
-          <p style="margin:26px 0 8px;font-size:12px;line-height:1.6;color:#64748b">Se o botao nao abrir, copie este endereco no navegador:</p>
-          <p style="margin:0;word-break:break-all;font-size:11px;line-height:1.6;color:#2563eb">${safeActionUrl}</p>
-          <p style="margin:26px 0 0;padding-top:20px;border-top:1px solid #e2e8f0;font-size:12px;line-height:1.6;color:#64748b">${expiry}</p>
+        <tr><td style="padding:24px">
+          <p style="margin:0 0 12px;font-size:16px;font-weight:600">${escapeHtml(greeting)}</p>
+          <p style="margin:0 0 24px;font-size:15px;line-height:1.6;color:#514c45">${description}</p>
+          <a href="${safeActionUrl}" style="display:inline-block;background:#ff823e;color:#211f1c;text-decoration:none;font-size:14px;font-weight:700;padding:14px 20px;border-radius:10px">${button}</a>
+          <p style="margin:26px 0 8px;font-size:13px;line-height:1.6;color:#514c45">Se o botão não abrir, copie o endereço abaixo no navegador.</p>
+          <p style="margin:0;word-break:break-all;font-size:12px;line-height:1.6;color:#514c45">${safeActionUrl}</p>
+          <p style="margin:24px 0 0;padding-top:16px;border-top:1px solid #e5e2db;font-size:13px;line-height:1.6;color:#514c45">${expiry}</p>
         </td></tr>
       </table>
     </td></tr>
   </table>
 </body></html>`;
 
-  const text = `${greeting}\n\n${description}\n\n${button}: ${input.actionUrl}\n\n${expiry}\n\nEquipe Cyprian`;
+  const text = `${greeting}\n\n${description}\n\n${button}\n${input.actionUrl}\n\n${expiry}\n\nEquipe Cyprian`;
   return { html, text, subject: isVerification ? "Confirme seu e-mail na Cyprian" : "Redefina sua senha da Cyprian" };
 }
 
-async function deliverAuthEmail(input: { kind: AuthEmailKind; to: string; name?: string; actionUrl: string }) {
-  const apiKey = clean(process.env.RESEND_API_KEY, 500);
-  if (!apiKey) throw new AuthEmailConfigurationError("RESEND_API_KEY nao configurada no servidor.");
+export function hasAuthEmailDeliveryConfiguration() {
+  return Boolean(clean(process.env.RESEND_API_KEY, 500));
+}
 
+async function deliverAuthEmail(apiKey: string, input: { kind: AuthEmailKind; to: string; name?: string; actionUrl: string }) {
   const from = clean(process.env.AUTH_EMAIL_FROM, 300) || "Cyprian <conta@altumia.com.br>";
   const replyTo = clean(process.env.AUTH_EMAIL_REPLY_TO, 300) || "suporte.altum@gmail.com";
   const content = renderEmail(input);
   const idempotencyKey = crypto.createHash("sha256").update(`${input.kind}|${input.to}|${input.actionUrl}`).digest("hex");
   const resend = new Resend(apiKey);
-  const { error } = await resend.emails.send(
-    {
-      from,
-      to: input.to,
-      replyTo,
-      subject: content.subject,
-      html: content.html,
-      text: content.text,
-    },
-    { idempotencyKey: `altum-auth-${idempotencyKey}` }
-  );
+  const send = () => resend.emails.send({ from, to: input.to, replyTo, ...content }, { idempotencyKey: `cyprian-auth-${idempotencyKey}` });
+  const first = await send();
+  const failure = first.error;
+  // Keep the same link and idempotency key if Resend received the first request but lost the response.
+  const result = failure && (failure.statusCode === null || (failure.statusCode ?? 0) >= 500 || failure.name === "internal_server_error")
+    ? await send() : first;
 
-  if (error) {
+  if (result.error || !result.data?.id) {
     console.error("Falha ao enviar e-mail de autenticacao pela Resend:", {
       kind: input.kind,
-      name: error.name,
-      message: error.message,
+      name: result.error?.name,
+      status: result.error?.statusCode,
     });
     throw new AuthEmailDeliveryError("O e-mail de seguranca nao pode ser enviado agora.");
   }
 }
 
-export async function sendVerificationEmail(input: { email: string; name?: string; next?: string | null; tenantId?: string }) {
-  const firebaseLink = await adminAuth.generateEmailVerificationLink(input.email, {
-    url: buildContinueUrl("verification", input),
-    handleCodeInApp: false,
-  });
-  const actionUrl = buildAltumActionUrl(firebaseLink);
-  await deliverAuthEmail({ kind: "verification", to: input.email, name: input.name, actionUrl });
+type AuthEmailInput = { email: string; name?: string; next?: string | null; tenantId?: string };
+
+async function sendAuthEmail(kind: AuthEmailKind, input: AuthEmailInput) {
+  const apiKey = clean(process.env.RESEND_API_KEY, 500);
+  if (!apiKey) throw new AuthEmailConfigurationError("RESEND_API_KEY nao configurada no servidor.");
+  const settings = { url: buildContinueUrl(kind, input), handleCodeInApp: false };
+  const firebaseLink = kind === "verification" ? await adminAuth.generateEmailVerificationLink(input.email, settings)
+    : await adminAuth.generatePasswordResetLink(input.email, settings);
+  await deliverAuthEmail(apiKey, { kind, to: input.email, name: input.name, actionUrl: buildCyprianActionUrl(firebaseLink) });
 }
 
-export async function sendPasswordResetEmail(input: { email: string; name?: string; next?: string | null; tenantId?: string }) {
-  const firebaseLink = await adminAuth.generatePasswordResetLink(input.email, {
-    url: buildContinueUrl("password-reset", input),
-    handleCodeInApp: false,
-  });
-  const actionUrl = buildAltumActionUrl(firebaseLink);
-  await deliverAuthEmail({ kind: "password-reset", to: input.email, name: input.name, actionUrl });
+export function sendVerificationEmail(input: AuthEmailInput) {
+  return sendAuthEmail("verification", input);
+}
+
+export function sendPasswordResetEmail(input: AuthEmailInput) {
+  return sendAuthEmail("password-reset", input);
 }

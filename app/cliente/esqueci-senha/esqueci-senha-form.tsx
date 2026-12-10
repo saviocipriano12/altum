@@ -4,7 +4,7 @@ import { type FormEvent, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
 import styles from "@/app/cliente/components/client-access.module.css";
-import { clientLoginHref } from "@/lib/client-access";
+import { AUTH_EMAIL_TEMPORARILY_UNAVAILABLE, clientLoginHref } from "@/lib/client-access";
 
 const subscribeToHydration = () => () => {};
 
@@ -29,6 +29,8 @@ export function EsqueciSenhaForm({ initialEmail, next, tenantId }: { initialEmai
       });
       if (response.status === 429) {
         setError("Você já pediu vários links. Aguarde alguns minutos e tente de novo.");
+      } else if (response.status === 503) {
+        setError(AUTH_EMAIL_TEMPORARILY_UNAVAILABLE);
       } else if (!response.ok) {
         setError("Não foi possível solicitar o link. Confira o e-mail e tente novamente.");
       } else {
@@ -44,11 +46,11 @@ export function EsqueciSenhaForm({ initialEmail, next, tenantId }: { initialEmai
 
   return (
     <ClientAccessShell title={sent ? "Confira seu e-mail" : "Redefina sua senha"}
-      description={sent ? "Se houver uma conta para esse endereço, enviaremos as instruções por e-mail." : "Peça um link para criar uma nova senha."}>
+      description={sent ? "Se existir uma conta com esse endereço, enviaremos as instruções por e-mail." : "Peça um link para criar uma nova senha."}>
       {sent ? <div className={styles.stack}>
         <p className={styles.email}>{email.trim().toLowerCase()}</p>
         <p className={styles.body}>Confira também Spam, Lixo eletrônico e Promoções.</p>
-        <button type="button" onClick={() => setSent(false)} className={styles.link}>Usar outro e-mail</button>
+        <button type="button" onClick={() => setSent(false)} className={styles.link}>Corrigir o e-mail ou pedir outro link</button>
       </div> : <form onSubmit={submit} className={styles.form}>
         <div className={styles.field}>
           <label htmlFor="reset-email">E-mail da sua conta</label>

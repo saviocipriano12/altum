@@ -21,16 +21,20 @@ test("the generated verification and reset emails carry the same safe destinatio
   const next = "/cliente/painel/inbox?chatId=first&messageId=note";
   const tenantId = "tenant-qa";
   const originalFetch = globalThis.fetch;
-  const sent: { text: string; to: string | string[] }[] = [];
+  const apiKey = process.env.RESEND_API_KEY;
+  const attempts: { text: string; html: string; to: string | string[]; key: string | null }[] = [];
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname !== "api.resend.com") return originalFetch(input, init);
-    sent.push(JSON.parse(String(init?.body)));
+    attempts.push({ ...JSON.parse(String(init?.body)), key: new Headers(init?.headers).get("Idempotency-Key") });
+    if (attempts.length === 2) {
+      return Response.json({ name: "internal_server_error", statusCode: 503, message: "Simulated interruption" }, { status: 503 });
+    }
     return Response.json({ id: "emulated-delivery" });
   };
 
   try {
-    await adminAuth.createUser({ uid, email, password, emailVerified: false });
+    await adminAuth.createUser({ uid, email, password, displayName: "Ana & Luz", emailVerified: false });
     const session = await originalFetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password, returnSecureToken: true }),
@@ -47,12 +51,16 @@ test("the generated verification and reset emails carry the same safe destinatio
     assert.equal((await verification(request("verification", { next, tenantId }, "https://another.invalid"))).status, 403);
     assert.equal((await passwordReset(request("password-reset", { email, next, tenantId }, "http://cyprian.invalid"))).status, 403);
     assert.equal((await passwordReset(request("password-reset", { email, next, tenantId }, "null"))).status, 403);
-    assert.equal(sent.length, 0);
+    assert.equal(attempts.length, 0);
     assert.equal((await verification(request("verification", { next, tenantId }))).status, 200);
     assert.equal((await passwordReset(request("password-reset", { email, next, tenantId }))).status, 202);
-    assert.equal(sent.length, 2);
-    for (const [index, delivery] of sent.entries()) {
+    assert.equal(attempts.length, 3);
+    assert.deepEqual(attempts[2], attempts[1], "retry sends the same link with the same idempotency key");
+    assert.match(attempts[1].key ?? "", /^cyprian-auth-[a-f0-9]{64}$/);
+    for (const [index, delivery] of attempts.slice(0, 2).entries()) {
       assert.deepEqual([delivery.to].flat(), [email]);
+      assert.match(delivery.text, /Olá, Ana & Luz!/);
+      assert.match(delivery.html, /Olá, Ana &amp; Luz!/);
       const match = delivery.text.match(/https:\/\/cyprian\.invalid\/cliente\/acao-email\?\S+/);
       assert.ok(match);
       const link = new URL(match[0]);
@@ -60,8 +68,20 @@ test("the generated verification and reset emails carry the same safe destinatio
       const route = readClientEmailContinuation(link.searchParams.get("continueUrl") || "");
       assert.deepEqual(route, { next: "/cliente/painel/inbox?chatId=first&messageId=note&tenantId=tenant-qa", tenantId });
     }
+
+    delete process.env.RESEND_API_KEY;
+    const existing = await passwordReset(request("password-reset", { email }));
+    const missing = await passwordReset(request("password-reset", { email: "nobody@qa.invalid" }));
+    assert.equal(existing.status, 503);
+    assert.equal(missing.status, 503);
+    assert.deepEqual(await existing.json(), await missing.json(), "an outage does not reveal whether an account exists");
+    const resend = await verification(request("verification", { next, tenantId }));
+    assert.equal(resend.status, 503);
+    assert.equal((await resend.json()).code, "auth_email_unavailable");
+    assert.equal(attempts.length, 3);
   } finally {
     globalThis.fetch = originalFetch;
+    if (apiKey) process.env.RESEND_API_KEY = apiKey;
     await adminAuth.deleteUser(uid).catch(() => undefined);
     await adminDb.terminate();
   }

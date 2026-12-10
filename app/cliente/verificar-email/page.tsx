@@ -7,7 +7,7 @@ import { Loader2 } from "lucide-react";
 import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
 import styles from "@/app/cliente/components/client-access.module.css";
 import { auth } from "@/firebaseConfig";
-import { clientAccessContext, clientLoginHref } from "@/lib/client-access";
+import { AUTH_EMAIL_TEMPORARILY_UNAVAILABLE, clientAccessContext, clientLoginHref } from "@/lib/client-access";
 import { firebaseAuthErrorMessage } from "@/lib/firebase-auth-errors";
 
 type Notice = { success?: boolean; text: string };
@@ -130,7 +130,7 @@ export default function VerificarEmailPage() {
           : { text: "Aguarde o tempo indicado para pedir outro link." });
         return;
       }
-      setNotice({ text: "Não foi possível enviar o link agora. Tente novamente em alguns instantes." });
+      setNotice({ text: response.status === 503 ? AUTH_EMAIL_TEMPORARILY_UNAVAILABLE : "Não foi possível enviar o link agora. Tente novamente em alguns instantes." });
     } catch (error) {
       setNotice({ text: firebaseAuthErrorMessage(error, "Não foi possível enviar o link agora. Confira a conexão e tente novamente.") });
     } finally {

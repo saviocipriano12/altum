@@ -1,5 +1,6 @@
 const origin = "https://cyprian.invalid";
 export const CLIENT_MCP_CONSENT_PATH = "/cliente/mcp/autorizar";
+export const AUTH_EMAIL_TEMPORARILY_UNAVAILABLE = "O envio de e-mails está indisponível. Tente novamente em instantes ou abra a Ajuda.";
 
 export function isClientMcpConsentTarget(target?: string | null) {
   return target?.split(/[?#]/, 1)[0] === CLIENT_MCP_CONSENT_PATH;
