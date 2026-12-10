@@ -9,7 +9,14 @@ import { currentChatAuthority, loadCurrentChatChannels } from "@/lib/server/curr
 import { assertTenantAccess, assertTenantRole, hasTenantCapability } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { observationSnapshotVersion } from "./observation-receipt-identity";
-import { projectScheduledFollowUpStatus, ScheduledFollowUpError, scheduledFollowUpJobType, scheduledFollowUpRevision } from "./scheduled-follow-up";
+import {
+  matchesScheduledWhatsAppConnection,
+  projectScheduledFollowUpStatus,
+  scheduledFollowUpConnectionChanged,
+  ScheduledFollowUpError,
+  scheduledFollowUpJobType,
+  scheduledFollowUpRevision,
+} from "./scheduled-follow-up";
 
 const pageSize = 25;
 const openStatuses = ["scheduled", "queued", "attention"];
@@ -36,7 +43,7 @@ export async function listScheduledFollowUps(input: {
     .where("status", "in", view === "open" ? openStatuses : historyStatuses)
     .orderBy("requestedFor", direction).orderBy(FieldPath.documentId(), direction).limit(pageSize + 1)
     .select("requestedFor", "status", "chatId", "leadId", "chatGeneration", "leadGeneration", "outboundJobId", "outboundMessageId",
-      "endReason", "scheduleRevision", "createdAt");
+      "endReason", "scheduleRevision", "createdAt", "channelGeneration", "destination.channelId");
 
   return adminDb.runTransaction(async transaction => {
     let pageQuery = query;
@@ -91,8 +98,15 @@ export async function listScheduledFollowUps(input: {
       if (historical !== (view === "history")) continue;
       const date = data.requestedFor;
       if (!(date instanceof Timestamp)) continue;
-      const channelUnavailable = canCancelBeforeDelivery && chatData.channel === "whatsapp" &&
-        scheduledWhatsAppChannelUnavailable(channels.get(chatData.channelId));
+      let reason = status === "cancelled" && typeof data.endReason === "string" ? data.endReason : null;
+      if (canCancelBeforeDelivery && chatData.channel === "whatsapp") {
+        const channelId = commercialRecordId(chatData.channelId);
+        const channel = channelId ? channels.get(channelId) : undefined;
+        if (scheduledWhatsAppChannelUnavailable(channel)) reason = "O WhatsApp está desconectado.";
+        else if (!matchesScheduledWhatsAppConnection(data, channelId, channel?.documentCreatedAt)) {
+          reason = scheduledFollowUpConnectionChanged;
+        }
+      }
       items.push({
         id: row.id,
         revision: scheduledFollowUpRevision(data),
@@ -101,8 +115,7 @@ export async function listScheduledFollowUps(input: {
         channel: chatData.channel,
         dueAt: date.toDate().toISOString(),
         status,
-        reason: status === "cancelled" && typeof data.endReason === "string" ? data.endReason
-          : channelUnavailable ? "O WhatsApp está desconectado." : null,
+        reason,
         canCancel: hasTenantCapability(membership, "respond_inbox") && canCancelBeforeDelivery,
       });
     }

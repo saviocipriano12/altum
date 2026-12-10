@@ -1,20 +1,25 @@
 import { adminDb } from '@/app/lib/server/firebase-admin';
 
 type RecordData = Record<string, unknown>;
+type CurrentChatChannel = RecordData & {
+  status?: unknown;
+  connectionStatus?: unknown;
+  documentCreatedAt?: FirebaseFirestore.Timestamp;
+};
 const text = (value: unknown, max = 180) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 
 // Read only operational fields. Private channel credentials are not needed for
 // authorization, list enrichment, or command-center projections.
 export async function loadCurrentChatChannels(tenantId: string, records: RecordData[], transaction?: FirebaseFirestore.Transaction) {
   const ids = [...new Set(records.map(row => text(row.channelId)).filter(id => id && !id.includes('/')))];
-  const channels = new Map<string, RecordData>();
+  const channels = new Map<string, CurrentChatChannel>();
   for (let i = 0; i < ids.length; i += 200) {
     const refs = ids.slice(i, i + 200).map(id => adminDb.collection('tenant_channels').doc(id));
     const options = { fieldMask: ['tenantId', 'channelScope', 'ownerUserId', 'ownerUserName', 'displayName', 'phoneNumber', 'provider', 'status', 'connectionStatus'] };
     const docs = transaction ? await transaction.getAll(...refs, options) : await adminDb.getAll(...refs, options);
     for (const doc of docs) {
       const channel = doc.data();
-      if (doc.exists && channel && channel.tenantId === tenantId) channels.set(doc.id, channel);
+      if (doc.exists && channel && channel.tenantId === tenantId) channels.set(doc.id, { ...channel, documentCreatedAt: doc.createTime });
     }
   }
   return channels;

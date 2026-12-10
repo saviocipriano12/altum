@@ -22,6 +22,7 @@ import {assertTenantModule} from "@/lib/server/tenant-entitlements";
 import {observationSnapshotVersion} from "./observation-receipt-identity";
 
 export const scheduledFollowUpJobType = "commercial_scheduled_follow_up";
+export const scheduledFollowUpConnectionChanged = "A conexão do WhatsApp mudou depois do agendamento.";
 const type = scheduledFollowUpJobType;
 type Context = {tenantId: string; chatId: string; userId: string};
 type Target = {channelId: string; phone: string; phoneNumberId: string};
@@ -45,6 +46,16 @@ function inboundTime(chat: FirebaseFirestore.DocumentData) {
   return Math.max(proactiveTime(chat.lastClientMessageAt), proactiveTime(chat.lastInboundOccurredAtMs));
 }
 
+export function matchesScheduledWhatsAppConnection(row: FirebaseFirestore.DocumentData, channelId: string | null, createdAt?: Timestamp) {
+  if (!channelId || row.destination?.channelId !== channelId || !createdAt) return false;
+  if (row.channelGeneration !== undefined) return row.channelGeneration === observationSnapshotVersion(createdAt);
+  // Older schedules predate this binding. A document created after the
+  // schedule cannot be the channel on which that schedule was reviewed.
+  const scheduledAt = row.createdAt;
+  return scheduledAt instanceof Timestamp && (createdAt.seconds < scheduledAt.seconds ||
+    createdAt.seconds === scheduledAt.seconds && createdAt.nanoseconds <= scheduledAt.nanoseconds);
+}
+
 async function readContext(tx: Transaction, input: Context) {
   const membership = await assertHumanChatActor(input.tenantId, input.chatId, input.userId, tx).catch(error => {
     if (error instanceof HumanChatChannelInactiveError) throw new ScheduledFollowUpConnectionError();
@@ -64,6 +75,7 @@ async function readContext(tx: Transaction, input: Context) {
       hasWhatsAppOptOut(leadData) || hasWhatsAppOptOut(data)) throw new ScheduledFollowUpError("O cliente está com restrição de contato.");
   assertAssignedCommercialRecordAccess(membership, input.userId, leadData);
   let destination: Target | null = null;
+  let channelCreatedAt: Timestamp | undefined;
   if (data.channel === "whatsapp") {
     await assertTenantModule(input.tenantId, "whatsapp");
     const channelId = commercialRecordId(data.channelId);
@@ -81,10 +93,11 @@ async function readContext(tx: Transaction, input: Context) {
       throw new ScheduledFollowUpError("Registre na ficha do cliente a autorização para mensagens de WhatsApp neste número.");
     }
     destination = {channelId, phone, phoneNumberId};
+    channelCreatedAt = channel.createTime;
   } else if (data.channel !== "site_chat") {
     throw new ScheduledFollowUpError("O envio agendado está disponível no WhatsApp oficial e no chat do site.");
   }
-  return {chat, data, target, destination};
+  return {chat, data, target, destination, channelCreatedAt};
 }
 
 async function listTemplates(tenantId: string, destination: Target) {
@@ -170,6 +183,10 @@ export async function readScheduledFollowUp(input: Context) {
     if ((schedule?.status === "scheduled" || schedule?.status === "queued") && row?.inboundAt < binding.inboundAt) {
       return {schedule, channel: null, templates: [], reason: "O cliente respondeu. A mensagem programada perderá a validade na fila."};
     }
+    if ((schedule?.status === "scheduled" || schedule?.status === "queued") && row?.destination &&
+        !matchesScheduledWhatsAppConnection(row, context.destination?.channelId ?? null, context.channelCreatedAt)) {
+      throw new ScheduledFollowUpError(scheduledFollowUpConnectionChanged);
+    }
     if (!binding.inboundAt || !binding.sourceMessageId || binding.sourceAt <= binding.inboundAt) {
       throw new ScheduledFollowUpError("Envie uma resposta ao cliente antes de programar a retomada.");
     }
@@ -204,8 +221,12 @@ export async function scheduleCommercialFollowUp(input: Context & {hours: number
     content = {kind: "text", text: normalizeOutboundText(input.text)};
   }
   const binding = snapshotBindings(current);
+  const channelGeneration = observationSnapshotVersion(current.channelCreatedAt);
   return adminDb.runTransaction(async tx => {
     const fresh = await readContext(tx, input);
+    if (channelGeneration !== observationSnapshotVersion(fresh.channelCreatedAt)) {
+      throw new ScheduledFollowUpError(scheduledFollowUpConnectionChanged);
+    }
     if (digest([snapshotBindings(fresh)]) !== digest([binding])) throw new ScheduledFollowUpError("A conversa mudou. Revise antes de agendar.");
     if (!binding.sourceMessageId || !binding.inboundAt || binding.sourceAt <= binding.inboundAt) {
       throw new ScheduledFollowUpError("Envie uma resposta ao cliente antes de programar a retomada.");
@@ -220,7 +241,13 @@ export async function scheduleCommercialFollowUp(input: Context & {hours: number
     const ref = jobs().doc(id), existing = (await tx.get(ref)).data();
     if (existing) {
       if (existing.status === "scheduled" && digest([existing.content, existing.hours, existing.sourceMessageId]) ===
-          digest([content, input.hours, binding.sourceMessageId])) return publicSchedule(id, existing);
+          digest([content, input.hours, binding.sourceMessageId])) {
+        if (existing.destination &&
+            !matchesScheduledWhatsAppConnection(existing, fresh.destination?.channelId ?? null, fresh.channelCreatedAt)) {
+          throw new ScheduledFollowUpError(scheduledFollowUpConnectionChanged);
+        }
+        return publicSchedule(id, existing);
+      }
       if (existing.status !== "cancelled" || existing.outboundJobId) {
         throw new ScheduledFollowUpError("Já existe um retorno para este período de silêncio. Confira a conversa.");
       }
@@ -228,6 +255,7 @@ export async function scheduleCommercialFollowUp(input: Context & {hours: number
     const requestedFor = new Date(Math.max(Date.now(), binding.sourceAt + input.hours * 3_600_000));
     const row = {type, status: "scheduled", tenantId: input.tenantId, chatId: input.chatId, scheduleRevision: randomUUID(),
       actorId: input.userId, actorName: input.userName, ...binding, content, hours: input.hours,
+      ...(channelGeneration ? {channelGeneration} : {}),
       sourceFingerprint: sourceFingerprint(source),
       requestedFor, executeAfter: requestedFor,
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()};
@@ -289,6 +317,9 @@ function outgoing(row: FirebaseFirestore.DocumentData) {
 async function readSilence(tx: Transaction, row: FirebaseFirestore.DocumentData, id: string, providerJob?: FirebaseFirestore.DocumentData) {
   const input = {tenantId: row.tenantId, chatId: row.chatId, userId: row.actorId};
   const context = await readContext(tx, input);
+  if (row.destination && !matchesScheduledWhatsAppConnection(row, context.destination?.channelId ?? null, context.channelCreatedAt)) {
+    throw new ScheduledFollowUpError(scheduledFollowUpConnectionChanged);
+  }
   const {predecessor, sourceAt, ...identity} = snapshotBindings(context);
   const ownQueue = providerJob && predecessor === row.outboundJobId && sourceAt === row.sourceAt;
   const baseline = {leadId: row.leadId, chatGeneration: row.chatGeneration, leadGeneration: row.leadGeneration,
@@ -326,6 +357,11 @@ export async function verifyScheduledFollowUpTemplate(job: FirebaseFirestore.Doc
   const row = (await jobs().doc(id).get()).data();
   if (row?.type !== type || row.status !== "queued" || row.tenantId !== job.tenantId || row.chatId !== job.chatId ||
       row.content?.kind !== "template" || !row.destination) throw new ScheduledFollowUpError("O retorno foi cancelado ou mudou.");
+  const channelId = commercialRecordId(row.destination.channelId);
+  const snapshot = channelId ? await adminDb.collection("tenant_channels").doc(channelId).get() : null;
+  if (snapshot?.get("tenantId") !== row.tenantId || !matchesScheduledWhatsAppConnection(row, channelId, snapshot?.createTime)) {
+    throw new ScheduledFollowUpError(scheduledFollowUpConnectionChanged);
+  }
   const selected = (await listTemplates(row.tenantId, row.destination)).find(item => item.id === row.content.templateId);
   if (!selected || selected.displayText !== row.content.displayText || selected.templateName !== row.content.templateName ||
       selected.languageCode !== row.content.languageCode) throw new ScheduledFollowUpError("O modelo aprovado mudou. Revise o retorno.");

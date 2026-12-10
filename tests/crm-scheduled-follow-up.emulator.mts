@@ -9,6 +9,7 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
   Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
     FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_PRIVATE_KEY: "", FIREBASE_CLIENT_EMAIL: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
   const {adminDb, adminAuth} = await import("../app/lib/server/firebase-admin");
+  const {FieldValue} = await import("firebase-admin/firestore");
   const {GET, POST, DELETE} = await import("../app/api/tenant/[tenantId]/chats/[chatId]/scheduled-follow-up/route");
   const {GET: LIST} = await import("../app/api/tenant/[tenantId]/scheduled-follow-ups/route");
   const {observationSnapshotVersion} = await import("../lib/server/crm/observation-receipt-identity");
@@ -20,7 +21,7 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
   const templateText = "Oi! Se ainda fizer sentido, podemos retomar seu atendimento por aqui.";
   const sent: unknown[] = [];
   let inboundOnTemplateRead: FirebaseFirestore.DocumentReference | null = null;
-  let channelOnTemplateRead: FirebaseFirestore.DocumentReference | null = null;
+  let changeChannelOnTemplateRead: (() => Promise<unknown>) | null = null;
   let templateStatus = "APPROVED";
   let loseSendReceipt = false;
   const originalFetch = globalThis.fetch;
@@ -34,10 +35,10 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
         inboundOnTemplateRead = null;
         await chat.update({lastClientMessageAt: new Date()});
       }
-      if (channelOnTemplateRead) {
-        const channel = channelOnTemplateRead;
-        channelOnTemplateRead = null;
-        await channel.update({connectionStatus: "reauth_required"});
+      if (changeChannelOnTemplateRead) {
+        const update = changeChannelOnTemplateRead;
+        changeChannelOnTemplateRead = null;
+        await update();
       }
       return Response.json({data: [{id: templateId, name: "retomar_atendimento", language: "pt_BR", status: templateStatus, category: "UTILITY",
         components: [{type: "BODY", text: templateText}]}]});
@@ -183,7 +184,7 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
 
     const credentialsRevoked = await fixture("Credencial expirada antes da entrega", true);
     const guardedConnection = await schedule(credentialsRevoked);
-    channelOnTemplateRead = channel;
+    changeChannelOnTemplateRead = () => channel.update({connectionStatus: "reauth_required"});
     assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 1);
     const stoppedBeforeProvider = await job(guardedConnection.id).get();
     assert.equal(stoppedBeforeProvider.get("status"), "cancelled");
@@ -194,10 +195,64 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
     assert.equal(sent.length, 0);
     await channel.update({connectionStatus: "ready"});
 
+    async function replaceSameChannel() {
+      const before = await channel.get();
+      await channel.delete();
+      await channel.set(before.data()!);
+      assert.notEqual(observationSnapshotVersion((await channel.get()).createTime), observationSnapshotVersion(before.createTime));
+    }
+    const whileProgramming = await fixture("Canal trocado durante a programação", true);
+    changeChannelOnTemplateRead = replaceSameChannel;
+    const rejected = await whileProgramming.post(24);
+    assert.equal(rejected.status, 409);
+    assert.match((await rejected.json()).error, /conexão do WhatsApp mudou/);
+    assert.equal((await whileProgramming.chat.get()).get("commercialFollowUpId"), undefined);
+
+    const replaced = await fixture("Canal cadastrado de novo", true);
+    const legacyReplaced = await fixture("Retorno antigo no canal recriado", true);
+    const oldChannelJob = await schedule(replaced);
+    const legacyJob = await schedule(legacyReplaced);
+    await job(legacyJob.id).update({channelGeneration: FieldValue.delete()});
+    const generationBeforeReplacement = (await job(oldChannelJob.id).get()).get("channelGeneration");
+    assert.equal(generationBeforeReplacement, observationSnapshotVersion((await channel.get()).createTime));
+    await replaceSameChannel();
+    const replacedData = await (await replaced.get()).json();
+    assert.equal(replacedData.schedule.id, oldChannelJob.id);
+    assert.equal(replacedData.schedule.canCancelBeforeDelivery, true);
+    assert.match(replacedData.reason, /conexão do WhatsApp mudou/);
+    assert.equal((await replaced.post(24)).status, 409, "A replay cannot authorize the replaced channel");
+    const replacedAgenda = (await list()).data.items;
+    for (const id of [oldChannelJob.id, legacyJob.id]) {
+      assert.match(replacedAgenda.find(item => item.id === id)?.reason ?? "", /conexão do WhatsApp mudou/);
+    }
+    assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 2);
+    for (const fixtureCase of [replaced, legacyReplaced]) assert.equal(await outgoingCount(fixtureCase.chat.id), 0);
+    assert.equal((await job(oldChannelJob.id).get()).get("status"), "cancelled");
+    assert.equal((await job(legacyJob.id).get()).get("status"), "cancelled");
+    const renewed = await schedule(replaced, 48);
+    assert.equal(renewed.id, oldChannelJob.id);
+    assert.notEqual(renewed.revision, oldChannelJob.revision);
+    assert.equal((await job(renewed.id).get()).get("channelGeneration"), observationSnapshotVersion((await channel.get()).createTime));
+    assert.equal((await replaced.cancel(renewed.id, renewed.revision)).status, 200);
+
+    const replacedInFlight = await fixture("Canal recriado depois de enfileirar", true);
+    const inFlight = await schedule(replacedInFlight);
+    changeChannelOnTemplateRead = replaceSameChannel;
+    assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 1);
+    const stoppedBeforeDelivery = await job(inFlight.id).get();
+    assert.equal(stoppedBeforeDelivery.get("status"), "cancelled");
+    assert.match(stoppedBeforeDelivery.get("endReason"), /conexão do WhatsApp mudou/);
+    const stoppedOutbound = await adminDb.collection("chat_outbound_jobs").doc(stoppedBeforeDelivery.get("outboundJobId")).get();
+    assert.equal(stoppedOutbound.get("status"), "dead_letter");
+    assert.equal(stoppedOutbound.get("providerAttemptStartedAt"), undefined);
+    assert.equal(sent.length, 0);
+
     const whatsapp = await fixture("Canal oficial", true, true, 49);
     const listed = await whatsapp.get();
     assert.equal(((await listed.json()).templates)[0]?.id, templateId);
     const approved = await schedule(whatsapp, 48);
+    await job(approved.id).update({channelGeneration: FieldValue.delete()});
+    await channel.update({accessToken: "qa-only-rotated-token"});
     assert.equal((await runScheduledCommercialFollowUpPass()).sent, 1);
     assert.equal((await job(approved.id).get()).get("status"), "sent");
     assert.equal(sent.length, 1);
