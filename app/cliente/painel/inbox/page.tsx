@@ -5925,7 +5925,8 @@ export default function ClienteInboxPage() {
           tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined,
         })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
         {canOperate && tenant?.tenantId && activeChat && ["whatsapp", "site_chat"].includes(activeChat.channel || "") && (
-          <ScheduledFollowUp key={tenant.tenantId + "/" + activeChat.id} tenantId={tenant.tenantId} chatId={activeChat.id} />
+          <ScheduledFollowUp key={tenant.tenantId + "/" + activeChat.id} tenantId={tenant.tenantId} chatId={activeChat.id}
+            channelsHref={canManageChannels ? channelsSettingsHref : null} />
         )}
       </section>
     ) : null}

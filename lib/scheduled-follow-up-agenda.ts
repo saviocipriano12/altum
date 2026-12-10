@@ -18,6 +18,11 @@ export type ScheduledFollowUpAgendaPage = {
   nextCursor: string | null;
 };
 
+export function scheduledWhatsAppChannelUnavailable(channel?: { status?: unknown; connectionStatus?: unknown }) {
+  return channel?.status !== "active" ||
+    ["disconnected", "offline", "reauth_required", "revoked"].some(status => status === channel.connectionStatus);
+}
+
 export function scheduledFollowUpAgendaHref(tenantId: string) {
   return "/cliente/painel/agenda/mensagens-programadas?" + new URLSearchParams({ tenantId });
 }

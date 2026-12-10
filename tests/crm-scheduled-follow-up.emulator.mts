@@ -20,6 +20,7 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
   const templateText = "Oi! Se ainda fizer sentido, podemos retomar seu atendimento por aqui.";
   const sent: unknown[] = [];
   let inboundOnTemplateRead: FirebaseFirestore.DocumentReference | null = null;
+  let channelOnTemplateRead: FirebaseFirestore.DocumentReference | null = null;
   let templateStatus = "APPROVED";
   let loseSendReceipt = false;
   const originalFetch = globalThis.fetch;
@@ -32,6 +33,11 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
         const chat = inboundOnTemplateRead;
         inboundOnTemplateRead = null;
         await chat.update({lastClientMessageAt: new Date()});
+      }
+      if (channelOnTemplateRead) {
+        const channel = channelOnTemplateRead;
+        channelOnTemplateRead = null;
+        await channel.update({connectionStatus: "reauth_required"});
       }
       return Response.json({data: [{id: templateId, name: "retomar_atendimento", language: "pt_BR", status: templateStatus, category: "UTILITY",
         components: [{type: "BODY", text: templateText}]}]});
@@ -151,6 +157,43 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
 
     const denied = await fixture("Sem aceite", true, false);
     assert.equal((await denied.post(24)).status, 409);
+
+    const channel = adminDb.collection("tenant_channels").doc(channelId);
+    const disconnected = await fixture("Desconectado depois de programar", true);
+    const disconnectedSchedule = await schedule(disconnected);
+    await channel.update({status: "inactive", connectionStatus: "disconnected"});
+    const disconnectedRead = await disconnected.get();
+    assert.equal(disconnectedRead.status, 200);
+    const disconnectedData = await disconnectedRead.json();
+    assert.equal(disconnectedData.schedule.id, disconnectedSchedule.id);
+    assert.equal(disconnectedData.schedule.canCancelBeforeDelivery, true);
+    assert.equal(disconnectedData.connectionRequired, true);
+    assert.equal(disconnectedData.channel, null);
+    assert.match(disconnectedData.reason, /canal está desconectado/);
+    const disconnectedAgenda = await list();
+    const disconnectedEntry = disconnectedAgenda.data.items.find(item => item.id === disconnectedSchedule.id);
+    assert.equal(disconnectedEntry?.canCancel, true);
+    assert.equal(disconnectedEntry?.reason, "O WhatsApp está desconectado.");
+    assert.equal((await disconnected.post(24)).status, 409);
+    assert.equal((await disconnected.cancel(disconnectedSchedule.id, disconnectedSchedule.revision)).status, 200);
+    await channel.update({status: "active", connectionStatus: "ready"});
+    assert.equal((await runScheduledCommercialFollowUpPass()).sent, 0);
+    assert.equal((await job(disconnectedSchedule.id).get()).get("status"), "cancelled");
+    assert.equal(await outgoingCount(disconnected.chat.id), 0);
+
+    const credentialsRevoked = await fixture("Credencial expirada antes da entrega", true);
+    const guardedConnection = await schedule(credentialsRevoked);
+    channelOnTemplateRead = channel;
+    assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 1);
+    const stoppedBeforeProvider = await job(guardedConnection.id).get();
+    assert.equal(stoppedBeforeProvider.get("status"), "cancelled");
+    assert.match(stoppedBeforeProvider.get("endReason"), /canal está desconectado/);
+    assert.equal((await channel.get()).get("status"), "active");
+    assert.equal((await channel.get()).get("connectionStatus"), "reauth_required");
+    assert.equal((await credentialsRevoked.post(24)).status, 409);
+    assert.equal(sent.length, 0);
+    await channel.update({connectionStatus: "ready"});
+
     const whatsapp = await fixture("Canal oficial", true, true, 49);
     const listed = await whatsapp.get();
     assert.equal(((await listed.json()).templates)[0]?.id, templateId);
@@ -260,6 +303,12 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
       adminDb.collection("tenant_channels").doc(channelId).update({channelScope: "personal", ownerUserId: uid}),
     ]);
     assert.deepEqual((await list("", seller.headers)).data.items.map(item => item.id), [future.id]);
+    await channel.update({status: "inactive", connectionStatus: "disconnected"});
+    const privateConversation = {params: Promise.resolve({tenantId, chatId: uncertain.chat.id})};
+    assert.equal((await GET(new Request("http://localhost/scheduled", {headers: seller.headers}), privateConversation)).status, 403);
+    assert.equal((await DELETE(new Request("http://localhost/scheduled?id=" + receiptPending.id,
+      {method: "DELETE", headers: seller.headers}), privateConversation)).status, 403);
+    await channel.update({status: "active", connectionStatus: "ready"});
 
     const cancelledDoc = await job(abandoned.id).get();
     const batch = adminDb.batch();

@@ -3,7 +3,7 @@ import "server-only";
 import { FieldPath, Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
-import type { ScheduledFollowUpAgendaItem, ScheduledFollowUpAgendaPage, ScheduledFollowUpView } from "@/lib/scheduled-follow-up-agenda";
+import { scheduledWhatsAppChannelUnavailable, type ScheduledFollowUpAgendaItem, type ScheduledFollowUpAgendaPage, type ScheduledFollowUpView } from "@/lib/scheduled-follow-up-agenda";
 import { canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { currentChatAuthority, loadCurrentChatChannels } from "@/lib/server/current-chat-authority";
 import { assertTenantAccess, assertTenantRole, hasTenantCapability } from "@/lib/server/tenant";
@@ -91,6 +91,8 @@ export async function listScheduledFollowUps(input: {
       if (historical !== (view === "history")) continue;
       const date = data.requestedFor;
       if (!(date instanceof Timestamp)) continue;
+      const channelUnavailable = canCancelBeforeDelivery && chatData.channel === "whatsapp" &&
+        scheduledWhatsAppChannelUnavailable(channels.get(chatData.channelId));
       items.push({
         id: row.id,
         revision: scheduledFollowUpRevision(data),
@@ -99,10 +101,9 @@ export async function listScheduledFollowUps(input: {
         channel: chatData.channel,
         dueAt: date.toDate().toISOString(),
         status,
-        reason: status === "cancelled" && typeof data.endReason === "string" ? data.endReason : null,
-        canCancel: hasTenantCapability(membership, "respond_inbox") &&
-          (!chatData.channelId || channels.get(chatData.channelId)?.status === "active") &&
-          canCancelBeforeDelivery,
+        reason: status === "cancelled" && typeof data.endReason === "string" ? data.endReason
+          : channelUnavailable ? "O WhatsApp está desconectado." : null,
+        canCancel: hasTenantCapability(membership, "respond_inbox") && canCancelBeforeDelivery,
       });
     }
     return { items, nextCursor: page.size > pageSize ? rows[rows.length - 1].id : null };

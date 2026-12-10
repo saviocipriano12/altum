@@ -5,10 +5,10 @@ import {adminDb} from "@/app/lib/server/firebase-admin";
 import {normalizePhone} from "@/app/lib/server/phone";
 import {getWhatsAppChannelForTenant, isOfficialWhatsAppProvider, listWhatsAppMessageTemplates} from "@/app/lib/server/whatsapp-channel";
 import {commercialRecordId} from "@/lib/client-commercial-navigation";
-import type {ScheduledFollowUpStatus} from "@/lib/scheduled-follow-up-agenda";
+import {scheduledWhatsAppChannelUnavailable, type ScheduledFollowUpStatus} from "@/lib/scheduled-follow-up-agenda";
 import {hasWhatsAppCampaignPermission, hasWhatsAppOptOut} from "@/lib/server/whatsapp-compliance";
 import {ContactOptOutError} from "@/lib/server/contact-delivery-consent";
-import {assertHumanChatActor} from "@/lib/server/human-outbound-authority";
+import {assertHumanChatActor, assertHumanChatRecordActor, HumanChatChannelInactiveError} from "@/lib/server/human-outbound-authority";
 import {assertAssignedCommercialRecordAccess} from "@/lib/server/commercial-access";
 import {isTenantBillingBlocked, TenantAccessError} from "@/lib/server/tenant";
 import {commitChatOutboundEnqueue} from "@/lib/server/chat-outbound-enqueue";
@@ -37,12 +37,19 @@ export class ScheduledFollowUpError extends Error {
   constructor(message: string, public status = 409) {super(message);}
 }
 
+class ScheduledFollowUpConnectionError extends ScheduledFollowUpError {
+  constructor() {super("O canal está desconectado. Reconecte para programar um novo retorno.");}
+}
+
 function inboundTime(chat: FirebaseFirestore.DocumentData) {
   return Math.max(proactiveTime(chat.lastClientMessageAt), proactiveTime(chat.lastInboundOccurredAtMs));
 }
 
 async function readContext(tx: Transaction, input: Context) {
-  const membership = await assertHumanChatActor(input.tenantId, input.chatId, input.userId, tx);
+  const membership = await assertHumanChatActor(input.tenantId, input.chatId, input.userId, tx).catch(error => {
+    if (error instanceof HumanChatChannelInactiveError) throw new ScheduledFollowUpConnectionError();
+    throw error;
+  });
   await assertTenantModule(input.tenantId, "crm");
   if (await isTenantBillingBlocked(input.tenantId)) throw new ScheduledFollowUpError("O acesso desta empresa está suspenso.");
   const [chat, target] = await Promise.all([tx.get(chats().doc(input.chatId)), readUnambiguousConversationLead(tx, input)]);
@@ -65,10 +72,11 @@ async function readContext(tx: Transaction, input: Context) {
     const phone = normalizePhone(data.contactPhone);
     const phoneNumberId = commercialRecordId(channel.get("phoneNumberId"));
     if (channel.get("tenantId") !== input.tenantId || channel.get("type") !== "whatsapp" ||
-        channel.get("status") !== "active" || !isOfficialWhatsAppProvider(channel.get("provider")) || !phoneNumberId ||
+        !isOfficialWhatsAppProvider(channel.get("provider")) || !phoneNumberId ||
         data.channelPhoneNumberId && data.channelPhoneNumberId !== phoneNumberId) {
       throw new ScheduledFollowUpError("Use um número oficial de WhatsApp ativo para agendar o retorno.");
     }
+    if (scheduledWhatsAppChannelUnavailable(channel.data())) throw new ScheduledFollowUpConnectionError();
     if (!phone || normalizePhone(leadData.telefone) !== phone || !hasWhatsAppCampaignPermission(leadData)) {
       throw new ScheduledFollowUpError("Registre na ficha do cliente a autorização para mensagens de WhatsApp neste número.");
     }
@@ -116,8 +124,9 @@ export function scheduledFollowUpRevision(row: FirebaseFirestore.DocumentData) {
   return row.createdAt instanceof Timestamp ? observationSnapshotVersion(row.createdAt) : null;
 }
 
-function publicSchedule(id: string, row: FirebaseFirestore.DocumentData) {
-  return {id, revision: scheduledFollowUpRevision(row), status: row.status, dueAt: new Date(proactiveTime(row.requestedFor || row.executeAfter)).toISOString(),
+function publicSchedule(id: string, row: FirebaseFirestore.DocumentData, receipt?: FirebaseFirestore.DocumentData) {
+  const {status, canCancelBeforeDelivery} = projectScheduledFollowUpStatus(id, row, receipt);
+  return {id, revision: scheduledFollowUpRevision(row), status, canCancelBeforeDelivery, dueAt: new Date(proactiveTime(row.requestedFor || row.executeAfter)).toISOString(),
     reason: row.endReason || null, content: row.content as Content};
 }
 
@@ -135,7 +144,7 @@ export function projectScheduledFollowUpStatus(id: string, row: FirebaseFirestor
 }
 
 export async function readScheduledFollowUp(input: Context) {
-  const membership = await assertHumanChatActor(input.tenantId, input.chatId, input.userId);
+  const membership = await assertHumanChatRecordActor(input.tenantId, input.chatId, input.userId);
   const chat = await chats().doc(input.chatId).get();
   const id = commercialRecordId(chat.get("commercialFollowUpId"));
   const current = id ? await jobs().doc(id).get() : null;
@@ -152,8 +161,7 @@ export async function readScheduledFollowUp(input: Context) {
       assertAssignedCommercialRecordAccess(membership, input.userId, leadData);
       const outboundJobId = commercialRecordId(row.outboundJobId);
       const receipt = outboundJobId ? (await adminDb.collection("chat_outbound_jobs").doc(outboundJobId).get()).data() : undefined;
-      const {status} = projectScheduledFollowUpStatus(current.id, row, receipt);
-      schedule = publicSchedule(current.id, {...row, status});
+      schedule = publicSchedule(current.id, row, receipt);
     }
   }
   try {
@@ -175,7 +183,8 @@ export async function readScheduledFollowUp(input: Context) {
     return {schedule, channel: context.data.channel, templates, reason: null};
   } catch (error) {
     if (!(error instanceof ScheduledFollowUpError)) throw error;
-    return {schedule, channel: null, templates: [], reason: error.message};
+    return {schedule, channel: null, templates: [], reason: error.message,
+      connectionRequired: error instanceof ScheduledFollowUpConnectionError};
   }
 }
 
@@ -231,7 +240,7 @@ export async function scheduleCommercialFollowUp(input: Context & {hours: number
 export async function cancelScheduledFollowUp(input: Context & {id: string; revision?: string | null}) {
   if (!/^[a-f0-9]{64}$/.test(input.id)) throw new ScheduledFollowUpError("Retorno inválido.", 400);
   return adminDb.runTransaction(async tx => {
-    const membership = await assertHumanChatActor(input.tenantId, input.chatId, input.userId, tx);
+    const membership = await assertHumanChatRecordActor(input.tenantId, input.chatId, input.userId, tx);
     await assertTenantModule(input.tenantId, "crm");
     const ref = jobs().doc(input.id), row = (await tx.get(ref)).data();
     if (!row || row.type !== type || row.tenantId !== input.tenantId || row.chatId !== input.chatId) {

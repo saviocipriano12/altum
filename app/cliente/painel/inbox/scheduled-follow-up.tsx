@@ -7,15 +7,15 @@ import {scheduledFollowUpAgendaHref} from "@/lib/scheduled-follow-up-agenda";
 import styles from "./conversations.module.css";
 
 type Template = {id: string; templateName: string; languageCode: string; displayText: string};
-type Schedule = {id: string; revision: string | null; status: "scheduled" | "queued" | "sent" | "cancelled" | "attention"; dueAt: string; reason: string | null;
+type Schedule = {id: string; revision: string | null; status: "scheduled" | "queued" | "sent" | "cancelled" | "attention"; dueAt: string; reason: string | null; canCancelBeforeDelivery?: boolean;
   content?: {kind: "text"; text: string} | {kind: "template"; displayText: string}};
-type Response = {schedule: Schedule | null; channel: "whatsapp" | "site_chat" | null; templates: Template[]; reason: string | null};
+type Response = {schedule: Schedule | null; channel: "whatsapp" | "site_chat" | null; templates: Template[]; reason: string | null; connectionRequired?: boolean};
 const statusLabels: Record<Schedule["status"], string> = {
   scheduled: "Retorno programado", queued: "Na fila de envio", sent: "Mensagem enviada",
   cancelled: "Retorno cancelado", attention: "Confira o envio na conversa",
 };
 
-export default function ScheduledFollowUp({tenantId, chatId}: {tenantId: string; chatId: string}) {
+export default function ScheduledFollowUp({tenantId, chatId, channelsHref}: {tenantId: string; chatId: string; channelsHref?: string | null}) {
   const endpoint = "/api/tenant/" + encodeURIComponent(tenantId) + "/chats/" + encodeURIComponent(chatId) + "/scheduled-follow-up";
   const panelId = useId();
   const [open, setOpen] = useState(false);
@@ -28,7 +28,8 @@ export default function ScheduledFollowUp({tenantId, chatId}: {tenantId: string;
   const selected = data?.templates.find(item => item.id === templateId);
   const schedule = data?.schedule;
   const scheduledText = schedule?.content?.kind === "text" ? schedule.content.text : schedule?.content?.displayText;
-  const canCancel = schedule?.status === "scheduled" || schedule?.status === "queued";
+  const canCancel = schedule?.canCancelBeforeDelivery ?? (schedule?.status === "scheduled" || schedule?.status === "queued");
+  const pending = schedule?.status === "scheduled" || schedule?.status === "queued";
   const canSchedule = Boolean(data?.channel && (!schedule || schedule.status === "cancelled" || schedule.status === "sent"));
 
   async function request(method = "GET") {
@@ -63,17 +64,20 @@ export default function ScheduledFollowUp({tenantId, chatId}: {tenantId: string;
       {error && !data && <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request()}>Tentar novamente</button>}
       {schedule && <div className="space-y-1">
         <p role="status" className="font-semibold">{statusLabels[schedule.status]}</p>
-        {canCancel && <p>Previsto para {new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "short"}).format(new Date(schedule.dueAt))}.</p>}
-        {canCancel && scheduledText && <details><summary>Ver mensagem</summary>
+        {pending && <p>Previsto para {new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "short"}).format(new Date(schedule.dueAt))}.</p>}
+        {pending && scheduledText && <details><summary>Ver mensagem</summary>
           <p className="whitespace-pre-wrap break-words">{scheduledText}</p>
         </details>}
         {schedule.reason && <p>{schedule.reason}</p>}
-        {canCancel && <div className="flex flex-wrap gap-2">
-          <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request("DELETE")}>Cancelar retorno</button>
+        {(pending || schedule.status === "attention" || data?.connectionRequired) && <div className="flex flex-wrap gap-2">
+          {canCancel && <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request("DELETE")}>Cancelar retorno</button>}
           <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request()}>Atualizar situação</button>
         </div>}
       </div>}
-      {data?.reason && <p>{data.reason}</p>}
+      {data?.reason && <p>{data.connectionRequired && !channelsHref
+        ? "O canal está desconectado. Peça a um administrador para reconectar."
+        : data.reason}</p>}
+      {data?.connectionRequired && channelsHref && <Link href={channelsHref} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">Revisar canal</Link>}
       {canSchedule && <form className="space-y-2" onSubmit={event => {event.preventDefault(); void request("POST");}}>
         <p>A mensagem é enviada se a conversa continuar sem resposta até o prazo.</p>
         <label className="block">Prazo após a última mensagem da equipe

@@ -13,9 +13,21 @@ export class HumanOutboundAuthorityError extends TenantAccessError {
   constructor() { super("outbound_authority_revoked", "Autoridade do envio humano revogada. Revise o acesso atual a conversa."); }
 }
 
+export class HumanChatChannelInactiveError extends HumanOutboundAuthorityError {}
+
 /** The retry requester is not the original author. Both need current authority
  * when a human-authored message reaches its durable provider-attempt fence. */
-export async function assertHumanChatActor(tenantId: string, chatId: string, actorId: string, tx?: Transaction, proposedChat?: Row) {
+export function assertHumanChatActor(tenantId: string, chatId: string, actorId: string, tx?: Transaction, proposedChat?: Row) {
+  return authorizeHumanChatActor(tenantId, chatId, actorId, true, tx, proposedChat);
+}
+
+// Reading or cancelling an existing operation still requires current ownership.
+// This entry point is never used to create or deliver an outbound message.
+export function assertHumanChatRecordActor(tenantId: string, chatId: string, actorId: string, tx?: Transaction) {
+  return authorizeHumanChatActor(tenantId, chatId, actorId, false, tx);
+}
+
+async function authorizeHumanChatActor(tenantId: string, chatId: string, actorId: string, requireActiveChannel: boolean, tx?: Transaction, proposedChat?: Row) {
   if (![tenantId, chatId, actorId].every(id)) throw new HumanOutboundAuthorityError();
   try {
     if (tx) {
@@ -41,14 +53,16 @@ export async function assertHumanChatActor(tenantId: string, chatId: string, act
       if (!channelId) throw new HumanOutboundAuthorityError();
       const channelRef = adminDb.collection("tenant_channels").doc(channelId);
       const channel = tx ? await tx.get(channelRef) : await channelRef.get();
-      if (!channel.exists || channel.data()?.tenantId !== tenantId || channel.data()?.status !== "active") throw new HumanOutboundAuthorityError();
+      if (!channel.exists || channel.get("tenantId") !== tenantId) throw new HumanOutboundAuthorityError();
       channels.set(channelId, channel.data()!);
     }
     const current = currentChatAuthority(tenantId, row, channels);
     if (!current) throw new HumanOutboundAuthorityError();
     assertAssignedCommercialRecordAccess(membership, actorId, current);
+    if (requireActiveChannel && [...channels.values()].some(channel => channel.status !== "active")) throw new HumanChatChannelInactiveError();
     return membership;
   } catch (error) {
+    if (error instanceof HumanOutboundAuthorityError) throw error;
     if (error instanceof TenantAccessError || error instanceof CurrentUserAuthorityError) throw new HumanOutboundAuthorityError();
     // A temporary Firestore/Auth error is recoverable and must not be reported
     // as proof of revocation or converted to a successful provider attempt.
