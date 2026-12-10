@@ -43,7 +43,7 @@ export function inboxChannelStatus(channels: InboxConnectChannel[]) {
   const inboxChannels = channels.filter((channel) => INBOX_TYPES.includes(channel.type || ""));
   if (inboxChannels.some(isInboxChannelConnected)) return "connected";
   if (inboxChannels.some((channel) => channel.status !== "inactive" &&
-      ["auth_pending", "connecting"].includes(channel.connectionStatus || ""))) return "waiting";
+      ["auth_pending", "connecting", "qr_required", "webhook_pending"].includes(channel.connectionStatus || ""))) return "waiting";
   return inboxChannels.length ? "needs_attention" : "empty";
 }
 

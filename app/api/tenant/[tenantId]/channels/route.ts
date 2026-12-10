@@ -5,7 +5,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { isGoogleAdsServerConfigured } from "@/app/lib/server/google-ads";
 import { decryptSecret, encryptSecret, hasStoredSecret, maskStoredSecret } from "@/app/lib/server/secret-crypto";
-import { getMetaEnv, normalizeConnectionStatus } from "@/app/lib/server/integration-oauth";
+import { getMetaEnv, getWhatsAppEmbeddedSignupConfig } from "@/app/lib/server/integration-oauth";
 import {
   AGENCY_WHATSAPP_ENV_CHANNEL_ID,
   getAgencyWhatsAppChannelFromEnv,
@@ -15,6 +15,7 @@ import { countTenantWhatsAppChannels } from "@/lib/server/tenant-usage";
 import { hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { canManagePersonalChannel } from "@/lib/server/commercial-access";
 import { getManagedEvolutionConfig } from "@/lib/server/messaging/evolution-config";
+import { projectTenantChannelReadiness, readChannelConnectionStatus } from "@/lib/server/integrations/channel-readiness";
 
 type ChannelBody = {
   channelId?: string;
@@ -35,15 +36,6 @@ type ChannelBody = {
   channelScope?: string;
   ownerUserId?: string;
   distributionEnabled?: boolean;
-};
-
-type ChannelReadiness = {
-  inboundReady: boolean;
-  outboundReady: boolean;
-  routingReady: boolean;
-  syncReady: boolean;
-  requiresWebhook: boolean;
-  requiresExternalMapping: boolean;
 };
 
 function clean(value: unknown, max = 200) {
@@ -75,10 +67,6 @@ function cleanStatus(value: unknown) {
 
 function cleanChannelScope(value: unknown) {
   return clean(value, 20).toLowerCase() === "personal" ? "personal" : "shared";
-}
-
-function cleanConnectionStatus(value: unknown) {
-  return normalizeConnectionStatus(value, "draft");
 }
 
 function hasConnectionStatusInput(value: unknown) {
@@ -178,129 +166,6 @@ function toIso(value: unknown) {
   return null;
 }
 
-function buildChannelReadiness(input: {
-  type: string;
-  status: string;
-  phoneNumberId: string;
-  pageId: string;
-  externalAccountId: string;
-  hasAccessToken: boolean;
-  hasRefreshToken: boolean;
-  hasVerifyToken: boolean;
-  hasAppSecret: boolean;
-  serverReady: boolean;
-  provider?: string;
-  metadata?: Record<string, string>;
-}) {
-  const normalizedType = clean(input.type, 60).toLowerCase();
-  const isActive = clean(input.status, 40).toLowerCase() === "active";
-  const hasMetaMapping = Boolean(input.externalAccountId || input.pageId);
-  const provider = normalizeWhatsAppProvider(input.provider);
-  const gatewayEndpoint =
-    clean(input.metadata?.gatewayEndpoint, 500) ||
-    clean(input.metadata?.endpointUrl, 500) ||
-    clean(input.metadata?.apiBaseUrl, 500) ||
-    clean(input.metadata?.webhookUrl, 500);
-
-  const readiness: ChannelReadiness = {
-    inboundReady: false,
-    outboundReady: false,
-    routingReady: false,
-    syncReady: false,
-    requiresWebhook: false,
-    requiresExternalMapping: false,
-  };
-
-  if (normalizedType === "whatsapp") {
-    readiness.requiresWebhook = true;
-    if (provider === "meta_whatsapp") {
-      readiness.inboundReady = isActive && Boolean(input.phoneNumberId) && input.hasVerifyToken && input.hasAppSecret;
-      readiness.outboundReady = isActive && Boolean(input.phoneNumberId) && input.hasAccessToken;
-      readiness.routingReady = readiness.inboundReady && readiness.outboundReady;
-      return readiness;
-    }
-    readiness.inboundReady = isActive && Boolean(gatewayEndpoint);
-    readiness.outboundReady = isActive && Boolean(gatewayEndpoint) && input.hasAccessToken;
-    readiness.routingReady = readiness.inboundReady && readiness.outboundReady;
-    return readiness;
-  }
-
-  if (normalizedType === "instagram" || normalizedType === "messenger") {
-    readiness.requiresWebhook = true;
-    readiness.requiresExternalMapping = true;
-    readiness.inboundReady = isActive && input.hasVerifyToken && input.hasAppSecret && hasMetaMapping;
-    readiness.outboundReady = isActive && input.hasAccessToken && hasMetaMapping;
-    readiness.routingReady = readiness.inboundReady && readiness.outboundReady;
-    return readiness;
-  }
-
-  if (normalizedType === "meta_ads") {
-    readiness.requiresWebhook = true;
-    readiness.requiresExternalMapping = true;
-    readiness.inboundReady = isActive && input.hasAccessToken && hasMetaMapping && input.hasVerifyToken && input.hasAppSecret;
-    readiness.syncReady = isActive && input.hasAccessToken && Boolean(input.externalAccountId);
-    readiness.routingReady = readiness.inboundReady;
-    return readiness;
-  }
-
-  if (normalizedType === "google_ads") {
-    readiness.requiresExternalMapping = true;
-    readiness.syncReady =
-      isActive &&
-      input.serverReady &&
-      Boolean(input.externalAccountId) &&
-      (input.hasRefreshToken || input.hasAccessToken);
-    return readiness;
-  }
-
-  return readiness;
-}
-
-function isOAuthManaged(metadata: Record<string, string>) {
-  return clean(metadata.oauthManaged, 20).toLowerCase() === "true";
-}
-
-function resolveEffectiveConnectionStatus(input: {
-  type: string;
-  status: string;
-  storedConnectionStatus: string;
-  readiness: ChannelReadiness;
-  hasAccessToken: boolean;
-  hasRefreshToken: boolean;
-  hasMapping: boolean;
-  hasLastError: boolean;
-}) {
-  const stored = cleanConnectionStatus(input.storedConnectionStatus);
-  const type = clean(input.type, 60).toLowerCase();
-  const isActive = clean(input.status, 40).toLowerCase() === "active";
-
-  if (stored !== "draft") return stored;
-  if (!isActive) return stored;
-
-  if (type === "instagram" || type === "messenger") {
-    if (input.hasLastError) return "webhook_pending";
-    if (input.readiness.routingReady) return "ready";
-    if (input.hasAccessToken && input.hasMapping) return "webhook_pending";
-  }
-
-  if (type === "meta_ads") {
-    if (input.readiness.inboundReady && input.readiness.syncReady) return "ready";
-    if (input.readiness.syncReady || (input.hasAccessToken && input.hasMapping)) return "connected";
-  }
-
-  if (type === "google_ads") {
-    if (input.readiness.syncReady) return "ready";
-    if ((input.hasRefreshToken || input.hasAccessToken) && input.hasMapping) return "connected";
-  }
-
-  if (type === "whatsapp") {
-    if (input.readiness.routingReady) return "ready";
-    if (input.readiness.outboundReady) return "webhook_pending";
-  }
-
-  return stored;
-}
-
 export async function GET(
   req: Request,
   context: { params: Promise<{ tenantId: string }> }
@@ -394,7 +259,7 @@ export async function GET(
     const items = snap.docs
       .map((doc) => {
         const data = doc.data() as Record<string, unknown>;
-        const type = String(data.type || "");
+        const type = clean(data.type, 60).toLowerCase();
         const metadata = cleanMetadata(data.metadata);
         const stats = channelStats[doc.id] || channelStats[type] || {
           chatCount: 0,
@@ -405,72 +270,28 @@ export async function GET(
           snapshotCount: 0,
           lastDateRef: null,
         };
-        const status = String(data.status || "draft");
         const phoneNumberId = String(data.phoneNumberId || "");
         const wabaId = clean(data.wabaId, 180) || clean(metadata.wabaId, 180) || clean(metadata.whatsappBusinessAccountId, 180);
         const pageId = String(data.pageId || "");
         const externalAccountId = String(data.externalAccountId || "");
-        const hasAccessToken = hasStoredSecret(data.accessToken);
-        const hasRefreshToken = hasStoredSecret(data.refreshToken);
-        const usesGlobalMetaWebhook =
-          isOAuthManaged(metadata) &&
-          (type === "instagram" || type === "messenger" || type === "meta_ads") &&
-          metaPlatformWebhookReady;
-        const hasVerifyToken = Boolean(
-          clean(data.verifyToken, 400) || clean(metadata.verifyToken, 400) || clean(metadata.webhookVerifyToken, 400)
-        ) || usesGlobalMetaWebhook;
-        const hasAppSecret =
-          hasStoredSecret(data.appSecret) || Boolean(clean(metadata.appSecret, 400)) || usesGlobalMetaWebhook;
-        const serverReady = type !== "google_ads" ? true : isGoogleAdsServerConfigured();
-        const readiness = buildChannelReadiness({
-          type,
-          status,
-          phoneNumberId,
-          pageId,
-          externalAccountId,
-          hasAccessToken,
-          hasRefreshToken,
-          hasVerifyToken,
-          hasAppSecret,
-          serverReady,
-          provider: String(data.provider || ""),
-          metadata,
+        const readiness = projectTenantChannelReadiness(data, {
+          metaWebhookConfigured: metaPlatformWebhookReady,
+          googleAdsConfigured: type === "google_ads" && isGoogleAdsServerConfigured(),
         });
-        const storedConnectionStatus = cleanConnectionStatus(data.connectionStatus);
-        const effectiveConnectionStatus = resolveEffectiveConnectionStatus({
-          type,
-          status,
-          storedConnectionStatus,
-          readiness,
-          hasAccessToken,
-          hasRefreshToken,
-          hasMapping: Boolean(externalAccountId || pageId),
-          hasLastError: Boolean(clean(data.lastError, 500)),
-        });
-        const evolutionUnavailable = type === "whatsapp" && normalizeWhatsAppProvider(data.provider) === "evolution" &&
-          ["degraded", "error", "reauth_required"].includes(effectiveConnectionStatus);
-        const waitingForSocialWebhook = (type === "instagram" || type === "messenger") && effectiveConnectionStatus === "webhook_pending";
-        const effectiveReadiness = evolutionUnavailable ? { ...readiness, inboundReady: false, outboundReady: false, routingReady: false }
-          : waitingForSocialWebhook ? { ...readiness, inboundReady: false, routingReady: false } : readiness;
         return {
+          ...readiness,
           id: doc.id,
           tenantId: String(data.tenantId || tenantId),
           type,
           provider: String(data.provider || ""),
           displayName: data.displayName === "WhatsApp oficial Altum"
             ? "WhatsApp oficial Cyprian" : String(data.displayName || data.type || "Canal"),
-          status,
-          connectionStatus: effectiveConnectionStatus,
           phoneNumber: String(data.phoneNumber || ""),
           phoneNumberId,
           wabaId,
           username: String(data.username || ""),
           pageId,
           externalAccountId,
-          hasAccessToken,
-          hasRefreshToken,
-          hasVerifyToken,
-          hasAppSecret,
           accessTokenMasked: maskStoredSecret(data.accessToken),
           refreshTokenMasked: maskStoredSecret(data.refreshToken),
           verifyTokenMasked: maskStoredSecret(clean(data.verifyToken, 400) || clean(metadata.verifyToken, 400) || clean(metadata.webhookVerifyToken, 400)),
@@ -483,13 +304,6 @@ export async function GET(
           lastActivityAt: stats.lastActivityAt,
           campaignSnapshotCount: campaignStats.snapshotCount,
           lastCampaignDateRef: campaignStats.lastDateRef,
-          serverReady,
-          inboundReady: effectiveReadiness.inboundReady,
-          outboundReady: effectiveReadiness.outboundReady,
-          routingReady: effectiveReadiness.routingReady,
-          syncReady: effectiveReadiness.syncReady,
-          requiresWebhook: effectiveReadiness.requiresWebhook,
-          requiresExternalMapping: effectiveReadiness.requiresExternalMapping,
           metadata: cleanPublicMetadata(data.metadata),
           channelScope: cleanChannelScope(data.channelScope),
           ownerUserId: clean(data.ownerUserId, 140),
@@ -500,8 +314,8 @@ export async function GET(
       })
       .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 
-    const hasOutboundWhatsApp = items.some(
-      (item) => item.type === "whatsapp" && item.status === "active" && item.outboundReady
+    const hasConfiguredWhatsApp = items.some(
+      (item) => item.type === "whatsapp" && item.outboundConfigured
     );
     const hasAgencyVirtualChannel = items.some((item) => item.id === AGENCY_WHATSAPP_ENV_CHANNEL_ID);
     const agencyWhatsApp = getAgencyWhatsAppChannelFromEnv();
@@ -551,7 +365,7 @@ export async function GET(
           distributionEnabled: true,
         }
       : null;
-    const allItems = agencyVirtualItem && !hasOutboundWhatsApp ? [agencyVirtualItem, ...items] : items;
+    const allItems = agencyVirtualItem && !hasConfiguredWhatsApp ? [agencyVirtualItem, ...items] : items;
     const visibleItems = hasTeamWideCommercialAccess(membership)
       ? allItems
       : allItems.filter(
@@ -562,7 +376,7 @@ export async function GET(
       ok: true,
       tenantId,
       items: visibleItems,
-      managedProviders: { evolution: Boolean(getManagedEvolutionConfig()) },
+      managedProviders: { evolution: Boolean(getManagedEvolutionConfig()), officialWhatsApp: Boolean(getWhatsAppEmbeddedSignupConfig(metaEnv)) },
       ...(inboxView ? { siteChatPublished } : {}),
     });
   } catch (error) {
@@ -746,8 +560,8 @@ export async function POST(
       displayName: clean(body.displayName, 120) || type,
       status: cleanStatus(body.status),
       connectionStatus: hasConnectionStatusInput(body.connectionStatus)
-        ? cleanConnectionStatus(body.connectionStatus)
-        : cleanConnectionStatus(currentChannelData.connectionStatus),
+        ? readChannelConnectionStatus(body.connectionStatus)
+        : readChannelConnectionStatus(currentChannelData.connectionStatus),
       phoneNumber: cleanOrExisting(body.phoneNumber, currentChannelData.phoneNumber, 80),
       phoneNumberId: cleanOrExisting(body.phoneNumberId, currentChannelData.phoneNumberId, 160),
       wabaId: cleanOrExisting(wabaId, currentChannelData.wabaId, 180),

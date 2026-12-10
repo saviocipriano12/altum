@@ -38,6 +38,8 @@ test("the channel summary uses confirmed evidence and distinguishes pairing and 
   assert.equal(inboxChannelStatus([base]), "needs_attention");
   assert.equal(inboxChannelStatus([{ ...base, connectionStatus: "ready", inboundReady: false }]), "needs_attention");
   assert.equal(inboxChannelStatus([{ ...base, connectionStatus: "auth_pending" }]), "waiting");
+  assert.equal(inboxChannelStatus([{ ...base, connectionStatus: "webhook_pending" }]), "waiting");
+  assert.equal(inboxChannelStatus([{ ...base, connectionStatus: "qr_required" }]), "waiting");
   assert.equal(inboxChannelStatus([{ ...base, status: "inactive", connectionStatus: "auth_pending" }]), "needs_attention");
   assert.equal(inboxChannelStatus([base, { ...base, id: "second", connectionStatus: "ready" }]), "connected");
   assert.equal(inboxChannelNeedsAttention(base), true);

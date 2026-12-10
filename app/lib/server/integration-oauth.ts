@@ -103,6 +103,12 @@ export function getMetaEnv() {
   };
 }
 
+export function getWhatsAppEmbeddedSignupConfig(env = getMetaEnv()) {
+  const configId = clean(process.env.META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID, 200);
+  return env.appId && env.appSecret && env.verifyToken && configId
+    ? { appId: env.appId, configId, graphVersion: env.graphVersion } : null;
+}
+
 export function getGoogleAdsEnv() {
   return {
     clientId: clean(process.env.GOOGLE_ADS_CLIENT_ID, 300),

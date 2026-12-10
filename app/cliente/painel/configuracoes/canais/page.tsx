@@ -87,7 +87,7 @@ type TenantUserOption = {
 
 type ChannelsResponse = {
   items?: ChannelItem[];
-  managedProviders?: { evolution?: boolean };
+  managedProviders?: { evolution?: boolean; officialWhatsApp?: boolean };
   error?: string;
 };
 
@@ -243,20 +243,22 @@ function statusLabel(status?: string) {
 
 function toneForConnectionStatus(status?: string) {
   if (status === "ready" || status === "connected") return "success" as const;
-  if (status === "syncing" || status === "webhook_pending" || status === "auth_pending") return "info" as const;
-  if (status === "degraded" || status === "reauth_required" || status === "revoked") return "warning" as const;
+  if (status === "syncing" || status === "webhook_pending" || status === "auth_pending" || status === "connecting") return "info" as const;
+  if (status === "degraded" || status === "reauth_required" || status === "revoked" || status === "offline" || status === "disconnected" || status === "qr_required") return "warning" as const;
   if (status === "error") return "danger" as const;
   return "neutral" as const;
 }
 
 function connectionStatusLabel(status?: string) {
-  if (status === "auth_pending") return "Autenticacao pendente";
+  if (status === "auth_pending" || status === "connecting") return "Aguardando autorização";
+  if (status === "qr_required") return "Aguardando pareamento";
+  if (status === "disconnected" || status === "offline") return "Desconectado";
   if (status === "connected") return "Conectado";
   if (status === "webhook_pending") return "Aguardando eventos";
   if (status === "syncing") return "Sincronizando";
   if (status === "ready") return "Pronto";
   if (status === "degraded") return "Degradado";
-  if (status === "reauth_required") return "Reconexao necessaria";
+  if (status === "reauth_required") return "Reconexão necessária";
   if (status === "revoked") return "Revogado";
   if (status === "error") return "Erro";
   return "Rascunho";
@@ -317,25 +319,27 @@ function buildConnectorOperationalRows(input: {
 
   if (channel?.requiresWebhook || definition.type === "whatsapp") {
     rows.push({
-      label: "Entrada de mensagens",
-      value: readinessLabel(channel?.inboundReady, "Pronto", "Pendente"),
+      label: definition.type === "meta_ads" ? "Entrada de leads" : "Entrada de mensagens",
+      value: readinessLabel(channel?.inboundReady, "Configurada", "Pendente"),
       tone: readinessTone(channel?.inboundReady),
     });
   }
 
-  if (!isAdsConnector || definition.type === "meta_ads") {
+  if (!isAdsConnector) {
     rows.push({
-      label: definition.type === "meta_ads" ? "Entrada de leads" : "Envio manual",
-      value: readinessLabel(channel?.outboundReady ?? channel?.inboundReady, "Pronto", "Pendente"),
-      tone: readinessTone(channel?.outboundReady ?? channel?.inboundReady),
+      label: "Envio de mensagens",
+      value: readinessLabel(channel?.outboundReady, "Configurado", "Pendente"),
+      tone: readinessTone(channel?.outboundReady),
     });
   }
 
-  rows.push({
-    label: isAdsConnector ? "Campanhas atualizadas" : "Distribuicao no atendimento",
-    value: readinessLabel(isAdsConnector ? channel?.syncReady : channel?.routingReady, "Pronto", "Pendente"),
-    tone: readinessTone(isAdsConnector ? channel?.syncReady : channel?.routingReady),
-  });
+  if (isAdsConnector) {
+    rows.push({ label: "Campanhas atualizadas", value: readinessLabel(channel?.syncReady), tone: readinessTone(channel?.syncReady) });
+  } else if (channel?.channelScope !== "personal") {
+    const paused = channel?.distributionEnabled === false;
+    rows.push({ label: "Distribuição de conversas", value: paused ? "Pausada" : readinessLabel(channel?.routingReady, "Configurada"),
+      tone: paused ? "warning" : readinessTone(channel?.routingReady) });
+  }
 
   if (definition.type === "google_ads") {
     rows.push({
@@ -497,6 +501,7 @@ function TenantChannels() {
 
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [managedEvolutionConfigured, setManagedEvolutionConfigured] = useState(false);
+  const [officialWhatsAppConfigured, setOfficialWhatsAppConfigured] = useState<boolean>();
   const [tenantUsers, setTenantUsers] = useState<TenantUserOption[]>([]);
   const [conversionHealth, setConversionHealth] = useState<ConversionHealthResponse | null>(null);
   const [pendingSelection, setPendingSelection] = useState<IntegrationPendingItem | null>(null);
@@ -569,6 +574,7 @@ function TenantChannels() {
       if (signal?.aborted || loadSequence.current !== sequence) return;
       setChannels(data.items);
       setManagedEvolutionConfigured(Boolean(data.managedProviders?.evolution));
+      setOfficialWhatsAppConfigured(data.managedProviders?.officialWhatsApp);
       setDirectoryError(false);
       return data.items;
     } catch {
@@ -959,7 +965,7 @@ function TenantChannels() {
   }
 
   async function startWhatsAppEmbeddedSignup() {
-    if (!tenant?.tenantId || !canManage || operationBusy) return;
+    if (!tenant?.tenantId || !canManage || operationBusy || officialWhatsAppConfigured === false) return;
     setEmbeddedSignupLoading(true);
     setError(null);
     setNotice(null);
@@ -974,6 +980,7 @@ function TenantChannels() {
         });
         const data = (await configResponse.json().catch(() => ({}))) as { error?: string; appId?: string; configId?: string; graphVersion?: string };
         if (!configResponse.ok || !data.appId || !data.configId) {
+          if (configResponse.status === 503) setOfficialWhatsAppConfigured(false);
           setError(data.error || "A conexão oficial da Meta não está disponível para esta conta.");
           return;
         }
@@ -1581,19 +1588,21 @@ function TenantChannels() {
               {whatsAppForm.provider === "meta_whatsapp" && !showManualWhatsAppSetup ? (
                 <section className={styles.session} aria-labelledby="official-whatsapp-title">
                   <h3 id="official-whatsapp-title">Conexão oficial pela Meta</h3>
-                  <p>Ao entrar na Meta, escolha sua conta do WhatsApp Business e confirme o número que quer usar na Cyprian.</p>
+                  {officialWhatsAppConfigured === false
+                    ? <p>A conexão automática pela Meta está indisponível. {canManage ? "Use a configuração manual se já tiver as credenciais, ou abra a Ajuda." : "Fale com quem administra os canais da empresa."}</p>
+                    : <p>Ao entrar na Meta, escolha sua conta do WhatsApp Business e confirme o número que quer usar na Cyprian.</p>}
                   <div className={styles.actions}>
                     <button
                       type="button"
                       onClick={() => void startWhatsAppEmbeddedSignup()}
-                      disabled={!canManage || operationBusy}
+                      disabled={!canManage || operationBusy || officialWhatsAppConfigured === false}
                       className={styles.primary}
                     >
                       {embeddedSignupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
                       {selectedChannel?.provider === "meta_whatsapp" ? "Reconectar com a Meta" : "Conectar com a Meta"}
                     </button>
                     <button type="button" onClick={() => setShowManualWhatsAppSetup(true)} disabled={operationBusy} className={styles.secondary}>
-                      Já tenho dados técnicos
+                      Configuração manual
                     </button>
                   </div>
                 </section>

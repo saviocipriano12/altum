@@ -1,4 +1,5 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { getMetaEnv } from "@/app/lib/server/integration-oauth";
 import { getBusinessProfile, normalizeBusinessProfileId, type BusinessProfileId } from "@/lib/business-profiles";
 import { getAiMonthlyUsageSnapshot } from "@/lib/server/ai/usage-ledger";
 import {
@@ -11,6 +12,7 @@ import {
 } from "@/lib/server/ai/observability";
 import { AI_QUEUE_JOB_TYPE } from "@/lib/server/ai/queue";
 import { getTenantSettings } from "@/lib/server/tenant";
+import { isExternalMessagingChannel, projectTenantChannelReadiness } from "@/lib/server/integrations/channel-readiness";
 
 type Tone = "neutral" | "success" | "warning" | "danger" | "info";
 type ModuleStatus = "ready" | "partial" | "pending";
@@ -367,6 +369,9 @@ function buildCriterion(input: Omit<TenantGoLiveCriterion, "tone">): TenantGoLiv
 function isChannelConnected(item: Record<string, unknown>) {
   if (clean(item.status, 40).toLowerCase() !== "active") return false;
   const connectionStatus = clean(item.connectionStatus, 40).toLowerCase();
+  if (isExternalMessagingChannel(clean(item.type, 40).toLowerCase())) {
+    return ["ready", "connected"].includes(connectionStatus) && item.inboundReady === true;
+  }
   return (
     connectionStatus === "ready" ||
     connectionStatus === "connected" ||
@@ -379,17 +384,14 @@ function isChannelConnected(item: Record<string, unknown>) {
 
 function isChannelOperational(item: Record<string, unknown>) {
   const type = clean(item.type, 40).toLowerCase();
-  if (!["whatsapp", "instagram", "messenger", "meta_ads"].includes(type)) return false;
   if (!isChannelConnected(item)) return false;
-
+  if (isExternalMessagingChannel(type)) {
+    return item.outboundReady === true && item.routingReady === true &&
+      (item.channelScope === "personal" || item.distributionEnabled !== false);
+  }
+  if (type !== "meta_ads") return false;
   const connectionStatus = clean(item.connectionStatus, 40).toLowerCase();
-  if (connectionStatus === "ready" || item.routingReady === true) return true;
-  if (type === "meta_ads") return connectionStatus === "connected" || item.syncReady === true;
-  return item.inboundReady === true && item.outboundReady === true;
-}
-
-function isMessagingChannel(item: Record<string, unknown>) {
-  return ["whatsapp", "instagram", "messenger"].includes(clean(item.type, 40).toLowerCase());
+  return ["ready", "connected"].includes(connectionStatus) || item.routingReady === true || item.syncReady === true;
 }
 
 function normalizeSeverity(value: unknown): AiOperationalSeverity {
@@ -464,7 +466,13 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
   ]);
 
   const users = usersSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
-  const channels = channelsSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
+  const { verifyToken, appSecret } = getMetaEnv();
+  const metaWebhookConfigured = Boolean(verifyToken && appSecret);
+  const channels = channelsSnap.docs.map((doc): Record<string, unknown> => {
+    const data = doc.data();
+    return isExternalMessagingChannel(clean(data.type, 40).toLowerCase())
+      ? { ...data, ...projectTenantChannelReadiness(data, { metaWebhookConfigured }) } : data;
+  });
   const forms = formsSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
   const chats = chatsSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
   const automations = automationsSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
@@ -499,9 +507,16 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
   const managedTeams = inboxRules.teams.length;
   const activeChannels = channels.filter((item) => clean(item.status, 40) === "active").length;
   const connectedChannels = channels.filter(isChannelConnected).length;
-  const messagingChannels = channels.filter(isMessagingChannel);
+  const messagingChannels = channels.filter(item => isExternalMessagingChannel(clean(item.type, 40).toLowerCase()));
   const configuredMessagingChannels = messagingChannels.length;
   const operationalChannels = messagingChannels.filter(isChannelOperational).length;
+  const messagingConnectionEvidence = messagingChannels.some(channel => channel.outboundReady === true && channel.inboundReady !== true)
+    ? "O envio está configurado. Confira a entrada de mensagens em Canais."
+    : messagingChannels.some(channel => channel.inboundReady === true && channel.outboundReady !== true)
+      ? "A entrada está configurada. Confira a permissão de envio em Canais."
+      : messagingChannels.some(channel => channel.routingReady === true && channel.distributionEnabled === false && channel.channelScope !== "personal")
+        ? "A entrada e o envio estão configurados. Confira a distribuição de conversas em Canais."
+        : "Revise a conexão em Canais para receber e responder mensagens.";
   const activeForms = forms.filter((item) => clean(item.status, 40) === "active").length;
   const activeBacklog = chats.filter((item) => {
     const status = clean(item.status, 40).toLowerCase();
@@ -785,13 +800,13 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
       weight: 15,
       evidence:
         operationalChannels > 0
-          ? `${operationalChannels} canal(is) ativo(s) com roteamento pronto para a operacao.`
+          ? `${operationalChannels} ${operationalChannels === 1 ? "canal com entrada e envio configurados" : "canais com entrada e envio configurados"}.`
           : configuredMessagingChannels > 0
-            ? "Confira a conexão do canal para poder receber e responder mensagens."
+            ? messagingConnectionEvidence
             : activeForms > 0
               ? "A captação do site está ativa."
               : "Conecte WhatsApp, Instagram ou Messenger para receber e responder mensagens.",
-      target: "Minimo de 1 canal com roteamento pronto.",
+      target: "Pelo menos um canal de atendimento configurado para receber e responder.",
     }),
     buildCriterion({
       id: "ai_enabled",
@@ -1233,10 +1248,8 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
       blocking: operationalChannels === 0,
       evidence:
         operationalChannels > 0
-          ? `${operationalChannels} canal(is) operacional(is).`
-          : activeChannels > 0
-            ? "Canal ativo sem readiness operacional completo."
-            : "Nenhum canal ativo para atendimento.",
+          ? `${operationalChannels} ${operationalChannels === 1 ? "canal configurado" : "canais configurados"} para atendimento.`
+          : configuredMessagingChannels > 0 ? messagingConnectionEvidence : "Nenhum canal cadastrado para atendimento.",
       doneAt: null,
       doneByName: "",
     },

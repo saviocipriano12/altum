@@ -6,7 +6,7 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { assertTenantLimitAvailable, assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { countTenantWhatsAppChannels } from "@/lib/server/tenant-usage";
 import { encryptSecret } from "@/app/lib/server/secret-crypto";
-import { getMetaEnv } from "@/app/lib/server/integration-oauth";
+import { getMetaEnv, getWhatsAppEmbeddedSignupConfig } from "@/app/lib/server/integration-oauth";
 
 type Body = {
   action?: "config" | "complete";
@@ -38,16 +38,16 @@ export async function POST(req: Request) {
     await assertTenantModule(tenantId, "whatsapp");
 
     const env = getMetaEnv();
-    const configId = clean(process.env.META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID, 200);
-    if (!env.appId || !env.appSecret || !env.verifyToken || !configId) {
+    const config = getWhatsAppEmbeddedSignupConfig(env);
+    if (!config) {
       return NextResponse.json(
-        { error: "Conexão oficial ainda não está habilitada. Configure META_APP_ID, META_APP_SECRET, META_VERIFY_TOKEN e META_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID." },
+        { code: "official_whatsapp_unavailable", error: "A conexão automática pela Meta está indisponível. Use a configuração manual se já tiver as credenciais, ou abra a Ajuda." },
         { status: 503 }
       );
     }
 
     if (body.action === "config") {
-      return NextResponse.json({ ok: true, appId: env.appId, configId, graphVersion: env.graphVersion });
+      return NextResponse.json({ ok: true, ...config });
     }
 
     const code = clean(body.code, 4000);

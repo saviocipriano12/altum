@@ -155,7 +155,9 @@ export default function ClienteGoLivePage() {
               </p>
             </div>
             {!failed && firstAction && <Link className={primaryLink} href={firstAction}>
-              {firstBlocker.id === "channel_connected" ? "Conectar um canal" : criterionText[firstBlocker.id]?.action || "Resolver pendência"}
+              {firstBlocker.id === "channel_connected"
+                ? readiness.summary.configuredMessagingChannels > 0 ? "Revisar conexão" : "Conectar um canal"
+                : criterionText[firstBlocker.id]?.action || "Resolver pendência"}
               <ArrowUpRight size={16} aria-hidden="true" />
             </Link>}
             {!failed && activation?.gateStatus === "open" && <ClientActionButton tone="primary" disabled={loading || operation !== null || !canValidate}
@@ -167,7 +169,7 @@ export default function ClienteGoLivePage() {
 
         {!failed && canUseInbox && blockers.length > 0 && firstBlocker?.id !== "channel_connected" && readiness.summary.operationalChannels > 0 &&
           <p className="px-1 text-sm text-[var(--cliente-text-muted)]">
-            Os canais já podem receber atendimentos. <Link href={`/cliente/painel/inbox?${new URLSearchParams({ tenantId })}`} className="font-semibold text-[var(--cliente-primary)] underline underline-offset-4">Abrir Conversas</Link>
+            A configuração dos canais de atendimento está pronta. <Link href={`/cliente/painel/inbox?${new URLSearchParams({ tenantId })}`} className="font-semibold text-[var(--cliente-primary)] underline underline-offset-4">Abrir Conversas</Link>
           </p>}
 
         <section aria-labelledby="implantacao-requisitos" className="overflow-hidden rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)]">
