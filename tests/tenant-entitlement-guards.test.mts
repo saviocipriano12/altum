@@ -17,7 +17,7 @@ const GUARDED_ROUTES = [
   ["app/api/tenant/[tenantId]/appointments/route.ts", 'assertTenantModule(tenantId, "crm")'],
   ["app/api/tenant/[tenantId]/budgets/route.ts", 'assertTenantModule(tenantId, "crm")'],
   ["app/api/tenant/[tenantId]/automations/route.ts", 'assertTenantModule(tenantId, "automation")'],
-  ["app/api/tenant/[tenantId]/follow-ups/route.ts", 'assertTenantModule(tenantId, "automation")'],
+  ["app/api/tenant/[tenantId]/follow-ups/route.ts", 'assertTenantModule(tenantId, agendaView ? "crm" : "automation")'],
   ["app/api/tenant/[tenantId]/capture/forms/route.ts", 'assertTenantModule(tenantId, "marketing")'],
   ["app/api/tenant/[tenantId]/kb-docs/[docId]/route.ts", 'assertTenantModule(tenantId, "ai")'],
   ["app/api/tenant/[tenantId]/channels/[channelId]/whatsapp-session/route.ts", 'assertTenantModule(tenantId, "whatsapp")'],
@@ -171,7 +171,8 @@ test("Altum administrators can open a specific customer tenant without an indivi
   assert.equal(portalAuth.includes("assertTenantAccess(decoded.uid, requestedTenantId)"), true);
   assert.equal(portalAuth.includes("administradores globais da agência"), true);
   assert.equal(dashboard.includes('requirePortalRequestUser(req, { tenantId: requestedTenantId })'), true);
-  assert.equal(overview.includes('/api/client-portal/dashboard?tenantId=${encodeURIComponent(tenantId)}'), true);
+  assert.equal(overview.includes('const tenantId = tenant?.tenantId;'), true);
+  assert.equal(overview.includes('/api/tenant/${encodeURIComponent(tenantId)}'), true);
 });
 
 test("company management uses Asaas for custom subscriptions and trial extensions", () => {
@@ -203,9 +204,11 @@ test("custom contracts keep their offer after Asaas payment events and expose th
   const asaasAdmin = readFileSync(resolve(process.cwd(), "app/api/admin/client-portal/contracts/asaas/route.ts"), "utf8");
   const webhook = readFileSync(resolve(process.cwd(), "app/api/webhooks/asaas/route.ts"), "utf8");
   const subscription = readFileSync(resolve(process.cwd(), "app/api/billing/asaas/subscription/route.ts"), "utf8");
+  const plans = readFileSync(resolve(process.cwd(), "lib/server/platform-plan-entitlements.ts"), "utf8");
   assert.equal(asaasAdmin.includes("syncOpenSubscriptionCharge"), true);
   assert.equal(asaasAdmin.includes("asaas_subscription_"), true);
-  assert.equal(webhook.includes("adminManagedEntitlements"), true);
+  assert.equal(webhook.includes('applyPlatformPlanEntitlements({ tenantId, planId, source: "asaas_webhook" }, tx)'), true);
+  assert.match(plans, /if \(input\.source !== "admin" && isAdminManagedAccess\(current\)\) \{\s*return current;/);
   assert.equal(webhook.includes('event === "PAYMENT_CREATED"'), true);
   assert.equal(subscription.includes("pixQrCode"), true);
 });
@@ -214,12 +217,14 @@ test("company deletion accepts intentional cleanup after an exact-name confirmat
   const route = readFileSync(resolve(process.cwd(), "app/api/clientes/delete/route.ts"), "utf8");
   const page = readFileSync(resolve(process.cwd(), "app/admin/clientes/page.tsx"), "utf8");
   const cancellation = readFileSync(resolve(process.cwd(), "lib/server/subscription-cancellation.ts"), "utf8");
+  const access = readFileSync(resolve(process.cwd(), "lib/asaas-contract-access.ts"), "utf8");
   assert.equal(route.includes("Digite o nome exato da empresa"), true);
   assert.equal(route.includes("cancelPlatformSubscription"), true);
   assert.equal(route.includes("company_permanently_deleted"), true);
   assert.equal(route.includes('roles: ["agency_admin"]'), true);
   assert.equal(route.includes('roles: ["agency_agent"]'), false);
-  assert.equal(cancellation.includes("platformAccessStatus: billingStatus"), true);
+  assert.equal(cancellation.includes("projectAsaasContractAccess({ ...current, ...patch })"), true);
+  assert.equal(access.includes("platformAccessStatus: accessStatus"), true);
   assert.equal(page.includes("digite exatamente"), true);
 });
 

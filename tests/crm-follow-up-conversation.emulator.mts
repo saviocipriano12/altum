@@ -41,7 +41,7 @@ test("a manual return preserves the exact source, warns about an unanswered repl
     await Promise.all([
       seed("users", userId, { tenantId, role: "client_agent", status: "active", name: "Vendedor de teste" }),
       seed("tenant_users", tenantId + "_" + userId, { tenantId, userId, role: "client_agent", status: "active", capabilities: ["edit_leads"] }),
-      seed("tenant_entitlements", tenantId, { tenantId, mode: "custom", modules: { crm: true, inbox: true } }),
+      seed("tenant_entitlements", tenantId, { tenantId, mode: "custom", modules: { crm: true, inbox: true, automation: false } }),
       seed("leads", leadId, { tenantId, ownerId: userId, nome: "Cliente fictício" }),
       seed("tenant_channels", channelId, { tenantId, channelScope: "shared" }),
       seed("chats", originId, { tenantId, leadId, channelId, assignedTo: userId, lastClientMessageAt: new Date(Date.now() - 60_000) }),
@@ -54,6 +54,8 @@ test("a manual return preserves the exact source, warns about an unanswered repl
     assert.equal(session.status, 200);
     token = (await session.json()).idToken;
 
+    const automation = await GET(request("follow-ups"), { params: Promise.resolve({ tenantId }) });
+    assert.equal(automation.status, 403);
     const wrong = await POST(request("tasks", { ...values, sourceChatId: wrongLeadChat, requestId: "wrong-chat" }), params);
     assert.equal(wrong.status, 409);
     const linked = { ...values, sourceChatId: originId, requestId: "named-return" };
