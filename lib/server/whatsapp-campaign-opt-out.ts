@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { FieldValue, type Transaction, type WriteBatch } from "firebase-admin/firestore";
+import { FieldValue, type DocumentData, type DocumentReference, type Transaction } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhone } from "@/app/lib/server/phone";
 
@@ -14,15 +14,15 @@ export function campaignPhoneOptOutRef(tenantId: string, phone: string) {
   return adminDb.collection("whatsapp_campaign_opt_outs_internal").doc(key);
 }
 
-export function appendCampaignPhoneOptOut(batch: WriteBatch, input: {
+export function appendCampaignPhoneOptOut(writer: { set(ref: DocumentReference, data: DocumentData): unknown }, input: {
   tenantId: string;
   phone: string;
-  source: "whatsapp_keyword" | "crm_import";
+  source: "whatsapp_keyword" | "crm_import" | "crm_manual";
   sourceId: string;
 }) {
   const ref = campaignPhoneOptOutRef(input.tenantId, input.phone);
   if (!ref) return false;
-  batch.set(ref, {
+  writer.set(ref, {
     tenantId: input.tenantId,
     source: input.source,
     sourceId: input.sourceId,

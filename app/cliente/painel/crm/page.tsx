@@ -6,6 +6,7 @@ import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
 import { OpportunityConversationFields } from "./opportunity-conversation-fields";
 import { CrmAppointmentCard } from "./crm-appointment-card";
 import { CrmPostSaleCard } from "./crm-post-sale-card";
+import { CrmWhatsAppPermission } from "./crm-whatsapp-permission";
 import { isPostSaleWon, latestPostSaleOrder, postSaleOrderState } from "@/lib/crm-post-sale";
 import { commercialValueCoverage, isHotCommercialOpportunity, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
@@ -2308,6 +2309,10 @@ function CrmWorkspaceContent() {
             <div><dt>Telefone</dt><dd>{selectedLead.telefone || "Não informado"}</dd></div>
             <div><dt>E-mail</dt><dd>{selectedLead.email || "Não informado"}</dd></div></dl>
         </section>
+        {profileSection === "data" && tenant?.tenantId ? (
+          <CrmWhatsAppPermission key={detailScope + ":" + (selectedLead.telefone || "")}
+            tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate} />
+        ) : null}
         <section className={styles.profileDataGroup}>
           <h3 className={styles.profileTitle}>Empresa</h3>
           <dl><div><dt>Nome</dt><dd>{selectedLead.empresa || "Não informado"}</dd></div></dl>
