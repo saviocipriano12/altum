@@ -949,7 +949,7 @@ function CommercialWorkspace() {
   const details = (
     <div className={styles.detailBody}>
       {!wide && error ? <p role="alert" className={styles.muted}>{error}</p> : null}
-      {!wide && notice ? <div role="status"><CrmNotice tone="green">{notice}</CrmNotice></div> : null}
+      {!wide && notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
       {(linkedConversation || recordCustomerHref) && <div className={styles.recordActions}>
         {linkedConversation && <CrmLinkButton href={linkedConversation}>Voltar à conversa</CrmLinkButton>}
         {recordCustomerHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
@@ -1095,8 +1095,8 @@ function CommercialWorkspace() {
       {failedSources.length ? <div role="status"><CrmNotice tone="red">Falha ao carregar: {failedSources.join(", ")}. <button type="button" className="underline" onClick={() => void load()}>Tentar novamente</button></CrmNotice></div> : null}
       {recordFromQuery && !shouldOpenProposal && !routeHasRecord && !loading && !failedSources.includes(activeTab === "proposals" ? "propostas" : "lançamentos") ?
         <div role="status"><CrmNotice>Este registro está indisponível nesta consulta. Confira as opções da lista.</CrmNotice></div> : null}
-      {error ? <div role="alert"><CrmNotice tone="red">{error}</CrmNotice></div> : null}
-      {notice && (wide || !selectedRecord || drawerMode !== "none") ? <div role="status"><CrmNotice tone="green">{notice}</CrmNotice></div> : null}
+      {error && (wide || !selectedRecord || drawerMode !== "none") ? <CrmNotice tone="red">{error}</CrmNotice> : null}
+      {notice && (wide || !selectedRecord || drawerMode !== "none") ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
 
       {leadFromQuery ? <CrmPanel className={styles.context}>
         <CrmAvatar name={activeLeadFilter?.nome || "Cliente selecionado"} subtitle={activeLeadFilter?.empresa || activeLeadFilter?.telefone || activeLeadFilter?.email} />

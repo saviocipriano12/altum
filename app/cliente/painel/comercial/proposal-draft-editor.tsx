@@ -167,7 +167,7 @@ export function ProposalDraftEditor({ tenantId, item, onClose, onSaved }: {
       </header>
       <div className={styles.draftFields}>
         <div>
-          {error ? <div role="alert"><CrmNotice tone="red">{error}</CrmNotice></div> : null}
+          {error ? <CrmNotice tone="red">{error}</CrmNotice> : null}
           {note ? <p role="status" className={styles.muted}>{note}</p> : null}
           {latest && current ? <section className={styles.draftConflict} aria-labelledby="proposal-draft-conflict">
             <h3 id="proposal-draft-conflict" role="status">A proposta mudou enquanto você editava.</h3>
