@@ -9,6 +9,7 @@ import { isCommercialOsManaged } from "@/lib/server/commercial-os/activation-rea
 import { buildInboundObservationJob } from "@/lib/server/commercial-os/observation-job";
 import { commercialObservationEnabled } from "@/lib/server/commercial-os/shadow-ingest";
 import { isEvolutionWhatsAppProvider } from "./registry";
+import { appendCampaignPhoneOptOut } from "../whatsapp-campaign-opt-out";
 
 const STORE = "inbound_admissions_internal";
 const LEASE_MS = 60_000;
@@ -43,11 +44,13 @@ type Admission = {
   protocolVersion: 1; tenantId: string; channelId: string; channelSource: WhatsAppChannelConfig["source"]; chatId: string; messageId: string;
   eventKey: string; receiptId: string; leadId: string | null; source: "whatsapp_gateway" | "whatsapp_webhook";
   outOfOrder: boolean; isGroup: boolean; sourceIdentity: Awaited<ReturnType<typeof sourceIdentity>>;
+  phoneOptOutRecorded?: true;
 };
 
 export async function persistInboundMessageWithAdmission(input: {
   messageRef: DocumentReference; receiptRef: DocumentReference | null; channel: WhatsAppChannelConfig;
   message: DocumentData; leadId: string | null; outOfOrder: boolean; isGroup?: boolean; requireHumanReview?: boolean;
+  senderPhone: string;
 }) {
   if (!input.receiptRef) throw new Error("INBOUND_ADMISSION_RECEIPT_REQUIRED");
   const { message, channel, messageRef, receiptRef } = input;
@@ -63,11 +66,14 @@ export async function persistInboundMessageWithAdmission(input: {
   // One commit closes the crash window: no new message can exist without its durable handoff.
   // create() preserves the first accepted message instead of rewriting it during replay.
   batch.create(messageRef, message);
+  const phoneOptOutRecorded = !admission.isGroup && isWhatsAppOptOutMessage(text(message.text))
+    && appendCampaignPhoneOptOut(batch, { tenantId: channel.tenantId, phone: input.senderPhone, source: "whatsapp_keyword", sourceId: receiptRef.id });
   const observation = commercialObservationEnabled(settings.data())
     ? buildInboundObservationJob(messageRef, message, chat.createTime ?? null, settings.data(), input.requireHumanReview || input.isGroup)
     : undefined;
   if (observation) batch.create(observation.ref, observation.data);
-  batch.create(refFor(receiptRef), { ...admission, status: "pending", attempts: 0, availableAt: new Date(Date.now() + LEASE_MS),
+  batch.create(refFor(receiptRef), { ...admission, ...(phoneOptOutRecorded ? { phoneOptOutRecorded: true } : {}),
+    status: "pending", attempts: 0, availableAt: new Date(Date.now() + LEASE_MS),
     createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
   batch.set(receiptRef, { admissionId: receiptRef.id, messageDocId: messageRef.id, chatId: message.chatId,
     updatedAt: FieldValue.serverTimestamp() }, { merge: true });
@@ -133,6 +139,9 @@ export async function dispatchInboundAdmission(receiptRef: DocumentReference): P
       const patch = { whatsappOptOut: true, marketingOptOut: true, doNotContact: true, optOutReason: "whatsapp_keyword",
         optOutKeywordText: text(message.text).slice(0, 180), optOutAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
       const batch = adminDb.batch();
+      if (!data.isGroup && data.phoneOptOutRecorded !== true) {
+        appendCampaignPhoneOptOut(batch, { tenantId: data.tenantId, phone: text(chat.contactPhone), source: "whatsapp_keyword", sourceId: receiptRef.id });
+      }
       batch.set(chatSnap.ref, { ...patch, aiPaused: true, aiPausedReason: "Contato pediu para parar mensagens no WhatsApp.", status: "open" }, { merge: true });
       if (data.leadId) {
         batch.set(leadSnap!.ref, { ...patch, tags: FieldValue.arrayUnion("whatsapp_opt_out") }, { merge: true });

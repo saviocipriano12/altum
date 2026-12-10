@@ -7,6 +7,7 @@ import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { assertTenantLimitAvailable, assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { eligibleLeadSellers } from "@/lib/lead-assignment";
+import { appendCampaignPhoneOptOut } from "@/lib/server/whatsapp-campaign-opt-out";
 
 const MAX_CSV_CHARS = 1_200_000;
 const MAX_IMPORT_ROWS = 1200;
@@ -495,6 +496,20 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       currentUsage: currentLeadsSnap.size,
       increment: projectedNewContacts,
     });
+    // Apply refusals before updating contacts. A grant earlier in the same file must never temporarily unblock a number.
+    const requestedOptOuts = [...new Set(parsedRows.flatMap(row =>
+      row.consentWhatsApp === false && !/@g\.us$/i.test(row.telefone) ? [normalizePhoneBR(row.telefone)] : []
+    ))];
+    const registeredOptOuts = new Set<string>();
+    for (let start = 0; start < requestedOptOuts.length; start += 500) {
+      const batch = adminDb.batch();
+      const registered = requestedOptOuts.slice(start, start + 500).filter(phone =>
+        appendCampaignPhoneOptOut(batch, { tenantId, phone, source: "crm_import", sourceId: defaults.importBatchId })
+      );
+      if (!registered.length) continue;
+      await batch.commit();
+      for (const phone of registered) registeredOptOuts.add(phone);
+    }
     const results: RowResult[] = [];
     let created = 0;
     let updated = 0;
@@ -558,12 +573,15 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       } catch (error) {
         errors += 1;
         const message = error instanceof Error ? error.message : "Erro ao importar linha.";
-        results.push({ row: row.row, status: "error", message });
+        const registeredOptOut = row.consentWhatsApp === false && !/@g\.us$/i.test(row.telefone)
+          && registeredOptOuts.has(normalizePhoneBR(row.telefone));
+        results.push({ row: row.row, status: "error", message: registeredOptOut ? `${message} A recusa foi registrada para o número.` : message });
       }
     }
 
     const summary = {
       totalRows: parsedRows.length,
+      whatsAppOptOutsRecorded: registeredOptOuts.size,
       processed: created + updated,
       created,
       updated,

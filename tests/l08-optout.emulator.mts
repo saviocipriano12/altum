@@ -18,6 +18,7 @@ const {pauseForAiHandoff,deliverAiHandoffAcknowledgement}=await import('../lib/s
 const {queueTenantCampaignRecipient}=await import('../lib/server/chat-outbound');
 const {admitCampaignRun}=await import('../lib/server/campaign-run-admission');
 const {normalizeOutboundCampaign}=await import('../lib/server/outbound-campaigns');
+const {hasCampaignPhoneOptOut}=await import('../lib/server/whatsapp-campaign-opt-out');
 const runId=process.env.L08_RUN_ID||Date.now().toString(36);
 assert(/^[a-zA-Z0-9_-]{1,40}$/.test(runId));
 const networkFetch=globalThis.fetch;
@@ -56,6 +57,7 @@ async function optout(f:Fixture){
   const body={object:'whatsapp_business_account',entry:[{id:f.id+'_waba',changes:[{field:'messages',value:{metadata:{phone_number_id:f.phoneId},contacts:[{wa_id:f.phone,profile:{name:'Fictitious recipient'}}],messages:[{from:f.phone,id:f.id+'_optout',timestamp:String(Math.floor(Date.now()/1000)),type:'text',text:{body:'PARAR'}}]}}]}]};
   const raw=JSON.stringify(body),r=await inbound(new Request('http://127.0.0.1/inbound',{method:'POST',headers:{'content-type':'application/json','x-hub-signature-256':'sha256='+createHmac('sha256',process.env.META_APP_SECRET!).update(raw).digest('hex')},body:raw}));
   const result=await r.json();assert.equal(r.status,200);assert.equal(result.status,'ok_opt_out');
+  assert.equal(await hasCampaignPhoneOptOut(f.tenant,f.phone),true);
 }
 before(async()=>{const deadline=Date.now()+45000;while(Date.now()<deadline){try{if((await fetch('http://127.0.0.1:8080/')).status<500)return;}catch{}await new Promise(r=>setTimeout(r,200));}assert.fail('Firestore not ready');});
 after(async()=>{globalThis.fetch=networkFetch;await writeFile(process.env.L01_EVIDENCE!+'/lab/l08-transport-'+runId+'.json',JSON.stringify(calls,null,2),{flag:'wx'});await adminDb.terminate();});
@@ -105,6 +107,7 @@ test('contradictory contact tenant fails closed without touching its consent',as
 });
 test('legitimate campaign transaction retains reservation, provider receipt and terminal replay',async()=>{
   const f=await fixture(),campaignId=f.id+'_campaign',actor={id:'fictitious-manager',name:'Fictitious manager'},ref=adminDb.collection('outbound_campaigns').doc(campaignId);
+  await adminDb.collection('leads').doc(f.lead).update({whatsappCampaignConsent:{allowed:true,phone:f.phone}});
   await ref.set({tenantId:f.tenant,name:'Fictitious campaign',channelId:f.channel,messageTemplate:'Fictitious campaign answer',deliveryMode:'text',status:'active',maxRecipients:1});
   const snapshot=await ref.get(),campaign=normalizeOutboundCampaign({id:campaignId,data:snapshot.data()!}),due=new Date(Date.now()-1000).toISOString();
   const run=await admitCampaignRun({tenantId:f.tenant,campaignId,actor,clientRequestId:f.id+'-campaign',scheduledAt:new Date(due),plan:async()=>({campaign,campaignVersion:snapshot.updateTime!,queued:1,scheduledAt:due,summary:{sent:0,skipped:0,failed:0,selectedByLimit:1,totalMatched:1},jobs:[{leadIds:[f.lead],dueAt:due}]})});

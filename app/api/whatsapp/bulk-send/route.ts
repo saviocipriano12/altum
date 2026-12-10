@@ -7,6 +7,7 @@ import {prepareLegacyWhatsAppContext,readLegacyAcknowledgementContext,acknowledg
 import {prepareLegacyRecipientReservation,prepareLegacyRecipientCompletion} from "@/lib/server/legacy-whatsapp-recipient";
 import {assertAutomaticContactConsent} from "@/lib/server/contact-delivery-consent";
 import {hasWhatsAppOptOut,readTimestampMs} from "@/lib/server/whatsapp-compliance";
+import {hasCampaignPhoneOptOut,WHATSAPP_CAMPAIGN_PHONE_OPT_OUT} from "@/lib/server/whatsapp-campaign-opt-out";
 import {whatsappDeliveryStateRef} from "@/lib/server/whatsapp-delivery-status";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
@@ -263,6 +264,10 @@ export async function POST(req: Request) {
             results.push({leadId,phone,status:"skipped",reason:compliance.reason});continue;
           }
           const tenantId=lead.tenantId||(body.tenantId||"").trim()||(await getTenantForCurrentUser(lead.ownerId||user.uid))||null;
+          if(await hasCampaignPhoneOptOut(tenantId||AGENCY_TENANT_ID,phone)){
+            if(operation)await noteLegacyWhatsAppFailure(operation);
+            results.push({leadId,phone,status:"skipped",reason:WHATSAPP_CAMPAIGN_PHONE_OPT_OUT});continue;
+          }
           const chat=await resolveChat({phone,contactName:lead.nome||phone,ownerId:resolveCommercialAssigneeId(lead)||user.uid,
             tenantId,userName:user.name,leadId,campaignName});
           const chatSnapshot=await chat.chatRef.get(),current=chatSnapshot.data()||{},channelTenantId=chat.tenantId||tenantId||AGENCY_TENANT_ID;
@@ -276,6 +281,8 @@ export async function POST(req: Request) {
             if(!fresh||!latest.createTime?.isEqual(leadSnapshot.createTime!))throw new LegacyWhatsAppOperationError("LEGACY_SOURCE_CHANGED",409,"O lead mudou de identidade.");
             const check=evaluateWhatsAppBulkCompliance(fresh,{requireCampaignPermission:true});
             if(!check.allowed)throw new LegacyWhatsAppOperationError("LEGACY_COMPLIANCE_BLOCKED",409,check.reason);
+            if(await hasCampaignPhoneOptOut(channelTenantId,phone,tx))
+              throw new LegacyWhatsAppOperationError("LEGACY_COMPLIANCE_BLOCKED",409,WHATSAPP_CAMPAIGN_PHONE_OPT_OUT);
             const params=bodyParamTemplates.map(param=>renderTemplate(param,fresh)).filter(Boolean);
             const messageText=mode==="template"?buildTemplateDisplayText({templateName,languageCode,bodyParams:params,headerMedia}):renderTemplate(text,fresh);
             if(!messageText)throw new RouteAuthError(400,"empty_message","Mensagem vazia apos preencher variaveis.");

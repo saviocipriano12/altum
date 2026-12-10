@@ -4,6 +4,7 @@ import { normalizePhone } from "@/app/lib/server/phone";
 import type { ChatDispatchActor } from "@/lib/server/chat-dispatch";
 import type { WhatsAppTemplateHeaderMedia } from "@/app/lib/server/whatsapp-channel";
 import { evaluateWhatsAppBulkCompliance, hasWhatsAppCampaignPermission, readTimestampMs } from "@/lib/server/whatsapp-compliance";
+import { campaignPhoneOptOutRef } from "@/lib/server/whatsapp-campaign-opt-out";
 import { buildOutboundJobSchedule } from "@/lib/server/outbound-scheduling";
 import { matchesGrowthSegmentCondition, normalizeGrowthSegmentConditions, type GrowthSegmentCondition } from "@/lib/server/growth/segment-engine";
 import { admitCampaignRun, campaignBatchMatchesPlan, CampaignRecoveryError, CampaignReviewChangedError, readCampaignRecoveryPlan, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
@@ -802,6 +803,19 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
       const { code } = evaluateWhatsAppBulkCompliance(record, { nowMs });
       if (code === "opt_out" || code === "frequency_cap") phoneBlocks.set(phone, code);
       if (code === "opt_out") break;
+    }
+  }
+
+  const optOutRefs = new Map([...selectedPhones].flatMap(phone => {
+    if (phoneBlocks.get(phone) === "opt_out") return [];
+    const ref = campaignPhoneOptOutRef(campaign.tenantId, phone);
+    return ref ? [[ref.id, { phone, ref }] as const] : [];
+  }));
+  if (optOutRefs.size) {
+    const records = await adminDb.getAll(...[...optOutRefs.values()].map(({ ref }) => ref), { fieldMask: ["tenantId"] });
+    for (const record of records) {
+      const match = optOutRefs.get(record.id);
+      if (record.exists && match) phoneBlocks.set(match.phone, "opt_out");
     }
   }
 

@@ -539,7 +539,7 @@ async function persistGenericWhatsAppInbound(input: {
 
   const incomingWrite = await persistInboundMessageWithAdmission({
     messageRef: incomingMessageRef, receiptRef: claim.eventRef, channel: input.channel, leadId: resolvedLeadId, outOfOrder, isGroup,
-    requireHumanReview: isWhatsAppOptOutMessage(text), message:
+    senderPhone: from, requireHumanReview: isWhatsAppOptOutMessage(text), message:
     {
       chatId,
       text,
@@ -1111,7 +1111,7 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
     const incomingMessageRef = adminDb.collection("messages").doc(inbound.messageDocumentId);
     const incomingWrite = await persistInboundMessageWithAdmission({
       messageRef: incomingMessageRef, receiptRef: eventRef, channel, leadId: resolvedLeadId, outOfOrder,
-      requireHumanReview: isWhatsAppOptOutMessage(text), message:
+      senderPhone: from, requireHumanReview: isWhatsAppOptOutMessage(text), message:
       {
         chatId,
         text,

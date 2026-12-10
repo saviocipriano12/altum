@@ -231,6 +231,7 @@ type TemplateMeta = {
 };
 
 type AudienceImportSummary = {
+  whatsAppOptOutsRecorded?: number;
   totalRows: number;
   processed: number;
   created: number;
@@ -2335,6 +2336,11 @@ function AudienceStep({
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-white"><FileText className="h-4 w-4" />{importing ? "Lendo lista..." : "Escolher lista"}<input type="file" accept=".csv,.txt,.xls,.xlsx,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" disabled={importing} onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportFile(file); event.currentTarget.value = ""; }} /></label>
           </div>
           {importSummary ? <div className="mt-3 grid gap-2 sm:grid-cols-4"><ImportStat label="Importados" value={importSummary.processed} /><ImportStat label="Novos" value={importSummary.created} /><ImportStat label="Atualizados" value={importSummary.updated} /><ImportStat label="Ignorados" value={importSummary.skipped + importSummary.errors} danger={importSummary.errors > 0} /></div> : null}
+          {importSummary && !!importSummary.whatsAppOptOutsRecorded ? (
+            <p role="status" className="mt-3 text-sm text-[var(--cliente-card-text)]">
+              {importSummary.whatsAppOptOutsRecorded === 1 ? "1 número bloqueado para campanhas." : `${importSummary.whatsAppOptOutsRecorded} números bloqueados para campanhas.`}
+            </p>
+          ) : null}
         </div>
         <div className="mt-4 rounded-2xl bg-[var(--cliente-surface-muted)] p-4">
           <p className="text-sm font-bold text-[var(--cliente-card-text)]">Limitar esta campanha</p>

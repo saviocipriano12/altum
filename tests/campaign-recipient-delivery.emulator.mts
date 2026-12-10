@@ -21,6 +21,10 @@ const { normalizeOutboundCampaign, dispatchOutboundCampaign, previewOutboundCamp
 const { normalizeOutboundTemplate } = await import("../lib/server/chat-outbound-template.ts");
 const { getChatStateDocId } = await import("../lib/server/ai/agent.ts");
 const { persistWhatsappStatusEvents } = await import("../lib/server/whatsapp-delivery-status.ts");
+const { persistInboundMessageWithAdmission } = await import("../lib/server/messaging/inbound-admission.ts");
+const { getWhatsAppChannelById } = await import("../app/lib/server/whatsapp-channel.ts");
+const { appendCampaignPhoneOptOut, hasCampaignPhoneOptOut } = await import("../lib/server/whatsapp-campaign-opt-out.ts");
+const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
 const tenantId = `qa_campaign_recipient_${Date.now()}`, bucket = adminStorage.bucket("demo-altum-qa-lab.appspot.com");
 const bytes = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex");
 let remoteBytes = bytes, downloads = 0, sends = 0, uploads = 0, signs = 0, unknown = false, omitId = false, earlyRead = false;
@@ -105,7 +109,7 @@ async function fixture(name: string, mode: "text" | "template" | "media" | "head
 async function queue(input: Awaited<ReturnType<typeof fixture>>) { return queueTenantCampaignRecipient(input); }
 after(async () => {
   globalThis.fetch = originalFetch; mock.restoreAll();
-  for (const collection of ["outbound_campaigns", "outbound_campaign_runs", "outbound_campaign_jobs", "outbound_campaign_deliveries", "tenant_channels", "leads", "chats", "chat_state", "chat_identities", "messages", "chat_outbound_jobs", "chat_outbound_locks", "lead_events", "whatsapp_delivery_events", "crm_observation_jobs", "qa_test_provider_calls"]) {
+  for (const collection of ["outbound_campaigns", "outbound_campaign_runs", "outbound_campaign_jobs", "outbound_campaign_deliveries", "tenant_channels", "leads", "chats", "chat_state", "chat_identities", "messages", "chat_outbound_jobs", "chat_outbound_locks", "lead_events", "whatsapp_delivery_events", "crm_observation_jobs", "qa_test_provider_calls", "inbound_admissions_internal", "whatsapp_campaign_opt_outs_internal"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get(); await Promise.all(rows.docs.map(row => row.ref.delete()));
   }
   const [files] = await bucket.getFiles({ prefix: `chat-media/${tenantId}/` });
@@ -270,6 +274,69 @@ test("consent changed after preflight is checked inside the durable delivery fen
   }) as typeof adminDb.runTransaction);
   try { await processChatOutboundJobs({ jobId: queued.jobId }); } finally { hook.mock.restore(); }
   assert.equal(sends, before); assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).data()?.providerAttemptStartedAt, undefined);
+});
+
+test("an inbound refusal on another WhatsApp channel stops the accepted campaign at the attempt fence", async () => {
+  const input = await fixture("phone-refusal-late");
+  const alias = await fixture("phone-refusal-alias", "text", "meta", {
+    shared: { leadId: input.leadId + "_alias", phone: input.request.phone },
+  });
+  const queued = await queue(input);
+  const channel = await getWhatsAppChannelById(alias.channelId);
+  assert.ok(channel);
+  const receipt = adminDb.collection("inbound_webhook_events").doc(alias.chatId);
+  const message = adminDb.collection("messages").doc(alias.chatId + "_refusal");
+  const original = adminDb.runTransaction.bind(adminDb);
+  const before = sends;
+  let attempts = 0;
+  const hook = mock.method(adminDb, "runTransaction", async (...args: Parameters<typeof adminDb.runTransaction>) => {
+    if (++attempts === 2) {
+      await persistInboundMessageWithAdmission({
+        messageRef: message, receiptRef: receipt, channel, leadId: alias.leadId, outOfOrder: false,
+        senderPhone: alias.request.phone, message: {
+          tenantId, channelId: alias.channelId, chatId: alias.chatId, sender: "client",
+          text: "PARAR", inboundEventKey: "qa-refusal", source: "whatsapp_webhook",
+        },
+      });
+    }
+    return original(...args);
+  });
+  try {
+    await processChatOutboundJobs({ jobId: queued.jobId });
+    assert.equal(sends, before);
+    const job = (await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).data()!;
+    assert.equal(job.errorCode, "CAMPAIGN_CONTACT_BLOCKED");
+    assert.equal(job.providerAttemptStartedAt, undefined);
+    assert.equal((await adminDb.collection("leads").doc(input.leadId).get()).get("whatsappOptOut"), undefined);
+    assert.equal((await adminDb.collection("chats").doc(alias.chatId).get()).get("whatsappOptOut"), undefined);
+    assert.equal(await hasCampaignPhoneOptOut(tenantId, alias.request.phone), true);
+    assert.equal(await hasCampaignPhoneOptOut(tenantId + "_other", alias.request.phone), false);
+  } finally {
+    hook.mock.restore();
+    await receipt.delete();
+  }
+  const result = await dispatchOutboundCampaign({ ...input, leadIds: [input.leadId], batchJobId: `${input.runId}_0` });
+  assert.equal(result.summary.skipped, 1);
+  assert.equal(result.summary.failed, 0);
+  const outcome = await getCampaignRunResults(input);
+  assert.equal(outcome?.recipients[0]?.status, "skipped");
+  assert.equal(outcome?.recipients[0]?.reason, "compliance");
+  assert.equal(sends, before);
+});
+
+test("a formatted phone refusal from an import is shown as a campaign exclusion", async () => {
+  const input = await fixture("phone-refusal-import");
+  const formatted = "+" + input.request.phone.slice(0, 2) + " " + input.request.phone.slice(2);
+  const batch = adminDb.batch();
+  assert.equal(appendCampaignPhoneOptOut(batch, { tenantId, phone: formatted, source: "crm_import", sourceId: "qa-refusal" }), true);
+  await batch.commit();
+  const draft = adminDb.collection("outbound_campaigns").doc(input.campaignId);
+  const lead = adminDb.collection("leads").doc(input.leadId);
+  await Promise.all([draft.update({ filters: { tags: ["qa-import-refusal"] } }), lead.update({ tags: ["qa-import-refusal"] })]);
+  const preview = await previewOutboundCampaign(input);
+  assert.equal(preview.summary.estimatedSend, 0);
+  assert.equal(preview.summary.blockedByConsent, 1);
+  assert.equal((await lead.get()).get("whatsappCampaignConsent.allowed"), true);
 });
 
 test("a late delivery confirmation prevents recovery from reaching the provider", async () => {

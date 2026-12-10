@@ -13,6 +13,7 @@ import { isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
 import { contactLinkReader, contactLinkedLeadIds } from "@/lib/server/crm/contact-links";
 import { hasWhatsAppOptOut } from "@/lib/server/whatsapp-compliance";
+import { hasCampaignPhoneOptOut } from "@/lib/server/whatsapp-campaign-opt-out";
 
 export type LeadAttributionInput = {
   source?: string;
@@ -677,7 +678,8 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
   const consentMatchesPhone = /^[1-9]\d{9,14}$/.test(telefone)
     && !/@g\.us$/i.test(clean(input.telefone, 40)) && normalizePhoneBR(currentPhone) === telefone;
   const applyCampaignConsent = sourceType === "crm_import" && importedConsent && consentMatchesPhone
-    && (!importedConsent.allowed || !hasWhatsAppOptOut(existingData));
+    && (!importedConsent.allowed || (!hasWhatsAppOptOut(existingData)
+      && !await hasCampaignPhoneOptOut(tenantId, currentPhone, tx)));
   const acceptedBindings = bindings.filter((binding, index) => {
     const accepted = binding.field === "email"
       ? clean(existingData.email, 180).toLowerCase() || email
