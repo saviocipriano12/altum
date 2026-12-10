@@ -990,12 +990,12 @@ function CommercialWorkspace() {
           </div>
           {canOperate && selectedBudget.source !== "commercial_os" && !supersededProposal(selectedBudget) ? (
             <label className={styles.muted}>Situação da proposta
-              <CrmSelect value={selectedBudget.status || "Rascunho"} onChange={event => {
+              <CrmSelect aria-label="Situação da proposta" value={selectedBudget.status || "Rascunho"} onChange={event => {
                 const status = event.target.value;
                 if (status === "Aprovado") setReview({ kind: "accept_proposal", item: selectedBudget });
                 else void updateBudgetStatus(selectedBudget, status);
               }}
-                disabled={Boolean(busyId) || loading} className="mt-1 block max-w-full">
+                disabled={Boolean(busyId) || loading || failedSources.includes("propostas")} className="mt-1 block max-w-full">
                 {BUDGET_STATUSES.map(status => <option key={status} value={status}>{proposalStatusLabel(status)}</option>)}
               </CrmSelect>
             </label>
