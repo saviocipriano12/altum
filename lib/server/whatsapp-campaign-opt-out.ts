@@ -14,7 +14,7 @@ export function campaignPhoneOptOutRef(tenantId: string, phone: string) {
   return adminDb.collection("whatsapp_campaign_opt_outs_internal").doc(key);
 }
 
-export function appendCampaignPhoneOptOut(batch: WriteBatch | Transaction, input: {
+export function appendCampaignPhoneOptOut(batch: WriteBatch, input: {
   tenantId: string;
   phone: string;
   source: "whatsapp_keyword" | "crm_import";
