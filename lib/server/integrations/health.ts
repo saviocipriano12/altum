@@ -5,6 +5,7 @@ import { getGoogleAdsEnv, normalizeConnectionStatus, type ConnectionStatus } fro
 import { isGoogleAdsServerConfigured } from "@/app/lib/server/google-ads";
 import { isOfficialWhatsAppProvider, persistWhatsAppChannelHealth, whatsappChannelFromSnapshot } from "@/app/lib/server/whatsapp-channel";
 import { getWhatsAppMessagingProvider, isEvolutionWhatsAppProvider } from "@/lib/server/messaging/registry";
+import { projectTenantChannelReadiness, readChannelConnectionStatus } from "@/lib/server/integrations/channel-readiness";
 import {
   connectionConfigFromDoc,
   getCommerceProvider,
@@ -66,9 +67,13 @@ async function verifyWhatsAppChannel(doc: FirebaseFirestore.QueryDocumentSnapsho
 
   if (isOfficialWhatsAppProvider(channel.provider)) {
     const check = await verifyMetaAccessToken(channel.accessToken, clean(process.env.META_GRAPH_VERSION, 20) || "v21.0");
-    return check.ok
-      ? { ...base, ok: true, status: "ready" as const, reason: "API oficial da Meta validada." }
-      : { ...base, status: "reauth_required" as const, reason: check.reason };
+    if (!check.ok) return { ...base, status: "reauth_required" as const, reason: check.reason };
+    const configured = projectTenantChannelReadiness(data, { metaWebhookConfigured: false });
+    const receivingPending = readChannelConnectionStatus(data.connectionStatus) === "webhook_pending" ||
+      !configured.hasVerifyToken || !configured.hasAppSecret;
+    return receivingPending
+      ? { ...base, status: "webhook_pending" as const, reason: "A autorização da Meta está válida. Ainda falta conferir a entrada de mensagens." }
+      : { ...base, ok: true, status: "ready" as const, reason: "Autorização da Meta válida." };
   }
 
   const messaging = getWhatsAppMessagingProvider(channel);

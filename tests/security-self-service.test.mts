@@ -77,9 +77,10 @@ test("unverified password accounts are redirected before portal access", async (
   assert.match(portalAuth, /email_not_verified/);
 });
 
-test("public auth pages do not race the server profile bootstrap", async () => {
+test("the portal handles access across the client's workspace", async () => {
   const authContext = await source("context/AuthContext.tsx");
-  assert.match(authContext, /isPublicAuthPath/);
+  assert.match(authContext, /const usesClientPortalAuth = pathname === "\/cadastro"\s*\|\|\s*pathname === "\/cliente" \|\| pathname\?\.startsWith\("\/cliente\/"\)/);
+  assert.match(authContext, /if \(usesClientPortalAuth\) \{[\s\S]*?return;[\s\S]*?await ensureCanonicalProfile/);
   assert.match(authContext, /corrida com o bootstrap seguro/);
 });
 

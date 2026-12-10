@@ -9,6 +9,7 @@ assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { GET: channels } = await import("../app/api/tenant/[tenantId]/channels/route.ts");
 const { GET: readiness } = await import("../app/api/tenant/[tenantId]/readiness/route.ts");
+const { GET: health } = await import("../app/api/tenant/[tenantId]/channels/health/route.ts");
 const { POST: embeddedSignup } = await import("../app/api/integrations/whatsapp/embedded-signup/route.ts");
 
 test("Channels and Onboarding agree on which WhatsApp connections can receive and send", async t => {
@@ -34,8 +35,15 @@ test("Channels and Onboarding agree on which WhatsApp connections can receive an
   });
 
   const localFetch = globalThis.fetch;
+  let authorizationChecks = 0;
   t.mock.method(globalThis, "fetch", async (input, options) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "graph.facebook.com") {
+      assert.match(url.pathname, /\/me$/);
+      assert.equal(new Headers(options?.headers).get("Authorization"), "Bearer fictitious-meta-credential");
+      authorizationChecks += 1;
+      return Response.json({ id: "123456789" });
+    }
     assert.equal(url.hostname, "127.0.0.1", "Readiness must not contact a live provider");
     return localFetch(input, options);
   });
@@ -75,11 +83,25 @@ test("Channels and Onboarding agree on which WhatsApp connections can receive an
     assert.match(criterion.evidence, expected.guidance);
   }
 
+  async function checkAuthorization(expectedStatus: string, ok: boolean) {
+    const response = await health(new Request(`http://127.0.0.1/api/tenant/${tenantId}/channels/health`, { headers }), context);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    const checked = result.items.find((item: { channelId: string }) => item.channelId === channel.id);
+    assert.equal(checked?.status, expectedStatus);
+    assert.equal(checked?.ok, ok);
+    assert.equal((await channel.get()).get("connectionStatus"), expectedStatus);
+  }
+
   await check({ connection: "ready", incoming: false, outgoing: true, operational: false, guidance: /Confira a entrada/ });
+  await checkAuthorization("webhook_pending", false);
   await channel.update({ verifyToken: "fictitious-verify-token", appSecret: "fictitious-app-secret", connectionStatus: "webhook_pending" });
+  await checkAuthorization("webhook_pending", false);
   await check({ connection: "webhook_pending", incoming: false, outgoing: true, operational: false, guidance: /Confira a entrada/ });
   await channel.update({ connectionStatus: "ready" });
+  await checkAuthorization("ready", true);
   await check({ connection: "ready", incoming: true, outgoing: true, operational: true, guidance: /canal com entrada e envio configurados/ });
+  assert.equal(authorizationChecks, 3);
   await channel.update({ distributionEnabled: false });
   await check({ connection: "ready", incoming: true, outgoing: true, operational: false, guidance: /distribuição de conversas/ });
   process.env.META_PHONE_ID = "unrelated-agency-phone";

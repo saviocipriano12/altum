@@ -1212,6 +1212,10 @@ function TenantChannels() {
       const item = (data.items || []).find((entry) => entry.channelId === id);
       if (!item) {
         setNotice("Sem diagnostico para este conector ainda.");
+      } else if (selectedChannel.provider === "meta_whatsapp" && item.ok) {
+        setNotice("Autorização da Meta válida. Para testar as mensagens, envie uma de outro número e responda em Conversas.");
+      } else if (selectedChannel.provider === "meta_whatsapp" && item.status === "webhook_pending") {
+        setNotice(item.reason || "A autorização está válida. Confira a entrada de mensagens.");
       } else if (item.ok) {
         setNotice(`${selectedChannel.displayName || selectedDefinition.label}: ${connectionStatusLabel(item.status)}.`);
       } else {
@@ -1788,7 +1792,9 @@ function TenantChannels() {
                 </details>
               ) : null}
               {selectedChannel?.provider === "meta_whatsapp" && <button type="button" className={styles.secondary}
-                onClick={() => void testManagedChannelConnection()} disabled={!canManage || testingConnection || operationBusy}>Testar conexão</button>}
+                onClick={() => void testManagedChannelConnection()} disabled={!canManage || testingConnection || operationBusy}>
+                {testingConnection ? "Verificando…" : "Verificar autorização"}
+              </button>}
               <div className="flex flex-wrap gap-2">
                 <Link
                   href={selectedChannel?.id ? `/cliente/painel/inbox?${new URLSearchParams({ tenantId: tenant?.tenantId || "", channelAccount: selectedChannel.id })}`
