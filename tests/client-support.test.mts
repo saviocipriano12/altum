@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested } from "../lib/client-support";
+import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportConversationFromReturnHref, supportConversationHref } from "../lib/client-support";
 
 test("support only renames an operator after a direct request with one valid display name", () => {
   assert.equal(requestedSupportName("Por favor, mude meu nome para Ana D’Ávila."), "Ana D’Ávila");
@@ -46,6 +46,21 @@ test("the model's issue description has contact links and obvious credentials re
   const clean = redactSupportText("Contato: nome@demo.invalid. senha: Fake123! e código 123456. Veja https://example.invalid/caso");
   assert.doesNotMatch(clean, /nome@|Fake123|123456|example\.invalid/);
   assert.match(clean, /\[dado de acesso\]/);
+});
+
+test("contextual help recognizes reply problems and keeps only the selected conversation", () => {
+  assert.equal(detectSupportTopic("Não consigo responder nesta conversa do WhatsApp"), "conversations");
+  assert.equal(detectSupportTopic("Minha mensagem não foi enviada"), "conversations");
+  assert.equal(detectSupportTopic("Não consigo enviar a cobrança do cliente"), "commercial_billing");
+  assert.equal(detectSupportTopic("Não consigo enviar o e-mail para redefinir a senha"), "access");
+  assert.equal(detectSupportTopic("O Instagram não recebe mensagens"), "channels");
+  const href = supportConversationHref("empresa-qa", "conversa-qa");
+  assert.equal(href, "/cliente/painel/inbox?tenantId=empresa-qa&chatId=conversa-qa");
+  assert.equal(supportConversationFromReturnHref(href + "&messageId=outra-ficha", "empresa-qa"), "conversa-qa");
+  assert.equal(supportConversationFromReturnHref(href, "outra-empresa"), null);
+  assert.equal(supportConversationFromReturnHref(href + "&chatId=outra-ficha", "empresa-qa"), null);
+  assert.equal(supportConversationFromReturnHref("https://example.invalid" + href, "empresa-qa"), null);
+  assert.equal(supportConversationFromReturnHref("/cliente/painel/conta?tenantId=empresa-qa&chatId=conversa-qa", "empresa-qa"), null);
 });
 
 test("human handoff carries the issue and the assistant's result with access and payment data hidden", () => {

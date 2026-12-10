@@ -15,7 +15,7 @@ export async function loadCurrentChatChannels(tenantId: string, records: RecordD
   const channels = new Map<string, CurrentChatChannel>();
   for (let i = 0; i < ids.length; i += 200) {
     const refs = ids.slice(i, i + 200).map(id => adminDb.collection('tenant_channels').doc(id));
-    const options = { fieldMask: ['tenantId', 'channelScope', 'ownerUserId', 'ownerUserName', 'displayName', 'phoneNumber', 'provider', 'status', 'connectionStatus'] };
+    const options = { fieldMask: ['tenantId', 'type', 'channelScope', 'ownerUserId', 'ownerUserName', 'displayName', 'phoneNumber', 'provider', 'status', 'connectionStatus'] };
     const docs = transaction ? await transaction.getAll(...refs, options) : await adminDb.getAll(...refs, options);
     for (const doc of docs) {
       const channel = doc.data();

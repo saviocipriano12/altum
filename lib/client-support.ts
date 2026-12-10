@@ -1,13 +1,14 @@
 import { normalizePersonalName } from "./client-personal-profile";
+import { commercialHref, commercialRecordId } from "./client-commercial-navigation";
 
 export const SUPPORT_MESSAGE_LIMIT = 600;
 export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
 export const SUPPORT_HANDOFF_LIMIT = 1_200;
 export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
 export const CLIENT_SUPPORT_EMAIL = "suporte.altum@gmail.com";
-export const SUPPORT_TOPICS = ["profile", "access", "channels", "billing", "commercial_billing", "notifications", "unknown"] as const;
+export const SUPPORT_TOPICS = ["profile", "access", "channels", "conversations", "billing", "commercial_billing", "notifications", "unknown"] as const;
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
-export type SupportDestination = "profile" | "access" | "channels" | "personal_channel" | "billing" | "commercial_billing" | "notifications";
+export type SupportDestination = "profile" | "access" | "channels" | "personal_channel" | "conversations" | "billing" | "commercial_billing" | "notifications";
 export type SupportChannel = "whatsapp" | "instagram" | "messenger";
 export type SupportConnectionState = "credential_ok" | "paused" | "reconnect" | "use_channel_settings" |
   "unavailable" | "receiving" | "webhook_missing" | "status_outdated" | "repaired" | "repair_unconfirmed" | "changed";
@@ -16,6 +17,7 @@ export type SupportReply = {
   text: string;
   topic: SupportTopic;
   destination?: SupportDestination;
+  conversationId?: string;
   offerHandoff?: boolean;
   action?: { kind: "rename_profile"; name: string } |
     { kind: "check_channels"; personal: boolean; channel?: SupportChannel } |
@@ -29,6 +31,18 @@ export type SupportRequestUpdate = Pick<SupportRequestEntry, "summary" | "reques
 
 export function isSupportTopic(value: unknown): value is SupportTopic {
   return SUPPORT_TOPICS.some((topic) => topic === value);
+}
+
+export function supportConversationFromReturnHref(href: string | null, tenantId: string) {
+  if (!href || !/^\/cliente\/painel\/inbox\?/.test(href)) return null;
+  const { searchParams } = new URL(href, "https://cyprian.invalid");
+  if (searchParams.get("tenantId") !== tenantId) return null;
+  const ids = searchParams.getAll("chatId");
+  return ids.length === 1 ? commercialRecordId(ids[0]) : null;
+}
+
+export function supportConversationHref(tenantId: string, conversationId?: string) {
+  return commercialHref("inbox", { tenantId, chatId: conversationId });
 }
 
 function normalText(value: string) {
@@ -64,6 +78,9 @@ export function detectSupportTopic(message: string): SupportTopic {
     || /\b(?:o|a|um|uma) (?:cliente|comprador\w*|lead) (?:ja |ainda |nao )*(?:pagou|fez o pix|pediu o boleto)\b/.test(text);
   if (mentionsCharge && mentionsSale) return "commercial_billing";
   if (/\b(faturamento|assinatura|cartao|faturas?|cobranc\w*|pagamento|meu plano|plano atual)\b/.test(text)) return "billing";
+  if (/\bnao (?:consigo|consegui|da para|posso) (?:responder|enviar (?:a |uma )?mensagens?)\b/.test(text) ||
+      /\b(?:como|onde) (?:posso )?(?:respondo|responder)\b/.test(text) ||
+      /\b(?:a |esta |minha )?mensagem nao (?:foi enviada|sai|envia)\b/.test(text)) return "conversations";
   if (/\b(whatsapp|instagram|messenger|canais|canal|parear|conectar|reconectar|qr code)\b/.test(text)) return "channels";
   if (/\b(senha|login|email|e-mail|acesso|confirmar email)\b/.test(text)) return "access";
   if (/\b(nome|foto de perfil|avatar|perfil pessoal)\b/.test(text)) return "profile";

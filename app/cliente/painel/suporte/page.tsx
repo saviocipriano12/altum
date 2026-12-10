@@ -16,7 +16,7 @@ import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channe
 import { workspaceReturnHref } from "@/lib/client-workspaces";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
-import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportConversationFromReturnHref, supportConversationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -26,6 +26,7 @@ const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> 
   personal_channel: { path: "/cliente/painel/configuracoes/meu-whatsapp", label: "Abrir Meu WhatsApp" },
   billing: { path: "/cliente/painel/configuracoes/faturamento", label: "Abrir plano e faturamento" },
   commercial_billing: { path: "/cliente/painel/comercial?tab=finance", label: "Abrir cobranças de clientes" },
+  conversations: { path: "/cliente/painel/inbox", label: "Abrir Conversas" },
   notifications: { path: "/cliente/painel/conta?secao=preferencias", label: "Abrir preferências" },
 };
 
@@ -34,13 +35,14 @@ type Turn = {
   role: "user" | "assistant";
   text: string;
   destination?: SupportDestination;
+  conversationId?: string;
   topic?: SupportTopic;
   offerHandoff?: boolean;
   browserAlertAction?: "allow" | "check" | "activate" | "test" | "verify";
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
-type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff">;
+type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId">;
 type SupportChannelOption = { id: string; label: string };
 type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
 
@@ -148,6 +150,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const profile = useClientePersonalProfile();
   const search = useSearchParams();
   const returnTo = workspaceReturnHref(search.get("voltar"), tenantId);
+  const conversationId = supportConversationFromReturnHref(returnTo, tenantId);
   const home = workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel";
   const back = returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH) ? returnTo : home;
   const storageKey = JSON.stringify(["cyprian-support", tenantId, userId]);
@@ -184,7 +187,8 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   function append(role: Turn["role"], text: string, reply?: SupportTurnContext, browserAlertAction?: Turn["browserAlertAction"]) {
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
-      id, role, text, destination: reply?.destination, topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
+      id, role, text, destination: reply?.destination, conversationId: reply?.conversationId,
+      topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
     return id;
   }
@@ -400,7 +404,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       const { response, payload } = await fetchInboxJson<SupportReply & { error?: string }>((deadline) =>
         authedFetch(`/api/client-portal/support?tenantId=${encodeURIComponent(tenantId)}`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: text, previousTopic }), signal: AbortSignal.any([signal, deadline]),
+          body: JSON.stringify({ question: text, previousTopic, conversationId }), signal: AbortSignal.any([signal, deadline]),
         }), 25_000);
       if (signal.aborted || auth.currentUser?.uid !== userId) return;
       if (!response.ok || !payload.text) {
@@ -483,7 +487,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]"><Sparkles size={16} aria-hidden="true" /></span>
             <p className="min-w-0 rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm">Como posso ajudar com a Cyprian?</p>
           </div>
-          {!turns.length && !pending && <div className="flex flex-wrap gap-2">
+          {!turns.length && !pending && !conversationId && <div className="flex flex-wrap gap-2">
             {["Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações"].map((suggestion) => (
               <button key={suggestion} type="button" onClick={() => void send(suggestion)} className="min-h-11 rounded-xl border border-[var(--cliente-border)] px-3 text-left text-sm hover:bg-[var(--cliente-surface-hover)]">
                 {suggestion}
@@ -494,7 +498,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             const isLatest = index === turns.length - 1;
             const isBrowserAlert = turn.role === "assistant" && turn.topic === "notifications";
             const showDestination = !isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify");
-            const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination) ? DESTINATIONS[turn.destination] : null;
+            const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination)
+              ? turn.destination === "conversations" && turn.conversationId
+                ? { path: supportConversationHref(tenantId, turn.conversationId), label: "Voltar à conversa" }
+                : DESTINATIONS[turn.destination]
+              : null;
             const currentCheck = turn.id === channelCheck?.turnId && isLatest ? channelCheck : null;
             return <div key={turn.id} className={`w-fit max-w-[90%] break-words rounded-xl px-3 py-2.5 text-sm ${turn.role === "user"
               ? "justify-self-end bg-[var(--cliente-primary-soft)]" : "bg-[var(--cliente-ai-soft)]"}`}>
@@ -554,6 +562,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         </div>
         <form onSubmit={submit} className="grid gap-2 border-t border-[var(--cliente-border)] p-3 sm:p-4">
           {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
+          {conversationId && <button type="button" disabled={Boolean(pending)}
+            onClick={() => void send("Não consigo responder nesta conversa")}
+            className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
+            {turns.at(-1)?.conversationId === conversationId ? "Conferir a conversa novamente" : "Conferir esta conversa"}
+          </button>}
           <div className="flex items-end gap-2">
             <label className="min-w-0 flex-1">
               <span className="sr-only">Mensagem para o assistente</span>
