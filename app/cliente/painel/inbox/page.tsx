@@ -6340,7 +6340,7 @@ export default function ClienteInboxPage() {
           </div>
         ) : null}
         <PanelCard className={cn(
-          "inbox-thread-shell min-h-0 min-w-0 flex-col overflow-hidden max-xl:rounded-none max-xl:border-0 max-xl:shadow-none xl:flex",
+          "inbox-thread-shell min-h-0 min-w-0 flex-col overflow-hidden max-xl:rounded-none max-xl:border-0 max-xl:shadow-none",
           activeChat?.channel === "instagram" && channelStyles.instagramThread,
           selectedChatId ? "flex h-[100dvh] max-h-[100dvh] xl:h-full xl:max-h-none" : "hidden"
         )}>
