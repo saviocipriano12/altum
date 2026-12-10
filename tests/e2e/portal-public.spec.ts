@@ -7,6 +7,30 @@ test("client login loads and exposes authentication controls", async ({ page }) 
   await expect(page.locator('input[type="password"]')).toBeVisible();
 });
 
+test("password recovery waits for the form to become interactive", async ({ browser, page, baseURL }) => {
+  const next = "/cliente/painel/conta?tenantId=qa-lab&secao=acesso";
+  const path = "/cliente/esqueci-senha?" + new URLSearchParams({ tenantId: "qa-lab", next });
+  const cold = await browser.newContext({ baseURL, javaScriptEnabled: false });
+  try {
+    const html = await cold.newPage();
+    await html.goto(path, { waitUntil: "domcontentloaded" });
+    await expect(html.getByLabel("E-mail da sua conta")).toBeDisabled();
+    await expect(html.locator('button[type="submit"]')).toBeDisabled();
+  } finally {
+    await cold.close();
+  }
+
+  await page.route("**/api/auth/email/password-reset", async route => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ email: "teste@example.invalid", tenantId: "qa-lab", next });
+    await route.fulfill({ status: 202, json: { ok: true } });
+  });
+  await page.goto(path, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("E-mail da sua conta").fill("teste@example.invalid");
+  await page.getByRole("button", { name: "Enviar link de redefinição" }).click();
+  await expect(page.getByRole("heading", { name: "Confira seu e-mail" })).toBeVisible();
+});
+
 test("anonymous portal navigation cannot reveal commercial data", async ({ page }) => {
   await page.goto("/cliente/painel/crm", { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(1200);

@@ -1,12 +1,15 @@
 "use client";
 
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { ClientAccessShell } from "@/app/cliente/components/client-access-shell";
 import styles from "@/app/cliente/components/client-access.module.css";
 import { clientLoginHref } from "@/lib/client-access";
 
+const subscribeToHydration = () => () => {};
+
 export function EsqueciSenhaForm({ initialEmail, next, tenantId }: { initialEmail: string; next: string | null; tenantId: string }) {
+  const ready = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [email, setEmail] = useState(initialEmail);
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
@@ -49,11 +52,11 @@ export function EsqueciSenhaForm({ initialEmail, next, tenantId }: { initialEmai
       </div> : <form onSubmit={submit} className={styles.form}>
         <div className={styles.field}>
           <label htmlFor="reset-email">E-mail da sua conta</label>
-          <input id="reset-email" className={styles.input} required type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false}
+          <input id="reset-email" className={styles.input} required disabled={!ready} type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false}
             value={email} onChange={event => setEmail(event.target.value)} />
         </div>
         {error && <p role="alert" className={styles.feedback}>{error}</p>}
-        <button type="submit" className={styles.primary} disabled={loading}>{loading ? "Solicitando link…" : "Enviar link de redefinição"}</button>
+        <button type="submit" className={styles.primary} disabled={!ready || loading}>{loading ? "Solicitando link…" : "Enviar link de redefinição"}</button>
       </form>}
       <Link href={clientLoginHref(next, tenantId)} className={styles.link}>Voltar para o login</Link>
     </ClientAccessShell>
