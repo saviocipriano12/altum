@@ -7,6 +7,8 @@ import { commercialObservationReceiptIdentity, observationSnapshotVersion } from
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { readContractContactFollowUp } from "@/lib/server/ai/published-offer";
+import { conversationDeliveryStatus, isConversationReplyTurn, isUnconfirmedConversationTurn,
+  isUndeliveredConversationTurn } from "@/lib/server/ai/conversation-context";
 import { syncLeadCommercialState } from "@/lib/server/crm/operations";
 import { getUnambiguousConversationLead, matchesConversationCommercialFence, messageInCommercialTarget, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { observedMessageContent, hasCurrentInboundEnrichment } from "@/lib/server/ai/inbound-enrichment-source";
@@ -57,12 +59,12 @@ function normalizeMessages(rows: FirebaseFirestore.DocumentSnapshot[]) {
         text: clean(content.text, 4000),
         kind: content.kind,
         enrichmentToken: content.enrichmentToken,
-        deliveryStatus: clean(data.deliveryStatus || data.status, 40).toLowerCase(),
+        deliveryStatus: conversationDeliveryStatus(data),
         createdAt: data.createdAt || data.receivedAt || null,
         storedAt: doc.createTime,
       };
     })
-    .filter((message) => message.text && message.sender !== "system")
+    .filter(message => message.text && isConversationReplyTurn(message))
     .sort((a, b) => timestamp(a.createdAt) - timestamp(b.createdAt) ||
       (a.storedAt?.seconds || 0) - (b.storedAt?.seconds || 0) ||
       (a.storedAt?.nanoseconds || 0) - (b.storedAt?.nanoseconds || 0))
@@ -234,7 +236,7 @@ export async function observeConversationCommercialState(input: {
   if (clean(chat.tenantId, 180) !== tenantId || clean(sourceMessage.tenantId, 180) !== tenantId || clean(sourceMessage.chatId, 180) !== chatId || chat.isGroup === true || chat.conversationType === "group" || !leadId || source === "system") {
     return { observed: false, reason: "no_commercial_lead" };
   }
-  if (source === "agent" && ["queued", "pending", "sending", "failed", "cancelled"].includes(clean(sourceMessage.deliveryStatus || sourceMessage.status, 40))) {
+  if (isUndeliveredConversationTurn({ sender: source, deliveryStatus: conversationDeliveryStatus(sourceMessage) })) {
     return { observed: false, reason: "outbound_not_accepted" };
   }
 
@@ -273,7 +275,10 @@ export async function observeConversationCommercialState(input: {
   // A legacy numeric date may not match the timestamp-typed window query.
   // The exact, version-checked source is still part of this observation.
   if (!eligibleSources.some(message => message.id === sourceMessageSnap.id)) eligibleSources.push(sourceMessageSnap);
-  const conversation = normalizeMessages(eligibleSources);
+  const timeline = normalizeMessages(eligibleSources);
+  const sourceIndex = timeline.findIndex(message => message.id === messageId);
+  const conversation = sourceIndex >= 0 ? timeline.slice(0, sourceIndex + 1) :
+    timeline.filter(message => timestamp(message.createdAt) < sourceTime);
   const sourceContent = observedMessageContent(sourceMessage, sourceMessageSnap.createTime);
   const sourceText = clean(sourceContent.text, 4000);
   const extracted: Record<string, string> = {};
@@ -297,8 +302,11 @@ export async function observeConversationCommercialState(input: {
       evidence[field] = { messageId: item.id, excerpt: item.text, occurredAtMs: timestamp(item.createdAt), kind: item.kind, enrichmentToken: item.enrichmentToken };
     }
   }
-  const semanticInput = { fence: conversationFence, snapshots: eligibleSources,
-    messages: conversation.filter(item => item.sender !== "system").map(item => ({ id: item.id, sender: item.sender as "client" | "agent", text: item.text, kind: item.kind as SemanticMessage["kind"] })) };
+  // Do not bridge an uncertain delivery by giving the extractor an apparently adjacent older prompt.
+  const semanticTurns = conversation.slice(conversation.findLastIndex(isUnconfirmedConversationTurn) + 1);
+  const semanticIds = new Set(semanticTurns.map(item => item.id));
+  const semanticInput = { fence: conversationFence, snapshots: eligibleSources.filter(snapshot => semanticIds.has(snapshot.id)),
+    messages: semanticTurns.map(item => ({ id: item.id, sender: item.sender as "client" | "agent", text: item.text, kind: item.kind as SemanticMessage["kind"] })) };
   const readSource = { messageId, chatId, occurredAtMs: sourceTime, sourceCreatedAtMs: sourceMessageSnap.createTime!.toMillis(),
     sourceRevision: `${sourceMessageSnap.updateTime!.seconds}:${sourceMessageSnap.updateTime!.nanoseconds}`,
     sourceOrder: `${String(sourceMessageSnap.createTime!.seconds).padStart(12, "0")}:${String(sourceMessageSnap.createTime!.nanoseconds).padStart(9, "0")}` };
@@ -321,6 +329,8 @@ export async function observeConversationCommercialState(input: {
     const incomingIndex = positions.get(fact.messageId);
     if (!item || incomingIndex === undefined || (previousIndex !== undefined &&
         (previousIndex > incomingIndex || (previousIndex === incomingIndex && fact.field === "budgetBand")))) continue;
+    const previousTurn = conversation[incomingIndex - 1];
+    if (fact.field === "budgetBand" && previousTurn && isUnconfirmedConversationTurn(previousTurn)) continue;
     extracted[fact.field] = fact.value;
     evidence[fact.field] = { messageId: fact.messageId, excerpt: fact.excerpt, occurredAtMs: timestamp(item.createdAt), kind: fact.kind, enrichmentToken: item.enrichmentToken };
     if (fact.field === "budgetBand") budgetPromptId = undefined;

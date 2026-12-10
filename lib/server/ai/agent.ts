@@ -24,6 +24,7 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
+import { conversationDeliveryStatus, isConversationReplyTurn, isUnconfirmedConversationTurn } from "@/lib/server/ai/conversation-context";
 import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
@@ -2176,7 +2177,7 @@ async function fetchKbDocs(
   return Array.from(merged.values()).slice(0, 60);
 }
 
-async function fetchConversation(chatId: string, tenantId: string) {
+async function fetchConversation(chatId: string, tenantId: string, sourceId: string, sourceTime?: Date | null) {
   const snap = await (async () => {
     try {
       return await adminDb
@@ -2196,7 +2197,10 @@ async function fetchConversation(chatId: string, tenantId: string) {
     }
   })();
 
-  const messages: ConversationMessage[] = snap.docs
+  const messages: ConversationMessage[] = [...snap.docs]
+    .sort((a, b) => (toDate(a.get("createdAt") || a.get("receivedAt"))?.getTime() || 0) -
+      (toDate(b.get("createdAt") || b.get("receivedAt"))?.getTime() || 0) ||
+      a.createTime.seconds - b.createTime.seconds || a.createTime.nanoseconds - b.createTime.nanoseconds)
     .map((doc) => {
       const data = doc.data() as Record<string, unknown>;
       const senderRaw = String(data.sender || "client").toLowerCase();
@@ -2212,24 +2216,21 @@ async function fetchConversation(chatId: string, tenantId: string) {
         type: normalizeMessageType(data.type),
         mediaUrl: sanitizeText(data.mediaUrl, 800) || null,
         sourceMediaUrl: sanitizeText(data.sourceMediaUrl, 1200) || null,
-        deliveryStatus: sanitizeText(data.deliveryStatus || data.status, 40) || null,
+        deliveryStatus: conversationDeliveryStatus(data) || null,
         mediaName: sanitizeText(data.mediaName, 160) || null,
         mediaMimeType: sanitizeText(data.mediaMimeType, 120) || null,
         mediaDuration: numericValue(data.mediaDuration),
         mediaWidth: numericValue(data.mediaWidth),
         mediaHeight: numericValue(data.mediaHeight),
         mediaThumbnail: sanitizeText(data.mediaThumbnail, 800) || null,
-        createdAt: data.createdAt,
+        createdAt: data.createdAt || data.receivedAt,
       };
-    })
-    .sort((a, b) => {
-      const aTime = toDate(a.createdAt)?.getTime() || 0;
-      const bTime = toDate(b.createdAt)?.getTime() || 0;
-      return aTime - bTime;
-    })
-    .slice(-MAX_CONTEXT_MESSAGES);
+    });
 
-  return messages;
+  const sourceIndex = messages.findIndex(message => message.id === sourceId);
+  const throughSource = sourceIndex >= 0 ? messages.slice(0, sourceIndex + 1) :
+    sourceTime ? messages.filter(message => (toDate(message.createdAt)?.getTime() || 0) < sourceTime.getTime()) : messages;
+  return throughSource.filter(isConversationReplyTurn).slice(-MAX_CONTEXT_MESSAGES);
 }
 
 export async function getChatState(tenantId: string, chatId: string, allowAutoResume = true): Promise<ChatState> {
@@ -4361,10 +4362,12 @@ export function normalizeExtractedFieldsForCrm(extracted?: Record<string, string
 
 export function mergeExtractedFieldsForCrm(
   heuristic?: Record<string, string> | null,
-  model?: Record<string, string> | null
+  model?: Record<string, string> | null,
+  allowInferredBudget = true,
 ) {
   const deterministic = normalizeExtractedFieldsForCrm(heuristic) || {};
   const inferred = normalizeExtractedFieldsForCrm(model) || {};
+  if (!allowInferredBudget) delete inferred.budgetBand;
   const merged = { ...deterministic, ...inferred };
   if (heuristic && Object.hasOwn(heuristic, "budgetBand")) {
     if (deterministic.budgetBand) merged.budgetBand = deterministic.budgetBand;
@@ -5291,7 +5294,7 @@ export async function handleIncomingMessage(
 
   const turnPolicy = classifyConversationTurn(inboundText, messageType);
   const [conversation, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
-    fetchConversation(chatId, tenantId),
+    fetchConversation(chatId, tenantId, messageId, inboundReceivedAt),
     fetchKbDocs(
       tenantId,
       inboundText,
@@ -5689,7 +5692,9 @@ export async function handleIncomingMessage(
         responseText: null,
       }
     : conversationalChoice);
-  const extractedFields = mergeExtractedFieldsForCrm(heuristicExtractedFields, liveCatalogTurn ? undefined : llmResult?.extractedFields) || null;
+  const allowInferredBudget = !previousBudgetTurn || !isUnconfirmedConversationTurn(previousBudgetTurn);
+  const extractedFields = mergeExtractedFieldsForCrm(heuristicExtractedFields,
+    liveCatalogTurn ? undefined : llmResult?.extractedFields, allowInferredBudget) || null;
   // The passive CRM observer records the draft recipient under its own purpose.
   if (contractContact && extractedFields) {
     delete extractedFields.email;

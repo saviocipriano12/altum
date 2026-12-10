@@ -23,6 +23,10 @@ test("the buyer can accept the last sent offer to route their proposal to the te
   };
   const buyer = { id: "reply", sender: "client" as const, text: "Sim, pode chamar." };
   assert.equal(acceptsPublishedTeamHandoff([offer, buyer], buyer.id), true);
+  assert.equal(acceptsPublishedTeamHandoff([offer, { id: "internal", sender: "system", text: "Fila revisada" },
+    { ...offer, id: "failed", text: "Qual dia prefere?", deliveryStatus: "failed" }, buyer], buyer.id), true);
+  assert.equal(acceptsPublishedTeamHandoff([offer, { ...offer, id: "sent", text: "Qual dia prefere?" }, buyer], buyer.id), false);
+  assert.equal(acceptsPublishedTeamHandoff([offer, { ...offer, id: "unknown", text: "Qual dia prefere?", deliveryStatus: "confirmation_pending" }, buyer], buyer.id), false);
   assert.equal(acceptsPublishedTeamHandoff([{ ...offer, text: "Recebi seu e-mail para a minuta do Plano Atendimento. A equipe prepara a minuta. Quer que eu chame alguém para seguir por aqui?" }, buyer], buyer.id), true);
   assert.equal(acceptsPublishedTeamHandoff([buyer], buyer.id), false);
   for (const invalid of [
@@ -314,6 +318,10 @@ test("a contratação conserva o plano escolhido e só cita condições publicad
   assert.equal(contact.email, "ana.compras@horizonte.example");
   assert.deepEqual(contact.contextMessageIds, ["chosen", "step"]);
   assert.equal(read("contato@horizonte.example")?.email, "contato@horizonte.example");
+  assert.equal(readContractContactFollowUp([...context, { id: "queued", sender: "agent", text: "Qual é sua cidade?", deliveryStatus: "queued" },
+    { id: "answer", sender: "client", text: "ana@horizonte.example" }], 3)?.email, "ana@horizonte.example");
+  assert.equal(readContractContactFollowUp([...context, { id: "uncertain", sender: "agent", text: "Qual é sua cidade?", deliveryStatus: "confirmation_pending" },
+    { id: "answer", sender: "client", text: "ana@horizonte.example" }], 3), null);
   const policy = { type: "policy", content: step };
   const other = { type: "catalog", productName: "Plano Avançado", paymentConditions: "cartão em até 12 vezes", content: "" };
   const catalog = { type: "catalog", productName: "Plano Atendimento", paymentConditions: "Pix ou cartão à vista", content: "" };
@@ -345,6 +353,8 @@ test("an explicit referring phrase quotes the previously discussed published pla
   assert.equal(findReferencedPublishedPrice(inbound, prices, history, "current")?.text, "Plano Atendimento custa R$ 3.800 por mês.");
   assert.equal(findReferencedPublishedPrice("Quanto custa aquele Plano Pro?", prices, history, "current"), null);
   assert.equal(findReferencedPublishedPrice(inbound, prices, [...history, { ...history[0], id: "2", text: "Também temos o Plano Pro." }], "current"), null);
+  assert.equal(findReferencedPublishedPrice(inbound, prices, [...history,
+    { ...history[0], id: "2", text: "Também temos o Plano Pro.", deliveryStatus: "confirmation_pending" }], "current"), null);
   assert.equal(findReferencedPublishedPrice(inbound, prices, [{ ...history[0], deliveryStatus: "failed" }], "current"), null);
 });
 
@@ -370,6 +380,12 @@ test("budget recall uses a short correction only when the buyer received a singl
   const reply = { id: "late-reply", sender: "client" as const, text: "Oi, voltei. Na verdade, até R$ 5 mil." };
   const recall = (prompt = question, answer = reply) => findBuyerBudgetRecall("Quanto eu falei que era meu orçamento?", [original, prompt, answer], "current")?.text;
   assert.equal(recall(), "O último orçamento que você informou foi de R$ 5 mil.");
+  assert.equal(findBuyerBudgetRecall("Quanto eu falei que era meu orçamento?", [original, question,
+    { ...question, id: "pending", text: "Em que cidade vocês estão?", deliveryStatus: "pending" }, reply], "current")?.text,
+    "O último orçamento que você informou foi de R$ 5 mil.");
+  assert.equal(findBuyerBudgetRecall("Quanto eu falei que era meu orçamento?", [original, question,
+    { ...question, id: "uncertain", text: "Em que cidade vocês estão?", deliveryStatus: "pending_confirmation" }, reply], "current")?.text,
+    "O último orçamento que você informou foi de R$ 8000.");
   assert.equal(recall(question, { ...reply, text: "Ainda não defini." }), "Seu último retorno deixou o orçamento em aberto.");
   for (const prompt of [
     { ...question, deliveryStatus: "failed" },

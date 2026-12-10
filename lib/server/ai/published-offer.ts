@@ -1,7 +1,7 @@
 import { countConversationQuestions, splitConversationSentences } from "./conversation-policy";
 import { extractObservedBuyerBudget, isStandaloneBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { asksForOwnBudgetRecall } from "./conversation-policy";
-import { selectConversationContext } from "./conversation-context";
+import { isConversationReplyTurn, isUndeliveredConversationTurn, selectConversationContext } from "./conversation-context";
 
 const PRICE_QUESTION = /\b(?:quanto (?:custa|fica)|qual (?:e )?(?:o |a )?(?:preco|valor|mensalidade)|(?:saber|informar) (?:o |a )?(?:preco|valor|mensalidade))\s+(?:(?:do|da|o|a|de)\s+)?((?:plano|pacote|servico) .+)$/;
 const FIXED_PRICE = /^(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s+custa\s+R\$\s*(\d+(?:\.\d{3})*(?:,\d{2})?)(\s+(?:(?:por|ao)\s+(?:m[êe]s|ano)|mensais|anuais|[àa] vista))?\.?$/iu;
@@ -69,7 +69,9 @@ export function findReferencedPublishedPrice(inbound: string, sources: readonly 
       if (name) offers.set(comparable(name), name);
     }
   }
-  const turns = selectConversationContext([...conversation], messageId).turns.filter(turn => turn.sender !== "system").slice(-12);
+  const context = selectConversationContext(conversation.filter(isConversationReplyTurn), messageId);
+  if (context.previousDeliveryUnconfirmed) return null;
+  const turns = context.turns.slice(-12);
   const mentions = [...offers].filter(([key]) => turns.some(turn => ` ${comparable(turn.text)} `.includes(` ${key} `)));
   if (mentions.length !== 1 || (sentences[0].endsWith("o whatsapp") && !turns.some(turn => comparable(turn.text).includes("whatsapp")))) return null;
   const price = findPublishedNamedPrice(`Quanto custa o ${mentions[0][1]}`, sources);
@@ -80,7 +82,7 @@ export function findBuyerBudgetRecall(inbound: string, conversation: readonly Co
   if (!asksForOwnBudgetRecall(inbound)) return null;
   const currentIndex = conversation.findIndex(turn => turn.id === messageId);
   const previousTurns = conversation.slice(0, currentIndex === -1 ? conversation.length : currentIndex)
-    .filter(turn => turn.sender !== "system");
+    .filter(isConversationReplyTurn);
   for (let index = previousTurns.length - 1; index >= 0; index--) {
     const message = previousTurns[index];
     if (message.sender !== "client") continue;
@@ -125,7 +127,7 @@ export function findPublishedProposalTeamReply(sentence: string, sources: readon
 export function acceptsPublishedTeamHandoff(conversation: readonly ContractMessage[], messageId: string) {
   const index = conversation.findIndex(message => message.id === messageId);
   const buyer = conversation[index];
-  const offer = conversation[index - 1];
+  const offer = index > 0 ? conversation.slice(0, index).findLast(isConversationReplyTurn) : undefined;
   if (buyer?.sender !== "client" || countConversationQuestions(buyer.text) || offer?.sender !== "agent" || offer.senderId !== "altum_ai" ||
     !["sent", "delivered", "read"].includes(offer.deliveryStatus || "") || !HANDOFF_CONSENT.test(comparable(buyer.text)) ||
     countConversationQuestions(offer.text) !== 1) return false;
@@ -137,10 +139,11 @@ export function acceptsPublishedTeamHandoff(conversation: readonly ContractMessa
 /** Bind the address to the buyer's choice and the email request immediately before it. */
 export function readContractContactFollowUp(conversation: readonly ContractMessage[], index: number) {
   const buyer = conversation[index];
-  const prompt = conversation[index - 1];
-  const selection = conversation[index - 2];
-  if (buyer?.sender !== "client" || prompt?.sender !== "agent" || selection?.sender !== "client" ||
-    ["queued", "pending", "sending", "failed", "cancelled", "confirmation_pending", "pending_confirmation"].includes(prompt.deliveryStatus || "")) return null;
+  if (buyer?.sender !== "client") return null;
+  const previous = conversation.slice(0, index).filter(isConversationReplyTurn);
+  const prompt = previous.at(-1);
+  const selection = previous.at(-2);
+  if (prompt?.sender !== "agent" || isUndeliveredConversationTurn(prompt) || selection?.sender !== "client") return null;
   const offer = prompt.text.trim().match(CONTRACT_CONTACT)?.[1];
   // A previously sent request can still receive an answer after the contracting guidance changed.
   const names = new Set([...requestedOfferNames(selection.text, CONTRACT_CHOICE), ...requestedOfferNames(selection.text, CONTRACT_QUESTION)]);

@@ -220,6 +220,20 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       if (copiedPrompt) await adminDb.collection("messages").doc(chat.id + "_human_copy").set({tenantId, chatId: chat.id,
         leadId: lead.id, type: "text", sender: "agent", senderId: uid, text: first.reply.get("text"),
         deliveryStatus: "sent", createdAt: new Date(agedAt + 20_000)});
+      if (whatsapp) {
+        const batch = adminDb.batch();
+        for (let index = 0; index < 29; index++) {
+          batch.set(adminDb.collection("messages").doc(chat.id + "_internal_" + index), {
+            tenantId, chatId: chat.id, leadId: lead.id, sender: "system", type: "text",
+            text: "Registro interno da recuperação do canal", createdAt: new Date(agedAt + 30_000 + index),
+          });
+        }
+        batch.set(adminDb.collection("messages").doc(chat.id + "_failed"), {
+          tenantId, chatId: chat.id, leadId: lead.id, sender: "agent", type: "text",
+          text: "Qual é o seu orçamento?", deliveryStatus: "failed", createdAt: new Date(agedAt + 60_000),
+        });
+        await batch.commit();
+      }
       const second = await turn("preference", `Pode ser dia ${spoken} às ${time}h.`, new Date());
       if (legacyLog) {
         assert.equal(legacyLog.id, `${tenantId}_${chat.id}_${second.message.id}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 220));
@@ -246,7 +260,7 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       await processAiJobNow(second.job.jobId);
       const messages = await adminDb.collection("messages").where("tenantId", "==", tenantId)
         .where("chatId", "==", chat.id).where("sender", "==", "agent").get();
-      assert.equal(messages.size, copiedPrompt ? 3 : 2);
+      assert.equal(messages.size, copiedPrompt || whatsapp ? 3 : 2);
       console.log(name + ": " + rows.docs[0].get("status"));
     }
     range = {start: endAt, end: siteEndAt};

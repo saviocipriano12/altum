@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "",
+  FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8181" ? "127.0.0.1:8181" : "127.0.0.1:8080",
+  FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "",
   FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "synthetic-test-key",
   ALTUM_CRM_SEMANTIC_ENABLED: "1", ALTUM_CRM_SEMANTIC_RESERVATION_USD: "0.25" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
@@ -19,14 +20,14 @@ const tenantId = `qa_semantic_${Date.now()}`, other = `${tenantId}_off`; let seq
 const tenantScope = new Set([tenantId, other]);
 process.env.ALTUM_CRM_SEMANTIC_TENANTS = tenantId;
 const originalFetch = globalThis.fetch;
-let duringCall: (() => Promise<void>) | undefined;
+let duringCall: ((messages: { id: string; sender: string }[]) => Promise<void>) | undefined;
 globalThis.fetch = async (url, init) => {
   const address = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
   if (["127.0.0.1", "localhost"].includes(address.hostname)) return originalFetch(url, init);
   assert.equal(address.href, "https://api.openai.com/v1/chat/completions"); calls++;
   const body = JSON.parse(String(init?.body)), messages = JSON.parse(body.messages[1].content).messages;
   const source = messages.find((message: { sender: string }) => message.sender === "client");
-  await duringCall?.();
+  await duringCall?.(messages);
   return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ facts: [
     { field: "budgetBand", value: "três mil reais", messageId: source.id, excerpt: source.text, confidence: 0.95 },
   ] }) } }], usage: { prompt_tokens: 100, completion_tokens: 50 } });
@@ -68,6 +69,33 @@ test("continuous observer fills CRM using semantic buyer facts, caches retry and
   assert.equal(receipts.size, 1); assert.equal(receipts.docs[0].data().status, "completed");
   const usage = await adminDb.collection("ai_usage_ledger").doc(receipts.docs[0].id).get();
   assert.equal(usage.data()?.inputTokens, 100); assert.equal(usage.data()?.estimatedCostUsd, null);
+});
+
+test("a literal amount guessed by the model cannot bypass an intervening uncertain delivery", async () => {
+  const f = await fixture(), before = calls;
+  const now = Date.now();
+  const messageData = { tenantId, chatId: f.chat.id, leadId: f.lead.id, sender: "agent", type: "text" };
+  const question = f.message.parent.doc(f.message.id + "_question");
+  const uncertain = f.message.parent.doc(f.message.id + "_uncertain");
+  await Promise.all([
+    question.set({ ...messageData, text: "Qual é o seu orçamento para este projeto?", deliveryStatus: "sent", createdAt: new Date(now - 2_000) }),
+    uncertain.set({ ...messageData, text: "Quantas pessoas estão na sua equipe?", deliveryStatus: "confirmation_pending", createdAt: new Date(now - 1_000) }),
+    f.message.update({ text: "Até três mil reais.", createdAt: new Date(now) }),
+  ]);
+  duringCall = async messages => { assert.deepEqual(messages.map(message => message.id), [f.message.id]); };
+  assert.equal((await observe(f.input)).observed, true);
+  assert.equal(calls, before + 1);
+  assert.equal((await f.lead.get()).data()?.customFields?.orcamento, undefined);
+  assert.equal((await f.lead.get()).get("aiCommercialReadState.status"), "checked");
+
+  await uncertain.update({ deliveryStatus: "failed" });
+  duringCall = undefined;
+  // A new reply may now use the last delivered question as evidence.
+  const retry = f.message.parent.doc(f.message.id + "_repeat");
+  await f.message.delete();
+  await retry.set({ ...messageData, sender: "client", text: "Até três mil reais.", createdAt: new Date(now + 1_000) });
+  assert.equal((await observe({ ...f.input, messageId: retry.id })).observed, true);
+  assert.equal((await f.lead.get()).get("customFields.orcamento"), "3000 reais");
 });
 test("two 300-character source IDs with the same 240-character prefix remain distinct through the CRM queue", async () => {
   const f = await fixture(), prefix = `${tenantId}_${"p".repeat(240 - tenantId.length - 1)}`;

@@ -412,6 +412,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     learningSignals ? `Aprendizado recente (use como sinal, nao regra fixa): ${learningSignals}` : "",
     !options?.structuredHistory && conversation ? `Historico recente:\n${conversation}` : "",
     context.omittedTurns ? `Historico limitado: ${context.omittedTurns} mensagens anteriores omitidas. Nao presuma o conteudo ausente.` : "",
+    context.previousDeliveryUnconfirmed ? "A última mensagem do atendimento está com entrega sem confirmação. Se o cliente responder de forma ambígua, confirme a qual assunto se refere antes de avançar." : "",
     kb ? `Base relevante:\n${kb}` : "",
     `Mensagem atual do lead: ${inboundText}`,
     "Exemplo bom 1: lead='oi' -> responseText='Oi! Tudo bem? Pode falar, como posso te ajudar?'",

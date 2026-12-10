@@ -17,6 +17,9 @@ test("agent heuristic rejects unrelated numbers and a buyer correction beats sta
   const lateReply = extractBusinessFields("Voltei. Na verdade, até R$ 5.400,50.", config, prompt);
   assert.equal(mergeExtractedFieldsForCrm(lateReply, { budget: "8 mil" })?.budgetBand, "5.400,50");
   assert.equal(extractBusinessFields("Até R$ 5.400,50.", config, { ...prompt, deliveryStatus: "failed" })?.budgetBand, undefined);
+  const uncertain = extractBusinessFields("Até R$ 5.400,50.", config, { ...prompt, deliveryStatus: "confirmation_pending" });
+  assert.deepEqual(mergeExtractedFieldsForCrm(uncertain, { budget: "5.400,50", serviceInterest: "CRM" }, false), { serviceInterest: "CRM" });
+  assert.equal(mergeExtractedFieldsForCrm(corrected, { budget: "8 mil" }, false)?.budgetBand, "5 mil");
 });
 
 test("extrai negocio, objetivo e canais sem depender do modelo", () => {

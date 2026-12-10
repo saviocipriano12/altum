@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { selectConversationContext } from "../lib/server/ai/conversation-context.ts";
+import { conversationDeliveryStatus, selectConversationContext } from "../lib/server/ai/conversation-context.ts";
 import { buildConversationAgentPrompt, buildOpenAiConversationMessages, type ConversationAgentInput } from "../lib/server/ai/router.ts";
 import { classifyConversationTurn, enforceConversationTurnPolicy, requestsHumanHandoff } from "../lib/server/ai/conversation-policy.ts";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
@@ -34,11 +34,36 @@ test("bounded transcript retains chronology and announces omitted context", () =
 });
 
 test("an unsent response is not falsely treated as something the client already saw", () => {
-  for (const deliveryStatus of ["sending", "queued", "failed", "pending_confirmation", "confirmation_pending", "cancelled"]) {
+  for (const deliveryStatus of ["sending", "queued", "pending", "failed", "pending_confirmation", "confirmation_pending", "cancelled", "canceled"]) {
     const context = selectConversationContext([{ id: "not-sent", text: "O seu pagamento esta aprovado", sender: "agent", deliveryStatus },
       { id: "client", text: "E agora?", sender: "client" }]);
     assert.equal(context.turns.length, 1); assert.equal(context.turns[0].id, "client");
   }
+});
+
+test("provider history for a delayed job ends before its own source message", () => {
+  const conversation: ConversationAgentInput["conversation"] = [
+    { id: "before", text: "Qual é o seu orçamento?", sender: "agent", deliveryStatus: "sent" },
+    { id: "current", text: "R$ 5 mil", sender: "client" },
+    { id: "later", text: "Depois mudei para R$ 8 mil", sender: "client" },
+  ];
+  const context = selectConversationContext(conversation, base.inboundMessageId);
+  assert.deepEqual(context.turns.map(turn => turn.id), ["before"]);
+  assert.doesNotMatch(buildConversationAgentPrompt({ ...base, inboundText: "R$ 5 mil", conversation }).userPrompt, /Depois mudei/);
+});
+
+test("an in-flight reply is not shown as delivered or silently skipped past", () => {
+  const conversation: ConversationAgentInput["conversation"] = [
+    { id: "older", sender: "agent", text: "Qual é seu orçamento?", deliveryStatus: "sent" },
+    { id: "in-flight", sender: "agent", text: "Quantas pessoas usariam?", deliveryStatus: conversationDeliveryStatus({ status: "sending", deliveryStatus: "queued" }) },
+    { id: "current", sender: "client", text: "Cinco" },
+  ];
+  const context = selectConversationContext(conversation, base.inboundMessageId);
+  assert.equal(context.previousDeliveryUnconfirmed, true);
+  assert.deepEqual(context.turns.map(turn => turn.id), ["older"]);
+  const prompt = buildConversationAgentPrompt({ ...base, inboundText: "Cinco", conversation }).userPrompt;
+  assert.match(prompt, /entrega sem confirmação/);
+  assert.doesNotMatch(prompt, /Quantas pessoas usariam/);
 });
 
 test("system timeline records never gain instruction authority in provider history", () => {

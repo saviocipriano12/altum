@@ -9,7 +9,7 @@ const leadId = `lead_crm_observer_${suffix}`;
 const chatId = `chat_crm_observer_${suffix}`;
 
 Object.assign(process.env, { FIREBASE_PROJECT_ID: PROJECT_ID, NEXT_PUBLIC_FIREBASE_PROJECT_ID: PROJECT_ID,
-  GCLOUD_PROJECT: PROJECT_ID, FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
+  GCLOUD_PROJECT: PROJECT_ID, FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8181" ? "127.0.0.1:8181" : "127.0.0.1:8080",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 
 let adminDb: typeof import("../app/lib/server/firebase-admin.ts").adminDb;
@@ -297,12 +297,22 @@ test("a resposta de orçamento após 75 horas atualiza a ficha sem transformar p
   assert.equal((await ref.get()).get("customFields.orcamento"), "8 mil");
 
   await store("question", "agent", "Qual é o seu orçamento para este projeto?", 10_000, "read");
+  await store("never_received", "agent", "Qual é o telefone da equipe?", 20_000, "failed");
   const correction = await store("correction", "client", "Voltei. Na verdade, até R$ 5 mil.", 75 * hour + 10_000);
   await observe(correction);
   await observe(initial);
   const corrected = await ref.get();
   assert.equal(corrected.get("customFields.orcamento"), "5 mil");
   assert.equal(corrected.data()?.aiFieldEvidence["custom.orcamento"].messageId, correction);
+
+  await store("intervening", "client", "Mudando de assunto, quero conhecer a integração.", 75 * hour + 10_500);
+  await observe(await store("without_prompt", "client", "Até R$ 6 mil", 75 * hour + 10_700));
+  assert.equal((await ref.get()).get("customFields.orcamento"), "5 mil");
+
+  await store("question_again", "agent", "Qual é o seu orçamento?", 75 * hour + 10_800, "sent");
+  await store("uncertain", "agent", "Quanto custa o plano de vocês?", 75 * hour + 10_900, "confirmation_pending");
+  await observe(await store("after_uncertain", "client", "Até R$ 7 mil", 75 * hour + 10_950));
+  assert.equal((await ref.get()).get("customFields.orcamento"), "5 mil");
 
   await store("quote", "agent", "Este plano custa R$ 4 mil. Qual seria o melhor horário para a reunião?", 75 * hour + 11_000, "delivered");
   await observe(await store("ambiguous", "client", "Até R$ 4 mil?", 75 * hour + 12_000));
