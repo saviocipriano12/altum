@@ -107,6 +107,7 @@ Passo a passo operacional: [`docs/FIREBASE_CONFIGURACAO_PASSO_A_PASSO.md`](./FIR
 - [ ] Definir responsavel e canal de incidente, RTO e RPO iniciais.
 - [ ] Evitar dados pessoais completos nos logs e definir retencao/mascaramento.
 - Evidencia: restore testado, alerta recebido e runbook de incidente acessivel.
+- Roteiro da recuperacao e da revisao de filas em [Incident Playbook de Go-Live](go-live-incident-playbook.md#4-recuperação-após-perda-de-dados).
 
 ## P1 — concluir logo apos os bloqueadores
 

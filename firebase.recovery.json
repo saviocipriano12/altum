@@ -1,0 +1,13 @@
+{
+  "firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json" },
+  "storage": { "rules": "storage.rules" },
+  "emulators": {
+    "auth": { "host": "127.0.0.1", "port": 9191 },
+    "firestore": { "host": "127.0.0.1", "port": 8181 },
+    "storage": { "host": "127.0.0.1", "port": 9291 },
+    "ui": { "enabled": false },
+    "hub": { "host": "127.0.0.1", "port": 4491 },
+    "logging": { "host": "127.0.0.1", "port": 4591 },
+    "singleProjectMode": true
+  }
+}
