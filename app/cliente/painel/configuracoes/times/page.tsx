@@ -216,6 +216,7 @@ export default function ClienteTimesPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [dataWarning, setDataWarning] = useState<string | null>(null);
+  const [directoryError, setDirectoryError] = useState("");
   const [teams, setTeams] = useState<Team[]>([]);
   const [defaultTeam, setDefaultTeam] = useState("comercial");
   const [members, setMembers] = useState<Member[]>([]);
@@ -229,6 +230,7 @@ export default function ClienteTimesPage() {
   const [directorySearch, setDirectorySearch] = useState("");
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const focusedDirectory = useRef(false);
+  const directoryRequest = useRef<AbortController | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [personComposerOpen, setPersonComposerOpen] = useState(false);
@@ -258,54 +260,43 @@ export default function ClienteTimesPage() {
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
-    try {
-      setLoading(true);
-      setError(null);
-      setDataWarning(null);
-      const [settingsRes, usersRes, channelsRes, metricsRes, auditRes] =
-        await Promise.all([
-          authedFetch(`/api/tenant/${tenant.tenantId}/settings`),
-          authedFetch(`/api/tenant/${tenant.tenantId}/users`),
-          authedFetch(`/api/tenant/${tenant.tenantId}/channels`),
-          authedFetch(`/api/tenant/${tenant.tenantId}/metrics-summary`),
-          canManageUsers
-            ? authedFetch(`/api/tenant/${tenant.tenantId}/audit-log`)
-            : Promise.resolve(null),
-        ]);
-      const settings = (await settingsRes.json()) as SettingsPayload;
-      const users = (await usersRes.json()) as UsersPayload;
-      const channelsPayload = (await channelsRes
-        .json()
-        .catch(() => ({}))) as ChannelsPayload;
-      const metricsPayload = (await metricsRes.json().catch(() => ({}))) as {
-        operations?: { teamPerformance?: Performance[] };
-      };
-      const auditPayload = auditRes
-        ? ((await auditRes.json().catch(() => ({}))) as { items?: AuditItem[] })
-        : {};
-      if (!settingsRes.ok || !usersRes.ok)
-        throw new Error(
-          settings.error ||
-            users.error ||
-            "Não foi possível carregar a operação.",
-        );
+    directoryRequest.current?.abort();
+    const request = new AbortController();
+    directoryRequest.current = request;
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
+    const read = async <T,>(path: string): Promise<T> => {
+      const response = await authedFetch(`/api/tenant/${tenant.tenantId}/${path}`, { signal });
+      const payload = await response.json() as T & { error?: string };
+      if (!response.ok) throw new Error(payload.error || "Não foi possível carregar os dados da equipe.");
+      return payload;
+    };
+    setLoading(true);
+    setError(null);
+    setDirectoryError("");
+    setDataWarning(null);
+    void Promise.allSettled([
+      read<ChannelsPayload>("channels"),
+      read<{ operations?: { teamPerformance?: Performance[] } }>("metrics-summary"),
+      canManageUsers ? read<{ items?: AuditItem[] }>("audit-log") : Promise.resolve(null),
+    ]).then(([channelsResult, metrics, audit]) => {
+      if (request.signal.aborted) return;
       const unavailable: string[] = [];
-      if (!channelsRes.ok) unavailable.push("canais");
-      if (!metricsRes.ok) unavailable.push("indicadores");
-      if (auditRes && !auditRes.ok) unavailable.push("histórico de alterações");
-      if (unavailable.length) {
-        setDataWarning(
-          `Não foi possível atualizar ${unavailable.join(", ")}. Os dados principais da equipe continuam disponíveis; tente novamente em instantes.`,
-        );
-      }
+      if (channelsResult.status === "fulfilled") setChannels(channelsResult.value.items || []);
+      else unavailable.push("canais");
+      if (metrics.status === "fulfilled") setPerformance(metrics.value.operations?.teamPerformance || []);
+      else unavailable.push("indicadores");
+      if (audit.status === "fulfilled") setAuditItems(audit.value?.items || []);
+      else unavailable.push("histórico de alterações");
+      if (unavailable.length) setDataWarning(`Não foi possível atualizar ${unavailable.join(", ")}.`);
+    });
+    try {
+      const [settings, users] = await Promise.all([read<SettingsPayload>("settings"), read<UsersPayload>("users")]);
+      if (request.signal.aborted) return;
       const nextTeams = settings.settings?.rules?.inbox?.teams || [];
       const nextMembers = users.items || [];
       setTeams(nextTeams);
       setMembers(nextMembers);
       setSavedMembers(nextMembers);
-      setChannels(channelsPayload.items || []);
-      setPerformance(metricsPayload.operations?.teamPerformance || []);
-      setAuditItems(auditPayload.items || []);
       setDefaultTeam(
         settings.settings?.rules?.inbox?.defaultTeam ||
           nextTeams.find((item) => item.isDefault)?.id ||
@@ -317,18 +308,17 @@ export default function ClienteTimesPage() {
           : nextTeams[0]?.id || null,
       );
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : "Não foi possível carregar a operação.",
-      );
+      if (!request.signal.aborted) {
+        setDirectoryError(e instanceof Error && e.name === "Error" ? e.message : "Não foi possível carregar as pessoas e os times.");
+      }
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [canManageUsers, tenant?.tenantId]);
 
   useEffect(() => {
     void loadData();
+    return () => directoryRequest.current?.abort();
   }, [loadData]);
 
   useEffect(() => {
@@ -919,14 +909,6 @@ export default function ClienteTimesPage() {
           {notice}
         </p>
       )}
-      {dataWarning && (
-        <p
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
-        >
-          {dataWarning}
-        </p>
-      )}
       <section className="grid gap-3 sm:grid-cols-3">
         {[
           {
@@ -1414,6 +1396,10 @@ export default function ClienteTimesPage() {
       </section>
       <PeopleDirectory
         headingRef={peopleHeading}
+        loading={loading}
+        loadError={directoryError}
+        loadWarning={dataWarning}
+        onRetry={() => void loadData()}
         members={members}
         teams={teams}
         channels={channels}
@@ -1715,6 +1701,10 @@ function TeamInsights({
 
 function PeopleDirectory({
   headingRef,
+  loading,
+  loadError,
+  loadWarning,
+  onRetry,
   members,
   teams,
   channels,
@@ -1731,6 +1721,10 @@ function PeopleDirectory({
   onGenerateQr,
 }: {
   headingRef: RefObject<HTMLHeadingElement | null>;
+  loading: boolean;
+  loadError: string;
+  loadWarning: string | null;
+  onRetry: () => void;
   members: Member[];
   teams: Team[];
   channels: Channel[];
@@ -1959,6 +1953,15 @@ function PeopleDirectory({
             className="w-full rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2.5 text-sm outline-none focus-visible:border-[var(--cliente-selection)] sm:w-64"
           />
         </div>
+        {(loadError || loadWarning) && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <p role={loadError ? "alert" : "status"}>{loadError || loadWarning}</p>
+            <button type="button" onClick={onRetry} disabled={loading}
+              className="min-h-11 rounded-xl border border-[var(--cliente-border)] px-3 text-sm font-semibold">
+              Tentar novamente
+            </button>
+          </div>
+        )}
         <div className="mt-4 space-y-2">
           {visible.map((member) => {
             const memberId = String(member.userId || member.id || member.email);
@@ -2019,9 +2022,9 @@ function PeopleDirectory({
               </button>
             );
           })}
-          {!visible.length ? (
+          {!visible.length && !loadError ? (
             <p className="rounded-xl border border-dashed border-[var(--cliente-border)] p-5 text-sm text-[var(--cliente-card-text-soft)]">
-              Nenhuma pessoa encontrada.
+              {loading ? "Carregando pessoas…" : "Nenhuma pessoa encontrada."}
             </p>
           ) : null}
         </div>
@@ -2742,11 +2745,16 @@ function PersonComposer({
     if (result) titleRef.current?.focus();
   }, [result]);
 
+  function dismiss() {
+    dialogRef.current?.close();
+    onClose();
+  }
+
   return (
     <dialog ref={dialogRef} aria-labelledby="invite-person-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (!saving) onClose();
+        if (!saving) dismiss();
       }}
       className="fixed inset-x-0 bottom-0 top-auto m-0 max-h-[100dvh] w-full max-w-none overflow-y-auto rounded-t-3xl bg-[var(--cliente-surface)] p-5 text-[var(--cliente-card-text)] shadow-2xl backdrop:bg-black/40 sm:inset-0 sm:m-auto sm:max-h-[90dvh] sm:max-w-xl sm:rounded-3xl sm:p-7">
         <div className="flex items-start justify-between">
@@ -2760,7 +2768,7 @@ function PersonComposer({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={dismiss}
             aria-label="Fechar convite"
             disabled={saving}
             className="rounded-xl p-2 text-slate-500 hover:bg-slate-100"
@@ -2873,7 +2881,7 @@ function PersonComposer({
           <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
             <button
               type="button"
-              onClick={onClose}
+              onClick={dismiss}
               disabled={saving}
               className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-100"
             >
