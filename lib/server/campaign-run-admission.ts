@@ -10,6 +10,7 @@ export type CampaignRunPlan = {
   jobs: Array<{ leadIds: string[]; dueAt: string }>;
   // Older accepted runs predate number verification. New plans align one fingerprint per lead in job order.
   recipientPhoneFingerprints?: string[];
+  recipientReauthorizations?: Record<string, string>;
 };
 export class CampaignReviewChangedError extends Error {
   readonly code = "CAMPAIGN_REVIEW_CHANGED";

@@ -1,4 +1,4 @@
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type DocumentSnapshot } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhone } from "@/app/lib/server/phone";
@@ -6,7 +6,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
-import { appendCampaignPhoneOptOut, campaignPhoneOptOutRef } from "@/lib/server/whatsapp-campaign-opt-out";
+import { appendCampaignPhoneOptOut, campaignPhoneOptOutRef, readCampaignPhonePreference } from "@/lib/server/whatsapp-campaign-opt-out";
 import { hasWhatsAppCampaignPermission, hasWhatsAppOptOut } from "@/lib/server/whatsapp-compliance";
 import { WHATSAPP_PERMISSION_SOURCES, type WhatsAppCampaignPermission } from "@/lib/whatsapp-campaign-permission";
 
@@ -32,11 +32,20 @@ function contactFor(scope: Scope, data: FirebaseFirestore.DocumentData | undefin
   return { data, phone: normalizePhone(raw), blockRef: campaignPhoneOptOutRef(scope.tenantId, raw) };
 }
 
-function permissionFor(contact: ReturnType<typeof contactFor>, blocked: boolean): WhatsAppCampaignPermission {
+function permissionFor(contact: ReturnType<typeof contactFor>, refusal: DocumentSnapshot | null): WhatsAppCampaignPermission {
   if (!contact.blockRef) return { status: "no_phone", phone: "" };
-  const status = blocked || hasWhatsAppOptOut(contact.data) ? "blocked"
-    : hasWhatsAppCampaignPermission(contact.data) ? "allowed" : "unrecorded";
-  return { status, phone: contact.phone };
+  const contactBlocked = hasWhatsAppOptOut(contact.data);
+  const preference = readCampaignPhonePreference(refusal);
+  if (contactBlocked || preference.blocked) {
+    const manualRefusalId = refusal?.get("sourceId");
+    return {
+      status: "blocked",
+      phone: contact.phone,
+      ...(!contactBlocked && refusal?.get("source") === "crm_manual" && typeof manualRefusalId === "string" && manualRefusalId
+        ? { manualRefusalId } : {}),
+    };
+  }
+  return { status: hasWhatsAppCampaignPermission(contact.data) ? "allowed" : "unrecorded", phone: contact.phone };
 }
 
 function errorResponse(error: unknown) {
@@ -50,8 +59,8 @@ export async function GET(req: Request, context: Context) {
   try {
     const scope = await scopeFor(req, context);
     const contact = contactFor(scope, (await scope.ref.get()).data());
-    const blocked = contact.blockRef ? (await contact.blockRef.get()).exists : false;
-    return NextResponse.json(permissionFor(contact, blocked), { headers: { "Cache-Control": "no-store" } });
+    const refusal = contact.blockRef ? await contact.blockRef.get() : null;
+    return NextResponse.json(permissionFor(contact, refusal), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorResponse(error);
   }
@@ -64,11 +73,15 @@ export async function PATCH(req: Request, context: Context) {
     const body = await req.json().catch(() => null);
     const decision = body?.decision;
     const evidence = WHATSAPP_PERMISSION_SOURCES.find(source => source.id === body?.source);
-    if ((decision !== "allowed" && decision !== "blocked") || typeof body?.phone !== "string" || !/^[1-9]\d{9,14}$/.test(body.phone)) {
+    const isReauthorization = decision === "reauthorized";
+    if ((decision !== "allowed" && decision !== "blocked" && !isReauthorization) || typeof body?.phone !== "string" || !/^[1-9]\d{9,14}$/.test(body.phone)) {
       throw new RouteAuthError(400, "invalid_permission", "Confira o telefone e a autorização selecionada.");
     }
-    if (decision === "allowed" && !evidence) {
+    if (decision !== "blocked" && !evidence) {
       throw new RouteAuthError(400, "missing_evidence", "Informe onde a pessoa autorizou as campanhas.");
+    }
+    if (isReauthorization && (body.confirmedAfterRefusal !== true || typeof body.refusalId !== "string" || !body.refusalId || body.refusalId.length > 180)) {
+      throw new RouteAuthError(400, "confirmation_required", "Confirme que a pessoa voltou a autorizar campanhas depois da recusa.");
     }
 
     const event = adminDb.collection("lead_events").doc();
@@ -77,15 +90,27 @@ export async function PATCH(req: Request, context: Context) {
       if (!contact.blockRef || contact.phone !== body.phone) {
         throw new RouteAuthError(409, "phone_changed", "O telefone da ficha mudou. Confira o número antes de registrar.");
       }
-      const current = permissionFor(contact, (await tx.get(contact.blockRef)).exists);
+      const refusal = await tx.get(contact.blockRef);
+      const current = permissionFor(contact, refusal);
       if (current.status === decision) return current;
-      if (current.status === "blocked") throw new RouteAuthError(409, "phone_blocked", "Já existe uma recusa registrada para este número.");
+      if (isReauthorization) {
+        if (current.status === "allowed" && !readCampaignPhonePreference(refusal).blocked
+          && refusal.get("sourceId") === body.refusalId && refusal.get("reauthorizedLeadId") === scope.leadId) return current;
+        if (current.manualRefusalId !== body.refusalId) {
+          throw new RouteAuthError(409, "refusal_changed", "A situação do telefone mudou. Confira o registro antes de continuar.");
+        }
+      } else if (current.status === "blocked") {
+        throw new RouteAuthError(409, "phone_blocked", "Já existe uma recusa registrada para este número.");
+      }
       const recordedAt = FieldValue.serverTimestamp();
       if (decision === "blocked") {
         appendCampaignPhoneOptOut(tx, { tenantId: scope.tenantId, phone: contact.phone, source: "crm_manual", sourceId: event.id });
       }
+      if (isReauthorization) {
+        tx.update(contact.blockRef, { blocked: false, reauthorizationId: event.id, reauthorizedLeadId: scope.leadId, reauthorizedAt: recordedAt });
+      }
       tx.update(scope.ref, {
-        whatsappCampaignConsent: decision === "allowed" ? {
+        whatsappCampaignConsent: decision !== "blocked" ? {
           allowed: true, phone: contact.phone, source: "crm_manual", recordedBy: scope.user.uid,
           recordedAt, evidence: evidence?.id ?? null,
         } : FieldValue.delete(),
@@ -93,10 +118,13 @@ export async function PATCH(req: Request, context: Context) {
       tx.create(event, {
         tenantId: scope.tenantId, leadId: scope.leadId, actorId: scope.user.uid,
         actorName: scope.user.name || "Equipe", createdAt: recordedAt, type: "whatsapp_campaign_permission",
-        title: decision === "allowed" ? "Aceite para campanhas de WhatsApp" : "Recusa de campanhas de WhatsApp",
-        detail: decision === "allowed" ? evidence?.label ?? "" : "O número foi bloqueado para campanhas desta empresa.",
+        title: isReauthorization ? "Novo aceite para campanhas de WhatsApp"
+          : decision === "allowed" ? "Aceite para campanhas de WhatsApp" : "Recusa de campanhas de WhatsApp",
+        detail: decision !== "blocked" ? evidence?.label ?? "" : "O número foi bloqueado para campanhas desta empresa.",
+        ...(isReauthorization ? { replacesRefusalId: body.refusalId } : {}),
       });
-      return { status: decision, phone: contact.phone };
+      return decision === "blocked" ? { status: "blocked", phone: contact.phone, manualRefusalId: event.id }
+        : { status: "allowed", phone: contact.phone };
     });
     return NextResponse.json(result);
   } catch (error) {

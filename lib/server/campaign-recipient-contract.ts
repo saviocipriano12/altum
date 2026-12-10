@@ -6,7 +6,7 @@ import { normalizeOutboundText } from "./chat-outbound-payload";
 import { normalizeOutboundTemplate } from "./chat-outbound-template";
 import { createChatOutboundFingerprint, createChatOutboundIdentity } from "./chat-outbound-idempotency";
 import { evaluateWhatsAppBulkCompliance } from "./whatsapp-compliance";
-import { hasCampaignPhoneOptOut, WHATSAPP_CAMPAIGN_PHONE_OPT_OUT } from "./whatsapp-campaign-opt-out";
+import { getCampaignPhonePreference, WHATSAPP_CAMPAIGN_PHONE_OPT_OUT } from "./whatsapp-campaign-opt-out";
 import { appendCampaignDeliveryAcknowledgement } from "./campaign-delivery-acknowledgement";
 import { parsePublicChatAssetUrl } from "./chat-public-asset";
 import type { CampaignRunPlan } from "./campaign-run-admission";
@@ -66,7 +66,13 @@ async function check(request: CampaignRecipientRequest, tenantId: string, chatId
   const compliance = evaluateWhatsAppBulkCompliance(lead.data()!, { requireCampaignPermission: true });
   const chatCompliance = evaluateWhatsAppBulkCompliance(chat.data()!);
   if (!compliance.allowed || !chatCompliance.allowed) throw new CampaignRecipientBlockedError(compliance.reason || chatCompliance.reason, "compliance");
-  if (await hasCampaignPhoneOptOut(tenantId, request.phone, tx)) throw new CampaignRecipientBlockedError(WHATSAPP_CAMPAIGN_PHONE_OPT_OUT, "compliance");
+  const preference = await getCampaignPhonePreference(tenantId, request.phone, tx);
+  if (preference.blocked) throw new CampaignRecipientBlockedError(WHATSAPP_CAMPAIGN_PHONE_OPT_OUT, "compliance");
+  const reviewed = plan.recipientReauthorizations;
+  const reviewedAuthorization = reviewed && Object.hasOwn(reviewed, request.leadId) ? reviewed[request.leadId] : null;
+  if (reviewedAuthorization !== preference.reauthorizationId) {
+    throw new CampaignRecipientBlockedError("A autorização mudou depois da revisão deste disparo.", "compliance");
+  }
   if (lead.data()?.campaignDeliveryReservation && lead.data()?.campaignDeliveryReservation.jobId !== jobId) throw new CampaignRecipientBlockedError("Outra entrega do contato ainda exige confirmacao.");
   return { lead, chat, run, campaign };
 }

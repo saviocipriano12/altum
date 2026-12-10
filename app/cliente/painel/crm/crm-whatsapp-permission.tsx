@@ -13,7 +13,7 @@ const permissionLabel: Record<WhatsAppCampaignPermission["status"], string> = {
   blocked: "Recebimento bloqueado",
 };
 
-type Decision = "allowed" | "blocked";
+type Decision = "allowed" | "blocked" | "reauthorized";
 type Response = WhatsAppCampaignPermission & { error?: string };
 
 export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
@@ -30,6 +30,7 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
   const [readVersion, setReadVersion] = useState(0);
   const [decision, setDecision] = useState<Decision | null>(null);
   const [source, setSource] = useState("");
+  const [confirmedAfterRefusal, setConfirmedAfterRefusal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
 
@@ -59,18 +60,22 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
   function start(next: Decision) {
     setSaveError("");
     setSource("");
+    setConfirmedAfterRefusal(false);
     setDecision(next);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!permission?.phone || !decision || saving || (decision === "allowed" && !source)) return;
+    if (!permission?.phone || !decision || saving || !canConfirm) return;
     setSaving(true);
     setSaveError("");
     try {
       const response = await authedFetch(url, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, phone: permission.phone, source }),
+        body: JSON.stringify({
+          decision, phone: permission.phone, source,
+          ...(decision === "reauthorized" ? { confirmedAfterRefusal, refusalId: permission.manualRefusalId } : {}),
+        }),
         signal: AbortSignal.timeout(20_000),
       });
       const data = await response.json() as Response;
@@ -94,6 +99,9 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
   }
 
   const canRecord = canEdit && (permission?.status === "unrecorded" || permission?.status === "allowed");
+  const canReauthorize = canEdit && permission?.status === "blocked" && Boolean(permission.manualRefusalId);
+  const canConfirm = decision === "blocked" || Boolean(source && (decision !== "reauthorized" || confirmedAfterRefusal));
+  const reauthorizing = decision === "reauthorized";
   return (
     <section className={styles.profileDataGroup} aria-labelledby={id}>
       <div className={styles.profileHeadingLine}>
@@ -110,21 +118,35 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
           <CrmButton type="button" onClick={() => start("blocked")}>Registrar recusa</CrmButton>
         </div>
       ) : null}
-      {canRecord && decision ? (
+      {canReauthorize && !decision ? (
+        <div><CrmButton type="button" onClick={() => start("reauthorized")}>Registrar novo aceite</CrmButton></div>
+      ) : null}
+      {(canRecord || canReauthorize) && decision ? (
         <form onSubmit={save}>
           <fieldset disabled={saving} className="min-w-0 space-y-3">
             <legend ref={prompt} tabIndex={-1} className="mb-2 text-sm font-semibold">
-              {decision === "allowed" ? "Onde a pessoa autorizou campanhas?" : "Bloquear campanhas para este número?"}
+              {reauthorizing ? "A pessoa voltou a autorizar campanhas?"
+                : decision === "allowed" ? "Onde a pessoa autorizou campanhas?" : "Bloquear campanhas para este número?"}
             </legend>
-            {decision === "allowed" ? (
-              <CrmSelect aria-label="Origem da autorização" value={source} onChange={event => setSource(event.target.value)} required>
-                <option value="">Selecione a origem</option>
-                {WHATSAPP_PERMISSION_SOURCES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </CrmSelect>
+            {decision !== "blocked" ? (
+              <>
+                <CrmSelect aria-label="Origem da autorização" value={source} onChange={event => setSource(event.target.value)} required>
+                  <option value="">Selecione a origem</option>
+                  {WHATSAPP_PERMISSION_SOURCES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                </CrmSelect>
+                {reauthorizing ? (
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                    <input type="checkbox" checked={confirmedAfterRefusal} onChange={event => setConfirmedAfterRefusal(event.target.checked)}
+                      className="size-4 shrink-0 accent-[var(--cliente-selection)]" required />
+                    A pessoa autorizou este número depois da recusa.
+                  </label>
+                ) : null}
+              </>
             ) : <p className="text-sm text-[var(--cliente-card-text-soft)]">A recusa vale para os disparos desta empresa, incluindo os agendados.</p>}
             <div className="flex flex-wrap gap-2">
-              <CrmButton type="submit" tone={decision === "allowed" ? "primary" : "danger"} disabled={decision === "allowed" && !source}>
-                {saving ? "Registrando…" : decision === "allowed" ? "Confirmar aceite" : "Confirmar recusa"}
+              <CrmButton type="submit" tone={decision === "blocked" ? "danger" : "primary"} disabled={!canConfirm}>
+                {saving ? "Registrando…" : reauthorizing ? "Confirmar novo aceite"
+                  : decision === "allowed" ? "Confirmar aceite" : "Confirmar recusa"}
               </CrmButton>
               <CrmButton type="button" onClick={() => { setDecision(null); setSaveError(""); title.current?.focus(); }}>Cancelar</CrmButton>
             </div>

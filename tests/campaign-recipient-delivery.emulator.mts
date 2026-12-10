@@ -23,7 +23,7 @@ const { getChatStateDocId } = await import("../lib/server/ai/agent.ts");
 const { persistWhatsappStatusEvents } = await import("../lib/server/whatsapp-delivery-status.ts");
 const { persistInboundMessageWithAdmission } = await import("../lib/server/messaging/inbound-admission.ts");
 const { getWhatsAppChannelById } = await import("../app/lib/server/whatsapp-channel.ts");
-const { appendCampaignPhoneOptOut, hasCampaignPhoneOptOut } = await import("../lib/server/whatsapp-campaign-opt-out.ts");
+const { appendCampaignPhoneOptOut, campaignPhoneOptOutRef, hasCampaignPhoneOptOut } = await import("../lib/server/whatsapp-campaign-opt-out.ts");
 const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
 const tenantId = `qa_campaign_recipient_${Date.now()}`, bucket = adminStorage.bucket("demo-altum-qa-lab.appspot.com");
 const bytes = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex");
@@ -157,6 +157,19 @@ for (const change of ["optout", "permission", "phone", "channel"] as const) test
   const stopped = await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get();
   assert.equal(stopped.get("status"), "dead_letter");
   if (change === "permission") assert.equal(stopped.get("errorCode"), "CAMPAIGN_CONTACT_BLOCKED");
+});
+
+test("a new consent never revives a previously queued campaign recipient", async () => {
+  const input = await fixture("new-consent-after-queue"), queued = await queue(input), before = sends;
+  const refusal = adminDb.batch();
+  appendCampaignPhoneOptOut(refusal, { tenantId, phone: input.request.phone, source: "crm_manual", sourceId: "old-refusal" });
+  await refusal.commit();
+  await campaignPhoneOptOutRef(tenantId, input.request.phone)!.update({ blocked: false, reauthorizationId: "new-consent" });
+  await processChatOutboundJobs({ jobId: queued.jobId });
+  const stopped = await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get();
+  assert.equal(stopped.get("errorCode"), "CAMPAIGN_CONTACT_BLOCKED");
+  assert.equal(stopped.get("providerAttemptStartedAt"), undefined);
+  assert.equal(sends, before);
 });
 
 test("pause waits without consuming delivery failures and resumes the same task", async () => {

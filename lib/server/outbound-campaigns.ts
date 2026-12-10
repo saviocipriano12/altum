@@ -4,7 +4,7 @@ import { normalizePhone } from "@/app/lib/server/phone";
 import type { ChatDispatchActor } from "@/lib/server/chat-dispatch";
 import type { WhatsAppTemplateHeaderMedia } from "@/app/lib/server/whatsapp-channel";
 import { evaluateWhatsAppBulkCompliance, hasWhatsAppCampaignPermission, readTimestampMs } from "@/lib/server/whatsapp-compliance";
-import { campaignPhoneOptOutRef } from "@/lib/server/whatsapp-campaign-opt-out";
+import { campaignPhoneOptOutRef, readCampaignPhonePreference } from "@/lib/server/whatsapp-campaign-opt-out";
 import { buildOutboundJobSchedule } from "@/lib/server/outbound-scheduling";
 import { matchesGrowthSegmentCondition, normalizeGrowthSegmentConditions, type GrowthSegmentCondition } from "@/lib/server/growth/segment-engine";
 import { admitCampaignRun, campaignBatchMatchesPlan, CampaignRecoveryError, CampaignReviewChangedError, readCampaignRecoveryPlan, type CampaignRunPlan } from "@/lib/server/campaign-run-admission";
@@ -811,11 +811,15 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
     const ref = campaignPhoneOptOutRef(campaign.tenantId, phone);
     return ref ? [[ref.id, { phone, ref }] as const] : [];
   }));
+  const reauthorizationByPhone = new Map<string, string>();
   if (optOutRefs.size) {
-    const records = await adminDb.getAll(...[...optOutRefs.values()].map(({ ref }) => ref), { fieldMask: ["tenantId"] });
+    const records = await adminDb.getAll(...[...optOutRefs.values()].map(({ ref }) => ref), { fieldMask: ["source", "blocked", "reauthorizationId"] });
     for (const record of records) {
       const match = optOutRefs.get(record.id);
-      if (record.exists && match) phoneBlocks.set(match.phone, "opt_out");
+      if (!match) continue;
+      const preference = readCampaignPhonePreference(record);
+      if (preference.blocked) phoneBlocks.set(match.phone, "opt_out");
+      if (preference.reauthorizationId) reauthorizationByPhone.set(match.phone, preference.reauthorizationId);
     }
   }
 
@@ -858,9 +862,12 @@ async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVe
   const reviewToken = createChatOutboundFingerprint([
     "campaign-audience-review-v3", campaign.tenantId, campaign.id,
     campaignVersion.seconds, campaignVersion.nanoseconds, summary.matchedFilters,
-    selected.map(({ id, phone, decision }) => [id, phone, decision]),
+    selected.map(({ id, phone, decision }) => {
+      const reauthorizationId = reauthorizationByPhone.get(phone);
+      return reauthorizationId ? [id, phone, decision, reauthorizationId] : [id, phone, decision];
+    }),
   ]);
-  return { selected, eligiblePhones, summary, reviewToken };
+  return { selected, eligiblePhones, reauthorizationByPhone, summary, reviewToken };
 }
 
 export async function previewOutboundCampaign(input: { tenantId: string; campaignId: string }) {
@@ -1033,7 +1040,7 @@ async function planOutboundCampaign(input: {
 }) {
   if (!input.reviewToken) throw new CampaignReviewChangedError("Rode a simulação e revise os destinatários antes de confirmar.");
   const { campaign, campaignVersion } = await loadCampaignContext(input);
-  const { summary, eligiblePhones, reviewToken } = await loadCampaignAudience(campaign, campaignVersion);
+  const { summary, eligiblePhones, reauthorizationByPhone, reviewToken } = await loadCampaignAudience(campaign, campaignVersion);
   if (reviewToken !== input.reviewToken) throw new CampaignReviewChangedError();
   if (!campaign.channelId) throw new Error("Escolha o numero remetente antes de agendar.");
   if (campaign.deliveryMode === "template" && !campaign.templateName.trim()) {
@@ -1056,6 +1063,10 @@ async function planOutboundCampaign(input: {
     startsAt: safeBaseDate,
   });
 
+  const reauthorizations = [...eligiblePhones].flatMap(([id, phone]) => {
+    const authorization = reauthorizationByPhone.get(phone);
+    return authorization ? [[id, authorization] as const] : [];
+  });
   return {
     campaign,
     campaignVersion,
@@ -1063,6 +1074,7 @@ async function planOutboundCampaign(input: {
     jobs: jobs.map(job => ({ leadIds: job.leadIds, dueAt: job.dueAt.toISOString() })),
     recipientPhoneFingerprints: jobs.flatMap(job => job.leadIds.map(id =>
       recipientPhoneFingerprint(input.tenantId, id, eligiblePhones.get(id)!))),
+    ...(reauthorizations.length ? { recipientReauthorizations: Object.fromEntries(reauthorizations) } : {}),
     scheduledAt: safeBaseDate.toISOString(),
     summary: {
       sent: 0,
