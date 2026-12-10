@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { sendPasswordResetEmail } from "@/lib/server/auth-email";
+import { hasTrustedAuthEmailOrigin, sendPasswordResetEmail } from "@/lib/server/auth-email";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { adminAuth } from "@/app/lib/server/firebase-admin";
 import { clientAccessContext } from "@/lib/client-access";
@@ -8,14 +8,9 @@ function normalizeEmail(value: unknown) {
   return typeof value === "string" ? value.trim().toLowerCase().slice(0, 180) : "";
 }
 
-function hasTrustedOrigin(req: Request) {
-  const origin = req.headers.get("origin");
-  return !origin || new URL(origin).host === new URL(req.url).host;
-}
-
 export async function POST(req: Request) {
   try {
-    if (!hasTrustedOrigin(req)) {
+    if (!hasTrustedAuthEmailOrigin(req)) {
       return NextResponse.json({ error: "Origem nao autorizada." }, { status: 403 });
     }
     const body = await req.json().catch(() => null) as { email?: unknown; next?: unknown; tenantId?: unknown } | null;

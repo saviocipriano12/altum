@@ -1,18 +1,13 @@
 import { NextResponse } from "next/server";
 import { adminAuth } from "@/app/lib/server/firebase-admin";
-import { sendVerificationEmail } from "@/lib/server/auth-email";
+import { hasTrustedAuthEmailOrigin, sendVerificationEmail } from "@/lib/server/auth-email";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { requireFirebaseUser, SelfServiceAuthError } from "@/lib/server/self-service-auth";
 import { clientAccessContext } from "@/lib/client-access";
 
-function hasTrustedOrigin(req: Request) {
-  const origin = req.headers.get("origin");
-  return !origin || new URL(origin).host === new URL(req.url).host;
-}
-
 export async function POST(req: Request) {
   try {
-    if (!hasTrustedOrigin(req)) {
+    if (!hasTrustedAuthEmailOrigin(req)) {
       return NextResponse.json({ error: "Origem nao autorizada." }, { status: 403 });
     }
     const actor = await requireFirebaseUser(req);

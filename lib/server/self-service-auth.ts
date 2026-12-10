@@ -79,24 +79,25 @@ export async function provisionSelfServiceAccount(input: {
 
   const tenantId = `saas_${uid}`;
   const membershipId = `${tenantId}_${uid}`;
+  const membership = adminDb.collection("tenant_users").doc(membershipId);
+  const user = adminDb.collection("users").doc(uid);
+  const resume = async () => {
+    if (!(await membership.get()).exists) return null;
+    await Promise.all([
+      input.emailVerified ? user.set({ emailVerified: true, updatedAt: FieldValue.serverTimestamp() }, { merge: true }) : undefined,
+      ensureActiveTrialFullAccess({ tenantId, actorId: uid }),
+    ]);
+    return { tenantId, trialEndsAt: null, existing: true };
+  };
+  const existing = await resume();
+  if (existing) return existing;
+
   const trialEndsAt = Timestamp.fromMillis(Date.now() + PLATFORM_TRIAL_DAYS * 24 * 60 * 60 * 1000);
   const trialEntitlements = PLATFORM_TRIAL_ENTITLEMENTS;
   const now = FieldValue.serverTimestamp();
 
-  const existing = await adminDb.collection("tenant_users").doc(membershipId).get();
-  if (existing.exists) {
-    await Promise.all([
-      adminDb.collection("users").doc(uid).set({
-        emailVerified: Boolean(input.emailVerified),
-        updatedAt: now,
-      }, { merge: true }),
-      ensureActiveTrialFullAccess({ tenantId, actorId: uid }),
-    ]);
-    return { tenantId, trialEndsAt: null, existing: true };
-  }
-
   const batch = adminDb.batch();
-  batch.set(adminDb.collection("users").doc(uid), {
+  batch.set(user, {
     uid,
     email,
     name,
@@ -129,7 +130,7 @@ export async function provisionSelfServiceAccount(input: {
     createdAt: now,
     updatedAt: now,
   }, { merge: true });
-  batch.set(adminDb.collection("tenant_users").doc(membershipId), {
+  batch.create(membership, {
     tenantId,
     userId: uid,
     role: "client_owner",
@@ -147,7 +148,7 @@ export async function provisionSelfServiceAccount(input: {
     businessHours: "Seg-Sex 09:00-18:00",
     createdAt: now,
     updatedAt: now,
-  }, { merge: true });
+  });
   batch.set(adminDb.collection("tenant_entitlements").doc(tenantId), {
     version: 1,
     tenantId,
@@ -168,7 +169,7 @@ export async function provisionSelfServiceAccount(input: {
     clientId: tenantId,
     clientName: companyName,
     tenantId,
-    title: "Assinatura ALTUM",
+    title: "Assinatura Cyprian",
     status: "active",
     accessStatus: "trial",
     platformAccessMode: "asaas_subscription",
@@ -193,7 +194,16 @@ export async function provisionSelfServiceAccount(input: {
     createdAt: now,
   });
 
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (error) {
+    const code = typeof error === "object" && error && "code" in error ? error.code : undefined;
+    if (code === 6 || code === "already-exists") {
+      const completed = await resume();
+      if (completed) return completed;
+    }
+    throw error;
+  }
   return { tenantId, trialEndsAt: trialEndsAt.toDate().toISOString(), existing: false };
 }
 

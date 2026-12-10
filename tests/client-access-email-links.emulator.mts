@@ -37,12 +37,17 @@ test("the generated verification and reset emails carry the same safe destinatio
     });
     assert.equal(session.status, 200);
     const { idToken } = await session.json() as { idToken: string };
-    function request(path: string, body: object) {
-      return new Request(`https://cyprian.invalid/api/auth/email/${path}`, {
-        method: "POST", headers: { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" },
+    function request(path: string, body: object, origin = "https://cyprian.invalid") {
+      return new Request(`http://internal.invalid:3000/api/auth/email/${path}`, {
+        method: "POST", headers: { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json",
+          Origin: origin, "X-Forwarded-Host": "another.invalid" },
         body: JSON.stringify(body),
       });
     }
+    assert.equal((await verification(request("verification", { next, tenantId }, "https://another.invalid"))).status, 403);
+    assert.equal((await passwordReset(request("password-reset", { email, next, tenantId }, "http://cyprian.invalid"))).status, 403);
+    assert.equal((await passwordReset(request("password-reset", { email, next, tenantId }, "null"))).status, 403);
+    assert.equal(sent.length, 0);
     assert.equal((await verification(request("verification", { next, tenantId }))).status, 200);
     assert.equal((await passwordReset(request("password-reset", { email, next, tenantId }))).status, 202);
     assert.equal(sent.length, 2);

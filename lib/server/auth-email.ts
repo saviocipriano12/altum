@@ -37,6 +37,18 @@ function getPublicSiteUrl() {
   return parsed.origin;
 }
 
+export function hasTrustedAuthEmailOrigin(req: Request) {
+  const origin = req.headers.get("origin");
+  if (!origin || origin === new URL(req.url).origin) return true;
+  // A URL interna pode ser reescrita pelo servidor ou proxy. As URLs públicas
+  // dos links e a origem permitida devem usar a mesma configuração.
+  try {
+    return origin === getPublicSiteUrl();
+  } catch {
+    return false;
+  }
+}
+
 function buildContinueUrl(kind: AuthEmailKind, continuation?: { next?: string | null; tenantId?: string }) {
   const pathname = kind === "verification" ? clientVerificationHref(continuation?.next, continuation?.tenantId)
     : clientLoginHref(continuation?.next, continuation?.tenantId);
