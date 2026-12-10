@@ -1,8 +1,8 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
 import Image from "next/image";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   History,
@@ -60,6 +60,11 @@ type Member = {
 type SettingsPayload = {
   settings?: { rules?: { inbox?: { defaultTeam?: string; teams?: Team[] } } };
   error?: string;
+};
+type PersonInviteResult = {
+  existingUser?: boolean;
+  emailDelivery?: "not_sent" | "sent" | "unavailable" | "failed";
+  inviteLink?: string | null;
 };
 type UsersPayload = { items?: Member[]; error?: string };
 type Channel = {
@@ -222,6 +227,8 @@ export default function ClienteTimesPage() {
   const [existingSearch, setExistingSearch] = useState("");
   const [existingSelected, setExistingSelected] = useState<string[]>([]);
   const [directorySearch, setDirectorySearch] = useState("");
+  const peopleHeading = useRef<HTMLHeadingElement>(null);
+  const focusedDirectory = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [personComposerOpen, setPersonComposerOpen] = useState(false);
@@ -235,9 +242,19 @@ export default function ClienteTimesPage() {
   ]);
   const [composerSaving, setComposerSaving] = useState(false);
   const [personSaving, setPersonSaving] = useState(false);
+  const [personInviteError, setPersonInviteError] = useState("");
+  const [personInviteResult, setPersonInviteResult] = useState<PersonInviteResult | null>(null);
   const [personDraft, setPersonDraft] = useState<
     DraftPerson & { team: string }
   >({ ...blankPerson(), team: "" });
+
+  useEffect(() => {
+    const heading = peopleHeading.current;
+    if (loading || focusedDirectory.current || !heading || window.location.hash !== "#pessoas") return;
+    focusedDirectory.current = true;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start" });
+  }, [loading]);
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -838,14 +855,14 @@ export default function ClienteTimesPage() {
 
   async function invitePerson(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canManageUsers) return;
+    if (!tenant?.tenantId || !canManageUsers || personSaving || personInviteResult) return;
     if (!personDraft.email.trim()) {
-      setError("Informe o e-mail da pessoa.");
+      setPersonInviteError("Informe o e-mail da pessoa.");
       return;
     }
     try {
       setPersonSaving(true);
-      setError(null);
+      setPersonInviteError("");
       setNotice(null);
       const profile = getClientAccessProfile(personDraft.accessProfile);
       const response = await authedFetch(
@@ -866,20 +883,13 @@ export default function ClienteTimesPage() {
           }),
         },
       );
-      const body = (await response.json().catch(() => ({}))) as {
-        error?: string;
-      };
+      const body = (await response.json().catch(() => ({}))) as PersonInviteResult & { error?: string };
       if (!response.ok)
         throw new Error(body.error || "Não foi possível adicionar a pessoa.");
-      setPersonComposerOpen(false);
-      setPersonDraft({
-        ...blankPerson(),
-        team: selectedId || teams[0]?.id || "",
-      });
-      await loadData();
-      setNotice("Pessoa adicionada e convite preparado.");
+      setPersonInviteResult(body);
+      void loadData();
     } catch (e) {
-      setError(
+      setPersonInviteError(
         e instanceof Error ? e.message : "Não foi possível adicionar a pessoa.",
       );
     } finally {
@@ -953,7 +963,7 @@ export default function ClienteTimesPage() {
       </section>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[.16em] text-indigo-600">
+          <p className="text-xs font-bold uppercase tracking-[.16em] text-[var(--cliente-card-text)]">
             Central da equipe
           </p>
           <h2 className="mt-1 text-xl font-bold text-[var(--cliente-card-text)]">
@@ -968,20 +978,6 @@ export default function ClienteTimesPage() {
             >
               WhatsApps e canais
             </Link>
-            <button
-              type="button"
-              onClick={() => {
-                setPersonDraft({
-                  ...blankPerson(),
-                  team: selectedId || teams[0]?.id || "",
-                });
-                setPersonComposerOpen(true);
-              }}
-              className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-white px-4 py-2.5 text-sm font-bold text-indigo-700 hover:bg-indigo-50"
-            >
-              <UserPlus className="h-4 w-4" />
-              Adicionar pessoa
-            </button>
             <button
               type="button"
               onClick={() => setComposerOpen(true)}
@@ -1004,7 +1000,7 @@ export default function ClienteTimesPage() {
                 Escolha um time para administrar.
               </p>
             </div>
-            <UsersRound className="h-5 w-5 text-indigo-600" />
+            <UsersRound className="h-5 w-5 text-[var(--cliente-card-text)]" />
           </div>
           {loading ? (
             <div className="py-12 text-center">
@@ -1021,7 +1017,7 @@ export default function ClienteTimesPage() {
                     type="button"
                     key={team.id}
                     onClick={() => setSelectedId(team.id)}
-                    className={`w-full rounded-2xl border p-4 text-left transition ${selectedId === team.id ? "border-indigo-300 bg-indigo-50 shadow-sm" : "border-[var(--cliente-border)] bg-white hover:bg-[var(--cliente-surface-muted)]"}`}
+                    className={`w-full rounded-2xl border p-4 text-left transition ${selectedId === team.id ? "border-[var(--cliente-selection)] bg-[var(--cliente-selection-soft)] shadow-sm" : "border-[var(--cliente-border)] bg-white hover:bg-[var(--cliente-surface-muted)]"}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -1055,7 +1051,7 @@ export default function ClienteTimesPage() {
                 );
               })}
               {!teams.length && (
-                <div className="rounded-2xl border border-dashed border-indigo-200 bg-indigo-50 p-5 text-sm text-indigo-800">
+                <div className="rounded-2xl border border-dashed border-[var(--cliente-border)] bg-[var(--cliente-selection-soft)] p-5 text-sm text-[var(--cliente-card-text)]">
                   Crie o primeiro time para começar a distribuir conversas.
                 </div>
               )}
@@ -1067,7 +1063,7 @@ export default function ClienteTimesPage() {
             <form onSubmit={saveTeams} className="space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-[.14em] text-indigo-600">
+                  <p className="text-xs font-bold uppercase tracking-[.14em] text-[var(--cliente-card-text)]">
                     Time selecionado
                   </p>
                   <h3 className="mt-1 text-xl font-bold text-[var(--cliente-card-text)]">
@@ -1137,7 +1133,7 @@ export default function ClienteTimesPage() {
                             channels: toggle(selected.channels, channel.id),
                           })
                         }
-                        className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-[var(--cliente-border)] bg-white text-[var(--cliente-card-text-soft)]"}`}
+                        className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-[var(--cliente-border)] bg-[var(--cliente-selection-soft)] text-[var(--cliente-card-text)]" : "border-[var(--cliente-border)] bg-white text-[var(--cliente-card-text-soft)]"}`}
                       >
                         {active && <Check className="mr-1 inline h-3 w-3" />}
                         {channel.label}
@@ -1164,7 +1160,7 @@ export default function ClienteTimesPage() {
                       <button
                         type="button"
                         onClick={() => setExistingPickerOpen(true)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-bold text-indigo-700"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--cliente-border)] bg-white px-2.5 py-1.5 text-xs font-bold text-[var(--cliente-card-text)]"
                       >
                         <UserPlus className="h-3.5 w-3.5" />
                         Adicionar cadastrados
@@ -1274,7 +1270,7 @@ export default function ClienteTimesPage() {
                                   ),
                                 )
                             }
-                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-indigo-200 bg-white px-2.5 py-2 text-xs font-bold text-indigo-700"
+                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-[var(--cliente-border)] bg-white px-2.5 py-2 text-xs font-bold text-[var(--cliente-card-text)]"
                           >
                             <Save className="h-3.5 w-3.5" />
                             Salvar
@@ -1354,7 +1350,7 @@ export default function ClienteTimesPage() {
                     </p>
                     <Link
                       href="/cliente/painel/relatorios?section=sellers"
-                      className="text-xs font-bold text-indigo-700"
+                      className="text-xs font-bold text-[var(--cliente-card-text)]"
                     >
                       Ver ranking completo
                     </Link>
@@ -1417,6 +1413,7 @@ export default function ClienteTimesPage() {
         </PanelCard>
       </section>
       <PeopleDirectory
+        headingRef={peopleHeading}
         members={members}
         teams={teams}
         channels={channels}
@@ -1424,6 +1421,12 @@ export default function ClienteTimesPage() {
         setSearch={setDirectorySearch}
         canManage={canManageUsers}
         canDelete={canDeleteMembers}
+        onInvite={() => {
+          setPersonInviteError("");
+          setPersonInviteResult(null);
+          setPersonDraft({ ...blankPerson(), team: selectedId || teams[0]?.id || "" });
+          setPersonComposerOpen(true);
+        }}
         onChange={changeMember}
         onSave={(member) =>
           void saveMember(member)
@@ -1480,7 +1483,7 @@ export default function ClienteTimesPage() {
           >
             <div className="flex items-start justify-between">
               <div>
-                <p className="text-xs font-bold uppercase tracking-[.16em] text-indigo-600">
+                <p className="text-xs font-bold uppercase tracking-[.16em] text-[var(--cliente-card-text)]">
                   Pessoas cadastradas
                 </p>
                 <h2 className="mt-1 text-xl font-bold text-slate-950">
@@ -1502,13 +1505,13 @@ export default function ClienteTimesPage() {
               value={existingSearch}
               onChange={(event) => setExistingSearch(event.target.value)}
               placeholder="Buscar por nome ou e-mail"
-              className="mt-5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-300"
+              className="mt-5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-[var(--cliente-selection)]"
             />
             <div className="mt-3 space-y-2">
               {availablePeople.map((person) => (
                 <label
                   key={person.userId}
-                  className="flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 p-3 hover:bg-indigo-50"
+                  className="flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 p-3 hover:bg-[var(--cliente-selection-soft)]"
                 >
                   <input
                     type="checkbox"
@@ -1520,7 +1523,7 @@ export default function ClienteTimesPage() {
                           : [...current, String(person.userId)],
                       )
                     }
-                    className="h-4 w-4 accent-indigo-600"
+                    className="h-4 w-4 accent-[var(--cliente-selection)]"
                   />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-bold text-slate-900">
@@ -1569,6 +1572,8 @@ export default function ClienteTimesPage() {
           setDraft={setPersonDraft}
           teams={teams}
           saving={personSaving}
+          error={personInviteError}
+          result={personInviteResult}
           onClose={() => setPersonComposerOpen(false)}
           onSubmit={invitePerson}
         />
@@ -1609,7 +1614,7 @@ function TeamInsights({
           </div>
           <Link
             href="/cliente/painel/configuracoes/canais"
-            className="text-xs font-bold text-indigo-700"
+            className="text-xs font-bold text-[var(--cliente-card-text)]"
           >
             Gerenciar canais
           </Link>
@@ -1667,7 +1672,7 @@ function TeamInsights({
           </div>
           <Link
             href="/cliente/painel/relatorios?section=sellers"
-            className="text-xs font-bold text-indigo-700"
+            className="text-xs font-bold text-[var(--cliente-card-text)]"
           >
             Ranking completo
           </Link>
@@ -1709,6 +1714,7 @@ function TeamInsights({
 }
 
 function PeopleDirectory({
+  headingRef,
   members,
   teams,
   channels,
@@ -1716,6 +1722,7 @@ function PeopleDirectory({
   setSearch,
   canManage,
   canDelete,
+  onInvite,
   onChange,
   onSave,
   onOffboard,
@@ -1723,6 +1730,7 @@ function PeopleDirectory({
   onSaveChannel,
   onGenerateQr,
 }: {
+  headingRef: RefObject<HTMLHeadingElement | null>;
   members: Member[];
   teams: Team[];
   channels: Channel[];
@@ -1730,6 +1738,7 @@ function PeopleDirectory({
   setSearch: (value: string) => void;
   canManage: boolean;
   canDelete: boolean;
+  onInvite: () => void;
   onChange: (index: number, patch: Partial<Member>) => void;
   onSave: (member: Member) => void;
   onOffboard: (
@@ -1929,18 +1938,23 @@ function PeopleDirectory({
     <>
       <PanelCard className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="font-bold text-[var(--cliente-card-text)]">
-              Pessoas da empresa
-            </p>
-            <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
-              Abra uma pessoa para gerenciar todo o acesso sem sair desta
-              página.
-            </p>
-          </div>
+          <h2 id="pessoas" tabIndex={-1} ref={headingRef}
+            className="scroll-mt-24 text-base font-bold text-[var(--cliente-card-text)]">
+            Pessoas da empresa
+          </h2>
+          {canManage && (
+            <button type="button" onClick={onInvite}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--cliente-primary)] px-4 py-2 text-sm font-bold text-white hover:opacity-90">
+              <UserPlus aria-hidden="true" className="h-4 w-4" />
+              Convidar pessoa
+            </button>
+          )}
+        </div>
+        <div className="mt-3">
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
+            aria-label="Buscar pessoa"
             placeholder="Buscar pessoa"
             className="w-full rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2.5 text-sm outline-none sm:w-64"
           />
@@ -1972,7 +1986,7 @@ function PeopleDirectory({
                 type="button"
                 key={memberId}
                 onClick={() => setSelectedUserId(memberId)}
-                className="grid w-full gap-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-left transition hover:border-indigo-200 hover:bg-indigo-50/40 sm:grid-cols-[minmax(0,1.4fr)_minmax(140px,.7fr)_minmax(140px,.7fr)_auto] sm:items-center"
+                className="grid w-full gap-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-left transition hover:border-[var(--cliente-border)] hover:bg-[var(--cliente-selection-soft)] sm:grid-cols-[minmax(0,1.4fr)_minmax(140px,.7fr)_minmax(140px,.7fr)_auto] sm:items-center"
               >
                 <span className="min-w-0">
                   <span className="flex min-w-0 items-center gap-2">
@@ -2023,7 +2037,7 @@ function PeopleDirectory({
           >
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
-                <p className="text-xs font-bold uppercase tracking-[.16em] text-indigo-600">
+                <p className="text-xs font-bold uppercase tracking-[.16em] text-[var(--cliente-card-text)]">
                   Pessoa e acesso
                 </p>
                 <h2 className="mt-1 truncate text-2xl font-bold text-slate-950">
@@ -2166,7 +2180,7 @@ function PeopleDirectory({
                       key={channel.id}
                       disabled={selectedLocked}
                       onClick={() => toggleSelectedChannel(channel.id)}
-                      className={`rounded-full border px-3 py-2 text-xs font-bold ${active ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-slate-200 bg-white text-slate-500"}`}
+                      className={`rounded-full border px-3 py-2 text-xs font-bold ${active ? "border-[var(--cliente-border)] bg-[var(--cliente-selection-soft)] text-[var(--cliente-card-text)]" : "border-slate-200 bg-white text-slate-500"}`}
                     >
                       {active ? (
                         <Check className="mr-1 inline h-3 w-3" />
@@ -2300,7 +2314,7 @@ function PeopleDirectory({
 
             <details className="mt-4 rounded-2xl border border-slate-200 bg-white p-4">
               <summary className="flex cursor-pointer list-none items-center gap-2 font-bold text-slate-900">
-                <ShieldCheck className="h-4 w-4 text-indigo-600" />
+                <ShieldCheck className="h-4 w-4 text-[var(--cliente-card-text)]" />
                 Permissões detalhadas
               </summary>
               <p className="mt-1 text-xs text-slate-500">
@@ -2319,7 +2333,7 @@ function PeopleDirectory({
                         capability.id,
                       )}
                       onChange={() => toggleSelectedCapability(capability.id)}
-                      className="h-4 w-4 accent-indigo-600"
+                      className="h-4 w-4 accent-[var(--cliente-selection)]"
                     />
                     {capability.label}
                   </label>
@@ -2620,7 +2634,7 @@ function AuditTrail({ items }: { items: AuditItem[] }) {
   return (
     <details className="rounded-2xl border border-[var(--cliente-border)] bg-white p-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-bold text-[var(--cliente-card-text)]">
-        <History className="h-4 w-4 text-indigo-600" />
+        <History className="h-4 w-4 text-[var(--cliente-card-text)]" />
         Histórico administrativo{" "}
         <span className="font-normal text-[var(--cliente-card-text-soft)]">
           {items.length} evento(s)
@@ -2673,7 +2687,7 @@ function EmptyState({
   return (
     <div className="grid min-h-[420px] place-items-center text-center">
       <div>
-        <UsersRound className="mx-auto h-10 w-10 text-indigo-300" />
+        <UsersRound className="mx-auto h-10 w-10 text-[var(--cliente-card-text-soft)]" />
         <h3 className="mt-3 text-lg font-bold text-[var(--cliente-card-text)]">
           Sua operação começa aqui
         </h3>
@@ -2700,6 +2714,8 @@ function PersonComposer({
   setDraft,
   teams,
   saving,
+  error,
+  result,
   onClose,
   onSubmit,
 }: {
@@ -2709,37 +2725,75 @@ function PersonComposer({
   >;
   teams: Team[];
   saving: boolean;
+  error: string;
+  result: PersonInviteResult | null;
   onClose: () => void;
   onSubmit: (event: FormEvent) => void;
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [copyStatus, setCopyStatus] = useState<"copied" | "manual" | null>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+  useEffect(() => {
+    if (result) titleRef.current?.focus();
+  }, [result]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-6">
-      <div
-        role="dialog"
-        aria-modal="true"
-        className="w-full max-w-xl rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl sm:p-7"
-      >
+    <dialog ref={dialogRef} aria-labelledby="invite-person-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!saving) onClose();
+      }}
+      className="fixed inset-x-0 bottom-0 top-auto m-0 max-h-[100dvh] w-full max-w-none overflow-y-auto rounded-t-3xl bg-[var(--cliente-surface)] p-5 text-[var(--cliente-card-text)] shadow-2xl backdrop:bg-black/40 sm:inset-0 sm:m-auto sm:max-h-[90dvh] sm:max-w-xl sm:rounded-3xl sm:p-7">
         <div className="flex items-start justify-between">
           <div>
-            <p className="text-xs font-bold uppercase tracking-[.16em] text-indigo-600">
-              Nova pessoa
-            </p>
-            <h2 className="mt-1 text-2xl font-bold text-slate-950">
-              Adicionar pessoa à operação
+            <h2 id="invite-person-title" ref={titleRef} tabIndex={-1} className="text-2xl font-bold">
+              {result ? "Acesso preparado" : "Convidar pessoa"}
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
+            {!result && <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">
               Convide alguém e já defina o time e o nível de acesso.
-            </p>
+            </p>}
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Fechar convite"
+            disabled={saving}
             className="rounded-xl p-2 text-slate-500 hover:bg-slate-100"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
-        <form onSubmit={onSubmit} className="mt-6 space-y-4">
+        {result ? (
+          <div className="mt-5 space-y-4">
+            <p className="text-sm text-[var(--cliente-card-text-muted)]">
+              {result.existingUser ? "A pessoa pode acessar esta empresa com a conta que já usa na Cyprian."
+                : result.emailDelivery === "sent" ? "Enviamos o convite por e-mail."
+                : result.inviteLink ? "Copie o link e envie para a pessoa definir a senha."
+                : "O acesso foi criado. O convite ficou indisponível. A pessoa pode tentar recuperar a senha na tela de login."}
+            </p>
+            {result.emailDelivery !== "sent" && result.inviteLink && (
+              <div className="space-y-2">
+                <button type="button" onClick={() => {
+                  const link = result.inviteLink;
+                  if (!link || !navigator.clipboard) { setCopyStatus("manual"); return; }
+                  navigator.clipboard.writeText(link).then(() => setCopyStatus("copied"), () => setCopyStatus("manual"));
+                }} className="min-h-11 rounded-xl bg-[var(--cliente-primary)] px-4 py-2 text-sm font-bold text-white">
+                  Copiar link do convite
+                </button>
+                {copyStatus === "copied" && <p role="status" className="text-sm">Link copiado.</p>}
+                {copyStatus === "manual" && <input aria-label="Link do convite" readOnly value={result.inviteLink}
+                  onFocus={(event) => event.currentTarget.select()}
+                  className="block w-full rounded-xl border border-[var(--cliente-border)] px-3 py-2 text-sm" />}
+              </div>
+            )}
+          </div>
+        ) : <form onSubmit={onSubmit} className="mt-6 space-y-4">
+          {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
           <div className="grid gap-3 sm:grid-cols-2">
             <Field
               label="Nome"
@@ -2750,6 +2804,8 @@ function PersonComposer({
             />
             <Field
               label="E-mail de acesso"
+              type="email"
+              required
               value={draft.email}
               onChange={(value) =>
                 setDraft((current) => ({ ...current, email: value }))
@@ -2818,6 +2874,7 @@ function PersonComposer({
             <button
               type="button"
               onClick={onClose}
+              disabled={saving}
               className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-100"
             >
               Cancelar
@@ -2832,12 +2889,11 @@ function PersonComposer({
               ) : (
                 <Mail className="h-4 w-4" />
               )}
-              {saving ? "Adicionando" : "Adicionar pessoa"}
+              {saving ? "Preparando convite…" : "Preparar convite"}
             </button>
           </div>
-        </form>
-      </div>
-    </div>
+        </form>}
+    </dialog>
   );
 }
 
@@ -2877,7 +2933,7 @@ function Composer({
       >
         <div className="flex items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-bold uppercase tracking-[.16em] text-indigo-600">
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[var(--cliente-card-text)]">
               Nova operação
             </p>
             <h2 className="mt-1 text-2xl font-bold text-slate-950">
@@ -2927,7 +2983,7 @@ function Composer({
                         : [...current.channels, channel.id],
                     }))
                   }
-                  className={`rounded-full border px-3 py-1.5 text-xs font-bold ${draftTeam.channels.includes(channel.id) ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-slate-200 bg-white text-slate-500"}`}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-bold ${draftTeam.channels.includes(channel.id) ? "border-[var(--cliente-border)] bg-[var(--cliente-selection-soft)] text-[var(--cliente-card-text)]" : "border-slate-200 bg-white text-slate-500"}`}
                 >
                   {channel.label}
                 </button>
@@ -2948,7 +3004,7 @@ function Composer({
                 onClick={() =>
                   setPeople((current) => [...current, blankPerson()])
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-bold text-indigo-700"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2 text-xs font-bold text-[var(--cliente-card-text)]"
               >
                 <UserPlus className="h-4 w-4" />
                 Adicionar pessoa
@@ -3079,7 +3135,7 @@ function Field({
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2.5 text-sm text-[var(--cliente-card-text)] outline-none placeholder:text-slate-400 focus:border-indigo-300 disabled:bg-[var(--cliente-surface-muted)] disabled:opacity-60"
+        className="w-full rounded-xl border border-[var(--cliente-border)] bg-white px-3 py-2.5 text-sm text-[var(--cliente-card-text)] outline-none placeholder:text-slate-400 focus:border-[var(--cliente-selection)] disabled:bg-[var(--cliente-surface-muted)] disabled:opacity-60"
       />
     </label>
   );

@@ -385,6 +385,10 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
     return <ClientAccessShell title={title} description={description}>
       <div className={accessStyles.stack}>
         <Link href={billingDashboardHref(null, tenant.tenantId)} className={accessStyles.primary}>Voltar ao início</Link>
+        {moduleAvailable && deniedRoute?.offerAccountLink && (
+          <Link href={`/cliente/painel/conta?${new URLSearchParams({ tenantId: tenant.tenantId })}`}
+            className={accessStyles.secondary}>Minha conta</Link>
+        )}
         <button type="button" onClick={retryAccess} className={accessStyles.secondary}>Conferir acesso</button>
       </div>
     </ClientAccessShell>;

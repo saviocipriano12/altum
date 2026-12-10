@@ -2,12 +2,13 @@ export type ClientRouteAccessRule = {
   capability: string;
   title: string;
   description: string;
+  offerAccountLink?: boolean;
 };
 
 const CLIENT_ROUTE_ACCESS_RULES: Array<{ prefix: string; rule: ClientRouteAccessRule }> = [
   { prefix: "/cliente/painel/configuracoes/meu-whatsapp", rule: { capability: "manage_personal_channel", title: "WhatsApp de trabalho restrito", description: "Peça a quem administra sua empresa para revisar sua permissão de conectar um número." } },
-  { prefix: "/cliente/painel/configuracoes/usuarios", rule: { capability: "manage_users", title: "Gestão de acessos restrita", description: "Somente administradores da empresa podem convidar pessoas e alterar permissões." } },
-  { prefix: "/cliente/painel/configuracoes/times", rule: { capability: "manage_users", title: "Gestão de equipes restrita", description: "Somente administradores da empresa podem criar times e definir seus membros." } },
+  { prefix: "/cliente/painel/configuracoes/usuarios", rule: { capability: "manage_users", title: "Gestão de acessos restrita", description: "Quem administra a empresa pode convidar pessoas e alterar permissões.", offerAccountLink: true } },
+  { prefix: "/cliente/painel/configuracoes/times", rule: { capability: "manage_users", title: "Gestão de equipes restrita", description: "Quem administra a empresa pode criar times e alterar o acesso das pessoas.", offerAccountLink: true } },
   { prefix: "/cliente/painel/configuracoes/canais", rule: { capability: "manage_channels", title: "Gestão de canais restrita", description: "Seu perfil não pode conectar ou alterar os canais da empresa." } },
   { prefix: "/cliente/painel/configuracoes/integracoes", rule: { capability: "manage_channels", title: "Gestão de integrações restrita", description: "Seu perfil não pode conectar ou alterar integrações da empresa." } },
   { prefix: "/cliente/painel/configuracoes/mcp", rule: { capability: "manage_settings", title: "Acesso restrito", description: "A gestão de conexões exige acesso de administração da empresa." } },
