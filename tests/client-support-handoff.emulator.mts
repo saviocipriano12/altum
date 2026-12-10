@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 Object.assign(process.env, {
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8181" ? "127.0.0.1:8181" : "127.0.0.1:8080",
+  FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
   FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
   AUTH_EMAIL_FROM: "Cyprian <suporte@qa.invalid>", RESEND_API_KEY: "",
@@ -24,12 +25,16 @@ test("reviewed support requests are delivered once and can be recovered within t
   const actualFetch = globalThis.fetch;
   const sent: { key: string | null; body: string }[] = [];
   const accepted = new Map<string, string>();
-  let lostResponse = true;
   let rejectDelivery = false;
-  let started: () => void = () => {};
   let unblock: () => void = () => {};
-  const firstSend = new Promise<void>(resolve => { started = resolve; });
-  const continueSend = new Promise<void>(resolve => { unblock = resolve; });
+  function pauseNextResponse() {
+    let started: () => void = () => {};
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const released = new Promise<void>(resolve => { unblock = resolve; });
+    return { entered, started, released };
+  }
+  let paused: ReturnType<typeof pauseNextResponse> | null = pauseNextResponse();
+  const firstSend = paused.entered;
 
   globalThis.fetch = async (input, options) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -37,16 +42,17 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(url.href, "https://api.resend.com/emails");
     assert.equal(options?.method, "POST");
     const key = new Headers(options?.headers).get("Idempotency-Key");
-    assert.match(key || "", /^cyprian-support\/[a-f0-9]{64}$/);
+    assert.match(key || "", /^cyprian-support(?:-update)?\/[a-f0-9]{64}$/);
     sent.push({ key, body: String(options?.body) });
     if (rejectDelivery) return Response.json({ message: "Simulated provider failure" }, { status: 503 });
     const existing = accepted.get(key!);
     if (existing) return Response.json({ id: existing });
     accepted.set(key!, "email-fixture-" + accepted.size);
-    if (lostResponse) {
-      lostResponse = false;
-      started();
-      await continueSend;
+    if (paused) {
+      const response = paused;
+      paused = null;
+      response.started();
+      await response.released;
       throw new Error("Simulated response loss");
     }
     return Response.json({ id: accepted.get(key!) });
@@ -74,9 +80,9 @@ test("reviewed support requests are delivered once and can be recovered within t
     return (await response.json()).idToken as string;
   }
 
-  function request(token: string, company: string, body?: Record<string, unknown>) {
+  function request(token: string, company: string, body?: Record<string, unknown>, reference?: string) {
     const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
-    return new Request("http://localhost/support?tenantId=" + company,
+    return new Request("http://localhost/support?tenantId=" + company + (reference === undefined ? "" : "&reference=" + encodeURIComponent(reference)),
       body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   }
 
@@ -107,6 +113,12 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(prepared.status, 200);
     const receipt = await prepared.json();
     assert.match(receipt.reference, /^CY-[A-F0-9]{12}$/);
+    const listUpdates = (token = owner, reference = receipt.reference, company = tenantId) => GET(request(token, company, undefined, reference));
+    const sendUpdate = (summary: string, token = owner, reference = receipt.reference) =>
+      POST(request(token, tenantId, { summary, action: "submit" }, reference));
+    assert.equal((await listUpdates(owner, "")).status, 404);
+    assert.equal((await listUpdates()).status, 409);
+    assert.equal((await sendUpdate("Ainda não foi encaminhado.")).status, 409);
     assert.doesNotMatch(receipt.message, /654321|outro@qa\.invalid/);
     assert.deepEqual((await (await list()).json()).requests, []);
     assert.equal((await submit(summary)).status, 503);
@@ -166,11 +178,72 @@ test("reviewed support requests are delivered once and can be recovered within t
     const expired = await (await submit(anotherIssue)).json();
     assert.equal(expired.delivery, "review");
     assert.equal(sent.length, 3);
+
+    const otherCompany = adminDb.collection("tenants").doc(tenantId + "_other");
+    const membership = adminDb.collection("tenant_users").doc(`${otherCompany.id}_${ownerId}`);
+    docs.push(otherCompany, membership);
+    await otherCompany.set({ name: "Outra empresa", status: "active", billingStatus: "active" });
+    await membership.set({ tenantId: otherCompany.id, userId: ownerId, role: "client_owner", status: "active" });
+    assert.equal((await listUpdates(owner, receipt.reference, otherCompany.id)).status, 404);
+    assert.equal((await listUpdates(colleague)).status, 404);
+    assert.equal((await sendUpdate("Complemento de outro usuário", colleague)).status, 404);
+    assert.equal((await sendUpdate("    ")).status, 400);
+    assert.equal((await POST(request(owner, tenantId, { summary: "Sem confirmar" }, receipt.reference))).status, 400);
+    assert.deepEqual((await (await listUpdates()).json()).updates, []);
+
+    rejectDelivery = false;
+    paused = pauseNextResponse();
+    const entered = paused.entered;
+    const newInfo = "O canal voltou às 16h, mas o áudio não abre. Código: 123456.";
+    const sending = sendUpdate(newInfo);
+    await Promise.race([entered, sending.then(res => assert.fail(`Early update status ${res.status}`))]);
+    try {
+      const { update } = await (await sendUpdate(newInfo)).json();
+      assert.equal(update.delivery, "pending");
+      assert.equal(sent.length, 4);
+      assert.equal((await (await listUpdates()).json()).updates[0].id, update.id);
+    } finally {
+      unblock();
+    }
+    assert.equal((await (await sending).json()).update.delivery, "pending");
+    const completed = await sendUpdate(newInfo);
+    assert.equal(completed.status, 200, await completed.clone().text());
+    const recovered = (await completed.json()).update;
+    assert.equal(recovered.delivery, "sent");
+    assert.equal(sent.length, 5);
+    assert.deepEqual(sent[3], sent[4]);
+    assert.match(sent[4].key || "", /^cyprian-support-update\//);
+    assert.equal(JSON.parse(sent[4].body).reply_to, updated);
+    assert.match(JSON.parse(sent[4].body).subject, new RegExp(receipt.reference));
+    assert.doesNotMatch(sent[4].body, /123456/);
+    assert.equal((await (await sendUpdate(newInfo)).json()).update.id, recovered.id);
+    assert.equal(sent.length, 5);
+
+    rejectDelivery = true;
+    const secondInfo = "O mesmo problema aparece no computador.";
+    const secondUpdate = (await (await sendUpdate(secondInfo)).json()).update;
+    assert.equal(secondUpdate.delivery, "pending");
+    await saved.docs[0].ref.collection("updates").doc(secondUpdate.id).update({ deliveryStartedAt: Date.now() - 86_400_000 });
+    assert.equal((await (await sendUpdate(secondInfo)).json()).update.delivery, "review");
+    assert.equal(sent.length, 6);
+    const reopened = await listUpdates();
+    assert.equal(reopened.headers.get("cache-control"), "private, no-store");
+    const reopenedBody = await reopened.json();
+    assert.deepEqual(reopenedBody.updates.map((item: { id: string; delivery: string }) => [item.id, item.delivery]),
+      [[secondUpdate.id, "review"], [recovered.id, "sent"]]);
+    assert.doesNotMatch(JSON.stringify(reopenedBody), /123456|deliveryLease|reply_to|email-fixture/);
+    const unchanged = (await (await list()).json()).requests.find((entry: { reference: string }) => entry.reference === receipt.reference);
+    assert.deepEqual(unchanged, history.requests[0]);
+
+    await adminAuth.updateUser(ownerId, { emailVerified: false });
+    owner = await login(updated);
+    assert.equal((await sendUpdate("Uma nova informação após trocar o e-mail.")).status, 409);
+    assert.equal(sent.length, 6);
   } finally {
     unblock();
     globalThis.fetch = actualFetch;
     const requests = await adminDb.collection("client_support_requests").where("tenantId", "==", tenantId).get();
-    await Promise.all([...docs.map(ref => ref.delete()), ...requests.docs.map(doc => doc.ref.delete()),
+    await Promise.all([...docs.map(ref => ref.delete()), ...requests.docs.map(doc => adminDb.recursiveDelete(doc.ref)),
       ...[ownerId, colleagueId].map(uid => adminAuth.deleteUser(uid).catch(() => undefined))]);
     await adminDb.terminate();
   }

@@ -568,7 +568,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
           </div>
         </form>
       </PanelCard>
-      <SupportRequestHistory tenantId={tenantId} revision={requestsRevision} />
+      <SupportRequestHistory tenantId={tenantId} userId={userId} revision={requestsRevision} />
     </div>
   );
 }

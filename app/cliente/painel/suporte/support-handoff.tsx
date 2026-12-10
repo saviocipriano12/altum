@@ -6,7 +6,7 @@ import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import {
   clientSupportContactLinks, redactSupportText, SUPPORT_HANDOFF_LIMIT, type SupportDeliveryState,
-  type SupportHandoffReceipt, type SupportRequestEntry,
+  type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestUpdate,
 } from "@/lib/client-support";
 import { fetchInboxJson } from "@/lib/inbox-request";
 
@@ -196,7 +196,139 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }
   </section>;
 }
 
-export function SupportRequestHistory({ tenantId, revision }: { tenantId: string; revision: number }) {
+function SupportRequestDetails({ entry, tenantId, userId }: {
+  entry: SupportRequestEntry; tenantId: string; userId: string;
+}) {
+  const [opened, setOpened] = useState(false);
+  return <details onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
+    <summary className="min-h-11 cursor-pointer py-3">{entry.delivery === "sent" ? "Ver relato e complementos" : "Ver relato"}</summary>
+    <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{entry.summary}</p>
+    {opened && entry.delivery === "sent" ? <SupportRequestUpdates reference={entry.reference} tenantId={tenantId} userId={userId} /> : null}
+  </details>;
+}
+
+function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: string; userId: string; reference: string }) {
+  const storageKey = JSON.stringify(["cyprian-support-update", tenantId, userId, reference]);
+  const url = requestUrl(tenantId) + "&reference=" + encodeURIComponent(reference);
+  const [draft, setDraft] = useState(() => {
+    try { return sessionStorage.getItem(storageKey)?.slice(0, SUPPORT_HANDOFF_LIMIT) || ""; }
+    catch { return ""; }
+  });
+  const [updates, setUpdates] = useState<SupportRequestUpdate[] | null>(null);
+  const [reload, setReload] = useState(0);
+  const [loadError, setLoadError] = useState("");
+  const [sendError, setSendError] = useState("");
+  const [contactSummary, setContactSummary] = useState("");
+  const [sending, setSending] = useState("");
+  const [message, setMessage] = useState("");
+  const write = useRef<AbortController | null>(null);
+
+  function changeDraft(value: string) {
+    setDraft(value);
+    try {
+      if (value) sessionStorage.setItem(storageKey, redactSupportText(value));
+      else sessionStorage.removeItem(storageKey);
+    } catch { /* The draft is still available while this page is open. */ }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      setLoadError("");
+      try {
+        const { response, payload } = await fetchInboxJson<{ updates?: SupportRequestUpdate[] }>((timeout) =>
+          authedFetch(url, { signal: AbortSignal.any([controller.signal, timeout]) }), 15_000);
+        if (!response.ok || !Array.isArray(payload.updates)) throw new Error();
+        if (!controller.signal.aborted) setUpdates(payload.updates);
+      } catch {
+        if (!controller.signal.aborted) setLoadError("Não foi possível consultar os complementos.");
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [url, reload]);
+
+  useEffect(() => () => write.current?.abort(), []);
+
+  async function send(summary: string, updateId?: string) {
+    if (!summary.trim() || write.current || auth.currentUser?.uid !== userId) return;
+    const controller = new AbortController();
+    write.current = controller;
+    setSending(updateId || "draft");
+    setSendError("");
+    setContactSummary("");
+    setMessage("");
+    try {
+      const { response, payload } = await fetchInboxJson<{ update?: SupportRequestUpdate; error?: string }>((timeout) =>
+        authedFetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "submit", summary }), signal: AbortSignal.any([controller.signal, timeout]) }), 15_000);
+      if (controller.signal.aborted) return;
+      const update = payload.update;
+      if (response.status === 503) setContactSummary(redactSupportText(summary));
+      if (!response.ok || !update) throw new Error(payload.error || "Não foi possível confirmar o complemento.");
+      setUpdates(current => {
+        const items = current || [];
+        return items.some(item => item.id === update.id)
+          ? items.map(item => item.id === update.id ? update : item)
+          : [update, ...items].slice(0, 10);
+      });
+      if (!updateId) changeDraft("");
+      setMessage(update.delivery === "sent" ? "Complemento encaminhado ao suporte." : deliveryLabel[update.delivery] + ".");
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setSendError(error instanceof Error && error.name === "Error" && error.message
+          ? error.message : "Não foi possível confirmar o envio. Tente novamente com o mesmo texto.");
+      }
+    } finally {
+      if (write.current === controller) write.current = null;
+      if (!controller.signal.aborted) setSending("");
+    }
+  }
+
+  return <div className="mt-4 grid gap-3 border-t border-[var(--cliente-border)] pt-4">
+    {loadError ? <div className="grid gap-2">
+      <p role="alert">{loadError}</p>
+      <button type="button" disabled={Boolean(sending)} className={`justify-self-start ${secondary}`}
+        onClick={() => { setUpdates(null); setLoadError(""); setReload(current => current + 1); }}>Consultar novamente</button>
+    </div> : updates === null ? <p role="status">Consultando complementos…</p> : null}
+    {updates?.length ? <div className="grid gap-2">
+      <p className="font-semibold">Últimos complementos</p>
+      <ul className="grid gap-2">{updates.map(update => <li key={update.id}
+        className="grid min-w-0 gap-1 rounded-lg border border-[var(--cliente-border)] p-3">
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{update.summary}</p>
+        <div className="flex flex-wrap gap-x-2 text-xs text-[var(--cliente-text-muted)]">
+          <span>{deliveryLabel[update.delivery]}</span>
+          {update.requestedAt ? <time dateTime={update.requestedAt}>{new Date(update.requestedAt).toLocaleDateString("pt-BR")}</time> : null}
+        </div>
+        {update.delivery === "pending" ? <button type="button" disabled={Boolean(sending)} className={`mt-1 justify-self-start ${secondary}`}
+          onClick={() => void send(update.summary, update.id)}>{sending === update.id ? "Conferindo…" : "Verificar envio do complemento"}</button> : null}
+        {update.delivery === "review" ? <a className={`mt-1 inline-flex items-center justify-self-start ${secondary}`}
+          href={clientSupportContactLinks(`Suporte Cyprian · ${reference}`, `Olá, podem conferir o complemento ao protocolo ${reference}?\n\n${update.summary}`).emailUrl}>
+          Conferir pelo e-mail
+        </a> : null}
+      </li>)}</ul>
+    </div> : null}
+    <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void send(draft); }}>
+      <label htmlFor={`support-update-${reference}`} className="font-semibold">Adicionar informação ao pedido</label>
+      <p id={`support-update-help-${reference}`} className="text-[var(--cliente-text-muted)]">A equipe responde pelo e-mail da sua conta.</p>
+      <textarea id={`support-update-${reference}`} rows={3} maxLength={SUPPORT_HANDOFF_LIMIT} value={draft}
+        aria-describedby={`support-update-help-${reference}`}
+        readOnly={Boolean(sending)} onChange={event => changeDraft(event.currentTarget.value)}
+        className="min-w-0 w-full rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-base" />
+      <button type="submit" disabled={!draft.trim() || Boolean(sending) || (updates === null && !loadError)} className={`justify-self-start ${primary}`}>
+        {sending === "draft" ? "Enviando…" : "Enviar complemento"}
+      </button>
+      {sendError ? <p role="alert">{sendError}</p> : null}
+      {contactSummary ? <a className={`inline-flex items-center justify-self-start ${secondary}`}
+        href={clientSupportContactLinks(`Suporte Cyprian · ${reference}`, `Complemento ao protocolo ${reference}\n\n${contactSummary}`).emailUrl}>
+        Abrir e-mail com o complemento
+      </a> : null}
+      {message ? <p role="status">{message}</p> : null}
+    </form>
+  </div>;
+}
+
+export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId: string; userId: string; revision: number }) {
   const [expanded, setExpanded] = useState(false);
   const [entries, setEntries] = useState<SupportRequestEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -262,10 +394,7 @@ export function SupportRequestHistory({ tenantId, revision }: { tenantId: string
           {entry.requestedAt ? <time dateTime={entry.requestedAt} className="text-[var(--cliente-text-muted)]">
             {new Date(entry.requestedAt).toLocaleDateString("pt-BR")}
           </time> : null}
-          <details>
-            <summary className="cursor-pointer py-2">Ver relato</summary>
-            <p className="whitespace-pre-wrap break-words">{entry.summary}</p>
-          </details>
+          <SupportRequestDetails entry={entry} tenantId={tenantId} userId={userId} />
           {entry.delivery === "pending" ? <button type="button" disabled={Boolean(retrying)}
             className={`justify-self-start ${secondary}`} onClick={() => void retry(entry)}>
             {retrying === entry.reference ? "Conferindo…" : "Verificar ou tentar novamente"}

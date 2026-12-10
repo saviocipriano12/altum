@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
 import { redactSupportText, SUPPORT_HANDOFF_LIMIT } from "@/lib/client-support";
-import { listSupportRequests, prepareSupportRequest, readSupportJson, SupportDeliveryError } from "@/lib/server/client-support-request";
+import { listSupportRequests, listSupportUpdates, prepareSupportRequest, readSupportJson, sendSupportUpdate,
+  SupportDeliveryError } from "@/lib/server/client-support-request";
 import { PublicRateLimitError } from "@/lib/server/public-abuse";
 
 export const runtime = "nodejs";
@@ -19,9 +20,14 @@ function failure(error: unknown, message: string) {
 
 export async function GET(req: Request) {
   try {
-    const tenantId = new URL(req.url).searchParams.get("tenantId")?.trim();
+    const params = new URL(req.url).searchParams;
+    const tenantId = params.get("tenantId")?.trim();
     if (!tenantId) return NextResponse.json({ error: "Selecione a empresa para continuar." }, { status: 400, headers: HEADERS });
     const user = await requirePortalRequestUser(req, { tenantId });
+    const reference = params.get("reference");
+    if (reference !== null) {
+      return NextResponse.json({ updates: await listSupportUpdates(user, reference) }, { headers: HEADERS });
+    }
     return NextResponse.json({ requests: await listSupportRequests(user) }, { headers: HEADERS });
   } catch (error) {
     return failure(error, "Não foi possível consultar seus pedidos agora.");
@@ -30,7 +36,8 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const tenantId = new URL(req.url).searchParams.get("tenantId")?.trim();
+    const params = new URL(req.url).searchParams;
+    const tenantId = params.get("tenantId")?.trim();
     if (!tenantId) return NextResponse.json({ error: "Selecione a empresa para continuar." }, { status: 400, headers: HEADERS });
     const user = await requirePortalRequestUser(req, { tenantId });
     const input = await readSupportJson(req, 8_192) as { summary?: unknown; action?: unknown } | null;
@@ -40,6 +47,14 @@ export async function POST(req: Request) {
     const summary = typeof input?.summary === "string" ? redactSupportText(input.summary.trim()) : "";
     if (!summary || summary.length > SUPPORT_HANDOFF_LIMIT) {
       return NextResponse.json({ error: "Escreva um resumo de até 1.200 caracteres." }, { status: 400, headers: HEADERS });
+    }
+    const reference = params.get("reference");
+    if (reference !== null) {
+      if (input?.action !== "submit") {
+        return NextResponse.json({ error: "Confirme o envio do complemento." }, { status: 400, headers: HEADERS });
+      }
+      const update = await sendSupportUpdate(req, user, reference, summary);
+      return NextResponse.json({ update }, { headers: HEADERS });
     }
     const result = await prepareSupportRequest(req, user, summary, input?.action === "submit");
     return NextResponse.json(result, { headers: HEADERS });

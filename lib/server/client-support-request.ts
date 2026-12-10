@@ -6,7 +6,8 @@ import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import type { PortalRequestUser } from "@/app/lib/server/portal-auth";
 import { assertPublicRateLimit } from "@/lib/server/public-abuse";
 import {
-  CLIENT_SUPPORT_EMAIL, redactSupportText, type SupportDeliveryReceipt, type SupportHandoffReceipt, type SupportRequestEntry,
+  CLIENT_SUPPORT_EMAIL, redactSupportText, type SupportDeliveryReceipt, type SupportHandoffReceipt,
+  type SupportRequestEntry, type SupportRequestUpdate,
 } from "@/lib/client-support";
 
 const SEND_LEASE = 30_000;
@@ -23,47 +24,106 @@ export class SupportDeliveryError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+function deliveryState(data: HandoffRecord) {
+  const expired = data.deliveryStartedAt && Date.now() - data.deliveryStartedAt >= RETRY_WINDOW;
+  return data.delivery === "pending" && expired ? "review" : data.delivery;
+}
+
 export async function listSupportRequests(user: PortalRequestUser): Promise<SupportRequestEntry[]> {
   const requests = await adminDb.collection("client_support_requests")
     .where("tenantId", "==", user.tenantId).where("userId", "==", user.uid)
     .orderBy("requestedAt", "desc").limit(10).get();
   return requests.docs.flatMap(doc => {
     const data = doc.data() as HandoffRecord;
-    if (!data.receipt || !data.delivery || typeof data.summary !== "string") return [];
-    const elapsed = data.deliveryStartedAt && Date.now() - data.deliveryStartedAt >= RETRY_WINDOW;
+    const delivery = deliveryState(data);
+    if (!data.receipt || !delivery || typeof data.summary !== "string") return [];
     return [{ ...data.receipt, summary: data.summary, requestedAt: data.requestedAt?.toDate().toISOString() || null,
-      delivery: data.delivery === "pending" && elapsed ? "review" : data.delivery }];
+      delivery }];
   });
+}
+
+function requireSentRequest(data: FirebaseFirestore.DocumentData | undefined, user: PortalRequestUser, reference: string) {
+  if (!data || data.tenantId !== user.tenantId || data.userId !== user.uid || data.reference !== reference) {
+    throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
+  }
+  if (data.delivery !== "sent") {
+    throw new SupportDeliveryError(409, "Aguarde a confirmação do envio do pedido para acrescentar informações.");
+  }
+}
+
+async function findSupportRequest(user: PortalRequestUser, reference: string) {
+  if (!/^CY-[A-F0-9]{12}$/.test(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
+  const matches = await adminDb.collection("client_support_requests")
+    .where("tenantId", "==", user.tenantId).where("userId", "==", user.uid)
+    .where("reference", "==", reference).limit(2).get();
+  if (matches.size !== 1) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
+  const [request] = matches.docs;
+  requireSentRequest(request.data(), user, reference);
+  return request.ref;
+}
+
+function publicUpdate(doc: FirebaseFirestore.DocumentSnapshot): SupportRequestUpdate | null {
+  const data = doc.data() as HandoffRecord | undefined;
+  const delivery = data && deliveryState(data);
+  if (!delivery || typeof data?.summary !== "string") return null;
+  return { id: doc.id, summary: data.summary, delivery, requestedAt: data.requestedAt?.toDate().toISOString() || null };
+}
+
+export async function listSupportUpdates(user: PortalRequestUser, reference: string): Promise<SupportRequestUpdate[]> {
+  const parent = await findSupportRequest(user, reference);
+  const updates = await parent.collection("updates").orderBy("requestedAt", "desc").limit(10).get();
+  return updates.docs.map(publicUpdate).filter(update => update !== null);
+}
+
+export async function sendSupportUpdate(req: Request, user: PortalRequestUser, reference: string, summary: string) {
+  const parent = await findSupportRequest(user, reference);
+  const id = createHash("sha256").update(JSON.stringify([parent.id, summary])).digest("hex");
+  const document = parent.collection("updates").doc(id);
+  const receipt = { reference,
+    message: `Complemento ao pedido de suporte da Cyprian.\nProtocolo ${reference}\nEmpresa: ${redactSupportText(user.tenantName)}\n\n${summary}` };
+  await deliverSupportRequest(req, user, summary, document, receipt, `Complemento ao pedido de suporte Cyprian · ${reference}`, parent);
+  const update = publicUpdate(await document.get());
+  if (!update) throw new SupportDeliveryError(503, "Não foi possível consultar o envio do complemento agora.");
+  return update;
 }
 
 export async function prepareSupportRequest(req: Request, user: PortalRequestUser, summary: string, submit: boolean) {
   const id = createHash("sha256").update(JSON.stringify([user.tenantId, user.uid, summary])).digest("hex");
   const document = adminDb.collection("client_support_requests").doc(id);
-  const previous = (await document.get()).data() as HandoffRecord | undefined;
-  if (!submit && previous?.receipt) return previous.receipt;
-  if (submit && previous?.receipt && (previous.delivery === "sent" || previous.delivery === "review")) {
-    return { ...previous.receipt, delivery: previous.delivery };
-  }
-  if (submit && previous?.receipt && previous.deliveryLease && previous.deliveryLease.expiresAt > Date.now()) {
-    return { ...previous.receipt, delivery: "pending" } as const;
-  }
-
   const reference = "CY-" + id.slice(0, 12).toUpperCase();
   const draft: SupportHandoffReceipt = {
     reference,
     message: `Olá, preciso de ajuda com a Cyprian.\nProtocolo ${reference}\nEmpresa: ${redactSupportText(user.tenantName)}\n\n${summary}`,
   };
-  await assertPublicRateLimit(req, { scope: submit ? "client-support-send" : "client-support-handoff",
+  if (submit) return deliverSupportRequest(req, user, summary, document, draft, `Pedido de suporte Cyprian · ${reference}`);
+
+  const previous = (await document.get()).data() as HandoffRecord | undefined;
+  if (previous?.receipt) return previous.receipt;
+  await assertPublicRateLimit(req, { scope: "client-support-handoff",
     subject: user.uid, limit: 10, windowMs: 300_000 });
-  if (!submit) {
-    return adminDb.runTransaction(async tx => {
-      const current = (await tx.get(document)).data() as HandoffRecord | undefined;
-      if (current?.receipt) return current.receipt;
-      tx.create(document, { tenantId: user.tenantId, userId: user.uid, reference, summary, receipt: draft,
-        status: "prepared", createdAt: FieldValue.serverTimestamp() });
-      return draft;
-    });
+  return adminDb.runTransaction(async tx => {
+    const current = (await tx.get(document)).data() as HandoffRecord | undefined;
+    if (current?.receipt) return current.receipt;
+    tx.create(document, { tenantId: user.tenantId, userId: user.uid, reference, summary, receipt: draft,
+      status: "prepared", createdAt: FieldValue.serverTimestamp() });
+    return draft;
+  });
+}
+
+async function deliverSupportRequest(req: Request, user: PortalRequestUser, summary: string,
+  document: FirebaseFirestore.DocumentReference, draft: SupportHandoffReceipt, subject: string,
+  parent?: FirebaseFirestore.DocumentReference): Promise<SupportDeliveryReceipt> {
+  const { reference } = draft;
+  const previous = (await document.get()).data() as HandoffRecord | undefined;
+  const previousDelivery = previous && deliveryState(previous);
+  if (previous?.receipt && (previousDelivery === "sent" || previousDelivery === "review")) {
+    return { ...previous.receipt, delivery: previousDelivery };
   }
+  if (previous?.receipt && previous.deliveryLease && previous.deliveryLease.expiresAt > Date.now()) {
+    return { ...previous.receipt, delivery: "pending" };
+  }
+  await assertPublicRateLimit(req, { scope: parent ? "client-support-update" : "client-support-send",
+    subject: user.uid, limit: 10, windowMs: 300_000 });
 
   const key = process.env.RESEND_API_KEY?.trim();
   if (!key) throw new SupportDeliveryError(503, "O envio direto está indisponível. Use o WhatsApp ou o e-mail com o seu resumo.");
@@ -72,6 +132,7 @@ export async function prepareSupportRequest(req: Request, user: PortalRequestUse
   const replyTo = account?.emailVerified && account.email ? account.email : null;
   const leaseId = randomUUID();
   const claim = await adminDb.runTransaction(async tx => {
+    if (parent) requireSentRequest((await tx.get(parent)).data(), user, reference);
     const current = (await tx.get(document)).data() as HandoffRecord | undefined;
     const receipt = current?.receipt || draft;
     const now = Date.now();
@@ -91,7 +152,7 @@ export async function prepareSupportRequest(req: Request, user: PortalRequestUse
       if (!replyTo) throw new SupportDeliveryError(409, "Confirme o e-mail da sua conta para receber uma resposta, ou fale pelo WhatsApp.");
       payload = JSON.stringify({
         from: process.env.AUTH_EMAIL_FROM?.trim() || "Cyprian <conta@altumia.com.br>",
-        to: CLIENT_SUPPORT_EMAIL, reply_to: replyTo, subject: `Pedido de suporte Cyprian · ${reference}`,
+        to: CLIENT_SUPPORT_EMAIL, reply_to: replyTo, subject,
         text: receipt.message,
       });
     }
@@ -111,7 +172,7 @@ export async function prepareSupportRequest(req: Request, user: PortalRequestUse
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST", cache: "no-store",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json",
-        "Idempotency-Key": `cyprian-support/${id}` },
+        "Idempotency-Key": `${parent ? "cyprian-support-update" : "cyprian-support"}/${document.id}` },
       body: claim.payload, signal: AbortSignal.timeout(10_000),
     });
     if (response.ok) {
