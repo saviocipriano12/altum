@@ -29,7 +29,7 @@ import { FollowUpRescheduleDrawer } from "../components/follow-up-reschedule-dra
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
-import { fetchInboxJson } from "@/lib/inbox-request";
+import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
 import type { EditableAppointment } from "@/lib/appointment-update";
 import { hasTeamWideCommercialAccess, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
@@ -424,7 +424,7 @@ function UnifiedAgendaWorkspace() {
 
   const loadAgenda = useCallback(async (quiet = false) => {
     if (!tenantId || !active.current) return;
-    const ticket = requests.current.begin(scope);
+    const ticket = requests.current.begin(scope, quiet);
     if (!ticket) return;
     const current = () => requests.current.accepts(ticket, scope);
     const requestSignal = ticket.controller.signal;
@@ -451,10 +451,11 @@ function UnifiedAgendaWorkspace() {
       commit: (items: T[]) => void,
     ) {
       try {
-        const { response, payload } = await fetchInboxJson<{ items?: T[]; lead?: T; tenantId?: string }>(
+        const read = () => fetchInboxJson<{ items?: T[]; lead?: T; tenantId?: string }>(
           signal => authedFetch(path, { signal: AbortSignal.any([signal, requestSignal]), cache: "no-store" }),
           15_000,
         );
+        const { response, payload } = await (quiet ? read() : retryInitialInboxRead(read, requestSignal));
         if (!current()) return;
         if (response.status === 401 || response.status === 403 || response.status === 404) commit([]);
         if (source === "leads" && leadIdFromQuery && response.status === 404) {
