@@ -11,6 +11,7 @@ import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
 import { differentCompanyTimeZone, formatLocalCalendarRange, formatLocalCalendarTime } from "@/lib/local-calendar-time";
 import type { AppointmentCustomerReview } from "@/lib/appointment-request";
 import { CrmButton, CrmInput } from "./crm-workspace";
+import { ExternalCalendarAvailability } from './external-calendar-availability';
 import { CustomerProfileDrawer } from "./customer-profile-drawer";
 
 const DEFAULT_DURATION = 60 * 60_000;
@@ -261,6 +262,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
               : "Se você enviou um convite por outro calendário, atualize-o lá também."}
           </p>
         </fieldset>}
+        {!needsReview && <ExternalCalendarAvailability key={tenantId} tenantId={tenantId} start={startDate || null} end={endDate || null} />}
         {needsReview && <div role="status" className="space-y-2 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
           {busy === "checking" ? <p>Consultando o compromisso…</p> : latest === null || (latest && !canReviewLatest) ? (
             <p>O compromisso já foi tratado ou não está mais disponível para este ajuste.</p>

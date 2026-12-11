@@ -23,6 +23,7 @@ import { clearCommercialCreation, commercialHref, commercialRecordId, commercial
 import { type AgendaCalendarMode, agendaCalendarMode, agendaDateKey, agendaEventsByDay, agendaWeekDays, parseAgendaDate } from "@/lib/agenda-calendar";
 import { AgendaCalendar, useDefaultAgendaMode } from "./agenda-calendar";
 import { useAppointmentOwners } from "./use-appointment-owners";
+import { ExternalCalendarAvailability } from '../components/external-calendar-availability';
 import { AppointmentTimeDialog, canRescheduleAppointment } from "../components/appointment-time-dialog";
 import { AppointmentCancellationDialog } from "../components/appointment-cancellation-dialog";
 import { FollowUpRescheduleDrawer } from "../components/follow-up-reschedule-drawer";
@@ -1280,6 +1281,7 @@ function UnifiedAgendaWorkspace() {
                 : appointmentForm.startAt ? "Escolha uma data e hora válidas e sem ambiguidade no fuso da empresa."
                 : "O horário segue o fuso da empresa."}
             </p>
+            {tenantId && <ExternalCalendarAvailability key={tenantId} tenantId={tenantId} start={appointmentStart} end={appointmentEnd} />}
 
             <label className="block text-sm font-medium">
               Formato

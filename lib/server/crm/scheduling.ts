@@ -1,5 +1,3 @@
-import { getTenantSettings } from "@/lib/server/tenant";
-
 export type LeadSchedulingAdapter = {
   provider: "google_calendar";
   status: "not_configured" | "ready";
@@ -34,16 +32,6 @@ export async function buildLeadSchedulingAdapter(input: {
   tenantId: string;
   lead: Record<string, unknown>;
 }) {
-  const settings = await getTenantSettings(input.tenantId);
-  const integrations =
-    settings?.integrations && typeof settings.integrations === "object"
-      ? (settings.integrations as Record<string, unknown>)
-      : {};
-  const googleCalendar =
-    integrations.googleCalendar && typeof integrations.googleCalendar === "object"
-      ? (integrations.googleCalendar as Record<string, unknown>)
-      : {};
-  const calendarId = cleanText(googleCalendar.calendarId, 180) || null;
   const meetingWindow = nextSuggestedMeetingDate();
   const leadName = cleanText(input.lead.nome, 180) || "Lead";
   const leadCompany = cleanText(input.lead.empresa, 180);
@@ -52,9 +40,10 @@ export async function buildLeadSchedulingAdapter(input: {
 
   return {
     provider: "google_calendar",
-    status: calendarId ? "ready" : "not_configured",
-    syncReady: Boolean(calendarId),
-    calendarId,
+    // The legacy scheduling contract reports event synchronization, independent of free/busy access.
+    status: "not_configured",
+    syncReady: false,
+    calendarId: null,
     suggestedEvent: {
       title: `Reuniao comercial - ${leadName}`,
       startAt: meetingWindow.startAt,

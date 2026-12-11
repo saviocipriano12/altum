@@ -25,6 +25,10 @@ function readKey() {
   return null;
 }
 
+export function canEncryptSecrets() {
+  return Boolean(readKey());
+}
+
 function parsePayload(value: string) {
   const payload = value.slice(SECRET_PREFIX.length);
   const [ivB64, contentB64, tagB64] = payload.split(".");

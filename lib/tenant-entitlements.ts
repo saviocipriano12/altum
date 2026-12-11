@@ -314,6 +314,7 @@ const CLIENT_ROUTE_MODULES: ReadonlyArray<{ prefix: string; moduleId: TenantModu
   { prefix: "/cliente/painel/comercial", moduleId: "crm" },
   { prefix: "/cliente/painel/pipeline", moduleId: "crm" },
   { prefix: "/cliente/painel/agenda", moduleId: "crm" },
+  { prefix: "/cliente/painel/configuracoes/integracoes/agenda", moduleId: "crm" },
   { prefix: "/cliente/painel/crm", moduleId: "crm" },
   { prefix: "/cliente/painel/inbox", moduleId: "inbox" },
   { prefix: "/cliente/painel/automacoes/instagram", moduleId: "social_automation" },

@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import {
-  Bell, Building2, ChevronRight, Clock3, CreditCard, Instagram, LockKeyhole, MessageSquare,
+  Bell, Building2, CalendarDays, ChevronRight, Clock3, CreditCard, Instagram, LockKeyhole, MessageSquare,
   Plug, Rocket, Search, ShieldCheck, Shuffle, Terminal, Trash2, UserRound, UsersRound, X, type LucideIcon,
 } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
+import { getTenantModuleForClientPath } from "@/lib/tenant-entitlements";
 import {
   CLIENT_SETTINGS_SECTIONS, SETTINGS_SEARCH_LIMIT, clientSettingsHref, matchesSettingsSearch, type ClientSettingsSection,
 } from "@/lib/client-settings-index";
@@ -53,6 +54,8 @@ const destinations: Destination[] = [
     detail: "Ajuste a fila, os responsáveis e a meta de resposta.", searchTerms: "rodízio carteira fila operação distribuição sla atribuir regras", icon: Shuffle },
   { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/integracoes", title: "Lojas e outras integrações",
     detail: "Conecte serviços de comércio, pagamentos e anúncios.", searchTerms: "ecommerce shopify nuvemshop woocommerce asaas meta google ads", icon: Plug },
+  { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/integracoes/agenda", title: "Google Calendar",
+    detail: "Consulte a disponibilidade da agenda da empresa.", searchTerms: "agenda calendário reunião horários conflito", icon: CalendarDays },
   { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/social", title: "Respostas nas redes sociais",
     detail: "Tenha respostas para comentários e mensagens do Instagram.", searchTerms: "dm directs automáticas seguidores regras social", icon: Instagram },
   { section: "ferramentas-avancadas", href: "/cliente/painel/go-live", title: "Verificar implantação",
@@ -76,7 +79,7 @@ function destinationHref(destination: Pick<Destination, "href" | "section">, ten
 }
 
 export default function ClienteConfiguracoesPage() {
-  const { tenant, hasCapability } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
   const search = useSearchParams();
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(() => (search.get("q") || "").slice(0, SETTINGS_SEARCH_LIMIT));
@@ -85,7 +88,10 @@ export default function ClienteConfiguracoesPage() {
   const canManageBilling = tenant?.tenantRole === "client_owner" || tenant?.tenantRole === "client_admin";
 
   const available = destinations.filter(destination => {
-    const capability = destination.capability ?? getClientRouteAccessRule(destination.href.split("?")[0])?.capability;
+    const [path] = destination.href.split("?");
+    const moduleId = getTenantModuleForClientPath(path);
+    if (moduleId && !hasModule(moduleId)) return false;
+    const capability = destination.capability ?? getClientRouteAccessRule(path)?.capability;
     if (capability && !hasCapability(capability)) return false;
     if (destination.billing && !canManageBilling) return false;
     return destination.href !== "/cliente/painel/configuracoes/social" ||

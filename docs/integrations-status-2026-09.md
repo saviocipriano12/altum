@@ -124,6 +124,11 @@ Claim público seguro:
 > Integre WooCommerce à ALTUM para conectar dados da loja à sua operação comercial.
 
 ## Google Calendar
+
+Em dezembro de 2026, a conexão da Agenda usa um cliente OAuth web do Google Calendar, separado do Google Ads. Configure `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` e a chave da plataforma `SECRET_ENCRYPTION_KEY`. Registre `APP_URL/api/integrations/google-calendar/callback` como URI de redirecionamento. A empresa escolhe um calendário autorizado e a equipe consulta a disponibilidade no formulário de criação ou alteração de reunião. O Google recebe apenas o intervalo e o calendário escolhidos. A consulta é de leitura e a Agenda da Cyprian grava os compromissos internamente. A sincronização de eventos e a validação de uma conta Google real continuam pendentes.
+
+### Registro da auditoria de setembro de 2026
+
 **Status para marketing:** Parcial / em validação.
 
 Evidências verificadas:
