@@ -58,9 +58,9 @@ test("varredura proativa e agendada, autenticada, paginada e sem efeitos externo
 });
 
 test("prioridades proativas chegam ao inicio da area do cliente em linguagem comercial", () => {
-  assert.match(clientHome, /\/ai-proactive/);
+  assert.match(clientHome, /if \(canViewSuggestions\).*loadSection<ProactiveResponse>\("Sugestões da IA", "ai-proactive", setProactive\)/);
   assert.match(clientHome, /Assumir conversa de/);
-  assert.match(clientHome, /Revisar proposta de/);
-  assert.match(clientHome, /Retomar oportunidade com/);
+  assert.match(clientHome, /Cobrar posição da proposta de/);
+  assert.match(clientHome, /Retomar contato com/);
   assert.doesNotMatch(clientHome, /runtime.*provider.*queue/i);
 });

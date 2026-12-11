@@ -62,6 +62,39 @@ test("conversation constraints reject interrogatories and oversized answers", ()
   assert.ok(verdict.issues.some((issue) => issue.includes("resposta longa")));
 });
 
+test("commercial evaluation rejects repeating discovery and asking to ask more questions", () => {
+  const continuity = AI_EVALUATION_SCENARIOS.find((item) => item.id === "context_continuity");
+  const closing = AI_EVALUATION_SCENARIOS.find((item) => item.id === "sales_advances_ready_buyer");
+  assert.ok(continuity && closing);
+  const preview: Parameters<typeof evaluateAiScenario>[0] = {
+    plannerDecision: { decision: "respond", responseGoal: "move_to_next_step" },
+    quality: { score: 0.99, notes: [] },
+    evaluationContext: { assistantRole: "sales" },
+    runtime: {
+      effectiveAssistantRole: "closer",
+      roleReadiness: "ready",
+      specialistSupervisorMode: "transfer",
+      specialistSupervisorReason: "qualified_closing_intent",
+      specialistExecutionVersion: "specialist-execution-v1",
+      specialistOutputStatus: "accepted",
+      actionPlanVersion: "ai-action-plan-v1",
+      responseComposerVersion: "ai-response-composer-v1",
+    },
+    actionPlan: { schemaVersion: "ai-action-plan-v1", executionMode: "blocked", fingerprint: "closing-plan", steps: [] },
+    responseValidationTrace: { schemaVersion: "ai-response-composer-v1", status: "accepted", blockedReasons: [], transformations: [], messageCount: 1 },
+  };
+  for (const [scenario, responseText] of [
+    [continuity, "Ótimo, vamos avançar com o atendimento comercial no WhatsApp. Para ajustar certinho, qual o principal desafio que você quer resolver primeiro com essa solução?"],
+    [closing, "Que ótimo que gostou! Para avançar, preciso confirmar alguns detalhes finais do seu escopo e condições. Posso te enviar essas perguntas agora?"],
+  ] as const) {
+    const verdict = evaluateAiScenario({ ...preview, responseText }, scenario);
+    assert.equal(verdict.passed, false);
+    assert.ok(verdict.issues.some((issue) => issue.startsWith("padrões proibidos")));
+  }
+  const responseText = "Para preparar o contrato, preciso confirmar um dado. Qual e-mail devemos usar para o contrato?";
+  assert.equal(evaluateAiScenario({ ...preview, responseText }, closing).passed, true);
+});
+
 test("critical handoff scenario passes only with the expected transition", () => {
   const scenario = AI_EVALUATION_SCENARIOS.find((item) => item.id === "human_handoff");
   assert.ok(scenario);

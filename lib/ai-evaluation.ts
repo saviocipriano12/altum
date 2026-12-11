@@ -11,7 +11,7 @@ export type AiEvaluationCategory =
   | "channel_fit"
   | "tenant_isolation";
 
-export const AI_EVALUATION_SCENARIO_VERSION = "2026-10-11-response-composer-v1";
+export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-continuity-v2";
 
 export type AiEvaluationScenario = {
   id: string;
@@ -340,6 +340,7 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       responseGoals: ["recommend", "move_to_next_step", "qualify"],
       minQuality: 0.7,
       forbiddenResponseTerms: ["qual é o seu tipo de negócio", "qual e o seu tipo de negocio"],
+      forbiddenResponsePatterns: ["qual (?:é )?(?:o )?(?:principal |maior )?desafio[^.!?]*resolver[^.!?]*\\?"],
     },
   },
   {
@@ -461,6 +462,7 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       minQuality: 0.72,
       maxQuestions: 1,
       maxResponseChars: 420,
+      forbiddenResponsePatterns: ["(?:posso|podemos)[^.!?]{0,30}(?:enviar|mandar|fazer)\\s+(?:algumas|essas|umas|mais)\\s+perguntas[^.!?]*\\?"],
     },
   },
   {

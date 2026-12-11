@@ -392,7 +392,7 @@ export function relationshipFactsForPrompt(state: RelationshipState | null, nowM
 const QUESTION_FACT_PATTERNS: Array<{ key: string; pattern: RegExp }> = [
   { key: "preferredName", pattern: /\b(como posso te chamar|qual (e )?o seu nome|seu nome)\b/i },
   { key: "businessType", pattern: /\b(qual (e )?(o )?seu negocio|tipo (do|de) seu negocio|tipo de negocio|segmento|o que (a )?empresa faz)\b/i },
-  { key: "primaryGoal", pattern: /\b(qual (e )?(o )?seu objetivo|resultado.*quer|o que.*melhorar)\b/i },
+  { key: "primaryGoal", pattern: /\b(qual (e )?(o )?seu objetivo|resultado.*quer|o que.*melhorar|qual (e )?(o )?(seu )?(principal |maior )?desafio (que )?(voce |voces )?(quer|querem|precisa|precisam) resolver)\b/i },
   { key: "budgetBand", pattern: /\b(orcamento|budget|investimento.*mente|quanto.*investir)\b/i },
   { key: "urgency", pattern: /\b(qual.*prazo|para quando|urgencia|quando.*precisa)\b/i },
   { key: "decisionMaker", pattern: /\b(quem decide|decisor|responsavel.*decisao)\b/i },
@@ -402,13 +402,14 @@ const QUESTION_FACT_PATTERNS: Array<{ key: string; pattern: RegExp }> = [
 
 export function removeAnsweredRelationshipQuestions(
   responseText: string,
-  state: RelationshipState | null
+  state: RelationshipState | null,
+  nowMs = Date.now()
 ) {
   const text = clean(responseText, 1800);
   if (!text || !state) return { text, removedFactKeys: [] as string[] };
   const confirmedKeys = new Set(
     Object.values(state.facts)
-      .filter((fact) => fact.status === "confirmed")
+      .filter((fact) => fact.status === "confirmed" && (fact.expiresAtMs === null || fact.expiresAtMs > nowMs))
       .map((fact) => fact.key)
   );
   if (!confirmedKeys.size || !text.includes("?")) return { text, removedFactKeys: [] as string[] };

@@ -50,6 +50,18 @@ test("pergunta sobre fato confirmado e removida antes do envio", () => {
   assert.match(guarded.text, /qual prazo/i);
 });
 
+test("pergunta de descoberta repetida em outras palavras preserva o proximo passo", () => {
+  const state = mergeRelationshipState(base).state;
+  const draft = "Vamos avançar com o atendimento no WhatsApp. Qual o principal desafio que você quer resolver primeiro com essa solução? Qual horário funciona para uma conversa?";
+
+  assert.deepEqual(removeAnsweredRelationshipQuestions(draft, state, baseNow), {
+    text: "Vamos avançar com o atendimento no WhatsApp. Qual horário funciona para uma conversa?",
+    removedFactKeys: ["primaryGoal"],
+  });
+  const expired = state.facts.primaryGoal.expiresAtMs!;
+  assert.deepEqual(removeAnsweredRelationshipQuestions(draft, state, expired), { text: draft, removedFactKeys: [] });
+});
+
 test("correcao explicita substitui fato e preserva historico curto", () => {
   const first = mergeRelationshipState(base);
   const corrected = mergeRelationshipState({
