@@ -49,7 +49,7 @@ export async function publishKnowledgeText(input: KnowledgePublication) {
   const fileIndex = (digest: string) => adminDb.collection("jobs").doc("knowledge_file_" +
     createHash("sha256").update(JSON.stringify([tenantId, digest])).digest("hex"));
 
-  return adminDb.runTransaction(async transaction => {
+  const replayedSource = await adminDb.runTransaction(async transaction => {
     const [previous, snapshot] = await transaction.getAll(receipt, target);
     const existing = snapshot.data();
     if (existing && (existing.tenantId !== tenantId || String(existing.type).toLowerCase() === "catalog")) {
@@ -64,7 +64,7 @@ export async function publishKnowledgeText(input: KnowledgePublication) {
       if (!snapshot.exists) {
         throw new RouteAuthError(409, "knowledge_revision_conflict", "A fonte publicada por esta tentativa foi removida.");
       }
-      return { docId: target.id, replayed: true };
+      return snapshot;
     }
     if (docId && (!snapshot.exists || knowledgeRevision(snapshot.updateTime) !== expectedRevision)) {
       throw new RouteAuthError(409, "knowledge_revision_conflict", "A fonte mudou durante a edição. Confira qual versão está publicada.");
@@ -98,6 +98,28 @@ export async function publishKnowledgeText(input: KnowledgePublication) {
     }
     transaction.create(receipt, { type: "knowledge_publication", tenantId, userId, signature, docId: target.id,
       status: "done", createdAt: FieldValue.serverTimestamp() });
-    return { docId: target.id, replayed: false };
+    return null;
   });
+
+  const committed = replayedSource ?? await target.get();
+  const data = committed.data();
+  if (data?.tenantId !== tenantId || (data.type !== "faq" && data.type !== "policy") ||
+      typeof data.content !== "string") {
+    throw new RouteAuthError(409, "knowledge_revision_conflict", "A fonte publicada mudou. Confira a biblioteca antes de continuar.");
+  }
+  const publishedFile = readKnowledgeFileMetadata(data.knowledgeFile);
+  return {
+    docId: target.id,
+    replayed: replayedSource !== null,
+    item: {
+      id: target.id,
+      type: data.type,
+      content: data.content.trim().slice(0, publishedFile ? KNOWLEDGE_FILE_TEXT_LIMIT : KNOWLEDGE_TEXT_LIMIT),
+      tags: Array.isArray(data.tags) ? data.tags.filter((tag): tag is string => typeof tag === "string") : [],
+      editRevision: knowledgeRevision(committed.updateTime),
+      file: publishedFile,
+      createdAt: data.createdAt || null,
+      updatedAt: data.updatedAt || null,
+    },
+  };
 }

@@ -230,6 +230,7 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
     } catch {
       if (!request.signal.aborted) setLibraryError("A biblioteca não pôde ser atualizada.");
     } finally {
+      if (libraryRequest.current === request) libraryRequest.current = null;
       if (!request.signal.aborted) setRefreshing(false);
     }
   }, [api]);
@@ -325,7 +326,7 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
     setNotice(null);
     try {
       const path = publication.docId ? `/kb-docs/${encodeURIComponent(publication.docId)}` : "/kb-docs";
-      const { response, payload } = await fetchInboxJson<{ ok?: boolean; kbDocId?: string; code?: string }>(signal =>
+      const { response, payload } = await fetchInboxJson<{ ok?: boolean; kbDocId?: string; code?: string; item?: KbDoc }>(signal =>
         authedFetch(`${api}${path}?view=knowledge`, {
           method: publication.docId ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json", "Idempotency-Key": publication.requestId },
@@ -354,8 +355,13 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
         return;
       }
       if (payload?.ok !== true || typeof payload.kbDocId !== "string") throw new Error();
-      await loadLibrary();
-      if (request.signal.aborted) return;
+      const item = payload.item;
+      if (item && item.id === payload.kbDocId && item.editRevision) {
+        setDocs((current) => [item, ...current.filter((doc) => doc.id !== item.id)]);
+        if (libraryRequest.current) void loadLibrary();
+      } else {
+        void loadLibrary();
+      }
       resetForm();
       setPendingPublication(null);
       setNotice("Publicação confirmada.");

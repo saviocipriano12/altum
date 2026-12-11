@@ -77,6 +77,11 @@ test("knowledge publication handles text and files with safe replay and concurre
   assert.equal((await documents.get()).size, 2);
   const { items: [published] } = await (await read()).json();
   assert.equal(published.content, original);
+  for (const { item } of results) {
+    assert.equal(item.id, docId);
+    assert.equal(item.content, original);
+    assert.equal(item.editRevision, published.editRevision);
+  }
 
   const differentContent = await write("Outra resposta", creationKey);
   assert.equal(differentContent.status, 409);
@@ -124,6 +129,11 @@ test("knowledge publication handles text and files with safe replay and concurre
 
   const replace = await write("Novo manual importado", randomUUID(), { docId: imported.id, expectedRevision: imported.editRevision }, nextFile);
   assert.equal(replace.status, 200);
+  const { item } = await replace.json();
+  assert.equal(item.id, imported.id);
+  assert.equal(item.content, "Novo manual importado");
+  assert.deepEqual(item.file, nextFile);
+  assert.notEqual(item.editRevision, imported.editRevision);
   assert.deepEqual((await fileRef.get()).get("knowledgeFile"), nextFile);
   assert.equal((await write(importedText, randomUUID(), undefined, file)).status, 200);
 });

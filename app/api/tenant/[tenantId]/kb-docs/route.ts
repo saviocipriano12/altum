@@ -300,7 +300,8 @@ export async function POST(
     if (knowledgeView) {
       const publication = await publishKnowledgeText({ tenantId, userId: user.uid, userName: user.name,
         requestId: req.headers.get("Idempotency-Key"), type: body.type, content, tags: parseTags(body.tags), file: body.file });
-      return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed });
+      return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed,
+        item: publication.item });
     }
     const mediaItems = normalizeMediaItems(body.mediaItems);
     const commercial = normalizeCommercialOffer({ ...body, mediaItems });

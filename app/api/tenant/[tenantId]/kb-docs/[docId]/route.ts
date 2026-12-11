@@ -225,7 +225,8 @@ export async function PATCH(
       const publication = await publishKnowledgeText({ tenantId, userId: user.uid, userName: user.name,
         docId, expectedRevision: body.expectedRevision, requestId: req.headers.get("Idempotency-Key"),
         type: body.type, content, tags: parseTags(body.tags), file: body.file });
-      return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed });
+      return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed,
+        item: publication.item });
     }
     const ref = await getDocRef(tenantId, docId);
     const mediaItems = normalizeMediaItems(body.mediaItems);
