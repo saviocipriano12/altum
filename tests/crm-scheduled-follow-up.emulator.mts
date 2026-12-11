@@ -156,6 +156,38 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
     assert.equal((await job(otherSchedule.id).get()).get("status"), "cancelled");
     assert.equal(await outgoingCount(anotherChannel.chat.id), 0);
 
+    const oldChannel = await fixture("Resposta da equipe em outra conversa");
+    const oldSchedule = await schedule(oldChannel);
+    await adminDb.collection("chats").doc(oldChannel.chat.id + "_other").set({
+      tenantId, leadId: oldChannel.lead.id, channel: "site_chat", status: "open", lastAgentMessageAt: new Date(),
+    });
+    const outdatedPreview = await (await oldChannel.get()).json();
+    assert.equal(outdatedPreview.channel, null);
+    assert.match(outdatedPreview.reason, /mensagem mais recente/);
+    assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 1, "Newer team reply should replace the outdated plan");
+    assert.match((await job(oldSchedule.id).get()).get("endReason"), /mensagem mais recente/);
+    assert.equal(await outgoingCount(oldChannel.chat.id), 0);
+
+    const duplicateSite = await fixture("Mesmo cliente pelo site", false, true, 2);
+    const duplicateWhatsapp = await fixture("Mesmo cliente pelo WhatsApp", true, true, 2);
+    const sharedInboundAt = new Date(duplicateSite.agentAt.getTime() - 60_000);
+    await duplicateSite.lead.update({telefone: phone, whatsappCampaignConsent: {allowed: true, phone}});
+    await duplicateWhatsapp.chat.update({
+      leadId: duplicateSite.lead.id, lastAgentMessageAt: duplicateSite.agentAt,
+      lastClientMessageAt: sharedInboundAt, lastInboundOccurredAtMs: sharedInboundAt.getTime(),
+    });
+    const duplicateSaves = await Promise.all([duplicateSite.post(24), duplicateWhatsapp.post(24)]);
+    assert.deepEqual(duplicateSaves.map(response => response.status).sort(), [200, 409]);
+    const conflict = duplicateSaves.find(response => response.status === 409)!;
+    assert.match((await conflict.json()).error, /Já existe um retorno programado para esta oportunidade/);
+    const savedIndex = duplicateSaves.findIndex(response => response.status === 200);
+    const winningSchedule = (await duplicateSaves[savedIndex].json()).schedule;
+    const winner = [duplicateSite, duplicateWhatsapp][savedIndex];
+    const duplicatePreview = await (await [duplicateSite, duplicateWhatsapp][1 - savedIndex].get()).json();
+    assert.equal(duplicatePreview.channel, null);
+    assert.match(duplicatePreview.reason, /Já existe um retorno programado para esta oportunidade/);
+    assert.equal((await winner.cancel(winningSchedule.id, winningSchedule.revision)).status, 200);
+
     const denied = await fixture("Sem aceite", true, false);
     assert.equal((await denied.post(24)).status, 409);
 
@@ -262,6 +294,18 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
     inboundOnTemplateRead = race.chat;
     assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 1);
     assert.equal((await job(guarded.id).get()).get("status"), "cancelled");
+    assert.equal(sent.length, 1);
+
+    const crossChannelRace = await fixture("Equipe escreveu pelo site antes da entrega no WhatsApp", true);
+    const staleWhatsApp = await schedule(crossChannelRace);
+    changeChannelOnTemplateRead = () => adminDb.collection("chats").doc(crossChannelRace.chat.id + "_site").set({
+      tenantId, leadId: crossChannelRace.lead.id, channel: "site_chat", status: "open", lastAgentMessageAt: new Date(),
+    });
+    assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 1);
+    const staleReceipt = await job(staleWhatsApp.id).get();
+    assert.match(staleReceipt.get("endReason"), /mensagem mais recente/);
+    const staleOutbound = await adminDb.collection("chat_outbound_jobs").doc(staleReceipt.get("outboundJobId")).get();
+    assert.equal(staleOutbound.get("providerAttemptStartedAt"), undefined);
     assert.equal(sent.length, 1);
 
     const revoked = await fixture("Modelo revogado", true);

@@ -7,19 +7,22 @@ export function proactiveTime(value: unknown) {
 
 export function proactiveChatActivity(tenantId: string, leadId: string) {
   return adminDb.collection("chats").where("tenantId", "==", tenantId).where("leadId", "==", leadId)
-    .select("deletedAt", "opportunityUnlinked", "lastClientMessageAt", "lastInboundOccurredAtMs", "lastAgentMessageAt", "lastMessageTime");
+    .select("deletedAt", "opportunityUnlinked", "status", "lastClientMessageAt", "lastInboundOccurredAtMs",
+      "lastAgentMessageAt", "lastAgentMessageId", "lastMessageTime", "commercialFollowUpId");
 }
 
 export function summarizeProactiveChatActivity(chats: FirebaseFirestore.QuerySnapshot) {
   let latestReplyAt = 0;
+  let latestAgentAt = 0;
   let latestActivityAt = 0;
   for (const doc of chats.docs) {
     const chat = doc.data();
     if (chat.deletedAt || chat.opportunityUnlinked === true) continue;
     latestReplyAt = Math.max(latestReplyAt, proactiveTime(chat.lastClientMessageAt), proactiveTime(chat.lastInboundOccurredAtMs));
-    latestActivityAt = Math.max(latestActivityAt, latestReplyAt, proactiveTime(chat.lastAgentMessageAt), proactiveTime(chat.lastMessageTime));
+    latestAgentAt = Math.max(latestAgentAt, proactiveTime(chat.lastAgentMessageAt));
+    latestActivityAt = Math.max(latestActivityAt, latestReplyAt, latestAgentAt, proactiveTime(chat.lastMessageTime));
   }
-  return { latestReplyAt, latestActivityAt };
+  return { latestReplyAt, latestAgentAt, latestActivityAt };
 }
 
 export function isProactiveFollowUp(kind: unknown) {

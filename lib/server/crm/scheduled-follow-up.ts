@@ -24,6 +24,7 @@ import {observationSnapshotVersion} from "./observation-receipt-identity";
 export const scheduledFollowUpJobType = "commercial_scheduled_follow_up";
 export const scheduledFollowUpConnectionChanged = "A conexão do WhatsApp mudou depois do agendamento.";
 const type = scheduledFollowUpJobType;
+const alreadyScheduled = "Já existe um retorno programado para esta oportunidade. Confira a Agenda.";
 type Context = {tenantId: string; chatId: string; userId: string};
 type Target = {channelId: string; phone: string; phoneNumberId: string};
 type Content = {kind: "text"; text: string} |
@@ -127,9 +128,33 @@ function sourceFingerprint(source: DocumentSnapshot) {
     source.get("type"), source.get("text"), source.get("caption")]);
 }
 
-async function assertNoNewCustomerReply(tx: Transaction, tenantId: string, leadId: string, sourceAt: number) {
-  const {latestReplyAt} = summarizeProactiveChatActivity(await tx.get(proactiveChatActivity(tenantId, leadId)));
+type FollowUpPeriod = {tenantId: string; chatId: string; leadId: string; leadGeneration: string; sourceAt: number};
+
+async function readFollowUpPeriod(tx: Transaction, input: FollowUpPeriod) {
+  const {tenantId, chatId, leadId, leadGeneration, sourceAt} = input;
+  const conversations = await tx.get(proactiveChatActivity(tenantId, leadId));
+  const {latestReplyAt, latestAgentAt} = summarizeProactiveChatActivity(conversations);
   if (latestReplyAt > sourceAt) throw new ScheduledFollowUpError("O cliente respondeu. Confira as conversas da oportunidade.");
+  if (latestAgentAt > sourceAt) throw new ScheduledFollowUpError("A equipe enviou uma mensagem mais recente. Confira as conversas da oportunidade.");
+  const related = conversations.docs.flatMap(chat => {
+    const scheduledId = commercialRecordId(chat.get("commercialFollowUpId"));
+    return chat.id !== chatId && !chat.get("deletedAt") && chat.get("opportunityUnlinked") !== true &&
+      !["resolved", "archived", "closed", "merged"].includes(String(chat.get("status") || "").toLowerCase()) &&
+      scheduledId && /^[a-f0-9]{64}$/.test(scheduledId) ? [{chat, scheduledId}] : [];
+  });
+  if (!related.length) return [];
+  const ids = new Set(related.map(({scheduledId}) => scheduledId));
+  const schedules = await tx.getAll(...Array.from(ids, id => jobs().doc(id)));
+  const scheduleById = new Map(schedules.map(schedule => [schedule.id, schedule]));
+  return related.flatMap(({chat, scheduledId}) => {
+    const schedule = scheduleById.get(scheduledId), other = schedule?.data();
+    return schedule && other?.type === type && other.tenantId === tenantId && other.chatId === chat.id &&
+      other.leadId === leadId && other.leadGeneration === leadGeneration &&
+      ["scheduled", "queued", "attention"].includes(other.status) &&
+      other.chatGeneration === observationSnapshotVersion(chat.createTime) &&
+      other.sourceMessageId === chat.get("lastAgentMessageId") && other.inboundAt === inboundTime(chat.data()) &&
+      other.sourceAt === sourceAt && proactiveTime(chat.get("lastAgentMessageAt")) === sourceAt ? [schedule] : [];
+  });
 }
 
 export function scheduledFollowUpRevision(row: FirebaseFirestore.DocumentData) {
@@ -178,21 +203,27 @@ export async function readScheduledFollowUp(input: Context) {
     }
   }
   try {
-    const context = await adminDb.runTransaction(tx => readContext(tx, input), {readOnly: true});
-    const binding = snapshotBindings(context);
-    if ((schedule?.status === "scheduled" || schedule?.status === "queued") && row?.inboundAt < binding.inboundAt) {
-      return {schedule, channel: null, templates: [], reason: "O cliente respondeu. A mensagem programada perderá a validade na fila."};
-    }
-    if ((schedule?.status === "scheduled" || schedule?.status === "queued") && row?.destination &&
-        !matchesScheduledWhatsAppConnection(row, context.destination?.channelId ?? null, context.channelCreatedAt)) {
-      throw new ScheduledFollowUpError(scheduledFollowUpConnectionChanged);
-    }
-    if (!binding.inboundAt || !binding.sourceMessageId || binding.sourceAt <= binding.inboundAt) {
-      throw new ScheduledFollowUpError("Envie uma resposta ao cliente antes de programar a retomada.");
-    }
-    if (row?.inboundAt === binding.inboundAt && (schedule?.status === "sent" || schedule?.status === "cancelled" && row.outboundJobId)) {
-      throw new ScheduledFollowUpError("Aguarde uma nova resposta do cliente antes de programar outro retorno.");
-    }
+    const context = await adminDb.runTransaction(async tx => {
+      const context = await readContext(tx, input);
+      const binding = snapshotBindings(context);
+      const pending = schedule?.status === "scheduled" || schedule?.status === "queued";
+      if (pending && row?.inboundAt < binding.inboundAt) {
+        throw new ScheduledFollowUpError("O cliente respondeu. A fila vai cancelar a mensagem programada.");
+      }
+      if (pending && row?.destination &&
+          !matchesScheduledWhatsAppConnection(row, context.destination?.channelId ?? null, context.channelCreatedAt)) {
+        throw new ScheduledFollowUpError(scheduledFollowUpConnectionChanged);
+      }
+      if (!binding.inboundAt || !binding.sourceMessageId || binding.sourceAt <= binding.inboundAt) {
+        throw new ScheduledFollowUpError("Envie uma resposta ao cliente antes de programar a retomada.");
+      }
+      if (row?.inboundAt === binding.inboundAt && (schedule?.status === "sent" || schedule?.status === "cancelled" && row.outboundJobId)) {
+        throw new ScheduledFollowUpError("Aguarde uma nova resposta do cliente antes de programar outro retorno.");
+      }
+      const otherSchedules = await readFollowUpPeriod(tx, {tenantId: input.tenantId, chatId: input.chatId, ...binding});
+      if (!pending && otherSchedules.length) throw new ScheduledFollowUpError(alreadyScheduled);
+      return context;
+    }, {readOnly: true});
     if (schedule?.status === "scheduled" || schedule?.status === "queued" || schedule?.status === "attention") {
       return {schedule, channel: null, templates: [], reason: null};
     }
@@ -236,7 +267,8 @@ export async function scheduleCommercialFollowUp(input: Context & {hours: number
         !["sent", "delivered", "read"].includes(source.get("deliveryStatus")) || source.get("deletedAt") || source.get("scheduledFollowUpId")) {
       throw new ScheduledFollowUpError("A última resposta precisa ter sido enviada antes de programar a retomada.");
     }
-    await assertNoNewCustomerReply(tx, input.tenantId, binding.leadId, binding.sourceAt);
+    const otherSchedules = await readFollowUpPeriod(tx, {tenantId: input.tenantId, chatId: input.chatId, ...binding});
+    if (otherSchedules.length) throw new ScheduledFollowUpError(alreadyScheduled);
     const id = digest([type, input.tenantId, input.chatId, binding.chatGeneration, binding.inboundAt]);
     const ref = jobs().doc(id), existing = (await tx.get(ref)).data();
     if (existing) {
@@ -333,7 +365,18 @@ async function readSilence(tx: Transaction, row: FirebaseFirestore.DocumentData,
   if (!source.exists || source.get("deletedAt") || sourceFingerprint(source) !== row.sourceFingerprint) {
     throw new ScheduledFollowUpError("A mensagem que originou o retorno mudou.");
   }
-  await assertNoNewCustomerReply(tx, row.tenantId, row.leadId, row.sourceAt);
+  const otherSchedules = await readFollowUpPeriod(tx, {...input, ...identity, leadGeneration: row.leadGeneration, sourceAt: row.sourceAt});
+  if (otherSchedules.length) {
+    const own = await tx.get(jobs().doc(id));
+    const createdAt = own.createTime;
+    if (!createdAt || otherSchedules.some(other => {
+      const earlier = other.createTime;
+      if (!earlier) return false;
+      return other.get("status") === "attention" || earlier.seconds < createdAt.seconds ||
+        earlier.seconds === createdAt.seconds && (earlier.nanoseconds < createdAt.nanoseconds ||
+          earlier.nanoseconds === createdAt.nanoseconds && other.id < id);
+    })) throw new ScheduledFollowUpError(alreadyScheduled);
+  }
 }
 
 export async function assertScheduledFollowUpDelivery(job: FirebaseFirestore.DocumentData, tx: Transaction, target?: Target) {
