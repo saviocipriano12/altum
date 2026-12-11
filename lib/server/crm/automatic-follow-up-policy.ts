@@ -5,7 +5,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { aiConversationTextIdentity } from "@/lib/server/ai/text-delivery";
-import { customerCallbackTiming, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
+import { closesAutomaticFollowUp, customerCallbackTiming, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
 import { observedMessageContent } from "@/lib/server/ai/inbound-enrichment-source";
 import { getConversationTurnDocId } from "@/lib/server/ai/turn-coordinator";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
@@ -51,12 +51,23 @@ function allowsChat(policy: NonNullable<ReturnType<typeof readAutomaticFollowUpP
     : chat.channel === "whatsapp" && Boolean(policy.whatsapp && policy.whatsapp.channelId === chat.channelId));
 }
 
-function allowsAutomaticReturn(inbound: DocumentSnapshot, tenantId: string, chatId: string, leadId: string) {
+function automaticReturnHold(inbound: DocumentSnapshot, tenantId: string, chatId: string, leadId: string) {
   const item = inbound.data();
   if (item?.tenantId !== tenantId || item.chatId !== chatId || (item.leadId != null && item.leadId !== leadId) ||
-      item.sender !== "client" || item.deletedAt) return false;
+      item.sender !== "client" || item.deletedAt) return "A mensagem que originou o retorno deixou de estar disponível.";
   const content = observedMessageContent(item, inbound.createTime);
-  return !requestsTimeToDecide(content.text) && !customerCallbackTiming(content.text);
+  if (String(item.type || "").toLowerCase() === "audio" && content.kind !== "audio_transcription") {
+    return "O último áudio do cliente está sem transcrição confirmada.";
+  }
+  const message = content.text.trim();
+  if (!message || /^\[[^[\]]+\]$/.test(message)) {
+    return "A última mensagem do cliente não tem um texto para orientar o retorno.";
+  }
+  if (requestsTimeToDecide(message) || customerCallbackTiming(message)) {
+    return "O cliente pediu tempo para decidir ou um retorno em outro horário.";
+  }
+  if (closesAutomaticFollowUp(message)) return "O cliente encerrou a conversa ou recusou a proposta.";
+  return null;
 }
 
 async function assertNoAppointmentForAutomaticReturn(tx: Transaction, input: {
@@ -123,7 +134,7 @@ export async function readAutomaticFollowUpCandidate(tx: Transaction, input: {
       proactiveTime(outgoing.createTime) < policy.activatedAt ||
       aiConversationTextIdentity({ tenantId, chatId: chat.id, sourceMessageId: inboundMessageId, slot: "primary" }).jobId !== jobId) return null;
   const inbound = await tx.get(adminDb.collection("messages").doc(inboundMessageId));
-  if (!allowsAutomaticReturn(inbound, tenantId, chat.id, leadId)) return null;
+  if (automaticReturnHold(inbound, tenantId, chat.id, leadId)) return null;
   const chatGeneration = observationSnapshotVersion(chat.createTime);
   const proof = { revision: policy.revision, sourceMessageId: message.id, inboundMessageId, chatGeneration, leadId,
     leadGeneration: observationSnapshotVersion(lead.createTime) };
@@ -162,9 +173,8 @@ export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
     throw new AutomaticFollowUpUnavailable();
   }
   await assertTenantModule(tenantId, "ai");
-  if (!allowsAutomaticReturn(inbound, tenantId, chat.id, lead.id)) {
-    throw new AutomaticFollowUpUnavailable("A última mensagem mudou ou o cliente pediu tempo para decidir ou um retorno em outro horário.");
-  }
+  const hold = automaticReturnHold(inbound, tenantId, chat.id, lead.id);
+  if (hold) throw new AutomaticFollowUpUnavailable(hold);
   const { stages } = await loadTenantPipelineInTransaction(tx, tenantId).catch(error => {
     if (error instanceof TenantPipelineConfigurationError) {
       throw new AutomaticFollowUpUnavailable("O funil da empresa precisa de revisão para retomar automaticamente.");

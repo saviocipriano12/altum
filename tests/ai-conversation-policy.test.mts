@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classifyConversationTurn,
+  closesAutomaticFollowUp,
   customerCallbackTiming,
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
@@ -9,6 +10,20 @@ import {
   knowledgeScoreThreshold,
   repeatsConversationQuestion,
 } from "../lib/server/ai/conversation-policy.ts";
+
+test("generic follow-up respects a closing or refusal and keeps genuine commercial requests eligible", () => {
+  for (const text of ["Recebi, obrigada pelo atendimento!", "Não tenho mais interesse na proposta.", "Já fechei com outro fornecedor.",
+    "Não precisa me chamar novamente.", "Eu mesma entro em contato se precisar.", "Por favor, não me procure mais.",
+    "Não me mande mais mensagens.", "Obrigada, mas não tenho interesse.", "Obrigado mas não quero seguir com a proposta."]) {
+    assert.equal(closesAutomaticFollowUp(text), true, text);
+  }
+  for (const text of ["Obrigada! Pode me enviar a proposta?", "Não tenho interesse no produto. Vocês têm um serviço alternativo?",
+    "Não precisa me ligar amanhã. Pode mandar os valores por aqui?", "Recebi o e-mail com problema no anexo.", "Sim, quero marcar. Valeu!",
+    "Não tenho interesse nesse, mas gostaria de ver outro plano.",
+    "Pode explicar como o cliente usa a frase “não tenho interesse” no treinamento?", "Ok.", ""]) {
+    assert.equal(closesAutomaticFollowUp(text), false, text);
+  }
+});
 
 test("customer callbacks preserve the exact time and ignore unrelated text and untrusted media", () => {
   for (const request of ["Me chama amanhã às 15h30.", "Vou pensar. Pode me ligar amanhã às 15h30?", "Vou pensar, me chama amanhã às 15h30"]) {

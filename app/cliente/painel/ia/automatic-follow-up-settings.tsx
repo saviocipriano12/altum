@@ -155,6 +155,7 @@ export default function AutomaticFollowUpSettings({ tenantId }: { tenantId: stri
             {selectedTemplate && <p className="whitespace-pre-wrap break-words">{selectedTemplate.displayText}</p>}
           </>}
           <p>Os retornos aparecem na Agenda. A Cyprian interrompe o envio se o cliente responder, a equipe assumir, a regra for desativada ou já houver um pedido de reunião ou um horário marcado.</p>
+          <p>A Cyprian também respeita pedidos de tempo e sinais claros de encerramento, como uma despedida ou uma proposta recusada.</p>
         </fieldset>}
         <ClientActionButton type="submit" variant="primary" disabled={saving || loading ||
           enabled && (!draft.stageId || (!draft.siteText.trim() && !channelId) || Boolean(channelId && (!selectedTemplate || loadingTemplates)))}>

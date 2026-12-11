@@ -76,7 +76,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
 
     const jobs = adminDb.collection("jobs");
     const candidates = () => jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_automatic_follow_up_candidate").get();
-    async function deliver(name: string, whatsapp = false, inboundText = "Eu gostaria da proposta.", audioTranscript?: string) {
+    async function deliver(name: string, whatsapp = false, inboundText = "Eu gostaria da proposta.", audioTranscript?: string | null) {
       const chat = adminDb.collection("chats").doc(tenantId + "_" + name);
       const lead = adminDb.collection("leads").doc(chat.id + "_lead");
       const inbound = adminDb.collection("messages").doc(chat.id + "_inbound");
@@ -89,7 +89,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
         chat.set({ tenantId, leadId: lead.id, channel, status: "open", lastClientMessageAt,
           ...(whatsapp ? { channelId, contactPhone: phone, channelPhoneNumberId: "qa-auto-return-phone" } : {}) }),
         inbound.set({ tenantId, chatId: chat.id, leadId: lead.id, sender: "client", channel,
-          type: audioTranscript ? "audio" : "text", text: inboundText, createdAt: lastClientMessageAt }),
+          type: audioTranscript !== undefined ? "audio" : "text", text: inboundText, createdAt: lastClientMessageAt }),
         turn.set({ tenantId, chatId: chat.id, latestMessageId: inbound.id }),
         state.set({ tenantId, chatId: chat.id, aiEnabled: true }),
       ]);
@@ -114,8 +114,15 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     await deliver("pedido_de_tempo_por_audio", false, "[Áudio recebido]", "Vou pensar.");
     await deliver("horario_solicitado", false, "Pode me ligar amanhã às 15h30?");
     await deliver("horario_solicitado_em_audio", false, "[Áudio recebido]", "Me liga amanhã às 15h30.");
+    await deliver("despedida", false, "Recebi, obrigada pelo atendimento!");
+    await deliver("recusou_proposta", true, "Obrigada. Não tenho mais interesse na proposta.");
+    await deliver("vai_retomar_por_conta_propria", false, "Eu entro em contato se precisar.");
+    await deliver("recusou_novo_contato", true, "Por favor, não precisa me chamar de novo.");
+    await deliver("audio_sem_transcricao", false, "[Áudio recebido]", null);
+    await deliver("recusa_em_audio", true, "[Áudio recebido]", "Obrigado. Não quero seguir com a proposta.");
     assert.equal((await candidates()).size, 0);
-    const site = await deliver("retorno_site"), wa = await deliver("retorno_whatsapp", true);
+    const site = await deliver("retorno_site", false, "Obrigada! Pode me enviar a proposta?");
+    const wa = await deliver("retorno_whatsapp", true, "[Áudio recebido]", "Gostaria de receber a proposta por aqui.");
     const answered = await deliver("respondeu_antes_do_prazo");
     const paused = await deliver("passou_para_equipe");
     assert.equal((await candidates()).size, 4);
@@ -155,21 +162,31 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     assert.equal((await candidates()).size, 4);
     const later = await deliver("retorno_confirmado_apos_dois_dias");
     const edited = await deliver("pausa_informada_por_edicao");
-    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 2);
+    const declined = await deliver("recusa_informada_por_edicao");
+    const staleAudio = await deliver("audio_alterado_apos_a_transcricao", true, "[Áudio recebido]", "Gostaria de receber a proposta.");
+    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 4);
     const [laterJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", later.chat.id).get()).docs;
     const [editedJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", edited.chat.id).get()).docs;
+    const [declinedJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("chatId", "==", declined.chat.id).get()).docs;
+    const [staleAudioJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("chatId", "==", staleAudio.chat.id).get()).docs;
     await edited.inbound.update({text: "Eu vou pensar."});
+    await declined.inbound.update({text: "Já fechei com outro fornecedor, obrigada."});
+    await staleAudio.inbound.update({mediaUrl: "https://fixture.invalid/replaced-audio.ogg"});
     t.mock.timers.enable({ apis: ["Date"], now: laterJob.get("sourceAt") + 24 * 3_600_000 + 1000 });
     try {
       assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 0);
-      t.mock.timers.setTime(Math.max(laterJob.get("executeAfter").toMillis(), editedJob.get("executeAfter").toMillis()) + 1000);
+      t.mock.timers.setTime(Math.max(...[laterJob, editedJob, declinedJob, staleAudioJob].map(row => row.get("executeAfter").toMillis())) + 1000);
       const processed = await runScheduledCommercialFollowUpPass(5);
       assert.equal(processed.sent, 1);
-      assert.equal(processed.cancelled, 1);
+      assert.equal(processed.cancelled, 3);
       assert.equal((await editedJob.ref.get()).get("status"), "cancelled");
       assert.match((await editedJob.ref.get()).get("endReason"), /pediu tempo para decidir/);
+      assert.match((await declinedJob.ref.get()).get("endReason"), /encerrou a conversa|recusou a proposta/);
+      assert.match((await staleAudioJob.ref.get()).get("endReason"), /áudio.*sem transcrição confirmada/);
     } finally {
       t.mock.timers.reset();
     }

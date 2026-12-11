@@ -63,6 +63,31 @@ export function requestsTimeToDecide(value: string) {
   return asksForDecisionTime.test(text) || thinkingItOver.test(text) || decidingLater.test(text);
 }
 
+const declinesFurtherContact = [
+  /^nao precisam? (?:me|nos) (?:chamar|ligar|procurar|retornar)(?: de novo| novamente| mais)?$/,
+  /^nao (?:me|nos) (?:chamem?|liguem?|procurem?|retornem?)(?: de novo| novamente| mais)?$/,
+  /^(?:eu(?: mesm[oa])? )?entro em contato se precisar$/,
+  /^nao (?:me|nos) (?:mandem?|enviem?) mais mensagens$/,
+  /^(?:eu )?nao quero(?: mais)? receber(?: mais)? mensagens$/,
+  /^parem? de (?:me|nos) (?:mandar|enviar) mensagens$/,
+];
+const closesNegotiation = [
+  /^(?:(?:eu|nos) )?nao (?:tenho|temos)(?: mais)? interesse(?: (?:na proposta|no produto|no servico))?$/,
+  /^(?:(?:eu|nos) )?nao (?:quero|queremos) (?:seguir|prosseguir)(?: com (?:isso|a proposta|a compra))?$/,
+  /^(?:(?:eu|nos) )?ja (?:fechei|fechamos|contratei|contratamos) com outr[oa](?: fornecedora?| empresa| prestadora?)?$/,
+];
+const closingCourtesy = /^(?:valeu|tchau|ate logo|ate mais|(?:muito )?obrigad[oa]s?(?: pel[oa] (?:atendimento|ajuda|retorno|envio|informacoes))?)$/;
+const neutralAcknowledgment = /^(?:recebi|entendi|certo|tudo certo|ok|beleza)$/;
+
+export function closesAutomaticFollowUp(value: string) {
+  const parts = splitConversationSentences(value).flatMap(sentence => sentence.split(/[,;]/))
+    .flatMap(sentence => normalize(sentence).split(/(?:^|\s+)(?:mas|porem)\s+/))
+    .filter(part => part && part !== "por favor");
+  if (parts.some(part => declinesFurtherContact.some(pattern => pattern.test(part)))) return true;
+  const closing = (part: string) => closingCourtesy.test(part) || closesNegotiation.some(pattern => pattern.test(part));
+  return parts.some(closing) && parts.every(part => closing(part) || neutralAcknowledgment.test(part));
+}
+
 const callbackPhrase = /^(?:voce )?(?:(?:pode|poderia|consegue) )?(?:me (?:chamar|chama|chame|ligar|liga|ligue|retornar|retorna|retorne)(?: de volta)?|retornar o contato) (?:para |pra |na |no )?(.+)$/;
 const callbackTimeHint = /^(?:(?:hoje|amanha|domingo|segunda|terca|quarta|quinta|sexta|sabado|dia|as|mais tarde|depois do almoco|daqui a|semana que vem|(?:na )?proxima semana)\b|\d)/;
 
