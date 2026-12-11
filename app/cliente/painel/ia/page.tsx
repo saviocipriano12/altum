@@ -26,6 +26,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { OTHER_AI_VOICES, RECOMMENDED_AI_VOICES, resolveAiVoice } from "@/lib/ai-voice-options";
 import {
   ClientActionButton,
   PageHeader,
@@ -174,15 +175,6 @@ const EMPTY_SETTINGS: AiSettings = {
   testChatIds: [],
 };
 
-const VOICE_OPTIONS: ReadonlyArray<{ id: string; label: string; profile: string }> = [
-  { id: "marin", label: "Marin", profile: "Natural e equilibrada (Recomendada)" },
-  { id: "cedar", label: "Cedar", profile: "Segura e próxima" },
-  { id: "coral", label: "Coral", profile: "Calorosa e positiva" },
-  { id: "sage", label: "Sage", profile: "Calma e consultiva" },
-  { id: "nova", label: "Nova", profile: "Clara e dinâmica" },
-  { id: "echo", label: "Echo", profile: "Firme e conversacional" },
-];
-
 const RESPONSE_STYLES: ReadonlyArray<{
   id: NonNullable<AiSettings["responseStyle"]>;
   label: string;
@@ -230,6 +222,7 @@ function AssistantWorkspace() {
   const loadRequest = useRef<AbortController | null>(null);
   const configurationWriting = useRef(false);
   const workspaceActive = useRef(true);
+  const voiceSampleRequest = useRef<AbortController | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [togglingActive, setTogglingActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -258,8 +251,10 @@ function AssistantWorkspace() {
   const [batchResults, setBatchResults] = useState<AiEvaluationRunItem[]>([]);
 
   // Teste de voz
-  const [voicePreviewUrl, setVoicePreviewUrl] = useState("");
+  const [voiceSample, setVoiceSample] = useState<{ voice: string; url: string } | null>(null);
   const [runningVoice, setRunningVoice] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const [savedPilot, setSavedPilot] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId || !canManage) return;
@@ -310,6 +305,7 @@ function AssistantWorkspace() {
           preferredProviders: raw.preferredProviders?.length ? raw.preferredProviders : [...DEFAULT_AI_PROVIDERS],
         };
         setSettings(nextSettings);
+        setSavedPilot(Boolean(nextSettings.testOnly));
         setGuardrailsText((nextSettings.guardrails || []).join("\n"));
         setMandatoryQuestionsText((nextSettings.mandatoryQuestions || []).join("\n"));
         setEscalationTopicsText((nextSettings.escalationTopics || []).join("\n"));
@@ -332,13 +328,19 @@ function AssistantWorkspace() {
 
   useEffect(() => {
     workspaceActive.current = true;
+    setVoiceSample(null);
+    setRunningVoice(false);
+    setVoiceError("");
     void loadData();
     return () => {
       workspaceActive.current = false;
       loadRequest.current?.abort();
+      voiceSampleRequest.current?.abort();
+      voiceSampleRequest.current = null;
     };
   }, [loadData]);
 
+  const voicePreviewUrl = voiceSample?.url || "";
   useEffect(
     () => () => {
       if (voicePreviewUrl.startsWith("blob:")) URL.revokeObjectURL(voicePreviewUrl);
@@ -353,6 +355,7 @@ function AssistantWorkspace() {
   const catalogDocsCount = useMemo(() => kbDocs.filter((d) => d.type === "catalog").length, [kbDocs]);
 
   const isAssistantLive = settings.enabled && !settings.responsePaused;
+  const selectedVoice = resolveAiVoice(settings.voiceReplyVoice);
 
   const operatingStatus = operatingPlanStatus?.tenantId === tenant?.tenantId ? operatingPlanStatus?.status : undefined;
 
@@ -379,7 +382,7 @@ function AssistantWorkspace() {
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean),
-      testChatIds: testChatIdsText
+      testChatIds: operatingStatus ? undefined : testChatIdsText
         .split(/[\n,]/)
         .map((line) => line.trim())
         .filter(Boolean),
@@ -432,13 +435,15 @@ function AssistantWorkspace() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(override),
       });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      const payload = (await res.json().catch(() => ({}))) as { error?: string; ai?: AiSettings };
       if (!workspaceActive.current) return;
       if (!res.ok) throw new Error(payload.error || "Falha ao alterar status.");
       setSettings((prev) => ({ ...prev, ...override }));
+      const pilot = payload.ai ? Boolean(payload.ai.testOnly) : savedPilot;
+      setSavedPilot(pilot);
       setSuccess(
         nextLive
-          ? settings.testOnly ? "Respostas ativadas no modo de teste." : "Respostas automáticas ativadas."
+          ? pilot ? "Respostas ativadas no modo piloto." : "Respostas automáticas ativadas."
           : "Respostas automáticas pausadas."
       );
     } catch (err) {
@@ -589,20 +594,30 @@ function AssistantWorkspace() {
     }
   }
 
+  function clearVoiceSample() {
+    voiceSampleRequest.current?.abort();
+    voiceSampleRequest.current = null;
+    setRunningVoice(false);
+    setVoiceError("");
+    setVoiceSample(null);
+  }
+
   async function handleVoiceSample() {
-    if (!tenant?.tenantId || !canManage || runningVoice) return;
+    if (!tenant?.tenantId || !canManage || voiceSampleRequest.current) return;
+    const controller = new AbortController();
+    voiceSampleRequest.current = controller;
     setRunningVoice(true);
-    setError(null);
-    if (voicePreviewUrl.startsWith("blob:")) URL.revokeObjectURL(voicePreviewUrl);
-    setVoicePreviewUrl("");
+    setVoiceError("");
+    setVoiceSample(null);
     try {
       const sampleText = `Olá! Aqui é ${settings.agentName?.trim() || "o assistente da equipe"}. Como posso te ajudar hoje?`;
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/ai-voice/preview`, {
         method: "POST",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: sampleText,
-          voice: settings.voiceReplyVoice || "marin",
+          voice: selectedVoice.id,
           maxChars: settings.voiceReplyMaxChars || 460,
         }),
       });
@@ -612,17 +627,23 @@ function AssistantWorkspace() {
         audioUrl?: string;
         audioMimeType?: string;
       };
+      if (voiceSampleRequest.current !== controller) return;
       if (!res.ok || (!payload.audioBase64 && !payload.audioUrl)) {
         throw new Error(payload.error || "Não foi possível gerar amostra de voz.");
       }
       const url = payload.audioBase64
         ? audioBase64ToObjectUrl(payload.audioBase64, payload.audioMimeType || "audio/mpeg")
         : payload.audioUrl || "";
-      setVoicePreviewUrl(url);
+      setVoiceSample({ voice: selectedVoice.id, url });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao testar voz.");
+      if (voiceSampleRequest.current === controller) {
+        setVoiceError(err instanceof Error && err.name !== "TimeoutError" ? err.message : "A amostra não ficou pronta. Tente ouvir a voz novamente.");
+      }
     } finally {
-      setRunningVoice(false);
+      if (voiceSampleRequest.current === controller) {
+        voiceSampleRequest.current = null;
+        setRunningVoice(false);
+      }
     }
   }
 
@@ -725,6 +746,10 @@ function AssistantWorkspace() {
   }
 
   const activeAssistant = operatingStatus ? operatingStatus === "active" : settings.enabled && !settings.responsePaused;
+  const pilot = !operatingStatus && savedPilot;
+  const assistantStatus = activeAssistant
+    ? operatingStatus ? "Plano ativo" : pilot ? "Modo piloto" : "Atendendo ao vivo"
+    : pilot ? "Piloto pausado" : "Pausado";
 
   return (
     <div className="client-daily-page space-y-4">
@@ -733,14 +758,8 @@ function AssistantWorkspace() {
         subtitle={settings.agentName?.trim() ? `Atendimento automático de ${settings.agentName}` : "Configure e teste o atendimento automático."}
         badge={
           <StateBadge
-            label={
-              !activeAssistant
-                ? "Pausado"
-                : !operatingStatus && settings.testOnly
-                  ? "Modo de teste"
-                  : "Atendendo ao vivo"
-            }
-            tone={!activeAssistant ? "warning" : !operatingStatus && settings.testOnly ? "info" : "ai"}
+            label={assistantStatus}
+            tone={!activeAssistant ? "warning" : pilot ? "info" : "ai"}
           />
         }
         actions={
@@ -1083,7 +1102,10 @@ function AssistantWorkspace() {
                     type="checkbox"
                     checked={Boolean(settings.voiceReplyEnabled)}
                     disabled={!canManage}
-                    onChange={(e) => setSettings((p) => ({ ...p, voiceReplyEnabled: e.target.checked }))}
+                    onChange={(e) => {
+                      clearVoiceSample();
+                      setSettings((p) => ({ ...p, voiceReplyEnabled: e.target.checked }));
+                    }}
                     className="h-4 w-4 rounded accent-[var(--cliente-ai)]"
                   />
                   <Mic2 className="h-4 w-4 text-[var(--cliente-ai)]" />
@@ -1098,7 +1120,7 @@ function AssistantWorkspace() {
                     onClick={() => void handleVoiceSample()}
                   >
                     {runningVoice ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Volume2 className="h-3.5 w-3.5" />}
-                    Ouvir voz
+                    {runningVoice ? "Gerando amostra…" : "Ouvir voz"}
                   </ClientActionButton>
                 ) : null}
               </div>
@@ -1106,20 +1128,29 @@ function AssistantWorkspace() {
               {settings.voiceReplyEnabled ? (
                 <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--cliente-card-text-soft)]">
+                    <label htmlFor="assistant-voice" className="mb-1 block text-[11px] font-medium text-[var(--cliente-card-text-soft)]">
                       Voz escolhida
                     </label>
                     <select
-                      value={settings.voiceReplyVoice || "marin"}
+                      id="assistant-voice"
+                      value={selectedVoice.id}
                       disabled={!canManage}
-                      onChange={(e) => setSettings((p) => ({ ...p, voiceReplyVoice: e.target.value }))}
-                      className="client-input h-8 w-full rounded-[7px] border px-2.5 text-[12.5px] outline-none"
+                      onChange={(e) => {
+                        clearVoiceSample();
+                        setSettings((p) => ({ ...p, voiceReplyVoice: e.target.value }));
+                      }}
+                      className="client-input min-h-11 w-full rounded-[7px] border px-2.5 text-base outline-none sm:text-[12.5px]"
                     >
-                      {VOICE_OPTIONS.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.label} — {v.profile}
-                        </option>
-                      ))}
+                      <optgroup label="Recomendadas">
+                        {RECOMMENDED_AI_VOICES.map((voice) => (
+                          <option key={voice.id} value={voice.id}>{voice.label} — {voice.profile}</option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Outras vozes">
+                        {OTHER_AI_VOICES.map((voice) => (
+                          <option key={voice.id} value={voice.id}>{voice.label}</option>
+                        ))}
+                      </optgroup>
                     </select>
                   </div>
 
@@ -1144,9 +1175,10 @@ function AssistantWorkspace() {
                     </select>
                   </div>
 
-                  {voicePreviewUrl ? (
+                  {voiceError ? <p role="alert" className="text-sm text-[var(--cliente-danger)] sm:col-span-2">{voiceError}</p> : null}
+                  {voiceSample?.voice === selectedVoice.id ? (
                     <div className="sm:col-span-2">
-                      <audio controls src={voicePreviewUrl} className="h-9 w-full" />
+                      <audio controls aria-label={`Amostra de ${selectedVoice.label}`} src={voicePreviewUrl} className="h-9 w-full" />
                     </div>
                   ) : null}
                 </div>
@@ -1211,13 +1243,13 @@ function AssistantWorkspace() {
               <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-[var(--cliente-card-text)]">
                 <span className="inline-flex items-center gap-2">
                   <SlidersHorizontal className="h-4 w-4 text-[var(--cliente-card-text-soft)]" />
-                  Controles avançados (modo piloto em números específicos, limites e homologação)
+                  Controles avançados
                 </span>
                 <span className="text-[11.5px] font-normal text-[var(--cliente-card-text-soft)]">Abrir</span>
               </summary>
 
               <div className="mt-4 space-y-4 border-t border-[var(--cliente-border)] pt-4">
-                <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[var(--cliente-card-text)]">
+                {!operatingStatus ? <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[var(--cliente-card-text)]">
                   <input
                     type="checkbox"
                     checked={Boolean(settings.testOnly)}
@@ -1225,9 +1257,9 @@ function AssistantWorkspace() {
                     className="h-4 w-4 rounded accent-[var(--cliente-primary)]"
                   />
                   Modo piloto: responder apenas conversas/IDs de teste listados abaixo
-                </label>
+                </label> : null}
 
-                {settings.testOnly ? (
+                {!operatingStatus && settings.testOnly ? (
                   <div>
                     <label className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">
                       IDs das conversas liberadas para piloto (1 por linha)

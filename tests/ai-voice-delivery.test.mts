@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { measureAltumSpeechDuration } from "../lib/server/ai/voice";
+import { measureAltumSpeechDuration, normalizeVoice } from "../lib/server/ai/voice";
+import { OTHER_AI_VOICES, RECOMMENDED_AI_VOICES } from "../lib/ai-voice-options";
 
 test("voz da IA parte de uma fonte sem perdas e gera saidas separadas para WhatsApp e navegador", async () => {
   const voiceSource = await readFile(new URL("../lib/server/ai/voice.ts", import.meta.url), "utf8");
@@ -50,11 +51,13 @@ test("duracao de WAV e medida pelo cabecalho; outros formatos sao marcados como 
   assert.equal(measureAltumSpeechDuration(Buffer.from("not-an-audio"), "mp3", "uma frase curta").durationSource, "estimated_text");
 });
 
-test("painel oferece amostra individual e todas as vozes atuais", async () => {
+test("as vozes que o painel oferece correspondem às aceitas pelo gerador", async () => {
+  const choices = [...RECOMMENDED_AI_VOICES, ...OTHER_AI_VOICES].map(({ id }) => id);
   const pageSource = await readFile(new URL("../app/cliente/painel/ia/page.tsx", import.meta.url), "utf8");
-  for (const voice of ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]) {
-    assert.match(pageSource, new RegExp(`id: "${voice}"`));
-  }
-  assert.match(pageSource, /handleRunVoicePreview\(voice\.id\)/);
-  assert.match(pageSource, /Ouça e escolha a voz/);
+  assert.deepEqual([...choices].sort(), ["alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage", "shimmer", "verse"]);
+  for (const voice of choices) assert.equal(normalizeVoice(voice.toUpperCase()), voice);
+  assert.equal(normalizeVoice("unsupported"), "marin");
+  assert.match(pageSource, /RECOMMENDED_AI_VOICES\.map/);
+  assert.match(pageSource, /OTHER_AI_VOICES\.map/);
+  assert.match(pageSource, /voice: selectedVoice.id/);
 });

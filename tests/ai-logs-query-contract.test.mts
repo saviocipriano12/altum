@@ -22,13 +22,13 @@ test("AI usage exposes the effective limit and returns the most recent ledger en
   assert.match(indexesSource, /"collectionGroup": "ai_usage_ledger"[\s\S]*?"fieldPath": "tenantId"[\s\S]*?"fieldPath": "createdAt"[\s\S]*?"order": "DESCENDING"/);
 });
 
-test("AI action engine reserves funnel changes and commercial drafts for autonomous mode", async () => {
+test("AI action engine checks authorization for funnel changes and proposal drafts", async () => {
   const agentSource = await readFile(new URL("../lib/server/ai/agent.ts", import.meta.url), "utf8");
-
-  assert.match(agentSource, /const canAdvanceCommercialWorkflow = canAutonomouslyAdvanceCommercialWorkflow\(input\.autonomyMode\)/);
-  assert.match(agentSource, /canAdvanceCommercialWorkflow && canAdvanceStage && suggestedStage/);
-  assert.match(agentSource, /canAdvanceCommercialWorkflow && nextActionChanged && input\.plan\.nextAction === "preparar_proposta_comercial"/);
-  assert.match(agentSource, /allowStageAdvance: canAdvanceCommercialWorkflow && canAdvanceStage/);
+  assert.match(agentSource, /const canMovePipelineStage = actionPlanAllows\(input\.actionPlan, "move_pipeline_stage"\)/);
+  assert.match(agentSource, /const canPrepareProposal = actionPlanAllows\(input\.actionPlan, "prepare_proposal_draft"\)/);
+  assert.match(agentSource, /canMovePipelineStage && canAdvanceStage && suggestedStage/);
+  assert.match(agentSource, /canPrepareProposal && nextActionChanged && input\.plan\.nextAction === "preparar_proposta_comercial"/);
+  assert.match(agentSource, /allowStageAdvance: canMovePipelineStage && canAdvanceStage/);
 });
 
 test("handoff notifications never treat a lead phone as an internal recipient", async () => {

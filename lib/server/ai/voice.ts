@@ -2,27 +2,13 @@ import { adminStorage } from "@/app/lib/server/firebase-admin";
 import type { WhatsAppChannelConfig } from "@/app/lib/server/whatsapp-channel";
 import { getWhatsAppMessagingProvider } from "@/lib/server/messaging/registry";
 import { createMobileAudioRenditions } from "@/lib/server/audio-transcode";
+import { resolveAiVoice } from "@/lib/ai-voice-options";
 
 function cleanText(value: unknown, max = 1800) {
   if (typeof value !== "string") return "";
   return value.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-const ALLOWED_VOICES = new Set([
-  "alloy",
-  "ash",
-  "ballad",
-  "cedar",
-  "coral",
-  "echo",
-  "fable",
-  "marin",
-  "nova",
-  "onyx",
-  "sage",
-  "shimmer",
-  "verse",
-]);
 // Uma nota de voz comercial boa costuma ser uma ideia curta, não uma leitura
 // da resposta inteira. O limite padrão mantém a fala perto de 35–45 segundos.
 const DEFAULT_MAX_VOICE_CHARS = 460;
@@ -30,8 +16,7 @@ const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 const MIN_AUDIO_BYTES = 1024;
 
 export function normalizeVoice(value: unknown) {
-  const normalized = cleanText(value, 40).toLowerCase();
-  return ALLOWED_VOICES.has(normalized) ? normalized : "marin";
+  return resolveAiVoice(value).id;
 }
 
 function speechModel() {

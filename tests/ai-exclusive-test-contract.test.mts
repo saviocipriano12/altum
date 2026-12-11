@@ -28,8 +28,11 @@ test("settings API enforces permission, ownership and preserves test restriction
 test("a paused response channel is visible and editable without removing exclusive test", () => {
   const source = readFileSync("app/cliente/painel/ia/page.tsx", "utf8");
   assert.match(source, /responsePaused\?: boolean/);
-  assert.match(source, /checked=\{settings.responsePaused === true\}/);
-  assert.match(source, /Pausar envio de respostas da IA/);
-  assert.match(source, /Teste restrito ativo/);
   assert.match(source, /settings.enabled && !settings.responsePaused/);
+  assert.match(source, /isAssistantLive \? "Pausar respostas" : "Ativar respostas"/);
+  assert.match(source, /pilot \? "Piloto pausado" : "Pausado"/);
+  const toggle = source.slice(source.indexOf("async function toggleAssistantLive"), source.indexOf("async function ", source.indexOf("async function toggleAssistantLive") + 1));
+  assert.match(toggle, /\? \{ enabled: true, responsePaused: false \}\s*:\s*\{ responsePaused: true \}/);
+  assert.match(toggle, /body: JSON.stringify\(override\)/);
+  assert.match(source, /!operatingStatus && settings.testOnly \? \(/);
 });
