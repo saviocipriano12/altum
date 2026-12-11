@@ -1,6 +1,6 @@
 import { countConversationQuestions, splitConversationSentences } from "./conversation-policy";
-import { extractObservedBuyerBudget, isStandaloneBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
-import { asksForOwnBudgetRecall } from "./conversation-policy";
+import { extractObservedBuyerBudget, extractObservedCommercialFacts, isStandaloneBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { asksForOwnBudgetAndGoal, asksForOwnBudgetRecall } from "./conversation-policy";
 import { isConversationReplyTurn, isUndeliveredConversationTurn, selectConversationContext } from "./conversation-context";
 
 const PRICE_QUESTION = /\b(?:quanto (?:custa|fica)|qual (?:e )?(?:o |a )?(?:preco|valor|mensalidade)|(?:saber|informar) (?:o |a )?(?:preco|valor|mensalidade))\s+(?:(?:do|da|o|a|de)\s+)?((?:plano|pacote|servico) .+)$/;
@@ -80,20 +80,27 @@ export function findReferencedPublishedPrice(inbound: string, sources: readonly 
 }
 
 export function findBuyerBudgetRecall(inbound: string, conversation: readonly ContractMessage[], messageId: string) {
-  if (!asksForOwnBudgetRecall(inbound)) return null;
+  const asksGoal = asksForOwnBudgetAndGoal(inbound);
+  if (!asksGoal && !asksForOwnBudgetRecall(inbound)) return null;
   const currentIndex = conversation.findIndex(turn => turn.id === messageId);
   const previousTurns = conversation.slice(0, currentIndex === -1 ? conversation.length : currentIndex)
     .filter(isConversationReplyTurn);
+  let budget: string | undefined;
+  let buyerGoal = "";
   for (let index = previousTurns.length - 1; index >= 0; index--) {
     const message = previousTurns[index];
     if (message.sender !== "client") continue;
-    const budget = extractObservedBuyerBudget(message.text) ?? readContextualBuyerBudget(message.text, previousTurns[index - 1]);
-    if (budget === undefined) continue;
-    if (!budget) return { kind: "buyer_budget" as const, text: "Seu último retorno deixou o orçamento em aberto." };
-    const amount = budget.replace(/ reais?$/, "");
-    return { kind: "buyer_budget" as const, text: `O último orçamento que você informou foi de R$ ${amount}.` };
+    if (budget === undefined) budget = extractObservedBuyerBudget(message.text) ?? readContextualBuyerBudget(message.text, previousTurns[index - 1]);
+    if (asksGoal && !buyerGoal) buyerGoal = extractObservedCommercialFacts(message.text).primaryGoal || "";
+    if (budget !== undefined && (!asksGoal || buyerGoal)) break;
   }
-  return null;
+  if (budget === undefined) return null;
+  const budgetReply = budget
+    ? `O último orçamento que você informou foi de R$ ${budget.replace(/ reais?$/, "")}.`
+    : "Seu último retorno deixou o orçamento em aberto.";
+  const goalReply = buyerGoal ? ` Você mencionou como objetivo ${buyerGoal.replace(/[.!?]+$/, "")}.`
+    : asksGoal ? " Pode me confirmar seu objetivo?" : "";
+  return { kind: "buyer_budget" as const, text: budgetReply + goalReply };
 }
 
 function findTeamContractStep(offerName: string, sources: readonly { type?: string; content: string }[]) {

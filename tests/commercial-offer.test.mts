@@ -407,3 +407,19 @@ test("budget recall uses a short correction only when the buyer received a singl
     assert.equal(recall(question, { ...reply, text }), "O último orçamento que você informou foi de R$ 8000.", text);
   }
 });
+
+test("a customer returning after a follow-up can recall the corrected budget and the goal together", () => {
+  const question = "Sim, podemos continuar. Qual foi o orçamento que eu passei e o que quero organizar?";
+  const history = [
+    { id: "initial", sender: "client", text: "Quero organizar os retornos do WhatsApp. Meu orçamento é R$ 8 mil." },
+    { id: "correction", sender: "client", text: "Corrigindo. Meu orçamento era 8 mil, agora é 5 mil." },
+    { id: "follow-up", sender: "agent", text: "Podemos continuar falando da implantação?", deliveryStatus: "sent" },
+    { id: "current", sender: "client", text: question },
+  ] as const;
+  const result = findBuyerBudgetRecall(question, history, "current");
+  assert.deepEqual(result, { kind: "buyer_budget",
+    text: "O último orçamento que você informou foi de R$ 5 mil. Você mencionou como objetivo organizar os retornos do WhatsApp." });
+  assert.equal(findBuyerBudgetRecall("Qual foi o orçamento que eu passei e qual é o preço do plano?", history, "current"), null);
+  assert.equal(findBuyerBudgetRecall(question, history.slice(1), "current")?.text,
+    "O último orçamento que você informou foi de R$ 5 mil. Pode me confirmar seu objetivo?");
+});

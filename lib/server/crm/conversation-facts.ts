@@ -112,6 +112,7 @@ export function extractObservedCommercialFacts(value: string) {
   }
   capture("serviceInterest", /\b(?:tenho interesse (?:em|no|na)|quero contratar|preciso contratar|procuro)\s+([^.!?;]{3,160})/i);
   capture("primaryGoal", /\b(?:meu objetivo [ée]|nosso objetivo [ée]|quero melhorar|precisamos melhorar)\s+([^.!?;]{3,160})/i);
+  if (!facts.primaryGoal) capture("primaryGoal", /\b(?:quero|queremos)\s+(organizar\s+[^.!?;,]{3,150})/i);
   capture("need", /\b(?:meu problema [ée]|nosso problema [ée]|a dificuldade [ée]|estamos com dificuldade (?:em|para))\s+([^.!?;]{3,200})/i);
   capture("deadline", /\b(?:preciso|precisamos|quero)\s+(?:come[çc]ar|implantar|resolver|ter pronto)\s+([^.!?;]{3,120})/i);
   if (!/\bnao\s+(?:sou|decido)\b/.test(normalized) && /\b(?:sou (?:o dono|a dona|proprietario|proprietaria)|eu que decido)\b/.test(normalized)) facts.decisionMaker = "Cliente declara ser o decisor";

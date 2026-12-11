@@ -3,7 +3,7 @@ import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/li
 import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
 import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
 import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
-import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
+import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetAndGoal, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
@@ -240,7 +240,7 @@ export function composeAiResponse(input: {
     }).replace(/[ \t]+([.,!?])/g, "$1").trim();
     if (removed) transformations.push("unauthorized_url_removed");
   }
-  const buyerBudgetReply = asksForOwnBudgetRecall(inboundText) ? clean(input.verifiedBuyerBudgetReply) : "";
+  const buyerBudgetReply = asksForOwnBudgetRecall(inboundText) || asksForOwnBudgetAndGoal(inboundText) ? clean(input.verifiedBuyerBudgetReply) : "";
   const requestedFact = detectVerifiedCommercialFactRequest(inboundText);
   const declaredBudget = !isHandoff && !requestedFact && countConversationQuestions(inboundText) === 0
     ? extractObservedBuyerBudget(inboundText) : undefined;

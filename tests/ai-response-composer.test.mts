@@ -410,3 +410,11 @@ test("uncertain implementation impact is deferred without claiming a disruption-
   assert.equal(composeAiResponse({ inboundText: unrelated, draftText: "O primeiro passo é identificar quem atende hoje." }).text,
     "O primeiro passo é identificar quem atende hoje.");
 });
+
+test("a verified budget and goal can be repeated together without accepting a quoted purchase price", () => {
+  const inboundText = "Sim, podemos continuar. Qual foi o orçamento que eu passei e o que quero organizar?";
+  const verifiedBuyerBudgetReply = "O último orçamento que você informou foi de R$ 5 mil. Você mencionou como objetivo organizar os retornos.";
+  assert.equal(composeAiResponse({ inboundText, verifiedBuyerBudgetReply, draftText: verifiedBuyerBudgetReply }).text, verifiedBuyerBudgetReply);
+  const altered = composeAiResponse({ inboundText, verifiedBuyerBudgetReply, draftText: verifiedBuyerBudgetReply + " A implantação custa R$ 5 mil." });
+  assert.ok(altered.receipt.blockedReasons.includes("unverified_price"));
+});

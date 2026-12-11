@@ -79,18 +79,27 @@ export function customerCallbackTiming(value: string) {
   return timing;
 }
 
+const anotherQuestion = /\b(?:e|tambem) (?:o que|qual|quais|quanto|quem|como|quando|onde|por que)\b/;
+const ownGoalQuestion = /\s+e (?:o que (?:eu )?(?:quero|queria|preciso|precisava) (?:organizar|melhorar|resolver)|qual (?:e|foi|era) (?:o )?meu objetivo)\??$/;
+
 export function asksForOwnBudgetRecall(value: string) {
   const text = normalize(value);
   const describedAsOwn = /\b(?:meu|minha|nosso|nossa)\s+(?:teto|orcamento)\b/.test(text);
-  const lastBudgetGivenByBuyer = /\bultimo (?:teto|orcamento) que (?:(?:eu|nos) )?(?:(?:te|lhe) )?(?:deixei|deixamos|informei|informamos|falei|falamos|dissemos|passei|passamos|eu disse)\b/.test(text);
+  const budgetGivenByBuyer = /\b(?:teto|orcamento) que (?:(?:eu|nos) )?(?:(?:te|lhe) )?(?:deixei|deixamos|informei|informamos|falei|falamos|dissemos|passei|passamos|disse)\b/.test(text);
   const givenByBuyer = /\b(?:deixei|deixamos|informei|informamos|falei|falamos|eu disse|dissemos|passei|passamos|combinamos)\b/.test(text);
-  return countConversationQuestions(value) === 1 && !/\b(?:plano|pacote|servico|custa|preco|mensalidade)\b/.test(text) &&
-    (lastBudgetGivenByBuyer || (describedAsOwn && givenByBuyer)) && /\b(?:quanto|qual)\b/.test(text);
+  return countConversationQuestions(value) === 1 && !anotherQuestion.test(text) && !/\b(?:plano|pacote|servico|custa|preco|mensalidade)\b/.test(text) &&
+    (budgetGivenByBuyer || (describedAsOwn && givenByBuyer)) && /\b(?:quanto|qual)\b/.test(text);
+}
+
+export function asksForOwnBudgetAndGoal(value: string) {
+  const text = normalize(value);
+  const goal = text.match(ownGoalQuestion);
+  return countConversationQuestions(value) === 1 && Boolean(goal && asksForOwnBudgetRecall(text.slice(0, goal.index) + "?"));
 }
 
 export function detectVerifiedCommercialFactRequest(value: string): VerifiedCommercialFactKind | null {
   const text = normalize(value).slice(0, 1200);
-  if (!text || asksForOwnBudgetRecall(value)) return null;
+  if (!text || asksForOwnBudgetRecall(value) || asksForOwnBudgetAndGoal(value)) return null;
 
   if (/\b(preco|precos|valor|valores|quanto custa|quanto fica|mensalidade|investimento)\b/.test(text)) {
     return "price";
