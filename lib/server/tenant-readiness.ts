@@ -12,7 +12,7 @@ import {
 } from "@/lib/server/ai/observability";
 import { AI_QUEUE_JOB_TYPE } from "@/lib/server/ai/queue";
 import { getTenantSettings } from "@/lib/server/tenant";
-import { isExternalMessagingChannel, projectTenantChannelReadiness } from "@/lib/server/integrations/channel-readiness";
+import { isExternalMessagingChannel, isMessagingChannelOperational, projectTenantChannelReadiness } from "@/lib/server/integrations/channel-readiness";
 import { whatsappDeliveryCheckChannel, whatsappDeliveryCheckRef } from "@/lib/server/integrations/whatsapp-delivery-check";
 
 type Tone = "neutral" | "success" | "warning" | "danger" | "info";
@@ -386,12 +386,8 @@ function isChannelConnected(item: Record<string, unknown>) {
 
 function isChannelOperational(item: Record<string, unknown>) {
   const type = clean(item.type, 40).toLowerCase();
-  if (!isChannelConnected(item)) return false;
-  if (isExternalMessagingChannel(type)) {
-    return item.outboundReady === true && item.routingReady === true &&
-      (item.channelScope === "personal" || item.distributionEnabled !== false);
-  }
-  if (type !== "meta_ads") return false;
+  if (isExternalMessagingChannel(type)) return isMessagingChannelOperational(item);
+  if (type !== "meta_ads" || !isChannelConnected(item)) return false;
   const connectionStatus = clean(item.connectionStatus, 40).toLowerCase();
   return ["ready", "connected"].includes(connectionStatus) || item.routingReady === true || item.syncReady === true;
 }

@@ -14,6 +14,14 @@ export function isExternalMessagingChannel(type: string) {
   return messagingTypes.has(type);
 }
 
+export function isMessagingChannelOperational(channel: Record<string, unknown>) {
+  return isExternalMessagingChannel(text(channel.type, 40).toLowerCase()) &&
+    text(channel.status, 40).toLowerCase() === "active" &&
+    ["ready", "connected"].includes(text(channel.connectionStatus, 40).toLowerCase()) &&
+    channel.inboundReady === true && channel.outboundReady === true && channel.routingReady === true &&
+    (channel.channelScope === "personal" || channel.distributionEnabled !== false);
+}
+
 export function readChannelConnectionStatus(value: unknown) {
   const status = text(value, 40).toLowerCase();
   return disconnected.has(status) || awaitingAuthorization.has(status) ? status : normalizeConnectionStatus(status);

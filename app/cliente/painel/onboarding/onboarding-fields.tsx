@@ -132,30 +132,61 @@ export function SalesFields({ state, update }: Pick<Props, "state" | "update">) 
   </div>;
 }
 
+export type SetupMessagingChannel = { id: string; type: string; readyForMessaging: boolean };
+
 export type SetupConnections = {
-  channels: Array<{ type: string; status: string; connectionStatus: string }>;
+  channels: SetupMessagingChannel[];
   commerceConnections: Array<{ status: string; connectionStatus: string }>;
   modules: Record<TenantModuleId, boolean>;
   imports: { catalogItems: number; knowledgeDocs: number };
 };
 
-export function setupChannelReady(item: { status: string; connectionStatus: string }) {
+function commerceConnectionReady(item: { status: string; connectionStatus: string }) {
   return !["inactive", "disabled", "paused", "error", "failed", "disconnected", "blocked"].includes(item.status) &&
     ["ready", "connected"].includes(item.connectionStatus);
 }
 
+const SETUP_CHANNELS_PATH = "/cliente/painel/configuracoes/canais";
+const messagingProviders = [
+  { type: "whatsapp", name: "WhatsApp", module: "whatsapp", icon: MessageCircle },
+  { type: "instagram", name: "Instagram", module: "instagram", icon: Instagram },
+  { type: "messenger", name: "Messenger", module: "inbox", icon: MessageCircle },
+] as const;
+
+export function availableSetupChannels(snapshot: SetupConnections) {
+  return snapshot.channels.filter(channel =>
+    messagingProviders.some(provider => provider.type === channel.type && snapshot.modules[provider.module]));
+}
+
+export function setupChannelUrl(channels: SetupMessagingChannel[], provider?: string) {
+  if (channels.length === 1) return SETUP_CHANNELS_PATH + "?" + new URLSearchParams({ channelId: channels[0].id });
+  if (channels.length === 0 && provider) return SETUP_CHANNELS_PATH + "?" + new URLSearchParams({ connect: provider });
+  return SETUP_CHANNELS_PATH;
+}
+
 export function ChannelTasks({ snapshot, canConnect, visit }: { snapshot: SetupConnections; canConnect: boolean; visit: (href: string) => void }) {
-  const options = [
-    { name: "WhatsApp", enabled: snapshot.modules.whatsapp, icon: MessageCircle, ready: snapshot.channels.some(channel => channel.type === "whatsapp" && setupChannelReady(channel)), href: "/cliente/painel/configuracoes/canais" },
-    { name: "Instagram", enabled: snapshot.modules.instagram, icon: Instagram, ready: snapshot.channels.some(channel => channel.type === "instagram" && setupChannelReady(channel)), href: "/cliente/painel/configuracoes/canais" },
-    { name: "Loja virtual", enabled: snapshot.modules.commerce, icon: Store, ready: snapshot.commerceConnections.some(connection => setupChannelReady(connection) || (connection.status === "active" && !connection.connectionStatus)), href: "/cliente/painel/configuracoes/integracoes" },
-  ].filter(option => option.enabled);
   if (!canConnect) return <p className={styles.muted}>Quem gerencia os canais da empresa pode fazer a conexão em Configurações.</p>;
-  return options.length ? <ul className={styles.tasks}>{options.map(({ name, ready, href, icon: Icon }) => <li key={name}>
+  const providers = messagingProviders.filter(provider => snapshot.modules[provider.module]);
+  const options = providers.map(({ type, name, icon }) => {
+    const channels = snapshot.channels.filter(channel => channel.type === type);
+    const ready = channels.some(channel => channel.readyForMessaging);
+    return {
+      name, icon, ready, href: setupChannelUrl(channels, type),
+      status: ready ? "Pronto para atender" : channels.length ? "Conexão precisa de revisão" : "Aguardando conexão",
+      action: ready ? "Gerenciar" : channels.length ? "Revisar" : "Conectar",
+    };
+  });
+  if (snapshot.modules.commerce) {
+    const ready = snapshot.commerceConnections.some(connection =>
+      commerceConnectionReady(connection) || (connection.status === "active" && !connection.connectionStatus));
+    options.push({ name: "Loja virtual", icon: Store, ready, href: "/cliente/painel/configuracoes/integracoes",
+      status: ready ? "Conectada" : "Aguardando conexão", action: ready ? "Gerenciar" : "Conectar" });
+  }
+  return options.length ? <ul className={styles.tasks}>{options.map(({ name, ready, status, action, href, icon: Icon }) => <li key={name}>
     <Icon size={19} aria-hidden="true" />
-    <div><strong>{name}</strong><p data-ready={ready || undefined}>{ready ? "Conectado" : "Aguardando conexão"}</p></div>
-    <button type="button" className={styles.textAction} aria-label={`${ready ? "Gerenciar" : "Conectar"} ${name}`} onClick={() => visit(href)}>
-      {ready ? "Gerenciar" : "Conectar"} <ArrowRight size={15} aria-hidden="true" />
+    <div><strong>{name}</strong><p data-ready={ready || undefined}>{status}</p></div>
+    <button type="button" className={styles.textAction} aria-label={`${action} ${name}`} onClick={() => visit(href)}>
+      {action} <ArrowRight size={15} aria-hidden="true" />
     </button>
   </li>)}</ul> : <p className={styles.muted}>Sua empresa pode continuar a preparação. Os canais disponíveis ficam em Configurações.</p>;
 }

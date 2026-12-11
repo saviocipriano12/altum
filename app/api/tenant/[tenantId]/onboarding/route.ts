@@ -1,12 +1,14 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { getMetaEnv } from "@/app/lib/server/integration-oauth";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { getTenantReadinessSnapshot } from "@/lib/server/tenant-readiness";
 import { assertTenantAccess, assertTenantCapability, getTenantSettings, TenantAccessError } from "@/lib/server/tenant";
 import { applyBusinessProfileStarterKit } from "@/lib/server/business-profile-provisioning";
 import { getBusinessProfile, normalizeBusinessProfileId } from "@/lib/business-profiles";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
+import { isMessagingChannelOperational, projectTenantChannelReadiness } from "@/lib/server/integrations/channel-readiness";
 import { normalizeProductOnboarding, onboardingContentRevision, onboardingProfilePatch, savedOnboardingRevision } from "@/lib/server/product-onboarding";
 
 type Body = {
@@ -86,14 +88,18 @@ async function getProductOnboardingSnapshot(tenantId: string) {
       businessProfileId: resolveOnboardingBusinessProfile(stored.company.businessProfileId, settings?.businessProfileId),
     },
   };
+  const { verifyToken, appSecret } = getMetaEnv();
+  const metaWebhookConfigured = Boolean(verifyToken && appSecret);
   const channels = channelsSnap.docs.map((doc) => {
     const item = doc.data() as Record<string, unknown>;
+    const projected = projectTenantChannelReadiness(item, { metaWebhookConfigured });
     return {
       id: doc.id,
-      type: clean(item.type, 40),
+      type: projected.type,
       displayName: clean(item.displayName, 120),
       status: clean(item.status, 40),
       connectionStatus: clean(item.connectionStatus, 40),
+      readyForMessaging: isMessagingChannelOperational({ ...item, ...projected }),
     };
   });
   const kbItems = kbSnap.docs.map((doc) => doc.data() as Record<string, unknown>);

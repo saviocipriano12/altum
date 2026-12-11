@@ -171,6 +171,7 @@ type AutomationSummaryPayload = {
 
 type ReadinessPayload = {
   setup?: { status: "not_started" | "in_progress" | "ready" };
+  activation?: { status: "approved" | "ready_to_activate" | "blocked" };
   summary?: {
     pilotReady?: boolean;
     readinessScore?: number;
@@ -530,6 +531,7 @@ function CommercialOverview() {
   }).length;
   const readinessScore = num(readiness.summary?.readinessScore);
   const pilotReady = readiness.summary?.pilotReady === true;
+  const implantationApproved = pilotReady && readiness.activation?.status === "approved";
   const setupInProgress = readiness.setup?.status === "in_progress";
   const startSetup = readiness.setup?.status === "not_started" && (welcome || (trial && readiness.summary?.pilotReady === false));
   const teamPerformance = operations.teamPerformance || [];
@@ -664,6 +666,7 @@ function CommercialOverview() {
       });
     }
 
+    const firstBlocker = readiness.blockers?.[0];
     const channelBlocker = readiness.blockers?.find(item => item.id === "channel_connected");
     if (canConfigure && (setupInProgress || startSetup)) {
       items.push({
@@ -683,6 +686,14 @@ function CommercialOverview() {
         action: isConfigured ? "Ver o que falta" : "Ver como conectar",
         href: clientReadinessHref(tenantId, channelBlocker.id),
         tone: channelBlocker.tone,
+      });
+    } else if (canConfigure && tenantId && readiness.summary && !implantationApproved && (welcome || trial)) {
+      items.push({
+        id: "setup",
+        title: pilotReady ? "Preparação pronta para verificação" : "Confira as pendências da implantação",
+        action: pilotReady ? "Verificar implantação" : "Ver implantação",
+        href: clientReadinessHref(tenantId, pilotReady ? undefined : firstBlocker?.id),
+        tone: pilotReady ? "info" : "warning",
       });
     }
 
@@ -1174,8 +1185,8 @@ function CommercialOverview() {
                 </div>
                 {canConfigure && readiness.summary ? (
                   <StateBadge
-                    label={pilotReady ? "Implantação concluída" : `${readinessScore}% pronta`}
-                    tone={pilotReady ? "success" : "warning"}
+                    label={implantationApproved ? "Implantação concluída" : pilotReady ? "Pronta para verificar" : `${readinessScore}% pronta`}
+                    tone={implantationApproved ? "success" : pilotReady ? "info" : "warning"}
                   />
                 ) : null}
               </div>
@@ -1207,7 +1218,7 @@ function CommercialOverview() {
                   </>
                 ) : null}
 
-                {canConfigure && !pilotReady && readiness.summary ? (
+                {canConfigure && tenantId && !implantationApproved && readiness.summary ? (
                   <div className="px-4 py-3">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-medium text-[var(--cliente-text)]">
@@ -1224,10 +1235,10 @@ function CommercialOverview() {
                       />
                     </div>
                     <Link
-                      href={visit("/cliente/painel/onboarding")}
-                      className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[var(--cliente-primary)] hover:underline"
+                      href={startSetup || setupInProgress ? visit("/cliente/painel/onboarding") : clientReadinessHref(tenantId)}
+                      className="mt-2 inline-flex min-h-10 items-center gap-1 text-xs font-medium text-[var(--cliente-primary)] hover:underline"
                     >
-                      Concluir implantação guiada <ArrowRight className="h-3 w-3" />
+                      {setupInProgress ? "Continuar preparação" : startSetup ? "Preparar minha empresa" : pilotReady ? "Verificar implantação" : "Ver implantação"} <ArrowRight className="h-3 w-3" aria-hidden="true" />
                     </Link>
                   </div>
                 ) : null}

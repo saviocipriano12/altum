@@ -19,6 +19,9 @@ test("saving a draft preserves live data and applying requires the exact reviewe
   const user = adminDb.collection("users").doc(uid);
   const membership = adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`);
   const pipeline = adminDb.collection("pipeline").doc(tenantId);
+  const pendingChannel = adminDb.collection("tenant_channels").doc(`${tenantId}_pending`);
+  const pausedChannel = adminDb.collection("tenant_channels").doc(`${tenantId}_paused`);
+  const readyChannel = adminDb.collection("tenant_channels").doc(`${tenantId}_ready`);
   const manualStages = [{ id: "manual", label: "Minha etapa", order: 0 }];
   const draft = {
     company: { name: "Outro nome em rascunho", segment: "Serviços" },
@@ -37,6 +40,12 @@ test("saving a draft preserves live data and applying requires the exact reviewe
       user.set({ name: "Admin de teste", email, status: "active", role: "client_admin" }),
       membership.set({ tenantId, userId: uid, status: "active", role: "client_admin", isDefault: true }),
       pipeline.set({ tenantId, customizationSource: "manual", stages: manualStages }),
+      pendingChannel.set({ tenantId, type: "whatsapp", provider: "meta_whatsapp", status: "active",
+        connectionStatus: "connected", phoneNumberId: "1110", accessToken: "fixture-send-only" }),
+      pausedChannel.set({ tenantId, type: "whatsapp", provider: "meta_whatsapp", status: "active", distributionEnabled: false,
+        connectionStatus: "ready", phoneNumberId: "1111", accessToken: "fixture-token", verifyToken: "fixture-verify", appSecret: "fixture-secret" }),
+      readyChannel.set({ tenantId, type: "whatsapp", provider: "meta_whatsapp", status: "active",
+        phoneNumberId: "1112", accessToken: "fixture-token", verifyToken: "fixture-verify", appSecret: "fixture-secret" }),
     ]);
     const signedIn = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only", {
       method: "POST",
@@ -58,7 +67,7 @@ test("saving a draft preserves live data and applying requires the exact reviewe
       headers: { Authorization: `Bearer ${idToken}` },
     }), scope);
     assert.equal(reopened.status, 200);
-    const reopenedProduct = (await reopened.json()).product;
+    const { product: reopenedProduct, summary } = await reopened.json();
     const resumed = reopenedProduct.state;
     assert.equal(resumed.company.name, draft.company.name);
     assert.equal(resumed.currentStep, 2);
@@ -73,6 +82,12 @@ test("saving a draft preserves live data and applying requires the exact reviewe
     assert.equal(compact.status, 200);
     assert.equal(compactPayload.onboarding, undefined);
     assert.equal(compactPayload.product.revision, reopenedProduct.revision);
+    assert.equal(summary.operationalChannels, 1);
+    assert.deepEqual(
+      Object.fromEntries(compactPayload.product.channels.map(({ id, readyForMessaging }: { id: string; readyForMessaging: boolean }) => [id, readyForMessaging])),
+      { [pendingChannel.id]: false, [pausedChannel.id]: false, [readyChannel.id]: true },
+    );
+    assert.doesNotMatch(JSON.stringify(compactPayload.product.channels), /fixture-token|fixture-verify|fixture-secret/);
 
     const unreviewed = await managePlan(send({ action: "apply", data: input }), scope);
     assert.equal(unreviewed.status, 409);
@@ -143,7 +158,7 @@ test("saving a draft preserves live data and applying requires the exact reviewe
     const generated = await Promise.all(["automations", "kb_docs", "audit_logs"].map((collection) => adminDb.collection(collection).where("tenantId", "==", tenantId).get()));
     await Promise.allSettled([
       ...generated.flatMap((snapshot) => snapshot.docs.map((doc) => doc.ref.delete())),
-      ...[tenant, settings, user, membership, pipeline].map((doc) => doc.delete()),
+      ...[tenant, settings, user, membership, pipeline, pendingChannel, pausedChannel, readyChannel].map((doc) => doc.delete()),
       adminAuth.deleteUser(uid),
     ]);
   }

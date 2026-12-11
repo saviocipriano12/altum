@@ -9,7 +9,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import type { BusinessBlueprint } from "@/lib/business-blueprint";
 import type { ProductOnboardingState } from "@/lib/server/product-onboarding";
 import {
-  ChannelTasks, CompanyFields, ImportTasks, OfferFields, SalesFields, salesMotions, setupChannelReady, type SetupConnections,
+  availableSetupChannels, ChannelTasks, CompanyFields, ImportTasks, OfferFields, SalesFields, salesMotions, setupChannelUrl, type SetupConnections,
 } from "./onboarding-fields";
 import styles from "./onboarding.module.css";
 
@@ -304,11 +304,19 @@ export default function ClienteOnboardingPage() {
       : id === 1 && !missingAnswers(state, 1) || id === 2 && !missingAnswers(state, 2) ? "Preenchida"
         : id === 3 || id === 5 ? "Opcional" : id === 6 && review ? "Prévia pronta" : "A revisar";
   const visitTask = (path: string) => void save(currentStep, scopedHref(path, tenantId, true));
-  const hasChannel = snapshot.channels.some(setupChannelReady);
-  const nextTask = snapshot.modules.inbox && hasChannel ? { href: "/cliente/painel/inbox", label: "Abrir Conversas" }
-    : snapshot.modules.inbox && canConnect ? { href: "/cliente/painel/configuracoes/canais", label: "Conectar primeiro canal" }
+  const messagingChannels = availableSetupChannels(snapshot);
+  const hasReadyChannel = messagingChannels.some(channel => channel.readyForMessaging);
+  const needsChannel = snapshot.modules.inbox && !hasReadyChannel;
+  const nextTask = snapshot.modules.inbox && hasReadyChannel ? { href: "/cliente/painel/inbox", label: "Abrir Conversas" }
+    : needsChannel && canConnect ? {
+      href: setupChannelUrl(messagingChannels),
+      label: messagingChannels.length ? "Revisar conexão" : "Conectar primeiro canal",
+      returnToSetup: true,
+    }
       : snapshot.modules.crm ? { href: "/cliente/painel/crm", label: "Ver clientes e oportunidades" }
-        : { href: "/cliente/painel", label: "Ir para o Início" };
+        : null;
+  const channelInstruction = messagingChannels.length ? "Revise a conexão para receber e responder às primeiras mensagens."
+    : "Conecte um canal para receber as primeiras conversas.";
 
   function navigation() {
     return <ol>{steps.map(item => <li key={item.id}>
@@ -350,12 +358,11 @@ export default function ClienteOnboardingPage() {
               <div><dt>Automações atualizadas</dt><dd>{result.automationsUpdated}</dd></div>
               <div><dt>Documentos preparados</dt><dd>{result.knowledgeDocsCreated}</dd></div>
             </dl>}
-            {snapshot.modules.inbox && !hasChannel && <p className={styles.muted}>{canConnect
-              ? "Conecte um canal para receber as primeiras conversas."
-              : "Peça a quem gerencia os canais para conectar o primeiro atendimento."}</p>}
-            <Link href={scopedHref(nextTask.href, tenantId)} className={styles.primary}>
+            {needsChannel && <p className={styles.muted}>{canConnect ? channelInstruction
+              : "Peça a quem gerencia os canais para preparar o primeiro atendimento."}</p>}
+            {nextTask && <Link href={scopedHref(nextTask.href, tenantId, nextTask.returnToSetup)} className={styles.primary}>
               {nextTask.label} <ArrowRight size={16} aria-hidden="true" />
-            </Link>
+            </Link>}
           </div> : <ReviewPlan state={state} review={review} jump={jump} />)}
         </fieldset>
 
