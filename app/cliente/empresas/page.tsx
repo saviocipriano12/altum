@@ -106,7 +106,7 @@ export default function EmpresasPage() {
   return (
     <main className={styles.page}>
       <div className={styles.toolbar}>
-        {back ? <a href={back} className={styles.textAction}><ArrowLeft size={17} aria-hidden="true" /> Voltar</a> : <span />}
+        {back ? <Link href={back} prefetch={false} className={styles.textAction}><ArrowLeft size={17} aria-hidden="true" /> Voltar</Link> : <span />}
         <div className={styles.actions}>
           {state.kind === "ready" || state.kind === "error" ? <button type="button" className={styles.textAction} onClick={() => void exitAccount()}>Sair da conta</button> : null}
           <ClienteHelp />
@@ -143,9 +143,9 @@ export default function EmpresasPage() {
                 <p>{roleLabels[company.role] || "Membro da empresa"}{company.id === current ? " · Empresa atual" : ""}</p>
                 {company.access === "billing" ? <p className={styles.attention}>{company.canManageBilling ? "Acesso operacional pausado" : "Acesso pausado. Fale com quem administra a assinatura."}</p> : null}
               </div>
-              {action ? <a href={action.href} className={styles.companyAction} aria-label={`${action.label} · ${company.name}`}>
+              {action ? <Link href={action.href} prefetch={false} className={styles.companyAction} aria-label={`${action.label} · ${company.name}`}>
                 {action.label} <ChevronRight size={17} aria-hidden="true" />
-              </a> : null}
+              </Link> : null}
             </li>;
           })}</ul> : <p role="status">Nenhuma empresa encontrada.</p>}
         </section> : <div className={styles.panel}>
