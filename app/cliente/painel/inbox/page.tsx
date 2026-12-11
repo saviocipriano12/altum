@@ -18,7 +18,7 @@ import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHr
 import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachmentAccept, inboxAttachmentLimits,
   inboxAttachmentMediaType, prepareInboxAttachment } from "@/lib/inbox-attachments";
-import { fetchInboxJson } from "@/lib/inbox-request";
+import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
 import { inboxResponseState } from "@/lib/inbox-response-state";
 import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
@@ -3176,7 +3176,10 @@ export default function ClienteInboxPage() {
             messageParams.set("direction", "newer");
             messageParams.set("cursor", messageNewestCursorRef.current);
           }
-          const { response: messagesRes, payload: messagesPayload } = await readConversation<MessageListPayload>(`/messages?${messageParams}`);
+          const requestHistory = () => readConversation<MessageListPayload>(`/messages?${messageParams}`);
+          const initialHistory = !silent && !incrementalMessages && !messagesRef.current.length;
+          const { response: messagesRes, payload: messagesPayload } = await (initialHistory
+            ? retryInitialInboxRead(requestHistory, scopeSignal) : requestHistory());
           if (!isCurrentRequest()) return false;
           if (!messagesRes.ok) {
             if (!closeUnavailableConversation(messagesRes, messagesPayload.error) && !silent) {

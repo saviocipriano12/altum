@@ -5,6 +5,17 @@ export class InboxRequestTimeoutError extends Error {
   }
 }
 
+export async function retryInitialInboxRead<T>(read: () => Promise<T>, scope: AbortSignal) {
+  scope.throwIfAborted();
+  try {
+    return await read();
+  } catch (error) {
+    if (scope.aborted || (typeof navigator !== "undefined" && navigator.onLine === false) ||
+        !(error instanceof InboxRequestTimeoutError || error instanceof TypeError)) throw error;
+    return read();
+  }
+}
+
 /** Bounds auth-token restoration, fetch and JSON body consumption as one operation. */
 export async function fetchInboxJson<T>(fetcher: (signal: AbortSignal) => Promise<Response>, timeoutMs = 25000) {
   const controller = new AbortController();

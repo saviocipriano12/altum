@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchInboxJson, InboxRequestTimeoutError } from "../lib/inbox-request.ts";
+import { fetchInboxJson, InboxRequestTimeoutError, retryInitialInboxRead } from "../lib/inbox-request.ts";
 
 test("a stalled token/fetch is bounded and its signal is aborted", async () => {
   let signal: AbortSignal | undefined;
@@ -23,4 +23,31 @@ test("an earlier timeout does not prevent the next request succeeding", async ()
 });
 test("invalid JSON fails rather than being mistaken for delivery confirmation", async () => {
   await assert.rejects(fetchInboxJson(async () => new Response("invalid-json")), SyntaxError);
+});
+
+test("the initial transcript recovers once from a slow read", async () => {
+  let attempts = 0;
+  const result = await retryInitialInboxRead(() => fetchInboxJson<{ items: string[] }>(async () => {
+    if (++attempts === 1) return new Promise(() => {});
+    return Response.json({ items: ["mensagem original"] });
+  }, 10), new AbortController().signal);
+  assert.deepEqual(result.payload.items, ["mensagem original"]);
+  assert.equal(attempts, 2);
+});
+
+test("initial history leaves scope changes and permission errors alone", async () => {
+  const scope = new AbortController();
+  let attempts = 0;
+  await assert.rejects(retryInitialInboxRead(async () => {
+    attempts++;
+    scope.abort();
+    throw new TypeError("Network interrupted");
+  }, scope.signal), TypeError);
+  assert.equal(attempts, 1);
+  const failure = await retryInitialInboxRead(() => fetchInboxJson(async () => {
+    attempts++;
+    return Response.json({ error: "Sem acesso" }, { status: 403 });
+  }), new AbortController().signal);
+  assert.equal(failure.response.status, 403);
+  assert.equal(attempts, 2);
 });
