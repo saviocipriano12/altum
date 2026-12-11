@@ -5367,13 +5367,12 @@ export default function ClienteInboxPage() {
             <div>
               <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Estado do assistente</p>
               <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">
-                {awaitingHuman ? aiStateDescription : commercialWorkflow?.description || aiStateDescription}
+                {awaitingHuman ? aiStateDescription
+                  : commercialAgentActive && commercialWorkflow ? commercialWorkflow.description
+                    : attendance?.detail || "Situação da IA indisponível."}
               </p>
             </div>
-            <StateBadge
-              label={awaitingHuman ? threadControlLabel : commercialWorkflow?.label || threadControlLabel}
-              tone={awaitingHuman ? "warning" : commercialWorkflow?.tone || (humanOwnerId || aiPaused ? "warning" : "ai")}
-            />
+            {attendance ? <StateBadge label={attendance.label} tone={attendance.tone} /> : null}
           </div>
           {handoffNotifyHint ? (
             <div className="mt-3 rounded-2xl border border-amber-300/20 bg-amber-500/10 px-3 py-3 text-xs text-amber-700">
@@ -6018,10 +6017,7 @@ export default function ClienteInboxPage() {
       ) : null}
       <div className="mt-3 flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold">Controles do atendimento</h3>
-        <StateBadge
-          label={threadControlLabel}
-          tone={threadControlTone}
-        />
+        {attendance ? <StateBadge label={attendance.label} tone={attendance.tone} /> : null}
       </div>
 
       <label>
