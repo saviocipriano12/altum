@@ -396,6 +396,15 @@ test("an unverified quote is replaced by an acknowledgement of the budget actual
   }
 });
 
+test("a request to confirm an unpublished final price is answered explicitly", () => {
+  const inboundText = "Então o preço de vocês ficou fechado em R$ 5 mil?";
+  const draftText = "Claro. De qual produto ou serviço você quer saber?";
+  assert.equal(composeAiResponse({ inboundText, draftText }).text,
+    "A equipe ainda precisa confirmar o preço final e as condições da oferta.");
+  const published = "O Plano Atendimento custa R$ 5 mil.";
+  assert.equal(composeAiResponse({ inboundText, draftText: published, verifiedPrice: true, publishedPriceReply: true }).text, published);
+});
+
 test("uncertain implementation impact is deferred without claiming a disruption-free deployment", () => {
   const inboundText = "Só que minha equipe é pequena. A implantação vai parar o atendimento?";
   const draftText = "Normalmente fazemos tudo rápido e sem interrupção no atendimento.";

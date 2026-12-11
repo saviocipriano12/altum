@@ -78,6 +78,8 @@ const QUOTE_INPUTS = [
 ];
 const REQUESTS_DATA_FOR_QUOTE = /\bpara (?:te |lhe )?(?:passar|calcular|estimar|confirmar|informar) (?:um |o )?(?:preco|valor|orcamento)\b/;
 const UNCONFIRMED_QUOTE_REPLY = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
+const PRICE_CONFIRMATION_QUESTION = /\b(?:preco|valor)\b.{0,65}\b(?:ficou|esta|foi|e) (?:fechad[oa]|confirmad[oa]|definid[oa])\b/;
+const UNCONFIRMED_FINAL_PRICE_REPLY = "A equipe ainda precisa confirmar o preço final e as condições da oferta.";
 const PRICE_AMOUNT = /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i;
 const IMPLEMENTATION = /\b(?:implantacao|implementacao|instalacao|migracao)\b/;
 const SERVICE_INTERRUPTION = /\b(?:parar|interromp\w*|interrup\w*|indisponib\w*|vai (?:cair|paralisar)|fica fora do ar)\b|\b(?:atendimento|operacao|whatsapp|canal) para(?: durante\b|$)/;
@@ -244,7 +246,13 @@ export function composeAiResponse(input: {
   const requestedFact = detectVerifiedCommercialFactRequest(inboundText);
   const declaredBudget = !isHandoff && !requestedFact && countConversationQuestions(inboundText) === 0
     ? extractObservedBuyerBudget(inboundText) : undefined;
-  if (hasUnverifiedPricingPolicy(text, input.pricePolicySources || [])) {
+  const asksPriceConfirmation = requestedFact === "price" && countConversationQuestions(inboundText) === 1 &&
+    PRICE_CONFIRMATION_QUESTION.test(comparable(inboundText));
+  if (!isHandoff && !input.verifiedExecution && !blockedReasons.length && asksPriceConfirmation &&
+    !(input.verifiedPrice && (input.publishedPriceReply || input.liveCatalogPrice))) {
+    text = UNCONFIRMED_FINAL_PRICE_REPLY;
+    blockedReasons.push("unconfirmed_final_price");
+  } else if (hasUnverifiedPricingPolicy(text, input.pricePolicySources || [])) {
     text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("unverified_pricing_policy");
   } else if (requestedFact === "price"
