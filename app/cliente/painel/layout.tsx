@@ -25,10 +25,6 @@ const ClientePresenceHeartbeat = dynamic(
   () => import("@/app/cliente/painel/components/cliente-presence-heartbeat").then((mod) => mod.ClientePresenceHeartbeat),
   { ssr: false }
 );
-const ClienteActivationCenter = dynamic(
-  () => import("@/app/cliente/painel/components/cliente-activation-center").then((mod) => mod.ClienteActivationCenter),
-  { ssr: false }
-);
 const ClienteGuidedTour = dynamic(
   () => import("@/app/cliente/painel/components/cliente-guided-tour").then((mod) => mod.ClienteGuidedTour),
   { ssr: false }
@@ -84,6 +80,7 @@ function TaskReturnLink() {
 
 function ClientAppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const openSidebar = useCallback(() => setSidebarOpen(true), []);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const [enhancementsReady, setEnhancementsReady] = useState(false);
@@ -135,19 +132,19 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       className="relative min-h-[100dvh] overflow-x-clip bg-[var(--cliente-bg)] pb-[env(safe-area-inset-bottom)] text-[var(--cliente-text)] [font-family:var(--cliente-font-family)]"
     >
       <a href="#client-main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[80] focus:rounded-lg focus:bg-[var(--cliente-card)] focus:p-3">Pular para o conteúdo</a>
-      <ClienteSidebar isOpen={sidebarOpen} onClose={closeSidebar} />
+      <ClienteSidebar isOpen={sidebarOpen} onClose={closeSidebar} onOpenTour={() => setTourOpen(true)} />
       <ClienteMobileTopbar onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
       <div className="hidden lg:block">
         <ClienteTopbar />
       </div>
       <ClienteSearchDialog />
       {enhancementsReady ? (
-        <>
-          <ClientePresenceHeartbeat />
-          <ClienteActivationCenter />
-          <ClienteGuidedTour />
-        </>
+        <ClientePresenceHeartbeat />
       ) : null}
+      {tourOpen && <ClienteGuidedTour onClose={() => setTourOpen(false)} onNavigate={() => {
+        setTourOpen(false);
+        closeSidebar();
+      }} />}
 
       <div className="relative lg:pl-[var(--cliente-sidebar-width)]">
         <main id="client-main" tabIndex={-1} className={`min-h-[100dvh] min-w-0 ${mainPaddingClass}`}>

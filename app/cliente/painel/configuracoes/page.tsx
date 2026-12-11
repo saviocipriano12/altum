@@ -5,11 +5,12 @@ import { useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import {
   Bell, Building2, CalendarDays, ChevronRight, Clock3, CreditCard, Instagram, LockKeyhole, MessageSquare,
-  Plug, Rocket, Search, ShieldCheck, Shuffle, Terminal, Trash2, UserRound, UsersRound, X, type LucideIcon,
+  Plug, Search, ShieldCheck, Shuffle, Terminal, Trash2, UserRound, UsersRound, X, type LucideIcon,
 } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
+import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { getTenantModuleForClientPath } from "@/lib/tenant-entitlements";
 import {
   CLIENT_SETTINGS_SECTIONS, SETTINGS_SEARCH_LIMIT, clientSettingsHref, matchesSettingsSearch, type ClientSettingsSection,
@@ -42,8 +43,8 @@ const destinations: Destination[] = [
     detail: "Escolha quem recebe o fechamento por WhatsApp.", searchTerms: "relatorio diario resultado fechamento envio dono modelo", icon: MessageSquare },
   { section: "empresa-assinatura", href: "/cliente/painel/configuracoes/faturamento", title: "Plano e faturamento",
     detail: "Assinatura, cobranças e forma de pagamento.", searchTerms: "cartão crédito boleto pix faturas mensalidade nota fiscal trocar renovar", icon: CreditCard, billing: true },
-  { section: "empresa-assinatura", href: "/cliente/painel/onboarding", title: "Preparar empresa",
-    detail: "Comece ou retome a configuração da operação.", searchTerms: "primeiro acesso roteiro implantação configurar funil", icon: Rocket, capability: "manage_settings" },
+  { section: "empresa-assinatura", href: CLIENT_READINESS_PATH, title: "Implantação",
+    detail: "Prepare a empresa, confira os canais e verifique a operação.", searchTerms: "primeiro acesso roteiro preparar empresa funil prontidão validação checklist ativar", icon: ShieldCheck },
   { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/canais", title: "Canais da empresa",
     detail: "Conecte WhatsApp, Instagram e Messenger.", searchTerms: "qr código desconectado reconectar número chat", icon: MessageSquare },
   { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/meu-whatsapp", title: "Meu WhatsApp",
@@ -58,8 +59,6 @@ const destinations: Destination[] = [
     detail: "Consulte a disponibilidade da agenda da empresa.", searchTerms: "agenda calendário reunião horários conflito", icon: CalendarDays },
   { section: "atendimento-integracoes", href: "/cliente/painel/configuracoes/social", title: "Respostas nas redes sociais",
     detail: "Tenha respostas para comentários e mensagens do Instagram.", searchTerms: "dm directs automáticas seguidores regras social", icon: Instagram },
-  { section: "ferramentas-avancadas", href: "/cliente/painel/go-live", title: "Verificar implantação",
-    detail: "Confira o que falta para liberar a operação.", searchTerms: "prontidão validação diagnóstico checklist ativar aprovação", icon: ShieldCheck },
   { section: "ferramentas-avancadas", href: "/cliente/painel/configuracoes/lixeira", title: "Lixeira",
     detail: "Consulte e restaure itens excluídos.", searchTerms: "excluir restaurar recuperar apagar removidos", icon: Trash2, capability: "manage_settings" },
   { section: "ferramentas-avancadas", href: "/cliente/painel/configuracoes/mcp", title: "Assistentes externos",

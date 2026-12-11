@@ -1,67 +1,82 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, CheckCircle2, Compass, ExternalLink, X } from "lucide-react";
+import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
+import { CLIENTE_PRIMARY_NAV } from "./cliente-navigation";
+import { writeClientPreference } from "@/lib/client-storage";
+import { clientReadinessHref, CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
+import { getClientRouteAccessRule } from "@/lib/client-route-access";
+import { canOpenClientSettings, CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
+import { workspaceReturnHref } from "@/lib/client-workspaces";
+import { getTenantModuleForClientPath } from "@/lib/tenant-entitlements";
 
 const STORAGE_KEY = "altum_guided_tour_v3";
-const OPEN_EVENT = "altum:cliente-tour-open";
 
 const STEPS = [
-  { title: "Sua central de ativacao", description: "Aqui voce continua a configuracao exatamente de onde parou. O progresso so avanca quando a conta esta realmente preparada.", route: "/cliente/painel/onboarding", action: "Configurar minha operacao", target: "activation-control" },
-  { title: "Inicio", description: "Mostra o que exige sua atencao hoje: conversas, oportunidades, agenda e o proximo passo mais importante.", route: "/cliente/painel", action: "Abrir Inicio", target: "inicio" },
-  { title: "Conversas", description: "E o lugar para atender WhatsApp, Instagram e site, consultar o historico e decidir quando a IA ou uma pessoa responde.", route: "/cliente/painel/inbox", action: "Abrir Conversas", target: "conversas" },
-  { title: "Clientes e oportunidades", description: "Reune contatos, negociacoes, funil, propostas e a proxima acao comercial de cada cliente.", route: "/cliente/painel/crm", action: "Abrir Clientes", target: "clientes" },
-  { title: "Agenda", description: "Protege reunioes, retornos e follow-ups para nenhuma oportunidade ficar esquecida.", route: "/cliente/painel/agenda", action: "Abrir Agenda", target: "agenda" },
-  { title: "Produtos e servicos", description: "Cadastre o que sua empresa vende. Essas informacoes alimentam equipe, propostas, respostas da IA e automacoes.", route: "/cliente/painel/produtos-servicos", action: "Cadastrar ofertas", target: "produtos" },
-  { title: "Crescimento", description: "Campanhas mostram de onde vieram os contatos e quais acoes geraram oportunidades e vendas.", route: "/cliente/painel/campanhas", action: "Abrir Campanhas", target: "campanhas" },
-  { title: "Automacao do Instagram", description: "Escolha um objetivo, selecione posts ou reels, revise a mensagem, teste e publique a automacao.", route: "/cliente/painel/automacao-instagram", action: "Criar automacao", target: "instagram" },
-  { title: "Resultados", description: "Relatorios transformam conversas, oportunidades e campanhas em decisoes praticas para a operacao.", route: "/cliente/painel/metricas", action: "Abrir Relatorios", target: "relatorios" },
-  { title: "Inteligencia aplicada", description: "Pergunte sobre o negocio ou prepare o Assistente Cyprian com conhecimento, limites e passagem para humanos.", route: "/cliente/painel/ia", action: "Preparar Assistente", target: "assistente" },
-  { title: "Configuracoes", description: "Gerencie empresa, equipe, canais, integracoes, operacao e faturamento sem misturar isso com o trabalho diario.", route: "/cliente/painel/configuracoes", action: "Abrir Configuracoes", target: "configuracoes" },
+  { title: "Implantação", description: "Abra Minha conta para preparar a empresa, testar os canais e acompanhar a verificação.", route: CLIENT_READINESS_PATH, action: "Abrir Implantação", target: "account-control" },
+  { title: "Início", description: "Veja as conversas que precisam de resposta, os retornos de hoje e as pendências da operação.", route: "/cliente/painel", action: "Abrir Início", target: "inicio" },
+  { title: "Conversas", description: "Atenda por WhatsApp, Instagram e site. Consulte o histórico e assuma a conversa quando precisar.", route: "/cliente/painel/inbox", action: "Abrir Conversas", target: "conversas" },
+  { title: "Clientes e oportunidades", description: "Consulte a ficha de cada cliente e acompanhe a próxima ação no funil.", route: "/cliente/painel/crm", action: "Abrir Clientes", target: "clientes" },
+  { title: "Agenda", description: "Veja suas reuniões, acompanhe os retornos e agende novos compromissos.", route: "/cliente/painel/agenda", action: "Abrir Agenda", target: "agenda" },
+  { title: "Catálogo", description: "Cadastre os produtos e serviços que a equipe usa em propostas e no atendimento.", route: "/cliente/painel/produtos-servicos", action: "Abrir Catálogo", target: "produtos" },
+  { title: "Campanhas", description: "Veja de onde vieram os contatos e quais campanhas geraram oportunidades e vendas.", route: "/cliente/painel/campanhas", action: "Abrir Campanhas", target: "campanhas" },
+  { title: "Automação do Instagram", description: "Escolha posts ou reels, revise a mensagem e teste a automação antes de publicar.", route: "/cliente/painel/automacao-instagram", action: "Abrir automação", target: "campanhas" },
+  { title: "Relatórios", description: "Acompanhe os resultados de vendas, atendimento e campanhas.", route: "/cliente/painel/metricas", action: "Abrir Relatórios", target: "relatorios" },
+  { title: "Assistente Cyprian", description: "Configure o que o Assistente sabe, seus limites e quando deve chamar alguém da equipe.", route: "/cliente/painel/ia", action: "Abrir Assistente", target: "assistente" },
+  { title: "Configurações", description: "Encontre os dados da empresa, equipe, canais, integrações e faturamento.", route: CLIENT_SETTINGS_INDEX, action: "Abrir Configurações", target: "configuracoes" },
 ] as const;
-const MOBILE_STEPS = STEPS.filter((item) => item.target !== "activation-control");
 
 type Rect = { top: number; left: number; width: number; height: number };
 
-export function ClienteGuidedTour() {
+export function ClienteGuidedTour({ onClose, onNavigate }: { onClose: () => void; onNavigate: () => void }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const modal = useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState(0);
   const [rect, setRect] = useState<Rect | null>(null);
-  const [mobile, setMobile] = useState(false);
-  const activeSteps = mobile ? MOBILE_STEPS : STEPS;
-  const current = activeSteps[step];
+  const activeSteps = STEPS.filter(({ route, target }) => {
+    const nav = CLIENTE_PRIMARY_NAV.find(item => item.tourKey === target);
+    const tab = nav?.subTabs?.find(item => item.href === route);
+    const moduleId = tab?.module || getTenantModuleForClientPath(route) || nav?.module;
+    const capability = getClientRouteAccessRule(route)?.capability || tab?.capability || nav?.capability;
+    return (!moduleId || hasModule(moduleId)) && (!capability || hasCapability(capability)) &&
+      (!tab?.anyCapability || tab.anyCapability.some(hasCapability)) &&
+      (route !== CLIENT_SETTINGS_INDEX || canOpenClientSettings(hasCapability));
+  });
+  const currentIndex = Math.min(step, activeSteps.length - 1);
+  const current = activeSteps[currentIndex];
+  const targetHref = current.route === CLIENT_READINESS_PATH && tenant?.tenantId
+    ? clientReadinessHref(tenant.tenantId) : workspaceReturnHref(current.route, tenant?.tenantId) || current.route;
 
   useEffect(() => {
-    const show = () => {
-      const isMobile = window.innerWidth < 1024;
-      setMobile(isMobile);
-      setStep(0);
-      setOpen(true);
-      if (isMobile) window.dispatchEvent(new Event("altum:cliente-sidebar-open"));
-    };
-    window.addEventListener(OPEN_EVENT, show);
-    return () => window.removeEventListener(OPEN_EVENT, show);
+    const dialog = modal.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => { if (dialog.open) dialog.close(); };
   }, []);
 
-  useEffect(() => {
-    if (open) router.prefetch(current.route);
-  }, [current.route, open, router]);
+  useEffect(() => { router.prefetch(targetHref); }, [router, targetHref]);
 
   useEffect(() => {
-    if (!open) return;
+    const element = document.querySelector<HTMLElement>(`[data-tour-key="${current.target}"]`) ||
+      document.querySelector<HTMLElement>("[data-tour-key=page-content]");
+    if (!element) return;
+    element.scrollIntoView({ block: "nearest" });
     let frame = 0;
 
     const locate = () => {
       window.cancelAnimationFrame(frame);
       frame = window.requestAnimationFrame(() => {
-        const element = document.querySelector<HTMLElement>(`[data-tour-key="${current.target}"]`) || document.querySelector<HTMLElement>("[data-tour-key=page-content]");
-        if (!element) return;
-        element.scrollIntoView({ block: "nearest", behavior: "smooth" });
         const box = element.getBoundingClientRect();
         const gap = 7;
-        setRect({ top: Math.max(8, box.top - gap), left: Math.max(8, box.left - gap), width: Math.min(window.innerWidth - 16, box.width + gap * 2), height: Math.min(window.innerHeight - 16, box.height + gap * 2) });
+        setRect({
+          top: Math.max(8, box.top - gap),
+          left: Math.max(8, box.left - gap),
+          width: Math.min(window.innerWidth - 16, box.width + gap * 2),
+          height: Math.min(window.innerHeight - 16, box.height + gap * 2),
+        });
       });
     };
 
@@ -73,40 +88,52 @@ export function ClienteGuidedTour() {
       window.removeEventListener("resize", locate);
       window.removeEventListener("scroll", locate, true);
     };
-  }, [current.target, open]);
+  }, [current.target]);
 
   function finish(value: "completed" | "dismissed") {
-    window.localStorage.setItem(STORAGE_KEY, value);
-    setOpen(false);
+    writeClientPreference(STORAGE_KEY, value);
+    modal.current?.close();
+    onClose();
   }
 
   function openArea() {
-    window.localStorage.setItem(STORAGE_KEY, "explored");
-    setOpen(false);
-    router.push(current.route, { scroll: false });
+    writeClientPreference(STORAGE_KEY, "explored");
+    modal.current?.close();
+    onNavigate();
+    router.push(targetHref, { scroll: false });
   }
 
-  if (!open) return null;
-  const last = step === activeSteps.length - 1;
-  const tooltipTop = rect ? Math.min(window.innerHeight - 310, Math.max(16, rect.top)) : 90;
+  const last = currentIndex === activeSteps.length - 1;
+  const position = currentIndex + 1;
+  const tooltipTop = rect ? Math.max(16, Math.min(window.innerHeight - 310, rect.top)) : 90;
   const placeRight = rect ? rect.left + rect.width + 390 < window.innerWidth : false;
 
   return (
-    <div className="fixed inset-0 z-[200]" role="dialog" aria-modal="true" aria-label={`Tour: ${current.title}`}>
-      {rect ? <div className="pointer-events-none fixed rounded-[18px] border-2 border-blue-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.68),0_0_0_5px_rgba(96,165,250,0.2),0_16px_48px_rgba(0,0,0,0.3)] transition-[left,top,width,height] duration-300 ease-out" style={rect} /> : <div className="fixed inset-0 bg-slate-950/68 backdrop-blur-[1px]" />}
-      <section className="fixed bottom-4 left-4 right-4 rounded-[22px] border border-white/15 bg-[var(--cliente-card)] p-5 text-[var(--cliente-text)] shadow-2xl transition-[left,right,top] duration-300 sm:left-auto sm:right-6 sm:w-[370px]" style={rect && window.innerWidth >= 640 ? { top: tooltipTop, bottom: "auto", ...(placeRight ? { left: rect.left + rect.width + 14, right: "auto" } : { right: 24 }) } : undefined}>
+    <dialog ref={modal} aria-labelledby="cliente-tour-heading" onCancel={event => { event.preventDefault(); finish("dismissed"); }}
+      className="fixed inset-0 m-0 h-[100dvh] w-full max-h-none max-w-none overflow-hidden bg-transparent p-0 text-[var(--cliente-text)] backdrop:bg-transparent">
+      {rect ? <div className="pointer-events-none fixed rounded-xl border-2 border-[var(--cliente-selection)] shadow-[0_0_0_9999px_rgba(0,0,0,0.66)] transition-[left,top,width,height] duration-300 ease-out motion-reduce:transition-none" style={rect} /> : <div className="fixed inset-0 bg-black/65" />}
+      <section className="fixed bottom-4 left-4 right-4 max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-5 shadow-2xl sm:left-auto sm:right-6 sm:w-[370px]" style={rect && window.innerWidth >= 640 ? { top: tooltipTop, bottom: "auto", ...(placeRight ? { left: rect.left + rect.width + 14, right: "auto" } : { right: 24 }) } : undefined}>
         <div className="flex items-start justify-between gap-3">
-          <div className="flex gap-3"><span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white"><Compass className="h-4 w-4" /></span><div><p className="text-[10px] font-black uppercase tracking-wider text-blue-600">Conheca a plataforma · {step + 1}/{activeSteps.length}</p><h2 className="mt-1 text-base font-black">{current.title}</h2></div></div>
-          <button onClick={() => finish("dismissed")} className="rounded-lg p-1.5 text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-panel-soft)]" aria-label="Fechar tour"><X className="h-4 w-4" /></button>
+          <div className="flex gap-3">
+            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--cliente-selection-soft)]"><Compass size={18} aria-hidden="true" /></span>
+            <div>
+              <p className="text-xs text-[var(--cliente-text-muted)]" aria-live="polite">Conheça a Cyprian · {position}/{activeSteps.length}</p>
+              <h2 id="cliente-tour-heading" className="mt-0.5 text-base font-semibold">{current.title}</h2>
+            </div>
+          </div>
+          <button type="button" autoFocus onClick={() => finish("dismissed")} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)]" aria-label="Fechar tour"><X size={18} aria-hidden="true" /></button>
         </div>
-        <div className="mt-4 h-1 overflow-hidden rounded-full bg-[var(--cliente-panel-soft)]"><div className="h-full rounded-full bg-blue-600 transition-[width] duration-300" style={{ width: `${((step + 1) / activeSteps.length) * 100}%` }} /></div>
-        <p className="mt-4 text-sm leading-6 text-[var(--cliente-text-muted)]">{current.description}</p>
-        <button type="button" onClick={openArea} className="mt-4 inline-flex items-center gap-2 text-xs font-black text-blue-600 hover:text-blue-700">{current.action} <ExternalLink className="h-3.5 w-3.5" /></button>
-        <div className="mt-5 flex items-center justify-between gap-2">
-          <button onClick={() => setStep((value) => Math.max(0, value - 1))} disabled={step === 0} className="inline-flex h-10 items-center gap-1 rounded-xl px-3 text-xs font-bold disabled:opacity-30"><ArrowLeft className="h-4 w-4" /> Voltar</button>
-          {last ? <button onClick={() => finish("completed")} className="inline-flex h-10 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-black text-white"><CheckCircle2 className="h-4 w-4" /> Concluir</button> : <button onClick={() => setStep((value) => value + 1)} className="inline-flex h-10 items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-black text-white">Proximo <ArrowRight className="h-4 w-4" /></button>}
+        <div className="mt-3 h-1 overflow-hidden rounded-full bg-[var(--cliente-surface-muted)]" aria-hidden="true"><div className="h-full rounded-full bg-[var(--cliente-selection)]" style={{ width: `${(position / activeSteps.length) * 100}%` }} /></div>
+        <p className="mt-3 text-sm leading-6 text-[var(--cliente-text-muted)]">{current.description}</p>
+        <button type="button" onClick={openArea} className="mt-1 inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--cliente-primary)] hover:underline">{current.action} <ExternalLink size={14} aria-hidden="true" /></button>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <button type="button" onClick={() => setStep(currentIndex - 1)} disabled={currentIndex === 0} className="inline-flex min-h-11 items-center gap-1 rounded-lg px-3 text-sm font-medium disabled:opacity-40"><ArrowLeft size={16} aria-hidden="true" /> Voltar</button>
+          <button type="button" onClick={last ? () => finish("completed") : () => setStep((value) => value + 1)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--cliente-primary)] px-4 text-sm font-semibold text-[var(--cliente-on-primary)] hover:bg-[var(--cliente-primary-hover)]">
+            {last ? <>Concluir <CheckCircle2 size={16} aria-hidden="true" /></> : <>Próximo <ArrowRight size={16} aria-hidden="true" /></>}
+          </button>
         </div>
       </section>
-    </div>
+    </dialog>
   );
 }

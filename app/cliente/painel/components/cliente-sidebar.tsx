@@ -7,6 +7,7 @@ import { signOut } from "firebase/auth";
 import {
   ChevronsUpDown,
   Building2,
+  Compass,
   LogOut,
   UserRound,
   MoonStar,
@@ -22,6 +23,7 @@ import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { auth } from "@/firebaseConfig";
 import { workspaceChooserHref, workspaceReturnHref } from "@/lib/client-workspaces";
 import { canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
+import { clientReadinessHref } from "@/lib/client-readiness-navigation";
 import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
@@ -36,9 +38,10 @@ import {
 type Props = {
   isOpen: boolean;
   onClose: () => void;
+  onOpenTour: () => void;
 };
 
-export function ClienteSidebar({ isOpen, onClose }: Props) {
+export function ClienteSidebar({ isOpen, onClose, onOpenTour }: Props) {
   const pathname = usePathname() || "/cliente/painel";
   const query = useSearchParams().toString();
   const router = useRouter();
@@ -397,6 +400,7 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
             ref={accountButton}
             type="button"
             aria-label="Minha conta"
+            data-tour-key="account-control"
             onClick={() => setAccountOpen((prev) => !prev)}
             aria-expanded={accountOpen}
             aria-controls={accountOpen ? "cliente-account-options" : undefined}
@@ -446,21 +450,23 @@ export function ClienteSidebar({ isOpen, onClose }: Props) {
                   className="flex min-h-11 items-center gap-2 rounded-lg px-2.5 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]">
                   <Building2 size={16} aria-hidden="true" /> Trocar empresa
                 </Link>
+                {tenant?.tenantId && canManageSettings && <Link
+                  href={clientReadinessHref(tenant.tenantId)}
+                  onClick={() => { setAccountOpen(false); onClose(); }}
+                  className="flex min-h-11 items-center gap-2 rounded-lg px-2.5 text-sm font-medium hover:bg-[var(--cliente-surface-hover)]"
+                >
+                  <Rocket size={16} aria-hidden="true" /> Implantação da conta
+                </Link>}
                 <button
                   type="button"
-
                   onClick={() => {
                     setAccountOpen(false);
-                    onClose();
-                    window.dispatchEvent(new Event("altum:cliente-activation-open"));
+                    accountButton.current?.focus();
+                    onOpenTour();
                   }}
-                  data-tour-key="activation-control"
-                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-xs font-medium text-[var(--cliente-text-muted)] hover:bg-[var(--cliente-surface-hover)] hover:text-[var(--cliente-text)]"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-start text-sm font-medium hover:bg-[var(--cliente-surface-hover)]"
                 >
-                  <span className="flex items-center gap-2">
-                    <Rocket className="h-3.5 w-3.5 text-[var(--cliente-primary)]" />
-                    Implantação da conta
-                  </span>
+                  <Compass size={16} aria-hidden="true" /> Conhecer a Cyprian
                 </button>
 
                 <button

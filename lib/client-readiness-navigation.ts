@@ -16,7 +16,7 @@ export function clientReadinessHref(tenantId: string, item?: string | null) {
   return `${CLIENT_READINESS_PATH}?${query}${id ? `#implantacao-${id}` : ""}`;
 }
 
-export function clientReadinessTaskHref(href: string, tenantId: string, item: string) {
+export function clientReadinessTaskHref(href: string, tenantId: string, item?: string) {
   if (!href.startsWith("/cliente/painel/")) return null;
   const url = new URL(href, "https://cyprian.invalid");
   if (url.origin !== "https://cyprian.invalid" || !url.pathname.startsWith("/cliente/painel/")) return null;

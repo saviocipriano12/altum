@@ -15,12 +15,15 @@ test("guided tour advances highlights without navigating on every next click", a
   assert.match(tour, /transition-\[left,top,width,height\]/);
 });
 
-test("activation center derives progress from real tenant readiness", async () => {
-  const activation = await source("app/cliente/painel/components/cliente-activation-center.tsx");
-  assert.match(activation, /useTenantReadiness/);
-  assert.match(activation, /Proximo passo recomendado/);
-  assert.match(activation, /activeAutomations/);
-  assert.match(activation, /pilotReady/);
+test("account navigation opens the readiness screen and preserves the preparation return", async () => {
+  const sidebar = await source("app/cliente/painel/components/cliente-sidebar.tsx");
+  const setup = await source("app/cliente/painel/go-live/page.tsx");
+  const shell = await source("app/cliente/painel/layout.tsx");
+  assert.match(sidebar, /canManageSettings && <Link\s+href=\{clientReadinessHref\(tenant.tenantId\)\}/);
+  assert.match(setup, /useTenantReadiness/);
+  assert.match(setup, /clientReadinessTaskHref\("\/cliente\/painel\/onboarding", tenantId\)/);
+  assert.match(setup, /Continuar preparação/);
+  assert.match(shell, /search.get\("from"\) === "implantacao"[\s\S]*clientReadinessHref\(tenant.tenantId/);
 });
 
 test("client shell avoids artificial opening delay and prefetches main navigation", async () => {

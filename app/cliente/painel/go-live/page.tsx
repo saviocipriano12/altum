@@ -53,6 +53,11 @@ export default function ClienteGoLivePage() {
   const [operation, setOperation] = useState<Operation | null>(null);
   const requestPending = useRef(false);
   const canValidate = hasCapability("manage_settings");
+  const preparationStatus = readiness?.setup?.status;
+  const preparationHref = canValidate && preparationStatus
+    ? clientReadinessTaskHref("/cliente/painel/onboarding", tenantId) : null;
+  const preparationLabel = preparationStatus === "ready" ? "Ver preparação"
+    : preparationStatus === "in_progress" ? "Continuar preparação" : "Preparar empresa";
   const canUseInbox = hasModule("inbox");
   const itemFromLink = search.get("item");
   const criteria = [...(readiness?.checklist || [])].sort((a, b) =>
@@ -130,9 +135,12 @@ export default function ClienteGoLivePage() {
   return (
     <div className="client-daily-page mx-auto max-w-5xl space-y-4">
       <PageHeader title="Implantação" subtitle="Confira se a empresa está pronta para atender com o Assistente Cyprian."
-        actions={<ClientActionButton disabled={loading || operation !== null} onClick={() => { setFeedback(null); void refresh(); }}>
-          <RefreshCw size={15} aria-hidden="true" /> {loading ? "Atualizando…" : "Atualizar status"}
-        </ClientActionButton>} />
+        actions={<>
+          {preparationHref && <Link href={preparationHref} className={rowLink}>{preparationLabel} <ArrowUpRight size={15} aria-hidden="true" /></Link>}
+          <ClientActionButton disabled={loading || operation !== null} onClick={() => { setFeedback(null); void refresh(); }}>
+            <RefreshCw size={15} aria-hidden="true" /> {loading ? "Atualizando…" : "Atualizar status"}
+          </ClientActionButton>
+        </>} />
 
       {feedback && <p role={feedback.error ? "alert" : "status"} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 py-3 text-sm text-[var(--cliente-text)]">{feedback.text}</p>}
       {failed && <p role="alert" className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-3 text-sm text-[var(--cliente-text)]">
