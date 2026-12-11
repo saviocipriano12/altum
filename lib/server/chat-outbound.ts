@@ -1046,6 +1046,13 @@ export async function reprocessTenantChatOutboundJob(input: {
     if (!new Set(["dead_letter", "reconciliation_required"]).has(status)) {
       throw new Error("Este envio nao esta disponivel para reprocessamento.");
     }
+    if (data.kind === "campaign_delivery" && status === "dead_letter") {
+      const deliveryId = clean(data.campaignDeliveryId, 240);
+      if (!deliveryId || deliveryId.includes("/")) throw new Error("Registro de entrega da campanha invalido.");
+      const receipt = await transaction.get(adminDb.collection("outbound_campaign_deliveries").doc(deliveryId));
+      if (receipt.get("tenantId") !== tenantId || receipt.get("outboundJobId") !== jobId) throw new Error("Registro de entrega da campanha invalido.");
+      if (receipt.get("settledBatchId")) throw new Error("Este envio ja consta no resultado da campanha. Confira os destinatarios na revisao do disparo.");
+    }
     const messageId = clean(data.messageId, 240);
     const message = messageId ? await transaction.get(adminDb.collection("messages").doc(messageId)) : null;
     if (message && (!message.exists || message.get("tenantId") !== tenantId || message.get("chatId") !== data.chatId ||

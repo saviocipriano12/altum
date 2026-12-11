@@ -13,7 +13,7 @@ import { deliverCampaignRecipient } from "@/lib/server/campaign-recipient-delive
 import { campaignDeliveryId, CampaignRecipientBlockedError, CampaignRecipientPendingError, type CampaignPayload } from "@/lib/server/campaign-recipient-contract";
 import { createChatOutboundFingerprint } from "@/lib/server/chat-outbound-idempotency";
 import { normalizeOutboundTemplate } from "@/lib/server/chat-outbound-template";
-import { confirmedCampaignFailureNumber, readCampaignRecoverySource, type CampaignAudienceExclusions, type CampaignRecoverySource, type CampaignRecipientException } from "@/lib/campaign-run-results";
+import { confirmedCampaignFailureNumber, isCampaignComplianceBlockCode, readCampaignRecoverySource, type CampaignAudienceExclusions, type CampaignRecoverySource, type CampaignRecipientException } from "@/lib/campaign-run-results";
 import { readCampaignImportedAudience, type CampaignImportedAudience } from "@/lib/campaign-imported-audience";
 
 export type OutboundAudienceBehavior = "all" | "no_response" | "inactive" | "proposal_stalled" | "new_inbound";
@@ -1149,7 +1149,7 @@ export async function enqueueOutboundCampaign(input: {
   return admitCampaignRun({ ...input, plan: () => planOutboundCampaign(input) });
 }
 
-/** Reconcile persisted receipts only. Never route this work through dispatch. */
+/** Reconcile matching outbox and recipient records without dispatching a message. */
 async function reconcileOutboundCampaignBatch(ref: FirebaseFirestore.DocumentReference) {
   return adminDb.runTransaction(async tx => {
     const batch = (await tx.get(ref)).data();
@@ -1163,7 +1163,7 @@ async function reconcileOutboundCampaignBatch(ref: FirebaseFirestore.DocumentRef
     const run = runSnap.data(), campaign = campaignSnap.data();
     if (!run || !campaign || run.tenantId !== tenantId || run.campaignId !== campaignId
       || campaign.tenantId !== tenantId || campaign.activeRunId !== runId || run.admissionProtocol !== 1
-      || ["completed", "failed"].includes(String(run.status)) || !campaignBatchMatchesPlan(ref.id, batch, run)) return null;
+      || ["completed", "failed", "cancelled"].includes(String(run.status)) || !campaignBatchMatchesPlan(ref.id, batch, run)) return null;
 
     const previous = batch.dispatchSummary;
     const defer = () => tx.update(ref, { dueAt: new Date(Date.now() + 30_000), updatedAt: FieldValue.serverTimestamp() });
@@ -1179,51 +1179,81 @@ async function reconcileOutboundCampaignBatch(ref: FirebaseFirestore.DocumentRef
       defer();
       return null;
     }
-    const receipts = await tx.getAll(...(tracked || leadIds).map(leadId =>
+    const recipients = tracked || leadIds;
+    const receipts = await tx.getAll(...recipients.map(leadId =>
       adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, runId, leadId))));
     const candidates = receipts.flatMap((snap, index) => {
-      const receipt = snap.data(), leadId = (tracked || leadIds)[index];
+      const receipt = snap.data(), leadId = recipients[index];
       if (!receipt || receipt.tenantId !== tenantId || receipt.campaignId !== campaignId || receipt.runId !== runId
-        || receipt.leadId !== leadId || typeof receipt.outboundJobId !== "string" || !receipt.outboundJobId || receipt.outboundJobId.includes("/")
-        || typeof receipt.metaMessageId !== "string" || !receipt.metaMessageId.trim() || !receipt.sentAt) return [];
-      return [{ receipt, leadId }];
+        || receipt.leadId !== leadId || typeof receipt.outboundJobId !== "string" || !receipt.outboundJobId || receipt.outboundJobId.includes("/")) return [];
+      if ((!receipt.sentAt || typeof receipt.metaMessageId !== "string" || !receipt.metaMessageId.trim()) &&
+        receipt.status !== "failed" && receipt.status !== "skipped") return [];
+      return [{ receipt, leadId, deliveryRef: snap.ref }];
     });
     const confirmed = new Set<string>();
+    const rejected = new Map<string, { exception: CampaignRecipientException; deliveryRef: FirebaseFirestore.DocumentReference }>();
     if (candidates.length) {
       const jobs = await tx.getAll(...candidates.map(({ receipt }) => adminDb.collection("chat_outbound_jobs").doc(receipt.outboundJobId)));
       jobs.forEach((snap, index) => {
-        const job = snap.data(), { receipt, leadId } = candidates[index];
-        if (job?.status === "completed" && job.kind === "campaign_delivery" && job.tenantId === tenantId
-          && job.chatId === receipt.chatId && job.messageId === receipt.localMessageId
-          && job.externalMessageId === receipt.metaMessageId && job.campaignDeliveryId === campaignDeliveryId(tenantId, runId, leadId)) confirmed.add(leadId);
+        const job = snap.data(), { receipt, leadId, deliveryRef } = candidates[index];
+        if (!job || job.kind !== "campaign_delivery" || job.tenantId !== tenantId ||
+          typeof receipt.chatId !== "string" || !receipt.chatId || job.chatId !== receipt.chatId ||
+          typeof receipt.localMessageId !== "string" || !receipt.localMessageId || job.messageId !== receipt.localMessageId ||
+          job.campaignDeliveryId !== deliveryRef.id) return;
+        if (job.status === "completed" && receipt.sentAt && typeof receipt.metaMessageId === "string" &&
+          receipt.metaMessageId.trim() && job.externalMessageId === receipt.metaMessageId) {
+          confirmed.add(leadId);
+          return;
+        }
+        if (job.status !== "dead_letter" || job.providerAttemptStartedAt || job.externalMessageId || job.reconciliationReason ||
+          receipt.sentAt || receipt.metaMessageId || typeof job.errorCode !== "string" || !job.errorCode ||
+          job.errorCode === "PROVIDER_OUTCOME_UNKNOWN" || job.errorCode !== receipt.deliveryErrorCode ||
+          typeof receipt.requestFingerprint !== "string" || !receipt.requestFingerprint ||
+          receipt.requestFingerprint !== job.requestFingerprint) return;
+        const skipped = isCampaignComplianceBlockCode(job.errorCode);
+        const status = skipped ? "skipped" : "failed";
+        if (receipt.status !== status) return;
+        rejected.set(leadId, { deliveryRef, exception: { leadId, status, reason: skipped ? "compliance" : "delivery_failed" } });
       });
     }
+    // Older batches kept a count only. Settle rejections when prior recipients can be identified.
+    if (!tracked && previous.sent > 0 && confirmed.size + rejected.size !== leadIds.length) rejected.clear();
     const recovered = tracked ? confirmed.size : Math.max(0, confirmed.size - previous.sent);
-    if (!recovered) {
+    const excluded = Array.from(rejected.values()).filter(item => item.exception.status === "skipped").length;
+    const failures = rejected.size - excluded;
+    const settled = recovered + rejected.size;
+    if (!settled) {
       defer();
       return null;
     }
-    const pending = previous.pending - recovered, sent = previous.sent + recovered;
-    if (pending < 0 || Number(run.summary?.pending || 0) < recovered || Number(campaign.lastRunSummary?.pending || 0) < recovered) {
+    const pending = previous.pending - settled, sent = previous.sent + recovered;
+    const failed = previous.failed + failures, skipped = previous.skipped + excluded;
+    if (pending < 0 || Number(run.summary?.pending || 0) < settled || Number(campaign.lastRunSummary?.pending || 0) < settled) {
       defer();
       return null;
     }
-    const status = pending ? "delivery_pending" : previous.failed ? "completed_with_failures" : "completed";
+    const status = pending ? "delivery_pending" : failed ? (sent ? "completed_with_failures" : "failed") : "completed";
     const completed = pending === 0 && batch.completionCounted !== true;
     const runJobs = completed ? await tx.get(adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).limit(501)) : null;
-    const finish = runJobs !== null && runJobs.size === run.totalJobs && Number(run.summary?.pending || 0) === recovered
+    const finish = runJobs !== null && runJobs.size === run.totalJobs && Number(run.summary?.pending || 0) === settled
       && runJobs.docs.every(row => row.data().tenantId === tenantId && row.data().campaignId === campaignId
-        && (row.id === ref.id || ["completed", "completed_with_failures", "failed"].includes(String(row.data().status))));
-    tx.update(ref, { status, dispatchSummary: { ...previous, sent, pending },
-      ...(tracked ? { pendingLeadIds: tracked.filter(id => !confirmed.has(id)) } : {}),
+        && (row.id === ref.id || finishedBatchStatuses.includes(String(row.data().status))));
+    const finalStatus = Number(run.summary?.sent || 0) + recovered === 0 && Number(run.summary?.failed || 0) + failures > 0 ? "failed" : "completed";
+    for (const { deliveryRef } of rejected.values()) tx.update(deliveryRef, { settledBatchId: ref.id });
+    tx.update(ref, { status, dispatchSummary: { ...previous, sent, failed, skipped, pending },
+      ...(tracked || !previous.sent || !pending ? { pendingLeadIds: recipients.filter(id => !confirmed.has(id) && !rejected.has(id)) } : {}),
+      ...(rejected.size ? { recipientExceptions: FieldValue.arrayUnion(...Array.from(rejected.values(), value => value.exception)) } : {}),
       ...(pending ? { dueAt: new Date(Date.now() + 30_000) } : {
-        completedAt: FieldValue.serverTimestamp(), completionCounted: true, ...(previous.failed ? {} : { error: FieldValue.delete() }),
+        completedAt: FieldValue.serverTimestamp(), completionCounted: true,
+        error: failed ? "Uma ou mais entregas da campanha falharam." : FieldValue.delete(),
       }), updatedAt: FieldValue.serverTimestamp() });
-    tx.update(runRef, { "summary.sent": FieldValue.increment(recovered), "summary.pending": FieldValue.increment(-recovered),
+    tx.update(runRef, { "summary.sent": FieldValue.increment(recovered), "summary.pending": FieldValue.increment(-settled),
+      "summary.failed": FieldValue.increment(failures), "summary.skipped": FieldValue.increment(excluded),
       ...(completed ? { completedJobs: FieldValue.increment(1) } : {}),
-      ...(finish ? { status: "completed", completedAt: FieldValue.serverTimestamp() } : {}), updatedAt: FieldValue.serverTimestamp() });
-    tx.update(campaignRef, { "lastRunSummary.sent": FieldValue.increment(recovered), "lastRunSummary.pending": FieldValue.increment(-recovered),
-      ...(finish ? { executionStatus: "completed", activeRunId: null, lastRunAt: FieldValue.serverTimestamp() } : {}), updatedAt: FieldValue.serverTimestamp() });
+      ...(finish ? { status: finalStatus, completedAt: FieldValue.serverTimestamp() } : {}), updatedAt: FieldValue.serverTimestamp() });
+    tx.update(campaignRef, { "lastRunSummary.sent": FieldValue.increment(recovered), "lastRunSummary.pending": FieldValue.increment(-settled),
+      "lastRunSummary.failed": FieldValue.increment(failures), "lastRunSummary.skipped": FieldValue.increment(excluded),
+      ...(finish ? { executionStatus: finalStatus, activeRunId: null, lastRunAt: FieldValue.serverTimestamp() } : {}), updatedAt: FieldValue.serverTimestamp() });
     return status;
   });
 }

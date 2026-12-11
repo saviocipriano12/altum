@@ -15,9 +15,9 @@ assert.match(storageEmulator, /^127\.0\.0\.1:\d+$/);
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: firestoreEmulator,
   FIREBASE_STORAGE_EMULATOR_HOST: storageEmulator, STORAGE_EMULATOR_HOST: `http://${storageEmulator}`, FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com",
   NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
-const { adminDb, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
+const { adminAuth, adminDb, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
 const { deliverCampaignRecipient } = await import("../lib/server/campaign-recipient-delivery.ts");
-const { queueTenantCampaignRecipient, processChatOutboundJobs } = await import("../lib/server/chat-outbound.ts");
+const { queueTenantCampaignRecipient, processChatOutboundJobs, reprocessTenantChatOutboundJob } = await import("../lib/server/chat-outbound.ts");
 const { campaignDeliveryId, CampaignRecipientPendingError, CampaignRecipientBlockedError } = await import("../lib/server/campaign-recipient-contract.ts");
 import type { CampaignRecipientRequest } from "../lib/server/campaign-recipient-contract.ts";
 const { admitCampaignRun } = await import("../lib/server/campaign-run-admission.ts");
@@ -267,6 +267,63 @@ for (const change of ["optout", "permission", "phone", "channel"] as const) test
   if (change === "permission") assert.equal(stopped.get("errorCode"), "CAMPAIGN_CONTACT_BLOCKED");
 });
 
+for (const outcome of ["skipped", "failed"] as const) test(`a pending campaign finishes after a recipient is ${outcome} before sending`, async () => {
+  const input = await fixture(`close-pending-${outcome}`);
+  const accepted = await queue(input);
+  const job = adminDb.collection("chat_outbound_jobs").doc(accepted.jobId);
+  const receipt = adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, input.runId, input.leadId));
+  const batch = adminDb.collection("outbound_campaign_jobs").doc(`${input.runId}_0`);
+  const run = adminDb.collection("outbound_campaign_runs").doc(input.runId);
+  const campaign = adminDb.collection("outbound_campaigns").doc(input.campaignId);
+  const tick = () => processOutboundCampaignJobs({ tenantId, runId: input.runId, limit: 1 });
+  const before = sends;
+  await job.update({ dueAt: new Date(Date.now() + 300_000) });
+  assert.equal((await tick()).results[0]?.status, "delivery_pending");
+  if (outcome === "skipped") {
+    await adminDb.collection("leads").doc(input.leadId).update({ whatsappCampaignConsent: null });
+  } else {
+    await adminDb.collection("chats").doc(input.chatId).update({ channel: "instagram" });
+  }
+  await job.update({ dueAt: new Date() });
+  await processChatOutboundJobs({ jobId: accepted.jobId });
+  assert.equal((await receipt.get()).get("status"), outcome);
+  assert.equal((await job.get()).get("providerAttemptStartedAt"), undefined);
+  const results = await Promise.all([tick(), tick()]);
+  assert.equal(results.reduce((total, row) => total + row.processed, 0), 1);
+  const [settledBatch, settledRun, settledCampaign] = await adminDb.getAll(batch, run, campaign);
+  assert.equal(settledBatch.get("status"), outcome === "failed" ? "failed" : "completed");
+  assert.equal(settledBatch.get("dispatchSummary.pending"), 0);
+  assert.deepEqual(settledBatch.get("recipientExceptions"), [{
+    leadId: input.leadId, status: outcome, reason: outcome === "skipped" ? "compliance" : "delivery_failed",
+  }]);
+  assert.equal(settledRun.get("summary." + outcome), 1);
+  assert.equal(settledRun.get("summary.sent"), 0);
+  assert.equal(settledRun.get("completedJobs"), 1);
+  assert.equal(settledCampaign.get("lastRunSummary.pending"), 0);
+  assert.equal(settledCampaign.get("activeRunId"), null);
+  assert.equal((await receipt.get()).get("settledBatchId"), batch.id);
+  if (outcome === "skipped") {
+    const actorId = tenantId + "_campaign_manager";
+    const profile = adminDb.collection("users").doc(actorId);
+    const membership = adminDb.collection("tenant_users").doc(`${tenantId}_${actorId}`);
+    const tenant = adminDb.collection("tenants").doc(tenantId);
+    const account = mock.method(adminAuth, "getUser", async (uid: string) => {
+      assert.equal(uid, actorId);
+      return { uid, disabled: false };
+    });
+    try {
+      await Promise.all([profile.create({ status: "active" }), tenant.create({ status: "active" }),
+        membership.create({ userId: actorId, tenantId, role: "client_owner", status: "active" })]);
+      await assert.rejects(reprocessTenantChatOutboundJob({ tenantId, jobId: accepted.jobId, actorId }), /consta no resultado da campanha/);
+      assert.equal((await job.get()).get("status"), "dead_letter");
+    } finally {
+      account.mock.restore();
+      await Promise.all([profile.delete(), membership.delete(), tenant.delete()]);
+    }
+  }
+  assert.equal(sends, before);
+});
+
 test("a new consent never revives a previously queued campaign recipient", async () => {
   const input = await fixture("new-consent-after-queue"), queued = await queue(input), before = sends;
   const refusal = adminDb.batch();
@@ -353,6 +410,7 @@ test("an uncertain individual delivery cannot complete the batch/run or inflate 
     const batches = await adminDb.collection("outbound_campaign_jobs").where("runId", "==", input.runId).get();
     assert.equal(batches.docs[0].data().status, "delivery_pending");
     await dispatchOutboundCampaign({ ...input, leadIds: [input.leadId], batchJobId: batches.docs[0].id });
+    assert.equal((await processOutboundCampaignJobs({ tenantId, runId: input.runId, limit: 1 })).processed, 0);
     const run = (await adminDb.collection("outbound_campaign_runs").doc(input.runId).get()).data()!;
     assert.equal(run.status, "running"); assert.equal(run.summary.pending, 1); assert.equal(run.summary.sent, 0); assert.equal(run.completedJobs, 0);
     assert.equal(sends, before + 1);
