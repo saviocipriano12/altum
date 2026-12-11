@@ -1,4 +1,4 @@
-import {FieldValue, Timestamp, type Firestore} from "firebase-admin/firestore";
+import {FieldValue, type Firestore} from "firebase-admin/firestore";
 import {createHash} from "node:crypto";
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
@@ -6,8 +6,7 @@ import {assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTea
 import {evaluateCommercialAgentSla} from "@/lib/commercial-agent-action";
 import {recordCommercialAppointmentChange} from "@/lib/server/commercial-os/appointment-lifecycle";
 import {type AppointmentCustomerReview} from "@/lib/appointment-request";
-import {conversationSourceHref, isConversationMessageId, scopeConversationSourceHref} from "@/lib/conversation-source-link";
-import {observationSnapshotVersion} from "@/lib/server/crm/observation-receipt-identity";
+import {appointmentCustomerReview, readAppointmentCustomerEvidence} from "./appointment-customer-evidence";
 import {assertTenantCapability, type TenantMembership} from "@/lib/server/tenant";
 import {assertTenantModule} from "@/lib/server/tenant-entitlements";
 
@@ -17,52 +16,17 @@ export class AppointmentChangeError extends Error {
 
 async function checkAppointmentCustomerReview(tx: FirebaseFirestore.Transaction, appointment: FirebaseFirestore.DocumentSnapshot,
   input: {tenantId: string; leadId: string; userId: string; membership: TenantMembership; reviewedCustomerRevision?: string}) {
-  const chatId = appointment.get("sourceChatId"), messageId = appointment.get("sourceMessageId");
-  const conflict = () => new AppointmentChangeError(409, "appointment_customer_request_unavailable",
+  const context = await readAppointmentCustomerEvidence(tx, appointment, input);
+  if (!context) throw new AppointmentChangeError(409, "appointment_customer_request_unavailable",
     "O pedido original mudou ou saiu desta conversa. Confira com o cliente antes de marcar um novo compromisso.");
-  if (!conversationSourceHref(chatId) || !isConversationMessageId(messageId)) throw conflict();
-  const [chat, source] = await tx.getAll(adminDb.collection("chats").doc(chatId), adminDb.collection("messages").doc(messageId));
-  const born = source.createTime;
-  const generation = born && `${String(born.seconds).padStart(12, "0")}:${String(born.nanoseconds).padStart(9, "0")}`;
-  const originalTime = source.get("createdAt");
-  if (chat.get("tenantId") !== input.tenantId || chat.get("leadId") !== input.leadId || chat.get("deletedAt") ||
-    chat.get("opportunityUnlinked") || chat.get("isGroup") || chat.get("groupJid") ||
-    source.get("tenantId") !== input.tenantId || source.get("chatId") !== chatId || source.get("sender") !== "client" ||
-    source.get("deletedAt") || source.get("leadId") && source.get("leadId") !== input.leadId ||
-    !generation || generation !== appointment.get("sourceMessageGeneration") ||
-    observationSnapshotVersion(source.updateTime) !== appointment.get("sourceMessageRevision") || !(originalTime instanceof Timestamp)) throw conflict();
-
-  const updates = await tx.get(adminDb.collection("messages").where("tenantId", "==", input.tenantId)
-    .where("chatId", "==", chatId).where("sender", "==", "client").where("createdAt", ">=", originalTime).orderBy("createdAt", "desc")
-    .select("leadId", "type", "text", "message", "body", "content", "caption", "deletedAt", "recoveredForHistory"));
-  const newer = updates.docs.filter(row => row.id !== messageId && row.get("recoveredForHistory") !== true &&
-    (!row.get("leadId") || row.get("leadId") === input.leadId));
-  const evidence = createHash("sha256").update(JSON.stringify([chatId, messageId, generation, observationSnapshotVersion(source.updateTime),
-    newer.map(row => [row.id, observationSnapshotVersion(row.updateTime)])])).digest("hex");
-  if (!newer.length || appointment.get("reviewedCustomerEvidence") === evidence) return evidence;
+  const review = appointmentCustomerReview(appointment, input, context);
+  if (!review) return context.evidence;
 
   assertTenantCapability(input.membership, "respond_inbox");
   await assertTenantModule(input.tenantId, "inbox");
-  await assertChatCommercialAccess({...input, chatId, transaction: tx});
-  const revision = createHash("sha256").update(JSON.stringify([appointment.ref.path, observationSnapshotVersion(appointment.updateTime),
-    input.userId, evidence])).digest("hex");
-  if (input.reviewedCustomerRevision === revision) return evidence;
-  const messages = newer.slice(0, 3).reverse().map(row => {
-    const text = ["text", "message", "body", "content", "caption"].map(field => row.get(field))
-      .find(value => typeof value === "string" && value.trim());
-    const format = row.get("type");
-    return {id: row.id, text: row.get("deletedAt") ? "Mensagem apagada" : typeof text === "string" ? text.trim().slice(0, 600) :
-      format === "audio" ? "Mensagem de áudio" : "Mensagem sem texto"};
-  });
-  const latestReply = newer.find(row => !row.get("deletedAt"));
-  const replyTime = latestReply?.createTime;
-  const replyGeneration = replyTime && `${String(replyTime.seconds).padStart(12, "0")}:${String(replyTime.nanoseconds).padStart(9, "0")}`;
-  const href = latestReply ? conversationSourceHref(chatId, latestReply.id, replyGeneration, observationSnapshotVersion(latestReply.updateTime))
-    : conversationSourceHref(chatId, messageId, generation, appointment.get("sourceMessageRevision"));
-  throw new AppointmentChangeError(409, "appointment_customer_review_required", "O cliente respondeu depois do pedido. Confira as mensagens antes de salvar o horário.", {
-    revision, messages, messageCount: newer.length,
-    conversationHref: scopeConversationSourceHref(href, input.tenantId)!,
-  });
+  await assertChatCommercialAccess({...input, chatId: context.chat.id, transaction: tx});
+  if (input.reviewedCustomerRevision === review.revision) return context.evidence;
+  throw new AppointmentChangeError(409, "appointment_customer_review_required", "O cliente respondeu depois do pedido. Confira as mensagens antes de salvar o horário.", review);
 }
 export function appointmentDateIso(value: unknown) {
   if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)$/.test(value)) return null;

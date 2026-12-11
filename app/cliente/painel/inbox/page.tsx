@@ -97,6 +97,7 @@ import { useClienteShell } from "@/app/cliente/painel/components/cliente-shell";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
 import { inboxDraftKey } from "@/lib/inbox-drafts";
 import { samePostSaleDraftProof, type PostSaleDraftProof } from "@/lib/post-sale-draft-proof";
+import { sameAppointmentNoticeProof, type AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 import { useInboxDraft } from "@/app/cliente/painel/hooks/use-inbox-draft";
 import { useInboxReadingPosition } from "@/app/cliente/painel/hooks/use-inbox-reading-position";
 import { useInboxWorkspaceHeight } from "@/app/cliente/painel/hooks/use-inbox-workspace-height";
@@ -226,6 +227,8 @@ type MessageItem = {
   status?: string | null;
   deliveryStatus?: string | null;
   deliveryError?: string | null;
+  deliveryErrorCode?: string | null;
+  appointmentNoticeId?: string | null;
   deliveryAt?: unknown;
   deliveryUpdatedAt?: unknown;
   createdAt?: unknown;
@@ -541,7 +544,8 @@ type TenantChannelsPayload = {
 
 type MessageListPayload = {
   items?: MessageItem[];
-  receipt?: { requestId: string; messageId: string; text: string; replyToId: string | null; postSaleProof?: PostSaleDraftProof };
+  receipt?: { requestId: string; messageId: string; text: string; replyToId: string | null;
+    postSaleProof?: PostSaleDraftProof; appointmentNoticeProof?: AppointmentNoticeProof };
   missingIds?: string[];
   hasMore?: boolean;
   nextCursor?: string | null;
@@ -1908,7 +1912,8 @@ function MessageBubble({
               className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-current/20 px-2 py-1 text-xs font-semibold disabled:opacity-50"
             >
               {retrying ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-              {outboundStatus === "confirmation_pending" ? "Confirmar e reenviar" : "Tentar novamente"}
+              {message.deliveryErrorCode === "APPOINTMENT_NOTICE_CHANGED" ? "Rever confirmação"
+                : outboundStatus === "confirmation_pending" ? "Confirmar e reenviar" : "Tentar novamente"}
             </button>
           ) : null}
           <div className="inbox-message-meta mt-1.5 flex items-center justify-end gap-1.5 text-[10px] text-current opacity-55">
@@ -2351,8 +2356,8 @@ export default function ClienteInboxPage() {
   }
   const postSaleTaskId = selectedChatId && searchParams.get("chatId") === selectedChatId
     ? searchParams.get("postSaleTaskId") : null;
-  const confirmationAppointmentId = selectedChatId ? commercialRecordId(searchParams.get("confirmAppointmentId")) : null;
   const arrivalScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId]);
+  const [noticeReviewTarget, setNoticeReviewTarget] = useState<{scope: string; id: string} | null>(null);
   const [preparedConversationScope, setPreparedConversationScope] = useState("");
   const preparingConversation = preparedConversationScope !== arrivalScope;
   const [messages, setMessages] = useState<MessageItem[]>([]);
@@ -2362,11 +2367,18 @@ export default function ClienteInboxPage() {
   const [commercialCase, setCommercialCase] = useState<CommercialCaseView | null>(null);
   const [commercialHandoffError, setCommercialHandoffError] = useState(false);
   const [commercialHandoffLoading, setCommercialHandoffLoading] = useState(false);
-  const { text: messageText, postSaleProof, attempt: textAttempt, setText: setMessageText, beginAttempt: beginTextAttempt, readAttempt: readTextAttempt,
+  const { text: messageText, postSaleProof, appointmentNoticeProof, attempt: textAttempt, setText: setMessageText, setAppointmentNotice,
+    beginAttempt: beginTextAttempt, readAttempt: readTextAttempt,
     acknowledge: acknowledgeTextAttempt, completeLeadStart, isActive: isActiveDraft,
     persistenceFailed: draftPersistenceFailed } = useInboxDraft(
     tenant?.tenantId, tenant?.userId, selectedChatId ? `chat:${selectedChatId}` : searchParams.get("leadId") ? `lead:${searchParams.get("leadId")}` : null
   );
+  const confirmationAppointmentId = selectedChatId ? appointmentNoticeProof?.appointmentId ??
+    (noticeReviewTarget?.scope === arrivalScope ? noticeReviewTarget.id :
+      searchParams.get("chatId") === selectedChatId ? commercialRecordId(searchParams.get("confirmAppointmentId")) : null) : null;
+  const [noticeNeedingRefresh, setNoticeNeedingRefresh] = useState<{scope: string; proof: AppointmentNoticeProof} | null>(null);
+  const noticeSendBlocked = noticeNeedingRefresh?.scope === arrivalScope &&
+    sameAppointmentNoticeProof(noticeNeedingRefresh.proof, appointmentNoticeProof);
   const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
   const [confirmedTextScope, setConfirmedTextScope] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -3199,6 +3211,7 @@ export default function ClienteInboxPage() {
           const receipt = messagesPayload.receipt;
           if (pendingAttempt && receipt?.requestId === pendingAttempt.id && receipt.text === pendingAttempt.text &&
               receipt.replyToId === pendingAttempt.replyToId && samePostSaleDraftProof(receipt.postSaleProof, pendingAttempt.postSaleProof) &&
+              sameAppointmentNoticeProof(receipt.appointmentNoticeProof, pendingAttempt.appointmentNoticeProof) &&
               readTextAttempt(draftKey)?.id === pendingAttempt.id) {
             acknowledgeTextAttempt(draftKey, receipt.requestId);
             setReplyTo(current => current?.id === pendingAttempt.replyToId ? null : current);
@@ -3974,7 +3987,7 @@ export default function ClienteInboxPage() {
 
   async function handleSend(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current || requiresSignIn) return;
+    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current || requiresSignIn || noticeSendBlocked) return;
     if (navigator.onLine === false) {
       setIsOffline(true);
       return;
@@ -3995,7 +4008,7 @@ export default function ClienteInboxPage() {
     setError(null);
     try {
       const attempt = beginTextAttempt(normalizedText, replyTo?.id || null);
-      const { response: res, payload } = await fetchInboxJson<{ ok?: boolean; error?: string; clientRequestId?: string; messageId?: string }>((signal) => authedFetch(`/api/tenant/${sendTenantId}/chats/${sendChatId}/send`, {
+      const { response: res, payload } = await fetchInboxJson<{ ok?: boolean; error?: string; code?: string; clientRequestId?: string; messageId?: string }>((signal) => authedFetch(`/api/tenant/${sendTenantId}/chats/${sendChatId}/send`, {
         method: "POST",
         signal,
         headers: { "Content-Type": "application/json" },
@@ -4004,10 +4017,14 @@ export default function ClienteInboxPage() {
           replyToId: attempt.replyToId,
           clientRequestId: attempt.id,
           postSaleProof: attempt.postSaleProof,
+          appointmentNoticeProof: attempt.appointmentNoticeProof,
         }),
       }));
       if (res.status >= 400 && res.status < 500) {
         if (!attempt.reused && ![408, 429].includes(res.status)) acknowledgeTextAttempt(attempt.draftKey, attempt.id, false);
+        if (payload.code === "APPOINTMENT_NOTICE_CHANGED" && attempt.appointmentNoticeProof && isCurrent()) {
+          setNoticeNeedingRefresh({scope: arrivalScope, proof: attempt.appointmentNoticeProof});
+        }
         if (res.status === 401 && isCurrent()) {
           setExpiredSessionScope(activeChannelsScope);
           return;
@@ -4033,6 +4050,12 @@ export default function ClienteInboxPage() {
 
   async function handleRetryOutbound(message: MessageItem, confirmedNotDelivered: boolean) {
     if (!tenant?.tenantId || !message.outboundJobId || !canOperate) return;
+    if (message.deliveryErrorCode === "APPOINTMENT_NOTICE_CHANGED" && message.appointmentNoticeId) {
+      setNoticeReviewTarget({scope: arrivalScope, id: message.appointmentNoticeId});
+      setComposerMode("message");
+      setError(null);
+      return;
+    }
     if (confirmedNotDelivered && !window.confirm("Confirme somente se a mensagem realmente nao chegou ao cliente. Reenviar pode gerar duplicidade se ela ja tiver sido entregue.")) return;
     setRetryingOutboundJobId(message.outboundJobId);
     setError(null);
@@ -4199,8 +4222,9 @@ export default function ClienteInboxPage() {
       setIsOffline(true);
       return;
     }
-    if (postSaleProof) {
-      setError("Envie o retorno como texto. Remova o anexo para enviar o rascunho.");
+    if (postSaleProof || appointmentNoticeProof) {
+      setError(appointmentNoticeProof ? "Remova o anexo para enviar a confirmação como texto."
+        : "Envie o retorno como texto. Remova o anexo para enviar o rascunho.");
       return;
     }
     if (includeCaption && longAttachmentCaption) return;
@@ -6815,7 +6839,7 @@ export default function ClienteInboxPage() {
             <div ref={messagesEndRef} className="h-1" />
           </div>
 
-          {tenant?.tenantId && selectedChatId && postSaleTaskId && composerMode === "message" &&
+          {tenant?.tenantId && selectedChatId && postSaleTaskId && !confirmationAppointmentId && composerMode === "message" &&
             !whatsappWindowClosed && !replyTo && !mediaFiles.length ? (
               <PostSaleDraft key={JSON.stringify([arrivalScope, postSaleTaskId])}
                 tenantId={tenant.tenantId} chatId={selectedChatId} taskId={postSaleTaskId}
@@ -6827,16 +6851,22 @@ export default function ClienteInboxPage() {
               key={JSON.stringify([arrivalScope, confirmationAppointmentId])}
               tenantId={tenant.tenantId} chatId={selectedChatId} appointmentId={confirmationAppointmentId}
               composerText={messageText}
+              composerProof={appointmentNoticeProof}
               requiresTemplate={whatsappWindowClosed}
               disabled={!activeChat || preparingConversation || isOffline || sending || sendingMedia || recordingBusy ||
-                Boolean(replyTo || mediaFiles.length || messageText.trim())}
+                Boolean(replyTo || mediaFiles.length || messageText.trim() && !appointmentNoticeProof)}
               disabledHint={isOffline ? "Reconecte-se para consultar a confirmação." :
                 !activeChat || preparingConversation ? "Carregue a conversa para preparar a confirmação." :
-                replyTo || mediaFiles.length || messageText.trim()
+                replyTo || mediaFiles.length || messageText.trim() && !appointmentNoticeProof
                   ? "Deixe o campo de mensagem vazio para inserir a confirmação." : undefined}
-              onUse={(draft) => {
-                setMessageText(current => current.trim() ? current : draft);
-                messageInputRef.current?.focus({ preventScroll: true });
+              onUse={(draft, proof, previous) => {
+                const applied = setAppointmentNotice(draft, proof, previous);
+                if (applied) {
+                  setError(null);
+                  setNoticeNeedingRefresh(null);
+                  messageInputRef.current?.focus({ preventScroll: true });
+                }
+                return applied;
               }}
             />
           )}
@@ -6866,7 +6896,7 @@ export default function ClienteInboxPage() {
                   }} /> Enter envia
                 </label>
               )}
-              {composerMode === "message" && messageText.trim() && !mediaFiles.length && !postSaleProof &&
+              {composerMode === "message" && messageText.trim() && !mediaFiles.length && !postSaleProof && !appointmentNoticeProof &&
                 !recordingBusy && canSendMediaInChat && canOperate ? (
                 <button type="button" aria-label="Gravar áudio" title="Gravar áudio e manter o texto"
                   className={`${styles.audioDraftAction} inline-flex shrink-0 items-center gap-1.5`}
@@ -7105,7 +7135,7 @@ export default function ClienteInboxPage() {
               {!mediaRetryAvailable && <button
                 type="submit"
                 disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone ||
-                  (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate || requiresSignIn}
+                  (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate || requiresSignIn || noticeSendBlocked}
                 className={cn(
                   "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
                   !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"

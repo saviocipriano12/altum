@@ -220,6 +220,8 @@ export async function GET(
           status: cleanText(data.status, 40) || null,
           deliveryStatus: cleanText(data.deliveryStatus, 40) || null,
           deliveryError: cleanText(data.deliveryError, 260) || null,
+          deliveryErrorCode: cleanText(data.deliveryErrorCode, 80) || null,
+          appointmentNoticeId: cleanText(data.appointmentNoticeId, 180) || null,
           createdAt: data.createdAt || null,
           deliveryAt: data.deliveryAt || null,
           deliveryUpdatedAt: data.deliveryUpdatedAt || null,
@@ -261,7 +263,8 @@ export async function GET(
       pendingJob.kind === "text" && pendingJob.actorId === user.uid && pendingJob.clientRequestId === pending.clientRequestId &&
       pendingJob.messageId === pending.messageId
       ? { requestId: pending.clientRequestId, messageId: pending.messageId, text: pendingJob.text,
-          replyToId: pendingJob.replyToId || null, postSaleProof: pendingJob.postSaleProof } : null;
+          replyToId: pendingJob.replyToId || null, postSaleProof: pendingJob.postSaleProof,
+          appointmentNoticeProof: pendingJob.appointmentNoticeProof } : null;
 
     return NextResponse.json({
       ok: true,

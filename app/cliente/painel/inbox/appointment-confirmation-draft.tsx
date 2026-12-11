@@ -1,52 +1,90 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { commercialHref } from "@/lib/client-commercial-navigation";
+import { normalizeAppointmentNoticeProof, sameAppointmentNoticeProof, type AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
+import type { AppointmentCustomerReview } from "@/lib/appointment-request";
 import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
 import styles from "./conversations.module.css";
 
-export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, composerText, disabled, disabledHint, requiresTemplate, onUse }: {
+type NoticeText = { text: string; proof: AppointmentNoticeProof };
+
+export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, composerText, composerProof, disabled, disabledHint, requiresTemplate, onUse }: {
   tenantId: string;
   appointmentId: string;
   chatId: string;
   composerText: string;
+  composerProof?: AppointmentNoticeProof;
   disabled: boolean;
   disabledHint?: string;
   requiresTemplate: boolean;
-  onUse: (draft: string) => void;
+  onUse: (draft: string, proof: AppointmentNoticeProof, previous?: NoticeText) => boolean;
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [insertedDraft, setInsertedDraft] = useState<string | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [review, setReview] = useState<AppointmentCustomerReview | null>(null);
+  const [replacement, setReplacement] = useState<{current: NoticeText; next: NoticeText} | null>(null);
   const request = useRef<AbortController | null>(null);
-  const inserted = insertedDraft === composerText;
+  const reviewPanel = useRef<HTMLElement>(null);
+  const inserted = composerProof?.appointmentId === appointmentId && Boolean(composerText.trim());
 
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
     if (disabled || requiresTemplate) request.current?.abort();
   }, [disabled, requiresTemplate]);
+  useEffect(() => {
+    if (review) reviewPanel.current?.focus();
+  }, [review]);
 
-  async function prepareDraft() {
+  function replaceDraft() {
+    if (disabled || requiresTemplate || !replacement) return;
+    const {current, next} = replacement;
+    const applied = onUse(next.text, next.proof, current);
+    setReplacement(null);
+    setChecked(applied);
+    if (!applied) setError("O texto mudou enquanto você conferia a reunião. Confira novamente para manter suas alterações.");
+  }
+
+  async function prepareDraft(reviewedCustomerRevision?: string) {
     if (disabled || requiresTemplate || request.current) return;
+    const previous = inserted && composerProof ? {text: composerText, proof: composerProof} : undefined;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
     setError(null);
+    setChecked(false);
+    setReplacement(null);
     try {
-      const path = "/api/tenant/" + encodeURIComponent(tenantId) + "/appointments/" + encodeURIComponent(appointmentId)
-        + "/confirmation-draft?chatId=" + encodeURIComponent(chatId);
+      const query = new URLSearchParams({chatId});
+      if (reviewedCustomerRevision) query.set("reviewedCustomerRevision", reviewedCustomerRevision);
+      const path = "/api/tenant/" + encodeURIComponent(tenantId) + "/appointments/" + encodeURIComponent(appointmentId) + "/confirmation-draft?" + query;
       const read = () => fetchInboxJson<{
-        appointmentId?: string; chatId?: string; draft?: string; error?: string;
+        appointmentId?: string; chatId?: string; draft?: string; proof?: AppointmentNoticeProof;
+        customerReview?: AppointmentCustomerReview; error?: string;
       }>((deadline) => authedFetch(path, {
         cache: "no-store", signal: AbortSignal.any([controller.signal, deadline]),
       }), 15000);
       const { response, payload } = await retryInitialInboxRead(read, controller.signal);
-      if (!response.ok || !payload.draft || payload.chatId !== chatId || payload.appointmentId !== appointmentId) {
+      if (controller.signal.aborted) return;
+      const sameSource = payload.chatId === chatId && payload.appointmentId === appointmentId;
+      if (response.status === 409 && sameSource && payload.customerReview) {
+        setReview(payload.customerReview);
+        return;
+      }
+      const proof = normalizeAppointmentNoticeProof(payload.proof);
+      if (!response.ok || !payload.draft || !sameSource || proof?.appointmentId !== appointmentId) {
         throw new Error(payload.error || "Não foi possível conferir o horário da reunião.");
       }
-      if (!controller.signal.aborted) {
-        setInsertedDraft(payload.draft);
-        onUse(payload.draft);
+      setReview(null);
+      if (previous) {
+        if (sameAppointmentNoticeProof(previous.proof, proof)) setChecked(onUse(previous.text, proof, previous));
+        else setReplacement({current: previous, next: {text: payload.draft, proof}});
+      } else {
+        if (onUse(payload.draft, proof)) setChecked(true);
+        else setError("Seu texto foi mantido. Deixe o campo vazio para inserir a confirmação.");
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -64,17 +102,36 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
     <aside className={styles.suggestion} aria-label="Confirmação de reunião">
       <div>
         <strong>Confirmação de reunião</strong>
-        {!requiresTemplate && !inserted && (
+        {!requiresTemplate && !replacement && !review && (
           <button type="button" className={styles.secondaryButton} disabled={disabled || loading}
             onClick={() => void prepareDraft()}>
-            {loading ? "Conferindo horário…" : "Usar rascunho"}
+            {loading ? "Conferindo horário…" : inserted ? "Conferir horário" : "Usar rascunho"}
           </button>
         )}
       </div>
       {requiresTemplate ? <p>Use um modelo aprovado do WhatsApp para avisar o cliente.</p>
-        : inserted ? <p role="status">{insertedDraft?.split("\n", 1)[0]}</p>
         : disabled && disabledHint ? <span className={styles.hint}>{disabledHint}</span>
-        : error ? <p role="status">{error}</p> : <span className={styles.hint}>Confira o horário antes de enviar.</span>}
+        : checked && inserted ? <p role="status">Horário conferido. Revise o texto antes de enviar.</p>
+        : !review && !replacement && !error ? <span className={styles.hint}>Confira o horário antes de enviar.</span> : null}
+      {error && <p role="status">{error} <Link className="underline" href={commercialHref("agenda", {tenantId, appointmentId, view: "appointments"})}>Ver na Agenda</Link></p>}
+      {review && !requiresTemplate && <section ref={reviewPanel} tabIndex={-1} aria-label="Respostas recentes do cliente"
+        className="max-h-[min(44dvh,18rem)] space-y-2 overflow-y-auto text-sm">
+        <p className="font-semibold">O cliente respondeu. Confira antes de preparar o aviso.</p>
+        {review.messages.map(message => <blockquote key={message.id} className="break-words border-l-2 border-[var(--cliente-border)] pl-2">{message.text}</blockquote>)}
+        <div className="flex flex-wrap items-center gap-2">
+          <a className="inline-flex min-h-11 items-center underline" href={review.conversationHref} target="_blank" rel="noopener noreferrer">Abrir conversa</a>
+          <button type="button" className={styles.secondaryButton} disabled={disabled || loading}
+            onClick={() => void prepareDraft(review.revision)}>{loading ? "Conferindo…" : "Conferi as respostas"}</button>
+        </div>
+      </section>}
+      {replacement && !requiresTemplate && <section aria-label="Novo rascunho" className="max-h-[min(44dvh,18rem)] space-y-2 overflow-y-auto">
+        <p role="status">A confirmação mudou. Confira o novo rascunho antes de substituir o texto no campo.</p>
+        <p className="whitespace-pre-wrap break-words">{replacement.next.text}</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={disabled} className={styles.secondaryButton} onClick={replaceDraft}>Substituir rascunho</button>
+          <button type="button" className={styles.secondaryButton} onClick={() => setReplacement(null)}>Voltar</button>
+        </div>
+      </section>}
     </aside>
   );
 }

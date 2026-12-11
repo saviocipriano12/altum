@@ -9,6 +9,8 @@ import { ChatOutboundPayloadError, normalizeOutboundText, normalizeOutboundReply
 import { normalizeChatOutboundRequestId } from "@/lib/server/chat-outbound-idempotency";
 import { normalizePostSaleDraftProof } from "@/lib/post-sale-draft-proof";
 import { PostSaleOutboundAuthorityError } from "@/lib/server/commerce/shopify-post-sale-conversation";
+import { normalizeAppointmentNoticeProof } from "@/lib/appointment-notice-proof";
+import { AppointmentNoticeChanged } from "@/lib/server/crm/appointment-notice";
 
 export async function POST(
   req: Request,
@@ -32,6 +34,8 @@ export async function POST(
     const clientRequestId = normalizeChatOutboundRequestId(body.clientRequestId);
     const postSaleProof = normalizePostSaleDraftProof(body.postSaleProof);
     if (body.postSaleProof !== undefined && !postSaleProof) throw new ChatOutboundPayloadError("Rascunho de retorno inválido.");
+    const appointmentNoticeProof = normalizeAppointmentNoticeProof(body.appointmentNoticeProof);
+    if (body.appointmentNoticeProof !== undefined && !appointmentNoticeProof) throw new ChatOutboundPayloadError("Confirmação de reunião inválida.");
 
     const result = await queueTenantChatText({
       tenantId,
@@ -41,6 +45,7 @@ export async function POST(
       actor: { id: user.uid, name: user.name },
       clientRequestId,
       ...(postSaleProof ? { postSaleProof } : {}),
+      ...(appointmentNoticeProof ? { appointmentNoticeProof } : {}),
     });
     after(() => processChatOutboundJobs({ jobId: result.jobId, limit: 1 }).catch((jobError) => {
       console.error("Falha no envio assincrono de texto:", jobError);
@@ -65,7 +70,7 @@ export async function POST(
     if (error instanceof TenantAccessError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
     }
-    if (error instanceof ChatOutboundIdempotencyError || error instanceof PostSaleOutboundAuthorityError) {
+    if (error instanceof ChatOutboundIdempotencyError || error instanceof PostSaleOutboundAuthorityError || error instanceof AppointmentNoticeChanged) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
     }
     console.error("Erro ao enviar mensagem manual do tenant:", error);

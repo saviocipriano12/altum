@@ -6,11 +6,24 @@ const {commitAppointmentChange: change, createManualAppointment: create, Appoint
 const {POST: createRoute} = await import("../app/api/tenant/[tenantId]/appointments/route.ts");
 const {PATCH: patch} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/route.ts");
 const {PATCH: reviewRoute} = await import("../app/api/tenant/[tenantId]/commercial-agent/actions/[actionId]/route.ts");
+const {GET: prepareNoticeRoute} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/confirmation-draft/route.ts");
+const {POST: sendTextRoute} = await import("../app/api/tenant/[tenantId]/chats/[chatId]/send/route.ts");
+const {GET: messageHistory} = await import("../app/api/tenant/[tenantId]/chats/[chatId]/messages/route.ts");
+const {queueTenantChatText, processChatOutboundJobs, reprocessTenantChatOutboundJob} = await import("../lib/server/chat-outbound.ts");
 const tenantId = `qa_appointment_confirm_${Date.now()}`, uid = `${tenantId}_owner`; let sequence = 0, token = "";
 const startAt = "2026-11-20T14:00:00.000Z", endAt = "2026-11-20T15:00:00.000Z";
 const originalFetch = globalThis.fetch; let externalAttempts = 0;
+const simulatedNumberId = `${tenantId}_notice_number`;
+const simulatedWhatsAppTexts: string[] = [];
 globalThis.fetch = (input, init) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+  if (url.origin === "https://graph.facebook.com" && url.pathname.endsWith(`/${simulatedNumberId}/messages`)) {
+    const payload = JSON.parse(String(init?.body));
+    assert.equal(payload.to, "5531999999910");
+    assert.equal(payload.type, "text");
+    simulatedWhatsAppTexts.push(payload.text.body);
+    return Promise.resolve(Response.json({messages: [{id: "wamid.cyprian-meeting-notice-qa"}]}));
+  }
   if (!["localhost", "127.0.0.1"].includes(url.hostname)) {externalAttempts++; throw new Error("External transport prohibited in appointment QA");}
   return originalFetch(input, init);
 };
@@ -18,14 +31,14 @@ before(async () => {
   await adminAuth.createUser({uid, email: `${uid}@qa.invalid`, password: "AppointmentQa2026!"});
   await adminDb.collection("users").doc(uid).set({tenantId, role: "client_owner", status: "active"});
   await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({tenantId, userId: uid, role: "client_owner", status: "active"});
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({tenantId, mode: "custom", modules: {crm: true, inbox: true}, limits: {}});
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({tenantId, mode: "custom", modules: {crm: true, inbox: true, whatsapp: true}, limits: {}});
   const res = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-only", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({email: `${uid}@qa.invalid`, password: "AppointmentQa2026!", returnSecureToken: true})});
   assert.equal(res.status, 200); token = (await res.json()).idToken;
 });
 after(async () => {
   mock.restoreAll();
   globalThis.fetch = originalFetch;
-  for (const name of ["users", "tenant_users", "tenant_entitlements", "tenant_settings", "leads", "chats", "messages", "appointments", "commercial_agent_actions", "audit_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "ai_learning_signals", "ai_tenant_learning_signal_daily", "ai_tenant_learning_recommendations", "lead_conversion_trails"]) {
+  for (const name of ["users", "tenant_users", "tenant_entitlements", "tenant_settings", "tenant_channels", "leads", "chats", "messages", "appointments", "commercial_agent_actions", "audit_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "ai_learning_signals", "ai_tenant_learning_signal_daily", "ai_tenant_learning_recommendations", "lead_conversion_trails", "chat_outbound_jobs", "chat_outbound_locks", "chat_state"]) {
     for (const doc of (await adminDb.collection(name).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
   }
   await adminAuth.deleteUser(uid); await adminDb.terminate();
@@ -178,6 +191,99 @@ test("a withdrawn customer request cannot be reopened by an old appointment acti
   const restore = await patch(request({status: "draft"}), f.context);
   assert.equal(restore.status, 409);
   assert.equal((await f.appointment.get()).get("startAt"), null);
+});
+
+test("a prepared meeting notice is checked at enqueue and immediately before delivery", async () => {
+  const f = await customerRequestFixture();
+  await f.chat.update({channel: "site_chat"});
+  const date = Date.now() + 5 * 86_400_000;
+  const slot = {startAt: new Date(date).toISOString(), endAt: new Date(date + 3600_000).toISOString()};
+  await adminDb.collection("tenant_settings").doc(tenantId).set({tenantId, timezone: "America/Sao_Paulo"}, {merge: true});
+  assert.equal((await patch(request({status: "confirmed", ...slot}), f.context)).status, 200);
+  const headers = {authorization: `Bearer ${token}`, "content-type": "application/json"};
+  const chatContext = {params: Promise.resolve({tenantId, chatId: f.chat.id})};
+  const prepare = (revision?: string) => prepareNoticeRoute(new Request(`http://localhost/notice?chatId=${f.chat.id}${revision ? `&reviewedCustomerRevision=${revision}` : ""}`, {headers}), f.context);
+  const drafted = await prepare();
+  assert.equal(drafted.status, 200);
+  const first = await drafted.json();
+  assert.equal(first.proof.appointmentId, f.appointment.id);
+  const queue = (draft: string, proof: typeof first.proof, id: string) => queueTenantChatText({tenantId, chatId: f.chat.id,
+    text: draft, actor: {id: uid, name: "Vendedora de teste"}, appointmentNoticeProof: proof, clientRequestId: id});
+  const pending = await queue(first.draft, first.proof, "meeting-notice-in-queue");
+  await f.add("change_notice", 1440, "Pode ajustar a reunião para segunda?");
+
+  const stale = await sendTextRoute(new Request("http://localhost/messages", {method: "POST", headers,
+    body: JSON.stringify({text: first.draft, appointmentNoticeProof: first.proof, clientRequestId: "old-meeting-notice-stale"})}), chatContext);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "APPOINTMENT_NOTICE_CHANGED");
+  assert.equal((await adminDb.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).get()).size, 1);
+
+  await processChatOutboundJobs({jobId: pending.jobId, limit: 1});
+  const blocked = await adminDb.collection("chat_outbound_jobs").doc(pending.jobId).get();
+  assert.equal(blocked.get("status"), "dead_letter");
+  assert.equal(blocked.get("errorCode"), "APPOINTMENT_NOTICE_CHANGED");
+  assert.equal(blocked.get("providerAttemptStartedAt"), undefined);
+  await assert.rejects(reprocessTenantChatOutboundJob({tenantId, jobId: pending.jobId, actorId: uid}), /A reunião ou as mensagens mudaram/);
+  const history = await messageHistory(new Request(`http://localhost/messages?pending=${pending.clientRequestId}`, {headers}), chatContext);
+  const historyData = await history.json();
+  assert.deepEqual(historyData.receipt?.appointmentNoticeProof, first.proof);
+  assert.equal(historyData.items.find((item: {id: string}) => item.id === pending.messageId)?.deliveryErrorCode, "APPOINTMENT_NOTICE_CHANGED");
+
+  const review = await prepare();
+  assert.equal(review.status, 409);
+  await f.add("kept_reservation", 1460, "Resolvido. Posso no horário original.");
+  const latest = await prepare((await review.json()).customerReview.revision);
+  assert.equal(latest.status, 409);
+  const latestReview = (await latest.json()).customerReview;
+  assert.equal(latestReview.messages.at(-1)?.text, "Resolvido. Posso no horário original.");
+  const prepared = await prepare(latestReview.revision);
+  assert.equal(prepared.status, 200);
+  const updated = await prepared.json();
+  assert.notEqual(updated.proof.revision, first.proof.revision);
+  const revised = await queue(updated.draft, updated.proof, "updated-meeting-notice-send");
+  assert.equal((await queue(updated.draft, updated.proof, "updated-meeting-notice-send")).jobId, revised.jobId);
+  await processChatOutboundJobs({jobId: revised.jobId, limit: 1});
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(revised.jobId).get()).get("status"), "completed");
+  assert.equal((await adminDb.collection("messages").doc(revised.messageId).get()).get("deliveryStatus"), "sent");
+});
+
+test("the simulated WhatsApp receives only the updated meeting notice after rescheduling", async () => {
+  const f = await customerRequestFixture();
+  const channelId = `${f.chat.id}_channel`;
+  await Promise.all([
+    f.chat.update({channelId, channelPhoneNumberId: simulatedNumberId, lastClientMessageAt: new Date()}),
+    adminDb.collection("tenant_settings").doc(tenantId).set({tenantId, timezone: "America/Sao_Paulo"}, {merge: true}),
+    adminDb.collection("tenant_channels").doc(channelId).set({tenantId, type: "whatsapp", provider: "meta_whatsapp",
+      status: "active", channelScope: "shared", phoneNumberId: simulatedNumberId, accessToken: "qa-simulated-only"}),
+  ]);
+  const friday = new Date();
+  friday.setUTCDate(friday.getUTCDate() + 7);
+  friday.setUTCHours(13, 0, 0, 0);
+  const slot = (hours: number) => ({startAt: new Date(friday.getTime() + hours * 3600_000).toISOString(),
+    endAt: new Date(friday.getTime() + (hours + 1) * 3600_000).toISOString()});
+  assert.equal((await patch(request({status: "confirmed", ...slot(0)}), f.context)).status, 200);
+  const headers = {authorization: `Bearer ${token}`};
+  const prepare = () => prepareNoticeRoute(new Request(`http://localhost/notice?chatId=${f.chat.id}`, {headers}), f.context);
+  const firstResponse = await prepare();
+  assert.equal(firstResponse.status, 200);
+  const first = await firstResponse.json();
+  const queue = ({draft, proof}: typeof first, clientRequestId: string) => queueTenantChatText({tenantId, chatId: f.chat.id,
+    text: draft, appointmentNoticeProof: proof, clientRequestId, actor: {id: uid, name: "Vendedora de teste"}});
+  const stale = await queue(first, "whatsapp-meeting-notice-original");
+  assert.equal((await patch(request(slot(1)), f.context)).status, 200);
+  await processChatOutboundJobs({jobId: stale.jobId, limit: 1});
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(stale.jobId).get()).get("errorCode"), "APPOINTMENT_NOTICE_CHANGED");
+  assert.deepEqual(simulatedWhatsAppTexts, []);
+
+  const currentResponse = await prepare();
+  assert.equal(currentResponse.status, 200);
+  const current = await currentResponse.json();
+  const updated = await queue(current, "whatsapp-meeting-notice-updated");
+  await processChatOutboundJobs({jobId: updated.jobId, limit: 1});
+  await processChatOutboundJobs({jobId: updated.jobId, limit: 1});
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(updated.jobId).get()).get("status"), "completed");
+  assert.deepEqual(simulatedWhatsAppTexts, [current.draft]);
+  assert.match(current.draft, /às 11:00/);
 });
 test("both real approval routes refuse an undated AI draft without approving its review", async () => {
   const f = await fixture();

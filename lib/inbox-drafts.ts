@@ -1,4 +1,5 @@
 import { normalizePostSaleDraftProof, samePostSaleDraftProof, type PostSaleDraftProof } from "./post-sale-draft-proof";
+import { normalizeAppointmentNoticeProof, sameAppointmentNoticeProof, type AppointmentNoticeProof } from "./appointment-notice-proof";
 import type { InboxMediaAttempt } from "./inbox-upload";
 
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -7,7 +8,9 @@ export type InboxDraft = {
   text: string;
   updatedAt: number;
   postSaleProof?: PostSaleDraftProof;
-  attempt?: { id: string; text: string; replyToId: string | null; channelId?: string | null; postSaleProof?: PostSaleDraftProof };
+  appointmentNoticeProof?: AppointmentNoticeProof;
+  attempt?: { id: string; text: string; replyToId: string | null; channelId?: string | null;
+    postSaleProof?: PostSaleDraftProof; appointmentNoticeProof?: AppointmentNoticeProof };
 };
 type DraftSnapshot = { draft: InboxDraft; persisted: boolean };
 export const INBOX_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -48,8 +51,10 @@ export class InboxDraftStore {
       if (data?.version === 1 && typeof data.text === "string" && Number.isFinite(data.updatedAt)
         && data.updatedAt <= this.now() && this.now() - data.updatedAt < INBOX_DRAFT_TTL_MS
         && (data.postSaleProof === undefined || normalizePostSaleDraftProof(data.postSaleProof))
+        && (data.appointmentNoticeProof === undefined || normalizeAppointmentNoticeProof(data.appointmentNoticeProof))
         && (!data.attempt || (typeof data.attempt.id === "string" && typeof data.attempt.text === "string"
           && (data.attempt.postSaleProof === undefined || normalizePostSaleDraftProof(data.attempt.postSaleProof))
+          && (data.attempt.appointmentNoticeProof === undefined || normalizeAppointmentNoticeProof(data.attempt.appointmentNoticeProof))
           && (data.attempt.replyToId === null || typeof data.attempt.replyToId === "string")
           && (data.attempt.channelId === undefined || data.attempt.channelId === null || typeof data.attempt.channelId === "string")))) {
         const snapshot = { draft: data, persisted: true };
@@ -72,11 +77,13 @@ export class InboxDraftStore {
     return persisted;
   }
 
-  setText(key: string, text: string, proof?: PostSaleDraftProof) {
+  setText(key: string, text: string, proof?: PostSaleDraftProof, appointmentProof?: AppointmentNoticeProof) {
     const current = this.read(key);
-    const postSaleProof = text.trim() ? proof ?? current.postSaleProof : undefined;
+    const postSaleProof = text.trim() && !appointmentProof ? proof ?? current.postSaleProof : undefined;
+    const appointmentNoticeProof = text.trim() && !proof ? appointmentProof ?? current.appointmentNoticeProof : undefined;
     const draft: InboxDraft = { version: 1, text, updatedAt: this.now(),
-      ...(current.attempt ? { attempt: current.attempt } : {}), ...(postSaleProof ? { postSaleProof } : {}) };
+      ...(current.attempt ? { attempt: current.attempt } : {}), ...(postSaleProof ? { postSaleProof } : {}),
+      ...(appointmentNoticeProof ? { appointmentNoticeProof } : {}) };
     return { draft, persisted: this.save(key, draft) };
   }
 
@@ -87,8 +94,10 @@ export class InboxDraftStore {
     const previous = draft.attempt;
     const attempt = previous && previous.text === text && (!replyToId || previous.replyToId === replyToId)
       && samePostSaleDraftProof(draft.postSaleProof, previous.postSaleProof)
+      && sameAppointmentNoticeProof(draft.appointmentNoticeProof, previous.appointmentNoticeProof)
       ? previous : { id: createId(), text, replyToId, ...(options ? { channelId: options.channelId } : {}),
-        ...(draft.postSaleProof ? { postSaleProof: draft.postSaleProof } : {}) };
+        ...(draft.postSaleProof ? { postSaleProof: draft.postSaleProof } : {}),
+        ...(draft.appointmentNoticeProof ? { appointmentNoticeProof: draft.appointmentNoticeProof } : {}) };
     const next = { ...draft, attempt, updatedAt: this.now() };
     return { attempt, reused: attempt === previous, persisted: this.save(key, next) };
   }
@@ -96,9 +105,11 @@ export class InboxDraftStore {
   acknowledge(key: string, attemptId: string, accepted = true) {
     const draft = this.read(key);
     if (draft.attempt?.id !== attemptId) return draft;
-    const sentCurrent = accepted && draft.text.trim() === draft.attempt.text && samePostSaleDraftProof(draft.postSaleProof, draft.attempt.postSaleProof);
+    const sentCurrent = accepted && draft.text.trim() === draft.attempt.text && samePostSaleDraftProof(draft.postSaleProof, draft.attempt.postSaleProof) &&
+      sameAppointmentNoticeProof(draft.appointmentNoticeProof, draft.attempt.appointmentNoticeProof);
     const next: InboxDraft = { version: 1, updatedAt: this.now(), text: sentCurrent ? "" : draft.text,
-      ...(!sentCurrent && draft.postSaleProof ? { postSaleProof: draft.postSaleProof } : {}) };
+      ...(!sentCurrent && draft.postSaleProof ? { postSaleProof: draft.postSaleProof } : {}),
+      ...(!sentCurrent && draft.appointmentNoticeProof ? { appointmentNoticeProof: draft.appointmentNoticeProof } : {}) };
     this.save(key, next);
     return next;
   }

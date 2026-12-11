@@ -4,11 +4,12 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from "r
 import { inboxDraftKey, type InboxDraft } from "@/lib/inbox-drafts";
 import { useInboxDraftSession } from "./use-inbox-media-draft";
 import type { PostSaleDraftProof } from "@/lib/post-sale-draft-proof";
+import { sameAppointmentNoticeProof, type AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 
 export function useInboxDraft(tenantId?: string, userId?: string, conversationId?: string | null) {
   const key = tenantId && userId && conversationId ? inboxDraftKey(tenantId, userId, conversationId) : "";
   const { text: store } = useInboxDraftSession();
-  const [view, setView] = useState<{ key: string; text: string; persisted: boolean; postSaleProof?: PostSaleDraftProof; attempt?: InboxDraft["attempt"] }>({
+  const [view, setView] = useState<Pick<InboxDraft, "text" | "postSaleProof" | "appointmentNoticeProof" | "attempt"> & { key: string; persisted: boolean }>({
     key: "", text: "", persisted: true,
   });
   const activeKeyRef = useRef("");
@@ -17,14 +18,23 @@ export function useInboxDraft(tenantId?: string, userId?: string, conversationId
     activeKeyRef.current = key;
     const snapshot = key ? store.readSnapshot(key) : null;
     setView({ key, text: snapshot?.draft.text ?? "", postSaleProof: snapshot?.draft.postSaleProof,
-      attempt: snapshot?.draft.attempt, persisted: snapshot?.persisted ?? true });
+      appointmentNoticeProof: snapshot?.draft.appointmentNoticeProof, attempt: snapshot?.draft.attempt, persisted: snapshot?.persisted ?? true });
     const unsubscribe = store.subscribe((scope, change, persisted) => {
-      if (scope === key) setView({ key, text: change.text, postSaleProof: change.postSaleProof, attempt: change.attempt, persisted });
+      if (scope === key) setView({ key, text: change.text, postSaleProof: change.postSaleProof,
+        appointmentNoticeProof: change.appointmentNoticeProof, attempt: change.attempt, persisted });
     });
     return () => {
       activeKeyRef.current = "";
       unsubscribe();
     };
+  }, [key, store]);
+
+  const setAppointmentNotice = useCallback((text: string, proof: AppointmentNoticeProof, previous?: {text: string; proof: AppointmentNoticeProof}) => {
+    if (!key || activeKeyRef.current !== key) return false;
+    const current = store.read(key);
+    if (current.text.trim() && (!previous || current.text !== previous.text || !sameAppointmentNoticeProof(current.appointmentNoticeProof, previous.proof))) return false;
+    store.setText(key, text, undefined, proof);
+    return true;
   }, [key, store]);
 
   const setText = useCallback((value: SetStateAction<string>, proof?: PostSaleDraftProof) => {
@@ -54,7 +64,8 @@ export function useInboxDraft(tenantId?: string, userId?: string, conversationId
   }, [store, tenantId, userId]);
 
   return { text: view.key === key ? view.text : "", postSaleProof: view.key === key ? view.postSaleProof : undefined,
+    appointmentNoticeProof: view.key === key ? view.appointmentNoticeProof : undefined,
     attempt: view.key === key ? view.attempt : undefined,
-    setText, beginAttempt, readAttempt, acknowledge, completeLeadStart, isActive,
+    setText, setAppointmentNotice, beginAttempt, readAttempt, acknowledge, completeLeadStart, isActive,
     persistenceFailed: view.key === key && !view.persisted && Boolean(view.text || view.attempt) };
 }

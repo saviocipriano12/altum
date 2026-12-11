@@ -11,6 +11,29 @@ function fixture() {
 }
 const key = inboxDraftKey("tenant", "user", "chat:1");
 
+test("an edited meeting notice retains its proof across a reload and a newer proof needs its own send", () => {
+  const {storage} = fixture();
+  const first = {appointmentId: "meeting_1", revision: "a".repeat(64)};
+  const second = {appointmentId: "meeting_1", revision: "b".repeat(64)};
+  const store = new InboxDraftStore(storage);
+  store.setText(key, "Reunião confirmada", undefined, first);
+  store.setText(key, "Olá, reunião confirmada!");
+  store.beginAttempt(key, "Olá, reunião confirmada!", null, () => "meeting-notice-original");
+  const reopened = new InboxDraftStore(storage);
+  const retry = reopened.beginAttempt(key, "Olá, reunião confirmada!", null, () => "unexpected-new-id");
+  assert.equal(retry.attempt.id, "meeting-notice-original");
+  assert.deepEqual(retry.attempt.appointmentNoticeProof, first);
+  reopened.setText(key, "Olá, reunião confirmada!", undefined, second);
+  reopened.acknowledge(key, retry.attempt.id);
+  assert.equal(reopened.read(key).text, "Olá, reunião confirmada!");
+  const fresh = reopened.beginAttempt(key, "Olá, reunião confirmada!", null, () => "meeting-notice-updated");
+  assert.equal(fresh.attempt.id, "meeting-notice-updated");
+  assert.deepEqual(fresh.attempt.appointmentNoticeProof, second);
+  reopened.acknowledge(key, fresh.attempt.id);
+  assert.equal(reopened.read(key).text, "");
+  assert.equal(reopened.read(key).appointmentNoticeProof, undefined);
+});
+
 test("lead retries retain their original channel even when the dropdown changes", () => {
   const { storage } = fixture();
   const store = new InboxDraftStore(storage);

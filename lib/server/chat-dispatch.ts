@@ -180,6 +180,7 @@ export async function sendTenantChatText(input: {
   pauseMinutes?: number;
   messageId?: string | null;
   onDeliveryAttempt?: (destination?: WhatsAppDestination) => void | Promise<void>;
+  onSiteDeliveryAttempt?: () => void | Promise<void>;
 }) {
   const tenantId = String(input.tenantId || "").trim();
   const chatId = String(input.chatId || "").trim();
@@ -330,7 +331,10 @@ export async function sendTenantChatText(input: {
     phoneNumberId = channel.phoneNumberId;
   }
 
-  if (isSiteChat) await beginHumanReply();
+  if (isSiteChat) {
+    await input.onSiteDeliveryAttempt?.();
+    await beginHumanReply();
+  }
   const acknowledgement = await persistChatMessageAcknowledgement(messageRef, {
       chatId,
       tenantId,

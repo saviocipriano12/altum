@@ -42,6 +42,8 @@ import { assertHumanChatActor, assertHumanOutboundAuthority, HumanOutboundAuthor
 import { assertAutomationOperationalAuthority, AutomationOperationalAuthorityError } from "./automation-operational-authority";
 import { assertLegacyAutomationDeliveryAllowed, LegacyAutomationDeliveryError } from "./legacy-automation-delivery";
 import { assertPostSaleOutboundAuthority, PostSaleOutboundAuthorityError } from "./commerce/shopify-post-sale-conversation";
+import { assertAppointmentNoticeAuthority, AppointmentNoticeChanged } from "./crm/appointment-notice";
+import { normalizeAppointmentNoticeProof, sameAppointmentNoticeProof, type AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 
 type QueuedMedia = {
   tenantId: string;
@@ -74,6 +76,7 @@ type QueuedText = {
   idempotencyScope?: string;
   mcpApproval?: McpMessageApproval;
   postSaleProof?: PostSaleDraftProof;
+  appointmentNoticeProof?: AppointmentNoticeProof;
 };
 
 function clean(value: unknown, max = 500) {
@@ -109,6 +112,10 @@ export async function queueTenantChatText(input: QueuedText) {
   if (input.postSaleProof !== undefined && (!postSaleProof || input.origin || input.idempotencyScope || mcpApproval)) {
     throw new ChatOutboundPayloadError("Rascunho de retorno inválido.");
   }
+  const appointmentNoticeProof = normalizeAppointmentNoticeProof(input.appointmentNoticeProof);
+  if (input.appointmentNoticeProof !== undefined && (!appointmentNoticeProof || input.origin || input.idempotencyScope || mcpApproval || postSaleProof)) {
+    throw new ChatOutboundPayloadError("Confirmação de reunião inválida.");
+  }
   if (mcpApproval && (input.origin === "ai" || input.idempotencyScope)) throw new Error("Falha de integridade: aprovacao MCP incompativel com origem.");
   if (handoffAckAuthorization && (input.origin !== "ai" || handoffAckAuthorization.sourceMessageId !== aiSourceMessageId || input.clientRequestId !== handoffAcknowledgementRequestId(aiSourceMessageId))) throw new Error("Falha de integridade: autorizacao restrita a confirmacao do encaminhamento.");
   if (!tenantId || !chatId || !text) throw new Error("tenantId, chatId e text sao obrigatorios.");
@@ -140,13 +147,18 @@ export async function queueTenantChatText(input: QueuedText) {
       if (state.exists && state.updateTime) batch.update(stateRef, patch, { lastUpdateTime: state.updateTime }); else batch.create(stateRef, patch);
       for (const version of coordinator.versions) if (version.exists && version.updateTime) batch.update(version.ref, { tenantId }, { lastUpdateTime: version.updateTime });
     } : mcpApproval ? (batch, chat) => appendMcpMessageAcceptance(batch, { approval: mcpApproval, tenantId, chatId, ...identity, actor: input.actor, chat, payload: { kind: "text", text, replyToId } })
-      : postSaleProof ? () => assertPostSaleOutboundAuthority({ tenantId, chatId, actorId: input.actor.id, kind: "text", postSaleProof }) : undefined,
+      : postSaleProof ? () => assertPostSaleOutboundAuthority({ tenantId, chatId, actorId: input.actor.id, kind: "text", postSaleProof })
+      : appointmentNoticeProof ? () => assertAppointmentNoticeAuthority({tenantId, chatId, actorId: input.actor.id, kind: "text", appointmentNoticeProof})
+      : undefined,
     fingerprint: createChatOutboundFingerprint([input.origin === "ai" ? "ai-text-v1" : "text-v1", tenantId, chatId, text, replyToId,
       ...(input.origin === "ai" ? [aiSourceMessageId] : []), ...(handoffAckAuthorization ? [handoffAckAuthorization] : []),
-      ...(mcpApproval ? [mcpApproval] : []), ...(postSaleProof ? [postSaleProof] : [])]),
+      ...(mcpApproval ? [mcpApproval] : []), ...(postSaleProof ? [postSaleProof] : []), ...(appointmentNoticeProof ? [appointmentNoticeProof] : [])]),
     build: (chat) => ({
-      message: { text, type: "text", channel: clean(chat.channel, 40) || "whatsapp", ...(input.origin === "ai" ? { aiGenerated: true } : {}) },
+      message: { text, type: "text", channel: clean(chat.channel, 40) || "whatsapp",
+        ...(appointmentNoticeProof ? {appointmentNoticeId: appointmentNoticeProof.appointmentId} : {}),
+        ...(input.origin === "ai" ? { aiGenerated: true } : {}) },
       job: { kind: "text", text, ...(mcpApproval ? { mcpApproval } : {}), ...(postSaleProof ? { postSaleProof } : {}),
+        ...(appointmentNoticeProof ? { appointmentNoticeProof } : {}),
         ...(input.origin === "ai" ? { origin: "ai", aiSourceMessageId,
         ...(handoffAckAuthorization ? { handoffAckAuthorization } : {}),
         ...(input.aiDeliveryExpiresAt ? { aiDeliveryExpiresAt: input.aiDeliveryExpiresAt } : {}) } : {}) },
@@ -618,6 +630,9 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         if (!samePostSaleDraftProof(normalizePostSaleDraftProof(job.get("postSaleProof")),
           normalizePostSaleDraftProof(claimed.postSaleProof))) throw new PostSaleOutboundAuthorityError();
         await assertPostSaleOutboundAuthority(job.data() || {}, transaction, target);
+        if (!sameAppointmentNoticeProof(normalizeAppointmentNoticeProof(job.get("appointmentNoticeProof")),
+          normalizeAppointmentNoticeProof(claimed.appointmentNoticeProof))) throw new AppointmentNoticeChanged();
+        await assertAppointmentNoticeAuthority(job.data() || {}, transaction);
         transaction.set(doc.ref, { providerAttemptStartedAt: FieldValue.serverTimestamp(), providerAttemptId: leaseToken,
           providerAttemptCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       });
@@ -767,13 +782,15 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         const scheduledInbound = inboundAutomation && claimed.automationScheduledGuardVersion === 1;
         const postSaleProof = normalizePostSaleDraftProof(claimed.postSaleProof);
         if (claimed.postSaleProof !== undefined && !postSaleProof) throw new PostSaleOutboundAuthorityError();
+        const appointmentNoticeProof = normalizeAppointmentNoticeProof(claimed.appointmentNoticeProof);
+        if (claimed.appointmentNoticeProof !== undefined && !appointmentNoticeProof) throw new AppointmentNoticeChanged();
         const expectedFingerprint = stageAutomationFingerprint(claimed) || proposalAutomationFingerprint(claimed) || createChatOutboundFingerprint([claimed.origin === "ai" ? "ai-text-v1" : scheduledInbound ? "automation-scheduled-inbound-text-v1" : inboundAutomation ? "automation-inbound-text-v1" : claimed.origin === "automation" ? "automation-text-v1" : "text-v1", clean(claimed.tenantId, 180), clean(claimed.chatId, 180), text, replyToId,
           ...(inboundAutomation ? [clean(claimed.automationId, 500), clean(claimed.automationSourceMessageId, 500), clean(claimed.automationSourceLeadId, 500), clean(claimed.automationInboundExecutionId, 500), Number(claimed.automationActionIndex), clean(claimed.automationOccurrenceId, 500)] : []),
           ...(scheduledInbound ? [clean(claimed.scheduledAutomationJobId, 500)] : []),
           ...(claimed.origin === "ai" ? [clean(claimed.aiSourceMessageId, 240)] : []),
           ...(claimed.handoffAckAuthorization ? [normalizeHandoffAckAuthorization(claimed.handoffAckAuthorization)] : []),
           ...(claimed.mcpApproval ? [normalizeMcpMessageApproval(claimed.mcpApproval)] : []),
-          ...(postSaleProof ? [postSaleProof] : [])]);
+          ...(postSaleProof ? [postSaleProof] : []), ...(appointmentNoticeProof ? [appointmentNoticeProof] : [])]);
         if (claimed.requestFingerprint && claimed.requestFingerprint !== expectedFingerprint) {
           throw new Error("Falha de integridade: texto pendente alterado apos o aceite.");
         }
@@ -787,7 +804,9 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           aiGenerated: claimed.origin === "ai",
           automationGenerated: claimed.origin === "automation",
           pauseMinutes: 30,
-          ...(postSaleProof ? { whatsappOnly: true, allowTemplateFallback: false } : {}),
+          ...(postSaleProof ? { whatsappOnly: true } : {}),
+          ...(postSaleProof || appointmentNoticeProof ? { allowTemplateFallback: false } : {}),
+          ...(appointmentNoticeProof ? {onSiteDeliveryAttempt: beginDeliveryAttempt} : {}),
           messageId,
           onDeliveryAttempt: beginDeliveryAttempt,
         });
@@ -908,10 +927,11 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
       const campaignComplianceBlocked = error instanceof CampaignRecipientBlockedError && error.reasonCode === "compliance" && !deliveryAttempted;
       const humanBlocked = error instanceof HumanOutboundAuthorityError && !deliveryAttempted;
       const postSaleBlocked = error instanceof PostSaleOutboundAuthorityError && !deliveryAttempted;
+      const appointmentNoticeBlocked = error instanceof AppointmentNoticeChanged && !deliveryAttempted;
       const automationBlocked = (error instanceof AutomationOperationalAuthorityError || error instanceof LegacyAutomationDeliveryError) && !deliveryAttempted;
       const classification = automationBlocked ? { status: "dead_letter" as const, errorCode: "AUTOMATION_AUTHORITY_REVOKED", retryAt: null }
         : humanBlocked ? { status: "dead_letter" as const, errorCode: "HUMAN_AUTHORITY_REVOKED", retryAt: null }
-        : postSaleBlocked ? { status: "dead_letter" as const, errorCode: error.code, retryAt: null }
+        : postSaleBlocked || appointmentNoticeBlocked ? { status: "dead_letter" as const, errorCode: error.code, retryAt: null }
         : consentBlocked ? { status: "dead_letter" as const, errorCode: "CONTACT_OPT_OUT", retryAt: null }
         : campaignComplianceBlocked ? { status: "dead_letter" as const, errorCode: "CAMPAIGN_CONTACT_BLOCKED", retryAt: null }
         : stageBlocked ? { status: "dead_letter" as const, errorCode: "STAGE_AUTHORITY_BLOCKED", retryAt: null }
@@ -1014,6 +1034,7 @@ export async function reprocessTenantChatOutboundJob(input: {
     if ((status === "reconciliation_required" || data.providerAttemptStartedAt) && !input.confirmedNotDelivered) {
       throw new Error("Confirme que a mensagem nao foi entregue antes de reenviar.");
     }
+    await assertAppointmentNoticeAuthority(data, transaction);
     transaction.set(jobRef, {
       status: "ready",
       dueAt: new Date(),
