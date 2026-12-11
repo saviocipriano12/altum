@@ -1,3 +1,27 @@
+const budgetNumber = String.raw`\d+(?:[.,]\d+)*(?:\s*(?:mil|reais?|k))?`;
+const budgetAmount = String.raw`(?:r\$\s*)?(${budgetNumber})\b(?![.,]\d|\s*%|\s*(?:x\b|×)|\s+(?:parcelas?|vezes|meses|dias|pessoas?|unidades?)\b)`;
+const buyerBudgetPatterns = [
+  new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s*(?:agora\s+)?(?:e|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
+  new RegExp(String.raw`\b(?:posso|podemos|consigo|conseguimos)\s+(?:investir|pagar|gastar)\s*(?:ate\s*)?${budgetAmount}`, "g"),
+  new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s+era\s+(?:r\$\s*)?${budgetNumber}\s*[,;.]?\s*(?:mas\s+)?agora\s+(?:e|sao|fica em|ficou em)\s*(?:ate\s*)?${budgetAmount}`, "g"),
+  /\b(?:nao\s+(?:defini|definimos)\s+(?:(?:o|meu|nosso)\s+)?orcamento|nao\s+(?:tenho|temos)\s+(?:(?:um|o)\s+)?orcamento\s+definido|(?:meu|nosso)\s+orcamento\s+(?:esta|ficou)\s+(?:indefinido|a definir))\b/g,
+];
+
+/** An empty value records a buyer's explicit withdrawal of the previous amount. */
+export function extractObservedBuyerBudget(value: string): string | undefined {
+  const normalized = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 4000);
+  if (/\?|\b(?:se eu|se nos|supondo|por exemplo)\b/.test(normalized)) return undefined;
+  let latest: RegExpMatchArray | undefined;
+  for (const pattern of buyerBudgetPatterns) {
+    for (const match of normalized.matchAll(pattern)) {
+      const before = normalized.slice(0, match.index);
+      if (/\b(?:nao|nunca|se)\s*$/.test(before)) continue;
+      if (!latest || match.index! + match[0].length > latest.index! + latest[0].length) latest = match;
+    }
+  }
+  return latest ? latest[1]?.trim() ?? "" : undefined;
+}
+
 /** Conservative extraction for the passive CRM observer; never invent missing facts. */
 export function extractObservedCommercialFacts(value: string) {
   const text = value.replace(/\s+/g, " ").trim().slice(0, 4000);
@@ -8,9 +32,8 @@ export function extractObservedCommercialFacts(value: string) {
     const prefix = match?.index === undefined ? "" : normalized.slice(0, match.index);
     if (match?.[1] && !/\b(?:nao|nunca)\s*$/.test(prefix)) facts[key] = match[1].trim().slice(0, 320);
   };
-  // A telephone, year, quantity or the seller's price is not the buyer's budget.
-  capture("budgetBand", /\b(?:meu|nosso)\s+or[çc]amento\s*(?:[ée]|de|:|fica em)?\s*(?:r\$\s*)?(\d[\d.,]*(?:\s*(?:mil|reais|k))?)/i);
-  if (!facts.budgetBand) capture("budgetBand", /\b(?:posso|podemos|consigo|conseguimos)\s+(?:investir|pagar|gastar)\s*(?:at[ée]\s*)?(?:r\$\s*)?(\d[\d.,]*(?:\s*(?:mil|reais|k))?)/i);
+  const budget = extractObservedBuyerBudget(text);
+  if (budget !== undefined) facts.budgetBand = budget;
   const cityPrefix = normalized.match(/\b(?:moro em|minha cidade e|nossa empresa fica em|empresa em|estamos localizados em)\s+/);
   if (cityPrefix?.index !== undefined && !/\b(?:nao|nunca)\s*$/.test(normalized.slice(0, cityPrefix.index))) {
     const city = text.slice(cityPrefix.index + cityPrefix[0].length).match(/^([A-Za-zÀ-ÿ]+(?:\s+(?:de|do|da|dos|das)\s+[A-Za-zÀ-ÿ]+|\s+[A-ZÀ-Ý][a-zà-ÿ]+){0,4})/);

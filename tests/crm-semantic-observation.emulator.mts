@@ -110,6 +110,21 @@ test("analysis arriving after a seller correction preserves that correction", as
   assert.equal((await f.lead.get()).data()?.customFields.orcamento, "Conferir com o sócio");
 });
 
+test("explicit buyer corrections and withdrawals take precedence over a stale literal model extraction", async () => {
+  const f = await fixture(), before = calls;
+  await f.message.update({ text: "Meu orçamento era três mil reais. Corrigindo, posso investir até 2 mil." });
+  assert.equal((await observe(f.input)).observed, true);
+  assert.equal((await f.lead.get()).data()?.customFields.orcamento, "2 mil");
+  const withdrawal = f.message.parent.doc(f.message.id + "_withdrawal");
+  await withdrawal.set({ tenantId, leadId: f.lead.id, chatId: f.chat.id, sender: "client", type: "text",
+    text: "Ainda não defini meu orçamento.", createdAt: new Date() });
+  assert.equal((await observe({ ...f.input, messageId: withdrawal.id })).observed, true);
+  const updated = (await f.lead.get()).data()!;
+  assert.equal(updated.customFields.orcamento, "");
+  assert.equal(updated.aiFieldEvidence["custom.orcamento"].messageId, withdrawal.id);
+  assert.equal(calls, before + 2);
+});
+
 test("durable jobs refuse replaced messages, chats and buyers before calling the model", async () => {
   for (const field of ["message", "chat", "lead"] as const) {
     const f = await fixture(), queued = await enqueueObservation(f.input), before = calls;

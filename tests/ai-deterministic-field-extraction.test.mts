@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deriveDeterministicConversationFields } from "../lib/server/ai/deterministic-field-extraction.ts";
+import { extractBusinessFields, mergeExtractedFieldsForCrm } from "../lib/server/ai/agent.ts";
+
+test("agent heuristic rejects unrelated numbers and a buyer correction beats stale model budget", () => {
+  const config = { playbookOffers: [], mandatoryQuestions: ["orçamento"] } as Parameters<typeof extractBusinessFields>[1];
+  for (const text of ["Meu telefone é 31999998888", "Tenho 250 funcionários", "Vocês cobram R$ 4.200?", "Posso pagar 4x", "Posso pagar 50% na entrada"]) {
+    assert.equal(extractBusinessFields(text, config)?.budgetBand, undefined, text);
+  }
+  const corrected = extractBusinessFields("Meu orçamento era 8 mil, agora é 5 mil.", config);
+  assert.equal(mergeExtractedFieldsForCrm(corrected, { budget: "8 mil" })?.budgetBand, "5 mil");
+  const withdrawn = extractBusinessFields("Ainda não defini meu orçamento.", config);
+  assert.equal(withdrawn?.budgetBand, "");
+  assert.equal(mergeExtractedFieldsForCrm(withdrawn, { budget: "8 mil", serviceInterest: "CRM" })?.budgetBand, undefined);
+});
 
 test("extrai negocio, objetivo e canais sem depender do modelo", () => {
   assert.deepEqual(

@@ -99,14 +99,15 @@ export function evaluateLeadQualification(input: {
   const source = cleanText(input.lead.origem || input.lead.channel, 120);
   const businessType = currentCommercialField(input.lead, "businessType").value;
   const primaryGoal = currentCommercialField(input.lead, "primaryGoal").value;
-  const budgetBand = currentCommercialField(input.lead, "budgetBand").value;
+  const budget = currentCommercialField(input.lead, "budgetBand");
+  const budgetBand = budget.value;
   const urgency = currentCommercialField(input.lead, "urgency").value;
   const decisionMaker = currentCommercialField(input.lead, "decisionMaker").value;
   const recommendedOffer = currentCommercialField(input.lead, "serviceInterest", [input.lead.aiRecommendedOffer, aiMemory.recommendedOffer]).value;
   const potentialValue =
     cleanNumber(input.lead.potentialValue) ??
     cleanNumber(input.lead.valorPotencial) ??
-    cleanNumber(customFields.budget) ??
+    (budget.authoritative ? null : cleanNumber(customFields.budget)) ??
     null;
   const relatedChats = input.relatedChats || [];
 

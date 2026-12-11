@@ -226,3 +226,35 @@ test("pré-venda grava qualificação por mensagem e mantém orçamento diante d
   }
   assert.notEqual(buyer.pipelineStage, "ganho");
 });
+
+test("a correção e a retirada do orçamento permanecem no CRM mesmo com um job antigo atrasado", async () => {
+  const buyerLead = `lead_budget_correction_${suffix}`;
+  const buyerChat = `chat_budget_correction_${suffix}`;
+  const buyerRef = adminDb.collection("leads").doc(buyerLead);
+  await Promise.all([
+    buyerRef.set({ tenantId, nome: "Comprador fictício", pipelineStage: "captado", customFields: { budget: "8000" } }),
+    adminDb.collection("chats").doc(buyerChat).set({ tenantId, leadId: buyerLead, channel: "whatsapp" }),
+  ]);
+  const startedAt = Date.now() - 60_000;
+  async function queue(key: string, text: string, offset: number) {
+    const messageId = `message_budget_${key}_${suffix}`;
+    await seedMessage(messageId, "client", text, { chatId: buyerChat, leadId: buyerLead, createdAt: new Date(startedAt + offset) });
+    const { jobId } = await enqueueConversationCommercialObservation({ tenantId, chatId: buyerChat, messageId, source: "inbound_message" });
+    return { messageId, jobId };
+  }
+  const delayed = await queue("old", "Meu orçamento é 8 mil.", 0);
+  const corrected = await queue("corrected", "Meu orçamento era 8 mil, agora é 5 mil.", 1_000);
+  assert.equal((await processConversationCommercialObservationJobs({ jobId: corrected.jobId })).results[0]?.status, "completed");
+  assert.equal((await buyerRef.get()).data()?.customFields.orcamento, "5 mil");
+
+  const withdrawn = await queue("withdrawn", "Corrigindo, ainda não defini meu orçamento.", 1_000);
+  assert.equal((await processConversationCommercialObservationJobs({ jobId: withdrawn.jobId })).results[0]?.status, "completed");
+  assert.equal((await processConversationCommercialObservationJobs({ jobId: delayed.jobId })).results[0]?.status, "completed");
+  const final = (await buyerRef.get()).data()!;
+  assert.equal(final.customFields.orcamento, "");
+  assert.equal(final.customFields.budget, "8000");
+  assert.equal(final.aiFieldEvidence["custom.orcamento"].messageId, withdrawn.messageId);
+  assert.equal(final.aiFieldEvidence["custom.orcamento"].source, "customer_message");
+  assert.ok(final.qualification.missingFields.includes("orcamento"));
+  assert.notEqual(final.pipelineStage, "ganho");
+});

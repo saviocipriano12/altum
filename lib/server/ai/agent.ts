@@ -1,5 +1,6 @@
 import { FieldValue } from "firebase-admin/firestore";
-import { qualificationEvidenceAllowsUpdate } from "@/lib/crm-qualification-policy";
+import { qualificationEvidenceAllowsMemoryUpdate } from "@/lib/crm-qualification-policy";
+import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { commercialFieldDefinitions, currentCommercialField, type CommercialField } from "@/lib/crm-current-facts";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
@@ -3007,14 +3008,14 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
       sanitizeText(input.extractedFields?.proposalOutline || input.extractedFields?.propostaResumo, 520) ||
       null,
   };
-  // This writer does not carry a verified message occurrence. A human review
-  // (including a released field awaiting a new message) governs its projections.
+  // This writer has no verified message occurrence. Reviewed and observed facts
+  // govern its projections until a new source-backed observation replaces them.
   const fieldEvidence = leadData.aiFieldEvidence && typeof leadData.aiFieldEvidence === "object"
     ? leadData.aiFieldEvidence as Record<string, unknown> : {};
   let protectedFactConflict = false;
   for (const key of Object.keys(commercialFieldDefinitions) as CommercialField[]) {
     const proof = fieldEvidence[`custom.${commercialFieldDefinitions[key].custom}`];
-    if (key in aiMemory && !qualificationEvidenceAllowsUpdate(proof)) {
+    if (key in aiMemory && !qualificationEvidenceAllowsMemoryUpdate(proof)) {
       const current = currentCommercialField(leadData, key).value || null;
       const memory = aiMemory as Record<string, string | null>;
       if (memory[key] && memory[key] !== current) protectedFactConflict = true;
@@ -3089,7 +3090,7 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
           : "";
     if (!normalizedKey || !normalizedValue) return;
 
-    if (!qualificationEvidenceAllowsUpdate(existingAiFieldEvidence[normalizedKey])) return;
+    if (!qualificationEvidenceAllowsMemoryUpdate(existingAiFieldEvidence[normalizedKey])) return;
 
     existingAiFieldEvidence[normalizedKey] = {
       value: normalizedValue,
@@ -3110,7 +3111,7 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
     const priorEvidence = existingAiFieldEvidence[`custom.${normalizedKey}`] as { source?: string } | undefined;
     // This memory-based writer has no verified message occurrence. Released
     // fields remain with the evidence-aware conversation observer.
-    if (!qualificationEvidenceAllowsUpdate(priorEvidence)) return;
+    if (!qualificationEvidenceAllowsMemoryUpdate(priorEvidence)) return;
     if (existingCustomFields[normalizedKey] !== normalizedValue) {
       existingCustomFields[normalizedKey] = normalizedValue;
       customFieldsChanged = true;
@@ -4272,6 +4273,8 @@ function normalizeFieldKey(value: string) {
     .slice(0, 40);
 }
 
+const BUYER_BUDGET_FIELD_KEYS = new Set(["budgetband", "budget", "budget_band", "orcamento", "investimento"]);
+
 export function normalizeExtractedFieldsForCrm(extracted?: Record<string, string> | null) {
   if (!extracted) return null;
 
@@ -4288,11 +4291,6 @@ export function normalizeExtractedFieldsForCrm(extracted?: Record<string, string
     goal: "primaryGoal",
     objective: "primaryGoal",
     objetivo: "primaryGoal",
-    budgetband: "budgetBand",
-    budget: "budgetBand",
-    budget_band: "budgetBand",
-    orcamento: "budgetBand",
-    investimento: "budgetBand",
     urgency: "urgency",
     urgencia: "urgency",
     decisionmaker: "decisionMaker",
@@ -4369,7 +4367,8 @@ export function normalizeExtractedFieldsForCrm(extracted?: Record<string, string
   };
 
   const normalized = Object.entries(extracted).reduce<Record<string, string>>((acc, [key, value]) => {
-    const normalizedKey = aliasMap[normalizeFieldKey(key)] || normalizeFieldKey(key);
+    const fieldKey = normalizeFieldKey(key);
+    const normalizedKey = BUYER_BUDGET_FIELD_KEYS.has(fieldKey) ? "budgetBand" : aliasMap[fieldKey] || fieldKey;
     const longField = ["diagnosis", "personalizedPlan", "sellerNextMove", "materialToSend", "proposalOutline"].includes(normalizedKey);
     const cleanValue = sanitizeText(value, longField ? 520 : 180);
     if (!normalizedKey || !cleanValue) return acc;
@@ -4387,6 +4386,10 @@ export function mergeExtractedFieldsForCrm(
   const deterministic = normalizeExtractedFieldsForCrm(heuristic) || {};
   const inferred = normalizeExtractedFieldsForCrm(model) || {};
   const merged = { ...deterministic, ...inferred };
+  if (heuristic && Object.hasOwn(heuristic, "budgetBand")) {
+    if (deterministic.budgetBand) merged.budgetBand = deterministic.budgetBand;
+    else delete merged.budgetBand;
+  }
   return Object.keys(merged).length ? merged : null;
 }
 
@@ -4837,13 +4840,8 @@ export function extractBusinessFields(inboundText: string, tenantAi: TenantAiCon
     }
   }
 
-
-  if (/\b\d{3,}\s?(k|mil)?\b/i.test(normalizedText) || textHasAny(normalizedText, ["orcamento", "budget", "valor", "preco"])) {
-    const budgetMatch = normalizedText.match(/(\d[\d\.\,]*\s?(?:k|mil)?)/i);
-    if (budgetMatch?.[1]) {
-      extracted.budgetBand = budgetMatch[1].trim();
-    }
-  }
+  const budget = extractObservedBuyerBudget(inboundText);
+  if (budget !== undefined) extracted.budgetBand = budget;
 
   if (textHasAny(normalizedText, ["urgente", "urgencia", "hoje", "imediato", "essa semana"])) {
     extracted.urgency = "alta";
@@ -4896,7 +4894,7 @@ export function extractBusinessFields(inboundText: string, tenantAi: TenantAiCon
 
   for (const field of tenantAi.mandatoryQuestions) {
     const key = normalizeFieldKey(field);
-    if (!key || extracted[key]) continue;
+    if (!key || BUYER_BUDGET_FIELD_KEYS.has(key) || extracted[key]) continue;
     if (textHasAny(lowerText, normalizeWords(field))) {
       extracted[key] = "mencionado_na_conversa";
     }
@@ -5365,7 +5363,18 @@ export async function handleIncomingMessage(
     learningHints,
   };
 
-  const effectiveLeadMemory = turnPolicy.resetCommercialTopic ? null : leadMemory;
+  const heuristicExtractedFields = extractBusinessFields(inboundText, aiConfig) || null;
+  let effectiveLeadMemory = turnPolicy.resetCommercialTopic ? null : leadMemory;
+  const buyerBudget = heuristicExtractedFields?.budgetBand;
+  if (effectiveLeadMemory && buyerBudget !== undefined) {
+    const fields = { ...effectiveLeadMemory.fields };
+    for (const key of Object.keys(fields)) if (BUYER_BUDGET_FIELD_KEYS.has(normalizeFieldKey(key))) delete fields[key];
+    const relationshipState = effectiveLeadMemory.relationshipState
+      ? { ...effectiveLeadMemory.relationshipState, facts: { ...effectiveLeadMemory.relationshipState.facts } }
+      : null;
+    if (relationshipState) delete relationshipState.facts.budgetBand;
+    effectiveLeadMemory = { ...effectiveLeadMemory, budgetBand: buyerBudget || null, fields, relationshipState };
+  }
   const relationshipTrace = effectiveLeadMemory?.relationshipState
     ? {
         revision: effectiveLeadMemory.relationshipState.revision,
@@ -5394,7 +5403,7 @@ export async function handleIncomingMessage(
     inboundText,
     runtimeState,
     leadMemory: effectiveLeadMemory,
-    extractedFields: extractBusinessFields(inboundText, aiConfig) || null,
+    extractedFields: heuristicExtractedFields,
   });
   const effectiveAssistantRole = specialistDecision.selectedSpecialist || aiConfig.assistantRole;
   const specialistRoutingTrace = {
@@ -5602,7 +5611,6 @@ export async function handleIncomingMessage(
         responseText: null,
       }
     : conversationalChoice);
-  const heuristicExtractedFields = extractBusinessFields(inboundText, aiConfig) || null;
   const extractedFields = mergeExtractedFieldsForCrm(heuristicExtractedFields, liveCatalogTurn ? undefined : llmResult?.extractedFields) || null;
   const plannerDecision = deriveOperationalPlan({
     inboundText,
@@ -6214,7 +6222,7 @@ await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: 
       const primaryGoal =
         sanitizeText(extractedFields?.primaryGoal || leadMemory?.primaryGoal, 160) || "nao mapeado";
       const budgetBand =
-        sanitizeText(extractedFields?.budgetBand || leadMemory?.budgetBand, 120) || "nao informado";
+        sanitizeText(extractedFields?.budgetBand || effectiveLeadMemory?.budgetBand, 120) || "nao informado";
       const temperature = sanitizeText(plannerDecision.commercialTemperature, 40) || "em avaliacao";
       const nextActionLabel = sanitizeText(nextAction, 160) || "nao definido";
 

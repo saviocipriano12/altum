@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { qualificationEvidenceAllowsUpdate as allows } from "../lib/crm-qualification-policy.ts";
+import { qualificationEvidenceAllowsUpdate as allows, qualificationEvidenceAllowsMemoryUpdate as allowsMemory } from "../lib/crm-qualification-policy.ts";
 
 test("manual facts require explicit release and an actual later message occurrence", () => {
   assert.equal(allows({ source: "manual" }, "000000000101:000000001"), false);
@@ -19,4 +19,12 @@ test("release boundary survives AI replacement and fails closed on malformed pro
   assert.equal(allows(proof, "000000000102:000000001"), true);
   assert.equal(allows({ source: "manual", automaticUpdates: true, automaticAfter: {} }, "000000000102:000000001"), false);
   assert.equal(allows({ source: "customer_message" }), true);
+});
+
+test("agent memory cannot replace a buyer fact backed by a message", () => {
+  const proof = { source: "customer_message", messageId: "buyer-message", value: "" };
+  assert.equal(allowsMemory(proof), false);
+  assert.equal(allowsMemory({ source: "manual" }), false);
+  assert.equal(allowsMemory({ source: "agent_extracted" }), true);
+  assert.equal(allows(proof, "000000000102:000000001"), true);
 });

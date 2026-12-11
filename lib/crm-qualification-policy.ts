@@ -13,3 +13,10 @@ export function qualificationEvidenceAllowsUpdate(value: unknown, sourceOrder?: 
   const [sourceSeconds, sourceNanos] = sourceOrder.split(":").map(Number);
   return sourceSeconds > Number(seconds) || sourceSeconds === Number(seconds) && sourceNanos > Number(nanos);
 }
+
+/** Agent projections do not have independent proof of a buyer message. */
+export function qualificationEvidenceAllowsMemoryUpdate(value: unknown) {
+  const evidence = record(value);
+  return !(evidence.source === "customer_message" && typeof evidence.messageId === "string" && evidence.messageId.trim()) &&
+    qualificationEvidenceAllowsUpdate(value);
+}

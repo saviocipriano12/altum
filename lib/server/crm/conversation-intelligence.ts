@@ -21,6 +21,7 @@ type ChatMessage = {
   sender: "client" | "agent" | "system";
   text: string;
   createdAt: unknown;
+  storedAt?: FirebaseFirestore.Timestamp;
   kind: string;
   enrichmentToken: string;
 };
@@ -55,10 +56,13 @@ function normalizeMessages(rows: FirebaseFirestore.DocumentSnapshot[]) {
         kind: content.kind,
         enrichmentToken: content.enrichmentToken,
         createdAt: data.createdAt || data.receivedAt || null,
+        storedAt: doc.createTime,
       };
     })
     .filter((message) => message.text && message.sender !== "system")
-    .sort((a, b) => timestamp(a.createdAt) - timestamp(b.createdAt))
+    .sort((a, b) => timestamp(a.createdAt) - timestamp(b.createdAt) ||
+      (a.storedAt?.seconds || 0) - (b.storedAt?.seconds || 0) ||
+      (a.storedAt?.nanoseconds || 0) - (b.storedAt?.nanoseconds || 0))
     .slice(-80);
 }
 
@@ -159,14 +163,19 @@ function buildFieldPatch(input: {
   let changed = false;
   for (const [crmField, extractedField] of mappings) {
     const value = clean(fields[extractedField], 320);
-    if (!value) continue;
+    if (!value && !(extractedField === "budgetBand" && fields.budgetBand === "")) continue;
     const previous = clean(existingCustom[crmField], 320);
     const priorEvidence = existingEvidence[`custom.${crmField}`] as Record<string, unknown> | undefined;
     const evidence = input.evidence[extractedField];
     // Keep legacy/manual values without provenance; older jobs cannot overwrite newer facts.
     const sameEvidence = previous === value && priorEvidence?.messageId === evidence?.messageId &&
       priorEvidence?.sourceOrder === evidence?.sourceOrder && priorEvidence?.sourceRevision === evidence?.sourceRevision;
-    if (!evidence || !qualificationEvidenceAllowsUpdate(priorEvidence, evidence.sourceOrder) || (previous && !priorEvidence) || Number(priorEvidence?.occurredAtMs || 0) > evidence.occurredAtMs || sameEvidence) continue;
+    const previousAt = Number(priorEvidence?.occurredAtMs || 0);
+    const olderEvidence = evidence && (previousAt > evidence.occurredAtMs ||
+      (previousAt === evidence.occurredAtMs && typeof priorEvidence?.sourceOrder === "string" &&
+        typeof evidence.sourceOrder === "string" && priorEvidence.sourceOrder > evidence.sourceOrder));
+    if (!evidence || !qualificationEvidenceAllowsUpdate(priorEvidence, evidence.sourceOrder) ||
+        (previous && !priorEvidence) || olderEvidence || sameEvidence) continue;
     existingCustom[crmField] = value;
     existingEvidence[`custom.${crmField}`] = {
       ...(priorEvidence?.automaticAfter ? { automaticAfter: priorEvidence.automaticAfter } : {}),
@@ -288,9 +297,13 @@ export async function observeConversationCommercialState(input: {
       (sourceContent.kind === "audio_transcription" || !!sourceContent.mediaContext && !String(sourceMessage.aiMultimodalSummary || "").startsWith("[")),
     semanticStatus: semantic.status }) };
   if (semantic.status === "context_changed") return { observed: false, reason: "conversation_commercial_context_changed", leadId };
+  const positions = new Map(conversation.map((item, index) => [item.id, index]));
   for (const fact of semantic.facts) {
     const item = conversation.find(item => item.id === fact.messageId);
-    if (!item || Number(evidence[fact.field]?.occurredAtMs || 0) > timestamp(item.createdAt)) continue;
+    const previousIndex = positions.get(evidence[fact.field]?.messageId);
+    const incomingIndex = positions.get(fact.messageId);
+    if (!item || incomingIndex === undefined || (previousIndex !== undefined &&
+        (previousIndex > incomingIndex || (previousIndex === incomingIndex && fact.field === "budgetBand")))) continue;
     extracted[fact.field] = fact.value;
     evidence[fact.field] = { messageId: fact.messageId, excerpt: fact.excerpt, occurredAtMs: timestamp(item.createdAt), kind: fact.kind, enrichmentToken: item.enrichmentToken };
   }

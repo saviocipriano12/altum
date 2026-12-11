@@ -9,6 +9,11 @@ test("buyer budget is explicit, never a telephone, year or quoted seller price",
   for (const text of ["Meu telefone é 11999998888", "Estamos no ano 2026", "Tenho 250 funcionários", "O vendedor cobrou R$ 5000", "Qual o orçamento de 5000?", "Se eu posso investir 5000", "Não posso investir 5000"]) assert.equal(facts(text).budgetBand, undefined, text);
   assert.equal(facts("Meu orçamento é R$ 5.000 reais").budgetBand, "5.000 reais");
   assert.equal(facts("Posso investir até 8 mil").budgetBand, "8 mil");
+  assert.equal(facts("Posso pagar 4 parcelas").budgetBand, undefined);
+  assert.equal(facts("O meu orçamento era 8 mil, agora é 5 mil.").budgetBand, "5 mil");
+  assert.equal(facts("Meu orçamento é 8 mil. Corrigindo, posso investir até R$ 5.000,50.").budgetBand, "5.000,50");
+  assert.equal(facts("Meu orçamento é 8 mil. Corrigindo, ainda não defini meu orçamento.").budgetBand, "");
+  assert.equal(facts("Não posso investir 5 mil. Posso gastar até 3 mil.").budgetBand, "3 mil");
 });
 
 test("CRM keeps specific facts without mentioned-in-conversation placeholders", () => {
