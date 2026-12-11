@@ -6,9 +6,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertLeadCommercialAccess } from "@/lib/server/commercial-access";
-import { trackAppointmentOutcome } from "@/lib/server/ai/learning-outcomes";
 import { recordAiLearningSignal, refreshTenantLearningRecommendations } from "@/lib/server/ai/learning-signals";
-import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
 import {
   evaluateCommercialAgentSla,
   normalizeCommercialAgentActionType,
@@ -65,7 +63,6 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
     else assertTenantCapability(membership, "edit_leads");
 
     const referenceId = clean(action.referenceId, 180);
-    let appointmentReviewHandled = false;
     if (clean(action.type, 60) === "review_appointment" && referenceId) {
       const appointmentRef = adminDb.collection("appointments").doc(referenceId);
       const appointmentSnap = await appointmentRef.get();
@@ -78,10 +75,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
           ...(body.startAt !== undefined ? {startAt: appointmentDateIso(body.startAt)} : {}),
           ...(body.endAt !== undefined ? {endAt: appointmentDateIso(body.endAt)} : {})},
         detail: decision === "approved" ? "Agendamento revisado e aprovado" : "Sugestão de agenda recusada",
-        review: {snapshot: actionSnap, decision: decision as "approved" | "rejected", note: clean(body.note, 600)}});
-      appointmentReviewHandled = true;
-      await trackAppointmentOutcome({tenantId, leadId, appointmentId: referenceId, status: decision === "approved" ? "scheduled" : "canceled"});
-      if (decision === "approved") await dispatchLeadConversionEvents({tenantId, leadId, appointmentId: referenceId, reason: "meeting_scheduled"}).catch(error => console.error("Falha ao registrar conversão da agenda:", error));
+        review: {snapshot: actionSnap, decision: decision as "approved" | "rejected", note: clean(body.note, 600)}, queueEffects: true});
+      return NextResponse.json({ ok: true, tenantId, actionId, status: decision });
     }
 
     if (
@@ -104,7 +99,6 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
     }
 
     await Promise.all([
-      ...(!appointmentReviewHandled ? [
       actionRef.set({
         status: decision,
         reviewNote: clean(body.note, 600) || null,
@@ -122,7 +116,6 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
         actorName: user.name,
         createdAt: FieldValue.serverTimestamp(),
       }),
-      ] : []),
       recordAiLearningSignal({
         tenantId,
         dedupeKey: `commercial-action-review:${actionId}:${decision}`,

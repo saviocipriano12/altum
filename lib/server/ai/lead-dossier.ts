@@ -29,6 +29,7 @@ type DossierTrigger =
 type UpsertLeadCommercialDossierInput = {
   omitUnreviewedAnalysis?: boolean;
   assistedMeetingFence?: FirebaseFirestore.DocumentSnapshot;
+  appointmentEffect?: { id: string; appointment: FirebaseFirestore.DocumentSnapshot; leadGeneration: Timestamp; occurredAt: Timestamp };
   conversationFence?: ConversationCommercialFence;
   tenantId: string;
   leadId: string;
@@ -353,7 +354,10 @@ export async function upsertLeadCommercialDossier(input: UpsertLeadCommercialDos
   void omittedUpdatedAt;
   const fingerprint = createHash("sha256").update(JSON.stringify(content)).digest("hex");
   const documentRef = leadRef.collection("documents").doc("commercial_dossier");
-  const eventRef = leadRef.collection("events").doc(`commercial_dossier_${fingerprint}`);
+  const effect = input.appointmentEffect;
+  if (effect && (!/^crm_appointment_[a-f0-9]{64}$/.test(effect.id) || effect.appointment.ref.parent.id !== "appointments" ||
+      effect.appointment.id !== input.appointmentId || !leadSnap.createTime?.isEqual(effect.leadGeneration))) return null;
+  const eventRef = leadRef.collection("events").doc(`commercial_dossier_${effect?.id ?? fingerprint}`);
   return adminDb.runTransaction(async tx => {
     if (fence && !await matchesConversationCommercialFence(tx, fence)) throw new AgentCommercialContextChanged();
     const current = await tx.get(leadRef), document = await tx.get(documentRef), event = await tx.get(eventRef);
@@ -382,6 +386,11 @@ export async function upsertLeadCommercialDossier(input: UpsertLeadCommercialDos
       if (fence) throw new AgentCommercialContextChanged();
       return null;
     }
+    if (effect) {
+      const appointment = await tx.get(effect.appointment.ref);
+      if (appointment.get("tenantId") !== tenantId || appointment.get("leadId") !== leadId ||
+          !appointment.createTime?.isEqual(effect.appointment.createTime!) || !appointment.updateTime?.isEqual(effect.appointment.updateTime!)) return null;
+    }
     if (document.exists && document.data()?.tenantId && document.data()?.tenantId !== tenantId) throw new Error("CRM_DOSSIER_DOCUMENT_IDENTITY_CONFLICT");
     if (document.exists) {
       const savedGeneration = document.data()?.sourceLeadGeneration;
@@ -390,18 +399,28 @@ export async function upsertLeadCommercialDossier(input: UpsertLeadCommercialDos
       if (savedGeneration !== undefined && (!(savedGeneration instanceof Timestamp) || !savedGeneration.isEqual(parentCreated)) || savedGeneration === undefined && legacyPredatesParent) throw new Error("CRM_DOSSIER_DOCUMENT_GENERATION_CONFLICT");
     }
     if (event.exists) {
-      if (event.data()?.tenantId !== tenantId || event.data()?.dossierFingerprint !== fingerprint) throw new Error("CRM_DOSSIER_EVENT_IDENTITY_CONFLICT");
+      const saved = event.data();
+      if (saved?.tenantId !== tenantId || (effect ? saved.appointmentEffectId !== effect.id : saved.dossierFingerprint !== fingerprint)) {
+        throw new Error("CRM_DOSSIER_EVENT_IDENTITY_CONFLICT");
+      }
+      if (effect) return current.data()?.commercialDossier ?? { alreadyApplied: true };
       return current.data()?.commercialDossier || null;
+    }
+    const lastDossierSource = document.get("appointmentEffectOccurredAt") ?? document.get("updatedAt");
+    if (effect && lastDossierSource instanceof Timestamp && lastDossierSource.toMillis() > effect.occurredAt.toMillis()) {
+      return { superseded: true };
     }
     if (!current.updateTime?.isEqual(leadSnap.updateTime!)) {
       if (fence) throw new AgentCommercialContextChanged();
       return null;
     }
-    const saved = {...dossier, version: Math.max(0, Number(current.data()?.commercialDossier?.version) || 0) + 1, fingerprint};
+    const saved = {...dossier, version: Math.max(0, Number(current.data()?.commercialDossier?.version) || 0) + 1, fingerprint,
+      ...(effect ? {appointmentEffectOccurredAt: effect.occurredAt} : {})};
     tx.update(leadRef, {commercialDossier: saved, commercialDossierUpdatedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()});
     tx.set(documentRef, saved);
     tx.create(eventRef, {
       tenantId, dossierFingerprint: fingerprint, evidenceMessageId: fence?.messageId || null,
+      ...(effect ? {appointmentEffectId: effect.id} : {}),
       type: "commercial_dossier_updated",
       title: "Brief comercial atualizado",
       detail: `${triggerLabel(input.trigger)} gerou um dossie comercial para o vendedor.`,

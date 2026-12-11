@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
+import type { DocumentSnapshot, Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { recordAiLearningSignal, refreshTenantLearningRecommendations } from "@/lib/server/ai/learning-signals";
 import type { AiLearningDirection, AiLearningSignalType, AiLearningTargetKind } from "@/lib/server/ai/learning-policy";
@@ -35,11 +36,14 @@ function toMillis(value: unknown) {
   return 0;
 }
 
-async function findRecentLearningEvents(tenantId: string, leadId: string) {
-  const since = Date.now() - 30 * 24 * 60 * 60 * 1000;
+async function findRecentLearningEvents(tenantId: string, leadId: string, asOf?: number) {
+  const since = (asOf ?? Date.now()) - 30 * 24 * 60 * 60 * 1000;
   const snap = await adminDb.collection("ai_learning_events").where("tenantId", "==", tenantId).where("leadId", "==", leadId).limit(50).get();
   return snap.docs
-    .filter((doc) => toMillis(doc.data().createdAt) >= since)
+    .filter((doc) => {
+      const created = toMillis(doc.data().createdAt);
+      return created >= since && (asOf === undefined || created <= asOf);
+    })
     .sort((a, b) => toMillis(b.data().createdAt) - toMillis(a.data().createdAt))
     .slice(0, 5);
 }
@@ -61,7 +65,10 @@ function outcomeSemantics(type: string, value: string): { signalType: AiLearning
   return { signalType: "pipeline_outcome", direction: "neutral", closingMotion: null };
 }
 
-async function createOutcomeEvent(input: { tenantId: string; leadId: string; type: string; value: string; referenceId?: string | null; metadata?: Record<string, unknown> }) {
+type AppointmentOutcomeFence = { appointment: DocumentSnapshot; leadGeneration: Timestamp; occurredAt: Timestamp };
+
+async function createOutcomeEvent(input: { tenantId: string; leadId: string; type: string; value: string;
+  referenceId?: string | null; metadata?: Record<string, unknown>; appointmentFence?: AppointmentOutcomeFence }) {
   const tenantId = cleanText(input.tenantId, 140);
   const leadId = cleanText(input.leadId, 160);
   const type = metricKey(cleanText(input.type, 60));
@@ -69,10 +76,12 @@ async function createOutcomeEvent(input: { tenantId: string; leadId: string; typ
   const referenceId = cleanText(input.referenceId, 180);
   if (!tenantId || !leadId || !type || !value) return;
 
-  const recentEvents = await findRecentLearningEvents(tenantId, leadId);
+  const fence = input.appointmentFence;
+  const recentEvents = await findRecentLearningEvents(tenantId, leadId, fence?.occurredAt.toMillis());
   const outcomeId = hash(tenantId, leadId, type, value, referenceId, JSON.stringify(input.metadata || {}));
   const outcomeRef = adminDb.collection("ai_learning_outcomes").doc(outcomeId);
-  const dailyRef = adminDb.collection("ai_tenant_learning_daily").doc(`${tenantId}_${dayKey()}`);
+  const day = dayKey(fence?.occurredAt.toDate());
+  const dailyRef = adminDb.collection("ai_tenant_learning_daily").doc(`${tenantId}_${day}`);
   const semantics = outcomeSemantics(type, value);
   type SignalTarget = { suffix: string; targetKind: AiLearningTargetKind; targetId: string };
   const targets: SignalTarget[] = [];
@@ -89,6 +98,12 @@ async function createOutcomeEvent(input: { tenantId: string; leadId: string; typ
   // The existing outcome is the recovery record: freeze its original evidence,
   // never infer a missing legacy plan from newer AI observations.
   const plan = await adminDb.runTransaction(async (transaction) => {
+    if (fence) {
+      const [lead, appointment] = await transaction.getAll(adminDb.collection("leads").doc(leadId), fence.appointment.ref);
+      if (appointment.ref.parent.id !== "appointments" || appointment.id !== referenceId || appointment.get("tenantId") !== tenantId ||
+          appointment.get("leadId") !== leadId || !appointment.createTime?.isEqual(fence.appointment.createTime!) ||
+          lead.get("tenantId") !== tenantId || lead.get("deletedAt") || !lead.createTime?.isEqual(fence.leadGeneration)) return null;
+    }
     const existing = await transaction.get(outcomeRef);
     if (existing.exists) {
       const row = existing.data()!;
@@ -96,14 +111,29 @@ async function createOutcomeEvent(input: { tenantId: string; leadId: string; typ
       if (!Array.isArray(row.signalTargets) || row.signalTargets.length > 16 || row.signalTargets.some((target: SignalTarget) => !target || typeof target.suffix !== "string" || typeof target.targetId !== "string" || !["closing_motion", "offer", "next_action", "objection"].includes(target.targetKind))) throw new Error("AI_OUTCOME_SIGNAL_PLAN_INVALID");
       return row.signalTargets as SignalTarget[];
     }
+    // A delayed job may record its outcome after a newer activity. Keep the
+    // historical outcome without replacing a newer signal on the conversation.
+    const eventsToUpdate = fence && recentEvents.length
+      ? (await transaction.getAll(...recentEvents.map(row => row.ref))).filter((row, index) => {
+        const latest = row.get("latestOutcomeOccurredAt") ?? row.get("latestOutcomeAt");
+        return row.get("tenantId") === tenantId && row.get("leadId") === leadId &&
+          row.createTime?.isEqual(recentEvents[index].createTime) &&
+          (latest == null || (latest.toMillis?.() ?? toMillis(latest)) <= fence.occurredAt.toMillis());
+      })
+      : recentEvents;
     transaction.create(outcomeRef, { tenantId, leadId, type, value, referenceId: referenceId || null, metadata: input.metadata || {}, attributedAiEventIds: recentEvents.map((event) => event.id),
-      signalPlanVersion: 1, signalTargets: targets, signalStatus: targets.length ? "pending" : "done", createdAt: FieldValue.serverTimestamp() });
-    transaction.set(dailyRef, { tenantId, day: dayKey(), updatedAt: FieldValue.serverTimestamp(), [`outcomes.${type}.${value}`]: FieldValue.increment(1) }, { merge: true });
-    for (const eventDoc of recentEvents) transaction.set(eventDoc.ref, { latestOutcomeType: type, latestOutcomeValue: value, latestOutcomeAt: FieldValue.serverTimestamp() }, { merge: true });
+      signalPlanVersion: 1, signalTargets: targets, signalStatus: targets.length ? "pending" : "done", createdAt: FieldValue.serverTimestamp(),
+      ...(fence ? {occurredAt: fence.occurredAt} : {}) });
+    transaction.set(dailyRef, { tenantId, day, updatedAt: FieldValue.serverTimestamp(), [`outcomes.${type}.${value}`]: FieldValue.increment(1) }, { merge: true });
+    for (const eventDoc of eventsToUpdate) transaction.set(eventDoc.ref, {
+      latestOutcomeType: type, latestOutcomeValue: value, latestOutcomeAt: FieldValue.serverTimestamp(),
+      latestOutcomeOccurredAt: fence?.occurredAt ?? FieldValue.serverTimestamp(),
+    }, { merge: true });
     return targets;
   });
   if (!plan?.length) return;
-  const common = { tenantId, relationshipId: leadId, type: semantics.signalType, source: "business_outcome" as const, direction: semantics.direction, referenceType: type, referenceId: referenceId || outcomeId };
+  const common = { tenantId, relationshipId: leadId, type: semantics.signalType, source: "business_outcome" as const,
+    direction: semantics.direction, referenceType: type, referenceId: referenceId || outcomeId, occurredAtMs: fence?.occurredAt.toMillis() };
   for (const target of plan) await recordAiLearningSignal({ ...common, dedupeKey: `outcome:${outcomeId}:${target.suffix}`, targetKind: target.targetKind, targetId: target.targetId });
   await refreshTenantLearningRecommendations(tenantId);
   await adminDb.runTransaction(async transaction => {
@@ -122,8 +152,9 @@ export async function trackProposalOutcome(input: { tenantId: string; leadId: st
   await createOutcomeEvent({ tenantId: input.tenantId, leadId: input.leadId, type: "proposal", value: input.status, referenceId: input.budgetId, metadata: { status: cleanText(input.status, 60) } });
 }
 
-export async function trackAppointmentOutcome(input: { tenantId: string; leadId: string; appointmentId: string; status: string }) {
-  await createOutcomeEvent({ tenantId: input.tenantId, leadId: input.leadId, type: "appointment", value: input.status, referenceId: input.appointmentId, metadata: { status: cleanText(input.status, 60) } });
+export async function trackAppointmentOutcome(input: { tenantId: string; leadId: string; appointmentId: string; status: string; fence?: AppointmentOutcomeFence }) {
+  await createOutcomeEvent({ tenantId: input.tenantId, leadId: input.leadId, type: "appointment", value: input.status, referenceId: input.appointmentId,
+    metadata: { status: cleanText(input.status, 60) }, appointmentFence: input.fence });
 }
 
 /** Draft creation is a neutral internal operation, never positive sales feedback.

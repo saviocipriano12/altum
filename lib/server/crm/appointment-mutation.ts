@@ -13,6 +13,7 @@ import {type AppointmentCustomerReview} from "@/lib/appointment-request";
 import {appointmentCustomerReview, readAppointmentCustomerEvidence} from "./appointment-customer-evidence";
 import {assertTenantCapability, type TenantMembership} from "@/lib/server/tenant";
 import {assertTenantModule} from "@/lib/server/tenant-entitlements";
+import {queueAppointmentEffects} from "./appointment-effects";
 
 export class AppointmentChangeError extends Error {
   constructor(public status: number, public code: string, message: string, public customerReview?: AppointmentCustomerReview) {super(message);}
@@ -97,6 +98,7 @@ export async function prepareAppointmentOwnerTransfers(tx: FirebaseFirestore.Tra
 export type CommercialAppointmentCreationInput = {
   tenantId: string; userId: string; userName: string; leadId: string; expectedLead?: FirebaseFirestore.DocumentSnapshot;
   ownerUserId?: string | null; requestId?: string;
+  queueEffects?: boolean;
   data: {title: string; type: string; status: string; startAt: string; endAt: string; location: string | null; meetingUrl: string | null; notes: string | null};
 };
 export type CommercialAppointmentProvenance =
@@ -146,11 +148,16 @@ export async function createCommercialAppointmentInTransaction(tx: FirebaseFires
   const reserve = await prepareAppointmentReservation(tx, {tenantId: input.tenantId, appointmentId: ref.id, status: input.data.status, startAt, endAt, leadId: input.leadId, ownerUserId: ownerId});
   const publication = await prepareGoogleCalendarPublicationOnCreate(tx,
     {tenantId: input.tenantId, appointmentId: ref.id, userId: input.userId}, {...input.data, startAt, endAt});
+  const effectsId = input.queueEffects && lead ? queueAppointmentEffects(tx, {
+    tenantId: input.tenantId, appointmentId: ref.id, leadId: lead.id, leadGeneration: lead.createTime!,
+    version: 1, appointmentStatus: input.data.status, origin: "creation", actorId: input.userId, actorName: input.userName,
+  }) : null;
   tx.create(ref, {tenantId: input.tenantId, ...input.data, startAt, endAt, leadId: input.leadId || null,
     leadName: lead?.data()?.nome || null, leadCompany: lead?.data()?.empresa || null,
     sourceLeadGeneration: lead?.createTime || null, ownerUserId: ownerId, ownerName,
     ...(publication ? {googleCalendarEventId: publication.eventId} : {}),
     creationRequestHash: requestHash, source: provenance?.source || "manual", version: 1,
+    ...(effectsId ? {appointmentEffectsCreationId: effectsId} : {}),
     ...(provenance?.source === "mcp" ? {sourceDraftId: provenance.draftId,
       sourceDraftGeneration: provenance.draftGeneration} : {}),
     ...(provenance?.source === "commercial_os" ? {commercialOsReviewId: provenance.reviewId,
@@ -162,7 +169,7 @@ export async function createCommercialAppointmentInTransaction(tx: FirebaseFires
   publication?.enqueue();
   tx.create(receiptRef, {tenantId: input.tenantId, leadId: input.leadId || null, actorId: input.userId, action: "appointment_created",
     targetCollection: "appointments", targetId: ref.id, creationRequestHash: requestHash,
-    sourceLeadGeneration: lead?.createTime || null, postCommitStatus: provenance ? "not_requested" : "pending",
+    sourceLeadGeneration: lead?.createTime || null, ...(effectsId ? {effectsJobId: effectsId} : {}),
     source: provenance?.source || "manual", createdAt: FieldValue.serverTimestamp()});
   if (leadRef) tx.create(leadRef.collection("events").doc(`appointment_created_${ref.id}`), {tenantId: input.tenantId, type: "appointment_created", title: "Compromisso criado",
     appointmentId: ref.id, detail: input.data.title, actorId: input.userId, actorName: input.userName, createdAt: FieldValue.serverTimestamp()});
@@ -172,6 +179,7 @@ export async function commitAppointmentChange(input: {
   tenantId: string; appointmentId: string; userId: string; userName: string;
   expected: FirebaseFirestore.DocumentSnapshot; patch: Record<string, unknown>;
   expectedVersion?: number; expectedRevision?: string; detail: string; reviewedCustomerRevision?: string;
+  queueEffects?: boolean;
   review?: {snapshot: FirebaseFirestore.DocumentSnapshot; decision: "approved" | "rejected"; note?: string};
 }) {
   const ref = adminDb.collection("appointments").doc(input.appointmentId);
@@ -229,6 +237,14 @@ export async function commitAppointmentChange(input: {
       updatedAt: FieldValue.serverTimestamp(), updatedBy: input.userId, updatedByName: input.userName});
     reserve();
     const publicationQueued = queueGoogleCalendar() === "first_publish";
+    if (input.queueEffects && lead) queueAppointmentEffects(tx, {
+      tenantId: input.tenantId, appointmentId: ref.id, appointmentGeneration: snapshot.createTime!,
+      leadId, leadGeneration: lead.createTime!, version: version + 1, appointmentStatus: String(next.status || "scheduled"),
+      origin: input.review ? "review" : "update", actorId: input.userId, actorName: input.userName,
+      ...(input.review ? {review: {
+        id: input.review.snapshot.id, generation: input.review.snapshot.createTime!, decision: input.review.decision,
+      }} : {}),
+    });
     if (current.status === "draft" && ["scheduled", "confirmed", "canceled"].includes(String(next.status))) for (const review of reviews.docs) {
       const data = review.data();
       if (data.type === "review_appointment" && data.leadId === leadId && data.status === "pending_approval") tx.update(review.ref, {

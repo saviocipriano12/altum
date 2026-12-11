@@ -4,6 +4,7 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { processPendingAutomationActions, processWaitingReplyAutomations } from "@/lib/server/automations";
 import { processInboxWatchdog } from "@/lib/server/inbox-watchdog";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { runAppointmentEffectsPass } from "@/lib/server/crm/appointment-effects";
 
 export async function POST(
   req: Request,
@@ -16,12 +17,16 @@ export async function POST(
     await assertTenantModule(tenantId, "automation");
     assertTenantCapability(membership, "manage_automations");
 
-    const [scheduled, waitingReply, inboxWatchdog] = await Promise.all([
+    const [scheduled, waitingReply, inboxWatchdog, appointmentEffects] = await Promise.all([
       processPendingAutomationActions({ tenantId, limit: 40 }),
       processWaitingReplyAutomations({ tenantId, limit: 80 }),
       processInboxWatchdog({ tenantId, limit: 120 }),
+      runAppointmentEffectsPass(5, tenantId).catch((error) => {
+        console.error("Falha ao continuar atualizações da Agenda", error instanceof Error ? error.name : "unknown_error");
+        return { status: "failed" as const };
+      }),
     ]);
-    return NextResponse.json({ ok: true, tenantId, result: { scheduled, waitingReply, inboxWatchdog } });
+    return NextResponse.json({ ok: true, tenantId, result: { scheduled, waitingReply, inboxWatchdog, appointmentEffects } });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

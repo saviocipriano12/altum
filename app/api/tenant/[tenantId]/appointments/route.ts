@@ -10,9 +10,6 @@ import {
   assertTenantRole,
   TenantAccessError,
 } from "@/lib/server/tenant";
-import { trackAppointmentOutcome } from "@/lib/server/ai/learning-outcomes";
-import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
-import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
@@ -76,6 +73,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
         delete data.aiConfirmation;
         delete data.aiBookingCalendarKey;
         delete data.aiBookingPromptSourceMessageId;
+        delete data.appointmentEffectsCreationId;
         delete data.googleCalendarEventId;
         return {id: doc.id, ...data, ...(confirmedByAi ? {confirmedByAi} : {}),
           expectedRevision: doc.updateTime ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` : undefined};
@@ -139,52 +137,10 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       return NextResponse.json({ error: "O fim do compromisso deve ser posterior ao início.", code: "invalid_appointment_range" }, { status: 400 });
     }
     const created = await createManualAppointment({tenantId, userId: user.uid, userName: user.name, leadId,
-      expectedLead, ownerUserId: clean(body.ownerUserId, 140) || null, requestId: body.requestId,
+      expectedLead, ownerUserId: clean(body.ownerUserId, 140) || null, requestId: body.requestId, queueEffects: true,
       data: {title, type: clean(body.type, 80) || "reuniao", status: appointmentStatus, startAt, endAt,
         location: clean(body.location, 180) || null, meetingUrl: clean(body.meetingUrl, 500) || null, notes: clean(body.notes, 4000) || null}});
-    const ref = adminDb.collection("appointments").doc(created.appointmentId);
-    if (created.deduped) return NextResponse.json({ok: true, tenantId, id: ref.id, deduped: true});
-    if (leadId) {
-      await trackAppointmentOutcome({
-        tenantId,
-        leadId,
-        appointmentId: ref.id,
-        status: appointmentStatus,
-      });
-
-      if (appointmentStatus === "scheduled" || appointmentStatus === "confirmed") {
-        await dispatchLeadConversionEvents({
-          tenantId,
-          leadId,
-          appointmentId: ref.id,
-          reason: "meeting_scheduled",
-        }).catch((error) => {
-          console.error("Falha ao disparar conversao de reuniao agendada:", error);
-        });
-
-        await upsertLeadCommercialDossier({
-          tenantId,
-          leadId,
-          trigger: "appointment_scheduled",
-          appointmentId: ref.id,
-          sourceId: ref.id,
-          lead,
-          appointment: {
-            title,
-            startAt,
-            endAt,
-            location: clean(body.location, 180) || null,
-            meetingUrl: clean(body.meetingUrl, 500) || null,
-            notes: clean(body.notes, 4000) || null,
-            ownerName: created.ownerName,
-          },
-          actorId: user.uid,
-          actorName: user.name,
-        });
-      }
-    }
-
-    return NextResponse.json({ ok: true, tenantId, id: ref.id });
+    return NextResponse.json({ ok: true, tenantId, id: created.appointmentId, ...(created.deduped ? {deduped: true} : {}) });
   } catch (error) {
     if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code}, {status: error.status});
     if (error instanceof RouteAuthError) {

@@ -8,9 +8,6 @@ import {
   assertTenantCapability,
   TenantAccessError,
 } from "@/lib/server/tenant";
-import { trackAppointmentOutcome } from "@/lib/server/ai/learning-outcomes";
-import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
-import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
@@ -197,11 +194,8 @@ export async function PATCH(
       return NextResponse.json({ ok: true, tenantId, appointmentId, unchanged: true });
     }
 
-    const nextStatus =
-      body.status !== undefined && VALID_STATUSES.has(status) ? status : clean(current.status, 40) || "scheduled";
     const nextStartAt = String(patch.startAt || current.startAt || "");
     const nextEndAt = String(patch.endAt || current.endAt || "") || (nextStartAt ? addMinutes(nextStartAt, 60) : "");
-    const leadId = clean(current.leadId, 140);
 
     if ((body.startAt !== undefined || body.endAt !== undefined) &&
       (!nextStartAt || !nextEndAt || new Date(nextEndAt).getTime() <= new Date(nextStartAt).getTime())) {
@@ -210,58 +204,7 @@ export async function PATCH(
 
     const mutation = await commitAppointmentChange({tenantId, appointmentId, userId: user.uid, userName: user.name,
       expected: snap, patch, expectedVersion: body.expectedVersion, expectedRevision: body.expectedRevision,
-      reviewedCustomerRevision: body.reviewedCustomerRevision, detail: changes.join(" | ")});
-
-    if (leadId) {
-      await trackAppointmentOutcome({
-        tenantId,
-        leadId,
-        appointmentId,
-        status: nextStatus,
-      });
-
-      if (nextStatus === "scheduled" || nextStatus === "confirmed") {
-        await dispatchLeadConversionEvents({
-          tenantId,
-          leadId,
-          appointmentId,
-          reason: "meeting_scheduled",
-        }).catch((error) => {
-          console.error("Falha ao disparar conversao de reuniao agendada:", error);
-        });
-      }
-
-      if (nextStatus === "completed") {
-        await dispatchLeadConversionEvents({
-          tenantId,
-          leadId,
-          appointmentId,
-          reason: "meeting_completed",
-        }).catch((error) => {
-          console.error("Falha ao disparar conversao de reuniao concluida:", error);
-        });
-
-        const leadSnap = await adminDb.collection("leads").doc(leadId).get();
-        if (leadSnap.exists) {
-          await upsertLeadCommercialDossier({
-            tenantId,
-            leadId,
-            trigger: "appointment_completed",
-            appointmentId,
-            sourceId: appointmentId,
-            lead: leadSnap.data() as Record<string, unknown>,
-            appointment: {
-              ...current,
-              ...patch,
-              id: appointmentId,
-              status: nextStatus,
-            },
-            actorId: user.uid,
-            actorName: user.name,
-          });
-        }
-      }
-    }
+      reviewedCustomerRevision: body.reviewedCustomerRevision, detail: changes.join(" | "), queueEffects: true});
 
     return NextResponse.json({ ok: true, tenantId, appointmentId, version: mutation.version,
       ...(mutation.publicationQueued ? {googleCalendarPublicationQueued: true} : {}) });

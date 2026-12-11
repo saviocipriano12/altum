@@ -1,8 +1,10 @@
 import test, {before, after, mock} from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
 const {adminDb, adminAuth} = await import("../app/lib/server/firebase-admin.ts");
 const {commitAppointmentChange: change, createManualAppointment: create, AppointmentChangeError} = await import("../lib/server/crm/appointment-mutation.ts");
+const {runAppointmentEffectsPass} = await import("../lib/server/crm/appointment-effects.ts");
 const {POST: createRoute} = await import("../app/api/tenant/[tenantId]/appointments/route.ts");
 const {GET: openReview, PATCH: patch} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/route.ts");
 const {PATCH: reviewRoute} = await import("../app/api/tenant/[tenantId]/commercial-agent/actions/[actionId]/route.ts");
@@ -38,7 +40,7 @@ before(async () => {
 after(async () => {
   mock.restoreAll();
   globalThis.fetch = originalFetch;
-  for (const name of ["users", "tenant_users", "tenant_entitlements", "tenant_settings", "tenant_channels", "leads", "chats", "messages", "appointments", "commercial_agent_actions", "audit_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "ai_learning_signals", "ai_tenant_learning_signal_daily", "ai_tenant_learning_recommendations", "lead_conversion_trails", "chat_outbound_jobs", "chat_outbound_locks", "chat_state"]) {
+  for (const name of ["users", "tenant_users", "tenant_entitlements", "tenant_settings", "tenant_channels", "leads", "chats", "messages", "appointments", "commercial_agent_actions", "audit_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "ai_learning_signals", "ai_tenant_learning_signal_daily", "ai_tenant_learning_recommendations", "lead_conversion_trails", "chat_outbound_jobs", "chat_outbound_locks", "chat_state", "jobs", "ai_learning_events"]) {
     for (const doc of (await adminDb.collection(name).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
   }
   await adminAuth.deleteUser(uid); await adminDb.terminate();
@@ -76,6 +78,116 @@ async function customerRequestFixture() {
   };
   return {...f, chat, source, add, context: {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})}};
 }
+
+function createAppointmentRequest(leadId: string, day: string) {
+  return new Request("http://localhost/appointments", {method: "POST", headers: {
+    authorization: `Bearer ${token}`, "content-type": "application/json",
+  }, body: JSON.stringify({title: "Reserva com atualização em segundo plano", leadId, requestId: leadId,
+    startAt: day + "T14:00:00.000Z", endAt: day + "T15:00:00.000Z"})});
+}
+
+async function jobsForAppointment(appointmentId: string) {
+  const list = await adminDb.collection("jobs").where("type", "==", "crm_appointment_effects")
+    .where("tenantId", "==", tenantId).where("appointmentId", "==", appointmentId).get();
+  return list.docs;
+}
+
+test("a saved reservation returns success and durably resumes CRM updates after a worker failure", async () => {
+  const {lead} = await fixture();
+  const context = {params: Promise.resolve({tenantId})};
+  const newRequest = () => createAppointmentRequest(lead.id, "2027-05-06");
+  const created = await createRoute(newRequest(), context);
+  assert.equal(created.status, 200);
+  const {id: appointmentId} = await created.json();
+  const appointment = adminDb.collection("appointments").doc(appointmentId);
+  assert.equal((await appointment.get()).get("status"), "scheduled");
+  const [job] = await jobsForAppointment(appointmentId);
+  assert.equal(job.get("status"), "ready");
+  assert.equal((await lead.collection("documents").doc("commercial_dossier").get()).exists, false);
+
+  const {Transaction} = await import("firebase-admin/firestore");
+  const original = Transaction.prototype.create;
+  const hook = mock.method(Transaction.prototype, "create", function(this: FirebaseFirestore.Transaction, ...args: Parameters<typeof original>) {
+    if (args[0].path.includes("/events/commercial_dossier_")) throw new Error("QA_APPOINTMENT_DOSSIER_TEMPORARY_FAILURE");
+    return original.apply(this, args);
+  });
+  try {
+    assert.deepEqual(await runAppointmentEffectsPass(3, tenantId), {scanned: 1, completed: 0, failed: 1});
+  } finally {hook.mock.restore();}
+  const delayed = await job.ref.get();
+  assert.equal(delayed.get("status"), "ready");
+  assert.equal(delayed.get("attempts"), 1);
+  assert.deepEqual(delayed.get("completedEffects"), ["outcome", "conversion"]);
+  assert.ok(delayed.get("executeAfter").toMillis() > Date.now());
+  assert.equal((await appointment.get()).get("status"), "scheduled");
+  assert.deepEqual(await runAppointmentEffectsPass(3, tenantId), {scanned: 0, completed: 0, failed: 0});
+
+  await job.ref.update({status: "processing", claimToken: "expired-qa-lease", leaseUntil: new Date(0)});
+  const results = await Promise.all([runAppointmentEffectsPass(3, tenantId), runAppointmentEffectsPass(3, tenantId)]);
+  assert.equal(results.reduce((total, pass) => total + pass.completed, 0), 1);
+  const done = await job.ref.get();
+  assert.equal(done.get("status"), "done");
+  assert.deepEqual(done.get("completedEffects"), ["outcome", "conversion", "dossier"]);
+  assert.equal((await lead.collection("documents").doc("commercial_dossier").get()).get("appointmentId"), appointmentId);
+  const outcomes = await adminDb.collection("ai_learning_outcomes").where("tenantId", "==", tenantId)
+    .where("referenceId", "==", appointmentId).get();
+  assert.equal(outcomes.size, 1);
+  const replay = await createRoute(newRequest(), context);
+  assert.deepEqual(await replay.json(), {ok: true, tenantId, id: appointmentId, deduped: true});
+  assert.equal((await jobsForAppointment(appointmentId)).length, 1);
+});
+
+test("a delayed appointment update preserves recorded outcomes and avoids publishing a canceled slot in the dossier", async () => {
+  const {lead} = await fixture();
+  const learning = adminDb.collection("ai_learning_events").doc(lead.id + "_recorded_activity");
+  await learning.set({tenantId, leadId: lead.id, createdAt: new Date(Date.now() - 60_000),
+    latestOutcomeValue: "newer_status", latestOutcomeOccurredAt: new Date(Date.now() + 60_000)});
+  const created = await createRoute(createAppointmentRequest(lead.id, "2027-05-07"), {params: Promise.resolve({tenantId})});
+  assert.equal(created.status, 200);
+  const {id: appointmentId} = await created.json();
+  const canceled = await patch(request({status: "canceled"}), {params: Promise.resolve({tenantId, appointmentId})});
+  assert.equal(canceled.status, 200);
+  assert.deepEqual(await runAppointmentEffectsPass(3, tenantId), {scanned: 2, completed: 2, failed: 0});
+  assert.ok((await jobsForAppointment(appointmentId)).every(job => job.get("status") === "done"));
+  assert.equal((await lead.collection("documents").doc("commercial_dossier").get()).exists, false);
+  const outcomes = await adminDb.collection("ai_learning_outcomes").where("tenantId", "==", tenantId)
+    .where("referenceId", "==", appointmentId).get();
+  assert.deepEqual(outcomes.docs.map(row => row.get("value")).sort(), ["canceled", "scheduled"]);
+  assert.equal((await learning.get()).get("latestOutcomeValue"), "newer_status");
+});
+
+test("commercial approval commits the slot and recovers feedback through the same job", async () => {
+  const f = await fixture();
+  const response = await reviewRoute(request({decision: "approved", note: "Horário conferido",
+    startAt: "2027-05-08T14:00:00.000Z", endAt: "2027-05-08T15:00:00.000Z"}),
+    {params: Promise.resolve({tenantId, actionId: f.review.id})});
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await f.appointment.get()).get("status"), "scheduled");
+  assert.equal((await f.review.get()).get("status"), "approved");
+  const [job] = await jobsForAppointment(f.appointment.id);
+  assert.equal(job.get("status"), "ready");
+  assert.equal(job.get("review.note"), undefined);
+  assert.deepEqual(await runAppointmentEffectsPass(3, tenantId), {scanned: 1, completed: 1, failed: 0});
+  assert.deepEqual((await job.ref.get()).get("completedEffects"), ["outcome", "conversion", "review"]);
+  const referenceKey = createHash("sha256").update(`${tenantId}\u0000${f.review.id}`).digest("hex").slice(0, 40);
+  const feedback = await adminDb.collection("ai_learning_signals").where("tenantId", "==", tenantId).where("referenceKey", "==", referenceKey).get();
+  assert.equal(feedback.size, 1);
+});
+
+test("appointment effects stop after the linked lead is deleted and recreated", async () => {
+  const {lead} = await fixture();
+  const created = await createRoute(createAppointmentRequest(lead.id, "2027-05-09"), {params: Promise.resolve({tenantId})});
+  assert.equal(created.status, 200);
+  const {id: appointmentId} = await created.json();
+  await lead.delete();
+  await lead.set({tenantId, ownerId: uid, nome: "Outro cliente com identificador reaproveitado"});
+  const [job] = await jobsForAppointment(appointmentId);
+  assert.deepEqual(await runAppointmentEffectsPass(3, tenantId), {scanned: 1, completed: 0, failed: 0});
+  assert.equal((await job.ref.get()).get("status"), "canceled");
+  assert.equal((await lead.collection("documents").doc("commercial_dossier").get()).exists, false);
+  assert.equal((await adminDb.collection("ai_learning_outcomes").where("tenantId", "==", tenantId)
+    .where("referenceId", "==", appointmentId).get()).size, 0);
+});
 
 test("the seller can review an exact day or a split date and time before saving the appointment", async () => {
   const f = await customerRequestFixture();

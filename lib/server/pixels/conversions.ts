@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { decryptSecret } from "@/app/lib/server/secret-crypto";
@@ -31,6 +31,9 @@ type DispatchInput = {
   currency?: string;
   occurredAt?: string | Date;
   orderId?: string;
+  appointmentEffectsFence?: {
+    leadGeneration: Timestamp; appointmentGeneration: Timestamp; appointmentRevision: Timestamp;
+  };
 };
 
 type MetaChannel = {
@@ -363,6 +366,7 @@ async function enqueueDispatch(input: {
   leadSnapshot: Record<string, unknown>;
   appointmentSnapshot: Record<string, unknown> | null;
   destination: Record<string, string>;
+  appointmentEffectsFence?: DispatchInput["appointmentEffectsFence"];
 }) {
   // Preserve existing short IDs; hash long identities instead of truncating their suffix.
   const docId = input.dedupeKey.length <= 240 && sanitizeId(input.dedupeKey, 240) === input.dedupeKey
@@ -371,6 +375,17 @@ async function enqueueDispatch(input: {
 
   const result = await adminDb.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
+    if (input.appointmentEffectsFence) {
+      const {leadGeneration, appointmentGeneration, appointmentRevision} = input.appointmentEffectsFence;
+      if (!input.appointmentId) return { enqueued: false, ref, eventId: docId, status: "source_changed" };
+      const [lead, appointment] = await tx.getAll(adminDb.collection("leads").doc(input.leadId),
+        adminDb.collection("appointments").doc(input.appointmentId));
+      if (lead.get("tenantId") !== input.tenantId || lead.get("deletedAt") || !lead.createTime?.isEqual(leadGeneration) ||
+          appointment.get("tenantId") !== input.tenantId || appointment.get("leadId") !== input.leadId ||
+          !appointment.createTime?.isEqual(appointmentGeneration) || !appointment.updateTime?.isEqual(appointmentRevision)) {
+        return { enqueued: false, ref, eventId: docId, status: "source_changed" };
+      }
+    }
     if (!snap.exists) {
       tx.set(ref, {
         tenantId: input.tenantId,
@@ -834,12 +849,17 @@ export async function dispatchLeadConversionEvents(input: DispatchInput) {
       channelId: item.channel.id, eventName: item.eventName, reason: definition.reason,
       conversionKey, conversionValue: input.conversionValue, currency: input.currency,
       occurredAt: input.occurredAt, orderId: input.orderId, force: input.force,
+      appointmentEffectsFence: input.appointmentEffectsFence,
       leadSnapshot: lead, appointmentSnapshot: appointment,
       destination: item.provider === "meta"
         ? { pixelId: item.channel.pixelId, pageId: item.channel.pageId, testEventCode: item.channel.testEventCode }
         : { customerId: item.channel.customerId, loginCustomerId: item.channel.loginCustomerId, conversionActionId: item.channel.conversionActionId },
     }));
   }
-  const processResult = await processConversionDispatchJobs({ jobIds: enqueued.map((item) => item.eventId), limit: 200 });
+  const sourceChanged = enqueued.some(item => item.status === "source_changed");
+  const dispatchIds = enqueued.filter(item => item.status !== "source_changed").map(item => item.eventId);
+  // An empty ID list must stay scoped to this call, never sweep unrelated conversions.
+  const processResult = dispatchIds.length ? await processConversionDispatchJobs({ jobIds: dispatchIds, limit: 200 }) : { results: [] };
+  if (sourceChanged) return { ok: true, skipped: true, reason: "source_changed", results: processResult.results };
   return { ok: true, skipped: false, enqueued: enqueued.filter((item) => item.enqueued).length, results: processResult.results };
 }
