@@ -39,6 +39,16 @@
 5. Revise mensagens agendadas e tentativas em andamento antes de religar filas, calendários, cobranças e WhatsApp. Compare os comprovantes dos provedores com o estado restaurado. Mantenha envios sem confirmação em revisão até que a equipe determine se chegaram ao destinatário.
 6. Registre o horário da cópia, o momento em que as funções críticas voltaram e as pendências encontradas. Use esses tempos para medir a janela de dados a reconciliar e a duração da recuperação.
 
+### Conferência na homologação
+
+Use uma sessão autenticada do Firebase CLI com permissão de consulta no projeto `cyprian-hml-cipriano`. A rotina confirma a situação do faturamento, do banco de origem, do bucket de anexos e dos agendamentos. Uma cópia só passa se estiver pronta, vigente e ligada ao identificador da instância atual.
+
+```sh
+node scripts/recovery/check-managed.mjs "/caminho/firebase-tools/package.json"
+```
+
+`PENDENTE` indica que a API consultada confirmou a ausência do recurso esperado. `INCONCLUSIVO` indica que a rotina não conseguiu confirmar o estado. O comando faz apenas consultas de metadados. Para liberar o piloto, confira também a restauração em uma base isolada, o login, a leitura do anexo e o isolamento entre empresas.
+
 ### Ensaio local
 
 Use uma compilação apontada para `demo-cyprian-release-c3e8ddb` e o Firebase CLI 15.29.0. A rotina cria contas fictícias, exporta o estado, altera os dados na origem e importa a cópia em emuladores recém-iniciados. Ela confere o hash do anexo antes de reparar o vínculo e valida que o retorno antigo permanece disponível para revisão com a rotina de envio pausada. [Exportação e importação no Firebase Emulator Suite](https://firebase.google.com/docs/emulator-suite/install_and_configure#export_and_import_emulator_data)
