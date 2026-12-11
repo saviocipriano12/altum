@@ -6,7 +6,8 @@ import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import {
   clientSupportContactLinks, redactSupportText, SUPPORT_HANDOFF_LIMIT, type SupportDeliveryState,
-  type SupportCaseActivity, type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestPage, type SupportRequestUpdate,
+  type ClientSupportCase, type SupportCaseActivity, type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestPage,
+  type SupportRequestUpdate, type SupportTeamReply,
   type SupportChargeReference,
 } from "@/lib/client-support";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -231,14 +232,19 @@ function SupportRequestDetails({ entry, tenantId, userId }: {
   </details>;
 }
 
-function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: string; userId: string; reference: string }) {
+export function SupportRequestUpdates({ tenantId, userId, reference, direct = false, focusedReplyId }: {
+  tenantId: string; userId: string; reference: string; direct?: boolean; focusedReplyId?: string;
+}) {
   const storageKey = JSON.stringify(["cyprian-support-update", tenantId, userId, reference]);
   const url = requestUrl(tenantId) + "&reference=" + encodeURIComponent(reference);
   const [draft, setDraft] = useState(() => {
     try { return sessionStorage.getItem(storageKey)?.slice(0, SUPPORT_HANDOFF_LIMIT) || ""; }
     catch { return ""; }
   });
+  const activityUrl = focusedReplyId ? url + "&reply=" + encodeURIComponent(focusedReplyId) : url;
   const [updates, setUpdates] = useState<SupportCaseActivity["updates"] | null>(null);
+  const [report, setReport] = useState<string | null>(null);
+  const [highlightedReply, setHighlightedReply] = useState<SupportTeamReply | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [reload, setReload] = useState(0);
@@ -263,12 +269,21 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
     async function load() {
       setLoadError("");
       try {
-        const { response, payload } = await fetchInboxJson<SupportCaseActivity>((timeout) =>
-          authedFetch(url, { signal: AbortSignal.any([controller.signal, timeout]) }), 15_000);
-        if (!response.ok || !Array.isArray(payload.updates)) throw new Error();
+        const { response, payload } = await fetchInboxJson<ClientSupportCase & { error?: string }>((timeout) =>
+          authedFetch(activityUrl, { signal: AbortSignal.any([controller.signal, timeout]) }), 15_000);
+        if (!response.ok || !Array.isArray(payload.updates)) {
+          if (!controller.signal.aborted) {
+            setReport(null);
+            setHighlightedReply(null);
+            setLoadError(response.status === 404 ? "Pedido não encontrado nesta conta." : "Não foi possível consultar as mensagens deste pedido.");
+          }
+          return;
+        }
         if (!controller.signal.aborted) {
           setUpdates(payload.updates);
           setCursor(payload.nextUpdateCursor);
+          setReport(payload.report);
+          setHighlightedReply(payload.highlightedReply);
         }
       } catch {
         if (!controller.signal.aborted) setLoadError("Não foi possível consultar as mensagens deste pedido.");
@@ -276,7 +291,7 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
     }
     void load();
     return () => controller.abort();
-  }, [url, reload]);
+  }, [activityUrl, reload]);
 
   useEffect(() => () => { write.current?.abort(); older.current?.abort(); }, []);
 
@@ -350,13 +365,26 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
     }
   }
 
-  return <div className="mt-4 grid gap-3 border-t border-[var(--cliente-border)] pt-4">
+  const visibleUpdates = highlightedReply ? updates?.filter(update => update.id !== highlightedReply.id) : updates;
+
+  return <div className={direct ? "grid min-w-0 gap-4" : "mt-4 grid min-w-0 gap-3 border-t border-[var(--cliente-border)] pt-4"}>
+    {highlightedReply ? <section aria-label="Resposta da equipe" className="grid gap-2 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-surface-hover)] p-4">
+      <h2 className="font-semibold">Resposta da equipe</h2>
+      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{highlightedReply.summary}</p>
+      {highlightedReply.requestedAt ? <time className="text-xs text-[var(--cliente-text-muted)]" dateTime={highlightedReply.requestedAt}>
+        {new Date(highlightedReply.requestedAt).toLocaleDateString("pt-BR")}
+      </time> : null}
+    </section> : null}
+    {direct && report ? <details className="min-w-0">
+      <summary className="min-h-11 cursor-pointer py-3 font-semibold">Ver relato original</summary>
+      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{report}</p>
+    </details> : null}
     {loadError ? <div className="grid gap-2">
       <p role="alert">{loadError}</p>
     </div> : updates === null ? <p role="status">Consultando mensagens…</p> : null}
-    {updates?.length ? <div className="grid gap-2">
-      <p className="font-semibold">Mensagens do pedido</p>
-      <ul className="grid gap-2">{updates.map(update => <li key={update.id}
+    {visibleUpdates?.length ? <div className="grid gap-2">
+      <p className="font-semibold">{highlightedReply ? "Outras mensagens do pedido" : "Mensagens do pedido"}</p>
+      <ul className="grid gap-2">{visibleUpdates.map(update => <li key={update.id}
         className="grid min-w-0 gap-1 rounded-lg border border-[var(--cliente-border)] p-3">
         <p className="font-semibold">{update.source === "team" ? "Equipe Cyprian" : "Você"}</p>
         <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{update.summary}</p>
@@ -378,7 +406,7 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
       <button type="button" disabled={Boolean(sending) || loadingOlder || (updates === null && !loadError)}
         className={secondary} onClick={refreshActivity}>Atualizar conversa</button>
     </div>
-    <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void send(draft); }}>
+    {!direct || report !== null ? <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void send(draft); }}>
       <label htmlFor={`support-update-${reference}`} className="font-semibold">Adicionar informação ao pedido</label>
       <p id={`support-update-help-${reference}`} className="text-[var(--cliente-text-muted)]">As respostas publicadas pela equipe aparecem neste pedido.</p>
       <textarea id={`support-update-${reference}`} rows={3} maxLength={SUPPORT_HANDOFF_LIMIT} value={draft}
@@ -394,12 +422,14 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
         Abrir e-mail com o complemento
       </a> : null}
       {message ? <p role="status">{message}</p> : null}
-    </form>
+    </form> : null}
   </div>;
 }
 
-export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId: string; userId: string; revision: number }) {
-  const [expanded, setExpanded] = useState(false);
+export function SupportRequestHistory({ tenantId, userId, revision, initiallyOpen = false }: {
+  tenantId: string; userId: string; revision: number; initiallyOpen?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(initiallyOpen);
   const [entries, setEntries] = useState<SupportRequestEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [retrying, setRetrying] = useState("");
@@ -483,7 +513,7 @@ export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId
     }
   }
 
-  return <details onToggle={event => setExpanded(event.currentTarget.open)}
+  return <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}
     className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4">
     <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">Meus pedidos ao suporte</summary>
     <div className="grid gap-3 pb-3 text-sm">

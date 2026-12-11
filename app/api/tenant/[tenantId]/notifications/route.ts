@@ -9,12 +9,13 @@ import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
 import { billingDashboardHref } from "@/lib/client-billing-redirect";
 import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
 import { inboxResponseState } from "@/lib/inbox-response-state";
+import { listSupportReplyNotices } from "@/lib/server/client-support-notices";
 
 type NotificationTone = "danger" | "warning" | "info" | "success";
 
 type NotificationItem = {
   id: string;
-  category: "conversation" | "lead" | "channel" | "billing" | "assistant";
+  category: "conversation" | "lead" | "channel" | "billing" | "assistant" | "support";
   title: string;
   description: string;
   href: string;
@@ -91,7 +92,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     assertTenantRole(membership, "client_viewer");
     const entitlements = await getTenantEntitlements(tenantId);
 
-    const [chatsSnap, leadsSnap, channelsSnap, financeSnap, alertsSnap, stateSnap] = await Promise.all([
+    const [chatsSnap, leadsSnap, channelsSnap, financeSnap, alertsSnap, stateSnap, supportNotices] = await Promise.all([
       entitlements.modules.inbox
         ? adminDb.collection("chats").where("tenantId", "==", tenantId).limit(250).get()
         : Promise.resolve(null),
@@ -108,9 +109,13 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
         ? adminDb.collection("ai_internal_notifications").where("tenantId", "==", tenantId).limit(40).get()
         : Promise.resolve(null),
       adminDb.collection("tenant_notification_state").doc(`${tenantId}_${user.uid}`).get(),
+      listSupportReplyNotices(tenantId, user.uid).catch(error => {
+        console.error("Falha ao consultar avisos do suporte.", error instanceof Error ? error.name : "");
+        return [];
+      }),
     ]);
 
-    const notifications: NotificationItem[] = [];
+    const notifications: NotificationItem[] = [...supportNotices];
     const now = Date.now();
     const teamWide = hasTeamWideCommercialAccess(membership);
     const currentChats = await resolveCurrentChatRecords(tenantId,
@@ -219,7 +224,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       items: withReadState,
       unread: withReadState.filter((item) => !item.read).length,
       checkedAt: new Date().toISOString(),
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof RouteAuthError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     if (error instanceof TenantAccessError) return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });

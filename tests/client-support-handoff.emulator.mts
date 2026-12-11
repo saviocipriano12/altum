@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 
 Object.assign(process.env, {
@@ -13,6 +13,7 @@ const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts
 const { GET, POST } = await import("../app/api/client-portal/support/handoff/route.ts");
 const { POST: askSupport } = await import("../app/api/client-portal/support/route.ts");
 const { GET: readTeamCase, POST: publishTeamReply } = await import("../app/api/support/team/route.ts");
+const { GET: notifications, POST: markRead } = await import("../app/api/tenant/[tenantId]/notifications/route.ts");
 
 test("reviewed support requests are delivered once and can be recovered within the same account", async () => {
   const run = randomUUID().replaceAll("-", "");
@@ -314,6 +315,51 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(new Set([...conversation.updates, ...olderMessages.updates].map(item => item.id)).size, 13);
     const originalEntry = (await (await list()).json()).requests.find((entry: { reference: string }) => entry.reference === receipt.reference);
     assert.equal(originalEntry.lastTeamReplyAt, published.reply.requestedAt);
+
+    const noticeContext = (company = tenantId) => ({ params: Promise.resolve({ tenantId: company }) });
+    async function supportNotices(token: string, company = tenantId) {
+      const response = await notifications(request(token, company), noticeContext(company));
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      const { items } = await response.json();
+      return items.filter((item: { category: string }) => item.category === "support");
+    }
+    const firstNotice = await supportNotices(owner);
+    assert.equal(firstNotice.length, 1);
+    assert.equal(firstNotice[0].read, false);
+    assert.doesNotMatch(JSON.stringify(firstNotice), /Confirmamos o recebimento|452279/);
+    const link = new URL(firstNotice[0].href, "http://localhost");
+    assert.equal(link.pathname, "/cliente/painel/suporte");
+    assert.equal(link.searchParams.get("tenantId"), tenantId);
+    assert.equal(link.searchParams.get("protocolo"), receipt.reference);
+    assert.equal(link.searchParams.get("resposta"), published.reply.id);
+    assert.deepEqual(await supportNotices(colleague), []);
+    assert.deepEqual(await supportNotices(owner, otherCompany.id), []);
+
+    const destination = new URL(request(owner, tenantId, undefined, receipt.reference).url);
+    destination.searchParams.set("reply", link.searchParams.get("resposta")!);
+    await saved.docs[0].ref.collection("updates").doc(published.reply.id).update({ requestedAt: new Date("2024-01-02T12:00:00Z") });
+    const detail = await GET(new Request(destination, { headers: { Authorization: "Bearer " + owner } }));
+    assert.equal(detail.status, 200);
+    const direct = await detail.json();
+    assert.equal(direct.highlightedReply.id, published.reply.id);
+    assert.ok(direct.report.includes("O recebimento parou"));
+    assert.ok(!direct.updates.some((item: { id: string }) => item.id === published.reply.id));
+    assert.equal((await GET(new Request(destination, { headers: { Authorization: "Bearer " + colleague } }))).status, 404);
+
+    assert.equal((await markRead(request(owner, tenantId, { notificationId: firstNotice[0].id }), noticeContext())).status, 200);
+    assert.equal((await publishTeamReply(teamRequest(team, greeting))).status, 200);
+    const read = await supportNotices(owner);
+    assert.equal(read.length, 1);
+    assert.equal(read[0].id, firstNotice[0].id);
+    assert.equal(read[0].read, true);
+
+    const secondReply = { replyId: randomUUID(), summary: "O comprovante está disponível na cobrança." };
+    assert.equal((await publishTeamReply(teamRequest(team, secondReply))).status, 200);
+    const newNotice = await supportNotices(owner);
+    assert.equal(newNotice.length, 1);
+    assert.notEqual(newNotice[0].id, read[0].id);
+    assert.equal(newNotice[0].read, false);
     await adminDb.collection("users").doc(teamId).update({ status: "blocked" });
     assert.equal((await publishTeamReply(teamRequest(team, { replyId: randomUUID(), summary: "Sem acesso" }))).status, 403);
 
@@ -325,7 +371,10 @@ test("reviewed support requests are delivered once and can be recovered within t
     unblock();
     globalThis.fetch = actualFetch;
     const requests = await adminDb.collection("client_support_requests").where("tenantId", "==", tenantId).get();
+    const inboxKey = createHash("sha256").update(JSON.stringify([tenantId, ownerId])).digest("hex");
     await Promise.all([...docs.map(ref => ref.delete()), ...requests.docs.map(doc => adminDb.recursiveDelete(doc.ref)),
+      adminDb.collection("client_support_notice_inboxes").doc(inboxKey).delete(),
+      adminDb.collection("tenant_notification_state").doc(tenantId + "_" + ownerId).delete(),
       ...[ownerId, colleagueId, teamId].map(uid => adminAuth.deleteUser(uid).catch(() => undefined))]);
     await adminDb.terminate();
   }

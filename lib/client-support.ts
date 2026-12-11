@@ -53,9 +53,20 @@ export type SupportCaseActivity = {
   nextUpdateCursor: string | null;
 };
 export type SupportTeamCase = SupportCaseActivity & { reference: string; report: string };
+export type ClientSupportCase = SupportCaseActivity & { report: string; highlightedReply: SupportTeamReply | null };
 
 export function isSupportReference(value: string | null): value is string {
   return value !== null && /^CY-[A-F0-9]{12}$/.test(value);
+}
+
+export function isSupportTeamReplyId(value: unknown): value is string {
+  return typeof value === "string" && /^team_[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(value);
+}
+
+export function supportRequestHref(tenantId: string, reference: string, replyId?: string) {
+  const params = new URLSearchParams({ tenantId, protocolo: reference });
+  if (replyId) params.set("resposta", replyId);
+  return CLIENT_SUPPORT_PATH + "?" + params;
 }
 
 export function isSupportTopic(value: unknown): value is SupportTopic {

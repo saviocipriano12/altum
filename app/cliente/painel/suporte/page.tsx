@@ -11,7 +11,7 @@ import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import { GoogleCalendarMeetingDialog } from "@/app/cliente/painel/components/google-calendar-meeting-dialog";
 import { PageHeader, PanelCard } from "@/app/cliente/painel/components/ui";
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
-import { SupportHandoff, SupportRequestHistory } from "./support-handoff";
+import { SupportHandoff, SupportRequestHistory, SupportRequestUpdates } from "./support-handoff";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
@@ -20,7 +20,8 @@ import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
 import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportCampaignFromReturnHref, supportChannelFromReturnHref, supportChannelHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportChannelCheckResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
-import { readSupportChargeReference, supportChargeFromReturnHref, supportChargeHref, type SupportChargeReference } from "@/lib/client-support";
+import { isSupportReference, isSupportTeamReplyId, readSupportChargeReference, supportChargeFromReturnHref,
+  supportChargeHref, type SupportChargeReference } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -824,6 +825,30 @@ export default function ClientSupportPage() {
 
 function ScopedSupportConversation({ tenantId, userId }: { tenantId: string; userId: string }) {
   const search = useSearchParams();
+  const reference = search.get("protocolo");
+  const focusedReply = search.get("resposta");
+  const assistant = CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId });
+  const history = assistant + "&historico=1";
+  if (isSupportReference(reference)) {
+    const focusedReplyId = isSupportTeamReplyId(focusedReply) ? focusedReply : undefined;
+    return <div className="mx-auto grid w-full max-w-3xl min-w-0 gap-4">
+      <PageHeader title={`Protocolo ${reference}`} actions={<Link className="inline-flex min-h-11 items-center gap-2 text-sm font-medium" href={history}>
+        <ArrowLeft size={16} aria-hidden="true" /> Ver todos os pedidos
+      </Link>} />
+      <PanelCard className="min-w-0 px-4 py-4 text-sm sm:px-5">
+        <SupportRequestUpdates key={JSON.stringify([tenantId, userId, reference, focusedReplyId])}
+          tenantId={tenantId} userId={userId} reference={reference} direct focusedReplyId={focusedReplyId} />
+      </PanelCard>
+    </div>;
+  }
+  if (search.get("historico") === "1") {
+    return <div className="mx-auto grid w-full max-w-3xl min-w-0 gap-4">
+      <PageHeader title="Suporte" actions={<Link className="inline-flex min-h-11 items-center gap-2 text-sm font-medium" href={assistant}>
+        <ArrowLeft size={16} aria-hidden="true" /> Assistente de suporte
+      </Link>} />
+      <SupportRequestHistory key={JSON.stringify([tenantId, userId])} tenantId={tenantId} userId={userId} revision={0} initiallyOpen />
+    </div>;
+  }
   const charge = supportChargeFromReturnHref(search.get("voltar"), tenantId);
   const companyChannelId = supportChannelFromReturnHref(search.get("voltar"), tenantId);
   return <SupportConversation key={JSON.stringify([tenantId, userId, charge, companyChannelId])}

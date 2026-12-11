@@ -4,7 +4,8 @@ import test from "node:test";
 
 Object.assign(process.env, {
   FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8181" ? "127.0.0.1:8181" : "127.0.0.1:8080",
+  FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
 });
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
@@ -94,6 +95,8 @@ test("conversation alerts open an exact authorized chat or the queue for several
     assert.equal(operations.awaitingReply, 2);
     assert.equal(operations.overdueChats, 1);
 
+    assert.equal((await readinessSnapshot(request("readiness"), context())).status, 403);
+    await member.update({ capabilities: ["manage_settings"] });
     const readiness = await readinessSnapshot(request("readiness"), context());
     assert.equal(readiness.status, 200);
     const { summary, blockers } = await readiness.json();

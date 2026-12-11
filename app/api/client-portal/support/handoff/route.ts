@@ -27,7 +27,7 @@ export async function GET(req: Request) {
     const user = await requirePortalRequestUser(req, { tenantId });
     const reference = params.get("reference");
     if (reference !== null) {
-      return NextResponse.json(await listSupportUpdates(user, reference, params.get("updateCursor")), { headers: HEADERS });
+      return NextResponse.json(await listSupportUpdates(user, reference, params.get("updateCursor"), params.get("reply")), { headers: HEADERS });
     }
     return NextResponse.json(await listSupportRequests(user, params.get("cursor")), { headers: HEADERS });
   } catch (error) {

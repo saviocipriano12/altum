@@ -6,9 +6,10 @@ import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import type { PortalRequestUser } from "@/app/lib/server/portal-auth";
 import { getPublicSiteUrl } from "@/lib/server/auth-email";
 import { assertPublicRateLimit } from "@/lib/server/public-abuse";
+import { recordSupportReplyNotice } from "@/lib/server/client-support-notices";
 import {
   CLIENT_SUPPORT_EMAIL, redactSupportText, type SupportDeliveryReceipt, type SupportHandoffReceipt,
-  isSupportReference, SUPPORT_TEAM_PATH, type SupportCaseActivity, type SupportChargeReference, type SupportRequestPage,
+  isSupportReference, isSupportTeamReplyId, SUPPORT_TEAM_PATH, type ClientSupportCase, type SupportCaseActivity, type SupportChargeReference, type SupportRequestPage,
   type SupportRequestUpdate, type SupportTeamCase, type SupportTeamReply,
 } from "@/lib/client-support";
 
@@ -112,10 +113,17 @@ async function supportCaseActivity(parent: FirebaseFirestore.DocumentReference, 
   };
 }
 
-export async function listSupportUpdates(user: PortalRequestUser, reference: string, cursor: string | null) {
+export async function listSupportUpdates(user: PortalRequestUser, reference: string, cursor: string | null,
+  focusedReplyId: string | null): Promise<ClientSupportCase> {
   const parent = await findSupportRequest(user, reference);
   requireSentRequest(parent.data(), user, reference);
-  return supportCaseActivity(parent.ref, cursor);
+  const [activity, highlightedReply] = await Promise.all([
+    supportCaseActivity(parent.ref, cursor),
+    isSupportTeamReplyId(focusedReplyId)
+      ? parent.ref.collection("updates").doc(focusedReplyId).get().then(publicTeamReply)
+      : Promise.resolve(null),
+  ]);
+  return { ...activity, report: String(parent.get("summary") || ""), highlightedReply };
 }
 
 async function findTeamSupportCase(reference: string) {
@@ -151,6 +159,12 @@ export async function publishTeamSupportReply(reference: string, actorId: string
       }
       return;
     }
+    const tenantId = current.get("tenantId");
+    const userId = current.get("userId");
+    if (typeof tenantId !== "string" || !tenantId || typeof userId !== "string" || !userId) {
+      throw new SupportDeliveryError(404, "Pedido encaminhado ao suporte não encontrado.");
+    }
+    await recordSupportReplyNotice(tx, tenantId, userId, reference, document.id);
     tx.create(document, { source: "team", actorId, summary, requestedAt: FieldValue.serverTimestamp() });
     tx.update(request.ref, { lastTeamReplyAt: FieldValue.serverTimestamp() });
   });
