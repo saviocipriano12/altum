@@ -5,10 +5,11 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
 import styles from "./conversations.module.css";
 
-export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, disabled, disabledHint, requiresTemplate, onUse }: {
+export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, composerText, disabled, disabledHint, requiresTemplate, onUse }: {
   tenantId: string;
   appointmentId: string;
   chatId: string;
+  composerText: string;
   disabled: boolean;
   disabledHint?: string;
   requiresTemplate: boolean;
@@ -16,7 +17,9 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [insertedDraft, setInsertedDraft] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const inserted = insertedDraft === composerText;
 
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -41,7 +44,10 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
       if (!response.ok || !payload.draft || payload.chatId !== chatId || payload.appointmentId !== appointmentId) {
         throw new Error(payload.error || "Não foi possível conferir o horário da reunião.");
       }
-      if (!controller.signal.aborted) onUse(payload.draft);
+      if (!controller.signal.aborted) {
+        setInsertedDraft(payload.draft);
+        onUse(payload.draft);
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
         setError(error instanceof Error ? error.message : "Não foi possível preparar a confirmação.");
@@ -58,7 +64,7 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
     <aside className={styles.suggestion} aria-label="Confirmação de reunião">
       <div>
         <strong>Confirmação de reunião</strong>
-        {!requiresTemplate && (
+        {!requiresTemplate && !inserted && (
           <button type="button" className={styles.secondaryButton} disabled={disabled || loading}
             onClick={() => void prepareDraft()}>
             {loading ? "Conferindo horário…" : "Usar rascunho"}
@@ -66,6 +72,7 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
         )}
       </div>
       {requiresTemplate ? <p>Use um modelo aprovado do WhatsApp para avisar o cliente.</p>
+        : inserted ? <p role="status">Confirmação pronta para revisar.</p>
         : disabled && disabledHint ? <span className={styles.hint}>{disabledHint}</span>
         : error ? <p role="status">{error}</p> : <span className={styles.hint}>Confira o horário antes de enviar.</span>}
     </aside>
