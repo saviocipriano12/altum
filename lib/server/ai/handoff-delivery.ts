@@ -53,7 +53,7 @@ export async function pauseForAiHandoff(input: { tenantId: string; chatId: strin
     return proof;
   });
 }
-export async function deliverAiHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; authorization?: HandoffAckAuthorization | null; authorizePause?: boolean }) {
+export async function deliverAiHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; authorization?: HandoffAckAuthorization | null; authorizePause?: boolean; handoffReason?: string }) {
   let sent: { messageId: string; jobId: string; externalMessageId: string | null };
   if (input.authorizePause) {
     const outbound = await import("@/lib/server/chat-outbound");
@@ -66,8 +66,8 @@ export async function deliverAiHandoffAcknowledgement(input: { tenantId: string;
   const recorded = (await adminDb.collection("messages").doc(sent.messageId).get()).data();
   if (!recorded || recorded.tenantId !== input.tenantId || recorded.chatId !== input.chatId || recorded.sender !== "agent") throw new Error("Confirmacao do encaminhamento pendente de reconciliacao.");
   const notice = adminDb.collection("messages").doc(`${sent.messageId}_handoff`);
-  try { await notice.create({ tenantId: input.tenantId, chatId: input.chatId, sender: "system", type: "text", senderName: "Assistente Altum",
-    text: input.authorization || input.authorizePause ? "Encaminhamento humano registrado; acompanhe a tarefa e os alertas da equipe." : "Tentativa de encaminhamento sem confirmacao; confira as pendencias.", handoffAckMessageId: sent.messageId,
+  try { await notice.create({ tenantId: input.tenantId, chatId: input.chatId, sender: "system", type: "text", senderName: input.agentName,
+    text: input.authorization || input.authorizePause ? "Pedido encaminhado para a equipe." : "O encaminhamento ficou pendente. Confira os detalhes da conversa.", handoffAckMessageId: sent.messageId,
     createdAt: FieldValue.serverTimestamp() }); }
   catch (error) {
     const existing = await notice.get();

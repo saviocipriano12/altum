@@ -15,6 +15,7 @@ const { GET: readHandoff } = await import("../app/api/tenant/[tenantId]/chats/[c
 const { getChatState } = await import("../lib/server/ai/agent");
 const { getChatStateDocId } = await import("../lib/server/chat-state-identity");
 const { commitHumanChatControl, HandoffClaimConflict } = await import("../lib/server/chat-state-store");
+const { isAutomatedOutboundPaused } = await import("../lib/server/handoff-queue-state");
 
 test("team queue survives expiration and admits exactly one scoped claimant", async () => {
   const tenantId = "qa_handoff_queue_" + randomUUID().replaceAll("-", "");
@@ -73,21 +74,34 @@ test("team queue survives expiration and admits exactly one scoped claimant", as
     const privateChat = await seed("Privado", 8, "low", { channelId: privateChannelId, ownerId: first.uid });
     await seed("Manual", 12, "high", { pauseReason: "manual_pause", ownerId: first.uid });
     await seed("Encerrado", 12, "high", { status: "resolved", marker: true });
-    await seed("Reaberto", 12, "high", { closed: true, marker: true });
+    const closed = await seed("Reaberto", 12, "high", { closed: true, marker: true });
+    const temporary = await seed("Pausa temporária", 180, "low", { pauseReason: "manual_pause", ownerId: first.uid });
     await seed("Entrada direta", 12, "high", { pauseReason: "commercial_os_handoff", ownerId: first.uid });
-    assert.equal((await getChatState(tenantId, urgent.id)).aiEnabled, true);
-    assert.equal((await urgent.state.get()).get("handoffQueueActive"), true);
+    assert.equal((await getChatState(tenantId, urgent.id)).aiEnabled, false);
+    assert.equal((await getChatState(tenantId, normal.id)).aiEnabled, false);
+    const waiting = await urgent.ref.get();
+    assert.equal(isAutomatedOutboundPaused(waiting.data()!, (await urgent.state.get()).data(), waiting.createTime), true);
+    assert.equal((await getChatState(tenantId, closed.id)).aiEnabled, true);
+    assert.equal((await closed.state.get()).get("handoffQueueActive"), false);
+    assert.equal((await getChatState(tenantId, temporary.id)).aiEnabled, true);
+    await normal.state.update({ aiEnabled: true, pauseReason: null, pausedUntil: null });
+    assert.equal((await getChatState(tenantId, normal.id)).aiEnabled, false);
+    assert.equal((await normal.state.get()).get("aiEnabled"), false);
+    await urgent.state.update({ lastDecision: "handoff", lastDecisionReason: "lead_requested_human",
+      lastMessageId: "original", handoffSourceMessageId: "original" });
     assert.equal((await GET(request(viewer.token), context)).status, 403);
     const response = await GET(request(second.token), context);
     assert.equal(response.status, 200);
     const { items } = await response.json();
     assert.deepEqual(items.map((row: { chatId: string }) => row.chatId), [urgent.id, urgentRecent.id, normal.id]);
-    assert.equal(items[0].aiPaused, false);
+    assert.equal(items[0].aiPaused, true);
     assert.equal(items[0].contactName, "Novo pedido");
     assert.equal(items[0].canOpen, false);
     const managed = await GET(request(manager.token), context);
-    assert.deepEqual((await managed.json()).items.map((row: { contactName: string }) => row.contactName),
+    const managerItems = (await managed.json()).items;
+    assert.deepEqual(managerItems.map((row: { contactName: string }) => row.contactName),
       ["Urgente antigo", "Urgente recente", "Normal", "Privado"]);
+    assert.equal(managerItems[0].reason, "Cliente pediu para falar com a equipe.");
 
     const { version } = items[0];
     const body = { chatId: urgent.id, version };
@@ -99,6 +113,8 @@ test("team queue survives expiration and admits exactly one scoped claimant", as
     assert.equal((await results[winnerIndex].json()).changed, true);
     assert.match((await results[1 - winnerIndex].json()).error, new RegExp(winner.name));
     assert.equal((await urgent.ref.get()).get("assignedTo"), winner.uid);
+    assert.equal((await urgent.state.get()).get("pausedUntil"), null);
+    assert.equal((await getChatState(tenantId, urgent.id)).humanOwnerUserId, winner.uid);
     const replay = await POST(request(winner.token, body), context);
     assert.equal(replay.status, 200);
     assert.equal((await replay.json()).changed, false);
@@ -118,6 +134,7 @@ test("team queue survives expiration and admits exactly one scoped claimant", as
     await commitHumanChatControl({ tenantId, chatId: urgent.id, expectedChatGeneration: direct.createTime!,
       action: "resume", actor: { id: winner.uid, name: winner.name }, owner: { id: winner.uid, name: winner.name }, pausedUntil: null });
     assert.equal((await urgent.state.get()).get("handoffQueueActive"), false);
+    assert.equal(isAutomatedOutboundPaused(waiting.data()!, (await urgent.state.get()).data(), waiting.createTime), false);
     const afterReturn = await GET(request(winner.token), context);
     assert.equal((await afterReturn.json()).items.some((row: { chatId: string }) => row.chatId === urgent.id), false);
 

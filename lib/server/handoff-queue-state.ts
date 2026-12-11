@@ -5,6 +5,11 @@ type Row = Record<string, unknown>;
 
 export const HANDOFF_PAUSE_REASONS = ["handoff_requested", "commercial_os_handoff"] as const;
 
+export function hasHandoffRequest(state: Row) {
+  return state.handoffQueueActive !== false && (Boolean(state.handoffRequestedAt) ||
+    HANDOFF_PAUSE_REASONS.some(reason => reason === state.pauseReason));
+}
+
 export function handoffQueueTime(value: unknown): number {
   if (value instanceof Date) return value.getTime();
   if (typeof value === "object" && value && "toMillis" in value && typeof value.toMillis === "function") {
@@ -21,11 +26,8 @@ export function legacyHandoffTime(state: Row) {
 
 export function activeHandoff(chat: Row, state: Row, generation: FirebaseFirestore.Timestamp | undefined) {
   if (!generation || chat.isGroup === true || ["resolved", "archived"].includes(String(chat.status))) return null;
-  const storedTime = state.handoffRequestedAt;
-  const legacy = state.pauseReason === "handoff_requested";
-  const commercial = state.pauseReason === "commercial_os_handoff";
-  if (!storedTime && !legacy && !commercial) return null;
-  const requestedAt = handoffQueueTime(storedTime) || legacyHandoffTime(state);
+  if (!hasHandoffRequest(state)) return null;
+  const requestedAt = handoffQueueTime(state.handoffRequestedAt) || legacyHandoffTime(state);
   if (!Number.isFinite(requestedAt) || requestedAt <= handoffQueueTime(chat.lastServiceClosedAt)) return null;
   const ownerId = resolveCommercialAssigneeId(chat) ||
     (typeof state.humanOwnerUserId === "string" ? state.humanOwnerUserId : "");
@@ -37,10 +39,14 @@ export function activeHandoff(chat: Row, state: Row, generation: FirebaseFiresto
     state.tenantId, state.chatId, generation.seconds, generation.nanoseconds,
     requestedAt,
   ])).digest("hex");
-  return { requestedAt, ownerId, ownerName, version, aiPaused: state.aiEnabled === false &&
-    (!state.pausedUntil || handoffQueueTime(state.pausedUntil) > Date.now()) };
+  return { requestedAt, ownerId, ownerName, version, aiPaused: true };
 }
 
 export function canClaimUnassignedHandoff(chat: Row, userId: string) {
   return String(chat.channelScope || "").toLowerCase() !== "personal" || chat.channelOwnerUserId === userId;
+}
+
+export function isAutomatedOutboundPaused(chat: Row, state: Row | undefined, generation: FirebaseFirestore.Timestamp | undefined) {
+  return Boolean(state && (activeHandoff(chat, state, generation) ||
+    handoffQueueTime(state.pausedUntil) > Date.now() || (state.aiEnabled === false && state.humanOwnerUserId)));
 }

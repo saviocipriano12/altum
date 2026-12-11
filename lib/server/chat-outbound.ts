@@ -66,6 +66,7 @@ type QueuedText = {
   aiDeliveryExpiresAt?: Date;
   handoffAckAuthorization?: HandoffAckAuthorization;
   atomicHandoffPause?: boolean;
+  handoffReason?: string;
   replyToId?: string | null;
   actor: ChatDispatchActor;
   clientRequestId?: string | null;
@@ -132,7 +133,8 @@ export async function queueTenantChatText(input: QueuedText) {
         pauseReason: "handoff_requested", updatedBy: "altum_ai_handoff", updatedByName: "Assistente Altum", handoffPauseToken: handoffAckAuthorization.token,
         handoffSourceMessageId: aiSourceMessageId, handoffAckAuthorization,
         ...(handoffPauseMatches(data, handoffAckAuthorization) ? {} : {
-          handoffQueueActive: true, handoffRequestedAt: FieldValue.serverTimestamp(), handoffQueueVersion: null, handoffQueueReason: null,
+          handoffQueueActive: true, handoffRequestedAt: FieldValue.serverTimestamp(), handoffQueueVersion: null,
+          handoffQueueReason: clean(input.handoffReason, 180) || null,
         }),
         updatedAt: FieldValue.serverTimestamp() };
       if (state.exists && state.updateTime) batch.update(stateRef, patch, { lastUpdateTime: state.updateTime }); else batch.create(stateRef, patch);
@@ -152,7 +154,7 @@ export async function queueTenantChatText(input: QueuedText) {
   });
 }
 
-export async function queueTenantHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string }) {
+export async function queueTenantHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; handoffReason?: string }) {
   const clientRequestId = handoffAcknowledgementRequestId(input.sourceMessageId);
   const identity = createChatOutboundIdentity({ tenantId: input.tenantId, chatId: input.chatId, clientRequestId });
   const [job, chat, state] = await adminDb.getAll(adminDb.collection("chat_outbound_jobs").doc(identity.jobId), adminDb.collection("chats").doc(input.chatId),
@@ -163,7 +165,8 @@ export async function queueTenantHandoffAcknowledgement(input: { tenantId: strin
   const authorization: HandoffAckAuthorization = prior || { token: randomUUID(), sourceMessageId: input.sourceMessageId, pausedUntilMs: Date.now() + 1800000,
     ownerId: String(chat.data()?.assignedTo || chat.data()?.ownerId || "") || null };
   const enqueue = (proof: HandoffAckAuthorization) => queueTenantChatText({ tenantId: input.tenantId, chatId: input.chatId, text: input.text, origin: "ai", aiSourceMessageId: input.sourceMessageId,
-    actor: { id: "altum_ai", name: input.agentName }, clientRequestId, handoffAckAuthorization: proof, atomicHandoffPause: true });
+    actor: { id: "altum_ai", name: input.agentName }, clientRequestId, handoffAckAuthorization: proof, atomicHandoffPause: true,
+    handoffReason: input.handoffReason });
   try { return await enqueue(authorization); }
   catch (error) {
     if (!(error instanceof ChatOutboundIdempotencyError)) throw error;

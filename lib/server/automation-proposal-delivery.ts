@@ -10,6 +10,7 @@ import { TenantAccessError } from "@/lib/server/tenant";
 import { commitChatOutboundEnqueue } from "@/lib/server/chat-outbound-enqueue";
 import { createChatOutboundFingerprint, createChatOutboundIdentity } from "@/lib/server/chat-outbound-idempotency";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
+import { isAutomatedOutboundPaused } from "@/lib/server/handoff-queue-state";
 import { normalizeOutboundText } from "@/lib/server/chat-outbound-payload";
 import { InboundAutomationPreparingError } from "@/lib/server/automation-inbound-execution";
 import { supportsAtomicAutomationEffect, supportsAtomicCrmEffect, supportsReceiptBackedAutomationAction } from "@/lib/automation-effect-contract";
@@ -583,7 +584,7 @@ export async function assertProposalAutomationSchedule(tx: FirebaseFirestore.Tra
   if (channel.data()?.tenantId !== row.tenantId || channel.data()?.status !== "active" ||
       routingDigest(chat.data()!, channel.data()!) !== accepted.routingDigest) throw new Error("PROPOSAL_SCHEDULE_ROUTING_REVOKED");
   const state = (await tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(row.tenantId, row.chatId)))).data();
-  if (millis(state?.pausedUntil) > Date.now() || state?.aiEnabled === false && state?.humanOwnerUserId) throw new Error("PROPOSAL_SCHEDULE_HUMAN_PAUSE");
+  if (isAutomatedOutboundPaused(chat.data()!, state, chat.createTime)) throw new Error("PROPOSAL_SCHEDULE_HUMAN_PAUSE");
   if (phase === "enqueue" || phase === "quota") {
     if (row.status !== "processing" || row.claimToken !== token || millis(row.leaseUntil) <= Date.now()) throw new Error("PROPOSAL_SCHEDULE_CLAIM_LOST");
   }
@@ -642,8 +643,7 @@ export async function assertProposalAutomationDeliveryAllowed(job: Record<string
   if (!channel.exists || channel.data()?.tenantId !== job.tenantId || routingDigest(chat.data()!, channel.data()!) !== job.automationProposalRoutingDigest) throw new Error("PROPOSAL_AUTOMATION_ROUTING_REVOKED");
   const state = await tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(String(job.tenantId), String(job.chatId))));
   const control = state.data();
-  if ((typeof control?.pausedUntil?.toMillis === "function" && control.pausedUntil.toMillis() > Date.now()) ||
-      (control?.aiEnabled === false && control?.humanOwnerUserId)) throw new Error("PROPOSAL_AUTOMATION_HUMAN_PAUSE");
+  if (isAutomatedOutboundPaused(chat.data()!, control, chat.createTime)) throw new Error("PROPOSAL_AUTOMATION_HUMAN_PAUSE");
   await assertPlan(tx, source.data()!, job);
 }
 import { businessAutomationTrigger } from "@/lib/server/crm/stage-source-contract";

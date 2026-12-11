@@ -6,7 +6,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { assertChatStateScope } from "@/lib/chat-state-scope";
 import { writeScopedChatState } from "@/lib/server/chat-state-store";
-import { legacyHandoffTime } from "@/lib/server/handoff-queue-state";
+import { activeHandoff, hasHandoffRequest } from "@/lib/server/handoff-queue-state";
 import { completeHandlerEffects, prepareHandlerHandoffEffects, resumeHandlerEffects, HandlerContinuationReviewError, type HandlerEffect } from "@/lib/server/ai/handler-continuation";
 import { prepareAiExecutionAuthority } from "@/lib/server/ai/execution-authority";
 import { readConversationTurn } from "@/lib/server/ai/conversation-turn-store";
@@ -2267,18 +2267,33 @@ export async function getChatState(tenantId: string, chatId: string, allowAutoRe
 
   assertChatStateScope(snap.data(), tenantId, chatId);
   const data = snap.data() as ChatStateDoc;
+  const hasRequest = hasHandoffRequest(data);
+  const handoffChat = hasRequest ? await adminDb.collection("chats").doc(chatId).get() : null;
+  const pendingHandoff = handoffChat?.data()?.tenantId === tenantId
+    ? activeHandoff(handoffChat.data()!, data, handoffChat.createTime) : null;
+  // This deadline also limits the delivery of the original acknowledgement.
+  // A live request still belongs to the team after that permission expires.
+  if (pendingHandoff && data.aiEnabled !== false && allowAutoResume) {
+    await writeScopedChatState(tenantId, chatId, {
+      aiEnabled: false, pausedUntil: null,
+      humanOwnerUserId: pendingHandoff.ownerId || null,
+      pauseReason: pendingHandoff.ownerId ? "human_takeover" : "handoff_requested",
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { expectedVersion: snap.updateTime, expectedChatGeneration: handoffChat?.createTime });
+    return getChatState(tenantId, chatId, false);
+  }
   const pausedUntil = toDate(data.pausedUntil);
   const hasHumanOwner =
     typeof data.humanOwnerUserId === "string" && data.humanOwnerUserId.trim()
       ? data.humanOwnerUserId.trim()
       : null;
-  const shouldAutoResume =
-    Boolean(pausedUntil && pausedUntil.getTime() <= Date.now()) &&
-    (data.aiEnabled === false || Boolean(hasHumanOwner) || Boolean(data.pauseReason));
+  const finishedHandoff = hasRequest && !pendingHandoff && handoffChat?.data()?.tenantId === tenantId &&
+    ["handoff_requested", "human_takeover"].includes(data.pauseReason || "");
+  const shouldAutoResume = !pendingHandoff && (finishedHandoff ||
+    (Boolean(pausedUntil && pausedUntil.getTime() <= Date.now()) &&
+    (data.aiEnabled === false || Boolean(hasHumanOwner) || Boolean(data.pauseReason))));
 
   if (shouldAutoResume && allowAutoResume) {
-    const legacyRequestedAt = data.pauseReason === "handoff_requested" && !snap.get("handoffRequestedAt")
-      ? legacyHandoffTime(data) : 0;
     const resumed = await writeScopedChatState(tenantId, chatId,
       {
         tenantId,
@@ -2287,10 +2302,11 @@ export async function getChatState(tenantId: string, chatId: string, allowAutoRe
         pausedUntil: null,
         humanOwnerUserId: null,
         pauseReason: null,
-        ...(legacyRequestedAt ? { handoffQueueActive: true, handoffRequestedAt: new Date(legacyRequestedAt) } : {}),
+        ...(finishedHandoff ? { handoffQueueActive: false, handoffRequestedAt: FieldValue.delete(),
+          handoffQueueVersion: null, handoffQueueReason: null } : {}),
         updatedAt: FieldValue.serverTimestamp(),
       },
-      { expectedVersion: snap.updateTime }
+      { expectedVersion: snap.updateTime, expectedChatGeneration: handoffChat?.createTime }
     );
     if (!resumed) return getChatState(tenantId, chatId, false);
 
@@ -2365,9 +2381,9 @@ export async function getChatState(tenantId: string, chatId: string, allowAutoRe
   return {
     tenantId,
     chatId,
-    aiEnabled: data.aiEnabled !== false,
-    pausedUntil,
-    humanOwnerUserId: hasHumanOwner,
+    aiEnabled: !pendingHandoff && data.aiEnabled !== false,
+    pausedUntil: pendingHandoff ? null : pausedUntil,
+    humanOwnerUserId: pendingHandoff?.ownerId || hasHumanOwner,
     updatedByName:
       typeof data.updatedByName === "string" && data.updatedByName.trim()
         ? data.updatedByName.trim()

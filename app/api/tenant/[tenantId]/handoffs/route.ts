@@ -3,7 +3,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { ChatStateContextError, ChatStateIdentityError } from "@/lib/chat-state-scope";
 import { resolveCommercialAssigneeId, canAccessAssignedCommercialRecord } from "@/lib/commercial-record-access";
-import type { HandoffQueueRow } from "@/lib/handoff-queue";
+import { handoffReasonLabel, type HandoffQueueRow } from "@/lib/handoff-queue";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { commitHumanChatControl, HandoffClaimConflict } from "@/lib/server/chat-state-store";
 import { getConversationCaseRoute } from "@/lib/server/commercial-os/case-routing";
@@ -85,8 +85,9 @@ export async function GET(req: Request, context: Context) {
           reason = clean(packet.reason, 180);
         } else if (!reason && state.lastDecision === "handoff" && state.lastMessageId &&
             state.lastMessageId === state.handoffSourceMessageId) {
-          reason = clean(state.lastDecisionReason, 180).replaceAll("_", " ");
+          reason = clean(state.lastDecisionReason, 180);
         }
+        reason = handoffReasonLabel(reason);
         const priority = chat.priority === "high" || chat.priority === "medium" ? chat.priority : "low";
         items.push({ chatId: doc.id, version: handoff.version, ownerName: handoff.ownerId ? handoff.ownerName || "Atendente" : "",
           requestedAt: handoff.requestedAt, aiPaused: handoff.aiPaused, canOpen, canClaim, priority,
@@ -116,14 +117,14 @@ export async function POST(req: Request, context: Context) {
     const { changed, chat: previous } = await commitHumanChatControl({
       tenantId, chatId: chat.id, expectedChatGeneration: chat.createTime, action: "takeover",
       actor: { id: user.uid, name: user.name }, owner: { id: user.uid, name: user.name },
-      pausedUntil: new Date(Date.now() + 4 * 60 * 60_000), claimVersion: body.version,
+      pausedUntil: null, claimVersion: body.version,
     });
     const leadId = clean(previous.leadId, 180);
     if (changed && leadId) {
       await recordLeadConversionStep({
         tenantId, leadId, step: "handoff", source: "chat_takeover", actorId: user.uid, actorName: user.name,
         detail: `Atendimento assumido por ${user.name}.`,
-        metadata: { chatId: chat.id, humanOwnerUserId: user.uid, pausedMinutes: 240 },
+        metadata: { chatId: chat.id, humanOwnerUserId: user.uid },
       }).catch(error => console.error("Falha ao registrar atendimento na trilha de conversão:", error));
     }
     return NextResponse.json({ chatId: chat.id, changed }, { headers: noStore });

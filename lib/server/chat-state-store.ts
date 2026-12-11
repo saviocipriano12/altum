@@ -85,7 +85,7 @@ export function commitHumanChatControl(input: {
         ownerId: input.owner.id, actorId: input.actor.id }, tx);
     }
     applyChatStateWrite(tx, prepared, {
-      aiEnabled: resume, pausedUntil: resume ? null : input.pausedUntil,
+      aiEnabled: resume, pausedUntil: resume || handoff ? null : input.pausedUntil,
       humanOwnerUserId: resume ? null : input.owner.id,
       pauseReason: resume ? null : input.action === "takeover" ? "human_takeover" : "manual_pause",
       ...(resume ? { handoffQueueActive: false, handoffRequestedAt: FieldValue.delete(), handoffQueueVersion: null, handoffQueueReason: null } :
@@ -101,7 +101,7 @@ export function commitHumanChatControl(input: {
     tx.create(messageRef, {
       tenantId: input.tenantId, chatId: input.chatId, sender: "system", type: "text",
       text: resume ? `IA retomada por ${input.actor.name}.` : input.action === "takeover"
-        ? `Handoff assumido por ${input.owner.name}. IA pausada temporariamente.` : `IA pausada por ${input.owner.name}.`,
+        ? `${input.owner.name} assumiu o atendimento. A IA está pausada.` : `IA pausada por ${input.owner.name}.`,
       createdAt: FieldValue.serverTimestamp(),
     });
     return { chat, changed: true };

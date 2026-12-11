@@ -20,6 +20,7 @@ import { crmMutationBaseline, ownedCrmFields } from "@/lib/server/crm/field-owne
 import { commitChatOutboundEnqueue } from "@/lib/server/chat-outbound-enqueue";
 import { createChatOutboundFingerprint, createChatOutboundIdentity } from "@/lib/server/chat-outbound-idempotency";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
+import { isAutomatedOutboundPaused } from "@/lib/server/handoff-queue-state";
 import { normalizeOutboundText } from "@/lib/server/chat-outbound-payload";
 import { InboundAutomationPreparingError } from "@/lib/server/automation-inbound-execution";
 import { normalizePipelineStageId } from "@/lib/pipeline";
@@ -252,7 +253,7 @@ export async function assertStageAutomationSchedule(tx: FirebaseFirestore.Transa
     const channel = await tx.get(adminDb.collection("tenant_channels").doc(channelId));
     if (channel.data()?.tenantId !== row.tenantId || channel.data()?.status !== "active" || !sameRouting(chat.data()!, channel.data()!, manifest.routingDigest)) throw new StageAutomationAuthorizationError("STAGE_SCHEDULE_ROUTING_REVOKED");
     const state = (await tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(row.tenantId, row.chatId)))).data();
-    if (millis(state?.pausedUntil) > Date.now() || state?.aiEnabled === false && state?.humanOwnerUserId) throw new StageAutomationAuthorizationError("STAGE_SCHEDULE_HUMAN_PAUSE");
+    if (isAutomatedOutboundPaused(chat.data()!, state, chat.createTime)) throw new StageAutomationAuthorizationError("STAGE_SCHEDULE_HUMAN_PAUSE");
   } else if (!supportsAtomicAutomationEffect(action) || manifest.internalEffectProtocolVersion !== 1 || row.internalEffectProtocolVersion !== 1 ||
       root.stageInternalEffectProtocolVersion !== 1 || row.chatId !== null || manifest.routingDigest !== null || phase === "enqueue" || phase === "delivery") throw new StageAutomationAuthorizationError("STAGE_INTERNAL_SCHEDULE_INVALID");
   if (["quota", "enqueue", "effect"].includes(phase) && (row.status !== "processing" || row.claimToken !== token || millis(row.leaseUntil) <= Date.now() ||
@@ -452,5 +453,5 @@ export async function assertStageAutomationDeliveryAllowed(job: Record<string, u
   const channel = await tx.get(adminDb.collection("tenant_channels").doc(channelId));
   if (channel.data()?.tenantId !== job.tenantId || !sameRouting(chat.data()!, channel.data()!, String(job.stageAutomationRoutingDigest))) throw new StageAutomationAuthorizationError("STAGE_AUTOMATION_ROUTING_REVOKED");
   const control = (await tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(String(job.tenantId), String(job.chatId))))).data();
-  if (control?.pausedUntil?.toMillis?.() > Date.now() || control?.aiEnabled === false && control?.humanOwnerUserId) throw new StageAutomationAuthorizationError("STAGE_AUTOMATION_HUMAN_PAUSE");
+  if (isAutomatedOutboundPaused(chat.data()!, control, chat.createTime)) throw new StageAutomationAuthorizationError("STAGE_AUTOMATION_HUMAN_PAUSE");
 }

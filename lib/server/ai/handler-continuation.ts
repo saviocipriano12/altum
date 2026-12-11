@@ -190,7 +190,9 @@ export async function resumeHandlerEffects(context: Context): Promise<Result | n
         if (Object.entries(binding).some(([key, value]) => key === "commercialSelectionId" ? (row[key] ?? null) !== value : row[key] !== value)) throw new HandlerContinuationReviewError();
       });
       const { deliverAiHandoffAcknowledgement } = await import("./handoff-delivery");
-      try { await deliverAiHandoffAcknowledgement(checkedHandoffDelivery(prepared.preparedHandoff.delivery, context)); }
+      try {
+        await deliverAiHandoffAcknowledgement({ ...checkedHandoffDelivery(prepared.preparedHandoff.delivery, context), handoffReason: prepared.result.reason });
+      }
       catch (error) {
         const resolved = await adminDb.runTransaction(async tx => {
           const binding = await source(tx, context, true);
