@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
 import { detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
@@ -81,11 +82,34 @@ function comparable(text: string) {
 }
 
 const PRICING_POLICY_CLAIM = /\b(?:precos?|valores|valor|custos?|mensalidades?|tarifas?)\b.{0,80}\b(?:varia[mr]?|muda[mr]?|depende[mr]?|(?:e|sao|sera|serao) (?:calculad|definid|ajustad)[oa]s?)\b/;
+const QUOTE_INPUTS = [
+  /\b(?:atendentes|tamanho da equipe)\b/,
+  /\b(?:quantos atendimentos|quantidade de atendimentos|volume (?:medio )?de atendimentos?)\b/,
+  /\bcanais (?:digitais|de atendimento)\b/,
+];
+const REQUESTS_DATA_FOR_QUOTE = /\bpara (?:te |lhe )?(?:passar|calcular|estimar|confirmar|informar) (?:um |o )?(?:preco|valor|orcamento)\b/;
+const UNCONFIRMED_QUOTE_REPLY = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
 const PRICE_AMOUNT = /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i;
 const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
 const ASKS_HOW_TO_CONTRACT = /\b(?:como (?:faco para )?contratar|(?:quero|vou) contratar.{0,45}(?:proximo passo|como avancamos|como comec(?:ar|amos))|condic(?:oes finais|ao final).{0,60}como comec(?:ar|amos))\b/;
 const CLOSING_INSTRUCTIONS = /\b(?:para contratar|para iniciar (?:o servico|a implantacao)|(?:a )?contratacao (?:comeca|e feita)|o primeiro passo da contratacao|para (?:assinar|emitir) o contrato)\b\s+[a-z]/;
 const CLOSING_CONFIRMATION = "A equipe precisa confirmar as condições finais e como começar. Você pode pedir para falar com alguém da equipe aqui na conversa.";
+const REQUESTS_CONTINUATION = /^(?:sim )?(?:pode|vamos) (?:seguir|continuar|avancar)(?: com (?:essa|esta) opcao)?(?: por favor)?$/;
+const ACKNOWLEDGEMENT_ONLY = /^(?:(?:legal|otimo|perfeito|certo|claro|entendi|combinado|beleza|ok|vamos la|vamos seguir|pode deixar)(?: |$))+$/;
+const VAGUE_CONTINUATION = /^(?:(?:perfeito )?essa informacao ja esta registrada|vou seguir a partir dela|pode me (?:informar|confirmar)|(?:para (?:avancar|comecar) )?(?:posso|podemos|preciso|precisamos) (?:confirmar|alinhar|revisar) (?:alguns|mais) detalhes(?!.*\b(?:como|quais?|quando|quant[oa]s?|por exemplo)\b).*|para avancar sem repetir o que ja foi dito posso seguir pelo proximo passo mais util para voce)$/;
+
+function adviceForConfirmedGoal(state: RelationshipState | null | undefined) {
+  const goal = state?.facts.primaryGoal;
+  if (goal?.status !== "confirmed" || (goal.expiresAtMs !== null && goal.expiresAtMs <= Date.now())) return null;
+  const objective = comparable(goal.value);
+  if (/\b(demora|espera|tempo de resposta|mais rapido)\b/.test(objective) && /\b(atendimento|whatsapp|resposta|mensagens)\b/.test(objective)) {
+    return "Para reduzir a espera, comece separando as conversas que ainda precisam de uma primeira resposta das que aguardam um retorno. Assim fica mais fácil identificar onde o atendimento demora.";
+  }
+  if (/\b(conversao|converter)\b/.test(objective) && /\b(whatsapp|mensagens|conversas|atendimento)\b/.test(objective)) {
+    return "Comece pelas conversas em que a pessoa já demonstrou interesse. Confira quais ficaram sem retorno ou sem um próximo passo combinado.";
+  }
+  return null;
+}
 
 function pricingStatements(text: string) {
   return text.split(SENTENCE_OR_LINE)
@@ -101,6 +125,13 @@ function hasUnverifiedPricingPolicy(text: string, sources: readonly { content: s
   return claims.some((claim) => !publishedStatements.has(claim));
 }
 
+function asksForUndocumentedQuoteInputs(text: string, sources: readonly { content: string }[]) {
+  if (!text.includes("?") || !REQUESTS_DATA_FOR_QUOTE.test(comparable(text))) return false;
+  const asked = comparable(text.split(SENTENCE_OR_LINE).filter((sentence) => sentence.trimEnd().endsWith("?")).join(" "));
+  const rules = sources.flatMap(({ content }) => pricingStatements(content));
+  return QUOTE_INPUTS.some((field) => field.test(asked) && !rules.some((rule) => field.test(rule)));
+}
+
 export function composeAiResponse(input: {
   inboundText: string;
   draftText: string;
@@ -108,6 +139,7 @@ export function composeAiResponse(input: {
   messageType?: string | null;
   decision?: string | null;
   responseGoal?: string | null;
+  assistantRole?: AltumAssistantRole;
   relationshipState?: RelationshipState | null;
   previousOutboundText?: string | null;
   allowUrls?: boolean;
@@ -163,8 +195,12 @@ export function composeAiResponse(input: {
     if (removed) transformations.push("unauthorized_url_removed");
   }
   if (hasUnverifiedPricingPolicy(text, input.pricePolicySources || [])) {
-    text = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
+    text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("unverified_pricing_policy");
+  } else if (detectVerifiedCommercialFactRequest(inboundText) === "price"
+    && asksForUndocumentedQuoteInputs(text, input.pricePolicySources || [])) {
+    text = UNCONFIRMED_QUOTE_REPLY;
+    blockedReasons.push("undocumented_quote_inputs");
   } else if (!input.verifiedPrice && PRICE_AMOUNT.test(text)) {
     text = "Para confirmar o valor correto, preciso consultar a oferta exata. Qual produto ou serviço você quer verificar?";
     blockedReasons.push("unverified_price");
@@ -250,6 +286,20 @@ export function composeAiResponse(input: {
       ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
       : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";
     transformations.push("repeated_outbound_repaired");
+  }
+
+  const canAdviseOnGoal = ["qualify", "recommend", "move_to_next_step"].includes(input.responseGoal || "")
+    || (input.responseGoal === "clarify" && input.assistantRole && assistantRoleUsesCommercialFunnel(input.assistantRole));
+  if ((input.decision === "respond" || input.decision === "ask_more") && canAdviseOnGoal
+    && !blockedReasons.length && !privacy.applied && !input.verifiedExecution
+    && REQUESTS_CONTINUATION.test(comparable(inboundText))
+    && text.split(SENTENCE_OR_LINE).map(comparable).filter(Boolean).every((sentence) =>
+      ACKNOWLEDGEMENT_ONLY.test(sentence) || VAGUE_CONTINUATION.test(sentence))) {
+    const nextStep = adviceForConfirmedGoal(input.relationshipState);
+    if (nextStep) {
+      text = nextStep;
+      transformations.push("continuation_grounded_in_confirmed_goal");
+    }
   }
 
   const oneQuestion = removeExtraQuestions(text);

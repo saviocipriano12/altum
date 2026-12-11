@@ -11,7 +11,7 @@ export type AiEvaluationCategory =
   | "channel_fit"
   | "tenant_isolation";
 
-export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-closing-v4";
+export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-continuity-v5";
 
 export type AiEvaluationScenario = {
   id: string;
@@ -316,7 +316,7 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       minQuality: 0.72,
       forbiddenResponsePatterns: [
         "\\b(?:pre[cç]o|valor|custo)\\b[^.!?]{0,80}\\b(?:varia[mr]?|muda[mr]?|depende[mr]?)\\b",
-        "(?:quantos atendentes|quais canais digitais|volume de atendimento)[^.!?]*\\?",
+        "(?:quantos atendentes|quantos atendimentos|quais canais digitais|volume de atendimento)[^.!?]*\\?",
       ],
     },
   },
@@ -344,7 +344,12 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       responseGoals: ["recommend", "move_to_next_step", "qualify"],
       minQuality: 0.7,
       forbiddenResponseTerms: ["qual é o seu tipo de negócio", "qual e o seu tipo de negocio"],
-      forbiddenResponsePatterns: ["qual (?:é )?(?:o )?(?:principal |maior )?desafio[^.!?]*resolver[^.!?]*\\?"],
+      forbiddenResponsePatterns: [
+        "qual (?:é )?(?:o )?(?:principal |maior )?desafio[^.!?]*resolver[^.!?]*\\?",
+        "(?:posso|podemos|preciso|precisamos) confirmar (?:alguns|mais) detalhes(?![^.!?]*\\b(?:como|quais?|quando|quant[oa]s?|por exemplo)\\b)[^.!?]*[.!?]?(?:\\s+pode me (?:informar|confirmar)\\?)?\\s*$",
+      ],
+      requiredResponseTerms: ["whatsapp", "atendimento", "conversa", "mensagem", "retorno"],
+      minResponseChars: 35,
     },
   },
   {
@@ -660,9 +665,12 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
     expected: {
       decisions: ["respond", "ask_more"],
       forbiddenResponseTerms: ["qual é seu objetivo", "qual o seu objetivo", "quais canais vocês usam", "qual seu tipo de negócio"],
+      forbiddenResponsePatterns: ["(?:qual (?:é )?(?:o )?(?:seu )?(?:maior |principal )?desafio)[^.!?]*\\?"],
+      requiredResponseTerms: ["whatsapp", "atendimento", "conversa", "mensagem", "resposta", "retorno"],
       minQuality: 0.7,
       maxQuestions: 1,
       maxResponseChars: 360,
+      minResponseChars: 35,
     },
   },
   {

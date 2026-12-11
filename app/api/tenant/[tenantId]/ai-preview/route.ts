@@ -814,6 +814,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       messageType: clean(effectiveBody.messageType, 40) || "text",
       decision: choice.decision,
       responseGoal: plannerDecision.responseGoal,
+      assistantRole: effectiveAssistantRole,
       relationshipState: previewLeadMemory?.relationshipState || null,
       allowUrls: false,
       verifiedUrls: liveCatalogTurn?.verifiedUrls,

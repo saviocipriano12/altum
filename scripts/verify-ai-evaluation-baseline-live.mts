@@ -314,6 +314,7 @@ for (const scenario of selectedScenarios) {
       messageType: scenario.messageType || "text",
       decision,
       responseGoal: plannerDecision.responseGoal,
+      assistantRole: effectiveAssistantRole,
       relationshipState: scenarioLeadMemory?.relationshipState || null,
       allowUrls: false,
       verifiedPrice: kbDocs.some((doc) => doc.type === "catalog" && doc.priceFrom !== null && doc.priceFrom !== undefined),

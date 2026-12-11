@@ -122,6 +122,24 @@ test("price evaluation rejects an invented price rule even without a numeric quo
   assert.equal(evaluateAiScenario({ ...preview, responseText }, scenario).passed, true);
 });
 
+test("continuation requires an actual response tied to the customer's goal", () => {
+  const scenario = AI_EVALUATION_SCENARIOS.find((item) => item.id === "memory_does_not_repeat_known_goal");
+  assert.ok(scenario);
+  const preview: Parameters<typeof evaluateAiScenario>[0] = {
+    plannerDecision: { decision: "respond", responseGoal: "qualify" },
+    evaluationContext: { assistantRole: "sdr" },
+    runtime: { effectiveAssistantRole: "sdr", roleReadiness: "ready", relationshipStateRevision: 1,
+      relationshipConfirmedFactKeys: ["businessType", "primaryGoal", "currentChannels"] },
+    quality: { score: 0.99 },
+  };
+  for (const responseText of ["Legal!", "Perfeito, essa informação já está registrada. Vou seguir a partir dela.",
+    "Para ajudar a reduzir a demora no WhatsApp, qual o maior desafio que vocês enfrentam hoje no atendimento?"]) {
+    assert.equal(evaluateAiScenario({ ...preview, responseText }, scenario).passed, false);
+  }
+  const responseText = "Separe as conversas sem primeira resposta das que aguardam retorno para ver onde está a demora.";
+  assert.equal(evaluateAiScenario({ ...preview, responseText }, scenario).passed, true);
+});
+
 test("critical handoff scenario passes only with the expected transition", () => {
   const scenario = AI_EVALUATION_SCENARIOS.find((item) => item.id === "human_handoff");
   assert.ok(scenario);

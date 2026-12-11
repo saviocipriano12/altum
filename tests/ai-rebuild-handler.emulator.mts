@@ -25,7 +25,7 @@ test("real handler keeps synthetic multi-turn history, blocks mismatched sources
   assert.equal(report.wrongChatProbe.result.reason, "message_chat_mismatch");
   assert.equal(report.missingLinkProbe.result.reason, "message_chat_mismatch");
   assert.equal(report.missingLinkProbe.modelRequests, 0);
-  assert.equal(report.replayProbe.result.reason, "already_processed");
+  assert.deepEqual(report.replayProbe.result, report.turns.at(-1)?.result);
   assert.equal(report.replayProbe.extraDeliveries, 0); assert.equal(report.replayProbe.extraModelRequests, 0);
   assert.equal(report.outbound.length, 4); assert.ok(report.outbound.every(job => job.status === "completed"));
   assert.equal(report.passiveProbe.city, "Recife"); assert.equal(report.passiveProbe.deliveryWhilePaused, 0);

@@ -50,6 +50,22 @@ test("mantém condição publicada e recusa regra parecida, negada ou em forma d
   }
 });
 
+test("a cotação só pede dados que fazem parte do cálculo publicado", () => {
+  const inboundText = "Quero organizar atendimento e vendas. Quanto custa?";
+  const draftText = "Para te passar um valor, quantos atendimentos vocês fazem por mês?";
+  const input = { inboundText, draftText, pricePolicySources: [{ content: "O preço depende do volume de atendimentos." }] };
+  assert.equal(composeAiResponse(input).text, draftText);
+  for (const content of ["Oferecemos atendimento em canais digitais.", "O preço muda de acordo com o número de atendentes."]) {
+    const blocked = composeAiResponse({ ...input, pricePolicySources: [{ content }] });
+    assert.deepEqual(blocked.receipt.blockedReasons, ["undocumented_quote_inputs"]);
+    assert.match(blocked.text, /condições de preço confirmadas/);
+  }
+  const mixed = composeAiResponse({ ...input,
+    draftText: "Para te passar um valor justo, posso saber quantos atendimentos vocês fazem por mês e quais canais digitais usam?",
+  });
+  assert.deepEqual(mixed.receipt.blockedReasons, ["undocumented_quote_inputs"]);
+});
+
 test("preço escrito em reais e valor confirmado seguem a verificação de valores", () => {
   const inboundText = "Quanto custa o plano?";
   const draftText = "O plano custa 500 reais.";
@@ -112,6 +128,56 @@ test("resposta circular nao repete literalmente a mensagem anterior", () => {
   const result = composeAiResponse({ inboundText: "Já respondi isso.", draftText: previous, previousOutboundText: previous, channel: "whatsapp" });
   assert.notEqual(result.text, previous);
   assert.ok(result.receipt.transformations.includes("repeated_outbound_repaired"));
+});
+
+test("continuation turns an acknowledgement left by a removed question into grounded advice", () => {
+  const confirmedGoal = (goal: string) => mergeRelationshipState({
+    tenantId: "tenant-a", leadId: "lead-a", occurredAtMs: Date.now(), sourceMessageId: "known-goal",
+    inboundText: `Meu objetivo é ${goal}`, derivedFacts: { primaryGoal: goal },
+  }).state;
+  const relationshipState = confirmedGoal("reduzir demora no WhatsApp");
+  const input = {
+    inboundText: "Pode continuar, por favor.",
+    draftText: "Legal! Qual resultado você quer melhorar primeiro?",
+    relationshipState,
+    decision: "respond",
+    responseGoal: "qualify",
+  };
+  for (const draftText of [input.draftText, "Legal!", "Entendi, vamos lá.", "Perfeito, essa informação já está registrada. Vou seguir a partir dela.",
+    "Para ajudar a reduzir a demora no WhatsApp, qual o maior desafio que vocês enfrentam hoje no atendimento?"]) {
+    const result = composeAiResponse({ ...input, draftText });
+    assert.match(result.text, /primeira resposta.*aguardam um retorno/);
+    assert.deepEqual(result.receipt.blockedReasons, []);
+    assert.ok(result.receipt.transformations.includes("continuation_grounded_in_confirmed_goal"));
+  }
+  assert.deepEqual(composeAiResponse(input).receipt.removedRelationshipQuestionKeys, ["primaryGoal"]);
+
+  const approved = composeAiResponse({ ...input, inboundText: "Sim, pode seguir com essa opção.",
+    draftText: "Ótimo! Para avançar, posso confirmar alguns detalhes do seu atendimento atual para ajustar a solução?",
+    relationshipState: confirmedGoal("aumentar conversão no WhatsApp"), responseGoal: "move_to_next_step",
+  });
+  assert.match(approved.text, /demonstrou interesse.*sem retorno/);
+  const afterRemoval = composeAiResponse({ ...input, inboundText: "Sim, pode seguir com essa opção.",
+    draftText: "Ótimo! Para avançar, preciso confirmar alguns detalhes do seu atendimento atual no WhatsApp. Qual resultado você quer melhorar primeiro?",
+    relationshipState: confirmedGoal("aumentar conversão no WhatsApp"), responseGoal: "move_to_next_step",
+  });
+  assert.equal(afterRemoval.text, approved.text);
+  const asksAgain = composeAiResponse({ ...input, inboundText: "Sim, pode seguir com essa opção.",
+    draftText: "Ótimo! Para avançar, preciso confirmar alguns detalhes sobre o volume de atendimentos e integração atual. Pode me informar?",
+    relationshipState: confirmedGoal("aumentar conversão no WhatsApp"), responseGoal: "recommend",
+  });
+  assert.equal(asksAgain.text, approved.text);
+
+  const concrete = "Separe as mensagens sem resposta. Em qual horário chega a maior parte delas?";
+  assert.equal(composeAiResponse({ ...input, draftText: concrete }).text, concrete);
+  const clarification = { ...input, responseGoal: "clarify", draftText: "Legal!" };
+  assert.match(composeAiResponse({ ...clarification, assistantRole: "sdr" }).text, /primeira resposta/);
+  assert.equal(composeAiResponse({ ...clarification, assistantRole: "support" }).text, "Legal!");
+  assert.equal(composeAiResponse({ ...input, inboundText: "Obrigado!", draftText: "Legal!" }).text, "Legal!");
+  const expired = { ...relationshipState, facts: { ...relationshipState.facts,
+    primaryGoal: { ...relationshipState.facts.primaryGoal, expiresAtMs: Date.now() - 1 },
+  } };
+  assert.equal(composeAiResponse({ ...input, draftText: "Legal!", relationshipState: expired }).text, "Legal!");
 });
 
 test("a pergunta explícita pode receber o mesmo preço após nova consulta ao catálogo", () => {

@@ -48,7 +48,6 @@ import {
 import {
   buildRelationshipIdentityKey,
   enforceRelationshipPrivacyBoundary,
-  removeAnsweredRelationshipQuestions,
   relationshipFactsForPrompt,
 } from "@/lib/server/ai/relationship-state";
 import { deriveOperationalPlan } from "@/lib/server/ai/operational-plan";
@@ -5698,6 +5697,7 @@ export async function handleIncomingMessage(
       messageType,
       decision: choice.decision,
       responseGoal: plannerDecision.responseGoal,
+      assistantRole: effectiveAssistantRole,
       relationshipState: effectiveLeadMemory?.relationshipState || null,
       previousOutboundText: runtimeState?.lastOutboundText || null,
       allowUrls: checkoutActionAuthorized,
@@ -6778,23 +6778,6 @@ const handlerEffects: HandlerEffect[] = [];
     qualityGateApplied = true;
     qualityGateReason = [qualityGateReason, ...configuredRestriction.blockedReasons].filter(Boolean).join(",");
   }
-  const openQuestionForMemory = finalOutboundText.includes("?") ? finalOutboundText : "";
-  const conversationSummary = buildPersistentConversationSummary({
-    llmMemorySummary: llmResult?.memorySummary || null,
-    preferredName: preferredContactName || null,
-    leadTone: extractedFields?.leadTone || runtimeState?.leadTone || leadMemory?.leadTone || null,
-    activeTopic: turnPolicy.resetCommercialTopic
-      ? null
-      : extractedFields?.activeTopic || runtimeState?.activeTopic || leadMemory?.activeTopic || null,
-    conversationMaturity: plannerDecision.stateAfter,
-    businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
-    primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
-    currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
-    dominantObjection: plannerDecision.objectionType || leadMemory?.dominantObjection || null,
-    openQuestion: openQuestionForMemory,
-    recommendedOffer: recommendedOfferResolved,
-    nextAction,
-  });
   const checkoutFollowUpText = checkoutAction.shouldSend && checkoutActionAuthorized && checkoutAction.url
     ? `Para concluir com seguranca, use o link oficial desta oferta: ${checkoutAction.url}`
     : "";
@@ -6824,18 +6807,6 @@ const handlerEffects: HandlerEffect[] = [];
       .filter(Boolean)
       .join(",");
   }
-  const answeredQuestionGuard = removeAnsweredRelationshipQuestions(
-    finalOutboundText,
-    effectiveLeadMemory?.relationshipState || null
-  );
-  finalOutboundText = answeredQuestionGuard.text;
-  if (answeredQuestionGuard.removedFactKeys.length) {
-    qualityGateApplied = true;
-    qualityGateReason = [
-      qualityGateReason,
-      `relationship_question_already_answered:${answeredQuestionGuard.removedFactKeys.join("+")}`,
-    ].filter(Boolean).join(",");
-  }
   if (["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind)) {
     secondaryResponseText = "";
   }
@@ -6858,6 +6829,7 @@ const handlerEffects: HandlerEffect[] = [];
     messageType,
     decision: choice.decision,
     responseGoal: plannerDecision.responseGoal,
+    assistantRole: effectiveAssistantRole,
     relationshipState: effectiveLeadMemory?.relationshipState || null,
     previousOutboundText: runtimeState?.lastOutboundText || null,
     allowUrls: checkoutActionAuthorized,
@@ -6877,7 +6849,9 @@ const handlerEffects: HandlerEffect[] = [];
   secondaryResponseText = responseComposition.messages[1] || null;
   if (responseComposition.receipt.status !== "accepted") {
     qualityGateApplied = true;
-    qualityGateReason = [qualityGateReason, ...responseComposition.receipt.blockedReasons, ...responseComposition.receipt.transformations]
+    const removedQuestions = responseComposition.receipt.removedRelationshipQuestionKeys;
+    qualityGateReason = [qualityGateReason, ...responseComposition.receipt.blockedReasons, ...responseComposition.receipt.transformations,
+      removedQuestions.length ? `relationship_question_already_answered:${removedQuestions.join("+")}` : ""]
       .filter(Boolean)
       .join(",");
   }
@@ -7326,6 +7300,23 @@ const handlerEffects: HandlerEffect[] = [];
     } });
   }
 
+  const openQuestionForMemory = finalOutboundText.includes("?") ? finalOutboundText : "";
+  const conversationSummary = buildPersistentConversationSummary({
+    llmMemorySummary: llmResult?.memorySummary || null,
+    preferredName: preferredContactName || null,
+    leadTone: extractedFields?.leadTone || runtimeState?.leadTone || leadMemory?.leadTone || null,
+    activeTopic: turnPolicy.resetCommercialTopic
+      ? null
+      : extractedFields?.activeTopic || runtimeState?.activeTopic || leadMemory?.activeTopic || null,
+    conversationMaturity: plannerDecision.stateAfter,
+    businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
+    primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
+    currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
+    dominantObjection: plannerDecision.objectionType || leadMemory?.dominantObjection || null,
+    openQuestion: openQuestionForMemory,
+    recommendedOffer: recommendedOfferResolved,
+    nextAction,
+  });
   handlerEffects.push({ kind: "runtime", input: {
     conversationFence,
     tenantId,
