@@ -2,8 +2,9 @@ import { getClientRouteAccessRule } from "./client-route-access";
 
 export const CLIENT_READINESS_PATH = "/cliente/painel/go-live";
 
-export function whatsappDeliveryTestHref(tenantId: string, channelId: string) {
-  const query = new URLSearchParams({ tenantId, channelId, deliveryCheck: "1", from: "implantacao", readinessItem: "channel_connected" });
+export function whatsappDeliveryTestHref(tenantId: string, channelId: string, from: "implantacao" | "conversas" = "implantacao") {
+  const query = new URLSearchParams({ tenantId, channelId, deliveryCheck: "1", from });
+  if (from === "implantacao") query.set("readinessItem", "channel_connected");
   return "/cliente/painel/configuracoes/canais?" + query + "#teste-de-mensagens";
 }
 

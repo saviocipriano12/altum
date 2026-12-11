@@ -22,7 +22,7 @@ function authorizationContext(params: Params) {
   else if (/^(instagram|messenger|meta_ads|google_ads)$/.test(connect)) result.set("connect", connect);
 
   const from = params.get("from");
-  if (from === "implantacao" || from === "onboarding" || from === "settings") {
+  if (from === "implantacao" || from === "onboarding" || from === "settings" || from === "conversas") {
     result.set("from", from);
     if (from === "implantacao") {
       const item = params.get("readinessItem");

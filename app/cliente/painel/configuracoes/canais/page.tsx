@@ -66,6 +66,7 @@ type ChannelItem = {
   serverReady?: boolean;
   inboundReady?: boolean;
   outboundReady?: boolean;
+  canTestDelivery?: boolean;
   routingReady?: boolean;
   syncReady?: boolean;
   requiresWebhook?: boolean;
@@ -466,7 +467,7 @@ export default function ClienteCanaisPage() {
 }
 
 function TenantChannels() {
-  const { tenant, hasCapability } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
   const searchParams = useSearchParams();
   const returnToConversation = inboxChannelReturnHref(tenant?.tenantId, searchParams);
   const requestedChannelId = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("channelId") : null;
@@ -1518,7 +1519,7 @@ function TenantChannels() {
     <div className={styles.page}>
       <header className={styles.header}>
         {returnToConversation ? <Link href={returnToConversation} className={styles.textAction}>
-          <ArrowLeft size={16} aria-hidden="true" /> Voltar à conversa
+          <ArrowLeft size={16} aria-hidden="true" /> {commercialRecordId(searchParams.get("returnChatId")) ? "Voltar à conversa" : "Voltar a Conversas"}
         </Link> : null}
         <h1>Canais da empresa</h1>
       </header>
@@ -1657,8 +1658,7 @@ function TenantChannels() {
                   links={selectedPlaybook.links}
                 />
                 {tenant?.tenantId && selectedChannel.id && canManage && hasCapability("respond_inbox") &&
-                  selectedChannel.provider === "meta_whatsapp" && selectedChannel.channelScope !== "personal" &&
-                  selectedChannel.inboundReady && selectedChannel.outboundReady && (
+                  hasModule("inbox") && hasModule("whatsapp") && selectedChannel.canTestDelivery && (
                     <WhatsAppDeliveryCheck key={selectedChannel.id} tenantId={tenant.tenantId} channelId={selectedChannel.id}
                       initiallyOpen={openDeliveryTest && requestedChannelId === selectedChannel.id} />
                   )}

@@ -62,7 +62,7 @@ test("Channels and Onboarding agree on which WhatsApp connections can receive an
   const { idToken } = await auth.json() as { idToken: string };
   const headers = { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" };
   const context = { params: Promise.resolve({ tenantId }) };
-  async function check(expected: { connection: string; incoming: boolean; outgoing: boolean; operational: boolean; guidance: RegExp }) {
+  async function check(expected: { connection: string; incoming: boolean; outgoing: boolean; operational: boolean; guidance: RegExp; testAvailable?: boolean }) {
     const list = await channels(new Request(`http://127.0.0.1/api/tenant/${tenantId}/channels?view=inbox`, { headers }), context);
     assert.equal(list.status, 200);
     const { items } = await list.json();
@@ -72,11 +72,14 @@ test("Channels and Onboarding agree on which WhatsApp connections can receive an
     assert.equal(entry.connectionStatus, expected.connection);
     assert.equal(entry.inboundReady, expected.incoming);
     assert.equal(entry.outboundReady, expected.outgoing);
+    const testAvailable = expected.testAvailable ?? (expected.incoming && expected.outgoing);
+    assert.equal(entry.canTestDelivery, testAvailable);
     assert.doesNotMatch(JSON.stringify(entry), /fictitious-meta-credential|fictitious-verify-token|fictitious-app-secret/);
 
     const response = await readiness(new Request(`http://127.0.0.1/api/tenant/${tenantId}/readiness`, { headers }), context);
     assert.equal(response.status, 200);
     const result = await response.json();
+    assert.equal(result.whatsappDeliveryTest?.channelId, testAvailable ? channel.id : undefined);
     const criterion = result.checklist.find((item: { id: string }) => item.id === "channel_connected");
     assert.equal(criterion.blocking, !expected.operational);
     assert.equal(result.summary.operationalChannels, Number(expected.operational));
@@ -104,9 +107,11 @@ test("Channels and Onboarding agree on which WhatsApp connections can receive an
   assert.equal(authorizationChecks, 3);
   await channel.update({ distributionEnabled: false });
   await check({ connection: "ready", incoming: true, outgoing: true, operational: false, guidance: /distribuição de conversas/ });
+  await channel.update({ channelScope: "personal", ownerUserId: uid });
+  await check({ connection: "ready", incoming: true, outgoing: true, operational: true, guidance: /canal com entrada e envio configurados/, testAvailable: false });
   process.env.META_PHONE_ID = "unrelated-agency-phone";
   process.env.META_WA_TOKEN = "fictitious-agency-credential";
-  await channel.update({ connectionStatus: "offline", distributionEnabled: true });
+  await channel.update({ connectionStatus: "offline", channelScope: "shared", distributionEnabled: true });
   await check({ connection: "offline", incoming: false, outgoing: false, operational: false, guidance: /Revise a conexão/ });
 
   const configRequest = () => new Request("http://127.0.0.1/api/integrations/whatsapp/embedded-signup", {

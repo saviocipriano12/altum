@@ -1,6 +1,7 @@
 import { normalizeConnectionStatus } from "@/app/lib/server/integration-oauth";
 import { hasStoredSecret } from "@/app/lib/server/secret-crypto";
 import { isOfficialWhatsAppProvider } from "@/app/lib/server/whatsapp-channel";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
 
 const messagingTypes = new Set(["whatsapp", "instagram", "messenger"]);
 const disconnected = new Set(["disconnected", "offline", "degraded", "error", "reauth_required", "revoked"]);
@@ -20,6 +21,12 @@ export function isMessagingChannelOperational(channel: Record<string, unknown>) 
     ["ready", "connected"].includes(text(channel.connectionStatus, 40).toLowerCase()) &&
     channel.inboundReady === true && channel.outboundReady === true && channel.routingReady === true &&
     (channel.channelScope === "personal" || channel.distributionEnabled !== false);
+}
+
+export function whatsappDeliveryCheckPhoneId(channel: Record<string, unknown>, readiness: { inboundReady: boolean; outboundReady: boolean }) {
+  if (channel.type !== "whatsapp" || channel.channelScope === "personal" ||
+    !isOfficialWhatsAppProvider(text(channel.provider, 80)) || !readiness.inboundReady || !readiness.outboundReady) return null;
+  return commercialRecordId(channel.phoneNumberId);
 }
 
 export function readChannelConnectionStatus(value: unknown) {

@@ -5,6 +5,7 @@ import {
   inboxChannelSettingsHref, inboxChannelStatus, inboxThreadChannelIssue, resolveInboxChannelIdentity, takeInboxChannelProviderReturn, type InboxConnectChannel,
 } from "../lib/inbox-channel-setup.ts";
 import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn, restoreChannelProviderReturn } from "../lib/channel-provider-return.ts";
+import { whatsappDeliveryTestHref } from "../lib/client-readiness-navigation.ts";
 
 const base: InboxConnectChannel = {
   id: "personal",
@@ -94,6 +95,20 @@ test("settings and the OAuth landing page return to the exact conversation in th
   assert.equal(inboxChannelReturnHref("company", params), null);
 });
 
+test("the first conversation can open the exact WhatsApp test and return to the company's unfiltered queue", () => {
+  const started = new URL(whatsappDeliveryTestHref("company", "sales", "conversas"), "https://cyprian.invalid");
+  assert.equal(started.searchParams.get("channelId"), "sales");
+  assert.equal(started.searchParams.get("deliveryCheck"), "1");
+  assert.equal(started.hash, "#teste-de-mensagens");
+  const back = "/cliente/painel/inbox?tenantId=company&useSavedFilters=0";
+  assert.equal(inboxChannelReturnHref("company", started.searchParams), back);
+  assert.equal(inboxChannelReturnHref("other-company", started.searchParams), null);
+  const repair = new URL(inboxChannelSettingsHref("company", null, { fromQueue: true }), "https://cyprian.invalid");
+  assert.equal(inboxChannelReturnHref("company", repair.searchParams), back);
+  repair.searchParams.set("from", "implantacao");
+  assert.equal(inboxChannelReturnHref("company", repair.searchParams), null);
+});
+
 test("an older Inbox authorization still restores its conversation once for the same tenant and user", () => {
   const records = new Map<string, string>();
   const storage = {
@@ -144,6 +159,13 @@ test("authorization restores only the same user's channel, provider and task wit
   assert.equal(deliberate.searchParams.get("connect"), "messenger");
   assert.equal(deliberate.searchParams.get("channelId"), null);
   assert.equal(deliberate.searchParams.get("readinessItem"), null);
+
+  const queue = new URL(inboxChannelSettingsHref("company", null, { fromQueue: true }), "https://cyprian.invalid");
+  rememberChannelProviderReturn("company", "owner", "meta", queue.searchParams, storage);
+  const queueReturn = callback("tenantId=company&integration=meta&result=success");
+  assert.equal(restoreChannelProviderReturn(queueReturn, "company", "owner", "meta", storage), true);
+  assert.equal(queueReturn.searchParams.get("from"), "conversas");
+  assert.equal(inboxChannelReturnHref("company", queueReturn.searchParams), "/cliente/painel/inbox?tenantId=company&useSavedFilters=0");
 
   rememberChannelProviderReturn("company", "owner", "meta", start, storage);
   const key = [...records.keys()][0];

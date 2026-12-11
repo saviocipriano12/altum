@@ -17,6 +17,7 @@ import ScheduledFollowUp from "./scheduled-follow-up";
 import CustomerCallbackReview from "./customer-callback-review";
 import { clientLoginHref } from "@/lib/client-access";
 import { canPairInboxChannel, inboxThreadChannelIssue, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
+import { whatsappDeliveryTestHref } from "@/lib/client-readiness-navigation";
 import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachmentAccept, inboxAttachmentLimits,
   inboxAttachmentMediaType, prepareInboxAttachment } from "@/lib/inbox-attachments";
@@ -4939,8 +4940,17 @@ export default function ClienteInboxPage() {
     waitingCustomerOnly,
   ].filter(Boolean).length;
   const queueIsFiltered = Boolean(listSearch || unreadOnly || activeFilterCount);
-  const waitingForFirstConversation = queueOpened && !waitingForChatList && !filteredChats.length && !chatHasMore
+  const waitingForFirstConversation = queueOpened && !selectedChatId && !waitingForChatList && !filteredChats.length && !chatHasMore
     && !chatListError && !queueIsFiltered && !leadIdFromQuery;
+  const deliveryTestChannels = waitingForFirstConversation && hasCurrentChannels && canManageChannels && canOperate && whatsAppAllowed
+    ? tenantChannels.filter(channel => channel.canTestDelivery === true) : [];
+  const firstConversationDescription = deliveryTestChannels.length
+    ? "Use outro telefone para testar se a mensagem chega e se sua resposta é entregue."
+    : canOperate && canViewTeamRecords && externalConnections?.connected
+      ? "Envie uma mensagem de teste por um canal conectado. Ela aparecerá nesta lista ao chegar."
+      : canReceiveSiteChats
+        ? "Quando alguém iniciar um chat no site, a conversa aparecerá aqui."
+        : "As mensagens recebidas pelos canais da empresa vão aparecer aqui.";
 
   function clearConversationSearch() {
     queueRestoreAnchor.current = null;
@@ -6510,7 +6520,7 @@ export default function ClienteInboxPage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {externalConnectionsNeedReview && canManageChannels && tenant?.tenantId ? (
-                      <Link className={styles.secondaryButton} href={inboxChannelSettingsHref(tenant.tenantId, selectedChatId)}>Revisar canais</Link>
+                      <Link className={styles.secondaryButton} href={inboxChannelSettingsHref(tenant.tenantId, selectedChatId, { fromQueue: waitingForFirstConversation })}>Revisar canais</Link>
                     ) : canConnectChannel ? (
                       <button type="button" className={styles.secondaryButton} onClick={() => openConnectDialog()}>
                         {externalConnectionsNeedReview ? "Revisar conexão" : "Conectar canal externo"}
@@ -6565,7 +6575,34 @@ export default function ClienteInboxPage() {
                 ))}
                 <span className="sr-only">Carregando conversas</span>
               </div>
-            ) : filteredChats.length === 0 && chatListError ? null : filteredChats.length === 0 ? (
+            ) : filteredChats.length === 0 && chatListError ? null : waitingForFirstConversation ? (
+              <div className="p-2">
+                <EmptyState
+                  title="Receba a primeira mensagem"
+                  description={firstConversationDescription}
+                  action={tenant?.tenantId && deliveryTestChannels.length > 0 ? (
+                    deliveryTestChannels.length === 1 ? (
+                      <Link className={cn(styles.secondaryButton, "!min-h-11")} href={whatsappDeliveryTestHref(tenant.tenantId, deliveryTestChannels[0].id, "conversas")}>
+                        Testar número conectado
+                      </Link>
+                    ) : (
+                      <details className="min-w-0 max-w-full text-left">
+                        <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">Escolher número para testar</summary>
+                        <ul className="grid gap-2">
+                          {deliveryTestChannels.map(channel => (
+                            <li key={channel.id}>
+                              <Link className={cn(styles.secondaryButton, "!min-h-11 max-w-full break-words")} href={whatsappDeliveryTestHref(tenant.tenantId, channel.id, "conversas")}>
+                                {[channel.displayName || "WhatsApp", channel.phoneNumber].filter(Boolean).join(" · ")}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )
+                  ) : undefined}
+                />
+              </div>
+            ) : filteredChats.length === 0 ? (
               <div className="p-2">
                 <EmptyState
                   title={chatHasMore ? "Nenhum resultado até aqui" : unreadOnly ? "Nenhuma conversa marcada como não lida" : leadIdFromQuery && !queueIsFiltered ? "Este cliente ainda não tem conversa" : "Nenhuma conversa encontrada"}
@@ -6656,8 +6693,8 @@ export default function ClienteInboxPage() {
         {!selectedChatId ? (
           <div className={`${styles.emptyThread} ${styles.desktopEmpty}`}>
             <MessageSquare className="h-10 w-10 text-[var(--cliente-primary)]" />
-            <h2>{waitingForFirstConversation ? "Aguardando a primeira conversa" : "Selecione uma conversa"}</h2>
-            <p>{waitingForFirstConversation ? "As novas mensagens vão aparecer na lista." : "Escolha uma conversa na lista para abrir o atendimento."}</p>
+            <h2>{waitingForFirstConversation ? "Primeira conversa" : "Selecione uma conversa"}</h2>
+            <p>{waitingForFirstConversation ? "Veja na lista como receber sua primeira mensagem." : "Escolha uma conversa na lista para abrir o atendimento."}</p>
             <div className={styles.contextActions}>
               <Link href={commercialHref("crm", { tenantId: tenant?.tenantId })} className={styles.secondaryButton}>Buscar cliente</Link>
             </div>

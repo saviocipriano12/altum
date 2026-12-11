@@ -3,14 +3,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { Timestamp, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhone } from "@/app/lib/server/phone";
-import { isOfficialWhatsAppProvider } from "@/app/lib/server/whatsapp-channel";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { observationSnapshotVersion } from "@/lib/server/crm/observation-receipt-identity";
 import type { TenantMembership } from "@/lib/server/tenant";
 import { whatsappDeliveryStateRef } from "@/lib/server/whatsapp-delivery-status";
 import { readWhatsAppWebhookClaim } from "@/lib/server/messaging/whatsapp-webhook-claim";
-import { projectTenantChannelReadiness } from "./channel-readiness";
+import { projectTenantChannelReadiness, whatsappDeliveryCheckPhoneId } from "./channel-readiness";
 
 export class WhatsAppDeliveryCheckError extends Error {
   constructor(message: string, public status = 409) { super(message); }
@@ -21,10 +20,9 @@ export const whatsappDeliveryCheckRef = (tenantId: string, channelId: string) =>
 
 export function whatsappDeliveryCheckChannel(snapshot: DocumentSnapshot) {
   const row = snapshot.data();
-  if (!row || row.type !== "whatsapp" || row.channelScope === "personal" || !isOfficialWhatsAppProvider(row.provider)) return null;
-  const phoneNumberId = commercialRecordId(row.phoneNumberId);
-  const { inboundReady, outboundReady } = projectTenantChannelReadiness(row, { metaWebhookConfigured: false });
-  if (!phoneNumberId || !inboundReady || !outboundReady) return null;
+  if (!row) return null;
+  const phoneNumberId = whatsappDeliveryCheckPhoneId(row, projectTenantChannelReadiness(row, { metaWebhookConfigured: false }));
+  if (!phoneNumberId) return null;
   const generation = observationSnapshotVersion(snapshot.createTime);
   const version = createHash("sha256").update(JSON.stringify([
     generation, phoneNumberId, row.provider, row.accessToken, row.appSecret, row.verifyToken, row.metadata?.appSecret,

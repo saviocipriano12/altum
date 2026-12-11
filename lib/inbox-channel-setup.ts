@@ -12,6 +12,7 @@ export type InboxConnectChannel = {
   ownerUserId?: string;
   inboundReady?: boolean;
   outboundReady?: boolean;
+  canTestDelivery?: boolean;
   source?: string;
   metadata?: { sessionId?: string };
 };
@@ -88,10 +89,12 @@ export function inboxThreadChannelIssue(channel: InboxConnectChannel | null) {
 export function inboxChannelSettingsHref(tenantId: string, chatId?: string | null, input: {
   personal?: boolean;
   channelId?: string | null;
+  fromQueue?: boolean;
 } = {}) {
   const query = new URLSearchParams({ tenantId });
   const validChatId = commercialRecordId(chatId);
   if (validChatId) query.set("returnChatId", validChatId);
+  else if (input.fromQueue && !input.personal) query.set("from", "conversas");
   const validChannelId = commercialRecordId(input.channelId);
   if (validChannelId) query.set("channelId", validChannelId);
   const path = input.personal ? "/cliente/painel/configuracoes/meu-whatsapp" : "/cliente/painel/configuracoes/canais";
@@ -99,9 +102,10 @@ export function inboxChannelSettingsHref(tenantId: string, chatId?: string | nul
 }
 
 export function inboxChannelReturnHref(tenantId: string | undefined, params: Pick<URLSearchParams, "get">) {
+  if (!tenantId || tenantId !== params.get("tenantId")) return null;
   const chatId = commercialRecordId(params.get("returnChatId"));
-  if (!tenantId || tenantId !== params.get("tenantId") || !chatId) return null;
-  return commercialHref("inbox", { tenantId, chatId }) + "&resumeQueue=1";
+  if (chatId) return commercialHref("inbox", { tenantId, chatId }) + "&resumeQueue=1";
+  return params.get("from") === "conversas" ? commercialHref("inbox", { tenantId }) + "&useSavedFilters=0" : null;
 }
 
 type ProviderReturnStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;

@@ -15,7 +15,7 @@ import { countTenantWhatsAppChannels } from "@/lib/server/tenant-usage";
 import { hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { canManagePersonalChannel } from "@/lib/server/commercial-access";
 import { getManagedEvolutionConfig } from "@/lib/server/messaging/evolution-config";
-import { projectTenantChannelReadiness, readChannelConnectionStatus } from "@/lib/server/integrations/channel-readiness";
+import { projectTenantChannelReadiness, readChannelConnectionStatus, whatsappDeliveryCheckPhoneId } from "@/lib/server/integrations/channel-readiness";
 
 type ChannelBody = {
   channelId?: string;
@@ -280,6 +280,7 @@ export async function GET(
         });
         return {
           ...readiness,
+          canTestDelivery: Boolean(whatsappDeliveryCheckPhoneId(data, readiness)),
           id: doc.id,
           tenantId: String(data.tenantId || tenantId),
           type,
@@ -354,6 +355,7 @@ export async function GET(
           serverReady: true,
           inboundReady: Boolean(agencyWhatsApp.verifyToken && agencyWhatsApp.appSecret),
           outboundReady: true,
+          canTestDelivery: false,
           routingReady: Boolean(agencyWhatsApp.verifyToken && agencyWhatsApp.appSecret),
           syncReady: false,
           requiresWebhook: true,
