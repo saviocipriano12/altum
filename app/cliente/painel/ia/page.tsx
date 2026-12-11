@@ -38,6 +38,7 @@ import {
 import { CommercialAgentActionQueue } from "@/app/cliente/painel/components/commercial-agent-action-queue";
 import AutomaticFollowUpSettings from "./automatic-follow-up-settings";
 import { getBusinessProfile, type BusinessProfileId } from "@/lib/business-profiles";
+import { AI_GUIDED_PREVIEWS } from "@/lib/ai-guided-preview";
 import { DEFAULT_AI_PROVIDERS } from "@/lib/server/ai/operating-layer";
 import {
   AI_EVALUATION_SCENARIOS,
@@ -245,6 +246,12 @@ function AssistantWorkspace() {
   const [simInput, setSimInput] = useState("");
   const [simTurns, setSimTurns] = useState<SimTurn[]>([]);
   const [runningPreview, setRunningPreview] = useState(false);
+  const simulatorRequest = useRef<AbortController | null>(null);
+  const simulatorInput = useRef<HTMLInputElement>(null);
+  const [simulatorError, setSimulatorError] = useState<string | null>(null);
+  const [guidedPreview, setGuidedPreview] = useState<{ id: typeof AI_GUIDED_PREVIEWS[number]["id"]; step: number } | null>(null);
+  const guidedScenario = AI_GUIDED_PREVIEWS.find(scenario => scenario.id === guidedPreview?.id);
+  const nextPreviewPrompt = guidedScenario?.prompts[guidedPreview?.step ?? 0];
   const [lastCommerceContext, setLastCommerceContext] = useState<unknown>(undefined);
 
   // Bateria de qualidade (avançado)
@@ -338,6 +345,8 @@ function AssistantWorkspace() {
       loadRequest.current?.abort();
       voiceSampleRequest.current?.abort();
       voiceSampleRequest.current = null;
+      simulatorRequest.current?.abort();
+      simulatorRequest.current = null;
     };
   }, [loadData]);
 
@@ -536,22 +545,25 @@ function AssistantWorkspace() {
 
   async function sendSimulatorMessage(customText?: string) {
     const message = (customText ?? simInput).trim();
-    if (!tenant?.tenantId || !message || runningPreview) return;
+    if (!tenant?.tenantId || !settingsReady || !message || simulatorRequest.current) return;
 
-    const userTurnId = `u-${Date.now()}`;
+    const request = new AbortController();
+    simulatorRequest.current = request;
+    const turnId = crypto.randomUUID();
     const historyPayload = simTurns.map((t) => ({
       sender: t.sender === "client" ? ("client" as const) : ("agent" as const),
       text: t.text,
     }));
 
-    setSimTurns((prev) => [...prev, { id: userTurnId, sender: "client", text: message }]);
-    if (!customText) setSimInput("");
     setRunningPreview(true);
-    setError(null);
+    setSimulatorError(null);
+    setSimInput(message);
 
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/ai-preview`, {
+      const { response, payload } = await fetchInboxJson<{ error?: string; preview?: PreviewResult }>(signal =>
+        authedFetch(`/api/tenant/${tenant.tenantId}/ai-preview`, {
         method: "POST",
+        signal: AbortSignal.any([signal, request.signal]),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message,
@@ -561,9 +573,9 @@ function AssistantWorkspace() {
           businessProfileId,
           commerceContext: lastCommerceContext,
         }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string; preview?: PreviewResult };
-      if (!res.ok || !payload.preview) {
+      }), 45_000);
+      if (simulatorRequest.current !== request || request.signal.aborted) return;
+      if (!response.ok || !payload.preview) {
         throw new Error(payload.error || "Não foi possível simular a resposta agora.");
       }
       const preview = payload.preview;
@@ -576,8 +588,9 @@ function AssistantWorkspace() {
         .filter(Boolean);
       setSimTurns((prev) => [
         ...prev,
+        { id: `u-${turnId}`, sender: "client", text: message },
         {
-          id: `a-${Date.now()}`,
+          id: `a-${turnId}`,
           sender: "ai",
           text:
             preview.responseText ||
@@ -588,11 +601,31 @@ function AssistantWorkspace() {
           sources,
         },
       ]);
+      setSimInput("");
+      setGuidedPreview(current => current && guidedScenario && current.step < guidedScenario.prompts.length
+        ? { ...current, step: current.step + 1 } : current);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao simular resposta da IA.");
+      if (simulatorRequest.current === request && !request.signal.aborted) {
+        setSimulatorError(err instanceof Error && err.name !== "TimeoutError" && err.name !== "AbortError"
+          ? err.message : "A resposta demorou. Você pode reenviar a mesma mensagem.");
+      }
     } finally {
-      setRunningPreview(false);
+      if (simulatorRequest.current === request) {
+        simulatorRequest.current = null;
+        setRunningPreview(false);
+      }
     }
+  }
+
+  function resetSimulator() {
+    simulatorRequest.current?.abort();
+    simulatorRequest.current = null;
+    setRunningPreview(false);
+    setSimTurns([]);
+    setSimInput("");
+    setGuidedPreview(null);
+    setSimulatorError(null);
+    setLastCommerceContext(undefined);
   }
 
   function clearVoiceSample() {
@@ -1403,13 +1436,10 @@ function AssistantWorkspace() {
                   </p>
                 </div>
               </div>
-              {simTurns.length > 0 ? (
+              {simTurns.length > 0 || guidedPreview || runningPreview ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSimTurns([]);
-                    setLastCommerceContext(undefined);
-                  }}
+                  onClick={resetSimulator}
                   className="inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[11.5px] font-medium text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-card)] hover:text-[var(--cliente-card-text)]"
                 >
                   <RotateCcw className="h-3 w-3" />
@@ -1418,7 +1448,32 @@ function AssistantWorkspace() {
               ) : null}
             </div>
 
-            {/* Sugestões rápidas de teste */}
+            <details className="border-b border-[var(--cliente-border)] px-3.5 py-1">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">Cenários de pré-vendas</summary>
+              {guidedScenario ? <div className="space-y-2 pb-3 text-sm">
+                <p className="font-semibold">{guidedScenario.label}</p>
+                <p className="text-[var(--cliente-card-text-soft)]">{guidedScenario.observe}</p>
+                {nextPreviewPrompt && !simInput && <button type="button" disabled={runningPreview}
+                  className="min-h-11 text-left font-semibold text-[var(--cliente-ai)] underline"
+                  onClick={() => { setSimInput(nextPreviewPrompt); simulatorInput.current?.focus(); }}>Preencher próxima mensagem</button>}
+                {!nextPreviewPrompt && <p role="status">Roteiro concluído. Você pode continuar a conversa ou reiniciar.</p>}
+              </div> : <div className="space-y-2 pb-3 text-sm">
+                {simTurns.length || simInput.trim() ? <p className="text-[var(--cliente-card-text-soft)]">Reinicie a conversa ou limpe o rascunho para começar um cenário.</p> : null}
+                <div className="flex flex-wrap gap-2">
+                  {AI_GUIDED_PREVIEWS.map(scenario => <button key={scenario.id} type="button"
+                    disabled={!settingsReady || runningPreview || simTurns.length > 0 || Boolean(simInput.trim())}
+                    className="min-h-11 rounded-lg border border-[var(--cliente-border)] px-2.5 text-left font-medium hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
+                    onClick={() => {
+                      setGuidedPreview({ id: scenario.id, step: 0 });
+                      setSimulatorError(null);
+                      setSimInput(scenario.prompts[0]);
+                      simulatorInput.current?.focus();
+                    }}>{scenario.label}</button>)}
+                </div>
+              </div>}
+            </details>
+
+            {!guidedScenario && (
             <div className="border-b border-[var(--cliente-border)] px-3.5 py-2.5">
               <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[var(--cliente-card-text-soft)]">
                 Testar pergunta rápida:
@@ -1428,7 +1483,7 @@ function AssistantWorkspace() {
                   <button
                     key={prompt}
                     type="button"
-                    disabled={runningPreview}
+                    disabled={!settingsReady || runningPreview || Boolean(simInput.trim())}
                     onClick={() => void sendSimulatorMessage(prompt)}
                     className="rounded-full border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-2.5 py-1 text-left text-[11px] font-medium text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)] hover:text-[var(--cliente-card-text)]"
                   >
@@ -1436,18 +1491,18 @@ function AssistantWorkspace() {
                   </button>
                 ))}
               </div>
-            </div>
+            </div>)}
 
             {/* Área de mensagens */}
             <div className="min-h-[300px] max-h-[420px] space-y-2.5 overflow-y-auto bg-[var(--cliente-bg)] p-3.5">
-              {simTurns.length === 0 ? (
+              {simTurns.length === 0 && !runningPreview ? (
                 <div className="flex h-[260px] flex-col items-center justify-center text-center px-4">
                   <Sparkles className="h-6 w-6 text-[var(--cliente-ai)]" />
                   <p className="mt-2 text-[13px] font-semibold text-[var(--cliente-card-text)]">
                     Simule um atendimento real
                   </p>
                   <p className="mt-1 text-[12px] text-[var(--cliente-card-text-soft)]">
-                    Clique em uma pergunta acima ou digite abaixo como se fosse um cliente chamando no WhatsApp. Note que alterações acima valem após salvar.
+                    Escolha um cenário ou digite como cliente. O teste usa o papel selecionado e as regras salvas.
                   </p>
                 </div>
               ) : (
@@ -1487,7 +1542,7 @@ function AssistantWorkspace() {
               )}
 
               {runningPreview ? (
-                <div className="flex items-center gap-2 text-[12px] text-[var(--cliente-card-text-soft)]">
+                <div role="status" className="flex items-center gap-2 text-[12px] text-[var(--cliente-card-text-soft)]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--cliente-ai)]" />
                   Digitando resposta...
                 </div>
@@ -1495,8 +1550,13 @@ function AssistantWorkspace() {
             </div>
 
             {/* Composer do simulador */}
+            {simulatorError && <p role="alert" className="border-t border-[var(--cliente-border)] px-3 py-2 text-sm">{simulatorError}</p>}
             <div className="flex items-center gap-2 border-t border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2.5">
               <input
+                ref={simulatorInput}
+                aria-label="Mensagem de teste"
+                readOnly={runningPreview}
+                maxLength={1400}
                 value={simInput}
                 onChange={(e) => setSimInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -1510,7 +1570,7 @@ function AssistantWorkspace() {
               />
               <button
                 type="button"
-                disabled={runningPreview || !simInput.trim()}
+                disabled={!settingsReady || runningPreview || !simInput.trim()}
                 onClick={() => void sendSimulatorMessage()}
                 data-v4-solid=""
                 className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--cliente-ai)] text-white transition hover:brightness-95 disabled:opacity-50"
