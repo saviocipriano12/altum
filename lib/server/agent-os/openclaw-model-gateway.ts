@@ -5,7 +5,8 @@ import { requestFreeLlmChat, type FreeLlmApiMessage } from "@/lib/server/agent-o
 import { listOpenAiCompatibleModels, requestOpenAiCompatibleChat } from "@/lib/server/agent-os/openai-compatible";
 import { selectCompatibleModels } from "@/lib/server/agent-os/compatible-model-routing";
 import { canonicalOpenAiCompatibleBaseUrl, OPENAI_COMPATIBLE_PROVIDER_IDS } from "@/lib/server/agent-os/provider-endpoints";
-import { FieldValue } from "firebase-admin/firestore";
+import { readQueryPages } from "@/lib/server/query-pages";
+import { FieldValue, Filter, type DocumentSnapshot } from "firebase-admin/firestore";
 
 export type RuntimeModelMessage = {
   role: "system" | "user" | "assistant" | "developer";
@@ -81,11 +82,31 @@ function connectionAvailable(connection: SavedConnection) {
   return !Number.isFinite(cooldownMillis) || cooldownMillis <= Date.now();
 }
 
-async function configuredConnections(tenantId?: string) {
-  const snapshot = await adminDb.collection("tool_connections").limit(200).get();
-  return snapshot.docs.map((document) => ({ id: document.id, ...document.data() } as SavedConnection))
-    .filter((connection) => connectionAvailable(connection) && isTextCapability(connection.capabilities)
-      && (connection.scope === "platform" || (connection.scope === "tenant" && Boolean(tenantId) && connection.tenantId === tenantId)));
+async function configuredConnections(input: { tenantId?: string; providerId: string; connectionId: string; signal?: AbortSignal }) {
+  const { tenantId, providerId, connectionId, signal } = input;
+  const connections = adminDb.collection("tool_connections");
+  let documents: DocumentSnapshot[];
+  if (connectionId) {
+    if (connectionId.includes("/") || connectionId === "." || connectionId === "..") return [];
+    documents = [await connections.doc(connectionId).get()];
+  } else {
+    const platform = Filter.where("scope", "==", "platform");
+    const permitted = tenantId
+      ? Filter.or(platform, Filter.and(Filter.where("scope", "==", "tenant"), Filter.where("tenantId", "==", tenantId)))
+      : platform;
+    const scoped = connections.where(permitted);
+    const query = providerId ? scoped.where("providerId", "==", providerId) : scoped;
+    documents = (await readQueryPages(query, 200, signal)).docs;
+  }
+
+  return documents.flatMap((document) => {
+    const data = document.data();
+    if (!data) return [];
+    const connection = { ...data, id: document.id } as SavedConnection;
+    const permitted = connection.scope === "platform" || (connection.scope === "tenant" && !!tenantId && connection.tenantId === tenantId);
+    return permitted && (!providerId || connection.providerId === providerId) &&
+      connectionAvailable(connection) && isTextCapability(connection.capabilities) ? [connection] : [];
+  });
 }
 
 async function recordRuntimeConnectionResult(input: { connectionId: string; succeeded: boolean; providerId: string; model?: string; reason?: string }) {
@@ -120,9 +141,8 @@ export async function requestRuntimeModel(input: RuntimeModelRequest): Promise<R
   if (!messages.length) throw new Error("runtime_model_messages_missing");
   const requestedProvider = clean(input.providerId, 120).toLowerCase();
   const requestedConnection = clean(input.connectionId, 180);
-  const allConnections = await configuredConnections(input.tenantId);
+  const connections = await configuredConnections({ tenantId: input.tenantId, providerId: requestedProvider, connectionId: requestedConnection, signal });
   signal?.throwIfAborted();
-  const connections = allConnections.filter((connection) => (!requestedProvider || connection.providerId === requestedProvider) && (!requestedConnection || connection.id === requestedConnection));
   if ((requestedProvider || requestedConnection) && !connections.length) throw new Error("runtime_requested_route_unavailable");
   const freeGateway = connections.find((connection) => connection.providerId === "freellmapi");
   const freeKey = freeGateway ? decryptSecret(typeof freeGateway.credential === "string" ? freeGateway.credential : "") : "";

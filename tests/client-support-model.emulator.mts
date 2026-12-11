@@ -12,22 +12,27 @@ const { encryptSecret } = await import("../app/lib/server/secret-crypto");
 const { POST } = await import("../app/api/client-portal/support/route");
 const { requestRuntimeModel } = await import("../lib/server/agent-os/openclaw-model-gateway");
 
-test("support sends a small model request, falls back across providers, and ends a slow classification without changing provider health", { timeout: 45_000 }, async t => {
+test("support finds scoped providers after earlier records, falls back safely, and cancels slow classification", { timeout: 65_000 }, async t => {
   const id = randomUUID().replaceAll("-", "");
   const tenantId = `qa_support_model_${id}`;
   const uid = `${tenantId}_owner`;
   const tenant = adminDb.collection("tenants").doc(tenantId);
   const user = adminDb.collection("users").doc(uid);
   const member = adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`);
-  const free = adminDb.collection("tool_connections").doc(`${tenantId}_local`);
-  const groq = adminDb.collection("tool_connections").doc(`${tenantId}_compatible`);
-  const openrouter = adminDb.collection("tool_connections").doc(`${tenantId}_alternate`);
+  const connections = adminDb.collection("tool_connections");
+  const free = connections.doc(`${tenantId}_local`);
+  const groq = connections.doc(`${tenantId}_compatible`);
+  const openrouter = connections.doc(`${tenantId}_alternate`);
+  const foreign = Array.from({ length: 201 }, (_, index) => connections.doc(`a_foreign_${id}_${index}`));
+  const pending = Array.from({ length: 201 }, (_, index) => connections.doc(`b_pending_${id}_${index}`));
   const oldKey = process.env.SECRET_ENCRYPTION_KEY;
   process.env.SECRET_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   t.after(async () => {
     if (oldKey === undefined) delete process.env.SECRET_ENCRYPTION_KEY;
     else process.env.SECRET_ENCRYPTION_KEY = oldKey;
-    await Promise.allSettled([tenant.delete(), user.delete(), member.delete(), free.delete(), groq.delete(), openrouter.delete(), adminAuth.deleteUser(uid)]);
+    const cleanup = adminDb.batch();
+    for (const ref of [tenant, user, member, free, groq, openrouter, ...foreign, ...pending]) cleanup.delete(ref);
+    await Promise.allSettled([cleanup.commit(), adminAuth.deleteUser(uid)]);
     await adminDb.terminate();
   });
 
@@ -66,16 +71,23 @@ test("support sends a small model request, falls back across providers, and ends
   const email = `${uid}@qa.invalid`;
   const password = `${randomUUID()}Aa!`;
   const connection = { tenantId, scope: "tenant", status: "healthy", credential: encryptSecret("credential-for-simulated-provider"), capabilities: ["GENERATE_TEXT"] };
+  const earlierConnections = adminDb.batch();
+  for (const ref of foreign) earlierConnections.set(ref, { ...connection, tenantId: `${tenantId}_foreign`, providerId: "groq", chatModel: "qa-foreign" });
+  for (const ref of pending) earlierConnections.set(ref, { tenantId, scope: "tenant", status: "pending_config" });
   await Promise.all([
+    earlierConnections.commit(),
     tenant.set({ name: "Empresa fictícia", status: "active", billingStatus: "active" }),
     user.set({ role: "client_owner", status: "active" }),
     member.set({ role: "client_owner", status: "active", tenantId, userId: uid }),
     free.set({ ...connection, providerId: "freellmapi", baseUrl: "http://127.0.0.1:31415" }),
-    groq.set({ ...connection, providerId: "groq", modelCatalog: ["canopylabs/orpheus-v1-english",
+    groq.set({ ...connection, id: foreign[0].id, providerId: "groq", modelCatalog: ["canopylabs/orpheus-v1-english",
       "meta-llama/llama-prompt-guard-2-86m", "openai/gpt-oss-safeguard-20b", "whisper-large-v3", "qwen/qwen3.8-27b"] }),
-    openrouter.set({ ...connection, providerId: "openrouter", modelCatalog: ["qa/other-chat-model"] }),
+    openrouter.set({ ...connection, scope: "platform", providerId: "openrouter", modelCatalog: ["qa/other-chat-model"] }),
     adminAuth.createUser({ uid, email, password, emailVerified: true }),
   ]);
+  const previousLookup = await connections.limit(200).get();
+  assert.equal(previousLookup.size, 200);
+  assert.ok(previousLookup.docs.every(doc => doc.get("tenantId") === `${tenantId}_foreign`));
   const login = await fetch(`${authOrigin}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-only`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
   });
@@ -102,6 +114,15 @@ test("support sends a small model request, falls back across providers, and ends
   assert.equal(routed.provider, "groq");
   assert.equal(attempts.at(-1)?.budget, 1_500);
   assert.equal(attempts.at(-1)?.reasoningEffort, undefined);
+  assert.ok((await groq.get()).get("lastRuntimeAt"));
+  assert.equal((await foreign[0].get()).get("lastRuntimeAt"), undefined);
+  const attemptsBeforeDisallowedRoutes = attempts.length;
+  const runtimeRequest = { model: "altum-agent", maxTokens: 32, messages: [{ role: "user" as const, content: "Teste isolado" }] };
+  await assert.rejects(requestRuntimeModel({ ...runtimeRequest, tenantId, connectionId: foreign[0].id }), /runtime_requested_route_unavailable/);
+  await assert.rejects(requestRuntimeModel({ ...runtimeRequest, connectionId: groq.id }), /runtime_requested_route_unavailable/);
+  await assert.rejects(requestRuntimeModel({ ...runtimeRequest, tenantId, connectionId: groq.id, providerId: "openrouter" }), /runtime_requested_route_unavailable/);
+  assert.equal(attempts.length, attemptsBeforeDisallowedRoutes);
+  assert.equal((await requestRuntimeModel({ ...runtimeRequest, tenantId, connectionId: groq.id })).provider, "groq");
 
   outcome = "alternate";
   const alternate = await ask("Fica na mesma tela, tem alguma coisa que eu possa fazer?");
@@ -119,5 +140,5 @@ test("support sends a small model request, falls back across providers, and ends
   assert.equal(slow.offerHandoff, true);
   assert.equal(cancelled, true);
   assert.equal((await groq.get()).get("status"), "healthy");
-  assert.equal(attempts.length, 8);
+  assert.equal(attempts.length, 9);
 });
