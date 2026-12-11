@@ -193,3 +193,36 @@ test("reconciliacao recupera mensagens sem job e respeita tenant e mensagens de 
   assert.equal((await adminDb.collection("crm_observation_jobs").doc(crmObservationJobId(tenantId, systemId)).get()).exists, false);
   assert.equal((await adminDb.collection("crm_observation_jobs").doc(crmObservationJobId(otherTenantId, foreignId)).get()).exists, false);
 });
+
+test("pré-venda grava qualificação por mensagem e mantém orçamento diante do preço do vendedor", async () => {
+  const buyerLead = `lead_pre_vendas_${suffix}`;
+  const buyerChat = `chat_pre_vendas_${suffix}`;
+  await Promise.all([
+    adminDb.collection("leads").doc(buyerLead).set({ tenantId, nome: "Cliente fictício", pipelineStage: "captado" }),
+    adminDb.collection("chats").doc(buyerChat).set({ tenantId, leadId: buyerLead, channel: "whatsapp" }),
+  ]);
+
+  const turns = [
+    { key: "servico_interesse", message: "Quero contratar manutenção do ar condicionado", value: "manutenção do ar condicionado" },
+    { key: "necessidade", message: "Meu problema é perder pedidos depois das 18h", value: "perder pedidos depois das 18h" },
+    { key: "orcamento", message: "Posso investir até 8 mil", value: "8 mil" },
+    { key: "prazo", message: "Preciso começar até sexta-feira", value: "até sexta-feira" },
+  ];
+  for (const turn of turns) {
+    const messageId = `message_pre_vendas_${turn.key}_${suffix}`;
+    await seedMessage(messageId, "client", turn.message, { chatId: buyerChat, leadId: buyerLead });
+    const queued = await enqueueConversationCommercialObservation({ tenantId, chatId: buyerChat, messageId, source: "inbound_message" });
+    assert.equal((await processConversationCommercialObservationJobs({ jobId: queued.jobId })).results[0]?.status, "completed");
+  }
+
+  const quote = `message_pre_vendas_quote_${suffix}`;
+  await seedMessage(quote, "agent", "O valor da proposta é R$ 4.200", { chatId: buyerChat, leadId: buyerLead, aiGenerated: true });
+  const queued = await enqueueConversationCommercialObservation({ tenantId, chatId: buyerChat, messageId: quote, source: "ai_outbound" });
+  assert.equal((await processConversationCommercialObservationJobs({ jobId: queued.jobId })).results[0]?.status, "completed");
+  const buyer = (await adminDb.collection("leads").doc(buyerLead).get()).data()!;
+  for (const turn of turns) {
+    assert.equal(buyer.customFields?.[turn.key], turn.value);
+    assert.equal(buyer.aiFieldEvidence?.[`custom.${turn.key}`]?.messageId, `message_pre_vendas_${turn.key}_${suffix}`);
+  }
+  assert.notEqual(buyer.pipelineStage, "ganho");
+});
