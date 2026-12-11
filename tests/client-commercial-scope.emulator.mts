@@ -16,6 +16,8 @@ const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts
 const { GET: getAppointments } = await import("../app/api/tenant/[tenantId]/appointments/route.ts");
 const { GET: getFollowUps } = await import("../app/api/tenant/[tenantId]/follow-ups/route.ts");
 const { GET: getLead } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/route.ts");
+const { GET: getBudget } = await import("../app/api/tenant/[tenantId]/budgets/[budgetId]/route.ts");
+const { GET: getFinance } = await import("../app/api/tenant/[tenantId]/finance/route.ts");
 const tenantId = `qa_commercial_link_${Date.now()}`;
 const userId = `${tenantId}_agent`;
 const peerId = `${tenantId}_peer`;
@@ -26,6 +28,8 @@ const foreignLead = `${tenantId}_outside_lead`;
 const refs: FirebaseFirestore.DocumentReference[] = [];
 const appointmentId = (leadId: string) => `${leadId}_appointment`;
 const taskId = (leadId: string) => `${leadId}_task`;
+const budgetId = (leadId: string) => `${leadId}_proposal`;
+const financeId = (leadId: string) => `${leadId}_receivable`;
 const itemIds = (body: { items: Array<{ id: string }> }) => body.items.map(({ id }) => id);
 let token = "";
 
@@ -40,7 +44,8 @@ before(async () => {
     batch.set(ref, data);
   }
   write("users", userId, { tenantId, role: "client_agent", status: "active" });
-  write("tenant_users", `${tenantId}_${userId}`, { tenantId, userId, role: "client_agent", status: "active", capabilities: ["edit_leads"] });
+  write("tenant_users", `${tenantId}_${userId}`, { tenantId, userId, role: "client_agent", status: "active",
+    capabilities: ["edit_leads", "manage_commercial"] });
   write("tenant_entitlements", tenantId, { tenantId, mode: "custom", modules: { crm: true, automation: false } });
   for (const leadId of [ownLead, secondLead, peerLead, foreignLead]) {
     const scope = leadId === foreignLead ? `${tenantId}_different` : tenantId;
@@ -48,7 +53,12 @@ before(async () => {
     write("leads", leadId, { tenantId: scope, ownerId, nome: "Contato de teste", email: "private@qa.invalid", pipelineStage: "captado" });
     write("appointments", appointmentId(leadId), { tenantId: scope, ownerId, leadId, startAt: "2027-01-15T13:00:00.000Z" });
     write("lead_tasks", taskId(leadId), { tenantId: scope, ownerId, leadId, title: "Retorno de teste", status: "pending" });
+    write("orcamentos", budgetId(leadId), { tenantId: scope, leadId, titulo: "Proposta de teste", status: "Aprovado", valorTotal: 1400 });
+    write("financeiro", financeId(leadId), { tenantId: scope, ownerId, leadId, orcamentoId: budgetId(leadId), tipo: "Receita", status: "pendente", valor: 1400 });
   }
+  write("financeiro", tenantId + "_incorrect_link", { tenantId, leadId: secondLead, orcamentoId: budgetId(ownLead), valor: 50 });
+  write("financeiro", tenantId + "_malformed", { tenantId, ownerId: userId, leadId: false, valor: 50 });
+  write("financeiro", `asaas_subscription_${tenantId}`, { tenantId, ownerId: userId, contractAutoBilling: true, valor: 50 });
   await batch.commit();
   const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local-only", {
     method: "POST",
@@ -109,4 +119,24 @@ test("the compact client lookup respects the tenant and assignment and omits unn
   const denied = await compact(foreignLead);
   assert.equal(denied.status, 403);
   assert.equal(Object.hasOwn(await denied.json(), "lead"), false);
+});
+
+test("proposal and finance links load only the selected records in the current seller scope", async () => {
+  const proposal = await getBudget(request(), { params: Promise.resolve({ tenantId, budgetId: budgetId(ownLead) }) });
+  assert.equal(proposal.status, 200);
+  assert.equal((await proposal.json()).item.id, budgetId(ownLead));
+  const ledger = await getFinance(request({ budgetId: budgetId(ownLead) }), context);
+  assert.equal(ledger.status, 200);
+  assert.deepEqual(itemIds(await ledger.json()), [financeId(ownLead)]);
+  const exact = await getFinance(request({ recordId: financeId(ownLead) }), context);
+  assert.equal(exact.status, 200);
+  assert.deepEqual(itemIds(await exact.json()), [financeId(ownLead)]);
+  for (const recordId of [financeId(foreignLead), tenantId + "_malformed", `asaas_subscription_${tenantId}`]) {
+    const response = await getFinance(request({ recordId }), context);
+    assert.equal(response.status, 200);
+    assert.deepEqual(itemIds(await response.json()), []);
+  }
+  assert.equal((await getFinance(request({ recordId: financeId(peerLead) }), context)).status, 403);
+  assert.equal((await getFinance(request({ budgetId: budgetId(peerLead) }), context)).status, 403);
+  assert.equal((await getFinance(request({ budgetId: budgetId(ownLead), recordId: financeId(ownLead) }), context)).status, 400);
 });

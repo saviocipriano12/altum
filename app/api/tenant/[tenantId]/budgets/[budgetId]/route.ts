@@ -37,7 +37,9 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       validade: budget.validade,
       resumo: budget.resumo,
       source: budget.source,
+      updatedAt: budget.updatedAt,
       commercialDelivery: budget.commercialDelivery?.state ? { state: budget.commercialDelivery.state } : undefined,
+      commercialRevision: budget.commercialRevision ? { kind: budget.commercialRevision.kind, baseProposalId: budget.commercialRevision.baseProposalId } : undefined,
       commercialNegotiation: budget.commercialNegotiation ? {
         status: budget.commercialNegotiation.status,
         supersededByProposalId: budget.commercialNegotiation.supersededByProposalId,

@@ -63,7 +63,9 @@ export async function getProposalOutcomeContext(input: { tenantId: string; outco
     if (!authority) throw new Error("stale_proposal_outcome_source");
     assertAssignedCommercialRecordAccess(membership, actorId, authority);
     assertAssignedCommercialRecordAccess(membership, actorId, lead);
-    return readProposalOutcomeEvidence(tx, db, caseRef, { tenantId, caseId, accepted: classification === "accept", state, budget, response });
+    const evidence = await readProposalOutcomeEvidence(tx, db, caseRef, { tenantId, caseId,
+      accepted: classification === "accept", state, budget, response });
+    return { ...evidence, leadId: budget.leadId };
   }, { readOnly: true });
 }
 

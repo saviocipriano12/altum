@@ -58,11 +58,12 @@ type LeadItem = {
   owner?: string;
 };
 
-async function loadCommercialItems<T>(url: string, fallbackMessage: string): Promise<T[]> {
-  const { response, payload: data } = await fetchInboxJson<{ lead?: T; items?: T[]; error?: string }>(
-    signal => authedFetch(url, { signal, cache: "no-store" }), 15_000);
+async function loadCommercialItems<T>(url: string, fallbackMessage: string, scope?: AbortSignal): Promise<T[]> {
+  const { response, payload: data } = await fetchInboxJson<{ lead?: T; item?: T; items?: T[]; error?: string }>(
+    signal => authedFetch(url, { signal: scope ? AbortSignal.any([signal, scope]) : signal, cache: "no-store" }), 15_000);
   if (!response.ok || !data || data.error) throw new Error(data?.error || fallbackMessage);
   if (data.lead) return [data.lead];
+  if (data.item) return [data.item];
   if (Array.isArray(data.items)) return data.items;
   throw new Error(fallbackMessage);
 }
@@ -108,6 +109,8 @@ type FinanceItem = SalesFinanceRecord & {
   bankSlipUrl?: string;
   updatedAt?: unknown;
 };
+
+type SaleLookup<T> = { key: string; items: T[]; error?: string };
 
 type ChargePreview = {
   chargeId?: string;
@@ -282,7 +285,14 @@ function CommercialWorkspace() {
   const [finance, setFinance] = useState<FinanceItem[]>([]);
   const [chargeActions, setChargeActions] = useState<CommercialChargeAction[]>([]);
   const activeTab = shouldOpenProposal ? "proposals" : commercialSalesTabFrom(searchParams);
-  const selectedRecord = recordFromQuery && !shouldOpenProposal && (activeTab === "proposals" ? budgets : finance)
+  const selectionKey = recordFromQuery && !shouldOpenProposal ? JSON.stringify([activeTab, recordFromQuery]) : null;
+  const [proposalLookup, setProposalLookup] = useState<SaleLookup<BudgetItem> | null>(null);
+  const [financeLookup, setFinanceLookup] = useState<SaleLookup<FinanceItem> | null>(null);
+  const [selectionRefresh, setSelectionRefresh] = useState(0);
+  const currentProposal = proposalLookup?.key === selectionKey ? proposalLookup : null;
+  const currentFinance = financeLookup?.key === selectionKey ? financeLookup : null;
+  const currentRecordLookup = activeTab === "proposals" ? currentProposal : currentFinance;
+  const selectedRecord = recordFromQuery && selectionKey && (currentRecordLookup?.items ?? (activeTab === "proposals" ? budgets : finance))
     .some(item => item.id === recordFromQuery && (!leadFromQuery || item.leadId === leadFromQuery))
     ? { kind: activeTab, id: recordFromQuery } : null;
   const routeHasRecord = selectedRecord !== null;
@@ -349,8 +359,9 @@ function CommercialWorkspace() {
     billingType: "PIX",
   });
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refreshSelection = true) => {
     if (!tenantId) return;
+    if (refreshSelection) setSelectionRefresh(value => value + 1);
     const version = ++loadVersion.current;
     const isCurrent = () => loadVersion.current === version;
     setLoading(true);
@@ -398,8 +409,29 @@ function CommercialWorkspace() {
   }, [leadFromQuery, tenant?.subscriptionId, tenantId]);
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  useEffect(() => {
+    if (!tenantId || !recordFromQuery || !selectionKey) return;
+    const controller = new AbortController();
+    const base = `/api/tenant/${encodeURIComponent(tenantId)}`;
+    if (activeTab === "proposals") {
+      const fallback = "Não foi possível consultar a proposta.";
+      void loadCommercialItems<BudgetItem>(`${base}/budgets/${encodeURIComponent(recordFromQuery)}`, fallback, controller.signal)
+        .then(items => { if (!controller.signal.aborted) setProposalLookup({ key: selectionKey, items }); })
+        .catch(() => { if (!controller.signal.aborted) setProposalLookup({ key: selectionKey, items: [], error: fallback }); });
+    }
+    const scope = new URLSearchParams({ [activeTab === "finance" ? "recordId" : "budgetId"]: recordFromQuery });
+    const fallback = activeTab === "finance" ? "Não foi possível consultar a cobrança." : "Não foi possível consultar os recebimentos da proposta.";
+    void loadCommercialItems<FinanceItem>(`${base}/finance?${scope}`, fallback, controller.signal)
+      .then(items => {
+        if (!controller.signal.aborted) setFinanceLookup({ key: selectionKey,
+          items: items.filter(item => !isPlatformSubscriptionFinance(item, tenant?.subscriptionId)) });
+      })
+      .catch(() => { if (!controller.signal.aborted) setFinanceLookup({ key: selectionKey, items: [], error: fallback }); });
+    return () => controller.abort();
+  }, [activeTab, recordFromQuery, selectionKey, selectionRefresh, tenant?.subscriptionId, tenantId]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1280px)");
@@ -669,7 +701,7 @@ function CommercialWorkspace() {
   }
 
   async function updateFinanceStatus(financeId: string, nextStatus: string, expectedStatus: string) {
-    const item = finance.find(item => item.id === financeId);
+    const item = (currentFinance?.items ?? finance).find(item => item.id === financeId);
     if (!tenant?.tenantId || !canOperate || operation.current || !item || isProviderSalesFinance(item)) return;
     operation.current = true;
     setError(null); setNotice(null);
@@ -697,13 +729,15 @@ function CommercialWorkspace() {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate || operation.current || !chargeForm.leadId || !(Number(chargeForm.amount) > 0)) return;
     if (chargeForm.budgetId) {
-      const budget = budgets.find(item => item.id === chargeForm.budgetId && item.leadId === chargeForm.leadId);
+      const budget = chargeableBudgets.find(item => item.id === chargeForm.budgetId && item.leadId === chargeForm.leadId);
       if (!budget || !canChargeProposal(budget) || budget.valorTotal !== Number(chargeForm.amount)) {
         setError("Confira a versão aprovada e o valor da proposta antes de preparar a cobrança.");
         return;
       }
-      const alreadyCharged = finance.some(item => item.orcamentoId === budget.id && (isProviderSalesFinance(item) || item.status === "pago"));
-      if (alreadyCharged || failedSources.includes("lançamentos")) {
+      const records = selectedBudget?.id === budget.id ? linkedFinance : finance;
+      const alreadyCharged = records.some(item => item.orcamentoId === budget.id && (isProviderSalesFinance(item) || item.status === "pago"));
+      const incomplete = selectedBudget?.id === budget.id ? !currentFinance || Boolean(currentFinance.error) : failedSources.includes("lançamentos");
+      if (alreadyCharged || incomplete) {
         setError("Confira os lançamentos da proposta antes de preparar outra cobrança.");
         return;
       }
@@ -777,8 +811,11 @@ function CommercialWorkspace() {
       setNotice(CHARGE_CONFIRMED_MESSAGE);
       await load();
     } catch (err) {
-      const records = await load();
-      const recovered = records?.find(item => item.commercialAgentActionId === action.id &&
+      const budgetId = commercialRecordId(action.payload?.budgetId);
+      const [records, linked] = await Promise.all([load(), budgetId ? loadCommercialItems<FinanceItem>(
+        `/api/tenant/${encodeURIComponent(tenant.tenantId)}/finance?${new URLSearchParams({ budgetId })}`,
+        "Não foi possível conferir a emissão.").catch(() => []) : []]);
+      const recovered = [...linked, ...(records ?? [])].find(item => item.commercialAgentActionId === action.id &&
         item.leadId === action.leadId && item.asaasChargeId);
       if (recovered) {
         setSalesLocation("finance", { recordId: recovered.id, status: "all" });
@@ -877,8 +914,9 @@ function CommercialWorkspace() {
     } finally { operation.current = false; setBusyId(null); }
   }
 
-  const selectedBudget = selectedRecord?.kind === "proposals" ? budgets.find(item => item.id === selectedRecord.id) : undefined;
-  const selectedFinance = selectedRecord?.kind === "finance" ? finance.find(item => item.id === selectedRecord.id) : undefined;
+  const selectedBudget = selectedRecord?.kind === "proposals" ? (currentProposal?.items ?? budgets).find(item => item.id === selectedRecord.id) : undefined;
+  const selectedFinance = selectedRecord?.kind === "finance" ? (currentFinance?.items ?? finance).find(item => item.id === selectedRecord.id) : undefined;
+  const chargeableBudgets = selectedBudget ? [selectedBudget, ...budgets.filter(item => item.id !== selectedBudget.id)] : budgets;
   const selectedLeadId = selectedBudget?.leadId || selectedFinance?.leadId || leadFromQuery;
   const linkedConversation = backLink?.page === "inbox" && hasModule("inbox") ? backLink.href : undefined;
   const saleReturn = commercialHref("proposals", {
@@ -890,7 +928,9 @@ function CommercialWorkspace() {
   const selectedProviderFinance = Boolean(selectedFinance && isProviderSalesFinance(selectedFinance));
   const selectedRevenueProjection = Boolean(selectedFinance && isProjectedProposalRevenue(selectedFinance));
   const selectedFinanceStatus = selectedFinance && commercialFinanceStatus(selectedFinance);
-  const linkedFinance = selectedBudget ? finance.filter(item => item.orcamentoId === selectedBudget.id && item.leadId === selectedBudget.leadId) : [];
+  const linkedFinance = selectedBudget ? (currentFinance?.items ?? finance)
+    .filter(item => item.orcamentoId === selectedBudget.id && item.leadId === selectedBudget.leadId) : [];
+  const linkedProposalId = commercialRecordId(selectedFinance?.orcamentoId);
   const linkedProposal = selectedFinance?.orcamentoId && selectedFinance.leadId
     ? budgets.find(item => item.id === selectedFinance.orcamentoId && item.leadId === selectedFinance.leadId) : null;
   const previousId = selectedBudget?.commercialRevision?.baseProposalId;
@@ -980,7 +1020,7 @@ function CommercialWorkspace() {
                 selectedBudget.deliveryRevision && !selectedBudget.commercialDelivery?.state && !expiredProposal(selectedBudget) && !supersededProposal(selectedBudget) ? (
               <CrmButton type="button" tone="primary" disabled={Boolean(busyId) || loading} onClick={() => setReview({ kind: "proposal", item: selectedBudget })}>Aprovar e enviar</CrmButton>
             ) : null}
-            {canOperate && canChargeProposal(selectedBudget) && !hasIssuedCharge && !hasLinkedChargeAction && !failedSources.includes("lançamentos") && !failedSources.includes("revisões de cobrança") ? (
+            {canOperate && canChargeProposal(selectedBudget) && currentFinance && !currentFinance.error && !hasIssuedCharge && !hasLinkedChargeAction && !failedSources.includes("revisões de cobrança") ? (
               <CrmButton type="button" onClick={() => openChargeFromBudget(selectedBudget)} disabled={loading}>Preparar cobrança</CrmButton>
             ) : null}
             {hasLinkedChargeAction ? <CrmButton type="button" onClick={() => switchTab("finance")}>Ver revisão de cobrança</CrmButton> : null}
@@ -1025,8 +1065,11 @@ function CommercialWorkspace() {
               <CrmButton type="button" onClick={() => selectRecord("finance", item.id)}>
                 {isProjectedProposalRevenue(item) && item.status === "pendente" ? "A receber" : financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
               </CrmButton>
-            </li>)}</ul> : <p className={styles.muted}>{failedSources.includes("lançamentos") ? "Recebimentos indisponíveis nesta consulta."
-              : loading ? "Conferindo recebimentos…" : "Nenhum recebimento vinculado nesta lista."}</p>}
+            </li>)}</ul> : <p className={styles.muted}>{currentFinance?.error ??
+              (!currentFinance ? "Conferindo recebimentos…" : "Nenhum recebimento vinculado.")}</p>}
+            {currentFinance?.error ? <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>
+              Tentar consultar recebimentos novamente
+            </CrmButton> : null}
           </section>
         </>
       ) : selectedFinance ? (
@@ -1045,8 +1088,9 @@ function CommercialWorkspace() {
               {canOperate && linkedProposal && canChargeProposal(linkedProposal) ? " Você pode preparar um link de pagamento na proposta vinculada." : ""}
             </p>
           ) : null}
-          {linkedProposal ? <div className={styles.recordActions}>
-            <CrmButton type="button" onClick={() => selectRecord("proposals", linkedProposal.id)}>Ver proposta vinculada</CrmButton>
+          {linkedProposalId && commercialRecordId(selectedFinance.leadId) ? <div className={styles.recordActions}>
+            <CrmLinkButton href={commercialHref("proposals", { tenantId, leadId: selectedFinance.leadId,
+              recordId: linkedProposalId, returnTo: linkedConversation })}>Ver proposta vinculada</CrmLinkButton>
           </div> : null}
           {(invoiceUrl || bankSlipUrl || selectedPix) && selectedFinanceStatus !== "cancelado" &&
             selectedFinanceStatus !== "estornado" && selectedFinanceStatus !== "estorno_em_andamento" ? (
@@ -1093,8 +1137,10 @@ function CommercialWorkspace() {
 
       {catalogBackHref && drawerMode !== "proposal" ? <CrmLinkButton href={catalogBackHref}>Voltar à ficha da oferta</CrmLinkButton> : null}
       {failedSources.length ? <div role="status"><CrmNotice tone="red">Falha ao carregar: {failedSources.join(", ")}. <button type="button" className="underline" onClick={() => void load()}>Tentar novamente</button></CrmNotice></div> : null}
-      {recordFromQuery && !shouldOpenProposal && !routeHasRecord && !loading && !failedSources.includes(activeTab === "proposals" ? "propostas" : "lançamentos") ?
-        <div role="status"><CrmNotice>Este registro está indisponível nesta consulta. Confira as opções da lista.</CrmNotice></div> : null}
+      {selectionKey && !routeHasRecord ? <div role="status"><CrmNotice>{currentRecordLookup?.error ??
+        (!currentRecordLookup ? "Carregando o registro vinculado…" : "Este registro está indisponível nesta consulta.")}
+        {currentRecordLookup?.error ? <> <button type="button" className="underline" onClick={() => setSelectionRefresh(value => value + 1)}>Tentar novamente</button></> : null}
+      </CrmNotice></div> : null}
       {error && (wide || !selectedRecord || drawerMode !== "none") ? <CrmNotice tone="red">{error}</CrmNotice> : null}
       {notice && (wide || !selectedRecord || drawerMode !== "none") ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
 
@@ -1399,7 +1445,7 @@ function CommercialWorkspace() {
               id="charge-proposal"
               value={chargeForm.budgetId}
               onChange={(event) => {
-                const budget = budgets.find((item) => item.id === event.target.value);
+                const budget = chargeableBudgets.find((item) => item.id === event.target.value);
                 setChargeForm((c) => ({
                   ...c,
                   budgetId: event.target.value,
@@ -1411,7 +1457,7 @@ function CommercialWorkspace() {
               className="w-full"
             >
               <option value="">Cobrança avulsa</option>
-              {budgets
+              {chargeableBudgets
                 .filter(item => item.leadId === chargeForm.leadId && canChargeProposal(item))
                 .map((item) => (
                   <option key={item.id} value={item.id}>

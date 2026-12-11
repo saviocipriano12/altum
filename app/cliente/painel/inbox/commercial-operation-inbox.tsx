@@ -5,15 +5,16 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronRight, ClipboardList, RefreshCw, X } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
 import type { CommercialOperationInbox as InboxData, CommercialOperationItem as Item } from "@/lib/server/commercial-os/operation-inbox";
 import type { getProposalOutcomeContext } from "@/lib/server/commercial-os/proposal-outcome-review";
-import { CrmButton, CrmInput, CrmSelect, CrmTextarea, formatCrmMoney } from "../components/crm-workspace";
+import { CrmButton, CrmInput, CrmLinkButton, CrmSelect, CrmTextarea, formatCrmMoney } from "../components/crm-workspace";
 import styles from "./operation-inbox.module.css";
 
 type OperationBody = { operation: string } & Record<string, unknown>;
 type ActionDecision = { decision?: "approved" | "rejected"; reviewerName?: string };
-type OperationResult = ActionDecision & { error?: string; code?: string; status?: string; available?: boolean };
-type Feedback = { message: string; error?: boolean; closed?: boolean };
+type OperationResult = ActionDecision & { error?: string; code?: string; status?: string; available?: boolean; proposalId?: string };
+type Feedback = { message: string; error?: boolean; closed?: boolean; proposalHref?: string };
 type Source = Pick<Item, "sourceMessageId" | "sourceText" | "href">;
 type OutcomeContext = Awaited<ReturnType<typeof getProposalOutcomeContext>>;
 type Classification = NonNullable<Item["proposalResponseClassification"]>;
@@ -108,7 +109,7 @@ function ReviewFields({ item, timeZone, busy, outcomeVerified, submit }: {
     const accepted = item.proposalOutcome === "accepted";
     const body = { ...note, operation: "review_proposal_outcome", outcomeReviewId: item.outcomeReviewId };
     primary = { label: accepted ? "Registrar aceite" : "Registrar recusa",
-      result: accepted ? "Aceite registrado. Confira o valor a receber em Propostas e cobranças." : "Proposta marcada como perdida.",
+      result: accepted ? "Aceite registrado. O valor ficou a receber." : "Proposta marcada como perdida.",
       body: { ...body, decision: "confirm" }, invalid: !outcomeVerified };
     secondary = { label: "Manter negociação", result: "Negociação mantida.", body: { ...body, decision: "dismiss" } };
   } else if (negotiation && item.negotiationReviewId) {
@@ -339,7 +340,12 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
       if (payload.status === "needs_human_answer") {
         show({ message: "A resposta precisa ser revisada na conversa antes do envio.", error: true });
       } else if (!availabilityCheck) {
-        show({ message: success, closed: true });
+        const proposalId = payload.status === "applied" && item.kind === "proposal_outcome" &&
+          item.proposalOutcome === "accepted" && body.decision === "confirm" ? commercialRecordId(payload.proposalId) : null;
+        const leadId = proposalId && outcome?.item === item ? outcome.value?.leadId : null;
+        const proposalHref = proposalId ? commercialHref("proposals", { tenantId, leadId, recordId: proposalId,
+          returnTo: item.chatId && leadId ? commercialHref("inbox", { tenantId, leadId, chatId: item.chatId }) : null }) : undefined;
+        show({ message: success, closed: true, proposalHref });
       }
       return payload;
     } catch (cause) {
@@ -412,6 +418,11 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
                 ? <p role="status" className={styles.muted}>Conferindo a proposta e a resposta do cliente…</p> : null}
               {message?.message ? <p role={message.error ? "alert" : "status"} className={styles.feedback}
                 data-tone={message.error ? "error" : undefined}>{message.message}</p> : null}
+              {message?.proposalHref ? <div className={styles.actions}>
+                <CrmLinkButton href={message.proposalHref} tone="primary">
+                  Abrir proposta e cobrança <ArrowUpRight size={14} aria-hidden="true" />
+                </CrmLinkButton>
+              </div> : null}
               {!message?.closed && (disappeared || changed) ? <div className={styles.feedback} role="status">
                 {changed ? "Esta pendência mudou enquanto você a revisava." : "Esta pendência saiu da fila. Atualize para conferir."}
                 <CrmButton type="button" onClick={() => latest ? select(latest) : select(null)}>
