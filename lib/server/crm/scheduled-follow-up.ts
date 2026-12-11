@@ -21,8 +21,9 @@ import {readUnambiguousConversationLead} from "./conversation-commercial-context
 import {assertTenantModule} from "@/lib/server/tenant-entitlements";
 import {observationSnapshotVersion} from "./observation-receipt-identity";
 import {assertAutomaticFollowUpPolicy, AutomaticFollowUpUnavailable, type AutomaticFollowUpProof} from "./automatic-follow-up-policy";
+import {scheduledFollowUpJobType, scheduledFollowUpReplyReason} from "./scheduled-follow-up-reply";
 
-export const scheduledFollowUpJobType = "commercial_scheduled_follow_up";
+export {scheduledFollowUpJobType};
 export const scheduledFollowUpConnectionChanged = "A conexão do WhatsApp mudou depois do agendamento.";
 const type = scheduledFollowUpJobType;
 const alreadyScheduled = "Já existe um retorno programado para esta oportunidade. Confira a Agenda.";
@@ -153,7 +154,7 @@ async function readFollowUpPeriod(tx: Transaction, input: FollowUpPeriod) {
   const {tenantId, chatId, leadId, leadGeneration, sourceAt} = input;
   const conversations = await tx.get(proactiveChatActivity(tenantId, leadId));
   const {latestReplyAt, latestAgentAt} = summarizeProactiveChatActivity(conversations);
-  if (latestReplyAt > sourceAt) throw new ScheduledFollowUpError("O cliente respondeu. Confira as conversas da oportunidade.");
+  if (latestReplyAt > sourceAt) throw new ScheduledFollowUpError(scheduledFollowUpReplyReason);
   if (latestAgentAt > sourceAt) throw new ScheduledFollowUpError("A equipe enviou uma mensagem mais recente. Confira as conversas da oportunidade.");
   const related = conversations.docs.flatMap(chat => {
     const scheduledId = commercialRecordId(chat.get("commercialFollowUpId"));

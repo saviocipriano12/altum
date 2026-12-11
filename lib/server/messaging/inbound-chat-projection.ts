@@ -3,6 +3,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { shouldAdvanceConversationCursor } from "./inbound-event";
 import { prepareExternalInboxAssignment, type ExternalInboxRouting } from "./inbound-assignment";
+import { cancelScheduledFollowUpsForReply } from "@/lib/server/crm/scheduled-follow-up-reply";
 
 type ProjectionInput = {
   tenantId: string; chatId: string; channelId: string; channel: string;
@@ -34,6 +35,7 @@ export async function projectInboundChat(input: ProjectionInput, buildPatch: (
       // replace the operator selected on the current conversation.
       for (const key of ["lastMessage", "lastMessageTime", "lastInboundOccurredAtMs", "ownerId", "ownerName", "assignedUserName", "assignedTo", "channelOwnerUserId", "channelScope"]) delete patch[key];
     }
+    if (advancesCursor) await cancelScheduledFollowUpsForReply(tx, input.tenantId, { ...current, ...patch }, input.incomingOccurredAtMs);
     if (assignment) {
       const { owner } = assignment;
       Object.assign(patch, { assignedTo: owner?.userId || null, ownerId: owner?.userId || null,

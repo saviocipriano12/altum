@@ -14,6 +14,7 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
   const {GET: LIST} = await import("../app/api/tenant/[tenantId]/scheduled-follow-ups/route");
   const {observationSnapshotVersion} = await import("../lib/server/crm/observation-receipt-identity");
   const {runScheduledCommercialFollowUpPass} = await import("../lib/server/crm/scheduled-follow-up");
+  const {projectInboundChat} = await import("../lib/server/messaging/inbound-chat-projection");
   const tenantId = "qa_follow_up_" + randomUUID().replaceAll("-", "");
   const uid = tenantId + "_owner", email = uid + "@qa.invalid", password = randomUUID() + "Aa!1";
   const users = [uid];
@@ -155,6 +156,29 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
     assert.equal((await runScheduledCommercialFollowUpPass()).cancelled, 1);
     assert.equal((await job(otherSchedule.id).get()).get("status"), "cancelled");
     assert.equal(await outgoingCount(anotherChannel.chat.id), 0);
+
+    const earlyReply = await fixture("Cliente voltou antes do prazo", false, true, 2);
+    const earlySchedule = await schedule(earlyReply, 48);
+    const instagram = adminDb.collection("chats").doc(earlyReply.chat.id + "_instagram");
+    await instagram.set({tenantId, leadId: earlyReply.lead.id, channel: "instagram", channelId, status: "open"});
+    const projectReply = (occurredAtMs: number) => projectInboundChat({
+      tenantId, chatId: instagram.id, channel: "instagram", channelId, text: "Podemos retomar a proposta?",
+      incomingOccurredAtMs: occurredAtMs,
+    }, () => ({lastClientMessageAt: new Date(occurredAtMs)}));
+    await projectReply(earlyReply.agentAt.getTime() - 10_000);
+    assert.equal((await job(earlySchedule.id).get()).get("status"), "scheduled");
+    const receivedAt = Date.now();
+    assert.ok(receivedAt < Date.parse(earlySchedule.dueAt));
+    await projectReply(receivedAt);
+    const cancelledByReply = await job(earlySchedule.id).get();
+    assert.equal(cancelledByReply.get("status"), "cancelled");
+    assert.match(cancelledByReply.get("endReason"), /O cliente respondeu/);
+    await projectReply(receivedAt);
+    assert.ok(cancelledByReply.updateTime!.isEqual((await job(earlySchedule.id).get()).updateTime!));
+    const historyEntry = (await list("view=history")).data.items.find(item => item.id === earlySchedule.id);
+    assert.equal(historyEntry?.status, "cancelled");
+    assert.match(historyEntry?.reason || "", /O cliente respondeu/);
+    assert.equal(await outgoingCount(earlyReply.chat.id), 0);
 
     const oldChannel = await fixture("Resposta da equipe em outra conversa");
     const oldSchedule = await schedule(oldChannel);

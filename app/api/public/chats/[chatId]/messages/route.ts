@@ -5,6 +5,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { enqueueIncomingMessageJob, processAiJobAfterSettle, readIncomingMessageAdmission, triggerAiQueueWorker } from "@/lib/server/ai/queue";
 import { runLeadAutomations } from "@/lib/server/automations";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
+import { cancelScheduledFollowUpsForReply } from "@/lib/server/crm/scheduled-follow-up-reply";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { loadInboundAssignmentTeam, prepareInboundAssignment } from "@/lib/server/tenant-routing";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
@@ -168,6 +169,7 @@ export async function POST(
     const needsAssignment = !chat.data.assignedTo && !chat.data.ownerId && !(requestId && (await messageRef.get()).exists);
     const routing = { channel: "site_chat", requireChannelAccess: true };
     const operators = needsAssignment ? await loadInboundAssignmentTeam(tenantId, routing) : [];
+    const receivedAt = Date.now();
     const accepted = await adminDb.runTransaction(async (tx) => {
       const [chatRecord, existingMessage] = await Promise.all([
         tx.get(chat.chatRef), requestId ? tx.get(messageRef) : null,
@@ -186,6 +188,7 @@ export async function POST(
       const inboundAssignee = selection?.operator;
       const assignedTo = currentAssignee || inboundAssignee?.userId || null;
       const leadId = clean(current.leadId, 140);
+      await cancelScheduledFollowUpsForReply(tx, tenantId, current, receivedAt);
       selection?.commit();
       tx.create(messageRef, {
         chatId,
