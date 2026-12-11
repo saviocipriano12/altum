@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { FieldPath } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import {
@@ -14,6 +15,8 @@ import {
 } from "@/lib/server/commercial-access";
 import { recordCommercialAgentAction } from "@/lib/server/commercial-agent-actions";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { ACTIVE_SALES_CHARGE_REVIEW_STATUSES, activeSalesChargeReview } from "@/lib/client-commercial-finance";
+import { ActivityPageError, activityPageScope, decodeActivityPageCursor, encodeActivityPageCursor } from "@/lib/server/crm/activity-page-cursor";
 import {
   evaluateCommercialAgentSla,
   normalizeCommercialAgentActionType,
@@ -46,6 +49,41 @@ function actionSla(item: Record<string, unknown>) {
     dueAt: item.dueAt,
     expiresAt: item.expiresAt,
     escalationLevel: item.escalationLevel,
+  });
+}
+
+type ListedAction = { id: string } & Record<string, unknown>;
+
+function serializeAction(item: ListedAction) {
+  const sla = actionSla(item);
+  return {
+    ...item,
+    dueAt: timestampIso(item.dueAt),
+    expiresAt: timestampIso(item.expiresAt),
+    slaState: sla?.state || "inactive",
+    escalationLevel: sla?.escalationLevel || 0,
+  };
+}
+
+async function accessibleActions(
+  docs: FirebaseFirestore.DocumentSnapshot[],
+  membership: Awaited<ReturnType<typeof assertTenantAccess>>,
+  userId: string,
+  tenantId: string,
+) {
+  const items: ListedAction[] = docs.filter(doc => doc.get("tenantId") === tenantId).map(doc => ({ ...doc.data(), id: doc.id }));
+  const leadIds = [...new Set(items.map(item => commercialRecordId(item.leadId)).filter(id => id !== null))];
+  if (!leadIds.length) return [];
+  const leads = await adminDb.getAll(...leadIds.map(id => adminDb.collection("leads").doc(id)));
+  const visibleLeads = new Map(leads.filter(lead => {
+    const data = lead.data();
+    return data?.tenantId === tenantId && canAccessAssignedCommercialRecord(membership, userId, data);
+  }).map(lead => [lead.id, lead]));
+  return items.filter(item => {
+    const lead = typeof item.leadId === "string" ? visibleLeads.get(item.leadId) : undefined;
+    if (!lead) return false;
+    const generation = item.sourceLeadGeneration as FirebaseFirestore.Timestamp | undefined;
+    return !generation || (typeof generation.isEqual === "function" && generation.isEqual(lead.createTime!));
   });
 }
 
@@ -93,7 +131,50 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     const params = new URL(req.url).searchParams;
     const status = clean(params.get("status"), 40);
     const actions = adminDb.collection("commercial_agent_actions").where("tenantId", "==", tenantId);
-    let accessibleItems: Array<{ id: string } & Record<string, unknown>>;
+    const view = params.get("view");
+    if (view === "review_queue" || view === "charge_queue") {
+      const leadId = commercialRecordId(params.get("leadId"));
+      const chargeId = commercialRecordId(params.get("chargeId"));
+      if (params.has("budgetId") || params.has("status") || params.getAll("cursor").length > 1 || params.get("cursor") === "" ||
+        params.has("chargeId") && (view !== "charge_queue" || !chargeId || params.getAll("chargeId").length !== 1) ||
+        params.has("leadId") && (view !== "charge_queue" || !leadId || params.getAll("leadId").length !== 1)) {
+        return NextResponse.json({ error: "Atualize a fila para continuar." }, { status: 400 });
+      }
+      if (leadId) await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
+      const scope = activityPageScope([view, tenantId, user.uid, leadId, chargeId]);
+      const cursor = params.get("cursor");
+      const now = Date.now();
+      let query = view === "charge_queue"
+        ? actions.where("type", "==", "review_charge").where("status", "in", ACTIVE_SALES_CHARGE_REVIEW_STATUSES)
+        : actions.where("status", "==", "pending_approval");
+      if (leadId) query = query.where("leadId", "==", leadId);
+      query = query.orderBy(FieldPath.documentId());
+      if (cursor) query = query.startAfter(decodeActivityPageCursor(cursor, scope, now).after[2]);
+      const scanSize = 72;
+      const pageSize = 24;
+      const [snapshot, focused] = await Promise.all([
+        query.limit(scanSize + 1).get(),
+        chargeId && !cursor ? adminDb.collection("commercial_agent_actions").doc(chargeId).get() : null,
+      ]);
+      const scanned = snapshot.docs.slice(0, scanSize);
+      const allowed = await accessibleActions(focused ? [...scanned, focused] : scanned, membership, user.uid, tenantId);
+      const scannedIds = new Set(scanned.map(doc => doc.id));
+      const actionable = allowed.filter(item => scannedIds.has(item.id)).map(serializeAction).filter(item => item.slaState !== "expired");
+      const items = actionable.slice(0, pageSize);
+      const last = actionable.length > pageSize ? items.at(-1)?.id : scanned.at(-1)?.id;
+      const nextCursor = last && (actionable.length > pageSize || snapshot.size > scanSize)
+        ? encodeActivityPageCursor({ version: 1, scope, startedAt: now, expiresAt: now + 600000, after: [0, 0, last], reviewSeen: false })
+        : null;
+      const selected = focused && allowed.find(item => item.id === focused.id && (!leadId || item.leadId === leadId) && activeSalesChargeReview({
+        type: typeof item.type === "string" ? item.type : undefined,
+        status: typeof item.status === "string" ? item.status : undefined,
+      }));
+      const selectedItem = selected ? serializeAction(selected) : null;
+      const result = selectedItem && selectedItem.slaState !== "expired"
+        ? [selectedItem, ...items.filter(item => item.id !== selectedItem.id)] : items;
+      return NextResponse.json({ ok: true, tenantId, items: result, nextCursor }, { headers: { "Cache-Control": "no-store" } });
+    }
+    let accessibleItems: ListedAction[];
     if (params.has("budgetId")) {
       const budgetId = commercialRecordId(params.get("budgetId"));
       if (!budgetId || params.getAll("budgetId").length !== 1) {
@@ -110,36 +191,20 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       accessibleItems = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
     } else {
       const snap = await actions.limit(200).get();
-      const rawItems: Array<{ id: string } & Record<string, unknown>> = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
-      const leadIds = Array.from(new Set(rawItems.map(item => commercialRecordId(item.leadId)).filter(id => id !== null)));
-      const leadEntries = await Promise.all(leadIds.map(async (leadId) => {
-        const lead = (await adminDb.collection("leads").doc(leadId).get()).data();
-        return [leadId, lead?.tenantId === tenantId ? lead : undefined] as const;
-      }));
-      const leads = new Map(leadEntries);
-      accessibleItems = rawItems.filter((item) => {
-        const lead = typeof item.leadId === "string" ? leads.get(item.leadId) : undefined;
-        return Boolean(lead && canAccessAssignedCommercialRecord(membership, user.uid, lead));
-      });
+      accessibleItems = await accessibleActions(snap.docs, membership, user.uid, tenantId);
     }
     const items = accessibleItems
       .filter((item) => !status || clean(item.status, 40) === status)
       .sort((a, b) => timestampMillis(b.updatedAt) - timestampMillis(a.updatedAt))
-      .map((item) => {
-        const sla = actionSla(item);
-        return {
-          ...item,
-          dueAt: timestampIso(item.dueAt),
-          expiresAt: timestampIso(item.expiresAt),
-          slaState: sla?.state || "inactive",
-          escalationLevel: sla?.escalationLevel || 0,
-        };
-      });
+      .map(serializeAction);
 
     return NextResponse.json({ ok: true, tenantId, items, summary: summarizeActions(accessibleItems) }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
+    if (error instanceof ActivityPageError) {
+      return NextResponse.json({ error: error.status === 400 ? "Esta consulta da fila expirou. Atualize para continuar." : error.message, code: error.code }, { status: error.status });
+    }
     if (error instanceof RouteAuthError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     if (error instanceof TenantAccessError) return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
     console.error("Erro ao listar decisoes do agente comercial:", error);

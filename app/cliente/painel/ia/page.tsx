@@ -887,6 +887,7 @@ function AssistantWorkspace() {
 
       {tenant?.tenantId ? (
         <CommercialAgentActionQueue
+          key={tenant.tenantId}
           tenantId={tenant.tenantId}
           canEditLeads={canEditLeads}
           canManageCommercial={canManageCommercial}

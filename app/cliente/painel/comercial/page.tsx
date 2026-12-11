@@ -110,7 +110,7 @@ type FinanceItem = SalesFinanceRecord & {
   updatedAt?: unknown;
 };
 
-type SaleLookup<T> = { key: string; items: T[]; error?: string };
+type SaleLookup<T> = { key: string; items: T[]; error?: string; nextCursor?: string | null };
 
 type ChargePreview = {
   chargeId?: string;
@@ -288,10 +288,15 @@ function CommercialWorkspace() {
   const [proposalLookup, setProposalLookup] = useState<SaleLookup<BudgetItem> | null>(null);
   const [financeLookup, setFinanceLookup] = useState<SaleLookup<FinanceItem> | null>(null);
   const [chargeReviewLookup, setChargeReviewLookup] = useState<SaleLookup<CommercialChargeAction> | null>(null);
+  const [moreChargeReviewsLoading, setMoreChargeReviewsLoading] = useState(false);
+  const chargeReviewRequest = useRef<AbortController | null>(null);
   const [selectionRefresh, setSelectionRefresh] = useState(0);
   const chargeBudgetId = activeTab === "proposals" && selectionKey ? recordFromQuery : null;
+  const chargeLeadId = activeTab === "finance" ? leadFromQuery : null;
+  const [focusedCharge, setFocusedCharge] = useState<{ tenantId: string; id: string } | null>(null);
+  const chargeId = activeTab === "finance" && focusedCharge && focusedCharge.tenantId === tenantId ? focusedCharge.id : null;
   const chargeReviewKey = tenantId && (chargeBudgetId || activeTab === "finance")
-    ? JSON.stringify([tenantId, chargeBudgetId, selectionRefresh]) : null;
+    ? JSON.stringify([tenantId, chargeBudgetId, chargeLeadId, chargeId, selectionRefresh]) : null;
   const currentChargeReviews = chargeReviewLookup?.key === chargeReviewKey ? chargeReviewLookup : null;
   const currentProposal = proposalLookup?.key === selectionKey ? proposalLookup : null;
   const currentFinance = financeLookup?.key === selectionKey ? financeLookup : null;
@@ -435,21 +440,51 @@ function CommercialWorkspace() {
     return () => controller.abort();
   }, [activeTab, recordFromQuery, selectionKey, selectionRefresh, tenant?.subscriptionId, tenantId]);
 
-  useEffect(() => {
+  const loadChargeReviews = useCallback(async (controller: AbortController, cursor?: string) => {
     if (!tenantId || !chargeReviewKey) return;
-    const controller = new AbortController();
     const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/commercial-agent/actions`;
-    const url = chargeBudgetId ? `${endpoint}?${new URLSearchParams({ budgetId: chargeBudgetId })}` : endpoint;
+    const params = new URLSearchParams(chargeBudgetId ? { budgetId: chargeBudgetId } : { view: "charge_queue" });
+    if (chargeLeadId) params.set("leadId", chargeLeadId);
+    if (chargeId) params.set("chargeId", chargeId);
+    if (cursor) {
+      params.set("cursor", cursor);
+      setMoreChargeReviewsLoading(true);
+    }
     const fallback = "Não foi possível consultar as revisões de cobrança.";
-    void loadCommercialItems<CommercialChargeAction>(url, fallback, controller.signal)
-      .then(items => {
-        if (!controller.signal.aborted) setChargeReviewLookup({ key: chargeReviewKey, items });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setChargeReviewLookup({ key: chargeReviewKey, items: [], error: fallback });
+    try {
+      const { response, payload } = await fetchInboxJson<Omit<SaleLookup<CommercialChargeAction>, "key">>(
+        signal => authedFetch(`${endpoint}?${params}`, { signal: AbortSignal.any([signal, controller.signal]), cache: "no-store" }), 15_000);
+      if (controller.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload?.items)) {
+        if (cursor && response.status === 400) {
+          setChargeReviewLookup(current => current?.key === chargeReviewKey ? { ...current, nextCursor: null } : current);
+        }
+        throw new Error(payload?.error || fallback);
+      }
+      setChargeReviewLookup(current => {
+        const items = cursor && current?.key === chargeReviewKey ? current.items : [];
+        const byId = new Map(items.map(item => [item.id, item]));
+        for (const item of payload.items) byId.set(item.id, item);
+        return { key: chargeReviewKey, items: [...byId.values()], nextCursor: payload.nextCursor };
       });
-    return () => controller.abort();
-  }, [chargeBudgetId, chargeReviewKey, tenantId]);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      const error = cause instanceof Error ? cause.message : fallback;
+      setChargeReviewLookup(current => current?.key === chargeReviewKey ? { ...current, error } : { key: chargeReviewKey, items: [], error });
+    } finally {
+      if (!controller.signal.aborted) setMoreChargeReviewsLoading(false);
+    }
+  }, [chargeBudgetId, chargeId, chargeLeadId, chargeReviewKey, tenantId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    chargeReviewRequest.current = controller;
+    void loadChargeReviews(controller);
+    return () => {
+      controller.abort();
+      chargeReviewRequest.current = null;
+    };
+  }, [loadChargeReviews]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1280px)");
@@ -796,7 +831,11 @@ function CommercialWorkspace() {
         throw new Error(payload.error || "Não foi possível confirmar a preparação da cobrança. Confira as revisões existentes.");
       }
       setDrawerMode("none");
-      if (!proposalInView) setSalesLocation("finance", { recordId: null, status: "all" });
+      if (!proposalInView) {
+        const id = commercialRecordId(payload.action?.id);
+        if (id) setFocusedCharge({ tenantId: tenant.tenantId, id });
+        setSalesLocation("finance", { recordId: null, status: "all" });
+      }
       await load();
       if (proposalInView) setFocusBillingId(proposalInView);
       if (payload.action?.status === "executed") setNotice("Esta cobrança já foi emitida. Confira o lançamento vinculado.");
@@ -941,8 +980,13 @@ function CommercialWorkspace() {
         signal: AbortSignal.timeout(20_000),
       });
       const payload = (await response.json().catch(() => ({}))) as { error?: string; status?: string };
-      await load();
-      if (!response.ok || payload.status !== "approved") throw new Error(payload.error || "Confira a situação da aprovação na lista.");
+      if (!response.ok || payload.status !== "approved") {
+        await load();
+        throw new Error(payload.error || "Confira a situação da aprovação na lista.");
+      }
+      setChargeReviewLookup(current => current?.key === chargeReviewKey ? {
+        ...current, items: current.items.map(item => item.id === action.id ? { ...item, status: "approved" } : item),
+      } : current);
       setNotice("Cobrança aprovada. A emissão ainda precisa ser confirmada.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Não foi possível conferir a aprovação.");
@@ -1240,7 +1284,7 @@ function CommercialWorkspace() {
         </div>
       </CrmPanel> : null}
 
-      {activeTab === "finance" && (!currentChargeReviews || currentChargeReviews.error || displayedChargeActions.length > 0) ? <CrmPanel className={styles.queue}>
+      {activeTab === "finance" && (!currentChargeReviews || currentChargeReviews.error || currentChargeReviews.nextCursor || displayedChargeActions.length > 0) ? <CrmPanel className={styles.queue}>
         <h2>Fila de emissão</h2>
         {!currentChargeReviews ? <p className={styles.muted} role="status">Consultando revisões de cobrança…</p> : null}
         {currentChargeReviews?.error ? <div className={styles.recordActions}>
@@ -1248,6 +1292,11 @@ function CommercialWorkspace() {
           <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>Consultar revisões novamente</CrmButton>
         </div> : null}
         {displayedChargeActions.map(action => renderChargeReview(action))}
+        {currentChargeReviews?.nextCursor ? <div className={styles.recordActions}>
+          <CrmButton type="button" style={{ minHeight: 44 }} disabled={moreChargeReviewsLoading || Boolean(busyId)} onClick={() => {
+            if (chargeReviewRequest.current && currentChargeReviews.nextCursor) void loadChargeReviews(chargeReviewRequest.current, currentChargeReviews.nextCursor);
+          }}>{moreChargeReviewsLoading ? "Consultando…" : displayedChargeActions.length ? "Ver mais cobranças" : "Continuar consulta"}</CrmButton>
+        </div> : null}
       </CrmPanel> : null}
 
       <div className={wide && (selectedRecord || activeTab === "finance") ? styles.boardWithDetail : undefined}>

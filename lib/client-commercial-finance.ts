@@ -36,8 +36,10 @@ export function isProjectedProposalRevenue(item: SalesFinanceRecord) {
 
 type SalesChargeReview = { leadId?: string; type?: string; status?: string; payload?: { budgetId?: string | null } };
 
+export const ACTIVE_SALES_CHARGE_REVIEW_STATUSES = ["pending_approval", "approved", "executing", "execution_failed"];
+
 export function activeSalesChargeReview(action: SalesChargeReview) {
-  return action.type === "review_charge" && ["pending_approval", "approved", "executing", "execution_failed"].includes(action.status || "");
+  return action.type === "review_charge" && ACTIVE_SALES_CHARGE_REVIEW_STATUSES.includes(action.status || "");
 }
 
 export function proposalChargeReviews<T extends SalesChargeReview>(actions: T[], proposal?: { id: string; leadId?: string }): T[] {

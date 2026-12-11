@@ -48,7 +48,7 @@ export async function recordAiLearningSignal(input: {
   occurredAtMs?: number;
   referenceType?: string | null;
   referenceId?: string | null;
-}) {
+}, transaction?: FirebaseFirestore.Transaction) {
   const tenantId = clean(input.tenantId, 140);
   const dedupeKey = clean(input.dedupeKey, 300);
   if (!tenantId || !dedupeKey) return { status: "rejected" as const, reason: "missing_scope" };
@@ -60,7 +60,7 @@ export async function recordAiLearningSignal(input: {
   const globalRef = adminDb.collection("ai_global_learning_daily").doc(dayKey(occurredAtMs));
   const relationshipKey = learningRelationshipKey(tenantId, input.relationshipId);
 
-  return adminDb.runTransaction(async (transaction) => {
+  async function writeSignal(transaction: FirebaseFirestore.Transaction) {
     const existing = await transaction.get(signalRef);
     if (existing.exists) return { status: "duplicate" as const, signalId, classification };
     transaction.create(signalRef, {
@@ -101,7 +101,8 @@ export async function recordAiLearningSignal(input: {
       }, { merge: true });
     }
     return { status: classification.accepted ? "accepted" as const : "rejected" as const, signalId, classification };
-  });
+  }
+  return transaction ? writeSignal(transaction) : adminDb.runTransaction(writeSignal);
 }
 
 export async function refreshTenantLearningRecommendations(tenantIdInput: string) {

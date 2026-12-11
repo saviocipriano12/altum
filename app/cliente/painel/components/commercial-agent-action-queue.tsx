@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, Check, Clock3, Loader2, RefreshCw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CardTitle, ClientActionButton, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
+import { commercialHref } from "@/lib/client-commercial-navigation";
+import { fetchInboxJson } from "@/lib/inbox-request";
 
 type CommercialAgentAction = {
   id: string;
@@ -19,34 +21,8 @@ type CommercialAgentAction = {
   expiresAt?: string | null;
   slaState?: "inactive" | "on_time" | "overdue" | "escalate" | "expired";
   escalationLevel?: number;
-};
-
-type CommercialAgentActionSummary = {
-  total: number;
-  pending: number;
-  approved: number;
-  rejected: number;
-  executed: number;
-  expired: number;
-  executionFailed: number;
-  overdue: number;
-  pendingAmount: number;
-  approvedAmount: number;
-  averageDecisionMinutes: number | null;
-};
-
-const EMPTY_SUMMARY: CommercialAgentActionSummary = {
-  total: 0,
-  pending: 0,
-  approved: 0,
-  rejected: 0,
-  executed: 0,
-  expired: 0,
-  executionFailed: 0,
-  overdue: 0,
-  pendingAmount: 0,
-  approvedAmount: 0,
-  averageDecisionMinutes: null,
+  referenceId?: string | null;
+  referenceCollection?: string | null;
 };
 
 function actionLabel(type?: CommercialAgentAction["type"]) {
@@ -56,16 +32,25 @@ function actionLabel(type?: CommercialAgentAction["type"]) {
   return "Próximo passo";
 }
 
-function actionHref(item: CommercialAgentAction) {
-  const leadId = encodeURIComponent(item.leadId || "");
-  if (item.type === "review_appointment") return `/cliente/painel/agenda?leadId=${leadId}`;
-  if (item.type === "review_proposal" || item.type === "review_charge") return `/cliente/painel/comercial?leadId=${leadId}`;
-  return `/cliente/painel/crm?leadId=${leadId}`;
+function actionHref(item: CommercialAgentAction, tenantId: string) {
+  const scope = { tenantId, leadId: item.leadId };
+  if (item.type === "review_appointment") {
+    return commercialHref("agenda", { ...scope, appointmentId: item.referenceId, view: "appointments", calendar: "list" });
+  }
+  if (item.referenceCollection === "orcamentos") return commercialHref("proposals", { ...scope, recordId: item.referenceId });
+  if (item.referenceCollection === "financeiro") return commercialHref("proposals", { ...scope, salesTab: "finance", recordId: item.referenceId });
+  if (item.type === "review_proposal" || item.type === "review_charge") return commercialHref("proposals", scope);
+  if (item.referenceCollection === "lead_tasks") return commercialHref("agenda", { ...scope, view: "returns", taskId: item.referenceId });
+  return commercialHref("crm", scope);
 }
 
 function formatMoney(amount?: number | null, currency = "BRL") {
   if (amount === null || amount === undefined) return "";
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency }).format(amount);
+  try {
+    return new Intl.NumberFormat("pt-BR", { style: "currency", currency }).format(amount);
+  } catch {
+    return amount.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
 }
 
 function deadlineLabel(item: CommercialAgentAction) {
@@ -73,11 +58,11 @@ function deadlineLabel(item: CommercialAgentAction) {
   const dueAt = new Date(item.dueAt).getTime();
   if (!Number.isFinite(dueAt)) return null;
   const minutes = Math.round(Math.abs(dueAt - Date.now()) / 60_000);
+  const time = minutes >= 1440 ? `${Math.floor(minutes / 1440)} d` : minutes >= 60 ? `${Math.floor(minutes / 60)} h` : `${minutes} min`;
   if (item.slaState === "overdue" || item.slaState === "escalate" || item.slaState === "expired") {
-    return `${minutes} min fora do prazo`;
+    return `${time} fora do prazo`;
   }
-  if (minutes < 60) return `${minutes} min para decidir`;
-  return `${Math.ceil(minutes / 60)} h para decidir`;
+  return `${time} para decidir`;
 }
 
 export function CommercialAgentActionQueue({
@@ -90,51 +75,81 @@ export function CommercialAgentActionQueue({
   canManageCommercial: boolean;
 }) {
   const [items, setItems] = useState<CommercialAgentAction[]>([]);
-  const [summary, setSummary] = useState<CommercialAgentActionSummary>(EMPTY_SUMMARY);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
+  const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/commercial-agent/actions`;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (cursor?: string) => {
+    if (activeRequest.current) return;
+    const request = new AbortController();
+    activeRequest.current = request;
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
-      const response = await authedFetch(`/api/tenant/${tenantId}/commercial-agent/actions?status=pending_approval`);
-      const payload = (await response.json()) as {
+      const params = new URLSearchParams({ view: "review_queue" });
+      if (cursor) params.set("cursor", cursor);
+      const { response, payload } = await fetchInboxJson<{
         items?: CommercialAgentAction[];
-        summary?: Partial<CommercialAgentActionSummary>;
+        nextCursor?: string | null;
         error?: string;
-      };
-      if (!response.ok) throw new Error(payload.error || "Falha ao carregar decisões da IA.");
-      setItems(payload.items || []);
-      setSummary({ ...EMPTY_SUMMARY, ...(payload.summary || {}) });
+      }>(signal => authedFetch(`${endpoint}?${params}`, { signal: AbortSignal.any([signal, request.signal]), cache: "no-store" }), 15_000);
+      if (request.signal.aborted) return;
+      if (!response.ok || !Array.isArray(payload?.items)) {
+        if (response.status === 400 && cursor) setNextCursor(null);
+        throw new Error(payload?.error || "Não foi possível consultar a fila.");
+      }
+      setItems(current => {
+        if (!cursor) return payload.items || [];
+        const byId = new Map(current.map(item => [item.id, item]));
+        for (const item of payload.items || []) byId.set(item.id, item);
+        return [...byId.values()];
+      });
+      setNextCursor(payload.nextCursor || null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Falha ao carregar decisões da IA.");
+      if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : "Não foi possível consultar a fila.");
     } finally {
-      setLoading(false);
+      if (activeRequest.current === request) {
+        activeRequest.current = null;
+        setLoading(false);
+      }
     }
-  }, [tenantId]);
+  }, [endpoint]);
 
   useEffect(() => {
     void load();
+    return () => {
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    };
   }, [load]);
 
   function canReview(item: CommercialAgentAction) {
+    if (item.type === "review_appointment") return false;
     return item.type === "review_charge" ? canManageCommercial : canEditLeads;
   }
 
   async function decide(actionId: string, decision: "approved" | "rejected") {
+    if (busyId || activeRequest.current) return;
     setBusyId(actionId);
     setError(null);
+    setNotice(null);
     try {
-      const response = await authedFetch(`/api/tenant/${tenantId}/commercial-agent/actions/${actionId}`, {
+      const response = await authedFetch(`${endpoint}/${encodeURIComponent(actionId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision }),
+        signal: AbortSignal.timeout(20_000),
       });
-      const payload = (await response.json()) as { error?: string };
+      const payload = (await response.json()) as { status?: string; error?: string };
       if (!response.ok) throw new Error(payload.error || "Falha ao registrar a decisão.");
-      await load();
+      if (payload.status !== decision) throw new Error("Atualize a fila para conferir a decisão.");
+      setItems(current => current.filter(item => item.id !== actionId));
+      setNotice(decision === "approved" ? "Aprovação registrada." : "Recusa registrada.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Falha ao registrar a decisão.");
     } finally {
@@ -142,21 +157,19 @@ export function CommercialAgentActionQueue({
     }
   }
 
-  // Modo compacto quando não há aprovações pendentes
-  if (!loading && !error && items.length === 0) {
+  if (!loading && !error && !notice && !nextCursor && items.length === 0) {
     return (
       <PanelCard className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-[12.5px] text-[var(--cliente-card-text-muted)]">
           <ShieldCheck className="h-4 w-4 text-[var(--cliente-success)]" />
           <span>
-            <strong className="font-semibold text-[var(--cliente-card-text)]">Decisões preparadas pela IA:</strong>{" "}
-            nenhuma proposta ou cobrança aguardando aprovação humana agora.
+            Nenhuma revisão comercial aguardando a equipe.
           </span>
         </div>
         <button
           type="button"
           onClick={() => void load()}
-          className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--cliente-card-text-soft)] hover:text-[var(--cliente-card-text)]"
+          className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-[var(--cliente-card-text-soft)] hover:text-[var(--cliente-card-text)]"
         >
           <RefreshCw className="h-3 w-3" />
           Atualizar
@@ -173,29 +186,20 @@ export function CommercialAgentActionQueue({
             <Sparkles className="h-4 w-4" />
           </span>
           <CardTitle
-            title="Decisões preparadas pela IA"
-            subtitle="A IA adianta o rascunho; uma pessoa aprova propostas, horários e cobranças antes de enviar."
+            title="Revisões comerciais"
+            subtitle="Confira as propostas, reuniões e cobranças que aguardam a equipe."
           />
         </div>
-        <ClientActionButton type="button" tone="ghost" onClick={() => void load()} disabled={loading}>
+        <ClientActionButton type="button" tone="ghost" className="min-h-11" onClick={() => void load()} disabled={loading || Boolean(busyId)}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
           Atualizar
         </ClientActionButton>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-1.5">
-        <StateBadge label={`${summary.pending} aguardando`} tone={summary.pending ? "warning" : "success"} />
-        {summary.overdue > 0 ? <StateBadge label={`${summary.overdue} fora do prazo`} tone="danger" /> : null}
-        {summary.approved + summary.executed > 0 ? (
-          <StateBadge label={`${summary.approved + summary.executed} aprovadas`} tone="success" />
-        ) : null}
-        {summary.approvedAmount > 0 ? (
-          <StateBadge label={`${formatMoney(summary.approvedAmount)} liberados`} tone="success" />
-        ) : null}
-      </div>
+      {notice ? <p role="status" className="mt-3 text-sm text-[var(--cliente-success)]">{notice}</p> : null}
 
       {error ? (
-        <p className="mt-3 rounded-[8px] bg-[var(--cliente-danger-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--cliente-danger)]">
+        <p role="alert" className="mt-3 rounded-[8px] bg-[var(--cliente-danger-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--cliente-danger)]">
           {error}
         </p>
       ) : null}
@@ -237,17 +241,18 @@ export function CommercialAgentActionQueue({
               ) : null}
               <div className="mt-3 flex flex-wrap gap-2">
                 <Link
-                  href={actionHref(item)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] px-2.5 text-[12px] font-medium text-[var(--cliente-card-text)] hover:bg-[var(--cliente-surface-hover)]"
+                  href={actionHref(item, tenantId)}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-[7px] border border-[var(--cliente-border)] px-2.5 text-[12px] font-medium text-[var(--cliente-card-text)] hover:bg-[var(--cliente-surface-hover)]"
                 >
-                  Abrir contexto <ArrowRight className="h-3.5 w-3.5" />
+                  {item.type === "review_appointment" ? "Revisar na Agenda" : "Abrir contexto"} <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
                 {canReview(item) ? (
                   <>
                     <ClientActionButton
                       type="button"
                       tone="success"
-                      disabled={busyId === item.id}
+                      className="min-h-11"
+                      disabled={loading || Boolean(busyId)}
                       onClick={() => void decide(item.id, "approved")}
                     >
                       {busyId === item.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
@@ -256,7 +261,8 @@ export function CommercialAgentActionQueue({
                     <ClientActionButton
                       type="button"
                       tone="ghost"
-                      disabled={busyId === item.id}
+                      className="min-h-11"
+                      disabled={loading || Boolean(busyId)}
                       onClick={() => void decide(item.id, "rejected")}
                     >
                       <X className="h-3.5 w-3.5" />
@@ -268,6 +274,16 @@ export function CommercialAgentActionQueue({
             </article>
           ))}
         </div>
+      ) : null}
+      {!items.length && !error && (loading || nextCursor || notice) ? (
+        <p role="status" className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">
+          {loading ? "Consultando revisões…" : nextCursor ? "Ainda há resultados para consultar." : "Nenhuma revisão comercial aguardando a equipe."}
+        </p>
+      ) : null}
+      {nextCursor ? (
+        <ClientActionButton type="button" className="mt-3 min-h-11" tone="secondary" disabled={loading || Boolean(busyId)} onClick={() => void load(nextCursor)}>
+          {loading ? "Consultando…" : items.length ? "Ver mais revisões" : "Continuar consulta"}
+        </ClientActionButton>
       ) : null}
     </PanelCard>
   );

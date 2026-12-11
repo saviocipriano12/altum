@@ -5,7 +5,9 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
-import { assertLeadCommercialAccess } from "@/lib/server/commercial-access";
+import { assertAssignedCommercialRecordAccess, assertLeadCommercialAccess } from "@/lib/server/commercial-access";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { recordAiLearningSignal, refreshTenantLearningRecommendations } from "@/lib/server/ai/learning-signals";
 import {
   evaluateCommercialAgentSla,
@@ -24,6 +26,10 @@ function learningActionFamily(actionType: string) {
   return "reply";
 }
 
+class CommercialReviewError extends Error {
+  constructor(public status: number, public code: string, message: string) { super(message); }
+}
+
 export async function PATCH(req: Request, context: { params: Promise<{ tenantId: string; actionId: string }> }) {
   try {
     const user = await requireRequestUser(req);
@@ -32,10 +38,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
     await assertTenantModule(tenantId, "crm");
     const body = await req.json() as { decision?: string; note?: string; startAt?: string; endAt?: string };
     const decision = clean(body.decision, 40);
-    if (!['approved', 'rejected'].includes(decision)) {
+    if (decision !== "approved" && decision !== "rejected") {
       return NextResponse.json({ error: "Decisao invalida. Use approved ou rejected." }, { status: 400 });
     }
 
+    if (!commercialRecordId(actionId)) return NextResponse.json({ error: "Decisão inválida." }, { status: 400 });
     const actionRef = adminDb.collection("commercial_agent_actions").doc(actionId);
     const actionSnap = await actionRef.get();
     if (!actionSnap.exists) return NextResponse.json({ error: "Decisao nao encontrada." }, { status: 404 });
@@ -57,13 +64,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
     if (sla.state === "expired") {
       return NextResponse.json({ error: "O prazo desta decisao expirou. Atualize a fila para receber uma nova recomendacao.", code: "commercial_action_expired" }, { status: 409 });
     }
-    const leadId = clean(action.leadId, 180);
+    const leadId = commercialRecordId(action.leadId);
+    if (!leadId) return NextResponse.json({ error: "O vínculo desta revisão mudou." }, { status: 409 });
     await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
     if (actionType === "review_charge") assertTenantCapability(membership, "manage_commercial");
     else assertTenantCapability(membership, "edit_leads");
 
-    const referenceId = clean(action.referenceId, 180);
-    if (clean(action.type, 60) === "review_appointment" && referenceId) {
+    const referenceId = commercialRecordId(action.referenceId);
+    if (actionType === "review_appointment") {
+      if (!referenceId) return NextResponse.json({ error: "Compromisso vinculado não encontrado." }, { status: 404 });
       const appointmentRef = adminDb.collection("appointments").doc(referenceId);
       const appointmentSnap = await appointmentRef.get();
       if (!appointmentSnap.exists || clean(appointmentSnap.data()?.tenantId, 180) !== tenantId) {
@@ -75,50 +84,42 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
           ...(body.startAt !== undefined ? {startAt: appointmentDateIso(body.startAt)} : {}),
           ...(body.endAt !== undefined ? {endAt: appointmentDateIso(body.endAt)} : {})},
         detail: decision === "approved" ? "Agendamento revisado e aprovado" : "Sugestão de agenda recusada",
-        review: {snapshot: actionSnap, decision: decision as "approved" | "rejected", note: clean(body.note, 600)}, queueEffects: true});
+        review: {snapshot: actionSnap, decision, note: clean(body.note, 600)}, queueEffects: true});
       return NextResponse.json({ ok: true, tenantId, actionId, status: decision });
     }
 
-    if (
-      ["review_proposal", "review_charge"].includes(clean(action.type, 60)) &&
-      clean(action.referenceCollection, 80) === "orcamentos" &&
-      referenceId
-    ) {
-      const budgetRef = adminDb.collection("orcamentos").doc(referenceId);
-      const budgetSnap = await budgetRef.get();
-      if (!budgetSnap.exists || clean(budgetSnap.data()?.tenantId, 180) !== tenantId) {
-        return NextResponse.json({ error: "Proposta vinculada nao encontrada." }, { status: 404 });
+    const leadRef = adminDb.collection("leads").doc(leadId);
+    const event = leadRef.collection("events").doc();
+    await adminDb.runTransaction(async tx => {
+      const authority = await assertTransactionalTenantAuthority(tx, {
+        tenantId, userId: user.uid, capability: actionType === "review_charge" ? "manage_commercial" : "edit_leads", module: "crm",
+      });
+      const [current, lead] = await tx.getAll(actionRef, leadRef);
+      if (!current.updateTime?.isEqual(actionSnap.updateTime!) || current.get("status") !== "pending_approval") {
+        throw new CommercialReviewError(409, "commercial_action_changed", "Esta revisão mudou. Atualize a fila para conferir a decisão.");
       }
-      const field = clean(action.type, 60) === "review_charge" ? "chargeApprovalStatus" : "agentReviewStatus";
-      await budgetRef.set({
-        [field]: decision,
-        [`${field}By`]: user.uid,
-        [`${field}At`]: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-    }
-
-    await Promise.all([
-      actionRef.set({
-        status: decision,
-        reviewNote: clean(body.note, 600) || null,
-        reviewedBy: user.uid,
-        reviewedByName: user.name,
-        reviewedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true }),
-      adminDb.collection("leads").doc(leadId).collection("events").add({
-        type: `commercial_agent_action_${decision}`,
-        title: decision === "approved" ? "Sugestao da IA aprovada" : "Sugestao da IA recusada",
-        detail: clean(action.title, 180),
-        actionId,
-        actorId: user.uid,
-        actorName: user.name,
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-      recordAiLearningSignal({
+      if (evaluateCommercialAgentSla({ ...action, type: actionType, status: "pending_approval", createdAt: action.createdAt }).state === "expired") {
+        throw new CommercialReviewError(409, "commercial_action_expired", "O prazo desta revisão expirou. Atualize a fila.");
+      }
+      const generation = action.sourceLeadGeneration as FirebaseFirestore.Timestamp | undefined;
+      const leadData = lead.data();
+      if (!leadData || leadData.tenantId !== tenantId || generation &&
+        (typeof generation.isEqual !== "function" || !generation.isEqual(lead.createTime!))) {
+        throw new CommercialReviewError(409, "commercial_action_reference_changed", "O vínculo desta revisão mudou.");
+      }
+      assertAssignedCommercialRecordAccess(authority, user.uid, leadData);
+      const proposal = (actionType === "review_proposal" || actionType === "review_charge") && action.referenceCollection === "orcamentos";
+      const budgetRef = proposal && referenceId ? adminDb.collection("orcamentos").doc(referenceId) : null;
+      if (proposal) {
+        const budget = budgetRef ? (await tx.get(budgetRef)).data() : null;
+        if (budget?.tenantId !== tenantId || budget?.leadId !== leadId) {
+          throw new CommercialReviewError(404, "commercial_action_reference_missing", "Proposta vinculada não encontrada para este cliente.");
+        }
+      }
+      // The feedback, review, timeline event and linked proposal share the same decision.
+      await recordAiLearningSignal({
         tenantId,
-        dedupeKey: `commercial-action-review:${actionId}:${decision}`,
+        dedupeKey: "commercial-action-review:" + actionId + ":" + decision,
         relationshipId: leadId,
         type: "explicit_feedback",
         source: "human_operator",
@@ -128,12 +129,44 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
         rawCandidate: body.note,
         referenceType: "commercial_agent_action",
         referenceId: actionId,
-      }),
-    ]);
-    await refreshTenantLearningRecommendations(tenantId);
+      }, tx);
+      if (budgetRef) {
+        const field = actionType === "review_charge" ? "chargeApprovalStatus" : "agentReviewStatus";
+        tx.update(budgetRef, {
+          [field]: decision,
+          [field + "By"]: user.uid,
+          [field + "At"]: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      tx.update(actionRef, {
+        status: decision,
+        reviewNote: clean(body.note, 600) || null,
+        reviewedBy: user.uid,
+        reviewedByName: user.name,
+        reviewedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.create(event, {
+        tenantId,
+        type: `commercial_agent_action_${decision}`,
+        title: decision === "approved" ? "Sugestao da IA aprovada" : "Sugestao da IA recusada",
+        detail: clean(action.title, 180),
+        actionId,
+        actorId: user.uid,
+        actorName: user.name,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+    try {
+      await refreshTenantLearningRecommendations(tenantId);
+    } catch (error) {
+      console.error("Erro ao atualizar recomendações após revisão comercial:", error);
+    }
 
     return NextResponse.json({ ok: true, tenantId, actionId, status: decision });
   } catch (error) {
+    if (error instanceof CommercialReviewError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.customerReview
       ? "O cliente respondeu depois do pedido. Abra o compromisso na Agenda para revisar as mensagens antes de agendar."
       : error.message, code: error.code}, {status: error.status});

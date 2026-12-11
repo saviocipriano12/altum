@@ -36,12 +36,14 @@ test("cobranca nunca e executada automaticamente e exige valor valido", () => {
 test("agendamento usa os serviços de rascunho e confirmação com controle humano", async () => {
   const draftSource = await readFile(new URL("../lib/server/crm/agent-commercial-draft.ts", import.meta.url), "utf8");
   const mutationSource = await readFile(new URL("../lib/server/crm/appointment-mutation.ts", import.meta.url), "utf8");
+  const effectsSource = await readFile(new URL("../lib/server/crm/appointment-effects.ts", import.meta.url), "utf8");
   const approvalSource = await readFile(new URL("../app/api/tenant/[tenantId]/commercial-agent/actions/[actionId]/route.ts", import.meta.url), "utf8");
   assert.match(draftSource, /status: "draft"/);
   assert.match(approvalSource, /commitAppointmentChange/);
   assert.match(approvalSource, /decision === "approved" \? "scheduled" : "canceled"/);
   assert.match(mutationSource, /appointment_conflict/);
-  assert.match(approvalSource, /meeting_scheduled/);
+  assert.match(mutationSource, /queueAppointmentEffects/);
+  assert.match(effectsSource, /meeting_scheduled/);
 });
 
 test("aprovacao de cobranca nao chama provedor financeiro", async () => {
