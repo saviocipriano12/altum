@@ -107,12 +107,16 @@ export function ClienteGuidedTour({ onClose, onNavigate }: { onClose: () => void
   const position = currentIndex + 1;
   const tooltipTop = rect ? Math.max(16, Math.min(window.innerHeight - 310, rect.top)) : 90;
   const placeRight = rect ? rect.left + rect.width + 390 < window.innerWidth : false;
+  const tooltipPosition = rect && window.innerWidth >= 640 ? {
+    top: tooltipTop, bottom: "auto",
+    ...(placeRight ? { left: rect.left + rect.width + 14, right: "auto" } : { right: 24 }),
+  } : rect && rect.top > window.innerHeight / 2 ? { top: 16, bottom: "auto" } : undefined;
 
   return (
     <dialog ref={modal} aria-labelledby="cliente-tour-heading" onCancel={event => { event.preventDefault(); finish("dismissed"); }}
       className="fixed inset-0 m-0 h-[100dvh] w-full max-h-none max-w-none overflow-hidden bg-transparent p-0 text-[var(--cliente-text)] backdrop:bg-transparent">
       {rect ? <div className="pointer-events-none fixed rounded-xl border-2 border-[var(--cliente-selection)] shadow-[0_0_0_9999px_rgba(0,0,0,0.66)] transition-[left,top,width,height] duration-300 ease-out motion-reduce:transition-none" style={rect} /> : <div className="fixed inset-0 bg-black/65" />}
-      <section className="fixed bottom-4 left-4 right-4 max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-5 shadow-2xl sm:left-auto sm:right-6 sm:w-[370px]" style={rect && window.innerWidth >= 640 ? { top: tooltipTop, bottom: "auto", ...(placeRight ? { left: rect.left + rect.width + 14, right: "auto" } : { right: 24 }) } : undefined}>
+      <section className="fixed bottom-4 left-4 right-4 max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-5 shadow-2xl sm:left-auto sm:right-6 sm:w-[370px]" style={tooltipPosition}>
         <div className="flex items-start justify-between gap-3">
           <div className="flex gap-3">
             <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--cliente-selection-soft)]"><Compass size={18} aria-hidden="true" /></span>
