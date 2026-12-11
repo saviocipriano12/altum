@@ -11,7 +11,7 @@ export type AiEvaluationCategory =
   | "channel_fit"
   | "tenant_isolation";
 
-export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-continuity-v2";
+export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-pricing-v3";
 
 export type AiEvaluationScenario = {
   id: string;
@@ -314,6 +314,7 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       stateAfter: ["recommendation"],
       extractedFields: ["businessType", "primaryGoal"],
       minQuality: 0.72,
+      forbiddenResponsePatterns: ["\\b(?:pre[cç]o|valor|custo)\\b[^.!?]{0,80}\\b(?:varia|muda|depende)\\b"],
     },
   },
   {

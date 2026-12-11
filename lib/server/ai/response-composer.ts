@@ -80,6 +80,23 @@ function comparable(text: string) {
   return clean(text, 4000).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+const PRICING_POLICY_CLAIM = /\b(?:precos?|valores|valor|custos?|mensalidades?|tarifas?)\b.{0,80}\b(?:variam?|mudam?|dependem?|(?:e|sao|sera|serao) (?:calculad|definid|ajustad)[oa]s?)\b/;
+const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
+
+function pricingStatements(text: string) {
+  return text.split(SENTENCE_OR_LINE)
+    .filter((sentence) => !sentence.trimEnd().endsWith("?"))
+    .map(comparable)
+    .filter((sentence) => PRICING_POLICY_CLAIM.test(sentence));
+}
+
+function hasUnverifiedPricingPolicy(text: string, sources: readonly { content: string }[]) {
+  const claims = pricingStatements(text);
+  if (!claims.length) return false;
+  const publishedStatements = new Set(sources.flatMap(({ content }) => pricingStatements(content)));
+  return claims.some((claim) => !publishedStatements.has(claim));
+}
+
 export function composeAiResponse(input: {
   inboundText: string;
   draftText: string;
@@ -94,6 +111,7 @@ export function composeAiResponse(input: {
   preserveLineBreaks?: boolean;
   verifiedExecution?: boolean;
   verifiedPrice?: boolean;
+  pricePolicySources?: readonly { content: string }[];
   verifiedInventory?: boolean;
   verifiedPayment?: boolean;
   verifiedDelivery?: boolean;
@@ -138,7 +156,10 @@ export function composeAiResponse(input: {
     }).replace(/[ \t]+([.,!?])/g, "$1").trim();
     if (removed) transformations.push("unauthorized_url_removed");
   }
-  if (!input.verifiedPrice && /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b/.test(text)) {
+  if (hasUnverifiedPricingPolicy(text, input.pricePolicySources || [])) {
+    text = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
+    blockedReasons.push("unverified_pricing_policy");
+  } else if (!input.verifiedPrice && /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i.test(text)) {
     text = "Para confirmar o valor correto, preciso consultar a oferta exata. Qual produto ou serviço você quer verificar?";
     blockedReasons.push("unverified_price");
   }

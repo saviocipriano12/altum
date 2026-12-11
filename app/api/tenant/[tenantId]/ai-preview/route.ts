@@ -48,6 +48,7 @@ import {
 } from "@/lib/ai-evaluation";
 import {
   extractBusinessFields,
+  hasVerifiedCommercialFactSource,
   mergeExtractedFieldsForCrm,
   DEFAULT_GUARDRAILS,
 } from "@/lib/server/ai/agent";
@@ -817,7 +818,8 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       allowUrls: false,
       verifiedUrls: liveCatalogTurn?.verifiedUrls,
       preserveLineBreaks: Boolean(liveCatalogTurn),
-      verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : kbDocs.some((doc) => doc.type === "catalog" && doc.priceFrom !== null),
+      verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
+      pricePolicySources: kbDocs,
       verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : kbDocs.some((doc) => doc.type === "catalog" && doc.inventoryQuantity !== null),
       verifiedPayment: kbDocs.some((doc) => doc.type === "catalog" && Boolean(doc.paymentConditions)),
       verifiedDelivery: kbDocs.some((doc) => doc.type === "catalog" && Boolean(doc.stockDelivery)),

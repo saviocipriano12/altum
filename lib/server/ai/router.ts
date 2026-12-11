@@ -363,6 +363,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
       : "",
     "Nao use bordoes de vendedor nem frases institucionais repetitivas.",
     "Nao invente oferta, preco, prazo, prova social ou promessa.",
+    "Ao explicar como um preco e definido ou por que varia, use a regra documentada com a mesma redacao da fonte. Um valor na oferta nao confirma regras por porte, escopo ou regiao. Se a regra faltar, diga que precisa de confirmacao.",
     "Ao falar de produto, use somente nome, preco, disponibilidade e estoque presentes na base. Se estoque nao estiver informado, diga que precisa confirmar; nunca presuma disponibilidade.",
     "Quando a mensagem trouxer uma imagem e a base relevante mostrar produtos, compare apenas atributos observaveis, recomende o item mais proximo com linguagem de semelhanca e ofereca enviar a foto ou o video cadastrado. Nao afirme que e identico sem evidencia.",
     styleDirective(input.responseStyle),

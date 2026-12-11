@@ -22,6 +22,48 @@ test("preco, estoque e link nao verificados sao removidos antes do envio", () =>
   assert.ok(stock.receipt.blockedReasons.some((reason) => reason.startsWith("unverified_")));
 });
 
+test("uma oferta com preço cadastrado não comprova a regra de formação do preço", () => {
+  const inboundText = "Sou uma clínica e quero organizar atendimento e vendas. Quanto custa?";
+  const draftText = "Oi! O preço do nosso serviço de atendimento comercial com IA varia conforme o tamanho e necessidades da sua clínica. Posso entender melhor seu caso para te passar uma informação mais precisa?";
+  for (const verifiedPrice of [false, true]) {
+    const result = composeAiResponse({ inboundText, draftText, channel: "whatsapp", verifiedPrice,
+      pricePolicySources: [{ content: "Atendimento comercial com IA. Preço cadastrado R$ 500." }] });
+    assert.doesNotMatch(result.text, /varia|tamanho/i);
+    assert.match(result.text, /posso pedir à equipe para conferir/i);
+    assert.deepEqual(result.receipt.blockedReasons, ["unverified_pricing_policy"]);
+  }
+});
+
+test("mantém condição publicada e recusa regra parecida, negada ou em forma de pergunta", () => {
+  const inboundText = "Como é calculado o preço?";
+  const draftText = "O preço varia conforme o número de licenças.";
+  const result = composeAiResponse({ inboundText, draftText, channel: "whatsapp",
+    pricePolicySources: [{ content: "Condições para contratação\nO preço varia conforme o número de licenças." }] });
+  assert.equal(result.text, draftText);
+  assert.equal(result.receipt.status, "accepted");
+
+  for (const content of ["O preço varia conforme o número de unidades.", "Não é verdade que o preço varia conforme o número de licenças.", "O preço varia conforme o número de licenças?"]) {
+    const blocked = composeAiResponse({ inboundText, draftText, pricePolicySources: [{ content }] });
+    assert.ok(blocked.receipt.blockedReasons.includes("unverified_pricing_policy"));
+  }
+});
+
+test("preço escrito em reais e valor confirmado seguem a verificação de valores", () => {
+  const inboundText = "Quanto custa o plano?";
+  const draftText = "O plano custa 500 reais.";
+  const blocked = composeAiResponse({ inboundText, draftText });
+  assert.ok(blocked.receipt.blockedReasons.includes("unverified_price"));
+  assert.doesNotMatch(blocked.text, /500 reais/);
+  assert.equal(composeAiResponse({ inboundText, draftText, verifiedPrice: true }).text, draftText);
+});
+
+test("pergunta de qualificação sobre o orçamento do comprador não afirma política de preço", () => {
+  const draftText = "O orçamento de vocês muda de um mês para o outro?";
+  const result = composeAiResponse({ inboundText: "Nosso orçamento nem sempre é o mesmo.", draftText });
+  assert.equal(result.text, draftText);
+  assert.equal(result.receipt.status, "accepted");
+});
+
 test("verified browsing URL does not authorize other URLs or commerce facts", () => {
   const result = composeAiResponse({ inboundText: "me manda o site", draftText: "Veja o site:\n\nhttps://loja.example/\n\nhttps://evil.example/cart", verifiedUrls: ["https://loja.example/"], preserveLineBreaks: true });
   assert.match(result.text, /https:\/\/loja\.example\//);

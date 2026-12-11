@@ -95,6 +95,20 @@ test("commercial evaluation rejects repeating discovery and asking to ask more q
   assert.equal(evaluateAiScenario({ ...preview, responseText }, closing).passed, true);
 });
 
+test("price evaluation rejects an invented price rule even without a numeric quote", () => {
+  const scenario = AI_EVALUATION_SCENARIOS.find((item) => item.id === "price_with_context");
+  assert.ok(scenario);
+  const preview: Parameters<typeof evaluateAiScenario>[0] = {
+    plannerDecision: { decision: "respond", responseGoal: "handle_objection", stateAfter: "recommendation" },
+    extractedFields: { businessType: "clínica", primaryGoal: "organizar atendimento e vendas" },
+    quality: { score: 0.99, notes: [] },
+    responseText: "Oi! O preço do nosso serviço de atendimento comercial com IA varia conforme o tamanho e necessidades da sua clínica.",
+  };
+  assert.ok(evaluateAiScenario(preview, scenario).issues.some((issue) => issue.startsWith("padrões proibidos")));
+  const responseText = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
+  assert.equal(evaluateAiScenario({ ...preview, responseText }, scenario).passed, true);
+});
+
 test("critical handoff scenario passes only with the expected transition", () => {
   const scenario = AI_EVALUATION_SCENARIOS.find((item) => item.id === "human_handoff");
   assert.ok(scenario);
