@@ -205,7 +205,7 @@ test("pré-venda grava qualificação por mensagem e mantém orçamento diante d
   const turns = [
     { key: "servico_interesse", message: "Quero contratar manutenção do ar condicionado", value: "manutenção do ar condicionado" },
     { key: "necessidade", message: "Meu problema é perder pedidos depois das 18h", value: "perder pedidos depois das 18h" },
-    { key: "orcamento", message: "Posso investir até 8 mil", value: "8 mil" },
+    { key: "orcamento", message: "Pode seguir. Tenho uma equipe de 4 atendentes. Meu orçamento é de até R$ 8 mil.", value: "8 mil" },
     { key: "prazo", message: "Preciso começar até sexta-feira", value: "até sexta-feira" },
   ];
   for (const turn of turns) {
@@ -213,6 +213,11 @@ test("pré-venda grava qualificação por mensagem e mantém orçamento diante d
     await seedMessage(messageId, "client", turn.message, { chatId: buyerChat, leadId: buyerLead });
     const queued = await enqueueConversationCommercialObservation({ tenantId, chatId: buyerChat, messageId, source: "inbound_message" });
     assert.equal((await processConversationCommercialObservationJobs({ jobId: queued.jobId })).results[0]?.status, "completed");
+    if (turn.key === "orcamento") {
+      const buyer = (await adminDb.collection("leads").doc(buyerLead).get()).data()!;
+      assert.equal(buyer.aiConversationObservation.reason, "fatos_comerciais_identificados");
+      assert.notEqual(buyer.pipelineStage, "proposta");
+    }
   }
 
   const quote = `message_pre_vendas_quote_${suffix}`;
@@ -225,6 +230,12 @@ test("pré-venda grava qualificação por mensagem e mantém orçamento diante d
     assert.equal(buyer.aiFieldEvidence?.[`custom.${turn.key}`]?.messageId, `message_pre_vendas_${turn.key}_${suffix}`);
   }
   assert.notEqual(buyer.pipelineStage, "ganho");
+
+  const proposalId = `message_pre_vendas_explicit_proposal_${suffix}`;
+  await seedMessage(proposalId, "client", "Gostaria de receber uma proposta para esse serviço.", { chatId: buyerChat, leadId: buyerLead });
+  const proposalJob = await enqueueConversationCommercialObservation({ tenantId, chatId: buyerChat, messageId: proposalId, source: "inbound_message" });
+  assert.equal((await processConversationCommercialObservationJobs({ jobId: proposalJob.jobId })).results[0]?.status, "completed");
+  assert.equal((await adminDb.collection("leads").doc(buyerLead).get()).data()?.aiConversationObservation.reason, "cliente_sinalizou_interesse_em_proposta");
 });
 
 test("a correção e a retirada do orçamento permanecem no CRM mesmo com um job antigo atrasado", async () => {

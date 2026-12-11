@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
+import { findPublishedContractEmailStep } from "@/lib/server/ai/published-offer";
 import { countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit } from "@/lib/server/ai/conversation-policy";
 import {
@@ -136,7 +137,8 @@ export function composeAiResponse(input: {
   verifiedPrice?: boolean;
   liveCatalogPrice?: boolean;
   pricePolicySources?: readonly { content: string }[];
-  closingProcessSources?: readonly { content: string; schedulingRules?: string | null }[];
+  closingProcessSources?: readonly { type?: string; content: string; schedulingRules?: string | null }[];
+  buyerEmailPreviouslyShared?: boolean;
   verifiedInventory?: boolean;
   verifiedPayment?: boolean;
   verifiedDelivery?: boolean;
@@ -205,16 +207,25 @@ export function composeAiResponse(input: {
     blockedReasons.push("unverified_payment");
   }
 
-  const closingProcessMissing = input.closingProcessSources !== undefined
+  const needsClosingGuidance = input.closingProcessSources !== undefined
     && !(input.allowUrls && /https?:\/\/\S+/i.test(text)) && !input.verifiedUrls?.length && !input.verifiedExecution
     && (input.decision === "respond" || input.decision === "ask_more")
-    && !blockedReasons.length && ASKS_HOW_TO_CONTRACT.test(comparable(inboundText))
-    && !input.closingProcessSources.some((source) => [source.content, source.schedulingRules || ""].some((field) =>
+    && !blockedReasons.length && ASKS_HOW_TO_CONTRACT.test(comparable(inboundText));
+  let preserveClosingGuidance = false;
+  if (needsClosingGuidance && input.closingProcessSources) {
+    const emailStep = findPublishedContractEmailStep(inboundText, input.closingProcessSources);
+    if (emailStep && detectVerifiedCommercialFactRequest(inboundText) !== "price") {
+      const emailKnown = input.buyerEmailPreviouslyShared || /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(inboundText);
+      text = emailKnown ? "A equipe precisa preparar a minuta. Quer que eu chame uma pessoa para seguir com você?" : emailStep;
+      transformations.push(emailKnown ? "closing_contact_already_shared" : "published_closing_contact_step");
+      preserveClosingGuidance = true;
+    } else if (!input.closingProcessSources.some((source) => [source.content, source.schedulingRules || ""].some((field) =>
       field.split(SENTENCE_OR_LINE).some((line) => !line.trimEnd().endsWith("?") && CLOSING_INSTRUCTIONS.test(comparable(line)))
-    ));
-  if (closingProcessMissing) {
-    text = CLOSING_CONFIRMATION;
-    blockedReasons.push("closing_process_not_documented");
+    ))) {
+      text = CLOSING_CONFIRMATION;
+      blockedReasons.push("closing_process_not_documented");
+      preserveClosingGuidance = true;
+    }
   }
 
   if ((input.decision === "handoff" || input.responseGoal === "handoff") && !/\b(pessoa|equipe|atendente|humano)\b/i.test(text)) {
@@ -269,7 +280,7 @@ export function composeAiResponse(input: {
   const confirmsLivePrice = input.liveCatalogPrice && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && detectVerifiedCommercialFactRequest(inboundText) === "price";
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
-  if (!confirmsLivePrice && !repeatsProductLink && !closingProcessMissing && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
+  if (!confirmsLivePrice && !repeatsProductLink && !preserveClosingGuidance && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
     text = input.decision === "handoff"
       ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
       : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";

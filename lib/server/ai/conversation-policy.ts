@@ -64,9 +64,9 @@ export function countConversationQuestions(text: string) {
 }
 
 export function splitConversationSentences(text: string) {
-  // Keep original offsets so dots and query strings inside a URL are never
-  // treated as sentence boundaries or altered in the returned text.
-  const masked = text.replace(URL_IN_CONVERSATION, (url) => url.replace(/[.!?]/g, "_"));
+  // Keep original offsets while excluding punctuation inside URLs and amounts.
+  const masked = text.replace(URL_IN_CONVERSATION, (url) => url.replace(/[.!?]/g, "_"))
+    .replace(/(?<=\d)\.(?=\d)/g, "_");
   return Array.from(masked.matchAll(/[^.!?\r\n]+[.!?]?/g), (segment) =>
     text.slice(segment.index, segment.index + segment[0].length).trim()).filter(Boolean);
 }

@@ -258,3 +258,22 @@ test("closing without company instructions offers the team instead of making up 
   assert.equal(composeAiResponse({ ...input, draftText: checkout, verifiedUrls: ["https://checkout.test/pedido"] }).text, checkout);
   assert.equal(composeAiResponse({ ...input, inboundText: "Como contrato alguém para o meu time?" }).text, draftText);
 });
+
+test("a documented step for the named plan replaces a generic sales detour", () => {
+  const step = "Para contratar o Plano Atendimento, informe o e-mail profissional para a equipe preparar a minuta.";
+  const input = {
+    inboundText: "Gostei, quero contratar o Plano Atendimento. Qual é o próximo passo?",
+    draftText: "Posso mandar um exemplo e marcar uma conversa para entender seu caso?",
+    decision: "respond",
+    closingProcessSources: [{ type: "policy", content: step }],
+  };
+  assert.equal(composeAiResponse(input).text, step);
+  const emailed = composeAiResponse({ ...input, buyerEmailPreviouslyShared: true });
+  assert.match(emailed.text, /equipe precisa preparar a minuta/);
+  assert.doesNotMatch(emailed.text, /informe o e-mail/);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Quero contratar o Plano Atendimento Plus. Qual é o próximo passo?" }).text, input.draftText);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Não quero contratar o Plano Atendimento. Qual é o próximo passo?" }).text, input.draftText);
+  assert.equal(composeAiResponse({ ...input, verifiedUrls: ["https://checkout.test/pedido"],
+    draftText: "Finalize em https://checkout.test/pedido",
+  }).text, "Finalize em https://checkout.test/pedido");
+});

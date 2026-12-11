@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { findPublishedNamedPrice } from "../lib/server/ai/published-offer";
 import {
   commercialOfferReadiness,
   commercialOfferSellability,
@@ -233,4 +234,18 @@ test("perguntas transacionais genericas pedem a oferta antes de consultar um fat
     }),
     true
   );
+});
+
+test("a published policy quotes a named offer without borrowing another product's price", () => {
+  const policy = { type: "policy", content: "O Plano Atendimento custa R$ 3.800 por mês. O Plano Pro custa R$ 8.300,25 por mês." };
+  assert.deepEqual(findPublishedNamedPrice("Corrigindo, são R$ 5 mil. Qual é o valor do Plano Atendimento?", [policy]),
+    { kind: "quote", text: "Plano Atendimento custa R$ 3.800 por mês." });
+  assert.deepEqual(findPublishedNamedPrice("Quanto custa o Plano Pro", [policy]),
+    { kind: "quote", text: "Plano Pro custa R$ 8.300,25 por mês." });
+  assert.equal(findPublishedNamedPrice("Quanto custa?", [policy]), null);
+  assert.equal(findPublishedNamedPrice("Quanto custa o Plano Atendimento Plus?", [policy]), null);
+  assert.equal(findPublishedNamedPrice("Quanto custa o Plano Atendimento?", [{ ...policy, type: "faq" }]), null);
+  assert.equal(findPublishedNamedPrice("Qual é o preço do Plano Pro?", [{ ...policy, content: "O Plano Pro custa R$ 8.300,25?" }]), null);
+  assert.deepEqual(findPublishedNamedPrice("Quanto custa o Plano Pro?", [policy, { ...policy, content: "O Plano Pro custa R$ 9.000 por ano." }]),
+    { kind: "conflict" });
 });

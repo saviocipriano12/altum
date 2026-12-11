@@ -74,7 +74,7 @@ function inferObservation(input: { source: "client" | "agent"; text: string; fie
   const hasExplicitSchedule = /\b(agendad[ao]|confirmad[ao]|marcad[ao])\b/.test(normalized) && hasMeeting;
   const hasProposalSent = /\b(enviei|enviamos|segue|mandei)\b/.test(normalized) && hasProposal;
   const hasHumanRequest = /\b(falar com (uma )?pessoa|atendente|consultor|humano)\b/.test(normalized);
-  const requestsProposal = /\b(?:quero|preciso|gostaria|pode|podem)\b.{0,60}\b(?:proposta|orcamento)\b/.test(normalized);
+  const requestsProposal = /\b(?:(?:quero|preciso(?: de)?|gostaria de)(?:\s+(?:receber|ver|solicitar|pedir))?|(?:pode|podem)\s+(?:me\s+)?(?:enviar|mandar|passar|preparar|fazer))\s+(?:(?:um|uma|o|a)\s+)?(?:proposta|orcamento)\b/.test(normalized);
   const requestsMeeting = /\b(?:quero|preciso|gostaria|vamos|pode|podemos)\b.{0,60}\b(?:reuniao|agendar|call|demonstracao)\b/.test(normalized);
   const factualFieldCount = Object.values(input.fields).filter(Boolean).length;
   if (/\b(nao|talvez|se|poderia)\b/.test(normalized) || text.includes("?")) {

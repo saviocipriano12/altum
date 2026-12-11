@@ -23,6 +23,7 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
+import { findPublishedNamedPrice } from "@/lib/server/ai/published-offer";
 import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
@@ -5571,6 +5572,8 @@ export async function handleIncomingMessage(
         responseText: fallbackChoice.responseText || null,
   };
   const verifiedFactKind = detectVerifiedCommercialFactRequest(inboundText);
+  const publishedPrice = verifiedFactKind === "price" && conversationalChoice.decision !== "handoff" &&
+    specialistExecution.taskKind !== "human_handoff" ? findPublishedNamedPrice(inboundText, kbDocs) : null;
   const needsOfferSelection =
     Boolean(verifiedFactKind) &&
     ["price", "inventory", "payment", "delivery"].includes(verifiedFactKind || "") &&
@@ -5592,7 +5595,25 @@ export async function handleIncomingMessage(
   const choice = liveCatalogTurn || (!tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
     decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
     nextAction: "confirmar_pedido_com_vendedor", ledBy: "fallback" as const, responseText: null,
-  } : needsOfferSelection
+  } : publishedPrice?.kind === "quote"
+    ? {
+        decision: "respond" as const,
+        reason: "published_named_price",
+        confidence: 0.99,
+        nextAction: "responder_preco_consultado",
+        ledBy: "fallback" as const,
+        responseText: publishedPrice.text,
+      }
+    : publishedPrice?.kind === "conflict"
+    ? {
+        decision: "handoff" as const,
+        reason: "conflicting_published_prices",
+        confidence: 0.99,
+        nextAction: "confirmar_informacao_com_equipe",
+        ledBy: "fallback" as const,
+        responseText: null,
+      }
+    : needsOfferSelection
     ? {
         decision: "ask_more" as const,
         reason: `offer_selection_required_${verifiedFactKind}`,
@@ -5681,9 +5702,12 @@ export async function handleIncomingMessage(
       : providerChainError && choice.reason
       ? `provider_fallback_contingency:${sanitizeText(choice.reason, 140)}`
       : choice.reason;
-  const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText : choice.reason.startsWith("offer_selection_required_")
+  const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText :
+    choice.reason === "published_named_price" || choice.reason.startsWith("offer_selection_required_")
     ? choice.responseText || ""
     : "";
+  const buyerEmailPreviouslyShared = conversation.some((message) => message.sender === "client" &&
+    /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(message.text));
   const providerFallbackToolCalls = [
     ...(usageGuardTriggered ? ["usage_cap_contingency"] : []),
     ...(providerChainError ? ["provider_fallback_contingency"] : []),
@@ -5717,6 +5741,7 @@ export async function handleIncomingMessage(
       liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
       pricePolicySources: kbDocs,
       closingProcessSources: kbDocs,
+      buyerEmailPreviouslyShared,
       verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
       verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
       verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),
@@ -6850,6 +6875,7 @@ const handlerEffects: HandlerEffect[] = [];
     liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
     pricePolicySources: kbDocs,
     closingProcessSources: kbDocs,
+    buyerEmailPreviouslyShared,
     verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
     verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
     verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),

@@ -9,11 +9,16 @@ test("buyer budget is explicit, never a telephone, year or quoted seller price",
   for (const text of ["Meu telefone é 11999998888", "Estamos no ano 2026", "Tenho 250 funcionários", "O vendedor cobrou R$ 5000", "Qual o orçamento de 5000?", "Se eu posso investir 5000", "Não posso investir 5000"]) assert.equal(facts(text).budgetBand, undefined, text);
   assert.equal(facts("Meu orçamento é R$ 5.000 reais").budgetBand, "5.000 reais");
   assert.equal(facts("Posso investir até 8 mil").budgetBand, "8 mil");
+  assert.equal(facts("Meu orçamento é de até R$ 8 mil.").budgetBand, "8 mil");
+  assert.equal(facts("Meu orçamento é de até R$ 5.000,50. Qual é o preço do plano?").budgetBand, "5.000,50");
   assert.equal(facts("Posso pagar 4 parcelas").budgetBand, undefined);
   assert.equal(facts("O meu orçamento era 8 mil, agora é 5 mil.").budgetBand, "5 mil");
   assert.equal(facts("Meu orçamento é 8 mil. Corrigindo, posso investir até R$ 5.000,50.").budgetBand, "5.000,50");
   assert.equal(facts("Meu orçamento é 8 mil. Corrigindo, ainda não defini meu orçamento.").budgetBand, "");
   assert.equal(facts("Não posso investir 5 mil. Posso gastar até 3 mil.").budgetBand, "3 mil");
+  assert.equal(facts("Meu orçamento era 8 mil, agora é 5 mil. Qual é o preço do plano?").budgetBand, "5 mil");
+  assert.equal(facts("Ainda não defini meu orçamento. Qual é o preço do plano?").budgetBand, "");
+  assert.equal(facts("Meu orçamento é R$ 5.000,50? Só quero entender como funciona.").budgetBand, undefined);
 });
 
 test("CRM keeps specific facts without mentioned-in-conversation placeholders", () => {
@@ -23,6 +28,7 @@ test("CRM keeps specific facts without mentioned-in-conversation placeholders", 
   assert.equal(facts("Meu objetivo é reduzir o tempo de atendimento").primaryGoal, "reduzir o tempo de atendimento");
   assert.equal(facts("Quero contratar manutenção do ar condicionado").serviceInterest, "manutenção do ar condicionado");
   assert.equal(facts("Meu problema é perder pedidos depois das 18h").need, "perder pedidos depois das 18h");
+  assert.equal(facts("Meu problema é perder pedidos depois das 18h. Como funciona o plano?").need, "perder pedidos depois das 18h");
   assert.equal(facts("Preciso começar até sexta-feira").deadline, "até sexta-feira");
   assert.equal(facts("Nossa equipe de 4 vendedores").teamSize, "4 vendedores");
   assert.equal(facts("Não sou o dono").decisionMaker, undefined);
