@@ -98,6 +98,7 @@ function OnboardingContent() {
   const [conflict, setConflict] = useState(false);
   const [saveIntent, setSaveIntent] = useState<SaveIntent | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const checkSaveButton = useRef<HTMLButtonElement>(null);
   const stepsMenu = useRef<HTMLDetailsElement>(null);
   const busy = useRef(false);
   const active = useRef(false);
@@ -112,6 +113,13 @@ function OnboardingContent() {
     active.current = true;
     return () => { active.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (!saveIntent || operation || accessDenied) return;
+    const button = checkSaveButton.current;
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: "center" });
+  }, [accessDenied, operation, saveIntent]);
 
   useEffect(() => {
     if (!tenantId || !canManage) return;
@@ -490,7 +498,7 @@ function OnboardingContent() {
           {progressLabel[operation || "interpret"] && <p role="status"><Loader2 size={17} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> {progressLabel[operation || "interpret"]}</p>}
           {error && <p role="alert">{error}</p>}
           {conflict && <button type="button" disabled={operation !== null} className={styles.secondary} onClick={discardLocalAnswers}>Descartar alterações e carregar rascunho salvo</button>}
-          {saveIntent && !operation && <button type="button" className={styles.secondary} onClick={() => void checkSavedDraft()}>Conferir salvamento</button>}
+          {saveIntent && !operation && <button ref={checkSaveButton} type="button" className={styles.secondary} onClick={() => void checkSavedDraft()}>Conferir salvamento</button>}
           {confirmPending && <button type="button" disabled={operation !== null} className={styles.secondary} onClick={() => void checkApplication()}>Conferir aplicação</button>}
         </div>}
 
