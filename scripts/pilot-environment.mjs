@@ -1,3 +1,5 @@
+import { getAuthEmailSender } from "../lib/auth-email-sender.mjs";
+
 const productionHosts = new Set(["cyprian.company", "www.cyprian.company", "altumia.com.br", "www.altumia.com.br"]);
 const projectIdPattern = /^(?!demo-)[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const emulatorKeys = [
@@ -111,7 +113,7 @@ export function checkPilotEnvironment(env) {
       errors.add("Use EVOLUTION_API_URL e EVOLUTION_API_KEY de uma instância de testes do WhatsApp.");
     }
   }
-  if (read("RESEND_API_KEY") && !read("AUTH_EMAIL_FROM")) {
+  if (read("RESEND_API_KEY") && !getAuthEmailSender(env.AUTH_EMAIL_FROM)) {
     errors.add("AUTH_EMAIL_FROM deve indicar o remetente usado para os testes de e-mail.");
   }
   return [...errors];

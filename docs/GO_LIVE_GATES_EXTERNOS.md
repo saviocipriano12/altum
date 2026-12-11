@@ -56,14 +56,16 @@ Passo a passo operacional: [`docs/FIREBASE_CONFIGURACAO_PASSO_A_PASSO.md`](./FIR
 - [x] Publicar essas rotas em producao na Vercel e validar HTTP 200 em `www.altumia.com.br` em 01/09/2026. Deployment `dpl_751xFyFYqGJE7YfiRAGgv3x4prSS`.
 - [x] Retirar a dependencia da URL acionavel do console: o servidor converte o link assinado do Firebase para `https://www.altumia.com.br/cliente/acao-email` antes do envio.
 - [x] Cadastrar `RESEND_API_KEY`, `AUTH_EMAIL_FROM` e `AUTH_EMAIL_REPLY_TO` na Vercel Production. Confirmado pelo responsavel em 01/09/2026.
-- [ ] Confirmar na Resend que a chave usada pela aplicacao e nova, exclusiva, possui permissao somente de envio e esta restrita a `altumia.com.br`; revogar definitivamente qualquer chave exposta em conversa ou captura.
-- [ ] Confirmar na Vercel Production que `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL` e `APP_URL` usam `https://www.altumia.com.br` (nunca localhost).
+- [ ] Confirmar na Resend que o domínio do remetente está verificado e que a chave da aplicação é exclusiva, possui permissão somente de envio e está restrita a esse domínio.
+- [ ] Confirmar na Vercel Production que `AUTH_EMAIL_FROM` usa esse remetente e que `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL` e `APP_URL` apontam para `https://cyprian.company`.
 - [x] Fazer novo deploy para publicar as rotas de e-mail e a correcao CSP do Google. Deployment de producao `dpl_E6PuvhYU1otevSedCC1SiZkK5e8g`, estado `READY`, publicado e associado a `https://www.altumia.com.br` em 01/09/2026.
 - [ ] Testar na Resend os status de entrega dos e-mails de verificacao e redefinicao enviados pela aplicacao.
 - [ ] Testar cadastro, verificacao, login, logout, recuperacao e Google login em janela anonima e celular.
 - Evidencia: IDs dos usuarios de homologacao e capturas dos provedores/dominios configurados.
 
-Se o envio de acesso pela Resend ficar indisponível, valide `AUTH_EMAIL_PROVIDER=firebase` na homologação antes de habilitá-lo em produção. O Firebase Authentication envia com seus próprios modelos e remetente. Confirme os modelos de confirmação e redefinição, o domínio autorizado, o endereço de ação e a entrega em uma caixa de teste. Abra o link recebido, conclua a ação e confira o retorno ao portal. A configuração padrão `resend` usa o remetente e o endereço de ação da Cyprian. A Resend também atende as notificações de suporte e cobrança. [Configuração dos modelos e do endereço de ação](https://firebase.google.com/docs/auth/custom-email-handler)
+A configuração padrão `resend` exige `RESEND_API_KEY` e um `AUTH_EMAIL_FROM` explícito. Abra o link recebido em uma caixa de teste, conclua a ação e confira o retorno ao portal. A Resend também atende as notificações de suporte e cobrança.
+
+Para usar `AUTH_EMAIL_PROVIDER=firebase`, valide o remetente próprio do Firebase Authentication e a configuração SMTP aplicável. Confirme os modelos de confirmação e redefinição, o domínio autorizado, o endereço de ação e a entrega em homologação antes de habilitar esse provedor em produção. [Configuração dos modelos e do endereço de ação](https://firebase.google.com/docs/auth/custom-email-handler)
 
 ### 2. Firebase Rules e isolamento
 

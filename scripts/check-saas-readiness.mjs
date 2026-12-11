@@ -2,6 +2,7 @@ import nextEnv from "@next/env";
 import { access } from "node:fs/promises";
 import { isIP } from "node:net";
 import process from "node:process";
+import { getAuthEmailSender } from "../lib/auth-email-sender.mjs";
 import { checkPilotEnvironment, isPilotEnvironment } from "./pilot-environment.mjs";
 
 const { loadEnvConfig } = nextEnv;
@@ -33,7 +34,7 @@ const requiredGroups = [
   },
   {
     name: "E-mail transacional Resend",
-    keys: ["RESEND_API_KEY"],
+    keys: ["RESEND_API_KEY", "AUTH_EMAIL_FROM"],
   },
   {
     name: "Asaas",
@@ -75,7 +76,9 @@ function missingKeys(group) {
     );
     return configured ? [] : [group.alternatives.map((alternative) => alternative.join(" + ")).join(" OU ")];
   }
-  return group.keys.filter((key) => !String(process.env[key] || "").trim());
+  return group.keys.filter((key) => key === "AUTH_EMAIL_FROM"
+    ? !getAuthEmailSender(process.env[key])
+    : !String(process.env[key] || "").trim());
 }
 
 function printGroup(group, required) {
@@ -137,13 +140,11 @@ async function checkReleaseDns() {
 
   async function checkSender() {
     const key = "AUTH_EMAIL_FROM";
-    const sender = process.env[key]?.trim() || "";
-    const address = sender.match(/<([^<>]+)>$/)?.[1] ?? sender;
-    const domain = address.match(/^[^\s<>@]+@([a-z0-9.-]+\.[a-z0-9-]+)$/i)?.[1];
-    if (!domain) return { key, failure: "informe o remetente configurado no provedor de e-mail" };
+    const sender = getAuthEmailSender(process.env[key]);
+    if (!sender) return { key, failure: "informe o remetente configurado no provedor de e-mail" };
     try {
       // An email subdomain can exist without its own SOA record.
-      if (!(await queryDns(domain, 6)).exists) return { key, failure: "o domínio do remetente não resolve no DNS" };
+      if (!(await queryDns(sender.domain, 6)).exists) return { key, failure: "o domínio do remetente não resolve no DNS" };
     } catch {
       return { key, failure: "não foi possível confirmar o domínio do remetente no DNS" };
     }

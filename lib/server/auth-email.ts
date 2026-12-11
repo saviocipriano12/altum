@@ -3,6 +3,7 @@ import "server-only";
 import crypto from "node:crypto";
 import { Resend } from "resend";
 import { adminAuth } from "@/app/lib/server/firebase-admin";
+import { getAuthEmailSender } from "@/lib/auth-email-sender.mjs";
 import { clientLoginHref, clientVerificationHref } from "@/lib/client-access";
 
 type AuthEmailKind = "verification" | "password-reset";
@@ -30,11 +31,13 @@ export function getPublicSiteUrl() {
     clean(process.env.APP_URL, 500) ||
     "https://cyprian.company";
 
-  const parsed = new URL(configured);
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new AuthEmailConfigurationError("A URL publica da Cyprian e invalida.");
+  try {
+    const parsed = new URL(configured);
+    if (["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password) return parsed.origin;
+  } catch {
+    // Use the same configuration error for invalid and unsupported URLs.
   }
-  return parsed.origin;
+  throw new AuthEmailConfigurationError("A URL publica da Cyprian e invalida.");
 }
 
 export function hasTrustedAuthEmailOrigin(req: Request) {
@@ -119,14 +122,21 @@ function renderEmail(input: { kind: AuthEmailKind; name?: string; actionUrl: str
 }
 
 export function hasAuthEmailDeliveryConfiguration() {
-  return getAuthEmailTransport() !== null;
+  if (!getAuthEmailTransport()) return false;
+  try {
+    getPublicSiteUrl();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function getAuthEmailTransport() {
   const provider = process.env.AUTH_EMAIL_PROVIDER?.trim() || "resend";
   if (provider === "resend") {
     const apiKey = clean(process.env.RESEND_API_KEY, 500);
-    return apiKey ? { provider, apiKey } as const : null;
+    const sender = getAuthEmailSender(process.env.AUTH_EMAIL_FROM);
+    return apiKey && sender ? { provider, apiKey, from: sender.from } as const : null;
   }
   if (provider !== "firebase") return null;
 
@@ -148,8 +158,7 @@ function getAuthEmailTransport() {
   return { provider, url } as const;
 }
 
-async function deliverResendAuthEmail(apiKey: string, input: { kind: AuthEmailKind; to: string; name?: string; actionUrl: string }) {
-  const from = clean(process.env.AUTH_EMAIL_FROM, 300) || "Cyprian <conta@altumia.com.br>";
+async function deliverResendAuthEmail({ apiKey, from }: { apiKey: string; from: string }, input: { kind: AuthEmailKind; to: string; name?: string; actionUrl: string }) {
   const replyTo = clean(process.env.AUTH_EMAIL_REPLY_TO, 300) || "suporte.altum@gmail.com";
   const content = renderEmail(input);
   const idempotencyKey = crypto.createHash("sha256").update(`${input.kind}|${input.to}|${input.actionUrl}`).digest("hex");
@@ -208,7 +217,7 @@ async function sendAuthEmail(kind: AuthEmailKind, input: AuthEmailInput, idToken
 
   const firebaseLink = kind === "verification" ? await adminAuth.generateEmailVerificationLink(input.email, settings)
     : await adminAuth.generatePasswordResetLink(input.email, settings);
-  await deliverResendAuthEmail(transport.apiKey, { kind, to: input.email, name: input.name, actionUrl: buildCyprianActionUrl(firebaseLink) });
+  await deliverResendAuthEmail(transport, { kind, to: input.email, name: input.name, actionUrl: buildCyprianActionUrl(firebaseLink) });
 }
 
 export function sendVerificationEmail(input: AuthEmailInput & { idToken: string }) {
