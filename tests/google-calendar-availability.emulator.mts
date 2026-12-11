@@ -14,6 +14,7 @@ Object.assign(process.env, {
 const {adminAuth, adminDb} = await import("../app/lib/server/firebase-admin.ts");
 const {GET, POST, DELETE} = await import("../app/api/tenant/[tenantId]/google-calendar/route.ts");
 const {GET: readMeeting, POST: publishMeeting} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/google-calendar/route.ts");
+const {POST: createMeeting} = await import("../app/api/tenant/[tenantId]/appointments/route.ts");
 const {PATCH: saveAppointment} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/route.ts");
 const {runAutomaticGoogleCalendarPass} = await import("../lib/server/crm/google-calendar-appointment.ts");
 const {GET: callback} = await import("../app/api/integrations/google-calendar/callback/route.ts");
@@ -386,5 +387,97 @@ test("opt-in jobs synchronize the latest saved change, recover failures, and hon
     assert.deepEqual(remoteWrites.slice(writesBefore), ["POST", "PATCH", "PATCH", "PATCH", "DELETE"]);
   } finally {
     await Promise.all([meeting.delete(), job.delete()]);
+  }
+});
+
+test("automatic first publication respects confirmation, busy hours, idempotency and cancellation", async () => {
+  writeGrant = true;
+  const connect = await startConnection(true);
+  await callback(new NextRequest(connect.cb, {headers: {cookie: connect.cookie}}));
+  assert.equal((await post(owner, {action: "select", calendarId: shared})).status, 200);
+  assert.equal((await post(agent, {action: "auto-publish", enabled: true})).status, 403);
+  const automation = await (await post(owner, {action: "auto-publish", enabled: true})).json();
+  assert.equal(automation.autoPublish, true);
+  assert.equal(automation.autoSync, undefined);
+
+  const startHour = (hour: number) => "2027-02-16T" + String(hour).padStart(2, "0") + ":00:00.000Z";
+  const slot = (hour: number) => ({startAt: startHour(hour), endAt: startHour(hour + 1)});
+  const make = (requestId: string, status: string, hour: number) =>
+    createMeeting(request(owner, "POST", {requestId, title: "Publicação de teste", status, ...slot(hour)}), context);
+  const savedIds = new Set<string>();
+  const saved = async (requestId: string, status: string, hour: number) => {
+    const res = await make(requestId, status, hour);
+    assert.equal(res.status, 200, await res.clone().text());
+    const {id, deduped} = await res.json();
+    savedIds.add(id);
+    return {id: id as string, deduped};
+  };
+  const parameters = (appointmentId: string) => ({params: Promise.resolve({tenantId, appointmentId})});
+  const read = async (id: string) => (await readMeeting(request(owner, "GET"), parameters(id))).json();
+  const save = async (id: string, data: object) => {
+    const res = await saveAppointment(request(owner, "PATCH", data), parameters(id));
+    assert.equal(res.status, 200, await res.clone().text());
+    return res.json();
+  };
+  const pass = () => runAutomaticGoogleCalendarPass(request(owner, "GET"), 3);
+  const writesBefore = remoteWrites.length;
+
+  async function eventFor(id: string) {
+    const snap = await adminDb.collection("appointments").doc(id).get();
+    const created = snap.createTime!;
+    const eventId = snap.get("googleCalendarEventId") || createHash("sha256")
+      .update(JSON.stringify([tenantId, id, created.seconds, created.nanoseconds])).digest("hex");
+    return adminDb.collection("appointment_google_calendar_events").doc(eventId);
+  }
+
+  try {
+    const scheduled = await saved("first-before-confirmation", "scheduled", 14);
+    assert.equal((await eventFor(scheduled.id).then(ref => ref.get())).exists, false);
+    assert.equal((await pass()).checked, 0);
+    assert.equal((await save(scheduled.id, {status: "confirmed"})).googleCalendarPublicationQueued, true);
+    assert.equal((await read(scheduled.id)).automatic?.kind, "first_publish");
+    assert.equal((await pass()).attention, 1);
+    const blocked = await read(scheduled.id);
+    assert.equal(blocked.automatic.reason, "calendar_slot_occupied");
+    assert.equal(remoteWrites.length, writesBefore);
+
+    await save(scheduled.id, slot(16));
+    assert.equal((await pass()).synced, 1);
+    const first = await read(scheduled.id);
+    assert.equal(first.status, "synced");
+    const getRemoteStart = () => remoteEvent?.start.dateTime;
+    assert.equal(getRemoteStart(), startHour(16));
+    await save(scheduled.id, {status: "canceled"});
+    assert.equal((await pass()).checked, 0);
+    assert.equal((await read(scheduled.id)).status, "remove");
+    const remove = await publishMeeting(request(owner, "POST", {proof: (await read(scheduled.id)).proof}), parameters(scheduled.id));
+    assert.equal((await remove.json()).status, "removed");
+
+    const direct = await saved("direct-confirmed-cancel", "confirmed", 17);
+    const replay = await saved("direct-confirmed-cancel", "confirmed", 17);
+    assert.equal(replay.id, direct.id);
+    assert.equal(replay.deduped, true);
+    const eventRef = await eventFor(direct.id);
+    assert.equal((await eventRef.get()).get("autoSync.kind"), "first_publish");
+    await save(direct.id, {status: "canceled"});
+    assert.equal((await eventRef.get()).exists, false);
+    assert.equal((await read(direct.id)).status, "unpublished");
+    assert.equal((await pass()).checked, 0);
+
+    const uncertain = await saved("cancel-when-publication-response-is-lost", "confirmed", 18);
+    dropInsertResponse = true;
+    assert.equal((await pass()).retry, 1);
+    assert.equal(getRemoteStart(), startHour(18));
+    await save(uncertain.id, {status: "canceled"});
+    assert.equal((await read(uncertain.id)).automatic?.kind, "publication_cleanup");
+    assert.equal((await pass()).synced, 1);
+    assert.equal((await read(uncertain.id)).status, "removed");
+    assert.deepEqual(remoteWrites.slice(writesBefore), ["POST", "DELETE", "POST", "DELETE"]);
+  } finally {
+    await Promise.all([...savedIds].map(async id => {
+      await (await eventFor(id)).delete();
+      await Promise.all([adminDb.collection("appointments").doc(id).delete(),
+        adminDb.collection("audit_logs").doc("appointment_created_" + id).delete()]);
+    }));
   }
 });

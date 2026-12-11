@@ -69,11 +69,11 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       ? [await collection.doc(appointmentId).get()].filter((doc) => doc.exists && doc.get("tenantId") === tenantId && (!leadId || doc.get("leadId") === leadId))
       : (await readQueryPages(leadId ? query.where("leadId", "==", leadId) : query)).docs;
     const items: AppointmentItem[] = docs
-      .map((doc): AppointmentItem => ({
-        id: doc.id,
-        ...(doc.data() as Record<string, unknown>),
-        expectedRevision: doc.updateTime ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` : undefined,
-      }))
+      .map((doc): AppointmentItem => {
+        const data = doc.data() as Record<string, unknown>;
+        delete data.googleCalendarEventId;
+        return {id: doc.id, ...data, expectedRevision: doc.updateTime ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` : undefined};
+      })
       .filter((appointment) => canAccessAssignedCommercialRecord(membership, user.uid, appointment))
       .sort((a, b) => new Date(String(a.startAt || 0)).getTime() - new Date(String(b.startAt || 0)).getTime());
 

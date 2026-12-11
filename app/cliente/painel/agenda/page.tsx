@@ -625,7 +625,7 @@ function UnifiedAgendaWorkspace() {
         }
       );
       const payload = (await res.json().catch(() => ({}))) as {
-        ok?: boolean; appointmentId?: string; error?: string; customerReview?: AppointmentCustomerReview;
+        ok?: boolean; appointmentId?: string; error?: string; customerReview?: AppointmentCustomerReview; googleCalendarPublicationQueued?: boolean;
       };
       if (res.status === 409 && nextStatus === "confirmed" && payload.customerReview) {
         setEditingAppointmentTime({ appointment: item, confirmationReview: payload.customerReview });
@@ -642,7 +642,7 @@ function UnifiedAgendaWorkspace() {
           leadName: item.leadName || "o cliente",
         });
       } else {
-        setNotice("Compromisso atualizado.");
+        setNotice(payload.googleCalendarPublicationQueued ? "Reunião confirmada. Publicação no Google Calendar na fila." : "Compromisso atualizado.");
       }
       await loadAgenda();
     } catch (err) {
@@ -926,11 +926,11 @@ function UnifiedAgendaWorkspace() {
           appointment={editingAppointmentTime.appointment}
           confirmationReview={editingAppointmentTime.confirmationReview}
           onDismiss={(refresh) => { setEditingAppointmentTime(null); if (refresh) void loadAgenda(); }}
-          onConfirm={(startAt, wasDraft) => {
+          onConfirm={(startAt, wasDraft, publicationQueued) => {
             setEditingAppointmentTime(null);
             revealSavedDate(startAt);
             const action = editingAppointmentTime.confirmationReview ? "confirmado" : wasDraft ? "agendado" : "reagendado";
-            setNotice(`Compromisso ${action} para ${formatLocalCalendarTime(startAt, "Sem data", companyTimeZone)}.`);
+            setNotice(`Compromisso ${action} para ${formatLocalCalendarTime(startAt, "Sem data", companyTimeZone)}.${publicationQueued ? " Publicação no Google Calendar na fila." : ""}`);
             void loadAgenda();
           }}
         />

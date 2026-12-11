@@ -215,7 +215,8 @@ export async function PATCH(
       }
     }
 
-    return NextResponse.json({ ok: true, tenantId, appointmentId, version: mutation.version });
+    return NextResponse.json({ ok: true, tenantId, appointmentId, version: mutation.version,
+      ...(mutation.publicationQueued ? {googleCalendarPublicationQueued: true} : {}) });
   } catch (error) {
     if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code,
       ...(error.customerReview ? {customerReview: error.customerReview} : {})}, {status: error.status});

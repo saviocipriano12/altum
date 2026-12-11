@@ -5,7 +5,7 @@ import {assertTenantModule} from "@/lib/server/tenant-entitlements";
 import {appointmentDateIso} from "@/lib/server/crm/appointment-mutation";
 import {calendarCallbackPath, calendarOAuthCookie, calendarOAuthLifetime, checkGoogleCalendar,
   disconnectGoogleCalendar, GoogleCalendarError, listGoogleCalendars, readGoogleCalendarConnection,
-  selectGoogleCalendar, setGoogleCalendarAutoSync, startGoogleCalendar} from "@/lib/server/crm/google-calendar";
+  selectGoogleCalendar, setGoogleCalendarAutomation, startGoogleCalendar} from "@/lib/server/crm/google-calendar";
 
 type Context = {params: Promise<{tenantId: string}>};
 
@@ -66,8 +66,8 @@ export async function POST(req: Request, context: Context) {
       await selectGoogleCalendar(req, tenantId, userId, body.calendarId);
       return json(await readGoogleCalendarConnection(req, tenantId));
     }
-    if (action === "auto-sync" && typeof body.enabled === "boolean") {
-      await setGoogleCalendarAutoSync(tenantId, userId, body.enabled);
+    if ((action === "auto-sync" || action === "auto-publish") && typeof body.enabled === "boolean") {
+      await setGoogleCalendarAutomation(tenantId, userId, body.enabled, action === "auto-publish" ? "publish" : "update");
       return json(await readGoogleCalendarConnection(req, tenantId));
     }
     if (action === "check") {

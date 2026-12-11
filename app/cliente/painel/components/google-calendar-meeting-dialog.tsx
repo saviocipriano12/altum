@@ -11,7 +11,7 @@ import {CustomerProfileDrawer} from "./customer-profile-drawer";
 
 type Meeting = {
   title: string; startAt: string | null; endAt: string | null; calendar: string | null; ready: boolean; proof: string | null;
-  automatic?: {state: "queued" | "paused" | "attention"; reason: string | null} | null;
+  automatic?: {state: "queued" | "paused" | "attention"; reason: string | null; kind?: "first_publish" | "publication_cleanup" | "update"} | null;
   status: "inactive" | "unpublished" | "working" | "publish" | "update" | "remove" | "synced" | "removed";
 };
 const messages = {
@@ -31,6 +31,8 @@ const automaticMessages = {
   attention: "A atualização automática precisa de atenção. Confira os dados antes de tentar novamente.",
 };
 const automaticReasons: Record<string, string> = {
+  calendar_slot_occupied: "O horário está ocupado no Google Calendar. Volte para a Agenda e confira outro horário.",
+  appointment_past: "O horário desta reunião já passou.",
   google_event_has_guests: "Este evento tem convidados. Atualize-o no Google Calendar para decidir como avisá-los.",
   calendar_write_unavailable: "A conta conectada precisa de permissão de edição no calendário original.",
   reconnect_required: "Peça a um administrador para reconectar o Google Calendar.",
@@ -47,8 +49,14 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   const blocked = !meeting || !meeting.ready || !meeting.proof;
-  const waiting = meeting?.automatic?.state === "queued" || meeting?.status === "working";
+  const firstPublication = meeting?.automatic?.kind === "first_publish";
+  const queued = meeting?.automatic?.state === "queued";
+  const waiting = queued || meeting?.status === "working";
   const action = meeting && meeting.status in availableActions ? availableActions[meeting.status as keyof typeof availableActions] : null;
+  const queuedAction = firstPublication ? "Publicar agora" : "Sincronizar agora";
+  const automaticNotice = meeting?.automatic && (queued && firstPublication
+    ? "Publicação automática na fila. Este painel acompanha o resultado."
+    : automaticMessages[meeting.automatic.state]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -100,7 +108,7 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
     footer={<div className="flex flex-wrap justify-end gap-2">
       <CrmButton disabled={busy === "sync"} onClick={onDismiss}>Fechar</CrmButton>
       {action && !blocked && <CrmButton tone={meeting?.status === "remove" ? "danger" : "primary"} disabled={Boolean(busy)}
-        onClick={() => void run("sync")}>{busy === "sync" ? "Sincronizando…" : meeting?.automatic?.state === "queued" ? "Sincronizar agora" : action}</CrmButton>}
+        onClick={() => void run("sync")}>{busy === "sync" ? "Sincronizando…" : queued ? queuedAction : action}</CrmButton>}
     </div>}>
     <div className="space-y-4 text-sm">
       {busy === "read" && <p role="status">Consultando a reunião…</p>}
@@ -108,8 +116,7 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
         <h2 className="break-words text-base font-semibold">{meeting.title}</h2>
         {meeting.startAt && meeting.endAt && <p>{formatLocalCalendarRange(new Date(meeting.startAt), new Date(meeting.endAt), resolveCompanyTimeZone(tenant?.companyTimeZone))}</p>}
         {meeting.calendar && <p className="break-words">Calendário · {meeting.calendar}</p>}
-        <p role="status">{meeting.automatic && meeting.status !== "working"
-          ? automaticMessages[meeting.automatic.state] : messages[meeting.status]}</p>
+        <p role="status">{meeting.status !== "working" && automaticNotice ? automaticNotice : messages[meeting.status]}</p>
         {meeting.automatic?.state === "attention" && meeting.automatic.reason && automaticReasons[meeting.automatic.reason] && (
           <p>{automaticReasons[meeting.automatic.reason]}</p>
         )}

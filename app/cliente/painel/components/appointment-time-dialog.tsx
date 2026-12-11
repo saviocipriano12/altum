@@ -34,7 +34,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
   appointment: EditableAppointment;
   confirmationReview?: AppointmentCustomerReview;
   onDismiss: (refresh?: boolean) => void;
-  onConfirm: (startAt: Date, wasDraft: boolean) => void;
+  onConfirm: (startAt: Date, wasDraft: boolean, publicationQueued?: boolean) => void;
 }) {
   const { tenant } = useClienteTenant();
   const companyTimeZone = resolveCompanyTimeZone(tenant?.companyTimeZone);
@@ -125,7 +125,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
     setError(null);
     try {
       const { response, payload } = await fetchInboxJson<{
-        ok?: boolean; appointmentId?: string; code?: string; error?: string; customerReview?: AppointmentCustomerReview;
+        ok?: boolean; appointmentId?: string; code?: string; error?: string; customerReview?: AppointmentCustomerReview; googleCalendarPublicationQueued?: boolean;
       }>((signal) => authedFetch(
         "/api/tenant/" + encodeURIComponent(tenantId) + "/appointments/" + encodeURIComponent(appointment.id),
         {
@@ -162,7 +162,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
       if (!response.ok || payload?.ok !== true || payload.appointmentId !== appointment.id) {
         throw new Error(payload?.error || "Não foi possível confirmar o horário. Tente novamente.");
       }
-      onConfirm(startDate, confirmingDraft);
+      onConfirm(startDate, confirmingDraft, payload.googleCalendarPublicationQueued);
     } catch (caught) {
       if (active.current) {
         setError(caught instanceof TypeError

@@ -7,12 +7,12 @@ import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-
 import {TenantAccessError, type TenantMembership} from "@/lib/server/tenant";
 import {appointmentDateIso} from "@/lib/appointment-clock";
 import {calendarApi, canWriteGoogleCalendar, connectionChanged, googleCalendarConnectionRef, GoogleCalendarError,
-  providerUnavailable, reconnectRequired, type ProviderCalendar, withGoogleCalendarAccess} from "./google-calendar";
+  providerUnavailable, reconnectRequired, queryGoogleCalendarAvailability, type ProviderCalendar, withGoogleCalendarAccess} from "./google-calendar";
 
 type Subject = {tenantId: string; appointmentId: string; userId: string};
 type Calendar = {id: string; name: string; writable?: true};
-type AutomaticUpdate = Subject & {id: string; digest: string; policy: string; attempts: number; state: "queued" | "attention"; reason?: string};
-type RecordData = {calendar: Calendar; applied?: string; lease?: {id: string; until: number}; autoSync?: AutomaticUpdate; autoSyncAtMs?: number};
+type AutomaticUpdate = Subject & {id: string; digest: string; policy: string; attempts: number; state: "queued" | "attention"; kind?: "first_publish" | "publication_cleanup"; reason?: string};
+type RecordData = {calendar: Calendar; applied?: string; lease?: {id: string; until: number}; autoSync?: AutomaticUpdate; autoSyncAtMs?: number; publicationStarted?: true};
 type GoogleEvent = {id?: string; etag?: string; status?: string; summary?: string; attendees?: unknown[]; attendeesOmitted?: boolean;
   start?: {dateTime?: string}; end?: {dateTime?: string}; extendedProperties?: {private?: Record<string, string>}};
 
@@ -20,6 +20,8 @@ const hash = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(pa
 const removedDigest = hash(["remove"]);
 
 function eventIdentity(appointment: FirebaseFirestore.DocumentSnapshot, tenantId: string) {
+  const reservedId = appointment.get("googleCalendarEventId");
+  if (typeof reservedId === "string" && /^[a-f0-9]{64}$/.test(reservedId)) return reservedId;
   const created = appointment.createTime!;
   return hash([tenantId, appointment.id, created.seconds, created.nanoseconds]);
 }
@@ -36,26 +38,78 @@ function desiredEvent(data: Record<string, unknown>, linked: boolean) {
   return {title, startAt, endAt, remove, details, intended};
 }
 
+function firstPublicationConnection(connection: FirebaseFirestore.DocumentSnapshot) {
+  const calendar = connection.get("calendar") as Calendar | undefined;
+  const policy = connection.get("autoPublishKey");
+  return connection.get("eventWriteAuthorized") === true && calendar?.writable && typeof policy === "string" && policy
+    ? {calendar, policy} : null;
+}
+
+function queuedUpdate(input: Subject, digest: string, policy: string, kind?: AutomaticUpdate["kind"]) {
+  const job: AutomaticUpdate = {...input, digest, policy, ...(kind ? {kind} : {}), id: randomUUID(), attempts: 0, state: "queued"};
+  return {autoSync: job, autoSyncAtMs: Date.now()};
+}
+
+/** New records have no Firestore creation timestamp until commit. Reserve a durable ID with the first publication. */
+export async function prepareGoogleCalendarPublicationOnCreate(tx: FirebaseFirestore.Transaction, input: Subject, appointment: Record<string, unknown>) {
+  if (appointment.status !== "confirmed") return null;
+  const {intended} = desiredEvent(appointment, false);
+  const connection = firstPublicationConnection(await tx.get(googleCalendarConnectionRef(input.tenantId)));
+  if (!intended || !connection) return null;
+  const eventId = hash([randomUUID()]);
+  const ref = adminDb.collection("appointment_google_calendar_events").doc(eventId);
+  return {eventId, enqueue: () => tx.create(ref, {
+    calendar: connection.calendar, ...queuedUpdate(input, intended, connection.policy, "first_publish"),
+  })};
+}
+
 /** Persist the desired change with the appointment, leaving provider I/O to the worker. */
 export async function prepareAutomaticGoogleCalendarUpdate(tx: FirebaseFirestore.Transaction,
-  appointment: FirebaseFirestore.DocumentSnapshot, next: Record<string, unknown>, userId: string) {
+  appointment: FirebaseFirestore.DocumentSnapshot, next: Record<string, unknown>, userId: string): Promise<() => void | "first_publish"> {
   const previous = appointment.data();
   const tenantId = previous?.tenantId;
-  if (typeof tenantId !== "string" || !appointment.createTime) return () => {};
+  if (!previous || typeof tenantId !== "string" || !appointment.createTime) return () => {};
   const {intended} = desiredEvent(next, true);
-  if (!intended || desiredEvent(previous!, true).intended === intended) return () => {};
+  const confirmedNow = next.status === "confirmed" && previous.status !== "confirmed";
+  if (!intended || (!confirmedNow && desiredEvent(previous, true).intended === intended)) return () => {};
   const connection = await tx.get(googleCalendarConnectionRef(tenantId));
-  const policy = connection.get("autoSyncKey");
-  if (typeof policy !== "string" || !policy || connection.get("eventWriteAuthorized") !== true) return () => {};
+  const syncPolicy = connection.get("autoSyncKey");
+  const first = firstPublicationConnection(connection);
+  const publishPolicy = connection.get("autoPublishKey");
+  if (!(syncPolicy || publishPolicy || next.status === "canceled")) return () => {};
+
+  const input = {tenantId, appointmentId: appointment.id, userId};
   const ref = adminDb.collection("appointment_google_calendar_events").doc(eventIdentity(appointment, tenantId));
   const event = (await tx.get(ref)).data() as RecordData | undefined;
-  if (!event?.applied || event.applied === removedDigest) return () => {};
-  if (event.applied === intended && !event.lease) {
-    return event.autoSync ? () => tx.update(ref, {autoSync: FieldValue.delete(), autoSyncAtMs: FieldValue.delete()}) : () => {};
+  const pending = event?.autoSync;
+  if (event?.applied) {
+    if (event.applied === removedDigest || typeof syncPolicy !== "string" || !syncPolicy
+        || connection.get("eventWriteAuthorized") !== true) return () => {};
+    if (event.applied === intended && !event.lease) {
+      return () => { if (pending) tx.update(ref, {autoSync: FieldValue.delete(), autoSyncAtMs: FieldValue.delete()}); };
+    }
+    return () => { tx.update(ref, queuedUpdate(input, intended, syncPolicy)); };
   }
-  const job: AutomaticUpdate = {tenantId, appointmentId: appointment.id, userId, id: randomUUID(),
-    digest: intended, policy, attempts: 0, state: "queued"};
-  return () => tx.update(ref, {autoSync: job, autoSyncAtMs: Date.now()});
+
+  if (pending?.kind === "first_publish" && next.status === "canceled") {
+    if (!event?.publicationStarted) return () => { tx.delete(ref); };
+    if (publishPolicy !== pending.policy) return () => {};
+    // If the earlier HTTP write might have succeeded, reconcile cancellation at the same destination.
+    return () => { tx.update(ref, queuedUpdate(input, removedDigest, pending.policy, "publication_cleanup")); };
+  }
+
+  if (next.status !== "confirmed") return () => {};
+  if (pending?.kind === "first_publish") {
+    if (pending.policy !== publishPolicy) return () => {};
+    return () => { tx.update(ref, queuedUpdate(input, intended, pending.policy, "first_publish")); };
+  }
+  if (!confirmedNow || !first || pending?.kind === "publication_cleanup") return () => {};
+  return () => {
+    tx.set(ref, {calendar: event?.calendar || first.calendar,
+      ...(event ? {publicationStarted: true} : {}),
+      ...queuedUpdate(input, intended, first.policy, "first_publish")}, {merge: true});
+    return "first_publish" as const;
+  };
 }
 
 const appointmentChanged = () => new GoogleCalendarError("appointment_changed", 409, "A reunião mudou. Confira o horário atual antes de atualizar o Google Calendar.");
@@ -83,7 +137,7 @@ async function context(input: Subject, membership: TenantMembership, tx?: Fireba
   const ready = authorized && Boolean(calendar && revision && (record || calendar.writable));
   const proof = intended && calendar && ready ? hash([eventId, intended, revision, calendar.id, input.userId]) : null;
   const working = Boolean(record?.lease && record.lease.until > Date.now());
-  return {ref, record, eventId, working, remove, details, calendar, intended, ready, proof, title, startAt, endAt, revision, status: data.status, autoSyncKey: connection.get("autoSyncKey"),
+  return {ref, record, eventId, working, remove, details, calendar, intended, ready, proof, title, startAt, endAt, revision, status: data.status, autoSyncKey: connection.get("autoSyncKey"), autoPublishKey: connection.get("autoPublishKey"),
     applied: intended !== null && record?.applied === intended};
 }
 
@@ -97,7 +151,7 @@ function display(current: Context) {
   else status = current.record?.applied ? "update" : "publish";
   const job = current.record?.autoSync;
   const automatic = job && job.digest === current.intended && !current.applied ? {
-    state: job.policy !== current.autoSyncKey ? "paused" : job.state, reason: job.reason ?? null,
+    state: job.policy !== automationPolicy(current, job) ? "paused" : job.state, reason: job.reason ?? null, kind: job.kind ?? "update",
   } : null;
   return {
     title: current.title, startAt: current.startAt, endAt: current.endAt,
@@ -141,7 +195,7 @@ function assertOwned(event: GoogleEvent, expectedId: string) {
   return event.etag;
 }
 
-async function syncEvent(token: string, current: Context, beforeWrite: () => Promise<unknown>) {
+async function syncEvent(token: string, current: Context, beforeWrite: () => Promise<unknown>, requireFreeSlot = false) {
   const calendarId = encodeURIComponent(current.calendar!.id);
   const calendar = await eventRequest(token, "/users/me/calendarList/" + calendarId);
   if ([403, 404, 410].includes(calendar.status)) {
@@ -165,6 +219,11 @@ async function syncEvent(token: string, current: Context, beforeWrite: () => Pro
   if (!current.remove && event && event.status !== "cancelled" && event.summary === details?.summary
       && Date.parse(event.start?.dateTime || "") === Date.parse(details!.start.dateTime)
       && Date.parse(event.end?.dateTime || "") === Date.parse(details!.end.dateTime)) return;
+
+  if (requireFreeSlot && !event && details) {
+    const availability = await queryGoogleCalendarAvailability(token, current.calendar!.id, details.start.dateTime, details.end.dateTime);
+    if (availability === "busy") throw new GoogleCalendarError("calendar_slot_occupied", 409, "O horário está ocupado no Google Calendar. Confira a disponibilidade ou escolha outro horário.");
+  }
 
   await beforeWrite();
   if (current.remove) {
@@ -213,7 +272,13 @@ export async function syncAppointmentGoogleCalendar(req: Request, input: Subject
   try {
     const {current, accessToken} = await withGoogleCalendarAccess(req, input.tenantId);
     if (current.revision !== reserved.revision || !current.eventWriteAuthorized) throw connectionChanged();
-    await syncEvent(accessToken, reserved, () => mutate(input, verifyLease));
+    const firstPublication = (automatic?.job ?? reserved.record?.autoSync)?.kind === "first_publish";
+    await syncEvent(accessToken, reserved, () => mutate(input, (current, tx) => {
+      verifyLease(current);
+      if (!current.record?.applied && !current.remove && !current.record?.publicationStarted) {
+        tx.update(current.ref, {publicationStarted: true});
+      }
+    }), firstPublication);
     // Record the operation we actually performed, even if the local meeting changed during the provider call.
     await adminDb.runTransaction(async tx => {
       const record = await tx.get(reserved.ref);
@@ -229,10 +294,18 @@ export async function syncAppointmentGoogleCalendar(req: Request, input: Subject
   }
 }
 
+function automationPolicy(current: Context, job: AutomaticUpdate) {
+  return job.kind ? current.autoPublishKey : current.autoSyncKey;
+}
+
 function validateAutomaticUpdate(current: Context, job: AutomaticUpdate) {
   if (current.record?.autoSync?.id !== job.id || current.record.autoSync.state !== "queued"
       || current.intended !== job.digest) throw appointmentChanged();
-  if (current.autoSyncKey !== job.policy) {
+  if (job.kind === "first_publish" && current.status !== "confirmed") throw appointmentChanged();
+  if (job.kind === "first_publish" && (!current.endAt || Date.parse(current.endAt) <= Date.now())) {
+    throw new GoogleCalendarError("appointment_past", 409, "O horário da reunião já passou.");
+  }
+  if (automationPolicy(current, job) !== job.policy) {
     throw new GoogleCalendarError("automatic_sync_paused", 409, "A sincronização automática foi desativada. Você pode atualizar o evento pela Agenda.");
   }
 }

@@ -25,6 +25,7 @@ type Connection = {
   calendar?: CalendarChoice;
   eventWriteAuthorized?: true;
   autoSyncKey?: string;
+  autoPublishKey?: string;
   pending?: {userId: string; challenge: string; expiresAt: number; publishEvents?: boolean};
 };
 type OAuthBrowser = {tenantId: string; state: string; verifier: string};
@@ -68,7 +69,7 @@ export async function readGoogleCalendarConnection(req: Request, tenantId: strin
   const snap = await googleCalendarConnectionRef(tenantId).get();
   const data = snap.data() as Connection | undefined;
   return {configured: Boolean(env(req)), authorized: Boolean(data?.refreshToken), calendar: data?.calendar?.name || null,
-    ...(data?.eventWriteAuthorized ? {eventWriteAuthorized: true, calendarWritable: data.calendar?.writable === true, ...(data.autoSyncKey ? {autoSync: true} : {})} : {})};
+    ...(data?.eventWriteAuthorized ? {eventWriteAuthorized: true, calendarWritable: data.calendar?.writable === true, ...(data.autoSyncKey ? {autoSync: true} : {}), ...(data.autoPublishKey ? {autoPublish: true} : {})} : {})};
 }
 
 export async function startGoogleCalendar(req: Request, tenantId: string, userId: string, publishEvents = false) {
@@ -196,7 +197,7 @@ export async function selectGoogleCalendar(req: Request, tenantId: string, userI
   const choice = toChoice(await googleRequest<ProviderCalendar>("/users/me/calendarList/" + encodeURIComponent(id), accessToken), current.eventWriteAuthorized);
   if (!choice || choice.id !== id) throw new GoogleCalendarError("calendar_unavailable", 409, "Escolha um calendário com acesso a horários livres e ocupados.");
   const now = Date.now();
-  await freeBusy(accessToken, choice.id, new Date(now).toISOString(), new Date(now + 60_000).toISOString());
+  await queryGoogleCalendarAvailability(accessToken, choice.id, new Date(now).toISOString(), new Date(now + 60_000).toISOString());
   await adminDb.runTransaction(async tx => {
     await manage(tx, tenantId, userId);
     const ref = googleCalendarConnectionRef(tenantId);
@@ -205,7 +206,7 @@ export async function selectGoogleCalendar(req: Request, tenantId: string, userI
   });
 }
 
-async function freeBusy(accessToken: string, id: string, startAt: string, endAt: string) {
+export async function queryGoogleCalendarAvailability(accessToken: string, id: string, startAt: string, endAt: string) {
   const data = await googleRequest<{calendars?: Record<string, {errors?: {reason?: string}[]; busy?: unknown[]}>}>("/freeBusy", accessToken,
     {timeMin: startAt, timeMax: endAt, items: [{id}]});
   const selected = data.calendars && Object.hasOwn(data.calendars, id) ? data.calendars[id] : null;
@@ -226,22 +227,23 @@ async function freeBusy(accessToken: string, id: string, startAt: string, endAt:
 export async function checkGoogleCalendar(req: Request, tenantId: string, startAt: string, endAt: string) {
   const {current, accessToken} = await withGoogleCalendarAccess(req, tenantId);
   if (!current.calendar) throw new GoogleCalendarError("choose_calendar", 409, "Escolha um calendário da empresa antes de consultar horários.");
-  const availability = await freeBusy(accessToken, current.calendar.id, startAt, endAt);
+  const availability = await queryGoogleCalendarAvailability(accessToken, current.calendar.id, startAt, endAt);
   if ((await googleCalendarConnectionRef(tenantId).get()).get("revision") !== current.revision) throw connectionChanged();
   return {availability, calendar: current.calendar.name};
 }
 
-export async function setGoogleCalendarAutoSync(tenantId: string, userId: string, enabled: boolean) {
+export async function setGoogleCalendarAutomation(tenantId: string, userId: string, enabled: boolean, kind: "update" | "publish") {
+  const key = kind === "publish" ? "autoPublishKey" : "autoSyncKey";
   await adminDb.runTransaction(async tx => {
     await manage(tx, tenantId, userId);
     const ref = googleCalendarConnectionRef(tenantId);
     const current = (await tx.get(ref)).data() as Connection | undefined;
-    if (!enabled && !current?.autoSyncKey) return;
+    if (!enabled && !current?.[key]) return;
     if (enabled && (!current?.eventWriteAuthorized || !current.refreshToken || !current.calendar?.writable)) {
       throw new GoogleCalendarError("calendar_write_unavailable", 409, "Autorize a publicação e escolha um calendário editável antes de ativar a sincronização.");
     }
-    if (enabled && current?.autoSyncKey) return;
-    tx.update(ref, {autoSyncKey: enabled ? randomBytes(24).toString("base64url") : FieldValue.delete(), updatedAt: FieldValue.serverTimestamp()});
+    if (enabled && current?.[key]) return;
+    tx.update(ref, {[key]: enabled ? randomBytes(24).toString("base64url") : FieldValue.delete(), updatedAt: FieldValue.serverTimestamp()});
   });
 }
 

@@ -8,7 +8,7 @@ import {useClienteTenant} from "@/app/cliente/ClientePanelGuard";
 import {authedFetch} from "@/app/lib/authed-fetch";
 import {CrmButton} from "@/app/cliente/painel/components/crm-workspace";
 
-type Connection = {configured: boolean; authorized: boolean; calendar: string | null; eventWriteAuthorized?: boolean; calendarWritable?: boolean; autoSync?: boolean};
+type Connection = {configured: boolean; authorized: boolean; calendar: string | null; eventWriteAuthorized?: boolean; calendarWritable?: boolean; autoSync?: boolean; autoPublish?: boolean};
 type Choice = {id: string; name: string; writable?: boolean};
 const resultMessages: Record<string, string> = {
   authorized: "Conta autorizada. Escolha o calendário que a equipe vai consultar.",
@@ -152,6 +152,16 @@ function ConnectionPanel({tenantId, initialMessage}: {tenantId: string; initialM
             <CrmButton disabled={!!busy} onClick={() => void run("auto-sync", async () => {
               setConnection(await readConnection(endpoint, post({action: "auto-sync", enabled: !connection.autoSync}, 10_000)));
             })}>{busy === "auto-sync" ? "Salvando…" : connection.autoSync ? "Desativar atualização automática" : "Ativar atualização automática"}</CrmButton>
+          </div>
+        )}
+        {connection.configured && connection.eventWriteAuthorized && !choices && !disconnect && (connection.calendarWritable || connection.autoPublish) && (
+          <div className="space-y-2 border-t border-[var(--cliente-border)] pt-4 text-sm">
+            <h2 className="font-semibold">Publicar ao confirmar</h2>
+            <p>Quando a equipe confirmar uma nova reunião na Cyprian, o Google Calendar recebe o título e o horário se houver disponibilidade.</p>
+            <p role="status" className="font-medium">{connection.autoPublish ? "Publicação automática ativada" : "Publicação automática desativada"}</p>
+            <CrmButton disabled={!!busy} onClick={() => void run("auto-publish", async () => {
+              setConnection(await readConnection(endpoint, post({action: "auto-publish", enabled: !connection.autoPublish}, 10_000)));
+            })}>{busy === "auto-publish" ? "Salvando…" : connection.autoPublish ? "Desativar publicação automática" : "Ativar publicação automática"}</CrmButton>
           </div>
         )}
         {connection.authorized && !choices && (disconnect ? <div className="space-y-2" role="group" aria-label="Confirmar desconexão">

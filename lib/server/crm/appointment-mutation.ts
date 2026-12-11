@@ -5,7 +5,7 @@ import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-
 import {assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess} from "@/lib/server/commercial-access";
 import {evaluateCommercialAgentSla} from "@/lib/commercial-agent-action";
 import {appointmentDateIso} from "@/lib/appointment-clock";
-import {prepareAutomaticGoogleCalendarUpdate} from "./google-calendar-appointment";
+import {prepareAutomaticGoogleCalendarUpdate, prepareGoogleCalendarPublicationOnCreate} from "./google-calendar-appointment";
 import {recordCommercialAppointmentChange} from "@/lib/server/commercial-os/appointment-lifecycle";
 import {type AppointmentCustomerReview} from "@/lib/appointment-request";
 import {appointmentCustomerReview, readAppointmentCustomerEvidence} from "./appointment-customer-evidence";
@@ -124,9 +124,12 @@ export async function createCommercialAppointmentInTransaction(tx: FirebaseFires
   const startAt = appointmentDateIso(input.data.startAt), endAt = appointmentDateIso(input.data.endAt);
   if (!startAt || !endAt || Date.parse(endAt) <= Date.parse(startAt)) throw new AppointmentChangeError(400, "invalid_appointment_range", "Informe início e fim válidos para o compromisso.");
   const reserve = await prepareAppointmentReservation(tx, {tenantId: input.tenantId, appointmentId: ref.id, status: input.data.status, startAt, endAt, leadId: input.leadId, ownerUserId: ownerId});
+  const publication = await prepareGoogleCalendarPublicationOnCreate(tx,
+    {tenantId: input.tenantId, appointmentId: ref.id, userId: input.userId}, {...input.data, startAt, endAt});
   tx.create(ref, {tenantId: input.tenantId, ...input.data, startAt, endAt, leadId: input.leadId || null,
     leadName: lead?.data()?.nome || null, leadCompany: lead?.data()?.empresa || null,
     sourceLeadGeneration: lead?.createTime || null, ownerUserId: ownerId, ownerName,
+    ...(publication ? {googleCalendarEventId: publication.eventId} : {}),
     creationRequestHash: requestHash, source: provenance?.source || "manual", version: 1,
     ...(provenance?.source === "mcp" ? {sourceDraftId: provenance.draftId,
       sourceDraftGeneration: provenance.draftGeneration} : {}),
@@ -136,6 +139,7 @@ export async function createCommercialAppointmentInTransaction(tx: FirebaseFires
       commercialOfferSourceHash: provenance.sourceHash} : {}),
     createdBy: input.userId, createdByName: input.userName, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()});
   reserve();
+  publication?.enqueue();
   tx.create(receiptRef, {tenantId: input.tenantId, leadId: input.leadId || null, actorId: input.userId, action: "appointment_created",
     targetCollection: "appointments", targetId: ref.id, creationRequestHash: requestHash,
     sourceLeadGeneration: lead?.createTime || null, postCommitStatus: provenance ? "not_requested" : "pending",
@@ -204,7 +208,7 @@ export async function commitAppointmentChange(input: {
       ...(evidence ? {reviewedCustomerEvidence: evidence} : {}),
       updatedAt: FieldValue.serverTimestamp(), updatedBy: input.userId, updatedByName: input.userName});
     reserve();
-    queueGoogleCalendar();
+    const publicationQueued = queueGoogleCalendar() === "first_publish";
     if (current.status === "draft" && ["scheduled", "confirmed", "canceled"].includes(String(next.status))) for (const review of reviews.docs) {
       const data = review.data();
       if (data.type === "review_appointment" && data.leadId === leadId && data.status === "pending_approval") tx.update(review.ref, {
@@ -216,6 +220,6 @@ export async function commitAppointmentChange(input: {
       tenantId: input.tenantId, type: "appointment_updated", title: "Compromisso atualizado", detail: input.detail, appointmentId: ref.id,
       actorId: input.userId, actorName: input.userName, createdAt: FieldValue.serverTimestamp(),
     });
-    return {version: version + 1, status: next.status};
+    return {version: version + 1, status: next.status, publicationQueued};
   });
 }
