@@ -34,3 +34,31 @@ test("UI cannot revive an old quote after empty, null or numeric zero edits", ()
 test("an objective or an active topic cannot silently become a purchase interest", () => {
   assert.deepEqual(commercialEvidenceFacts({ aiFieldEvidence: { primaryGoal: { value: "Melhorar atendimento" }, activeTopic: { value: "Suporte" } } }), []);
 });
+
+test("a confirmed need, deadline and manual objection appear without promoting derived goals", () => {
+  const facts = commercialEvidenceFacts({
+    customFields: {
+      necessidade: "Organizar respostas do WhatsApp",
+      prazo: "Até terça-feira",
+      objetivo_principal: "Ampliar a empresa",
+      objecao_principal: "Aprovação do financeiro",
+    },
+    aiFieldEvidence: {
+      "custom.necessidade": {
+        value: "Organizar respostas do WhatsApp",
+        source: "customer_message", chatId: "chat-demo", messageId: "msg-demo",
+        excerpt: "Quero organizar as respostas do WhatsApp.",
+      },
+      "custom.objetivo_principal": { value: "Ampliar a empresa", source: "agent_extracted" },
+      "custom.objecao_principal": { value: "Aprovação do financeiro", source: "manual" },
+    },
+  });
+  assert.deepEqual(facts.map(fact => [fact.label, fact.value]), [
+    ["Necessidade", "Organizar respostas do WhatsApp"],
+    ["Prazo", "Até terça-feira"],
+    ["Objeção", "Aprovação do financeiro"],
+  ]);
+  assert.match(facts[0].conversationHref!, /messageId=msg-demo/);
+  assert.equal(facts[1].conversationHref, undefined);
+  assert.equal(facts[2].sourceLabel, "Registrado pela equipe");
+});

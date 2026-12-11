@@ -1,72 +1,190 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { crmQualificationFields } from "@/lib/crm-qualification-fields";
 
-export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange }: {
-  tenantId: string; leadId: string; canEdit: boolean; onSaved: () => void;
-  onEditingChange?: (editing: boolean) => void;
+type Review = { revision: string; fields: Record<string, string>; manualFields: string[] };
+const buttonClass = "inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold disabled:opacity-50";
+const secondaryButton = `${buttonClass} border border-[var(--cliente-border)] text-[var(--cliente-card-text)]`;
+
+export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange, children }: {
+  tenantId: string; leadId: string; canEdit: boolean; onSaved: () => Promise<void>;
+  onEditingChange: (editing: boolean) => void; children?: ReactNode;
 }) {
-  const [opened, setOpened] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [fields, setFields] = useState<Record<string, string>>({}), [revision, setRevision] = useState("");
-  const [manualFields, setManualFields] = useState<string[]>([]), [releaseFields, setReleaseFields] = useState<string[]>([]);
-  const baseline = useRef<Record<string, string>>({}), scope = JSON.stringify([tenantId, leadId]), current = useRef(scope);
-  current.current = scope;
+  const titleId = useId();
+  const [opened, setOpened] = useState(false);
+  const [busy, setBusy] = useState<"read" | "save" | null>(null);
+  const [snapshot, setSnapshot] = useState<Review | null>(null);
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [releaseFields, setReleaseFields] = useState<string[]>([]);
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [refreshNeeded, setRefreshNeeded] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
   const editingCallback = useRef(onEditingChange);
   editingCallback.current = onEditingChange;
-  useEffect(() => {
-    current.current = scope;
-    return () => { current.current = "unmounted"; editingCallback.current?.(false); };
-  }, [scope]);
-  if (!canEdit) return null;
+  useEffect(() => () => {
+    request.current?.abort();
+    editingCallback.current(false);
+  }, []);
+
   const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/leads/${encodeURIComponent(leadId)}/qualification`;
-  async function open() {
-    const expected = scope;
-    setOpened(true); setBusy(true); setError(""); setRevision(""); editingCallback.current?.(true);
+  const changed = snapshot ? Object.fromEntries(Object.entries(fields)
+    .filter(([key, value]) => value.trim() !== snapshot.fields[key])
+    .map(([key, value]) => [key, value.trim()])) : {};
+  const hasChanges = Object.keys(changed).length > 0 || releaseFields.length > 0;
+
+  async function readReview(isRefresh = false) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setOpened(true);
+    editingCallback.current(true);
+    setBusy("read");
+    setError("");
+    setNotice("");
     try {
-      const response = await authedFetch(endpoint, { signal: AbortSignal.timeout(15_000) }), result = await response.json();
-      if (current.current !== expected) return;
-      if (!response.ok) throw new Error(result.error || "Não foi possível abrir a revisão.");
-      setFields(result.fields); baseline.current = result.fields; setRevision(result.revision);
-      setManualFields(result.manualFields || []); setReleaseFields([]);
-    } catch (error) { if (current.current === expected) setError(error instanceof Error ? error.message : "Falha ao carregar."); }
-    finally { if (current.current === expected) setBusy(false); }
+      const response = await authedFetch(endpoint, {
+        cache: "no-store",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
+      const result = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!response.ok || !result?.revision || !result.fields || !Array.isArray(result.manualFields)) {
+        throw new Error(result?.error || "Não foi possível carregar a qualificação.");
+      }
+      const latest = result as Review;
+      setSnapshot(latest);
+      setFields({ ...latest.fields, ...(isRefresh ? changed : {}) });
+      setConflicts(isRefresh ? Object.keys(changed).filter(key =>
+        latest.fields[key] !== snapshot?.fields[key] && latest.fields[key] !== changed[key]) : []);
+      setReleaseFields([]);
+      setRefreshNeeded(false);
+      if (isRefresh) setNotice(releaseFields.length
+        ? "Dados atuais carregados. Confira também as opções de atualização pela IA."
+        : "Dados atuais carregados. Sua edição foi mantida.");
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Não foi possível carregar a qualificação.");
+    } finally {
+      if (!controller.signal.aborted) {
+        request.current = null;
+        setBusy(null);
+      }
+    }
   }
-  async function save() {
-    const expected = scope;
-    const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== baseline.current[key]));
-    if (!Object.keys(changed).length && !releaseFields.length) { setError("Altere um campo ou selecione uma liberação para salvar."); return; }
-    setBusy(true); setError("");
+
+  function closeReview() {
+    request.current?.abort();
+    request.current = null;
+    setOpened(false);
+    setBusy(null);
+    setSnapshot(null);
+    setFields({});
+    setReleaseFields([]);
+    setConflicts([]);
+    setRefreshNeeded(false);
+    setError("");
+    setNotice("");
+    editingCallback.current(false);
+    toggle.current?.focus({ preventScroll: true });
+  }
+
+  async function saveReview(event: FormEvent) {
+    event.preventDefault();
+    if (!canEdit || !snapshot || !hasChanges || request.current || refreshNeeded || conflicts.length) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy("save");
+    setError("");
+    setNotice("");
     try {
-      const response = await authedFetch(endpoint, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision, fields: changed, releaseFields }), signal: AbortSignal.timeout(15_000) });
-      const result = await response.json();
-      if (current.current !== expected) return;
-      if (!response.ok) throw new Error(result.error || "Não foi possível salvar a revisão.");
-      setOpened(false); editingCallback.current?.(false); onSaved();
-    } catch (error) { if (current.current === expected) setError(error instanceof Error ? error.message : "Falha ao salvar."); }
-    finally { if (current.current === expected) setBusy(false); }
+      const response = await authedFetch(endpoint, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: snapshot.revision, fields: changed, releaseFields }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
+      const result = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (response.status === 409 && result?.code === "qualification_changed") {
+        setRefreshNeeded(true);
+        setError("A ficha mudou enquanto você editava. Confira os dados atuais para salvar sua correção.");
+        return;
+      }
+      if (!response.ok || !result?.eventId) throw new Error(result?.error || "Não foi possível confirmar o salvamento. Sua edição foi mantida.");
+      await onSaved();
+      if (controller.signal.aborted) return;
+      closeReview();
+      setNotice("Qualificação atualizada.");
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Não foi possível salvar a qualificação.");
+    } finally {
+      if (!controller.signal.aborted) {
+        request.current = null;
+        setBusy(null);
+      }
+    }
   }
-  return <div className="mt-3 min-w-0">
-    {!opened ? <button type="button" onClick={() => { void open(); }} className="text-xs font-semibold text-[var(--cliente-primary)]">Revisar informações comerciais</button> :
-      <div className="space-y-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
-        <p className="text-xs text-[var(--cliente-card-text-soft)]">Correções da equipe ficam protegidas contra substituição pela IA. Deixe vazio para retirar uma informação incorreta.</p>
-        <p className="text-xs text-[var(--cliente-card-text-soft)]">Ao liberar um campo, o valor atual permanece até uma nova mensagem trazer informação comprovada.</p>
-        {revision ? crmQualificationFields.map(field => <div key={field.key} className="text-xs text-[var(--cliente-card-text)]">
-          <label>{field.label}<input value={fields[field.key] || ""} maxLength={320} disabled={busy} onChange={event => { setFields(current => ({ ...current, [field.key]: event.target.value })); setReleaseFields(current => current.filter(key => key !== field.key)); }}
-            className="mt-1 w-full min-w-0 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2" />
-          </label>
-          {manualFields.includes(field.key) ? <label className="mt-2 flex items-start gap-2">
-            <input type="checkbox" checked={releaseFields.includes(field.key)} disabled={busy || fields[field.key] !== baseline.current[field.key]}
-              onChange={event => setReleaseFields(current => event.target.checked ? [...current, field.key] : current.filter(key => key !== field.key))} />
-            Permitir atualização pela IA
-          </label> : null}
-        </div>) : null}
-        {error ? <p role="alert" className="text-xs text-red-600">{error}</p> : null}
-        <div className="flex flex-wrap gap-3 text-xs font-semibold">
-          <button type="button" disabled={busy || !revision} onClick={() => { void save(); }} className="text-[var(--cliente-primary)]">{busy ? "Aguarde…" : "Salvar correções"}</button>
-          <button type="button" disabled={busy} onClick={() => { setOpened(false); editingCallback.current?.(false); }}>Fechar revisão</button>
-        </div>
-      </div>}
-  </div>;
+
+  function changeField(key: string, value: string) {
+    setFields(current => ({ ...current, [key]: value }));
+    setReleaseFields(current => current.filter(field => field !== key));
+  }
+
+  function resolveConflict(key: string, keepEdit: boolean) {
+    if (!keepEdit && snapshot) changeField(key, snapshot.fields[key]);
+    setConflicts(current => current.filter(field => field !== key));
+  }
+
+  return <section aria-labelledby={titleId} className="min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2">
+    <div className="flex min-h-11 items-center justify-between gap-2">
+      <h3 id={titleId} className="text-[.95rem] font-semibold text-[var(--cliente-card-text)]">Qualificação</h3>
+      {canEdit ? <button ref={toggle} type="button" disabled={busy === "save"} aria-expanded={opened}
+        className={`${buttonClass} text-[var(--cliente-primary)]`}
+        onClick={() => opened ? closeReview() : void readReview()}>{opened ? "Cancelar" : "Editar"}</button> : null}
+    </div>
+    {notice ? <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-soft)]">{notice}</p> : null}
+    {opened ? <form onSubmit={saveReview} className="space-y-3 pb-2" aria-busy={Boolean(busy)}>
+      {busy === "read" ? <p role="status" className="text-sm text-[var(--cliente-card-text-soft)]">Carregando dados…</p> : null}
+      {error ? <p role="alert" className="text-sm text-[var(--cliente-card-text)]">{error}</p> : null}
+      {!busy && (refreshNeeded || !snapshot) ? <button type="button" onClick={() => void readReview(refreshNeeded)} className={secondaryButton}>
+        {refreshNeeded ? "Conferir dados atuais" : "Tentar carregar novamente"}
+      </button> : null}
+      {snapshot ? <>
+        <p className="text-sm text-[var(--cliente-card-text-soft)]">A IA preserva as correções da equipe. Para retirar uma informação incorreta, deixe o campo vazio.</p>
+        <fieldset disabled={Boolean(busy) || refreshNeeded} className="grid min-w-0 gap-3 sm:grid-cols-2">
+          {crmQualificationFields.map(field => <div key={field.key} className="min-w-0 text-sm text-[var(--cliente-card-text)]">
+            <label className="block">
+              {field.label}
+              <input value={fields[field.key] || ""} maxLength={320}
+                inputMode={field.key === "email_para_minuta" ? "email" : undefined}
+                onChange={event => changeField(field.key, event.target.value)}
+                className="mt-1 min-h-11 w-full min-w-0 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2" />
+            </label>
+            {conflicts.includes(field.key) ? <div className="mt-2 rounded-lg border border-[var(--cliente-border)] p-2" role="group" aria-label={`Revisar alteração em ${field.label}`}>
+              <p className="break-words text-xs">Valor atual na ficha: {snapshot.fields[field.key] || "Em branco"}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" className={secondaryButton} onClick={() => resolveConflict(field.key, false)}>Usar valor atual</button>
+                <button type="button" className={secondaryButton} onClick={() => resolveConflict(field.key, true)}>Manter minha edição</button>
+              </div>
+            </div> : null}
+            {snapshot.manualFields.includes(field.key) ? <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2 text-xs">
+              <input type="checkbox" checked={releaseFields.includes(field.key)} disabled={Object.hasOwn(changed, field.key)}
+                onChange={event => {
+                  const checked = event.currentTarget.checked;
+                  setReleaseFields(current => checked ? [...current, field.key] : current.filter(key => key !== field.key));
+                }} />
+              Permitir atualização pela IA
+            </label> : null}
+          </div>)}
+        </fieldset>
+        {snapshot.manualFields.length ? <p className="text-xs text-[var(--cliente-card-text-soft)]">Ao permitir atualização, o valor atual permanece até uma nova mensagem trazer informação confirmada.</p> : null}
+        <button type="submit" disabled={Boolean(busy) || !hasChanges || refreshNeeded || conflicts.length > 0}
+          className={`${buttonClass} bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)]`}>{busy === "save" ? "Salvando…" : "Salvar qualificação"}</button>
+      </> : null}
+    </form> : children || <p className="pb-2 text-sm text-[var(--cliente-card-text-soft)]">Nenhum dado de qualificação registrado.</p>}
+  </section>;
 }

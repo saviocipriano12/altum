@@ -2091,15 +2091,15 @@ function CrmWorkspaceContent() {
             {canManageProposals ? "Criar proposta" : "Ver propostas"}
           </CrmLinkButton>
         </div>
-        {selectedAiEvidence.length ? (
-          <section aria-labelledby="crm-qualification-title" className="min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 pt-3">
-            <h3 id="crm-qualification-title" className={styles.profileTitle}>Qualificação</h3>
-            <ul className="mt-1 divide-y divide-[var(--cliente-border)]">
+        {tenant?.tenantId && (canOperate || selectedAiEvidence.length > 0) ? (
+          <CommercialQualificationReview key={`${detailScope}:${canOperate}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
+            onSaved={() => loadDetail(selectedLead.id)} onEditingChange={setReviewingQualification}>
+            {selectedAiEvidence.length ? <ul className="divide-y divide-[var(--cliente-border)]">
               {selectedAiEvidence.map(item => (
-                <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant?.tenantId} />
+                <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant.tenantId} />
               ))}
-            </ul>
-          </section>
+            </ul> : null}
+          </CommercialQualificationReview>
         ) : null}
         {selectedJourney ? (
           <details className={styles.profileDisclosure}>
@@ -2556,8 +2556,6 @@ function CrmWorkspaceContent() {
           <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} tenantId={tenant?.tenantId} />
           <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
           {tenant?.tenantId && canOperate ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}
-          {tenant?.tenantId ? <CommercialQualificationReview key={`${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
-            onSaved={() => { void loadDetail(selectedLead.id); }} onEditingChange={setReviewingQualification} /> : null}
           {selectedLead.aiLeadSummary ? <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedLead.aiLeadSummary}</p> : null}
           </div>
         </details>
