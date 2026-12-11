@@ -67,7 +67,7 @@
     "@adport/core": "0.6.0",
     "@adport/provider-google": "0.6.0",
     "@adport/provider-meta": "0.6.0",
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "ai": "^7.0.120",
     "cmdk": "^1.1.1",
     "emoji-picker-react": "^4.22.3",
@@ -79,7 +79,7 @@
     "gray-matter": "^4.0.3",
     "gsap": "^3.15.0",
     "lucide-react": "^0.545.0",
-    "next": "^16.3.8",
+    "next": "16.4.5",
     "next-mdx-remote": "^6.0.0",
     "pdfjs-dist": "6.5.438",
     "react": "19.1.0",
@@ -89,11 +89,11 @@
     "rehype-sanitize": "^6.0.0",
     "resend": "^6.25.0",
     "server-only": "0.0.1",
-    "sharp": "0.35.4",
+    "sharp": "0.35.6",
     "stripe": "^22.2.3",
     "web-push": "^3.6.7",
-    "xlsx": "^0.18.5",
-    "zod": "4.6.1"
+    "xlsx": "file:third_party/sheetjs/xlsx-0.20.3.tgz",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
