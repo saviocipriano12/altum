@@ -296,7 +296,7 @@ export function selectInboxConversation(current: URL, selectedChatId: string | n
   if (selectedChatId !== null && !commercialRecordId(selectedChatId)) return null;
   if (current.pathname !== PATHS.inbox || current.searchParams.get("chatId") === selectedChatId) return null;
   const query = new URLSearchParams(current.search);
-  for (const key of ["postSaleTaskId", "confirmAppointmentId", "messageId", "messageGeneration", "messageRevision", "resumeQueue"]) query.delete(key);
+  for (const key of ["postSaleTaskId", "confirmAppointmentId", "messageId", "messageGeneration", "messageRevision", "messagePurpose", "resumeQueue"]) query.delete(key);
   if (selectedChatId) {
     query.set("chatId", selectedChatId);
     if (resumeQueue) query.set("resumeQueue", "1");

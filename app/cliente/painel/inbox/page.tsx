@@ -4,6 +4,8 @@ import { MessageImagePreview } from "./message-image-preview";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { currentCommercialField } from "@/lib/crm-current-facts";
 import { crmQualificationFields } from "@/lib/crm-qualification-fields";
+import { commercialActivityStatus } from "@/lib/crm-activity";
+import { scopeConversationSourceHref } from "@/lib/conversation-source-link";
 import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
 import { ReferencedConversationMessage } from "@/components/client/referenced-conversation-message";
 import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
@@ -295,6 +297,10 @@ type LeadTask = {
   status?: string;
   dueAt?: unknown;
   createdAt?: unknown;
+  ownerUserId?: string | null;
+  assignedTo?: string | null;
+  ownerId?: string | null;
+  ownerName?: string | null;
 };
 
 type LeadTaskInput = { title: string; dueAt?: string; type: string; priority: string };
@@ -810,10 +816,6 @@ function resolveInboxAttribution(lead?: LeadSummary | null) {
     medium: medium || "Nao registrado",
     clickId: clickId ? "Registrado" : "Nao registrado",
   };
-}
-
-function resolveAiEvidence(lead?: LeadSummary | null) {
-  return commercialEvidenceFacts(lead);
 }
 
 function formatAiAction(value?: string | null) {
@@ -2613,12 +2615,13 @@ export default function ClienteInboxPage() {
     requestAnimationFrame(() => (opener.current ?? conversationContextButton.current)?.focus({ preventScroll: true }));
   }
 
-  function openHandoffMessage(source: InboxHandoffSource, purpose?: "callback") {
+  function openCurrentSourceMessage(source: { messageId: string; generation: string | null; revision: string | null }, purpose?: "callback" | "qualification") {
     if (!selectedChatId || preparingConversation) return;
     const url = new URL(window.location.href);
     url.searchParams.set("chatId", selectedChatId);
     url.searchParams.set("messageId", source.messageId);
-    url.searchParams.set("messageGeneration", source.generation);
+    if (source.generation) url.searchParams.set("messageGeneration", source.generation);
+    else url.searchParams.delete("messageGeneration");
     if (source.revision) url.searchParams.set("messageRevision", source.revision);
     else url.searchParams.delete("messageRevision");
     if (purpose) url.searchParams.set("messagePurpose", purpose);
@@ -4867,7 +4870,7 @@ export default function ClienteInboxPage() {
   const commercialDossier = activeLead?.commercialDossier || null;
   const leadDocuments = activeLead?.documents || [];
   const activeAttribution = useMemo(() => resolveInboxAttribution(activeLead), [activeLead]);
-  const activeAiEvidence = useMemo(() => resolveAiEvidence(activeLead), [activeLead]);
+  const activeAiEvidence = useMemo(() => commercialEvidenceFacts(activeLead), [activeLead]);
   const activeSla = activeChat ? getSlaState(activeChat) : { breached: false, label: "sem prazo" };
   const activeResponseState = activeChat ? getConversationResponseState(activeChat) : { label: "Nova conversa", tone: "info" as const };
   const activeCallHref =
@@ -5111,11 +5114,6 @@ export default function ClienteInboxPage() {
                   ) : null}
                 </div>
 
-                {activeAiEvidence.length ? <ul aria-label="Qualificação" className="mt-4 divide-y divide-[var(--cliente-border)] rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3">
-                  {activeAiEvidence.map(item => (
-                    <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant?.tenantId} />
-                  ))}
-                </ul> : null}
                 <CommercialMediaInsight insight={activeLead?.aiLatestMediaInsight} tenantId={tenant?.tenantId} />
                 <CommercialReadNotice state={activeLead?.aiCommercialReadState} />
               </div>
@@ -5818,7 +5816,10 @@ export default function ClienteInboxPage() {
     </div>
   ) : null;
 
-  const registeredTasks = leadTasks.filter(task => task.status !== "done").slice(0, 3);
+  const registeredTasks = leadTasks
+    .filter(task => commercialActivityStatus((task.status || "pending").trim().toLowerCase()) === "pending")
+    .sort((first, second) => (toDate(first.dueAt)?.getTime() ?? Number.MAX_SAFE_INTEGER) -
+      (toDate(second.dueAt)?.getTime() ?? Number.MAX_SAFE_INTEGER));
   const isCommerceTenant = hasModule("commerce");
   const activeStageId = normalizePipelineStageId(activeLead?.pipelineStage || activeLead?.stage || leadStage || "captado");
   const aiBriefText = activeLead?.aiLeadSummary || commercialDossier?.sellerBrief || "";
@@ -5872,7 +5873,7 @@ export default function ClienteInboxPage() {
         <h3 className="text-xs font-semibold">Pedido do cliente</h3>
         {handoffRequest ? <p className="mt-1 whitespace-pre-wrap font-medium">{handoffRequest}</p>
           : <p className={`${styles.hint} mt-1`}>{commercialHandoffLoading ? "Buscando o pedido original…" : "Confira o pedido no histórico da conversa."}</p>}
-        {handoffSource ? <button type="button" className={`${styles.textButton} min-h-11`} onClick={() => openHandoffMessage(handoffSource)}>
+        {handoffSource ? <button type="button" className={`${styles.textButton} min-h-11`} onClick={() => openCurrentSourceMessage(handoffSource)}>
           Ver mensagem original <ArrowRight size={14} aria-hidden="true" />
         </button> : null}
       </div>
@@ -5942,6 +5943,31 @@ export default function ClienteInboxPage() {
               ))}
             </select>
           </label>
+          {activeAiEvidence.length > 0 ? (
+            <details key={JSON.stringify([arrivalScope, activeLead.id])} className="mt-3 border-t border-[var(--cliente-border)]">
+              <summary className="min-h-11 py-3">{hasModule("crm") ? "Qualificação no CRM" : "Qualificação"}</summary>
+              <ul aria-label="Dados de qualificação" className="divide-y divide-[var(--cliente-border)]">
+                {activeAiEvidence.map(fact => {
+                  const sourceHref = scopeConversationSourceHref(fact.conversationHref, tenant?.tenantId);
+                  return <CommercialEvidenceFact key={fact.key} fact={fact} sourceHref={sourceHref}
+                    onSourceNavigate={event => {
+                      if (!sourceHref) return;
+                      const params = new URLSearchParams(sourceHref.split("?", 2)[1]);
+                      const messageId = params.get("messageId");
+                      if (messageId && params.get("chatId") === selectedChatId) {
+                        event.preventDefault();
+                        openCurrentSourceMessage({
+                          messageId, generation: params.get("messageGeneration"), revision: params.get("messageRevision"),
+                        }, "qualification");
+                      } else {
+                        rememberQueue();
+                        setShowDetailsDrawer(false);
+                      }
+                    }} />;
+                })}
+              </ul>
+            </details>
+          ) : null}
           <div className={styles.contextActions}>
             {isCommerceTenant ? (
               <Link className={styles.secondaryButton} href="/cliente/painel/produtos-servicos">Catálogo <ArrowRight size={13} /></Link>
@@ -5970,21 +5996,34 @@ export default function ClienteInboxPage() {
     {activeLead && !loadingDetail && hasModule("crm") ? (
       <section className={styles.contextCard} aria-label="Próxima ação">
         <h2>Próxima ação</h2>
-        {registeredTasks.length ? registeredTasks.map(task => (
-          <div key={task.id} className={`${styles.task} flex flex-wrap items-start justify-between gap-2`}>
-            <div className="min-w-0">
-              <Link className="break-words font-semibold hover:underline" onNavigate={rememberQueue} href={commercialHref("agenda", {
-                tenantId: tenant?.tenantId, leadId: activeLead.id, taskId: task.id, view: "returns", returnTo: conversationOrigin,
-              })}>{task.title || "Retorno com o cliente"}</Link>
-              <p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem prazo definido"}</p>
+        {registeredTasks.length ? registeredTasks.slice(0, 3).map(task => {
+          const ownerId = commercialRecordId(task.ownerUserId || task.assignedTo || task.ownerId);
+          const ownerName = (ownerId && teamMembers.find(member => member.userId === ownerId)?.name) ||
+            task.ownerName?.trim() || (ownerId && ownerId === activeLead.ownerId ? activeLead.owner?.trim() : "");
+          const responsibility = ownerName ? `Responsável pelo retorno · ${ownerName}`
+            : ownerId ? "Responsável pelo retorno sem nome cadastrado"
+              : activeLead.owner?.trim() ? `Responsável pela oportunidade · ${activeLead.owner.trim()}` : "Retorno sem responsável";
+          return (
+            <div key={task.id} className={`${styles.task} flex flex-wrap items-start justify-between gap-2`}>
+              <div className="min-w-0">
+                <Link className="break-words font-semibold hover:underline" onNavigate={rememberQueue} href={commercialHref("agenda", {
+                  tenantId: tenant?.tenantId, leadId: activeLead.id, taskId: task.id, view: "returns", returnTo: conversationOrigin,
+                })}>{task.title || "Retorno com o cliente"}</Link>
+                <p className={styles.hint}>{task.dueAt ? formatDateTime(task.dueAt) : "Sem prazo definido"}</p>
+                <p className={styles.hint}>{responsibility}</p>
+              </div>
+              <button type="button" className={`${styles.secondaryButton} max-sm:min-h-11`} disabled={!canOperate || updatingTaskId === task.id}
+                onClick={() => void handleToggleLeadTask(task)}>
+                {updatingTaskId === task.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                Concluir
+              </button>
             </div>
-            <button type="button" className={`${styles.secondaryButton} max-sm:min-h-11`} disabled={!canOperate || updatingTaskId === task.id}
-              onClick={() => void handleToggleLeadTask(task)}>
-              {updatingTaskId === task.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-              Concluir
-            </button>
-          </div>
-        )) : <p className="mt-2 text-[var(--cliente-card-text-soft)]">Nenhuma próxima ação registrada.</p>}
+          );
+        }) : <p className="mt-2 text-[var(--cliente-card-text-soft)]">Nenhuma próxima ação registrada.</p>}
+        {registeredTasks.length > 3 ? <Link className={`${styles.textButton} min-h-11`} onNavigate={rememberQueue}
+          href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin })}>
+          Ver retornos na Agenda <ArrowRight size={14} aria-hidden="true" />
+        </Link> : null}
         {canSchedule && canOperate ? (
           <div className={styles.contextActions} role="group" aria-label="Agendar retorno rápido" aria-busy={savingLeadTask}>
             <button type="button" className={`${styles.secondaryButton} max-sm:min-h-11`} disabled={savingLeadTask} onClick={() => void handleQuickFollowUp("today")}>Em 3 horas</button>
@@ -6785,7 +6824,7 @@ export default function ClienteInboxPage() {
                 {canOperate && canSchedule && hasModule("ai") && tenant?.tenantId && activeChat?.id === selectedChatId && activeChat.leadId ? (
                   <CustomerCallbackReview key={JSON.stringify([arrivalScope, activeChat.leadId])} tenantId={tenant.tenantId} chatId={activeChat.id}
                     inboundAt={toDate(activeChat.lastClientMessageAt)?.getTime()} outboundAt={toDate(activeChat.lastAgentMessageAt)?.getTime()}
-                    showSource={(source) => openHandoffMessage(source, "callback")} onReviewed={() => { void refreshSelected(true); }} />
+                    showSource={(source) => openCurrentSourceMessage(source, "callback")} onReviewed={() => { void refreshSelected(true); }} />
                 ) : null}
                 {canManageScheduledFollowUp && tenant?.tenantId && activeChat ? (
                   <ScheduledFollowUp key={JSON.stringify([arrivalScope, activeChat.leadId])} tenantId={tenant.tenantId} chatId={activeChat.id}
@@ -6912,6 +6951,7 @@ export default function ClienteInboxPage() {
             }} key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
               title={searchParams.get("messagePurpose") === "callback" ? "Pedido de retorno"
+                : searchParams.get("messagePurpose") === "qualification" ? "Origem da qualificação"
                 : handoffSource?.messageId === searchParams.get("messageId") ? "Mensagem da passagem" : undefined}
               renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} transcriptInitiallyOpen /></>} /> : null}
           <div

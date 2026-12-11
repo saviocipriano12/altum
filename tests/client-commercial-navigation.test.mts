@@ -45,7 +45,7 @@ const leadId = "lead-1";
 const query = (href: string) => new URL(href, "https://cyprian.invalid").searchParams;
 
 test("opening another conversation preserves the company and queue without carrying over a previous message", () => {
-  const current = new URL("/cliente/painel/inbox?tenantId=workspace-1&chatId=a&messageId=m&messageGeneration=1&messageRevision=2&postSaleTaskId=t&confirmAppointmentId=meeting-1&resumeQueue=1&queue=assigned#thread", "https://cyprian.invalid");
+  const current = new URL("/cliente/painel/inbox?tenantId=workspace-1&chatId=a&messageId=m&messageGeneration=1&messageRevision=2&messagePurpose=qualification&postSaleTaskId=t&confirmAppointmentId=meeting-1&resumeQueue=1&queue=assigned#thread", "https://cyprian.invalid");
   assert.equal(selectInboxConversation(current, "b"), "/cliente/painel/inbox?tenantId=workspace-1&chatId=b&queue=assigned#thread");
   assert.equal(selectInboxConversation(current, "b", true), "/cliente/painel/inbox?tenantId=workspace-1&chatId=b&queue=assigned&resumeQueue=1#thread");
   assert.equal(selectInboxConversation(current, null), "/cliente/painel/inbox?tenantId=workspace-1&queue=assigned#thread");

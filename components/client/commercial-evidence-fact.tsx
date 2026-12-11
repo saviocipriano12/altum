@@ -1,10 +1,11 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { conversationSourceHref, scopeConversationSourceHref } from "@/lib/conversation-source-link";
 import type { CommercialEvidenceFact as Fact } from "@/lib/crm-field-evidence";
 
-export function CommercialEvidenceFact({ fact, tenantId, sourceHref, actionSlot }: {
+export function CommercialEvidenceFact({ fact, tenantId, sourceHref, actionSlot, onSourceNavigate }: {
   fact: Fact; tenantId?: string; sourceHref?: string | null; actionSlot?: ReactNode;
+  onSourceNavigate?: ComponentProps<typeof Link>["onNavigate"];
 }) {
   const href = sourceHref === undefined ? scopeConversationSourceHref(fact.conversationHref, tenantId) : sourceHref;
   const hasMessage = href && new URLSearchParams(href.split("?", 2)[1]).has("messageId");
@@ -16,7 +17,7 @@ export function CommercialEvidenceFact({ fact, tenantId, sourceHref, actionSlot 
       <p className="mt-0.5 break-words text-sm font-semibold text-[var(--cliente-card-text)]">{fact.value}</p>
     </div>
     {href || actionSlot ? <div className="flex min-w-0 flex-wrap items-center justify-end">
-      {href ? <Link href={href} prefetch={false}
+      {href ? <Link href={href} prefetch={false} onNavigate={onSourceNavigate}
         aria-label={`${action} · ${fact.label}`}
         className="inline-flex min-h-11 items-center rounded-lg px-2 text-right text-xs font-semibold text-[var(--cliente-primary)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
         {action}
