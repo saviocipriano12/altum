@@ -9,6 +9,15 @@ export type CustomerAppointmentPreference = {
   checkedAt: string;
   conflict: boolean;
 };
+export type CustomerAppointmentDay = { date: string; timeZone: string };
+
+export function formatCustomerAppointmentDay(day: CustomerAppointmentDay | undefined) {
+  if (!day || typeof day.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day.date)) return null;
+  // This date describes a day on the company's calendar, with no time attached.
+  const date = new Date(day.date + "T12:00:00Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day.date) return null;
+  return new Intl.DateTimeFormat("pt-BR", {weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC"}).format(date);
+}
 
 const dayMs = 86_400_000;
 const weekdays = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
@@ -51,7 +60,7 @@ function civilDate(mark: string, today: Date) {
 }
 
 /** A date-only answer is anchored to the message in which the customer gave the day. */
-export function readAppointmentDayOnly(message: string, receivedAt: number, configuredTimeZone: unknown) {
+export function readAppointmentDayOnly(message: string, receivedAt: number, configuredTimeZone: unknown): CustomerAppointmentDay | null {
   if (!message || message.length > 160 || !Number.isFinite(receivedAt)) return null;
   const day = dayOnlyPattern.exec(normalizePreference(message))?.[1];
   const timeZone = appointmentTimeZone(configuredTimeZone);

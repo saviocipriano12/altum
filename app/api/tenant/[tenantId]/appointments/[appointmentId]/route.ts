@@ -12,7 +12,10 @@ import { trackAppointmentOutcome } from "@/lib/server/ai/learning-outcomes";
 import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
 import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
-import { assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
+import { appointmentCustomerReview, appointmentSchedulingEvidence, readAppointmentCustomerEvidence } from "@/lib/server/crm/appointment-customer-evidence";
 
 type Body = {
   expectedVersion?: number;
@@ -38,6 +41,51 @@ function clean(value: unknown, max = 240) {
 
 function addMinutes(iso: string, minutes: number) {
   return new Date(new Date(iso).getTime() + minutes * 60 * 1000).toISOString();
+}
+
+export async function GET(req: Request, context: { params: Promise<{ tenantId: string; appointmentId: string }> }) {
+  const headers = { "Cache-Control": "private, no-store" };
+  try {
+    const user = await requireRequestUser(req);
+    const { tenantId, appointmentId } = await context.params;
+    if (!commercialRecordId(tenantId) || !commercialRecordId(appointmentId)) {
+      return NextResponse.json({error: "Pedido inválido."}, {status: 400, headers});
+    }
+    const result = await adminDb.runTransaction(async tx => {
+      const membership = await assertTransactionalTenantAuthority(tx, {tenantId, userId: user.uid, capability: "edit_leads", module: "crm"});
+      assertTenantCapability(membership, "respond_inbox");
+      await assertTenantModule(tenantId, "inbox");
+      const appointment = await tx.get(adminDb.collection("appointments").doc(appointmentId));
+      const data = appointment.data();
+      const leadId = commercialRecordId(data?.leadId);
+      const chatId = commercialRecordId(data?.sourceChatId);
+      if (!data || data.tenantId !== tenantId || data.status !== "draft" || data.requestedByCustomer !== true || !leadId || !chatId) return null;
+      assertAssignedCommercialRecordAccess(membership, user.uid, data);
+      const [lead, evidence] = await Promise.all([
+        tx.get(adminDb.collection("leads").doc(leadId)),
+        readAppointmentCustomerEvidence(tx, appointment, {tenantId, leadId}),
+        assertChatCommercialAccess({tenantId, chatId, membership, userId: user.uid, transaction: tx}),
+      ]);
+      if (!lead.exists || lead.get("tenantId") !== tenantId || lead.get("deletedAt") ||
+          !data.sourceLeadGeneration?.isEqual?.(lead.createTime)) return null;
+      assertAssignedCommercialRecordAccess(membership, user.uid, lead.data()!);
+      return {
+        appointmentId, expectedRevision: `${appointment.updateTime!.seconds}:${appointment.updateTime!.nanoseconds}`,
+        customerReview: evidence && appointmentCustomerReview(appointment, {tenantId, userId: user.uid}, evidence),
+        scheduling: evidence ? appointmentSchedulingEvidence(appointment, tenantId, evidence) : {state: "outdated"},
+      };
+    }, {readOnly: true});
+    return result ? NextResponse.json(result, {headers})
+      : NextResponse.json({error: "Pedido indisponível nesta empresa."}, {status: 404, headers});
+  } catch (error) {
+    if (error instanceof RouteAuthError || error instanceof TenantAccessError) {
+      return NextResponse.json({error: "Não foi possível abrir as mensagens deste pedido."}, {
+        status: error instanceof RouteAuthError ? error.status : 403, headers,
+      });
+    }
+    console.error("Falha ao consultar pedido de reunião", error instanceof Error ? error.name : "erro inesperado");
+    return NextResponse.json({error: "Não foi possível conferir o pedido agora."}, {status: 500, headers});
+  }
 }
 
 export async function PATCH(

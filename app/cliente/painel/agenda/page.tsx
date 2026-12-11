@@ -34,11 +34,12 @@ import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
 import type { EditableAppointment } from "@/lib/appointment-update";
 import type { AppointmentCustomerReview } from "@/lib/appointment-request";
+import { formatCustomerAppointmentDay } from "@/lib/appointment-preference";
 import { hasTeamWideCommercialAccess, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
-import { appointmentDateTimeInput, parseAppointmentDateTime } from "@/lib/appointment-clock";
+import { appointmentDateTimeInput, appointmentTimeZone, parseAppointmentDateTime } from "@/lib/appointment-clock";
 import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
 import { scheduledFollowUpAgendaHref } from "@/lib/scheduled-follow-up-agenda";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -1550,6 +1551,10 @@ function AgendaBucketSection({
             const apt = entry.raw;
             const customerRequest = apt.status === "draft" && apt.requestedByCustomer;
             const customerUpdate = apt.customerRequestUpdate;
+            const requestedDay = customerRequest ? formatCustomerAppointmentDay(apt.customerAppointmentDay) : null;
+            const requestedTime = customerRequest && apt.customerAppointmentPreference
+              ? formatLocalCalendarTime(apt.customerAppointmentPreference.startAt, "", appointmentTimeZone(apt.customerAppointmentPreference.timeZone) ?? undefined)
+              : "";
             const customerWithdrawal = apt.status === "canceled" && customerUpdate?.kind === "cancel";
             const badge = customerRequest ? { label: customerUpdate ? "Pedido atualizado" : "Pedido do cliente", tone: "ai" as const }
               : customerWithdrawal ? { label: "Retirado pelo cliente", tone: "neutral" as const }
@@ -1588,7 +1593,9 @@ function AgendaBucketSection({
                       ) : null}
                     </div>
                     <p className="mt-0.5 break-words text-xs text-[var(--cliente-text-soft)] tabular-nums">
-                      {formatCrmDate(apt.startAt, customerWithdrawal ? "Sem horário reservado" : "Horário a definir")}
+                      {requestedTime ? "Horário pedido · " + requestedTime
+                        : requestedDay ? "Dia pedido · " + requestedDay + " · horário a combinar"
+                          : formatCrmDate(apt.startAt, customerWithdrawal ? "Sem horário reservado" : "Horário a definir")}
                       {entry.end !== undefined && entry.start !== null && entry.end > entry.start ? ` – ${formatCrmDate(apt.endAt)}` : ""}
                       {" · "}
                       {apt.leadName || "Sem cliente"}

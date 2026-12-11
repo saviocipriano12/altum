@@ -28,11 +28,17 @@ export function isAppointmentBookingPrompt(text: unknown) {
 }
 export type PendingAppointmentChange = "cancel" | "preference" | "ask_preference";
 
+export type AppointmentSchedulingEvidence =
+  | { state: "none" | "outdated" }
+  | { state: "day"; dayHref: string }
+  | { state: "time"; timeHref: string; dayHref?: string };
+
 export type AppointmentCustomerReview = {
   revision: string;
   conversationHref: string;
   messages: { id: string; text: string }[];
   messageCount: number;
+  scheduling?: AppointmentSchedulingEvidence;
 };
 
 function normalize(value: string) {

@@ -4,7 +4,7 @@ Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLI
 const {adminDb, adminAuth} = await import("../app/lib/server/firebase-admin.ts");
 const {commitAppointmentChange: change, createManualAppointment: create, AppointmentChangeError} = await import("../lib/server/crm/appointment-mutation.ts");
 const {POST: createRoute} = await import("../app/api/tenant/[tenantId]/appointments/route.ts");
-const {PATCH: patch} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/route.ts");
+const {GET: openReview, PATCH: patch} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/route.ts");
 const {PATCH: reviewRoute} = await import("../app/api/tenant/[tenantId]/commercial-agent/actions/[actionId]/route.ts");
 const {GET: prepareNoticeRoute} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/confirmation-draft/route.ts");
 const {POST: sendTextRoute} = await import("../app/api/tenant/[tenantId]/chats/[chatId]/send/route.ts");
@@ -76,6 +76,65 @@ async function customerRequestFixture() {
   };
   return {...f, chat, source, add, context: {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})}};
 }
+
+test("the seller can review an exact day or a split date and time before saving the appointment", async () => {
+  const f = await customerRequestFixture();
+  const timeZone = "America/Sao_Paulo";
+  const writtenDay = await f.add("day", 5, "Pode ser dia 14/12.");
+  const revisionOf = (message: FirebaseFirestore.DocumentSnapshot) =>
+    `${message.updateTime!.seconds}:${message.updateTime!.nanoseconds}`;
+  const dateSource = await writtenDay.get();
+  await f.appointment.update({
+    customerAppointmentDay: {date: "2026-12-14", timeZone},
+    customerRequestUpdate: {kind: "preference", text: dateSource.get("text"), messageId: dateSource.id,
+      messageRevision: revisionOf(dateSource), occurredAt: dateSource.get("createdAt")},
+  });
+  const get = () => openReview(new Request("http://localhost/appointment", {
+    headers: {authorization: `Bearer ${token}`},
+  }), f.context);
+  const getDetails = async () => {
+    const response = await get();
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+    return response.json();
+  };
+  const sourceId = (href: string) => new URL(href, "http://localhost").searchParams.get("messageId");
+  const dayOnly = await getDetails();
+  assert.equal(dayOnly.appointmentId, f.appointment.id);
+  assert.equal(dayOnly.expectedRevision, revisionOf(await f.appointment.get()));
+  assert.equal(dayOnly.scheduling.state, "day");
+  assert.equal(sourceId(dayOnly.scheduling.dayHref), writtenDay.id);
+  assert.equal(dayOnly.customerReview.messages.at(-1).text, "Pode ser dia 14/12.");
+
+  const hour = await f.add("hour", 7, "Pode confirmar às 15h?");
+  const timeSource = await hour.get();
+  const chosen = {startAt: "2026-12-14T18:00:00.000Z", endAt: "2026-12-14T19:00:00.000Z"};
+  await f.appointment.update({
+    customerAppointmentPreference: {...chosen, timeZone, sourceMessageId: hour.id, checkedAt: new Date().toISOString(), conflict: false},
+    customerRequestUpdate: {kind: "preference", text: timeSource.get("text"), messageId: timeSource.id,
+      messageRevision: revisionOf(timeSource), occurredAt: timeSource.get("createdAt"),
+      daySourceMessageId: writtenDay.id, daySourceRevision: revisionOf(dateSource)},
+  });
+  const split = await getDetails();
+  assert.equal(split.scheduling.state, "time");
+  assert.equal(sourceId(split.scheduling.dayHref), writtenDay.id);
+  assert.equal(sourceId(split.scheduling.timeHref), hour.id);
+  assert.deepEqual(split.customerReview.scheduling, split.scheduling);
+  assert.equal((await f.appointment.get()).get("startAt"), null);
+
+  await writtenDay.update({text: "O dia 14 não dá mais."});
+  const outdated = await getDetails();
+  assert.deepEqual(outdated.scheduling, {state: "outdated"});
+  assert.match(outdated.customerReview.messages[0].text, /não dá mais/);
+  const response = await patch(request({...chosen, status: "scheduled",
+    reviewedCustomerRevision: split.customerReview.revision}), f.context);
+  assert.equal(response.status, 409);
+  assert.deepEqual((await response.json()).customerReview.scheduling, {state: "outdated"});
+  assert.equal((await f.appointment.get()).get("status"), "draft");
+
+  const unauthorized = await openReview(new Request("http://localhost/appointment"), f.context);
+  assert.equal(unauthorized.status, 401);
+});
 
 test("a delayed preference change requires explicit review and a newer response invalidates that review", async () => {
   const f = await customerRequestFixture();
