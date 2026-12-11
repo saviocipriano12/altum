@@ -13,6 +13,7 @@ import {
   canAccessAssignedCommercialRecord,
 } from "@/lib/server/commercial-access";
 import { recordCommercialAgentAction } from "@/lib/server/commercial-agent-actions";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import {
   evaluateCommercialAgentSla,
   normalizeCommercialAgentActionType,
@@ -89,24 +90,38 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     await assertTenantModule(tenantId, "crm");
     assertTenantRole(membership, "client_viewer");
 
-    const url = new URL(req.url);
-    const status = clean(url.searchParams.get("status"), 40);
-    const snap = await adminDb.collection("commercial_agent_actions").where("tenantId", "==", tenantId).limit(200).get();
-    const rawItems: Array<{ id: string } & Record<string, unknown>> = snap.docs.map((doc) => ({
-      id: doc.id,
-      ...(doc.data() as Record<string, unknown>),
-    }));
-    const leadIds = Array.from(new Set(rawItems.map((item) => clean(item.leadId, 180)).filter(Boolean)));
-    const leadEntries = await Promise.all(leadIds.map(async (leadId) => {
-      const leadSnap = await adminDb.collection("leads").doc(leadId).get();
-      return [leadId, leadSnap.exists ? leadSnap.data() as Record<string, unknown> : null] as const;
-    }));
-    const leads = new Map(leadEntries);
-    const accessibleItems = rawItems
-      .filter((item) => {
-        const lead = leads.get(clean(item.leadId, 180));
+    const params = new URL(req.url).searchParams;
+    const status = clean(params.get("status"), 40);
+    const actions = adminDb.collection("commercial_agent_actions").where("tenantId", "==", tenantId);
+    let accessibleItems: Array<{ id: string } & Record<string, unknown>>;
+    if (params.has("budgetId")) {
+      const budgetId = commercialRecordId(params.get("budgetId"));
+      if (!budgetId || params.getAll("budgetId").length !== 1) {
+        return NextResponse.json({ error: "Informe uma proposta válida." }, { status: 400 });
+      }
+      const budget = (await adminDb.collection("orcamentos").doc(budgetId).get()).data();
+      const leadId = commercialRecordId(budget?.leadId);
+      if (!leadId || budget?.tenantId !== tenantId) {
+        return NextResponse.json({ error: "Proposta indisponível." }, { status: 404 });
+      }
+      await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
+      const snap = await actions.where("type", "==", "review_charge")
+        .where("leadId", "==", leadId).where("payload.budgetId", "==", budgetId).get();
+      accessibleItems = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+    } else {
+      const snap = await actions.limit(200).get();
+      const rawItems: Array<{ id: string } & Record<string, unknown>> = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+      const leadIds = Array.from(new Set(rawItems.map(item => commercialRecordId(item.leadId)).filter(id => id !== null)));
+      const leadEntries = await Promise.all(leadIds.map(async (leadId) => {
+        const lead = (await adminDb.collection("leads").doc(leadId).get()).data();
+        return [leadId, lead?.tenantId === tenantId ? lead : undefined] as const;
+      }));
+      const leads = new Map(leadEntries);
+      accessibleItems = rawItems.filter((item) => {
+        const lead = typeof item.leadId === "string" ? leads.get(item.leadId) : undefined;
         return Boolean(lead && canAccessAssignedCommercialRecord(membership, user.uid, lead));
       });
+    }
     const items = accessibleItems
       .filter((item) => !status || clean(item.status, 40) === status)
       .sort((a, b) => timestampMillis(b.updatedAt) - timestampMillis(a.updatedAt))
@@ -121,7 +136,9 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
         };
       });
 
-    return NextResponse.json({ ok: true, tenantId, items, summary: summarizeActions(accessibleItems) });
+    return NextResponse.json({ ok: true, tenantId, items, summary: summarizeActions(accessibleItems) }, {
+      headers: { "Cache-Control": "no-store" },
+    });
   } catch (error) {
     if (error instanceof RouteAuthError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     if (error instanceof TenantAccessError) return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
@@ -138,17 +155,18 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     await assertTenantModule(tenantId, "crm");
     assertTenantCapability(membership, "manage_commercial");
     const body = await req.json() as Record<string, unknown>;
-    const leadId = clean(body.leadId, 180);
-    const budgetId = clean(body.budgetId, 180);
+    const leadId = commercialRecordId(body.leadId);
+    const budgetId = commercialRecordId(body.budgetId);
     const amount = Number(body.amount);
-    if (!leadId || !Number.isFinite(amount) || amount <= 0) {
+    if (!leadId || !Number.isFinite(amount) || amount <= 0 || (body.budgetId != null && body.budgetId !== "" && !budgetId)) {
       return NextResponse.json({ error: "Informe cliente e valor validos." }, { status: 400 });
     }
     await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
     if (budgetId) {
       const budgetSnap = await adminDb.collection("orcamentos").doc(budgetId).get();
-      if (!budgetSnap.exists || clean(budgetSnap.data()?.tenantId, 180) !== tenantId) {
-        return NextResponse.json({ error: "Proposta nao encontrada neste tenant." }, { status: 404 });
+      const budget = budgetSnap.data();
+      if (budget?.tenantId !== tenantId || budget.leadId !== leadId) {
+        return NextResponse.json({ error: "Proposta indisponível para este cliente." }, { status: 404 });
       }
     }
     const action = await recordCommercialAgentAction({

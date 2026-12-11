@@ -18,6 +18,7 @@ const { GET: getFollowUps } = await import("../app/api/tenant/[tenantId]/follow-
 const { GET: getLead } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/route.ts");
 const { GET: getBudget } = await import("../app/api/tenant/[tenantId]/budgets/[budgetId]/route.ts");
 const { GET: getFinance } = await import("../app/api/tenant/[tenantId]/finance/route.ts");
+const { GET: getReviews, POST: prepareReview } = await import("../app/api/tenant/[tenantId]/commercial-agent/actions/route.ts");
 const tenantId = `qa_commercial_link_${Date.now()}`;
 const userId = `${tenantId}_agent`;
 const peerId = `${tenantId}_peer`;
@@ -30,6 +31,8 @@ const appointmentId = (leadId: string) => `${leadId}_appointment`;
 const taskId = (leadId: string) => `${leadId}_task`;
 const budgetId = (leadId: string) => `${leadId}_proposal`;
 const financeId = (leadId: string) => `${leadId}_receivable`;
+const exactReview = tenantId + "_review_exact";
+const oldReview = tenantId + "_review_older";
 const itemIds = (body: { items: Array<{ id: string }> }) => body.items.map(({ id }) => id);
 let token = "";
 
@@ -59,6 +62,18 @@ before(async () => {
   write("financeiro", tenantId + "_incorrect_link", { tenantId, leadId: secondLead, orcamentoId: budgetId(ownLead), valor: 50 });
   write("financeiro", tenantId + "_malformed", { tenantId, ownerId: userId, leadId: false, valor: 50 });
   write("financeiro", `asaas_subscription_${tenantId}`, { tenantId, ownerId: userId, contractAutoBilling: true, valor: 50 });
+  const review = { tenantId, type: "review_charge", leadId: ownLead, status: "approved",
+    payload: { budgetId: budgetId(ownLead) }, amount: 1400, updatedAt: new Date("2026-12-10T11:00:00Z") };
+  for (let index = 0; index < 205; index++) {
+    write("commercial_agent_actions", tenantId + "_000_" + index, {
+      ...review, leadId: secondLead, payload: { budgetId: budgetId(secondLead) },
+    });
+  }
+  write("commercial_agent_actions", exactReview, review);
+  write("commercial_agent_actions", oldReview, { ...review, status: "rejected", updatedAt: new Date("2026-12-09T11:00:00Z") });
+  write("commercial_agent_actions", tenantId + "_review_wrong_lead", { ...review, leadId: secondLead });
+  write("commercial_agent_actions", tenantId + "_review_wrong_type", { ...review, type: "review_proposal" });
+  write("commercial_agent_actions", tenantId + "_review_wrong_tenant", { ...review, tenantId: tenantId + "_different" });
   await batch.commit();
   const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local-only", {
     method: "POST",
@@ -70,7 +85,9 @@ before(async () => {
 });
 
 after(async () => {
-  await Promise.all(refs.map((ref) => ref.delete()));
+  const batch = adminDb.batch();
+  for (const ref of refs) batch.delete(ref);
+  await batch.commit();
   await adminAuth.deleteUser(userId);
   await adminDb.terminate();
 });
@@ -139,4 +156,32 @@ test("proposal and finance links load only the selected records in the current s
   assert.equal((await getFinance(request({ recordId: financeId(peerLead) }), context)).status, 403);
   assert.equal((await getFinance(request({ budgetId: budgetId(peerLead) }), context)).status, 403);
   assert.equal((await getFinance(request({ budgetId: budgetId(ownLead), recordId: financeId(ownLead) }), context)).status, 400);
+});
+
+test("proposal charge reviews reach records beyond the general queue and verify the exact tenant and lead", async () => {
+  const general = await getReviews(request(), context);
+  assert.equal(general.status, 200);
+  const generalIds = itemIds(await general.json());
+  assert.equal(generalIds.length, 200);
+  assert.ok(!generalIds.includes(exactReview));
+  const exact = await getReviews(request({ budgetId: budgetId(ownLead) }), context);
+  assert.equal(exact.status, 200);
+  assert.equal(exact.headers.get("cache-control"), "no-store");
+  assert.deepEqual(itemIds(await exact.json()), [exactReview, oldReview]);
+  const approved = await getReviews(request({ budgetId: budgetId(ownLead), status: "approved" }), context);
+  assert.deepEqual(itemIds(await approved.json()), [exactReview]);
+  assert.equal((await getReviews(request({ budgetId: budgetId(peerLead) }), context)).status, 403);
+  assert.equal((await getReviews(request({ budgetId: budgetId(foreignLead) }), context)).status, 404);
+  assert.equal((await getReviews(request({ budgetId: "invalid/id" }), context)).status, 400);
+
+  const duplicated = request({ budgetId: budgetId(ownLead) });
+  assert.equal((await getReviews(new Request(duplicated.url + "&budgetId=other", duplicated), context)).status, 400);
+  assert.equal((await getReviews(new Request(duplicated.url), context)).status, 401);
+
+  const mismatch = new Request("http://127.0.0.1/qa", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ leadId: secondLead, budgetId: budgetId(ownLead), amount: 1400 }),
+  });
+  assert.equal((await prepareReview(mismatch, context)).status, 404);
 });

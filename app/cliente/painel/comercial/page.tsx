@@ -283,12 +283,16 @@ function CommercialWorkspace() {
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [finance, setFinance] = useState<FinanceItem[]>([]);
-  const [chargeActions, setChargeActions] = useState<CommercialChargeAction[]>([]);
   const activeTab = shouldOpenProposal ? "proposals" : commercialSalesTabFrom(searchParams);
   const selectionKey = recordFromQuery && !shouldOpenProposal ? JSON.stringify([activeTab, recordFromQuery]) : null;
   const [proposalLookup, setProposalLookup] = useState<SaleLookup<BudgetItem> | null>(null);
   const [financeLookup, setFinanceLookup] = useState<SaleLookup<FinanceItem> | null>(null);
+  const [chargeReviewLookup, setChargeReviewLookup] = useState<SaleLookup<CommercialChargeAction> | null>(null);
   const [selectionRefresh, setSelectionRefresh] = useState(0);
+  const chargeBudgetId = activeTab === "proposals" && selectionKey ? recordFromQuery : null;
+  const chargeReviewKey = tenantId && (chargeBudgetId || activeTab === "finance")
+    ? JSON.stringify([tenantId, chargeBudgetId, selectionRefresh]) : null;
+  const currentChargeReviews = chargeReviewLookup?.key === chargeReviewKey ? chargeReviewLookup : null;
   const currentProposal = proposalLookup?.key === selectionKey ? proposalLookup : null;
   const currentFinance = financeLookup?.key === selectionKey ? financeLookup : null;
   const currentRecordLookup = activeTab === "proposals" ? currentProposal : currentFinance;
@@ -397,11 +401,6 @@ function CommercialWorkspace() {
             setFinance(loadedFinance);
           }),
       },
-      {
-        label: "revisões de cobrança",
-        load: () => loadCommercialItems<CommercialChargeAction>(`${base}/commercial-agent/actions`, "Falha ao carregar revisões de cobrança.")
-          .then(items => { if (isCurrent()) setChargeActions(items.filter(item => item.type === "review_charge")); }),
-      },
     ];
     const results = await Promise.allSettled(sources.map((source) => source.load()));
     if (!isCurrent()) return;
@@ -435,6 +434,22 @@ function CommercialWorkspace() {
       .catch(() => { if (!controller.signal.aborted) setFinanceLookup({ key: selectionKey, items: [], error: fallback }); });
     return () => controller.abort();
   }, [activeTab, recordFromQuery, selectionKey, selectionRefresh, tenant?.subscriptionId, tenantId]);
+
+  useEffect(() => {
+    if (!tenantId || !chargeReviewKey) return;
+    const controller = new AbortController();
+    const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/commercial-agent/actions`;
+    const url = chargeBudgetId ? `${endpoint}?${new URLSearchParams({ budgetId: chargeBudgetId })}` : endpoint;
+    const fallback = "Não foi possível consultar as revisões de cobrança.";
+    void loadCommercialItems<CommercialChargeAction>(url, fallback, controller.signal)
+      .then(items => {
+        if (!controller.signal.aborted) setChargeReviewLookup({ key: chargeReviewKey, items });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setChargeReviewLookup({ key: chargeReviewKey, items: [], error: fallback });
+      });
+    return () => controller.abort();
+  }, [chargeBudgetId, chargeReviewKey, tenantId]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1280px)");
@@ -738,6 +753,10 @@ function CommercialWorkspace() {
       setError("Abra a proposta vinculada e confira os dados antes de preparar o pagamento.");
       return;
     }
+    if (proposalInView && (!currentChargeReviews || currentChargeReviews.error || linkedChargeActions.length)) {
+      setError("Confira as revisões desta proposta antes de preparar a cobrança.");
+      return;
+    }
     if (chargeForm.budgetId) {
       const budget = chargeableBudgets.find(item => item.id === chargeForm.budgetId && item.leadId === chargeForm.leadId);
       if (!budget || !canChargeProposal(budget) || budget.valorTotal !== Number(chargeForm.amount)) {
@@ -972,13 +991,12 @@ function CommercialWorkspace() {
     if (status === "pendente" || status === "vencido") totals.pending += row.valor;
     return totals;
   }, { paid: 0, pending: 0 }), [filteredFinance]);
-  const availableChargeActions = chargeActions.filter(action =>
+  const availableChargeActions = (currentChargeReviews?.items ?? []).filter(action =>
     (!leadFromQuery || leadFromQuery === action.leadId) && activeSalesChargeReview(action));
   const displayedChargeActions = activeTab === "finance" ? availableChargeActions : [];
   const linkedChargeActions = proposalChargeReviews(availableChargeActions, selectedBudget);
   const hasIssuedCharge = linkedFinance.some(item => isProviderSalesFinance(item) || item.status === "pago");
   const hasConfirmedCharge = linkedFinance.some(item => item.asaasChargeId || item.status === "pago");
-  const chargeListUnavailable = failedSources.includes("revisões de cobrança");
   const invoiceUrl = paymentLink(selectedFinance?.invoiceUrl);
   const bankSlipUrl = paymentLink(selectedFinance?.bankSlipUrl);
   const selectedPix = chargePreview?.financeId === selectedFinance?.id ? chargePreview?.pix?.payload : undefined;
@@ -1024,7 +1042,7 @@ function CommercialWorkspace() {
         <p className={styles.muted}>{formatCrmMoney(action.amount)} · {formatBillingLabel(action.payload?.billingType)} · {formatIsoDayPt(action.payload?.dueDate || undefined)}</p>
         <p className={styles.muted}>{action.status === "pending_approval" ? "Aguardando aprovação" : action.status === "approved" ? "Aprovada para emissão" : "Emissão em verificação"}</p>
       </div>
-      {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || chargeListUnavailable || pendingLinks}
+      {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || pendingLinks}
         onClick={() => {
           if (action.status === "pending_approval") void approveChargeDraft(action);
           else if (action.status === "approved") setReview({ kind: "charge", item: action });
@@ -1099,10 +1117,11 @@ function CommercialWorkspace() {
               {currentFinance?.error ? <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>
                 Tentar consultar recebimentos novamente
               </CrmButton> : null}
-              {chargeListUnavailable && !hasConfirmedCharge ? <div className={styles.recordActions}>
-                <p className={styles.muted} role="status">A consulta de revisões de cobrança falhou.</p>
-                <CrmButton type="button" disabled={loading} onClick={() => void load()}>Consultar revisões novamente</CrmButton>
+              {currentChargeReviews?.error && !hasConfirmedCharge ? <div className={styles.recordActions}>
+                <p className={styles.muted} role="status">{currentChargeReviews.error}</p>
+                <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>Consultar revisões novamente</CrmButton>
               </div> : null}
+              {!currentChargeReviews && !hasConfirmedCharge ? <p className={styles.muted} role="status">Conferindo revisões de cobrança…</p> : null}
               {linkedFinance.length > 1 && !hasConfirmedCharge ? <p className={styles.muted}>
                 Há mais de um lançamento vinculado. Confira os registros antes de preparar a cobrança.
               </p> : null}
@@ -1113,7 +1132,7 @@ function CommercialWorkspace() {
                 </div>
               ) : null}
               {canOperate && canChargeProposal(selectedBudget) && currentFinance && !currentFinance.error && !hasIssuedCharge &&
-                !linkedChargeActions.length && !chargeListUnavailable && linkedFinance.length < 2 ? (
+                currentChargeReviews && !currentChargeReviews.error && !linkedChargeActions.length && linkedFinance.length < 2 ? (
                 <div className={styles.recordActions}>
                   <CrmButton type="button" tone="primary" onClick={() => openChargeFromBudget(selectedBudget)} disabled={loading}>Preparar cobrança</CrmButton>
                 </div>
@@ -1221,8 +1240,13 @@ function CommercialWorkspace() {
         </div>
       </CrmPanel> : null}
 
-      {displayedChargeActions.length ? <CrmPanel className={styles.queue}>
+      {activeTab === "finance" && (!currentChargeReviews || currentChargeReviews.error || displayedChargeActions.length > 0) ? <CrmPanel className={styles.queue}>
         <h2>Fila de emissão</h2>
+        {!currentChargeReviews ? <p className={styles.muted} role="status">Consultando revisões de cobrança…</p> : null}
+        {currentChargeReviews?.error ? <div className={styles.recordActions}>
+          <p className={styles.muted} role="status">{currentChargeReviews.error}</p>
+          <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>Consultar revisões novamente</CrmButton>
+        </div> : null}
         {displayedChargeActions.map(action => renderChargeReview(action))}
       </CrmPanel> : null}
 
