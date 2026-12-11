@@ -21,6 +21,7 @@ type Body = {
 };
 
 const MANUAL_STEP_IDS = new Set(["team_enablement", "incident_runbook_ack", "handoff_drill"]);
+const PRIVATE_HEADERS = { "Cache-Control": "private, no-store" };
 
 function clean(value: unknown, max = 80) {
   if (typeof value !== "string") return "";
@@ -137,9 +138,10 @@ export async function GET(
   try {
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
-    await assertTenantAccess(user.uid, tenantId);
+    const membership = await assertTenantAccess(user.uid, tenantId);
+    assertTenantCapability(membership, "manage_settings");
     if (new URL(req.url).searchParams.get("view") === "setup") {
-      return NextResponse.json({ ok: true, tenantId, product: await getProductOnboardingSnapshot(tenantId) });
+      return NextResponse.json({ ok: true, tenantId, product: await getProductOnboardingSnapshot(tenantId) }, { headers: PRIVATE_HEADERS });
     }
     const [snapshot, product] = await Promise.all([
       getTenantReadinessSnapshot(tenantId),
@@ -153,16 +155,16 @@ export async function GET(
       summary: snapshot.summary,
       activation: snapshot.activation,
       product,
-    });
+    }, { headers: PRIVATE_HEADERS });
   } catch (error) {
     if (error instanceof RouteAuthError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status, headers: PRIVATE_HEADERS });
     }
     if (error instanceof TenantAccessError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 403, headers: PRIVATE_HEADERS });
     }
     console.error("Erro ao carregar onboarding do tenant:", error);
-    return NextResponse.json({ error: "Falha ao carregar onboarding." }, { status: 500 });
+    return NextResponse.json({ error: "Falha ao carregar onboarding." }, { status: 500, headers: PRIVATE_HEADERS });
   }
 }
 

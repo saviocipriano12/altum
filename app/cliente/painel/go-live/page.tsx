@@ -44,7 +44,7 @@ export default function ClienteGoLivePage() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const search = useSearchParams();
   const tenantId = tenant?.tenantId || "";
-  const { readiness, loading, failed, checkedAt, refresh, receiveSnapshot } = useTenantReadiness(tenantId, {
+  const { readiness, loading, failed, accessDenied, checkedAt, refresh, receiveSnapshot } = useTenantReadiness(tenantId, {
     userId: tenant?.userId,
     refreshOnMount: true,
   });
@@ -138,7 +138,8 @@ export default function ClienteGoLivePage() {
 
       {feedback && <p role={feedback.error ? "alert" : "status"} className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-4 py-3 text-sm text-[var(--cliente-text)]">{feedback.text}</p>}
       {failed && <p role="alert" className="rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-4 py-3 text-sm text-[var(--cliente-text)]">
-        Não foi possível conferir a implantação. {checkedAt && `A lista mostra a consulta de ${formatDate.format(checkedAt)}. `}Use Atualizar status para tentar de novo.
+        {accessDenied ? "O acesso à implantação está indisponível para esta sessão. Peça a quem administra a empresa para revisar seu acesso."
+          : <>Não foi possível conferir a implantação. {checkedAt && `A lista mostra a consulta de ${formatDate.format(checkedAt)}. `}Use Atualizar status para tentar de novo.</>}
       </p>}
       {loading && !readiness && <p role="status" className="flex items-center gap-2 px-1 py-3 text-sm text-[var(--cliente-text-muted)]">
         <Loader2 size={16} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> Conferindo a implantação…

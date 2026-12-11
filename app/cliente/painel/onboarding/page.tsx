@@ -81,6 +81,7 @@ export default function ClienteOnboardingPage() {
   const [operation, setOperation] = useState<Operation | null>(null);
   const [reload, setReload] = useState(0);
   const [loadError, setLoadError] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -99,6 +100,11 @@ export default function ClienteOnboardingPage() {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
     void authedFetch(`${root}?view=setup`, { cache: "no-store", signal }).then(async response => {
+      if (controller.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) {
+        setAccessDenied(true);
+        return;
+      }
       const payload = await response.json() as ApiPayload;
       if (controller.signal.aborted) return;
       if (!response.ok || !payload.product) throw new Error();
@@ -109,6 +115,7 @@ export default function ClienteOnboardingPage() {
       setDirty(false);
       setConflict(false);
       setLoadError(false);
+      setAccessDenied(false);
     }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
     return () => controller.abort();
   }, [canManage, reload, root, tenantId]);
@@ -134,6 +141,7 @@ export default function ClienteOnboardingPage() {
     const response = await authedFetch(path, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout),
     });
+    if (response.status === 401 || response.status === 403) setAccessDenied(true);
     return { response, payload: await response.json() as ApiPayload };
   }
 
@@ -180,6 +188,7 @@ export default function ClienteOnboardingPage() {
     setError("");
     setNotice("");
     setLoadError(false);
+    setAccessDenied(false);
     setSnapshot(null);
     setState(null);
     setReview(null);
@@ -263,6 +272,10 @@ export default function ClienteOnboardingPage() {
     if (!review || !begin("check")) return;
     try {
       const response = await authedFetch(`${root}?view=setup`, { cache: "no-store", signal: AbortSignal.timeout(20_000) });
+      if (response.status === 401 || response.status === 403) {
+        setAccessDenied(true);
+        return;
+      }
       const { product } = await response.json() as ApiPayload;
       if (!response.ok || !product) throw new Error();
       if (product.status === "ready" && product.blueprint?.appliedRevision === review.revision) {
@@ -283,10 +296,11 @@ export default function ClienteOnboardingPage() {
     }
   }
 
-  if (!canManage || !snapshot || !state) {
+  if (!canManage || accessDenied || !snapshot || !state) {
     return <section className={styles.fallback}>
       <h1>Preparar empresa</h1>
       {!canManage ? <p>Um administrador da empresa pode preparar a operação.</p>
+        : accessDenied ? <><p role="alert">O acesso à preparação está indisponível para esta sessão.</p><button type="button" className={styles.secondary} onClick={reloadSavedDraft}>Conferir acesso</button></>
         : loadError ? <><p role="alert">Não foi possível carregar a configuração.</p><button type="button" className={styles.secondary} onClick={reloadSavedDraft}>Tentar novamente</button></>
           : <p role="status"><Loader2 size={17} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Carregando a configuração…</p>}
       <Link className={styles.textAction} href={home}><ArrowLeft size={16} aria-hidden="true" /> Voltar ao Início</Link>

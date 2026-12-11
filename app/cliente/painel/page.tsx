@@ -346,7 +346,7 @@ function CommercialOverview() {
     setSnapshotAt(Date.now());
     let secondaryTimer: number | undefined;
 
-    async function loadSection<T>(name: string, path: string, apply: (payload: T) => void, required = true) {
+    async function loadSection<T>(name: string, path: string, apply: (payload: T) => void, required = true, clearOnAccessDenied?: () => void) {
       let available = false;
       try {
         const { response, payload } = await fetchInboxJson<T>(deadline => authedFetch(
@@ -359,6 +359,8 @@ function CommercialOverview() {
             setLoadedSections(current => current.includes(name) ? current : [...current, name]);
           }
           available = true;
+        } else if (response.status === 401 || response.status === 403) {
+          clearOnAccessDenied?.();
         }
       } catch {
         // Retain the most recent successful snapshot when the connection drops.
@@ -383,7 +385,7 @@ function CommercialOverview() {
       }));
     }
 
-    const startReadiness = () => loadSection<ReadinessPayload>("Configuração", "readiness", setReadiness);
+    const startReadiness = () => loadSection<ReadinessPayload>("Configuração", "readiness", setReadiness, true, () => setReadiness({}));
     const earlyReadiness = canConfigure && (welcome || trial) ? startReadiness() : null;
     const primaryReady = Promise.all(primary);
     try {

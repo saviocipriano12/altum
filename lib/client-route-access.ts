@@ -18,7 +18,8 @@ const CLIENT_ROUTE_ACCESS_RULES: Array<{ prefix: string; rule: ClientRouteAccess
   { prefix: "/cliente/painel/handoffs", rule: { capability: "respond_inbox", title: "Fila de atendimento restrita", description: "Peça ao administrador o acesso para responder conversas." } },
   { prefix: "/cliente/painel/automacoes", rule: { capability: "manage_automations", title: "Automações restritas", description: "Seu perfil não pode criar ou alterar automações da empresa." } },
   { prefix: "/cliente/painel/logs", rule: { capability: "manage_settings", title: "Área técnica restrita", description: "Logs operacionais ficam disponíveis apenas para administradores e suporte técnico." } },
-  { prefix: "/cliente/painel/go-live", rule: { capability: "manage_settings", title: "Implantação restrita", description: "Somente administradores podem alterar a implantação da empresa." } },
+  { prefix: "/cliente/painel/go-live", rule: { capability: "manage_settings", title: "Implantação restrita", description: "Peça a quem administra a empresa para revisar seu acesso à implantação." } },
+  { prefix: "/cliente/painel/onboarding", rule: { capability: "manage_settings", title: "Preparação da empresa restrita", description: "Peça a quem administra a empresa para revisar seu acesso à preparação." } },
 ];
 
 export function getClientRouteAccessRule(pathname: string) {

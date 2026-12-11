@@ -3,9 +3,10 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { getTenantReadinessSnapshot } from "@/lib/server/tenant-readiness";
-import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
+import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 
 const GO_LIVE_CHECKLIST_VERSION = "2026-04-definitive";
+const PRIVATE_HEADERS = { "Cache-Control": "private, no-store" };
 
 export async function GET(
   req: Request,
@@ -15,19 +16,19 @@ export async function GET(
     const user = await requireRequestUser(req);
     const { tenantId } = await context.params;
     const membership = await assertTenantAccess(user.uid, tenantId);
-    assertTenantRole(membership, "client_viewer");
+    assertTenantCapability(membership, "manage_settings");
 
     const snapshot = await getTenantReadinessSnapshot(tenantId);
-    return NextResponse.json({ ok: true, ...snapshot });
+    return NextResponse.json({ ok: true, ...snapshot }, { headers: PRIVATE_HEADERS });
   } catch (error) {
     if (error instanceof RouteAuthError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status, headers: PRIVATE_HEADERS });
     }
     if (error instanceof TenantAccessError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 403, headers: PRIVATE_HEADERS });
     }
     console.error("Erro ao carregar prontidao do tenant:", error);
-    return NextResponse.json({ error: "Falha ao carregar prontidao do tenant." }, { status: 500 });
+    return NextResponse.json({ error: "Falha ao carregar prontidao do tenant." }, { status: 500, headers: PRIVATE_HEADERS });
   }
 }
 

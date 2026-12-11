@@ -12,6 +12,7 @@ type Result = {
   readiness: TenantReadinessPayload | null;
   checkedAt: number | null;
   failed: boolean;
+  accessDenied: boolean;
 };
 
 type ReadinessCacheEntry = {
@@ -19,7 +20,7 @@ type ReadinessCacheEntry = {
   inFlight: Promise<Result> | null;
 };
 
-const emptyResult: Result = { readiness: null, checkedAt: null, failed: false };
+const emptyResult: Result = { readiness: null, checkedAt: null, failed: false, accessDenied: false };
 const readinessCache = new Map<string, ReadinessCacheEntry>();
 const READINESS_CACHE_TTL_MS = 120_000;
 
@@ -42,11 +43,15 @@ async function fetchReadinessShared(scope: string, tenantId: string, force: bool
     try {
       const { response, payload } = await fetchInboxJson<TenantReadinessPayload>(signal =>
         authedFetch(tenantReadinessUrl(tenantId), { signal, cache: "no-store" }), 20_000);
+      if (response.status === 401 || response.status === 403) {
+        entry.result = { ...emptyResult, failed: true, accessDenied: true };
+        return entry.result;
+      }
       if (entry.result !== previous) return entry.result;
       if (!response.ok || !isTenantReadiness(payload, tenantId)) {
         entry.result = { ...entry.result, failed: true };
       } else {
-        entry.result = { readiness: payload, checkedAt: Date.now(), failed: false };
+        entry.result = { ...emptyResult, readiness: payload, checkedAt: Date.now() };
       }
     } catch {
       if (entry.result === previous) entry.result = { ...entry.result, failed: true };
@@ -90,7 +95,7 @@ export function useTenantReadiness(tenantId?: string, options?: { enabled?: bool
 
   const refresh = useCallback(() => load(true, false), [load]);
   const receiveSnapshot = useCallback((readiness: TenantReadinessPayload) => {
-    const result = { readiness, checkedAt: Date.now(), failed: false };
+    const result = { ...emptyResult, readiness, checkedAt: Date.now() };
     const entry = readinessCache.get(scope);
     if (entry) entry.result = result;
     else readinessCache.set(scope, { result, inFlight: null });
