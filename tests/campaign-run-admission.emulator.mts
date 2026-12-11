@@ -36,6 +36,49 @@ after(async () => {
   await adminDb.terminate();
 });
 
+test("imported audiences refine the selected file and retain duplicate-number protections across the CRM", async t => {
+  const company = tenantId + "_import";
+  const foreignCompany = company + "_other";
+  const campaign = adminDb.collection("outbound_campaigns").doc(company + "_campaign");
+  const batchTag = "imp_1234567890ab", extraTag = "renovacao";
+  const key = (suffix: string) => company + "_lead_" + suffix;
+  const leads = ["eligible", "other_tag", "outside", "blocked", "duplicate_opt_out", "foreign"].map(suffix =>
+    adminDb.collection("leads").doc(key(suffix)));
+  const [eligible, otherTag, outside, blocked, duplicateOptOut, foreign] = leads;
+  t.after(async () => { await Promise.all([campaign, ...leads].map(ref => ref.delete())); });
+  const member = (phone: string, tags: string[]) => ({
+    tenantId: company, nome: "Contato fictício", telefone: phone, tags, whatsappCampaignConsent: confirmedPermission(phone),
+  });
+  await Promise.all([
+    campaign.set({ tenantId: company, name: "Lista QA", maxRecipients: 20, filters: { tags: [batchTag, extraTag] } }),
+    eligible.set(member("5511999000001", [batchTag, extraTag])),
+    otherTag.set(member("5511999000002", [batchTag])),
+    outside.set(member("5511999000003", [extraTag])),
+    blocked.set(member("5511999000004", [batchTag, extraTag])),
+    duplicateOptOut.set({ ...member("5511999000004", []), whatsappCampaignConsent: { allowed: false, phone: "5511999000004" } }),
+    foreign.set({ ...member("5511999000005", [batchTag, extraTag]), tenantId: foreignCompany }),
+  ]);
+  const preview = () => previewOutboundCampaign({ tenantId: company, campaignId: campaign.id });
+  const legacy = await preview();
+  assert.equal(legacy.summary.matchedFilters, 2);
+  assert.equal(legacy.summary.estimatedSend, 1);
+  assert.equal(legacy.summary.blockedByConsent, 1);
+  assert.deepEqual(legacy.sample.map(item => item.leadId).sort(), [eligible.id, blocked.id].sort());
+  assert.deepEqual(legacy.campaign.filters.tags, [extraTag]);
+
+  await campaign.update({ filters: { importedAudience: { batchTag, label: "renovacoes.csv" }, tags: [extraTag] } });
+  const pinned = await preview();
+  assert.equal(pinned.summary.estimatedSend, 1);
+  assert.equal(pinned.campaign.filters.importedAudience?.label, "renovacoes.csv");
+  await campaign.update({ filters: { importedAudience: null, tags: [extraTag] } });
+  const crm = await preview();
+  assert.equal(crm.summary.estimatedSend, 2);
+  assert.ok(crm.sample.some(item => item.leadId === outside.id));
+
+  await campaign.update({ filters: { importedAudience: { batchTag: "inválido" }, tags: [extraTag] } });
+  assert.equal((await preview()).summary.matchedFilters, 0);
+});
+
 test("concurrent identical requests reserve one run and one immutable set of jobs", async () => {
   const { input } = await fixture("concurrent");
   const results = await Promise.all(Array.from({ length: 5 }, () => admitCampaignRun(input)));

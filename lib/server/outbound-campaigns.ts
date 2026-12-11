@@ -13,11 +13,13 @@ import { campaignDeliveryId, CampaignRecipientBlockedError, CampaignRecipientPen
 import { createChatOutboundFingerprint } from "@/lib/server/chat-outbound-idempotency";
 import { normalizeOutboundTemplate } from "@/lib/server/chat-outbound-template";
 import { confirmedCampaignFailureNumber, readCampaignRecoverySource, type CampaignAudienceExclusions, type CampaignRecoverySource, type CampaignRecipientException } from "@/lib/campaign-run-results";
+import { readCampaignImportedAudience, type CampaignImportedAudience } from "@/lib/campaign-imported-audience";
 
 export type OutboundAudienceBehavior = "all" | "no_response" | "inactive" | "proposal_stalled" | "new_inbound";
 
 export type OutboundCampaignFilters = {
   growthSegmentId?: string;
+  importedAudience?: CampaignImportedAudience | null;
   stageIds: string[];
   ownerIds: string[];
   sources: string[];
@@ -293,16 +295,18 @@ function toIso(value: unknown) {
 
 export function normalizeOutboundCampaignFilters(value: unknown): OutboundCampaignFilters {
   const filters = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const { audience, tags } = readCampaignImportedAudience(filters.importedAudience, cleanList(filters.tags, 40, 30));
   const behavior = clean(filters.behavior, 40).toLowerCase();
   const normalizedBehavior = (["no_response", "inactive", "proposal_stalled", "new_inbound"].includes(behavior)
     ? behavior
     : "all") as OutboundAudienceBehavior;
   return {
     growthSegmentId: clean(filters.growthSegmentId, 180),
+    importedAudience: audience,
     stageIds: cleanList(filters.stageIds, 80, 20),
     ownerIds: cleanList(filters.ownerIds, 140, 20),
     sources: cleanList(filters.sources, 80, 20),
-    tags: cleanList(filters.tags, 40, 30),
+    tags,
     heat: cleanList(filters.heat, 40, 10),
     behavior: normalizedBehavior,
     behaviorWindowDays: Math.max(
@@ -586,6 +590,10 @@ function matchLeadFilters(lead: Record<string, unknown>, filters: OutboundCampai
   const tags = leadTagTokens(lead);
   const filterTags = filters.tags.map((item) => normalizeComparableToken(item)).filter(Boolean);
 
+  if (filters.importedAudience) {
+    const { batchTag } = filters.importedAudience;
+    if (!batchTag || (!tags.includes(batchTag) && !(Array.isArray(lead.tags) && lead.tags.includes(batchTag)))) return false;
+  }
   if (filterStages.length > 0 && !filterStages.includes(stage)) return false;
   if (filterOwnerIds.length > 0 && !filterOwnerIds.includes(ownerId)) return false;
   if (filterSources.length > 0 && !filterSources.includes(source)) return false;
@@ -616,15 +624,13 @@ async function loadCampaignContext(input: { tenantId: string; campaignId: string
   return { campaignRef, campaign, campaignVersion: campaignSnap.updateTime! };
 }
 
-async function loadOutboundAudienceLeads(tenantId: string): Promise<OutboundLeadRow[]> {
-  const [leadsSnap, chatsSnap] = await Promise.all([
-    // Campanhas podem importar vários lotes consecutivos. O limite anterior de 600
-    // fazia com que uma lista válida fosse parcialmente invisível para a simulação
-    // e para a fila quando o tenant já tinha uma base maior. A interface ainda
-    // limita cada campanha a 500 destinatários; aqui precisamos apenas enxergar
-    // toda a base relevante para que os filtros de lote sejam exatos.
-    adminDb.collection("leads").where("tenantId", "==", tenantId).limit(5000).get(),
+async function loadOutboundAudienceLeads(tenantId: string, batchTag?: string): Promise<OutboundLeadRow[]> {
+  const tenantLeads = adminDb.collection("leads").where("tenantId", "==", tenantId);
+  const [leadsSnap, chatsSnap, importedSnap] = await Promise.all([
+    tenantLeads.limit(5000).get(),
     adminDb.collection("chats").where("tenantId", "==", tenantId).limit(1200).get(),
+    // Keep the tenant-wide checks while including imported leads outside the general audience window.
+    batchTag ? tenantLeads.where("tags", "array-contains", batchTag).get() : null,
   ]);
   const latestChatByLead = new Map<string, Record<string, unknown>>();
 
@@ -638,7 +644,12 @@ async function loadOutboundAudienceLeads(tenantId: string): Promise<OutboundLead
     }
   }
 
-  return leadsSnap.docs.map((doc) => {
+  const leadsById = new Map(leadsSnap.docs.map(doc => [doc.id, doc]));
+  for (const doc of importedSnap?.docs || []) {
+    if (!leadsById.has(doc.id)) leadsById.set(doc.id, doc);
+  }
+
+  return [...leadsById.values()].map((doc) => {
     const lead = doc.data() as Record<string, unknown>;
     const chat = latestChatByLead.get(doc.id);
     return {
@@ -756,7 +767,7 @@ async function loadRecoveryAudience(campaign: OutboundCampaignRecord, recovery: 
 async function loadCampaignAudience(campaign: OutboundCampaignRecord, campaignVersion: Timestamp) {
   const recovery = campaign.recovery;
   const [tenantLeads, recoveryLeads, growthSegment] = await Promise.all([
-    loadOutboundAudienceLeads(campaign.tenantId),
+    loadOutboundAudienceLeads(campaign.tenantId, recovery ? undefined : campaign.filters.importedAudience?.batchTag),
     recovery ? loadRecoveryAudience(campaign, recovery) : null,
     recovery ? null : loadGrowthSegmentForCampaign(campaign.tenantId, campaign.filters.growthSegmentId),
   ]);

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { normalizePipelineStageId } from "@/lib/pipeline";
@@ -410,6 +411,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     }
 
     const delimiterToken = clean(body.delimiter, 2);
+    const batch = randomUUID().replaceAll("-", "");
     const defaults = {
       channel: clean(body.defaultChannel, 40).toLowerCase() || "whatsapp",
       sourceLabel: clean(body.defaultSourceLabel, 120) || "Importacao CRM",
@@ -417,8 +419,8 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       ownerId: clean(body.defaultOwnerId, 140),
       ownerName: clean(body.defaultOwnerName, 140),
       consentEmail: parseBoolean(body.defaultConsentEmail),
-      importBatchId: `crm_${Date.now()}`,
-      importBatchTag: `imp_${Date.now().toString(36)}`,
+      importBatchId: `crm_${batch}`,
+      importBatchTag: `imp_${batch}`,
     };
 
     const parsed = parseCsvRows(csvContent, delimiterToken || null);

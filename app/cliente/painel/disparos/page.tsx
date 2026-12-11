@@ -1,5 +1,7 @@
 "use client";
 
+import { campaignImportBatchTag, type CampaignImportedAudience } from "@/lib/campaign-imported-audience";
+
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -153,6 +155,7 @@ type Campaign = {
     converted: number;
   };
   filters: {
+    importedAudience?: CampaignImportedAudience | null;
     stageIds: string[];
     ownerIds: string[];
     sources: string[];
@@ -488,7 +491,7 @@ function emptyCampaign(): Campaign {
     scheduledAt: null,
     sendRatePerMinute: 20,
     executionStatus: "idle",
-    filters: { stageIds: [], ownerIds: [], sources: [], tags: [], heat: [], behavior: "all", behaviorWindowDays: 3 },
+    filters: { importedAudience: null, stageIds: [], ownerIds: [], sources: [], tags: [], heat: [], behavior: "all", behaviorWindowDays: 3 },
   };
 }
 
@@ -1006,8 +1009,14 @@ function BulkMessagingWorkspace() {
   }
 
   async function importAudienceFile(file: File) {
-    if (!tenant?.tenantId || !canManage) return;
+    if (!tenant?.tenantId || !canManage || working || action.current) return;
+    const original = currentReview.current;
+    action.current = true;
     setWorking("audience");
+    setPreview(null);
+    setReview(null);
+    setConfirming(false);
+    setAudienceImport(null);
     setError("");
     setNotice("");
     try {
@@ -1026,26 +1035,35 @@ function BulkMessagingWorkspace() {
       if (!response.ok || !payload.summary) throw new Error(payload.error || "Falha ao importar contatos.");
 
       const summary = payload.summary;
-      const tag = summary.importBatchTag;
+      const batchTag = campaignImportBatchTag(summary.importBatchTag);
+      if (currentReview.current.tenantId !== original.tenantId) return;
+      if (currentReview.current.signature !== original.signature || currentReview.current.campaignId !== original.campaignId) {
+        setNotice("A importação atualizou o CRM. A seleção deste disparo foi mantida.");
+        return;
+      }
       setAudienceImport(summary);
+      if (!batchTag || !Number.isInteger(summary.processed) || summary.processed < 1) {
+        setError("Nenhum contato desta lista ficou disponível para seleção. Confira a importação antes de trocar o público.");
+        return;
+      }
       setEditor((current) => ({
         ...current,
         filters: {
+          importedAudience: { batchTag, label: file.name.trim().slice(0, 120) },
           stageIds: [],
           ownerIds: [],
           sources: [],
           heat: [],
-          tags: tag ? [tag] : [],
+          tags: [],
           behavior: "all",
           behaviorWindowDays: 3,
         },
-        maxRecipients: Math.max(1, Math.min(500, Math.max(current.maxRecipients, summary.processed))),
       }));
-      setPreview(null);
-      setNotice(`${summary.processed} contatos importados para este disparo.`);
+      setNotice("Lista selecionada. Confira quantos números podem receber antes de enviar.");
     } catch (importError) {
       setError(importError instanceof Error ? importError.message : "Falha ao importar contatos.");
     } finally {
+      action.current = false;
       setWorking(null);
     }
   }
@@ -2103,6 +2121,9 @@ function CampaignComposer({
 
           <section className={mobileStep("revisao") + "bg-slate-50/80 px-5 py-7 md:px-8 md:py-8"}>
             <h3 className="text-xl font-bold text-slate-950">Revisar o disparo</h3>
+            {editor.filters.importedAudience && <p className="mt-2 break-words text-sm text-[var(--cliente-card-text-soft)]">
+              Lista selecionada · {editor.filters.importedAudience.label || "Lista importada"}
+            </p>}
             {invalidSetup && <p className="mt-2 text-sm font-medium text-amber-900">{invalidSetup}</p>}
             <details className="mt-4 rounded-xl border border-[var(--cliente-border)] bg-white p-3 xl:hidden">
               <summary className="min-h-10 cursor-pointer py-2 text-sm font-semibold">Ver prévia da mensagem</summary>
@@ -2288,6 +2309,18 @@ function AudienceStep({
       <h3 className="text-lg font-bold text-[var(--cliente-card-text)]">Quem deve receber?</h3>
       <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Escolha o público. A revisão inclui apenas números autorizados a receber campanhas por WhatsApp.</p>
 
+      {editor.filters.importedAudience && (
+        <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4" aria-label="Lista selecionada" role="region">
+          <p className="text-xs font-semibold text-[var(--cliente-card-text-soft)]">Lista selecionada</p>
+          <p className="mt-0.5 break-words text-sm font-bold text-[var(--cliente-card-text)]">{editor.filters.importedAudience.label || "Lista importada"}</p>
+          <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">Os filtros abaixo refinam esta lista.</p>
+          <button type="button" disabled={importing}
+            onClick={() => onChange({ filters: { ...editor.filters, importedAudience: null } })}
+            className="mt-1 inline-flex min-h-11 items-center text-sm font-semibold text-[var(--cliente-card-text)] underline underline-offset-4">
+            Usar a base do CRM
+          </button>
+        </div>
+      )}
       <div className="mt-5">
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm font-black text-[var(--cliente-card-text)]">Jornada de publico</p>
@@ -2341,9 +2374,9 @@ function AudienceStep({
               <a className="mt-2 inline-block text-xs font-semibold text-[var(--cliente-card-text)] underline underline-offset-4"
                 href="data:text/csv;charset=utf-8,nome%3Btelefone%3Bconsent_whatsapp%0D%0A" download="cyprian-contatos.csv">Baixar planilha modelo</a>
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-white"><FileText className="h-4 w-4" />{importing ? "Lendo lista..." : "Escolher lista"}<input type="file" accept=".csv,.txt,.xls,.xlsx,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" disabled={importing} onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportFile(file); event.currentTarget.value = ""; }} /></label>
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-white"><FileText className="h-4 w-4" />{importing ? "Lendo lista..." : "Escolher lista"}<input type="file" accept=".csv,.txt,.xls,.xlsx,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" disabled={importing} onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportFile(file); event.currentTarget.value = ""; }} /></label>
           </div>
-          {importSummary ? <div className="mt-3 grid gap-2 sm:grid-cols-4"><ImportStat label="Importados" value={importSummary.processed} /><ImportStat label="Novos" value={importSummary.created} /><ImportStat label="Atualizados" value={importSummary.updated} /><ImportStat label="Ignorados" value={importSummary.skipped + importSummary.errors} danger={importSummary.errors > 0} /></div> : null}
+          {importSummary ? <div className="mt-3 grid gap-2 sm:grid-cols-4"><ImportStat label="Linhas processadas" value={importSummary.processed} /><ImportStat label="Novos" value={importSummary.created} /><ImportStat label="Atualizados" value={importSummary.updated} /><ImportStat label="Ignorados" value={importSummary.skipped + importSummary.errors} danger={importSummary.errors > 0} /></div> : null}
           {importSummary && !!importSummary.whatsAppOptOutsRecorded ? (
             <p role="status" className="mt-3 text-sm text-[var(--cliente-card-text)]">
               {importSummary.whatsAppOptOutsRecorded === 1 ? "1 número bloqueado para campanhas." : `${importSummary.whatsAppOptOutsRecorded} números bloqueados para campanhas.`}
@@ -2979,6 +3012,7 @@ function ReviewStep({ editor, channel, preview, riskLevel }: { editor: Campaign;
   const checks = [
     { label: "Numero remetente", value: channel?.displayName || "Nao escolhido", done: Boolean(channel) },
     { label: "Jornada", value: audienceBehaviorLabel(editor.filters), done: true },
+    ...(editor.filters.importedAudience ? [{ label: "Lista selecionada", value: editor.filters.importedAudience.label || "Lista importada", done: true }] : []),
     { label: "Publico encontrado", value: preview ? `${preview.summary.matchedFilters} contatos na selecao` : "Simulacao pendente", done: Boolean(preview) },
     { label: "Publico apto", value: preview ? `${preview.summary.estimatedSend} contatos` : "Simulacao pendente", done: Boolean(preview) },
     { label: "Conteudo", value: editor.deliveryMode === "template" ? editor.templateName || "Template pendente" : `${editor.messageTemplate.length} caracteres`, done: editor.deliveryMode === "template" ? Boolean(editor.templateName) : editor.messageTemplate.length > 9 },
