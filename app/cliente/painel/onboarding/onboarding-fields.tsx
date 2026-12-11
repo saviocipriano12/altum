@@ -4,7 +4,7 @@ import { useId, useState, type ReactNode } from "react";
 import { ArrowRight, Instagram, MessageCircle, Store } from "lucide-react";
 import { BUSINESS_PROFILES, type BusinessProfileId } from "@/lib/business-profiles";
 import type { SalesMotion } from "@/lib/sales-journey";
-import type { ProductOnboardingState } from "@/lib/server/product-onboarding";
+import type { ProductOnboardingState } from "@/lib/product-onboarding-state";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
 import styles from "./onboarding.module.css";
 

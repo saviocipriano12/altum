@@ -7,7 +7,10 @@ import { ArrowLeft, ArrowRight, Check, Loader2 } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import type { BusinessBlueprint } from "@/lib/business-blueprint";
-import type { ProductOnboardingState } from "@/lib/server/product-onboarding";
+import {
+  onboardingRecoveryKey, onboardingRecoveryStatus, readOnboardingRecovery, writeOnboardingRecovery, type OnboardingRecovery,
+} from "@/lib/client-onboarding-recovery";
+import type { ProductOnboardingState } from "@/lib/product-onboarding-state";
 import {
   availableSetupChannels, ChannelTasks, CompanyFields, ImportTasks, OfferFields, SalesFields, salesMotions, setupChannelUrl, type SetupConnections,
 } from "./onboarding-fields";
@@ -34,7 +37,8 @@ type ApiPayload = {
 };
 
 type Review = { blueprint: BusinessBlueprint; revision: string };
-type Operation = "save" | "leave" | "interpret" | "preview" | "apply" | "check";
+type Operation = "save" | "leave" | "interpret" | "preview" | "apply" | "check" | "checkSave";
+type SaveIntent = OnboardingRecovery & { attemptedStep: number; destination?: string };
 
 const steps = [
   { id: 1, title: "Sua empresa", description: "Use o nome que a equipe conhece e informe seu segmento." },
@@ -71,6 +75,11 @@ function scopedHref(path: string, tenantId: string, returnToSetup = false) {
 
 export default function ClienteOnboardingPage() {
   const { tenant, hasCapability } = useClienteTenant();
+  return <OnboardingContent key={JSON.stringify([tenant?.tenantId, tenant?.userId, hasCapability("manage_settings")])} />;
+}
+
+function OnboardingContent() {
+  const { tenant, hasCapability } = useClienteTenant();
   const tenantId = tenant?.tenantId || "";
   const canManage = hasCapability("manage_settings");
   const canConnect = hasCapability("manage_channels");
@@ -87,13 +96,22 @@ export default function ClienteOnboardingPage() {
   const [dirty, setDirty] = useState(false);
   const [confirmPending, setConfirmPending] = useState(false);
   const [conflict, setConflict] = useState(false);
+  const [saveIntent, setSaveIntent] = useState<SaveIntent | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const stepsMenu = useRef<HTMLDetailsElement>(null);
   const busy = useRef(false);
+  const active = useRef(false);
+  const skipRecovery = useRef(false);
+  const recoveryKey = onboardingRecoveryKey(tenantId, tenant?.userId);
   const root = `/api/tenant/${encodeURIComponent(tenantId)}/onboarding`;
   const home = scopedHref("/cliente/painel", tenantId);
   const isReady = snapshot?.status === "ready" && !snapshot.hasPendingDraft && !dirty;
   const currentStep = state?.currentStep || 1;
+
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!tenantId || !canManage) return;
@@ -109,16 +127,41 @@ export default function ClienteOnboardingPage() {
       if (controller.signal.aborted) return;
       if (!response.ok || !payload.product) throw new Error();
       const latest = payload.product;
+      const recovery = recoveryKey && !skipRecovery.current ? readOnboardingRecovery(recoveryKey) : null;
+      skipRecovery.current = false;
+      const restored = recovery ? onboardingRecoveryStatus(recovery, latest) : null;
       setSnapshot(latest);
-      setState({ ...latest.state, currentStep: latest.status === "ready" && !latest.hasPendingDraft ? 6 : latest.state.currentStep });
-      setReview(savedReview(latest));
-      setDirty(false);
-      setConflict(false);
+      if (recovery && restored !== "saved") {
+        setState(recovery.state);
+        setReview(null);
+        setDirty(true);
+        setConflict(restored === "conflict");
+        if (restored === "conflict") setError("O rascunho salvo mudou. Suas respostas desta aba continuam abertas para consulta.");
+        else setNotice("Recuperamos as respostas desta aba. Salve para continuar.");
+      } else {
+        setState({ ...latest.state, currentStep: latest.status === "ready" && !latest.hasPendingDraft ? 6 : latest.state.currentStep });
+        setReview(savedReview(latest));
+        setDirty(false);
+        setConflict(false);
+        if (recovery) setNotice("Seu rascunho já estava salvo.");
+      }
       setLoadError(false);
       setAccessDenied(false);
     }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
     return () => controller.abort();
-  }, [canManage, reload, root, tenantId]);
+  }, [canManage, recoveryKey, reload, root, tenantId]);
+
+  useEffect(() => {
+    if (!snapshot || !state || !canManage || accessDenied) return;
+    if (conflict) return;
+    const recovery = saveIntent ? { state: saveIntent.state, baseRevision: saveIntent.baseRevision, attemptedStep: saveIntent.attemptedStep }
+      : dirty ? { state, baseRevision: snapshot.revision, attemptedStep: null } : null;
+    const retained = recoveryKey && writeOnboardingRecovery(recoveryKey, recovery);
+    if (!recovery || retained) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [accessDenied, canManage, conflict, dirty, recoveryKey, saveIntent, snapshot, state]);
 
   function focusStep() {
     requestAnimationFrame(() => heading.current?.focus());
@@ -159,26 +202,78 @@ export default function ClienteOnboardingPage() {
     setOperation(null);
   }
 
+  function savedDraft(latest: Snapshot, intent: SaveIntent) {
+    if (!active.current) return;
+    setSaveIntent(null);
+    setState(latest.state);
+    setSnapshot(latest);
+    setReview(savedReview(latest));
+    setDirty(false);
+    if (intent.destination) router.push(intent.destination);
+    else {
+      setNotice("Rascunho salvo.");
+      focusStep();
+    }
+  }
+
+  function settleSave(product: Snapshot, intent: SaveIntent) {
+    if (!active.current) return;
+    const result = onboardingRecoveryStatus(intent, product);
+    if (result === "saved") {
+      savedDraft(product, intent);
+      return;
+    }
+    setSaveIntent(null);
+    if (result === "conflict") {
+      setConflict(true);
+      setError("O rascunho salvo mudou. Suas respostas desta aba continuam abertas para consulta.");
+    } else {
+      setError("A última consulta ainda não confirmou o salvamento. Suas respostas continuam aqui. Tente salvar novamente.");
+    }
+  }
+
+  async function verifySave(intent: SaveIntent) {
+    if (!active.current) return;
+    try {
+      const response = await authedFetch(`${root}?view=setup`, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
+      if (!active.current) return;
+      if (response.status === 401 || response.status === 403) {
+        setAccessDenied(true);
+        return;
+      }
+      const { product } = await response.json() as ApiPayload;
+      if (!response.ok || !product) throw new Error();
+      settleSave(product, intent);
+    } catch {
+      setError("A confirmação do salvamento não chegou. Confira o rascunho salvo antes de continuar.");
+    }
+  }
+
+  async function checkSavedDraft() {
+    if (!saveIntent || !begin("checkSave")) return;
+    try { await verifySave(saveIntent); } finally { finish(); }
+  }
+
   async function save(step: number, destination?: string) {
-    if (!snapshot || !state || !canManage || conflict || confirmPending) return;
+    if (!snapshot || !state || !canManage || conflict || confirmPending || saveIntent) return;
     const missing = destination ? null : missingAnswers(state, currentStep);
     if (missing) { setError(missing.message); return; }
     if (!begin(destination ? "leave" : "save")) return;
+    const intent = { state, baseRevision: snapshot.revision, attemptedStep: step, destination };
+    setSaveIntent(intent);
     try {
       const { response, payload } = await post(root, {
         action: "save_draft", data: state, currentStep: step, expectedRevision: snapshot.revision,
       });
-      if (payload.code === "draft_changed") setConflict(true);
-      if (!response.ok || !payload.product) throw new Error(payload.error || "Não foi possível salvar o rascunho.");
-      setState(payload.product.state);
-      setSnapshot(payload.product);
-      setReview(savedReview(payload.product));
-      setDirty(false);
-      if (destination) router.push(destination);
-      else focusStep();
-    } catch (caught) {
-      setError(caught instanceof Error && caught.name !== "TimeoutError" && caught.message !== "Failed to fetch"
-        ? caught.message : "Não foi possível confirmar o salvamento. Suas respostas estão nesta tela. Tente novamente.");
+      if (response.ok && payload.product) settleSave(payload.product, intent);
+      else if (response.status >= 500 || response.ok) await verifySave(intent);
+      else {
+        if (payload.code === "draft_changed") setConflict(true);
+        setSaveIntent(null);
+        setError(payload.error || "Não foi possível salvar o rascunho.");
+      }
+    } catch {
+      await verifySave(intent);
     } finally {
       finish();
     }
@@ -192,7 +287,14 @@ export default function ClienteOnboardingPage() {
     setSnapshot(null);
     setState(null);
     setReview(null);
+    setSaveIntent(null);
     setReload(value => value + 1);
+  }
+
+  function discardLocalAnswers() {
+    skipRecovery.current = true;
+    if (recoveryKey) writeOnboardingRecovery(recoveryKey, null);
+    reloadSavedDraft();
   }
 
   async function interpret() {
@@ -311,8 +413,10 @@ export default function ClienteOnboardingPage() {
   const result = snapshot.blueprint?.appliedResult;
   const primaryLabel = currentStep < 6 ? "Continuar" : review ? "Aplicar plano" : "Gerar prévia";
   const progressLabel: Partial<Record<Operation, string>> = {
-    preview: "Montando a prévia…", apply: "Aplicando o plano…", check: "Conferindo a aplicação…", save: "Salvando…", leave: "Salvando antes de sair…",
+    preview: "Montando a prévia…", apply: "Aplicando o plano…", check: "Conferindo a aplicação…",
+    save: "Salvando…", leave: "Salvando antes de sair…", checkSave: "Conferindo o rascunho salvo…",
   };
+  const blocked = operation !== null || confirmPending || saveIntent !== null;
   const statusLabel = (id: number) => isReady && id === 6 ? "Aplicado"
     : id === currentStep ? "Etapa atual"
       : id === 1 && !missingAnswers(state, 1) || id === 2 && !missingAnswers(state, 2) ? "Preenchida"
@@ -335,7 +439,7 @@ export default function ClienteOnboardingPage() {
   function navigation() {
     return <ol>{steps.map(item => <li key={item.id}>
       <button type="button" aria-current={currentStep === item.id ? "step" : undefined}
-        disabled={operation !== null || confirmPending} onClick={() => jump(item.id)}>
+        disabled={blocked} onClick={() => jump(item.id)}>
         <span className={styles.stepName}>{item.title}</span><span className={styles.stepStatus}>{statusLabel(item.id)}</span>
       </button>
     </li>)}</ol>;
@@ -357,7 +461,7 @@ export default function ClienteOnboardingPage() {
           <p>{isReady && currentStep === 6 ? "Veja o que foi aplicado e abra a próxima tarefa." : step.description}</p>
         </header>
 
-        <fieldset className={styles.stepBody} disabled={operation !== null || confirmPending} aria-busy={Boolean(operation)}>
+        <fieldset className={styles.stepBody} disabled={blocked || conflict} aria-busy={Boolean(operation)}>
           {currentStep === 1 && <CompanyFields state={state} update={update} interpret={() => void interpret()} interpreting={operation === "interpret"} />}
           {currentStep === 2 && <OfferFields state={state} update={update} />}
           {currentStep === 3 && <ChannelTasks snapshot={snapshot} canConnect={canConnect} visit={visitTask} />}
@@ -380,21 +484,23 @@ export default function ClienteOnboardingPage() {
           </div> : <ReviewPlan state={state} review={review} jump={jump} />)}
         </fieldset>
 
-        {(notice || error || operation) && <div className={styles.feedback}>
+        {(notice || error || operation || dirty) && <div className={styles.feedback}>
           {notice && <p role="status">{notice}</p>}
+          {dirty && !notice && !error && !operation && <p role="status">Alterações ainda não salvas.</p>}
           {progressLabel[operation || "interpret"] && <p role="status"><Loader2 size={17} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> {progressLabel[operation || "interpret"]}</p>}
           {error && <p role="alert">{error}</p>}
-          {conflict && <button type="button" disabled={operation !== null} className={styles.secondary} onClick={reloadSavedDraft}>Carregar rascunho salvo</button>}
+          {conflict && <button type="button" disabled={operation !== null} className={styles.secondary} onClick={discardLocalAnswers}>Descartar alterações e carregar rascunho salvo</button>}
+          {saveIntent && !operation && <button type="button" className={styles.secondary} onClick={() => void checkSavedDraft()}>Conferir salvamento</button>}
           {confirmPending && <button type="button" disabled={operation !== null} className={styles.secondary} onClick={() => void checkApplication()}>Conferir aplicação</button>}
         </div>}
 
         <footer className={styles.actions}>
-          <button type="button" className={styles.secondary} disabled={currentStep === 1 || operation !== null || confirmPending} onClick={() => jump(currentStep - 1)}>
+          <button type="button" className={styles.secondary} disabled={currentStep === 1 || blocked} onClick={() => jump(currentStep - 1)}>
             <ArrowLeft size={16} aria-hidden="true" /> Voltar
           </button>
           {!(isReady && currentStep === 6) && <button type="button" className={`${styles.textAction} ${styles.leave}`}
-            disabled={operation !== null || conflict || confirmPending} onClick={() => void save(currentStep, home)}>Salvar e sair</button>}
-          {currentStep < 6 || !isReady ? <button type="button" className={`${styles.primary} ${styles.next}`} disabled={operation !== null || conflict || confirmPending}
+            disabled={blocked || conflict} onClick={() => void save(currentStep, home)}>Salvar e sair</button>}
+          {currentStep < 6 || !isReady ? <button type="button" className={`${styles.primary} ${styles.next}`} disabled={blocked || conflict}
             onClick={() => currentStep < 6 ? void save(currentStep + 1) : void prepare()}>{primaryLabel}
             <ArrowRight size={16} aria-hidden="true" />
           </button> : <Link href={home} className={`${styles.secondary} ${styles.next}`}>Ir para o Início</Link>}
