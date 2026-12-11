@@ -17,7 +17,7 @@ globalThis.fetch = (input, init) => { const url = new URL(typeof input === "stri
 after(async () => {
   mock.restoreAll(); globalThis.fetch = originalFetch;
   for (const tenantId of tenants) for (const collection of ["chats", "messages", "chat_state", "chat_outbound_jobs", "chat_outbound_locks",
-    "tenant_entitlements", "jobs", "ai_conversation_turns", "ai_conversation_turns_v2", "crm_observation_jobs", "metrics", "ai_logs",
+    "tenant_entitlements", "tenant_settings", "jobs", "ai_conversation_turns", "ai_conversation_turns_v2", "crm_observation_jobs", "metrics", "ai_logs",
     "operational_alerts", "ai_usage_ledger", "ai_usage_monthly", "ai_learning_events", "ai_tenant_learning_daily", "ai_learning_signals",
     "ai_tenant_learning_signal_daily", "ai_conversation_state"]) {
     assert.ok(tenantId.startsWith("qa_continuation_"));
@@ -60,6 +60,38 @@ test("the response agent respects the AI module before processing and after a re
   assert.equal((await processChatOutboundJobs({ jobId: waiting.jobId, limit: 1 })).results[0]?.status, "dead_letter");
   const blocked = await adminDb.collection("chat_outbound_jobs").doc(waiting.jobId).get();
   assert.equal(blocked.get("errorCode"), "AI_MODULE_DISABLED");
+  assert.equal(blocked.get("providerAttemptStartedAt"), undefined);
+  assert.equal((await waitingMessage.get()).get("deliveryStatus"), "failed");
+});
+
+test("the company pause blocks queued replies even with legacy settings and preserves confirmed site deliveries", async () => {
+  const tenantId = tenant(), chatId = `${tenantId}_chat`, messageId = `${tenantId}_message`;
+  const settings = adminDb.collection("tenant_settings").doc(`${tenantId}_legacy`);
+  await Promise.all([
+    settings.set({ tenantId, ai: { enabled: true, responsePaused: false } }),
+    adminDb.collection("chats").doc(chatId).set({ tenantId, channel: "site_chat", status: "open" }),
+    adminDb.collection("messages").doc(messageId).set({ tenantId, chatId, sender: "client", text: "Mensagem de demonstração", createdAt: new Date() }),
+  ]);
+  const enqueue = (id: string) => queueTenantChatText({ tenantId, chatId, text: "Resposta de demonstração",
+    clientRequestId: id, origin: "ai", aiSourceMessageId: messageId, actor: { id: "altum_ai", name: "Assistente" } });
+
+  const sent = await enqueue("acknowledged-before-company-pause");
+  const delivered = adminDb.collection("messages").doc(sent.messageId);
+  const acknowledgement = { tenantId, chatId, text: "Resposta de demonstração", sender: "agent", channel: "site_chat",
+    aiGenerated: true, status: "sent", deliveryStatus: "sent" };
+  await persistChatMessageAcknowledgement(delivered, acknowledgement, { merge: true });
+  const waiting = await enqueue("queued-before-company-pause");
+  const waitingMessage = adminDb.collection("messages").doc(waiting.messageId);
+  await settings.update({ "ai.responsePaused": true });
+
+  await assert.rejects(persistChatMessageAcknowledgement(waitingMessage, acknowledgement, { merge: true }),
+    /respostas automáticas da IA estão pausadas/);
+  assert.equal((await waitingMessage.get()).get("deliveryStatus"), "queued");
+  assert.equal((await processChatOutboundJobs({ jobId: sent.jobId, limit: 1 })).results[0]?.status, "sent");
+  assert.equal((await delivered.get()).get("deliveryStatus"), "sent");
+  assert.equal((await processChatOutboundJobs({ jobId: waiting.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+  const blocked = await adminDb.collection("chat_outbound_jobs").doc(waiting.jobId).get();
+  assert.equal(blocked.get("errorCode"), "AI_RESPONSES_PAUSED");
   assert.equal(blocked.get("providerAttemptStartedAt"), undefined);
   assert.equal((await waitingMessage.get()).get("deliveryStatus"), "failed");
 });

@@ -371,10 +371,11 @@ function AssistantWorkspace() {
 
   function buildSavePayload() {
     const merged = settings;
-    const { enabled, responsePaused, testOnly, ...assistantSettings } = merged;
     return {
-      ...assistantSettings,
-      ...(operatingStatus ? {} : { enabled, responsePaused, testOnly }),
+      ...merged,
+      enabled: undefined,
+      responsePaused: undefined,
+      testOnly: operatingStatus ? undefined : merged.testOnly,
       handoffNotifyEnabled: merged.handoffNotifyEnabled !== false,
       handoffNotifyPhones: handoffNotifyPhonesText
         .split("\n")

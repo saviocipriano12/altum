@@ -4,6 +4,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, hasTenantCapability, TenantAccessError, getTenantSettings } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { readTransactionalTenantSettings } from "@/lib/server/tenant-operation-authority";
 import { getBusinessProfile, normalizeBusinessProfileId } from "@/lib/business-profiles";
 import { normalizeAltumAssistantRole, type AltumAssistantRole } from "@/lib/ai-assistant-role";
 import { normalizeAiConversationRollout, type AiConversationRolloutMode } from "@/lib/ai-conversation-rollout";
@@ -433,6 +434,8 @@ export async function POST(
     assertTenantCapability(membership, "manage_ai");
 
     const body = (await req.json()) as Body;
+    const controlsOnly = Object.keys(body).every(key => key === "enabled" || key === "responsePaused");
+    const stoppingReplies = controlsOnly && (body.enabled === false || body.responsePaused === true);
     const currentSettings = await getTenantSettings(tenantId);
     const current = normalizeAiConfig(currentSettings, "stored");
     const requestedRollout = normalizeAiConversationRollout({
@@ -443,7 +446,7 @@ export async function POST(
         exclusiveTest: { tenantId, chatIds: body.testChatIds ?? current.testChatIds },
       } : {}),
     });
-    if (requestedRollout.exclusiveTest) {
+    if (requestedRollout.exclusiveTest && !stoppingReplies) {
       const ids = body.testChatIds ?? current.testChatIds;
       if (!Array.isArray(ids) || ids.length < 1 || ids.length > 5 ||
         ids.some((id) => typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,440}$/.test(id))) {
@@ -485,9 +488,6 @@ export async function POST(
     }
 
     const next = pruneUndefinedDeep({
-      enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled,
-      responsePaused:
-        typeof body.responsePaused === "boolean" ? body.responsePaused : current.responsePaused,
       agentName: body.agentName === undefined ? current.agentName : clean(body.agentName, 80),
       assistantRole:
         body.assistantRole === undefined
@@ -555,29 +555,32 @@ export async function POST(
       rollout: requestedRollout,
     });
 
-    // Devolvemos a configuracao resolvida (incluindo Blueprint ativo e
-    // defaults do segmento), igual ao que o agente recebe no runtime. Assim a
-    // tela nao mostra campos vazios ou defaults diferentes logo apos salvar.
-    const responseAi = normalizeAiConfig(
-      { ...(currentSettings || {}), ai: next } as Awaited<ReturnType<typeof getTenantSettings>>
-    );
-
-    await adminDb.runTransaction(async (tx) => {
+    const responseAi = await adminDb.runTransaction(async (tx) => {
       const settingsRef = adminDb.collection("tenant_settings").doc(tenantId);
-      const activation = (await tx.get(commercialOsActivationRefs(adminDb, tenantId).headRef)).data();
+      const [activationSnapshot, liveSettings] = await Promise.all([
+        tx.get(commercialOsActivationRefs(adminDb, tenantId).headRef),
+        readTransactionalTenantSettings(tx, tenantId),
+      ]);
+      const activation = activationSnapshot.data();
       const managed = activation?.tenantId === tenantId && ["active", "suspended"].includes(activation.status);
       if (managed && (body.enabled === true || typeof body.responsePaused === "boolean" || body.testOnly === true)) {
         throw new RouteAuthError(409, "commercial_os_manages_ai", "A operação comercial controla as respostas da IA desta empresa.");
       }
+      const ai = {
+        ...(controlsOnly ? liveSettings?.ai : next),
+        enabled: !managed && (typeof body.enabled === "boolean" ? body.enabled : liveSettings?.ai?.enabled !== false),
+        responsePaused: typeof body.responsePaused === "boolean" ? body.responsePaused : liveSettings?.ai?.responsePaused === true,
+      };
       tx.set(settingsRef, {
         tenantId,
-        ai: { ...next, ...(managed ? { enabled: false } : {}), rollout: { ...requestedRollout,
+        ai: controlsOnly ? ai : { ...ai, rollout: { ...requestedRollout,
           exclusiveTest: requestedRollout.exclusiveTest ?? FieldValue.delete(),
         } },
         updatedAt: FieldValue.serverTimestamp(),
         updatedBy: user.uid,
         updatedByName: user.name,
       }, { merge: true });
+      return normalizeAiConfig({ ...liveSettings, ai } as Awaited<ReturnType<typeof getTenantSettings>>);
     });
 
     return NextResponse.json({ ok: true, tenantId, ai: responseAi });

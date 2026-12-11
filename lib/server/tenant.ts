@@ -107,6 +107,7 @@ export type TenantMembership = {
 export type TenantSettings = {
   ai?: {
     enabled?: boolean;
+    responsePaused?: boolean;
     toneOfVoice?: string;
     businessSummary?: string;
     objective?: string;

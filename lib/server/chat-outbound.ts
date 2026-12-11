@@ -40,8 +40,8 @@ import { commerceSnapshotDigest } from "./commerce/event-identity";
 import { assertAutomaticContactConsent, ContactOptOutError } from "./contact-delivery-consent";
 import {assertScheduledFollowUpDelivery, ScheduledFollowUpError, verifyScheduledFollowUpTemplate} from "./crm/scheduled-follow-up";
 import { assertHumanChatActor, assertHumanOutboundAuthority, HumanOutboundAuthorityError } from "./human-outbound-authority";
-import { assertTenantModule } from "./tenant-entitlements";
 import { TenantAccessError } from "./tenant";
+import { assertCompanyAiResponseAllowed, CompanyAiResponsesPaused } from "./ai/company-response-policy";
 import { assertAutomationOperationalAuthority, AutomationOperationalAuthorityError } from "./automation-operational-authority";
 import { assertLegacyAutomationDeliveryAllowed, LegacyAutomationDeliveryError } from "./legacy-automation-delivery";
 import { assertPostSaleOutboundAuthority, PostSaleOutboundAuthorityError } from "./commerce/shopify-post-sale-conversation";
@@ -434,7 +434,7 @@ async function assertAiOutboundDeliveryAllowed(job: Record<string, unknown>) {
     throw new Error("Resposta automatica desatualizada. Consulte novamente antes de confirmar preco ou estoque.");
   }
   const tenantId = clean(job.tenantId, 180), chatId = clean(job.chatId, 180), sourceId = clean(job.aiSourceMessageId, 240);
-  await assertTenantModule(tenantId, "ai");
+  await assertCompanyAiResponseAllowed(tenantId);
   if (sourceId) {
     const turn = await readConversationTurn(tenantId, chatId);
     const data = turn.data();
@@ -563,7 +563,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         const message = messageRef ? await transaction.get(messageRef) : null;
         if (messageRef && (!message?.exists || message.data()?.tenantId !== claimed.tenantId || message.data()?.chatId !== claimed.chatId)) throw new Error("Falha de integridade: mensagem de envio fora da conversa.");
         const confirmed = message && confirmedWhatsAppOutboundId(doc.id, job.data()!, message.id, message.data());
-        const siteConfirmed = patch.errorCode === "AI_MODULE_DISABLED" && message &&
+        const siteConfirmed = (patch.errorCode === "AI_MODULE_DISABLED" || patch.errorCode === "AI_RESPONSES_PAUSED") && message &&
           hasConfirmedSiteAiOutbound(doc.id, job.data()!, message.id, message.data());
         const campaignRef = claimed.kind === "campaign_delivery" ? adminDb.collection("outbound_campaign_deliveries").doc(String(claimed.campaignDeliveryId)) : null;
         const campaignDelivery = campaignRef ? await transaction.get(campaignRef) : null;
@@ -628,7 +628,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           }
         }
         await assertHumanOutboundAuthority(job.data() || {}, transaction);
-        if (job.get("origin") === "ai") await assertTenantModule(String(job.get("tenantId")), "ai", transaction);
+        if (job.get("origin") === "ai") await assertCompanyAiResponseAllowed(String(job.get("tenantId")), transaction);
         await assertAutomaticContactConsent(job.data() || {}, transaction, job.createTime);
         await assertMcpMessageDeliveryAllowed(job.data() || {}, transaction);
         await assertCampaignRecipientAllowed(job.data() || {}, transaction);
@@ -933,6 +933,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
     } catch (error) {
       const aiModuleBlocked = claimed.origin === "ai" && !deliveryAttempted &&
         error instanceof TenantAccessError && error.code === "tenant_module_denied";
+      const aiResponsesPaused = error instanceof CompanyAiResponsesPaused && !deliveryAttempted;
       const message = aiModuleBlocked ? "O módulo de IA está desativado para esta empresa."
         : error instanceof Error ? clean(error.message, 500) : "Falha ao enviar mensagem.";
       const attempt = Number(claimed.attempts || 0) + 1;
@@ -950,6 +951,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
       const scheduledFollowUpBlocked = error instanceof ScheduledFollowUpError && !deliveryAttempted;
       const automationBlocked = (error instanceof AutomationOperationalAuthorityError || error instanceof LegacyAutomationDeliveryError) && !deliveryAttempted;
       const classification = aiModuleBlocked ? { status: "dead_letter" as const, errorCode: "AI_MODULE_DISABLED", retryAt: null }
+        : aiResponsesPaused ? { status: "dead_letter" as const, errorCode: "AI_RESPONSES_PAUSED", retryAt: null }
         : automationBlocked ? { status: "dead_letter" as const, errorCode: "AUTOMATION_AUTHORITY_REVOKED", retryAt: null }
         : scheduledFollowUpBlocked ? { status: "dead_letter" as const, errorCode: "FOLLOW_UP_CONTEXT_CHANGED", retryAt: null }
         : humanBlocked ? { status: "dead_letter" as const, errorCode: "HUMAN_AUTHORITY_REVOKED", retryAt: null }
