@@ -32,6 +32,7 @@ import { updateInboxNewMessageNotice, inboxUnreadCount } from "@/lib/inbox-new-m
 import { InboxLoadGate, shouldLoadInboxIncrementally } from "@/lib/inbox-load-gate";
 import { startInboxAiTest } from "@/lib/inbox-ai-test";
 import { getMediaCaption, isMediaPlaceholder } from "@/lib/message-media-placeholder";
+import type { ConversationAudioTranscript } from "@/lib/server/ai/inbound-enrichment-source";
 import { mergeConversationMessages } from "@/lib/inbox-message-revision";
 import { compareConversationOrder } from "@/lib/conversation-order";
 import { type InstagramMessageContext } from "@/lib/instagram-message-context";
@@ -236,6 +237,7 @@ type MessageItem = {
   mediaHeight?: number | null;
   mediaSize?: number | null;
   aiMultimodalSummary?: string | null;
+  audioTranscript?: ConversationAudioTranscript | null;
   mediaStatus?: "ready" | "missing" | "not_applicable";
   mediaUnavailableReason?: string | null;
   templateName?: string | null;
@@ -1500,10 +1502,6 @@ function safeUploadExtension(filename: string) {
   return String(filename || "").toLowerCase().match(/\.([a-z0-9]{1,8})$/)?.[1] || "bin";
 }
 
-function getAudioTranscript(message: MessageItem) {
-  return getMediaCaption("audio", getMessagePreview(message));
-}
-
 function ImageAttachment({ message }: { message: MessageItem }) {
   const [imageFailed, setImageFailed] = useState(false);
   const resolved = useProtectedMessageMedia(message);
@@ -1534,55 +1532,43 @@ function ImageAttachment({ message }: { message: MessageItem }) {
   );
 }
 
-function AudioAttachment({ message }: { message: MessageItem }) {
+function AudioAttachment({ message, transcriptInitiallyOpen }: { message: MessageItem; transcriptInitiallyOpen?: boolean }) {
   const [audioFailed, setAudioFailed] = useState(false);
   const resolved = useProtectedMessageMedia(message);
   const mediaUrl = resolved.mediaUrl;
   const unavailableReason = getMessageMediaUnavailableReason(message);
-  const transcript = getAudioTranscript(message);
+  const transcript = message.audioTranscript;
+  const caption = transcript?.status === "ready" && transcript.source === "assistant_audio" && transcript.text === message.text?.trim()
+    ? "" : getMediaCaption("audio", message.text);
 
   useEffect(() => {
     setAudioFailed(false);
   }, [message.id, message.mediaDuration, mediaUrl]);
 
-  if (message.mediaStatus === "missing" || audioFailed || resolved.failed) {
-    return (
-      <div className="mt-3 rounded-[18px] border border-[#d7e4ef] bg-[#f8fbfd] p-3 text-[#3b4a54]">
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#e7fce9] text-[#128C7E]">
-            <Mic className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs font-bold uppercase tracking-[0.08em] text-[#128C7E]">Audio</p>
-              <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-[#667781]">
-                {audioFailed || resolved.failed ? "falha ao carregar" : "arquivo indisponivel"}
-              </span>
-            </div>
-            {transcript ? (
-              <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[#111b21]">{transcript}</p>
-            ) : (
-              <p className="mt-1 text-sm leading-6 text-[#667781]">
-                {audioFailed || resolved.failed ? "Nao foi possivel carregar o audio protegido." : unavailableReason}
-              </p>
-            )}
-            {message.mediaUrl ? <button type="button" onClick={() => { setAudioFailed(false); resolved.retry(); }} className="mt-2 text-xs font-semibold text-[var(--cliente-primary)]">Tentar carregar áudio novamente</button> : null}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!mediaUrl) {
-    return <div className="flex min-h-16 items-center gap-2 py-2 text-xs text-current opacity-70"><Loader2 className="h-4 w-4 animate-spin" />Carregando áudio...</div>;
-  }
-
+  const playbackFailed = audioFailed || resolved.failed;
   return (
-    <div className="py-0.5">
-      <VoiceMessagePlayer src={mediaUrl} initialDuration={message.mediaDuration} onError={() => setAudioFailed(true)} />
-      {transcript ? (
-        <details className="mt-1 text-xs text-[#54656f]"><summary className="cursor-pointer">Ver transcrição</summary><p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{transcript}</p></details>
-      ) : null}
+    <div className="space-y-1 py-0.5">
+      {message.mediaStatus === "missing" || playbackFailed ? (
+        <div className="py-1 text-sm">
+          <p>{playbackFailed ? "Não foi possível carregar o áudio." : unavailableReason}</p>
+          {message.mediaUrl && <button type="button" onClick={() => { setAudioFailed(false); resolved.retry(); }}
+            className="min-h-11 text-xs font-semibold text-[var(--cliente-primary)]">Tentar carregar áudio novamente</button>}
+        </div>
+      ) : mediaUrl ? (
+        <VoiceMessagePlayer src={mediaUrl} initialDuration={message.mediaDuration} onError={() => setAudioFailed(true)} />
+      ) : (
+        <div className="flex min-h-11 items-center gap-2 text-xs text-current opacity-70">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Carregando áudio…
+        </div>
+      )}
+      {caption && <p className="whitespace-pre-wrap break-words text-sm leading-6">{caption}</p>}
+      {transcript?.status === "ready" && (
+        <details open={transcriptInitiallyOpen || undefined} className="text-xs text-[var(--cliente-card-text-muted)]">
+          <summary className="min-h-11 cursor-pointer py-3">Ver transcrição</summary>
+          <p className="whitespace-pre-wrap break-words text-sm leading-6 text-[var(--cliente-card-text)]">{transcript.text}</p>
+        </details>
+      )}
+      {transcript?.status === "unavailable" && <p className="text-xs text-[var(--cliente-card-text-muted)]">Transcrição indisponível.</p>}
     </div>
   );
 }
@@ -1722,6 +1708,7 @@ function MessageBubble({
   onRetryOutbound,
   retrying,
   canOperate,
+  transcriptInitiallyOpen,
 }: {
   message: MessageItem;
   chatId: string;
@@ -1734,6 +1721,7 @@ function MessageBubble({
   onRetryOutbound?: (confirmedNotDelivered: boolean) => void;
   retrying?: boolean;
   canOperate?: boolean;
+  transcriptInitiallyOpen?: boolean;
 }) {
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
@@ -1875,7 +1863,7 @@ function MessageBubble({
           ) : null}
           {type === "image" ? <ImageAttachment message={message} /> : null}
           {type === "video" ? <VideoAttachment message={message} /> : null}
-          {type === "audio" ? <AudioAttachment message={message} /> : null}
+          {type === "audio" ? <AudioAttachment message={message} transcriptInitiallyOpen={transcriptInitiallyOpen} /> : null}
           {type === "document" ? <DocumentAttachment message={message} /> : null}
           {type === "template" ? <TemplateHeaderPreview message={message} /> : null}
           {message.aiMultimodalSummary ? (
@@ -3927,7 +3915,7 @@ export default function ClienteInboxPage() {
   }
 
   async function handleCopyMessage(message: MessageItem) {
-    const text = getMessagePreview(message);
+    const text = message.audioTranscript?.status === "ready" ? message.audioTranscript.text : getMessagePreview(message);
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -6712,7 +6700,7 @@ export default function ClienteInboxPage() {
               threadTitleRef.current?.focus({ preventScroll: true });
             }} key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
-              renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} /></>} /> : null}
+              renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} transcriptInitiallyOpen /></>} /> : null}
           <div
             ref={messagesScrollRef}
             style={{ overflowAnchor: "none" }}

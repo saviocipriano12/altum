@@ -37,7 +37,7 @@ test("real audio pipeline produces one placeholder and legacy variants are not t
     senderExternalId: parsed.from, providerEventId: parsed.messageId, text: parsed.text, attachments: [{ type: parsed.messageType, caption: parsed.text }] });
   assert.ok(result.accepted);
   assert.equal(result.event.text, "[Áudio recebido]");
-  for (const text of ["[Áudio recebido]", "[Audio recebido] [Áudio recebido]", "[Áudio recebido] [Áudio recebido]"]) assert.equal(isMediaPlaceholder("audio", text), true);
+  for (const text of ["Áudio", "[Áudio]", "[Áudio recebido]", "[Audio recebido] [Áudio recebido]", "[Áudio recebido] [Áudio recebido]"]) assert.equal(isMediaPlaceholder("audio", text), true);
   assert.equal(isMediaPlaceholder("audio", "Quero ouvir o áudio recebido ontem"), false);
 });
 test("media captions preserve the customer words while hiding generated trailing labels", () => {

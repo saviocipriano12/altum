@@ -2,7 +2,7 @@
 export function isMediaPlaceholder(type: string, value?: string | null) {
   const text = String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
   if (!text) return true;
-  const labels: Record<string, string> = { audio: "audio (?:recebido|enviado)", image: "imagem (?:recebida|enviada)", video: "video (?:recebido|enviado)", document: "(?:arquivo recebido|documento enviado)" };
+  const labels: Record<string, string> = { audio: "audio(?: (?:recebido|enviado))?", image: "imagem (?:recebida|enviada)", video: "video (?:recebido|enviado)", document: "(?:arquivo recebido|documento enviado)" };
   const label = labels[type];
   return Boolean(label && new RegExp(`^(?:\\[?${label}\\]?\\s*)+$`).test(text));
 }

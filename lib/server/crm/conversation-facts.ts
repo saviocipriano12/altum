@@ -1,6 +1,14 @@
 import { countConversationQuestions, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 
-const budgetNumber = String.raw`\d+(?:[.,]\d+)*(?:\s*(?:mil|reais?|k))?`;
+const units = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9 };
+const teens = { dez: 10, onze: 11, doze: 12, treze: 13, quatorze: 14, catorze: 14, quinze: 15, dezesseis: 16, dezessete: 17, dezoito: 18, dezenove: 19 };
+const tens = { vinte: 20, trinta: 30, quarenta: 40, cinquenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90 };
+const hundreds = { cento: 100, duzentos: 200, trezentos: 300, quatrocentos: 400, quinhentos: 500, seiscentos: 600, setecentos: 700, oitocentos: 800, novecentos: 900 };
+const wordValues: Record<string, number> = { ...units, ...teens, ...tens, ...hundreds, cem: 100 };
+const under100 = `(?:${Object.keys(units).join("|")}|${Object.keys(teens).join("|")}|(?:${Object.keys(tens).join("|")})(?: e (?:${Object.keys(units).join("|")}))?)`;
+const under1000 = `(?:cem|(?:${Object.keys(hundreds).join("|")})(?: e ${under100})?|${under100})`;
+const amountInWords = `(?:(?:${under1000} )?mil(?: e ${under1000})?|${under1000}|zero)(?: de)? reais?`;
+const budgetNumber = String.raw`(?:\d+(?:[.,]\d+)*(?:\s*(?:mil(?:\s+reais?)?|reais?|k))?|${amountInWords})`;
 const budgetAmount = String.raw`(?:r\$\s*)?(${budgetNumber})\b(?![.,]\d|\s*%|\s*(?:x\b|×)|\s+(?:parcelas?|vezes|meses|dias|pessoas?|unidades?)\b)`;
 const buyerBudgetPatterns = [
   new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
@@ -29,7 +37,14 @@ function budgetFromStatements(normalized: string): string | undefined {
       if (!latest || match.index! + match[0].length > latest.index! + latest[0].length) latest = match;
     }
   }
-  return latest ? latest[1]?.trim() ?? "" : undefined;
+  if (!latest) return undefined;
+  const amount = latest[1]?.trim() ?? "";
+  if (!amount || /^\d/.test(amount)) return amount;
+  const words = amount.replace(/(?: de)? reais?$/, "");
+  const thousands = words.match(/^(?:(.*) )?mil(?: e (.+))?$/);
+  const sum = (number: string) => number.split(" ").reduce((value, word) => value + (wordValues[word] || 0), 0);
+  const value = thousands ? (thousands[1] ? sum(thousands[1]) : 1) * 1000 + sum(thousands[2] || "") : sum(words);
+  return `${value} ${value === 1 ? "real" : "reais"}`;
 }
 
 /** An empty value records a buyer's explicit withdrawal of the previous amount. */

@@ -10,6 +10,7 @@ const { queueTenantChatMediaBuffer, queueTenantChatText } = await import("../lib
 const { createChatOutboundIdentity } = await import("../lib/server/chat-outbound-idempotency.ts");
 const { ChatOutboundPayloadError } = await import("../lib/server/chat-outbound-payload.ts");
 const { GET: history } = await import("../app/api/tenant/[tenantId]/chats/[chatId]/messages/route.ts");
+const { commitInboundMessageEnrichment } = await import("../lib/server/ai/inbound-enrichment-write.ts");
 const routes = await Promise.all([import("../app/api/tenant/[tenantId]/chats/[chatId]/send/route.ts"),
   import("../app/api/tenant/[tenantId]/chats/[chatId]/send-media/route.ts"),
   import("../app/api/tenant/[tenantId]/chats/[chatId]/send-stored-media/route.ts"),
@@ -128,10 +129,32 @@ test("authenticated routes validate request keys and scope accepted text and med
     const messageRef = adminDb.collection("messages").doc(acceptedMedia.messageId);
     await messageRef.delete();
     assert.equal((await (await mediaReceiptFor(mediaRequestId)).json()).mediaReceipt, null);
+
+    const inbound = adminDb.collection("messages").doc(`${chatId}_inbound_audio`);
+    const caption = "Segue o que combinamos.";
+    const transcript = "Consigo investir três mil reais.";
+    await inbound.set({ tenantId, chatId, sender: "client", type: "audio", text: caption, mediaUrl: "https://example.invalid/v1.ogg", createdAt: new Date() });
+    const readAudio = async () => {
+      const response = await history(new Request(`http://127.0.0.1/qa?id=${inbound.id}`, {
+        headers: { authorization: `Bearer ${token}` },
+      }), { params: Promise.resolve({ tenantId, chatId }) });
+      assert.equal(response.status, 200);
+      return (await response.json()).items[0];
+    };
+    assert.equal((await readAudio()).audioTranscript, null);
+    const enrichment = await commitInboundMessageEnrichment({ tenantId, chatId, messageId: inbound.id, source: await inbound.get(),
+      patch: { aiNormalizedText: transcript, aiMultimodalSummary: `Audio transcrito: ${transcript}`, aiMediaProcessError: null } });
+    assert.equal(enrichment.applied, true);
+    const interpreted = await readAudio();
+    assert.equal(interpreted.text, caption);
+    assert.equal(interpreted.aiMultimodalSummary, null);
+    assert.deepEqual(interpreted.audioTranscript, { status: "ready", source: "customer_audio", text: transcript });
+    await inbound.update({ mediaUrl: "https://example.invalid/v2.ogg" });
+    assert.equal((await readAudio()).audioTranscript, null);
   } finally {
     await adminStorage.bucket("demo-altum-qa-lab.appspot.com")
       .file(`chat-media/${tenantId}/${chatId}/${mediaIdentity.messageId}.bin`).delete({ ignoreNotFound: true });
-    for (const collection of ["messages", "chat_outbound_jobs", "chat_media_uploads", "chat_outbound_locks", "chat_state", "chats", "tenant_users", "users", "tenants", "tenant_entitlements"]) {
+    for (const collection of ["messages", "chat_outbound_jobs", "chat_media_uploads", "chat_outbound_locks", "chat_state", "chats", "tenant_users", "users", "tenants", "tenant_entitlements", "crm_observation_jobs"]) {
       const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
       await Promise.all(rows.docs.map((row) => row.ref.delete()));
     }

@@ -46,3 +46,22 @@ export function observedMessageContent(row: Record<string, unknown>, generation:
     enrichmentToken: current ? String(row.aiMediaWriteToken) : "",
   };
 }
+
+export type ConversationAudioTranscript =
+  | { status: "ready"; text: string; source: "customer_audio" | "assistant_audio" }
+  | { status: "unavailable" };
+
+export function conversationAudioTranscript(row: Record<string, unknown>, generation: Generation | undefined): ConversationAudioTranscript | null {
+  if (String(row.type || "").toLowerCase() !== "audio") return null;
+  if (row.sender === "agent" && row.voiceReply === true && row.aiGenerated === true) {
+    const text = typeof row.voiceReplyTranscript === "string" ? row.voiceReplyTranscript.trim() : "";
+    return text ? { status: "ready", text: text.slice(0, 1400), source: "assistant_audio" } : null;
+  }
+  if (row.sender !== "client") return null;
+  if (row.aiMediaProcessError) {
+    return hasCurrentInboundEnrichment(row, generation) ? { status: "unavailable" } : null;
+  }
+  const content = observedMessageContent(row, generation);
+  return content.kind === "audio_transcription"
+    ? { status: "ready", text: content.text.slice(0, 1400), source: "customer_audio" } : null;
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractObservedCommercialFacts as facts } from "../lib/server/crm/conversation-facts.ts";
+import { extractObservedCommercialFacts as facts, isStandaloneBuyerBudget } from "../lib/server/crm/conversation-facts.ts";
 import { normalizePipelineStages, validateCustomizedPipelineStages } from "../lib/pipeline.ts";
 import { parseEvolutionInbound } from "../lib/server/messaging/evolution-webhook.ts";
 import { readGatewayWhatsAppGroup } from "../lib/server/messaging/whatsapp-group.ts";
@@ -19,6 +19,19 @@ test("buyer budget is explicit, never a telephone, year or quoted seller price",
   assert.equal(facts("Meu orçamento era 8 mil, agora é 5 mil. Qual é o preço do plano?").budgetBand, "5 mil");
   assert.equal(facts("Ainda não defini meu orçamento. Qual é o preço do plano?").budgetBand, "");
   assert.equal(facts("Meu orçamento é R$ 5.000,50? Só quero entender como funciona.").budgetBand, undefined);
+});
+
+test("spoken reais can be recorded and corrected as an explicit buyer budget", () => {
+  assert.equal(facts("Meu orçamento é de três mil reais. Preciso implantar o atendimento até sexta-feira.").budgetBand, "3000 reais");
+  assert.equal(facts("Só posso investir até mil e quinhentos reais.").budgetBand, "1500 reais");
+  assert.equal(facts("Nosso orçamento era dois mil reais, agora é mil e duzentos reais.").budgetBand, "1200 reais");
+  assert.equal(facts("Meu orçamento é duzentos e quarenta e três reais.").budgetBand, "243 reais");
+  assert.equal(facts("Meu orçamento é zero reais.").budgetBand, "0 reais");
+  assert.equal(isStandaloneBuyerBudget("Meu orçamento é de três mil reais."), true);
+  for (const text of ["Se eu posso investir três mil reais", "Não posso investir três mil reais",
+    "Posso investir três mil reais?", "Nosso fornecedor cobrou três mil reais", "Posso comprar três mil unidades"]) {
+    assert.equal(facts(text).budgetBand, undefined, text);
+  }
 });
 
 test("CRM keeps specific facts without mentioned-in-conversation placeholders", () => {

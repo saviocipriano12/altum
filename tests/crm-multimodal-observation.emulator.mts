@@ -6,7 +6,7 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBL
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { commitInboundMessageEnrichment: commit } = await import("../lib/server/ai/inbound-enrichment-write.ts");
-const { observedMessageContent } = await import("../lib/server/ai/inbound-enrichment-source.ts");
+const { conversationAudioTranscript, observedMessageContent } = await import("../lib/server/ai/inbound-enrichment-source.ts");
 const { commercialEvidenceFacts } = await import("../lib/crm-field-evidence.ts");
 const { observeConversationCommercialState: observe } = await import("../lib/server/crm/conversation-intelligence.ts");
 const { crmObservationJobId: jobId, enqueueConversationCommercialObservation: enqueue, processConversationCommercialObservationJobs: processJobs } = await import("../lib/server/crm/conversation-observation-queue.ts");
@@ -57,6 +57,10 @@ test("late transcription reopens a completed observation and fills factual CRM f
   assert.equal(row.aiFieldEvidence["custom.orcamento"].contentKind, "audio_transcription");
   assert.ok(row.aiFieldEvidence["custom.orcamento"].enrichmentToken);
   const visibleBudget = commercialEvidenceFacts(row).find(fact => fact.label === "Orçamento");
+  const transcript = await f.message.get();
+  assert.deepEqual(conversationAudioTranscript(transcript.data()!, transcript.createTime), {
+    status: "ready", source: "customer_audio", text: "Meu orçamento é R$ 7.000 reais. Minha cidade é Recife",
+  });
   assert.equal(visibleBudget?.value, "7.000 reais");
   assert.equal(visibleBudget?.sourceLabel, "Extraído de áudio");
   const sourceHref = new URL(visibleBudget!.conversationHref!, "http://localhost");
@@ -88,9 +92,13 @@ test("human qualification survives the asynchronous transcription", async () => 
 test("a successful retry replaces a failed interpretation and reopens its completed job", async () => {
   const f = await fixture();
   await f.enrich({ aiNormalizedText: "[Audio recebido]", aiMediaProcessError: "audio_transcription_http_503" });
+  let transcript = await f.message.get();
+  assert.deepEqual(conversationAudioTranscript(transcript.data()!, transcript.createTime), { status: "unavailable" });
   await processJobs({ jobId: jobId(tenantId, f.message.id) });
   assert.equal((await f.lead.get()).data()?.customFields?.orcamento, undefined);
-  await f.enrich({ aiNormalizedText: "Meu orçamento é 4000 reais", aiMediaProcessError: null });
+  await f.enrich({ aiNormalizedText: "Meu orçamento é quatro mil reais", aiMediaProcessError: null });
+  transcript = await f.message.get();
+  assert.equal(conversationAudioTranscript(transcript.data()!, transcript.createTime)?.status, "ready");
   await processJobs({ jobId: jobId(tenantId, f.message.id) });
   assert.equal((await f.lead.get()).data()?.customFields?.orcamento, "4000 reais");
 });
@@ -139,9 +147,19 @@ test("editing the attachment or recreating its message invalidates old interpret
     else { await f.message.delete(); await f.message.set(prior.data()!); }
     const current = await f.message.get();
     assert.equal(observedMessageContent(current.data()!, current.createTime).text, "");
+    assert.equal(conversationAudioTranscript(current.data()!, current.createTime), null);
     await observe(f.input);
     assert.equal((await f.lead.get()).data()?.customFields?.orcamento, undefined);
   }
+});
+
+test("a caption stays separate from the assistant's confirmed voice text", () => {
+  const caption = { sender: "agent", type: "audio", text: "Disponibilidade da próxima semana" };
+  assert.equal(conversationAudioTranscript(caption, undefined), null);
+  assert.equal(conversationAudioTranscript({ ...caption, voiceReplyTranscript: caption.text }, undefined), null);
+  assert.deepEqual(conversationAudioTranscript({
+    ...caption, aiGenerated: true, voiceReply: true, voiceReplyTranscript: "Posso confirmar o horário de terça.",
+  }, undefined), { status: "ready", text: "Posso confirmar o horário de terça.", source: "assistant_audio" });
 });
 
 test("an annotation commit failure cannot leave a job for an unpublished transcription", async () => {

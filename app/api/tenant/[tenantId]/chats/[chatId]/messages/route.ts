@@ -9,6 +9,7 @@ import { assertChatCommercialAccess } from "@/lib/server/commercial-access";
 import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
 import { compareConversationOrder } from "@/lib/conversation-order";
 import { ChatOutboundRequestIdError, createChatOutboundIdentity } from "@/lib/server/chat-outbound-idempotency";
+import { conversationAudioTranscript } from "@/lib/server/ai/inbound-enrichment-source";
 
 const MEDIA_TYPES = new Set(["image", "audio", "document", "video"]);
 
@@ -235,7 +236,8 @@ export async function GET(
           mediaWidth: numericValue(data.mediaWidth),
           mediaHeight: numericValue(data.mediaHeight),
           mediaSize: numericValue(data.mediaSize),
-          aiMultimodalSummary: cleanMessageText(data.aiMultimodalSummary, 900) || null,
+          audioTranscript: type === "audio" ? conversationAudioTranscript(data, doc.createTime) : null,
+          aiMultimodalSummary: type === "audio" ? null : cleanMessageText(data.aiMultimodalSummary, 900) || null,
           mediaThumbnail:
             canRenderMedia && (type === "image" || type === "video")
               ? buildProtectedMediaUrl(tenantId, chatId, doc.id)
