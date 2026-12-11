@@ -23,6 +23,17 @@ export function resolveConversationDebounceMs(input?: {
   return Math.min(MAX_DEBOUNCE_MS, Math.max(0, Math.round(value)));
 }
 
+export function remainingConversationSettleMs(input: {
+  debounceMs: number;
+  safetyMarginMs: number;
+  availableAtMs: number | null;
+  nowMs: number;
+}) {
+  const fullWaitMs = input.debounceMs + input.safetyMarginMs;
+  return input.availableAtMs === null ? fullWaitMs
+    : Math.max(0, Math.min(fullWaitMs, input.availableAtMs + input.safetyMarginMs - input.nowMs));
+}
+
 export function getConversationTurnDocId(tenantId: string, chatId: string) {
   return `turn_v2_${createHash("sha256").update(JSON.stringify([tenantId, chatId])).digest("hex")}`;
 }

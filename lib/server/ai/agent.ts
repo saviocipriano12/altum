@@ -99,7 +99,7 @@ import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/
 import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/lib/server/crm/agent-commercial-task";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
 import {createConversationCommercialDraft} from "@/lib/server/crm/agent-commercial-draft";
-import { loadTenantPipelineConfig } from "@/lib/server/crm/pipeline";
+import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
 import { prepareConversationProjectionEffects } from "@/lib/server/crm/conversation-projection-effects";
 import { conversationStageTransitionId, processConversationStageTransition } from "@/lib/server/crm/conversation-stage-transition";
@@ -3335,7 +3335,7 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
     actions.push("track_field_evidence");
   }
 
-  const pipelineDefinitions = (await loadTenantPipelineConfig(input.tenantId)).stages;
+  const pipelineDefinitions = await loadTenantPipelineStages(input.tenantId);
   const pipelineStages = pipelineDefinitions.map(stage => stage.id);
   const suggestedStage = resolveAiPipelineProposal(input.pipelineStageProposal, pipelineDefinitions, input.inboundText)
     || suggestPipelineStageForAiAction(input.plan.nextAction, pipelineDefinitions);
@@ -5306,7 +5306,7 @@ export async function handleIncomingMessage(
   }
 
   const turnPolicy = classifyConversationTurn(inboundText, messageType);
-  const [conversation, kbDocs, runtimeState, leadMemory, learningHints] = await Promise.all([
+  const [conversation, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
     fetchConversation(chatId, tenantId),
     fetchKbDocs(
       tenantId,
@@ -5318,6 +5318,7 @@ export async function handleIncomingMessage(
     getConversationRuntimeState(tenantId, chatId, conversationFence),
     leadId ? getLeadMemory(tenantId, leadId, relationshipIdentityKey) : Promise.resolve(null),
     getTenantLearningHints(tenantId),
+    loadTenantPipelineStages(tenantId),
   ]);
   let visualCatalogDecision = decideCommercialVisualMatches([], []);
   if (messageType.toLowerCase() === "image" && kbDocs.some((doc) => doc.type === "catalog")) {
@@ -5420,7 +5421,7 @@ export async function handleIncomingMessage(
     relationshipRevision: specialistDecision.continuity.relationshipRevision,
   };
   const tenantContext = compileTenantAiContext({
-    pipelineStages: (await loadTenantPipelineConfig(tenantId)).stages,
+    pipelineStages,
     tenantId,
     agentName: aiConfig.agentName,
     assistantRole: effectiveAssistantRole,

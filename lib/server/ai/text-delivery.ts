@@ -23,12 +23,14 @@ export async function deliverAiConversationText(input: AiConversationTextInput) 
   const accepted = await queueAiConversationText(input);
   const outbound = await import("@/lib/server/chat-outbound");
   await outbound.processChatOutboundJobs({ jobId: accepted.jobId, limit: 1 });
-  const job = await adminDb.collection("chat_outbound_jobs").doc(accepted.jobId).get();
+  const [job, message] = await adminDb.getAll(
+    adminDb.collection("chat_outbound_jobs").doc(accepted.jobId),
+    adminDb.collection("messages").doc(accepted.messageId),
+  );
   if (job.data()?.status !== "completed") {
     // The durable outbox owns retry/reconciliation. Never fall back to direct send.
     throw new Error("Resposta da IA registrada na fila, mas a entrega ainda nao foi confirmada.");
   }
-  const message = await adminDb.collection("messages").doc(accepted.messageId).get();
   return { messageId: accepted.messageId, jobId: accepted.jobId,
     externalMessageId: typeof message.data()?.metaMessageId === "string" ? message.data()!.metaMessageId as string : null };
 }

@@ -22,6 +22,7 @@ import {
 import {
   isSupersededConversationTurn,
   resolveConversationDebounceMs,
+  remainingConversationSettleMs,
 } from "@/lib/server/ai/turn-coordinator";
 import { prepareConversationTurn, writeConversationTurn } from "@/lib/server/ai/conversation-turn-store";
 import { assertChatStateScope, ChatStateIdentityError, ChatStateContextError } from "@/lib/chat-state-scope";
@@ -578,11 +579,15 @@ async function claimJob(jobId: string): Promise<ClaimedJob | null> {
     if (lockedAt && now - lockedAt <= LOCK_TTL_MS) return null;
 
     let preparedTurn: Awaited<ReturnType<typeof prepareConversationTurn>>;
-    const chat = await tx.get(adminDb.collection("chats").doc(chatId));
+    let chat: FirebaseFirestore.DocumentSnapshot;
     try {
-      const state = await tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chatId)));
+      let state: FirebaseFirestore.DocumentSnapshot;
+      [chat, state, preparedTurn] = await Promise.all([
+        tx.get(adminDb.collection("chats").doc(chatId)),
+        tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chatId))),
+        prepareConversationTurn(tx, tenantId, chatId),
+      ]);
       assertChatStateScope(state.data(), tenantId, chatId);
-      preparedTurn = await prepareConversationTurn(tx, tenantId, chatId);
     } catch (error) {
       if (!(error instanceof ChatStateIdentityError) && !(error instanceof Error && ["AI_TURN_IDENTITY_CONFLICT", "AI_TURN_LEGACY_IDENTITY_CONFLICT"].includes(error.message))) throw error;
       tx.update(jobRef, { status: "reconciliation_required", lockedAt: null, lastErrorCode: "payload_invalid",
@@ -956,7 +961,10 @@ async function processAiJobNowInWorker(jobId: string) {
       try { await resumeConfirmedHandoffEffects({ tenantId: existing.tenantId, chatId: existing.chatId, messageId: existing.messageId }); }
       catch (error) { if (!(error instanceof HandlerContinuationReviewError)) throw error; }
     }
-    await recoverExpiredAiJob(normalizedJobId);
+    if (existing?.type === JOB_TYPE && existing.status === "processing" &&
+      (toDate(existing.lockedAt)?.getTime() || 0) <= Date.now() - LOCK_TTL_MS) {
+      await recoverExpiredAiJob(normalizedJobId);
+    }
     const claimed = await claimJob(normalizedJobId);
     if (!claimed) return null;
 
@@ -984,7 +992,13 @@ export async function processAiJobAfterSettle(
     configuredMs: process.env.ALTUM_AI_CONVERSATION_DEBOUNCE_MS,
   });
   const safetyMarginMs = Math.min(2_000, Math.max(100, options?.safetyMarginMs ?? 350));
-  const waitMs = debounceMs + safetyMarginMs;
+  const normalizedJobId = jobId.trim();
+  const scheduledJob = normalizedJobId
+    ? await adminDb.collection("jobs").doc(normalizedJobId).get().catch(() => null)
+    : null;
+  const row = scheduledJob?.data();
+  const availableAtMs = row?.type === JOB_TYPE && row.status === "pending" ? toDate(row.availableAt)?.getTime() ?? null : null;
+  const waitMs = remainingConversationSettleMs({ debounceMs, safetyMarginMs, availableAtMs, nowMs: Date.now() });
   if (waitMs > 0) {
     await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
   }

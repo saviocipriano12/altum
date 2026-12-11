@@ -6,7 +6,7 @@ import { CONVERSATION_TURN_COLLECTION, getConversationTurnDocId, getLegacyConver
 export async function prepareConversationTurn(tx: FirebaseFirestore.Transaction, tenantId: string, chatId: string, admission = false) {
   const ref = adminDb.collection(CONVERSATION_TURN_COLLECTION).doc(getConversationTurnDocId(tenantId, chatId));
   const legacyRef = adminDb.collection("ai_conversation_turns").doc(getLegacyConversationTurnDocId(tenantId, chatId));
-  const [current, legacy] = await Promise.all([tx.get(ref), tx.get(legacyRef)]);
+  const [current, legacy] = await tx.getAll(ref, legacyRef);
   const owned = (row: FirebaseFirestore.DocumentData | undefined) => row?.tenantId === tenantId && row?.chatId === chatId;
   if (current.exists && !owned(current.data())) throw new Error("AI_TURN_IDENTITY_CONFLICT");
   const legacyOwned = legacy.exists && owned(legacy.data());

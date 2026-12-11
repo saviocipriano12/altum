@@ -34,7 +34,7 @@ export async function prepareAiExecutionAuthority(tenantId: string, chatId: stri
     adminDb.collection(CONVERSATION_TURN_COLLECTION).doc(getConversationTurnDocId(tenantId, chatId)),
     adminDb.collection("chats").doc(chatId),
     adminDb.collection("ai_conversation_turns").doc(getLegacyConversationTurnDocId(tenantId, chatId))];
-  const [root, turn, chat, legacy] = await Promise.all(refs.map(ref => tx ? tx.get(ref) : ref.get()));
+  const [root, turn, chat, legacy] = await (tx ? tx.getAll(...refs) : adminDb.getAll(...refs));
   const job = root.data(), coordinator = turn.data(), old = legacy.data();
   const lockedAt = job?.lockedAt?.toMillis?.() || job?.lockedAt?.getTime?.() || 0;
   if (!root.exists || observationSnapshotVersion(root.createTime) !== context.originNotAfter || job?.type !== "ai_incoming_message" ||
