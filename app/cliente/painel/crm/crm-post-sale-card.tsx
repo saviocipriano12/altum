@@ -11,7 +11,7 @@ import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from 
 
 type Props = {
   tenantId: string; leadId: string; won: boolean; owner: string; canOperate: boolean; ready: boolean; checkedAt: number;
-  focusOnOpen: boolean; stageLabel: string;
+  focusOnOpen: boolean; stageLabel: string; taskOwnerLabel?: string;
   tasks?: PostSaleTask[]; actions?: PostSaleAction[]; order?: PostSaleOrder; orderLabel?: string;
   agendaHref: (taskId?: string) => string; conversationHref: string; onRefresh: () => void;
 };
@@ -21,7 +21,7 @@ type SaleSnapshot = {
 };
 
 export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, ready, checkedAt, tasks = [], actions = [],
-  focusOnOpen, stageLabel, order, orderLabel, agendaHref, conversationHref, onRefresh }: Props) {
+  focusOnOpen, stageLabel, taskOwnerLabel, order, orderLabel, agendaHref, conversationHref, onRefresh }: Props) {
   const id = useId();
   const [draft, setDraft] = useState<{ title: string; due: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -160,7 +160,11 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
     {orderNeedsReview || review || (!won && pending) ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
       {orderNeedsReview ? "Confira o pagamento e a situação do pedido antes de agendar o pós-venda." : "Confira as tarefas de pós-venda na Agenda antes de entrar em contato."}
     </p> : null}
-    {pending ? <p className="break-words text-sm"><strong>{pending.title || "Acompanhamento registrado"}</strong><span className="block text-xs text-[var(--cliente-card-text-soft)]">{formatLocalCalendarTime(pending.dueAt)}</span></p> : null}
+    {pending ? <p className="break-words text-sm">
+      <strong>{pending.title || "Acompanhamento registrado"}</strong>
+      <span className="block text-xs text-[var(--cliente-card-text-soft)]">{formatLocalCalendarTime(pending.dueAt)}</span>
+      {taskOwnerLabel ? <span className="block text-xs text-[var(--cliente-card-text-soft)]">{taskOwnerLabel}</span> : null}
+    </p> : null}
     {automation ? <p className="text-sm text-[var(--cliente-card-text-soft)]">Já existe uma ação de pós-venda na fila da loja.</p> : null}
     {notice ? <p ref={receipt} tabIndex={-1} role="status" className="text-sm font-semibold">{notice}</p> : null}
     {canSchedule && !draft ? <CrmButton id={`${id}-trigger`} type="button" tone="primary" onClick={openDraft}>Agendar acompanhamento</CrmButton> : null}

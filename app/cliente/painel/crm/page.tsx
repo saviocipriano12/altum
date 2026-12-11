@@ -10,7 +10,7 @@ import { OpportunityConversationFields } from "./opportunity-conversation-fields
 import { CrmAppointmentCard } from "./crm-appointment-card";
 import { CrmPostSaleCard } from "./crm-post-sale-card";
 import { CrmWhatsAppPermission } from "./crm-whatsapp-permission";
-import { isPostSaleWon, latestPostSaleOrder, postSaleOrderNeedsReview, postSaleOrderState } from "@/lib/crm-post-sale";
+import { isPostSaleWon, latestPostSaleOrder, openPostSaleTask, postSaleOrderNeedsReview, postSaleOrderState } from "@/lib/crm-post-sale";
 import { commercialValueCoverage, isHotCommercialOpportunity, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
@@ -1832,6 +1832,9 @@ function CrmWorkspaceContent() {
     ? registeredActivity.ownerName || sellerOptions.find(seller => seller.id === registeredActivity.ownerUserId)?.name ||
       (registeredActivity.ownerUserId === tenant?.userId ? "Eu" : "Nome não informado")
     : registeredActivity?.ownerName;
+  const registeredOwnerLabel = registeredOwner
+    ? `${registeredActivity?.ownerInherited ? "Responsável pela oportunidade" : "Responsável pelo retorno"} · ${registeredOwner}`
+    : "Retorno sem responsável";
   const selectedOrders = detail?.orders || [];
   const latestOrder = latestPostSaleOrder(selectedOrders);
   const orderNeedsReview = postSaleOrderNeedsReview(latestOrder);
@@ -1870,6 +1873,8 @@ function CrmWorkspaceContent() {
   const selectedWon = Boolean(selectedLead && isPostSaleWon(normalizeStage(selectedLead)));
   const focusPostSale = Boolean(postSaleLead && selectedLead?.id === postSaleLead);
   const postSaleReady = Boolean(detail && detailSync?.scope === detailScope && !detailSync.failed);
+  const returnShownInPostSale = focusPostSale && postSaleReady && profileSection === "summary" &&
+    Boolean(registeredTaskId && openPostSaleTask(detail?.tasks || [])?.id === registeredTaskId);
   const profileOwner = detail?.assignment
     ? detail.assignment.name || (detail.assignment.assigned ? "Responsável atribuído" : "Sem responsável")
     : selectedLead?.owner || (selectedLead?.ownerId ? "Responsável atribuído" : "Sem responsável");
@@ -1878,6 +1883,7 @@ function CrmWorkspaceContent() {
     owner={profileOwner}
     canOperate={canOperate} ready={postSaleReady} checkedAt={detailSync?.checkedAt || 0}
     focusOnOpen={focusPostSale} stageLabel={getPipelineStageLabel(normalizeStage(selectedLead))}
+    taskOwnerLabel={returnShownInPostSale ? registeredOwnerLabel : undefined}
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
     agendaHref={taskId => commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, taskId, view: "returns", calendar: "list",
@@ -2097,7 +2103,7 @@ function CrmWorkspaceContent() {
             <strong>{selectedNextAction}</strong>
           </div>
         )}
-        {registeredReturnHref && registeredActivity && (
+        {registeredReturnHref && registeredActivity && !returnShownInPostSale && (
           <div className={styles.profileNext}>
             <p>Próximo retorno</p>
             <Link href={registeredReturnHref} className={styles.profileReturnLink}
@@ -2108,9 +2114,7 @@ function CrmWorkspaceContent() {
             {registeredActivity.dueAt
               ? <time dateTime={registeredActivity.dueAt}>{formatCrmDate(registeredActivity.dueAt)}</time>
               : <p>Sem prazo definido</p>}
-            <p>{registeredOwner
-              ? `${registeredActivity.ownerInherited ? "Responsável pela oportunidade" : "Responsável pelo retorno"} · ${registeredOwner}`
-              : "Retorno sem responsável"}</p>
+            <p>{registeredOwnerLabel}</p>
           </div>
         )}
       </>}
