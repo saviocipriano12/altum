@@ -13,7 +13,7 @@ const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin");
 const { GET, POST } = await import("../app/api/tenant/[tenantId]/kb-docs/route");
 const { PATCH } = await import("../app/api/tenant/[tenantId]/kb-docs/[docId]/route");
 
-test("text publication supports AI-only access, safe replay and concurrent edits", async (t) => {
+test("knowledge publication handles text and files with safe replay and concurrent edits", async (t) => {
   const tenantId = "knowledge_" + randomUUID();
   const uid = randomUUID();
   const email = uid + "@demo.invalid";
@@ -51,11 +51,11 @@ test("text publication supports AI-only access, safe replay and concurrent edits
   const read = (knowledge = true) => GET(new Request(base + (knowledge ? "?view=knowledge" : ""), {
     headers: { Authorization: `Bearer ${idToken}` },
   }), { params: Promise.resolve({ tenantId }) });
-  const write = (content: string, requestId: string, edit?: { docId: string; expectedRevision: string }) => {
+  const write = (content: string, requestId: string, edit?: { docId: string; expectedRevision: string }, file?: unknown) => {
     const req = new Request(base + (edit ? `/${edit.docId}` : "") + "?view=knowledge", {
       method: edit ? "PATCH" : "POST",
       headers: { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json", "Idempotency-Key": requestId },
-      body: JSON.stringify({ type: "faq", content, tags: ["faq"], expectedRevision: edit?.expectedRevision }),
+      body: JSON.stringify({ type: "faq", content, tags: ["faq"], expectedRevision: edit?.expectedRevision, file }),
     });
     return edit ? PATCH(req, { params: Promise.resolve({ tenantId, docId: edit.docId }) }) : POST(req, { params: Promise.resolve({ tenantId }) });
   };
@@ -100,4 +100,30 @@ test("text publication supports AI-only access, safe replay and concurrent edits
   assert.equal(saved.get("content"), "Versão revisada");
   assert.equal(saved.get("mediaTitle"), "Manual");
   assert.equal(saved.get("useInAi"), false);
+
+  const importedText = "Condições de atendimento descritas no manual. ".repeat(55).trim();
+  const file = { name: "Manual.pdf", format: "pdf", digest: "b".repeat(64) };
+  assert.equal((await write(importedText, randomUUID())).status, 400);
+  const doubleImport = await Promise.all([write(importedText, randomUUID(), undefined, file),
+    write(importedText, randomUUID(), undefined, { ...file, name: "Outro nome.pdf" })]);
+  assert.deepEqual(doubleImport.map(result => result.status).sort(), [200, 409]);
+  const duplicate = await doubleImport.find(result => result.status === 409)!.json();
+  assert.equal(duplicate.code, "knowledge_file_already_published");
+
+  const { items } = await (await read()).json();
+  const imported = items.find((item: { file?: typeof file }) => item.file?.digest === file.digest);
+  assert.equal(imported.content, importedText);
+  assert.equal((await documents.get()).size, 3);
+
+  const fileRef = adminDb.collection("kb_docs").doc(imported.id);
+  const nextFile = { name: "Manual novo.docx", format: "docx", digest: "c".repeat(64) };
+  const rejected = await write("X".repeat(8001), randomUUID(), { docId: imported.id, expectedRevision: imported.editRevision }, nextFile);
+  assert.equal(rejected.status, 400);
+  assert.equal((await fileRef.get()).get("content"), importedText);
+  assert.equal((await fileRef.get()).get("knowledgeFile.digest"), file.digest);
+
+  const replace = await write("Novo manual importado", randomUUID(), { docId: imported.id, expectedRevision: imported.editRevision }, nextFile);
+  assert.equal(replace.status, 200);
+  assert.deepEqual((await fileRef.get()).get("knowledgeFile"), nextFile);
+  assert.equal((await write(importedText, randomUUID(), undefined, file)).status, 200);
 });

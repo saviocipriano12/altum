@@ -8,8 +8,10 @@ import { commercialOfferReadiness, normalizeCommercialOffer, normalizeCommercial
 import { normalizeCommercialKnowledgeFields } from "@/lib/commercial-knowledge-fields";
 import { hasTenantModule } from "@/lib/tenant-entitlements";
 import { knowledgeRevision, publishKnowledgeText } from "@/lib/server/knowledge-publication";
+import { KNOWLEDGE_FILE_TEXT_LIMIT, KNOWLEDGE_TEXT_LIMIT, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 
 type Body = {
+  file?: unknown;
   type?: "faq" | "catalog" | "policy";
   content?: string;
   tags?: string[] | string;
@@ -212,6 +214,7 @@ export async function GET(
     const includeCatalog = hasTenantModule(entitlements, "commerce");
     const items = snap.docs.filter(doc => includeCatalog || normalizeType(doc.get("type")) !== "catalog").map((doc) => {
       const data = doc.data() as Record<string, unknown>;
+      const file = knowledgeView ? readKnowledgeFileMetadata(data.knowledgeFile) : null;
       const normalizedMediaItems = normalizeMediaItems(data.mediaItems);
       const commercial = normalizeCommercialOffer({ ...data, mediaItems: normalizedMediaItems });
       const readiness = commercialOfferReadiness({ ...data, mediaItems: normalizedMediaItems });
@@ -219,8 +222,8 @@ export async function GET(
         id: doc.id,
         tenantId,
         type: normalizeType(data.type),
-        content: clean(data.content, knowledgeView ? 1600 : 1200),
-        ...(knowledgeView ? { editRevision: knowledgeRevision(doc.updateTime) } : {}),
+        content: clean(data.content, file ? KNOWLEDGE_FILE_TEXT_LIMIT : knowledgeView ? KNOWLEDGE_TEXT_LIMIT : 1200),
+        ...(knowledgeView ? { editRevision: knowledgeRevision(doc.updateTime), file } : {}),
         tags: parseTags(data.tags),
         mediaUrl: clean(data.mediaUrl, 1200) || null,
         mediaType: normalizeMediaType(data.mediaType) || null,
@@ -296,7 +299,7 @@ export async function POST(
     }
     if (knowledgeView) {
       const publication = await publishKnowledgeText({ tenantId, userId: user.uid, userName: user.name,
-        requestId: req.headers.get("Idempotency-Key"), type: body.type, content, tags: parseTags(body.tags) });
+        requestId: req.headers.get("Idempotency-Key"), type: body.type, content, tags: parseTags(body.tags), file: body.file });
       return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed });
     }
     const mediaItems = normalizeMediaItems(body.mediaItems);

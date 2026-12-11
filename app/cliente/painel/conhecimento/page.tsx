@@ -9,6 +9,7 @@ import {
   FileText,
   HelpCircle,
   Loader2,
+  Paperclip,
   PencilLine,
   Save,
   Search,
@@ -17,6 +18,8 @@ import {
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { KNOWLEDGE_FILE_TEXT_LIMIT, KNOWLEDGE_TEXT_LIMIT, type KnowledgeFile } from "@/lib/knowledge-file";
+import type { KnowledgeFilePreview } from "@/lib/client-knowledge-file";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   CardTitle,
@@ -37,6 +40,7 @@ type KbDoc = {
   createdAt?: unknown;
   updatedAt?: unknown;
   editRevision?: string | null;
+  file?: KnowledgeFile | null;
 };
 
 type AiLog = {
@@ -58,7 +62,7 @@ type FormState = {
 type Publication = {
   requestId: string;
   docId: string | null;
-  body: { type: FormState["type"]; content: string; tags: string[]; expectedRevision?: string };
+  body: { type: FormState["type"]; content: string; tags: string[]; expectedRevision?: string; file?: KnowledgeFile };
 };
 
 const EMPTY_FORM: FormState = {
@@ -186,9 +190,16 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
   const [logs, setLogs] = useState<AiLog[] | null>(null);
   const [search, setSearch] = useState("");
   const [areaFilter, setAreaFilter] = useState("Todos");
+  const [originFilter, setOriginFilter] = useState("all");
   const [editing, setEditing] = useState<{ id: string; revision: string } | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [sourceFile, setSourceFile] = useState<KnowledgeFile | null>(null);
+  const [filePreview, setFilePreview] = useState<KnowledgeFilePreview | null>(null);
+  const [readingFile, setReadingFile] = useState(false);
   const editorHeading = useRef<HTMLDivElement>(null);
+  const editorContent = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const fileRequest = useRef<AbortController | null>(null);
   const libraryRequest = useRef<AbortController | null>(null);
   const writeRequest = useRef<AbortController | null>(null);
   const api = `/api/tenant/${encodeURIComponent(tenantId)}`;
@@ -196,6 +207,8 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
   const editingDocId = editing?.id;
   const publishedSource = docs.find((doc) => doc.id === editingDocId);
   const hasConfirmedLibrary = !refreshing && !libraryError;
+  const contentLimit = sourceFile ? KNOWLEDGE_FILE_TEXT_LIMIT : KNOWLEDGE_TEXT_LIMIT;
+  const contentLength = buildContent(form).length;
 
   const loadLibrary = useCallback(async () => {
     libraryRequest.current?.abort();
@@ -235,6 +248,7 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
       activity.abort();
       libraryRequest.current?.abort();
       writeRequest.current?.abort();
+      fileRequest.current?.abort();
     };
   }, [api, canManage, loadLibrary]);
 
@@ -261,15 +275,17 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
       .filter((doc) => {
         const area = areaFromDoc(doc);
         if (areaFilter !== "Todos" && area !== areaFilter) return false;
+        const origin = doc.file ? "file" : doc.type === "catalog" ? "catalog" : "text";
+        if (originFilter !== "all" && origin !== originFilter) return false;
         if (!term) return true;
-        return `${titleFromDoc(doc)} ${doc.content} ${(doc.tags || []).join(" ")}`.toLowerCase().includes(term);
+        return `${titleFromDoc(doc)} ${doc.content} ${doc.file?.name ?? ""} ${(doc.tags || []).join(" ")}`.toLowerCase().includes(term);
       })
       .sort((a, b) => {
         const usedDiff = (usageMap.get(b.id) || 0) - (usageMap.get(a.id) || 0);
         if (usedDiff !== 0) return usedDiff;
         return titleFromDoc(a).localeCompare(titleFromDoc(b), "pt-BR");
       });
-  }, [areaFilter, docs, search, usageMap]);
+  }, [areaFilter, docs, originFilter, search, usageMap]);
 
   const topHandoff = useMemo(() => {
     const map = new Map<string, number>();
@@ -287,17 +303,19 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
 
   async function submitDoc(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canManage || writeRequest.current || revisionConflict) return;
+    if (!canManage || writeRequest.current || revisionConflict || fileRequest.current || filePreview) return;
     const content = buildContent(form);
-    if (!pendingPublication && (!form.title.trim() || !form.content.trim() || content.length > 1600)) {
-      setError(content.length > 1600 ? "Use até 1.600 caracteres no título e no conteúdo somados." : "Preencha título e conteúdo.");
+    if (!pendingPublication && (!form.title.trim() || !form.content.trim() || content.length > contentLimit)) {
+      setError(content.length > contentLimit
+        ? `Use até ${contentLimit.toLocaleString("pt-BR")} caracteres no título e no conteúdo somados.`
+        : "Preencha título e conteúdo.");
       return;
     }
 
     const publication: Publication = pendingPublication ?? {
       requestId: crypto.randomUUID(),
       docId: editing?.id ?? null,
-      body: { type: form.type, content, tags: tagsFromForm(form), expectedRevision: editing?.revision },
+      body: { type: form.type, content, tags: tagsFromForm(form), expectedRevision: editing?.revision, file: sourceFile ?? undefined },
     };
     const request = new AbortController();
     writeRequest.current = request;
@@ -321,6 +339,9 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
         if (response.status === 409 && payload?.code === "knowledge_revision_conflict" && publication.docId) {
           setRevisionConflict(true);
           setError("Esta fonte mudou enquanto você editava. Seu texto foi mantido. Confira a versão publicada antes de continuar.");
+          await loadLibrary();
+        } else if (payload?.code === "knowledge_file_already_published") {
+          setError("Este arquivo já está na biblioteca. Busque pelo nome do arquivo e abra a fonte para atualizá-la.");
           await loadLibrary();
         } else if (response.status === 409) {
           setError("A publicação não pôde ser confirmada. Confira a biblioteca antes de tentar novamente.");
@@ -374,6 +395,8 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
   function startEdit(doc: KbDoc) {
     if (doc.type === "catalog" || !doc.editRevision || writeRequest.current || pendingPublication || revisionConflict) return;
     setEditing({ id: doc.id, revision: doc.editRevision });
+    clearFilePreview();
+    setSourceFile(doc.file ?? null);
     setForm({
       type: doc.type === "policy" ? "policy" : "faq",
       area: areaFromDoc(doc),
@@ -390,6 +413,8 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
     setEditing(null);
     setRevisionConflict(false);
     setForm(EMPTY_FORM);
+    clearFilePreview();
+    setSourceFile(null);
     setNotice(null);
     setError(null);
   }
@@ -397,6 +422,8 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
   function applyTemplate(template: Partial<FormState>) {
     if (writeRequest.current || pendingPublication || revisionConflict) return;
     setEditing(null);
+    clearFilePreview();
+    setSourceFile(null);
     setForm((current) => ({ ...current, ...template }));
     setNotice(null);
     setError(null);
@@ -408,6 +435,59 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
     setEditing(publishedSource?.editRevision ? { id: publishedSource.id, revision: publishedSource.editRevision } : null);
     setRevisionConflict(false);
     setError(null);
+  }
+
+  function clearFilePreview() {
+    fileRequest.current?.abort();
+    fileRequest.current = null;
+    setReadingFile(false);
+    setFilePreview(null);
+  }
+
+  async function readFile(file: File) {
+    if (!canManage || pendingPublication || revisionConflict || writeRequest.current) return;
+    clearFilePreview();
+    const request = new AbortController();
+    fileRequest.current = request;
+    setReadingFile(true);
+    setError(null);
+    setNotice(null);
+    const deadline = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.any([deadline, request.signal]);
+    let abort = () => {};
+    const interrupted = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      const read = import("@/lib/client-knowledge-file").then(({ previewKnowledgeFile }) => previewKnowledgeFile(file, signal));
+      const preview = await Promise.race([read, interrupted]);
+      if (!request.signal.aborted) setFilePreview(preview);
+    } catch (problem) {
+      if (!request.signal.aborted) setError(deadline.aborted
+        ? "A leitura demorou demais. Tente um arquivo menor."
+        : problem instanceof Error && problem.name === "KnowledgeFileReadError"
+          ? problem.message : "Não foi possível ler este arquivo. Confira o formato e tente novamente.");
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (fileRequest.current === request) {
+        fileRequest.current = null;
+        setReadingFile(false);
+      }
+    }
+  }
+
+  function useFileText() {
+    if (!filePreview || writeRequest.current || pendingPublication || revisionConflict) return;
+    setSourceFile(filePreview.file);
+    setForm(current => ({ ...current,
+      area: current.title || current.content ? current.area : "Documentos",
+      title: current.title || filePreview.file.name.replace(/\.[^.]+$/, "").slice(0, 150),
+      content: filePreview.text,
+    }));
+    setFilePreview(null);
+    setError(null);
+    editorContent.current?.focus();
   }
 
   return (
@@ -462,16 +542,25 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
             </div>
           ) : null}
 
-          <label className="mt-4 flex items-center gap-2 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm text-[var(--cliente-card-text-muted)]">
-            <Search className="h-4 w-4 text-[var(--cliente-primary)]" />
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Buscar por assunto, tag ou conteúdo"
-              aria-label="Buscar na biblioteca"
-              className="w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
-            />
-          </label>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <label className="flex min-w-[12rem] flex-1 items-center gap-2 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm text-[var(--cliente-card-text-muted)]">
+              <Search className="h-4 w-4 shrink-0 text-[var(--cliente-primary)]" />
+              <input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Buscar por assunto ou arquivo"
+                aria-label="Buscar na biblioteca"
+                className="min-w-0 w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
+              />
+            </label>
+            <select aria-label="Origem da fonte" value={originFilter} onChange={event => setOriginFilter(event.target.value)}
+              className="client-input min-w-0 rounded-xl border px-3 py-2.5 text-sm">
+              <option value="all">Todas as origens</option>
+              <option value="file">Arquivos</option>
+              <option value="text">Textos cadastrados</option>
+              {hasCatalog ? <option value="catalog">Catálogo</option> : null}
+            </select>
+          </div>
 
           <div className="mt-4 space-y-3">
             {filteredDocs.length ? (
@@ -486,9 +575,15 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
                           <StateBadge label={areaLabel(areaFromDoc(doc))} tone="neutral" />
                           <StateBadge label={typeLabel(doc.type)} tone={typeTone(doc.type)} />
                           {logs && totalUsage > 0 ? <StateBadge label={`${totalUsage} usos`} tone="success" /> : null}
-                          <StateBadge label={`atualizado ${formatDate(doc.updatedAt || doc.createdAt)}`} tone="neutral" />
+                          {doc.updatedAt || doc.createdAt ? <StateBadge label={`atualizado ${formatDate(doc.updatedAt || doc.createdAt)}`} tone="neutral" /> : null}
                         </div>
                         <h3 className="mt-3 break-words text-lg font-semibold tracking-normal text-[var(--cliente-card-text)]">{titleFromDoc(doc)}</h3>
+                        {doc.file ? (
+                          <p className="mt-1 flex items-center gap-1.5 text-xs text-[var(--cliente-card-text-muted)]">
+                            <Paperclip aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                            <span className="break-all">{doc.file.name}</span>
+                          </p>
+                        ) : null}
                         <p className="mt-2 line-clamp-4 break-words text-sm leading-6 text-[var(--cliente-card-text-muted)]">{bodyFromDoc(doc)}</p>
                         <div className="mt-3 flex flex-wrap gap-2">
                           {(doc.tags || []).filter((tag) => !tag.startsWith("area:")).slice(0, 8).map((tag) => (
@@ -537,7 +632,7 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
             ) : refreshing ? <p role="status" className="text-sm text-[var(--cliente-card-text-muted)]">Carregando biblioteca…</p>
               : hasConfirmedLibrary || docs.length ? (
                 <EmptyState title={docs.length ? "Nenhuma fonte encontrada" : "A biblioteca ainda está vazia"}
-                  description={docs.length ? "Ajuste a busca ou os filtros." : "Publique uma pergunta frequente ou uma política da sua empresa."} />
+                  description={docs.length ? "Ajuste a busca ou os filtros." : "Publique um texto ou importe um arquivo da sua empresa."} />
               ) : null}
           </div>
         </PanelCard>
@@ -587,6 +682,50 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
             {canManage ? (
               <form onSubmit={submitDoc} className="space-y-3">
                 <fieldset disabled={Boolean(pendingPublication || busyDocId)} className="min-w-0 space-y-3 disabled:opacity-70">
+                  <div className="space-y-2 rounded-xl border border-[var(--cliente-border)] p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={fileInput}
+                        type="file"
+                        aria-label="Selecionar arquivo da fonte"
+                        accept=".pdf,.docx,.txt"
+                        hidden
+                        onChange={event => {
+                          const file = event.target.files?.[0];
+                          event.target.value = "";
+                          if (file) void readFile(file);
+                        }}
+                      />
+                      <ClientActionButton type="button" tone="secondary" disabled={revisionConflict}
+                        onClick={() => fileInput.current?.click()}>
+                        <Paperclip aria-hidden="true" className="h-4 w-4" />
+                        {sourceFile ? "Trocar arquivo" : "Importar arquivo"}
+                      </ClientActionButton>
+                      {readingFile ? (
+                        <ClientActionButton type="button" tone="secondary" onClick={clearFilePreview}>Cancelar leitura</ClientActionButton>
+                      ) : null}
+                    </div>
+                    {sourceFile ? <p className="break-all text-xs text-[var(--cliente-card-text-muted)]">{sourceFile.name}</p>
+                      : <p className="text-xs text-[var(--cliente-card-text-muted)]">PDF com texto selecionável, DOCX ou TXT de até 10 MB.</p>}
+                    {readingFile ? <p role="status" className="text-sm">Lendo arquivo…</p> : null}
+                    {filePreview ? (
+                      <div className="space-y-2 border-t border-[var(--cliente-border)] pt-2">
+                        <p role="status" className="break-all text-sm font-semibold">{filePreview.file.name}</p>
+                        <p className="line-clamp-3 break-words text-sm text-[var(--cliente-card-text-muted)]">{filePreview.text}</p>
+                        {filePreview.pagesWithoutText > 0 ? (
+                          <p className="text-xs text-[var(--cliente-card-text-muted)]">
+                            {filePreview.pagesWithoutText === 1 ? "Uma página ficou sem texto selecionável." : `${filePreview.pagesWithoutText} páginas ficaram sem texto selecionável.`}
+                          </p>
+                        ) : null}
+                        <div className="flex flex-wrap gap-2">
+                          <ClientActionButton type="button" tone="secondary" onClick={useFileText}>
+                            {form.content ? "Substituir texto em edição" : "Revisar texto no editor"}
+                          </ClientActionButton>
+                          <ClientActionButton type="button" tone="secondary" onClick={clearFilePreview}>Descartar arquivo</ClientActionButton>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <FieldSelect
                       label="Tipo"
@@ -605,17 +744,22 @@ function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: str
                     />
                   </div>
                   <FieldInput label="Título" value={form.title} onChange={(value) => setForm((current) => ({ ...current, title: value }))} placeholder="Como explicamos o prazo de entrega" />
-                  <FieldTextArea label="Conteúdo" value={form.content} onChange={(value) => setForm((current) => ({ ...current, content: value }))} />
+                  <FieldTextArea inputRef={editorContent} label="Conteúdo" value={form.content} onChange={(value) => setForm((current) => ({ ...current, content: value }))} />
+                  {sourceFile ? (
+                    <p className="text-xs text-[var(--cliente-card-text-muted)]">
+                      Revise o texto que será usado pelo assistente. {contentLength.toLocaleString("pt-BR")} de {contentLimit.toLocaleString("pt-BR")} caracteres.
+                    </p>
+                  ) : null}
                   <FieldInput label="Tags (opcional)" value={form.tags} onChange={(value) => setForm((current) => ({ ...current, tags: value }))} placeholder="preço, garantia, prazo" />
                 </fieldset>
 
                 <div className="flex flex-wrap justify-end gap-2">
-                  {editingDocId && !pendingPublication && !revisionConflict ? (
+                  {(editingDocId || sourceFile) && !pendingPublication && !revisionConflict ? (
                     <ClientActionButton type="button" tone="secondary" onClick={resetForm} disabled={Boolean(busyDocId)}>
-                      Cancelar
+                      {editingDocId ? "Cancelar" : "Limpar rascunho"}
                     </ClientActionButton>
                   ) : null}
-                  <ClientActionButton type="submit" tone="primary" disabled={saving || revisionConflict || Boolean(busyDocId)}>
+                  <ClientActionButton type="submit" tone="primary" disabled={saving || revisionConflict || readingFile || Boolean(filePreview || busyDocId)}>
                     {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                     {saving ? "Confirmando…" : pendingPublication ? "Conferir publicação" : editingDocId ? "Publicar atualização" : "Publicar fonte"}
                   </ClientActionButton>
@@ -716,11 +860,13 @@ function FieldInput({
 }
 
 function FieldTextArea({
+  inputRef,
   label,
   value,
   onChange,
   placeholder,
 }: {
+  inputRef: React.Ref<HTMLTextAreaElement>;
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -732,6 +878,7 @@ function FieldTextArea({
       <label htmlFor={id}>{label}</label>
       <textarea
         id={id}
+        ref={inputRef}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         rows={7}

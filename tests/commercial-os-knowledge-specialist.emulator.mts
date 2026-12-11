@@ -65,7 +65,7 @@ async function setup(caseId: string) {
   return { tenantId, caseId, taskId };
 }
 
-test("tenant knowledge yields an exact excerpt and blocks a changed source before dispatch", async () => {
+test("imported knowledge yields a later exact excerpt and blocks a changed source before dispatch", async () => {
   await adminDb.collection("tenant_settings").doc(tenantId).set({ ai: { enabled: false },
     commercialOs: { executionEnabled: true, executor: "commercial_os" } });
   await createOperatingPlanVersion({ tenantId, versionId: "v1", name: "Knowledge coverage",
@@ -76,7 +76,10 @@ test("tenant knowledge yields an exact excerpt and blocks a changed source befor
     ] });
   await activateOperatingPlanVersion({ tenantId, versionId: "v1", expectedRevision: 0, activationId: "start" });
   await seedCommercialOsExecutionCertificate(tenantId);
-  await adminDb.collection("kb_docs").doc(faqId).set({ tenantId, type: "faq", content, useInAi: true });
+  const importedContent = "Orientações internas e regras gerais da empresa. ".repeat(32) + "\n\n" + content;
+  await adminDb.collection("kb_docs").doc(faqId).set({ tenantId, type: "faq", content: importedContent, useInAi: true,
+    knowledgeFile: { name: "Manual.pdf", format: "pdf", digest: "a".repeat(64) } });
+  assert.ok(importedContent.indexOf(excerpt) > 1200);
   await adminDb.collection("kb_docs").doc(foreignFaqId).set({ tenantId: foreignTenant,
     type: "faq", content: "Nunca atendemos.", useInAi: true });
   const input = await setup(`success-${suffix}`);
@@ -86,7 +89,7 @@ test("tenant knowledge yields an exact excerpt and blocks a changed source befor
     return [{ documentId: faqId, excerpt }];
   } });
   assert.equal(first.status, "completed");
-  assert.equal(first.evidence.source, "tenant_knowledge");
+  assert.equal(first.evidence.source, "tenant_knowledge", JSON.stringify(first.evidence));
   if (first.evidence.source !== "tenant_knowledge") return;
   assert.deepEqual(first.evidence.matches.map((item) => item.documentId), [faqId]);
   const replay = await runPendingKnowledgeTask(input, { db: adminDb,
@@ -112,12 +115,13 @@ test("tenant knowledge yields an exact excerpt and blocks a changed source befor
   await adminDb.collection("kb_docs").doc(faqId).update({ content: "Agora atendemos em outro horário." });
   await assert.rejects(() => claimCommercialAction({ tenantId, caseId: input.caseId, actionId }, adminDb),
     /stale_knowledge_source/);
-  await adminDb.collection("kb_docs").doc(faqId).update({ content, availability: "paused" });
+  await adminDb.collection("kb_docs").doc(faqId).update({ content: importedContent, availability: "paused" });
   await assert.rejects(() => claimCommercialAction({ tenantId, caseId: input.caseId, actionId }, adminDb),
     /stale_knowledge_source/);
   await adminDb.collection("kb_docs").doc(faqId).update({ availability: "active", type: "policy" });
   await assert.rejects(() => claimCommercialAction({ tenantId, caseId: input.caseId, actionId }, adminDb),
     /stale_knowledge_source/);
+  await adminDb.collection("kb_docs").doc(faqId).update({ knowledgeFile: null });
 });
 
 test("a model excerpt absent from the document cannot become evidence", async () => {

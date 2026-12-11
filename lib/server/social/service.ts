@@ -2,6 +2,7 @@ import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { randomUUID } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { withCommercialTaskIndex } from "@/lib/crm-task-index";
+import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import type { MetaChannelConfig, MetaConversationChannelType } from "@/app/lib/server/meta-channel";
 import { getMetaChannelForTenant } from "@/app/lib/server/meta-channel";
 import { hasStoredSecret } from "@/app/lib/server/secret-crypto";
@@ -167,7 +168,11 @@ async function getSocialKnowledgeSummary(tenantId: string, question = ""): Promi
     else if (type === "policy") policy += 1;
     else faq += 1;
 
-    const content = cleanText(data.content, 700);
+    const isFile = type !== "catalog" && Boolean(readKnowledgeFileMetadata(data.knowledgeFile));
+    if (isFile && (data.useInAi === false || data.availability === "paused" || data.archivedAt)) {
+      return { score: 0, text: "" };
+    }
+    const content = isFile ? knowledgeFileExcerpt(cleanText(data.content, 8000), question, 420) : cleanText(data.content, 700);
     const product = cleanText(data.productName, 160);
     const category = cleanText(data.productCategory, 120);
     const tags = Array.isArray(data.tags) ? data.tags.map((item) => cleanText(item, 80)).join(" ") : "";

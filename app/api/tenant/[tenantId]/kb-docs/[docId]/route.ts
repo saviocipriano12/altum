@@ -9,6 +9,7 @@ import { normalizeCommercialKnowledgeFields } from "@/lib/commercial-knowledge-f
 import { publishKnowledgeText } from "@/lib/server/knowledge-publication";
 
 type Body = {
+  file?: unknown;
   expectedRevision?: string;
   type?: "faq" | "catalog" | "policy";
   content?: string;
@@ -223,7 +224,7 @@ export async function PATCH(
     if (knowledgeView) {
       const publication = await publishKnowledgeText({ tenantId, userId: user.uid, userName: user.name,
         docId, expectedRevision: body.expectedRevision, requestId: req.headers.get("Idempotency-Key"),
-        type: body.type, content, tags: parseTags(body.tags) });
+        type: body.type, content, tags: parseTags(body.tags), file: body.file });
       return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed });
     }
     const ref = await getDocRef(tenantId, docId);

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { KNOWLEDGE_FILE_TEXT_LIMIT, knowledgeFileExcerpt, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import { getCommercialCaseContext } from "./case-context";
 import { getActiveOperatingPlan, operatingPlanRefs } from "./operating-plan";
 import { commercialWorkflowPatch } from "./case-workflow";
@@ -20,7 +21,7 @@ export type KnowledgeBlock = { source: "knowledge_blocked"; status: "needs_atten
 export type KnowledgeTaskResult = KnowledgeEvidence | KnowledgeBlock;
 
 type CandidateDocument = { id: string; type: "faq" | "policy"; content: string;
-  contentHash: string; updatedAtMs: number | null };
+  contentHash: string; updatedAtMs: number | null; fromFile?: boolean };
 type SuggestedMatch = { documentId: string; excerpt: string };
 export type KnowledgeSelector = (input: { question: string; documents: CandidateDocument[] }) => Promise<SuggestedMatch[]>;
 
@@ -44,9 +45,14 @@ function checkedDocument(id: string, data: FirebaseFirestore.DocumentData, tenan
   const type = data.type === "faq" || data.type === "policy" ? data.type : null;
   const content = typeof data.content === "string" ? data.content.trim() : "";
   if (!type || data.tenantId !== tenantId || data.useInAi === false ||
-      data.availability === "paused" || data.archivedAt || !content || content.length > 8000) return null;
+      data.availability === "paused" || data.archivedAt || !content || content.length > KNOWLEDGE_FILE_TEXT_LIMIT) return null;
   return { id, type, content, contentHash: knowledgeContentHash(content),
+    ...(readKnowledgeFileMetadata(data.knowledgeFile) ? { fromFile: true } : {}),
     updatedAtMs: typeof data.updatedAt?.toMillis === "function" ? data.updatedAt.toMillis() : null };
+}
+
+function textForSelection(doc: CandidateDocument, question: string) {
+  return doc.fromFile ? knowledgeFileExcerpt(doc.content, question, 1200) : doc.content.slice(0, 1200);
 }
 
 async function selectWithModel(input: { question: string; documents: CandidateDocument[] }): Promise<SuggestedMatch[]> {
@@ -54,7 +60,7 @@ async function selectWithModel(input: { question: string; documents: CandidateDo
   if (!apiKey) throw new Error("knowledge_model_unavailable");
   const source = JSON.stringify({ question: input.question.slice(0, 2000),
     documents: input.documents.map((doc) => ({ documentId: doc.id, type: doc.type,
-      content: doc.content.slice(0, 1200) })) });
+      content: textForSelection(doc, input.question) })) });
   if (source.length > 90_000) throw new Error("knowledge_source_too_large");
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
@@ -81,7 +87,7 @@ async function selectWithModel(input: { question: string; documents: CandidateDo
   return parsed.matches;
 }
 
-function validateMatches(suggested: SuggestedMatch[], documents: CandidateDocument[]): KnowledgeMatch[] {
+function validateMatches(suggested: SuggestedMatch[], documents: CandidateDocument[], question: string): KnowledgeMatch[] {
   if (suggested.length > 3) throw new Error("knowledge_match_limit_exceeded");
   const byId = new Map(documents.map((doc) => [doc.id, doc]));
   const used = new Set<string>();
@@ -89,7 +95,7 @@ function validateMatches(suggested: SuggestedMatch[], documents: CandidateDocume
     const doc = byId.get(item.documentId);
     const excerpt = typeof item.excerpt === "string" ? item.excerpt.trim() : "";
     if (!doc || used.has(doc.id) || !excerpt || excerpt.length > 500 ||
-        !doc.content.slice(0, 1200).includes(excerpt)) throw new Error("unverified_knowledge_excerpt");
+        !textForSelection(doc, question).includes(excerpt)) throw new Error("unverified_knowledge_excerpt");
     if (isDynamicKnowledgeClaim(excerpt)) {
       throw new Error("dynamic_knowledge_requires_tool");
     }
@@ -136,7 +142,7 @@ export async function runPendingKnowledgeTask(input: { tenantId: string; caseId:
       const available = documents as CandidateDocument[];
       const suggested = await (options.select || selectWithModel)({
         question: source.message.text, documents: available });
-      const matches = validateMatches(suggested, available);
+      const matches = validateMatches(suggested, available, source.message.text);
       evidence = { source: "tenant_knowledge", status: matches.length ? "matches" : "no_match",
         checkedAt: new Date().toISOString(), matches };
     } catch (error) {

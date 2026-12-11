@@ -8,6 +8,7 @@ import { getCommercialCase, readCommercialHandoffRecipient, transferCommercialCa
 import { checkActionAuthority, operatingPlanRefs, type ActionAuthority,
   type OperatingPlanVersion } from "./operating-plan";
 import { knowledgeContentHash, renderKnowledgeReply } from "./knowledge-specialist";
+import { readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import { commercialProviderMessageBindingRef } from "./provider-message-binding";
 import { commercialProviderDispatchFenceRef } from "./provider-dispatch-fence";
 import { commercialWorkflowPatch } from "./case-workflow";
@@ -935,7 +936,9 @@ export async function proposeCommercialAction(input: {
           document?.tenantId !== tenantId || !knowledgeDocumentType ||
           document.useInAi === false || document.availability === "paused" || document.archivedAt ||
           knowledgeContentHash(content) !== proof.contentHash ||
-          !content.slice(0, 1200).includes(proof.excerpt)) throw new Error("stale_knowledge_source");
+          !(readKnowledgeFileMetadata(document.knowledgeFile) ? content : content.slice(0, 1200)).includes(proof.excerpt)) {
+        throw new Error("stale_knowledge_source");
+      }
     }
     if (input.offerProof) {
       const proof = input.offerProof;
@@ -1130,7 +1133,9 @@ export async function claimCommercialAction(input: { tenantId: string; caseId: s
           document?.tenantId !== tenantId || !knowledgeDocumentType ||
           document.useInAi === false || document.availability === "paused" || document.archivedAt ||
           knowledgeContentHash(content) !== proof.contentHash ||
-          !content.slice(0, 1200).includes(proof.excerpt)) throw new Error("stale_knowledge_source");
+          !(readKnowledgeFileMetadata(document.knowledgeFile) ? content : content.slice(0, 1200)).includes(proof.excerpt)) {
+        throw new Error("stale_knowledge_source");
+      }
     }
     if (action.offerProof) {
       const proof = action.offerProof;

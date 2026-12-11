@@ -19,6 +19,7 @@ import { runConversationAgent } from "@/lib/server/ai/router";
 import { compileTenantAiContext, deriveHandoffTopicsFromCommercialCriteria } from "@/lib/server/ai/tenant-context";
 import { normalizeAiConversationRollout } from "@/lib/ai-conversation-rollout";
 import { normalizeCommercialOffer } from "@/lib/commercial-offer";
+import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
 import { deriveOperationalPlan } from "@/lib/server/ai/operational-plan";
 import { scoreAltumConversationQuality } from "@/lib/server/ai/quality-score";
@@ -478,7 +479,8 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
         const typeRaw = String(data.type || "faq").toLowerCase();
         const type: PreviewKbDoc["type"] = typeRaw === "catalog" ? "catalog" : typeRaw === "policy" ? "policy" : "faq";
         const tags = Array.isArray(data.tags) ? data.tags.map((tag) => clean(tag, 80)).filter(Boolean) : [];
-        const content = clean(data.content, 600);
+        const isFile = type !== "catalog" && Boolean(readKnowledgeFileMetadata(data.knowledgeFile));
+        const content = isFile ? knowledgeFileExcerpt(clean(data.content, 8000), inboundText, 600) : clean(data.content, 600);
         const commercialOffer = normalizeCommercialOffer(data);
         const retrievalContent = type === "catalog"
           ? clean(
@@ -516,7 +518,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
           type,
           tags,
           content,
-          useInAi: data.useInAi !== false,
+          useInAi: data.useInAi !== false && !(isFile && data.archivedAt),
           productName: clean(data.productName, 160) || null,
           productCategory: clean(data.productCategory, 120) || null,
           targetProfile: clean(data.targetProfile, 300) || null,

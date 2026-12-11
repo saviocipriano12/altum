@@ -38,6 +38,7 @@ import { deliverAiConversationVoice } from "@/lib/server/ai/voice-delivery";
 import { AiVoicePreparationError } from "@/lib/server/ai/voice-delivery-errors";
 import { deliverAiKnowledgeMedia } from "@/lib/server/ai/knowledge-media-delivery";
 import { AiKnowledgeMediaPreparationError } from "@/lib/server/ai/knowledge-media-outbox";
+import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import { deliverAiHandoffAlert, HandoffAlertPendingError, HandoffPauseConflictError } from "@/lib/server/ai/handoff-delivery";
 import {
   getConversationRuntimeState,
@@ -2082,7 +2083,9 @@ async function fetchKbDocs(
               .filter(Boolean)
               .join(" | ")
           : "";
-      const contentBase = sanitizeText(data.content, 8000);
+      const isFile = type !== "catalog" && Boolean(readKnowledgeFileMetadata(data.knowledgeFile));
+      const fullText = sanitizeText(data.content, 8000);
+      const contentBase = isFile ? knowledgeFileExcerpt(fullText, inboundText, 900) : fullText;
       const content =
         type === "catalog" && structuredCatalogHeader
           ? sanitizeText(`catalog_struct: ${structuredCatalogHeader}. ${contentBase}`, 900)
@@ -2155,7 +2158,7 @@ async function fetchKbDocs(
         priority: numericValue(data.priority),
         availability,
         availabilityConfigured: commercial.availabilityConfigured,
-        useInAi: data.useInAi !== false,
+        useInAi: data.useInAi !== false && !(isFile && data.archivedAt),
         description: sanitizeText(data.description, 8000) || null,
         benefits: sanitizeText(data.benefits, 8000) || null,
         commonQuestions: sanitizeText(data.commonQuestions, 8000) || null,

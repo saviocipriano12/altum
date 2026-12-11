@@ -2,6 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCommercialKnowledgeFields } from "../lib/commercial-knowledge-fields.ts";
 import { buildKnowledgePromptContext } from "../lib/server/ai/knowledge-context.ts";
+import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "../lib/knowledge-file.ts";
+
+test("file excerpts search later passages and preserve the source wording", () => {
+  const answer = "A segunda via da certificação deverá ser solicitada à recepção.";
+  const content = "Orientações de atendimento e informações gerais da empresa. ".repeat(36) + "\n\n" + answer;
+  const chosen = knowledgeFileExcerpt(content, "Como solicitar a segunda via da certificacao?", 600);
+  assert.ok(chosen.includes(answer));
+  assert.ok(content.includes(chosen));
+  assert.ok(chosen.length <= 600);
+  const hours = "Atendemos de segunda a sexta, das 9h às 18h.";
+  const handbook = "Orientações internas e regras gerais da empresa. ".repeat(32) + "\n\n" + hours;
+  assert.ok(knowledgeFileExcerpt(handbook, "Qual é o horário de atendimento?", 1200).includes(hours));
+  assert.equal(readKnowledgeFileMetadata({ name: "../arquivo.docx", format: "docx", digest: "a".repeat(64) }), null);
+  assert.equal(readKnowledgeFileMetadata({ name: "arquivo.pdf", format: "docx", digest: "a".repeat(64) }), null);
+});
 
 test("catalog knowledge preserves structured commercial facts for the conversation agent", () => {
   const prompt = buildKnowledgePromptContext([
