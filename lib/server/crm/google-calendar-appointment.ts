@@ -4,18 +4,60 @@ import {FieldValue} from "firebase-admin/firestore";
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {assertAssignedCommercialRecordAccess} from "@/lib/server/commercial-access";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
-import {type TenantMembership} from "@/lib/server/tenant";
-import {appointmentDateIso} from "./appointment-mutation";
+import {TenantAccessError, type TenantMembership} from "@/lib/server/tenant";
+import {appointmentDateIso} from "@/lib/appointment-clock";
 import {calendarApi, canWriteGoogleCalendar, connectionChanged, googleCalendarConnectionRef, GoogleCalendarError,
   providerUnavailable, reconnectRequired, type ProviderCalendar, withGoogleCalendarAccess} from "./google-calendar";
 
 type Subject = {tenantId: string; appointmentId: string; userId: string};
 type Calendar = {id: string; name: string; writable?: true};
-type RecordData = {calendar: Calendar; applied?: string; lease?: {id: string; until: number}};
+type AutomaticUpdate = Subject & {id: string; digest: string; policy: string; attempts: number; state: "queued" | "attention"; reason?: string};
+type RecordData = {calendar: Calendar; applied?: string; lease?: {id: string; until: number}; autoSync?: AutomaticUpdate; autoSyncAtMs?: number};
 type GoogleEvent = {id?: string; etag?: string; status?: string; summary?: string; attendees?: unknown[]; attendeesOmitted?: boolean;
   start?: {dateTime?: string}; end?: {dateTime?: string}; extendedProperties?: {private?: Record<string, string>}};
 
 const hash = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+const removedDigest = hash(["remove"]);
+
+function eventIdentity(appointment: FirebaseFirestore.DocumentSnapshot, tenantId: string) {
+  const created = appointment.createTime!;
+  return hash([tenantId, appointment.id, created.seconds, created.nanoseconds]);
+}
+
+function desiredEvent(data: Record<string, unknown>, linked: boolean) {
+  const startAt = appointmentDateIso(data.startAt);
+  const endAt = appointmentDateIso(data.endAt) ?? (startAt && !data.endAt ? new Date(Date.parse(startAt) + 3600000).toISOString() : null);
+  const title = typeof data.title === "string" && data.title.trim() ? data.title.trim().slice(0, 180) : "Reunião comercial";
+  const remove = data.status === "canceled" && linked;
+  const status = String(data.status || "scheduled");
+  const canPublish = ["scheduled", "confirmed"].includes(status) || linked && ["completed", "no_show"].includes(status);
+  const details = canPublish && startAt && endAt && endAt > startAt ? {summary: title, start: {dateTime: startAt}, end: {dateTime: endAt}} : null;
+  const intended = remove ? removedDigest : details ? hash(["publish", details]) : null;
+  return {title, startAt, endAt, remove, details, intended};
+}
+
+/** Persist the desired change with the appointment, leaving provider I/O to the worker. */
+export async function prepareAutomaticGoogleCalendarUpdate(tx: FirebaseFirestore.Transaction,
+  appointment: FirebaseFirestore.DocumentSnapshot, next: Record<string, unknown>, userId: string) {
+  const previous = appointment.data();
+  const tenantId = previous?.tenantId;
+  if (typeof tenantId !== "string" || !appointment.createTime) return () => {};
+  const {intended} = desiredEvent(next, true);
+  if (!intended || desiredEvent(previous!, true).intended === intended) return () => {};
+  const connection = await tx.get(googleCalendarConnectionRef(tenantId));
+  const policy = connection.get("autoSyncKey");
+  if (typeof policy !== "string" || !policy || connection.get("eventWriteAuthorized") !== true) return () => {};
+  const ref = adminDb.collection("appointment_google_calendar_events").doc(eventIdentity(appointment, tenantId));
+  const event = (await tx.get(ref)).data() as RecordData | undefined;
+  if (!event?.applied || event.applied === removedDigest) return () => {};
+  if (event.applied === intended && !event.lease) {
+    return event.autoSync ? () => tx.update(ref, {autoSync: FieldValue.delete(), autoSyncAtMs: FieldValue.delete()}) : () => {};
+  }
+  const job: AutomaticUpdate = {tenantId, appointmentId: appointment.id, userId, id: randomUUID(),
+    digest: intended, policy, attempts: 0, state: "queued"};
+  return () => tx.update(ref, {autoSync: job, autoSyncAtMs: Date.now()});
+}
+
 const appointmentChanged = () => new GoogleCalendarError("appointment_changed", 409, "A reunião mudou. Confira o horário atual antes de atualizar o Google Calendar.");
 const readAppointment = (input: Subject, tx?: FirebaseFirestore.Transaction) => {
   const ref = adminDb.collection("appointments").doc(input.appointmentId);
@@ -29,25 +71,19 @@ async function context(input: Subject, membership: TenantMembership, tx?: Fireba
     throw new GoogleCalendarError("appointment_unavailable", 404, "A reunião não está disponível.");
   }
   assertAssignedCommercialRecordAccess(membership, input.userId, data);
-  const eventId = hash([input.tenantId, appointment.id, appointment.createTime.seconds, appointment.createTime.nanoseconds]);
+  const eventId = eventIdentity(appointment, input.tenantId);
   const ref = adminDb.collection("appointment_google_calendar_events").doc(eventId);
   const connectionRef = googleCalendarConnectionRef(input.tenantId);
   const [recordDoc, connection] = await (tx ? tx.getAll(ref, connectionRef) : adminDb.getAll(ref, connectionRef));
   const record = recordDoc.data() as RecordData | undefined;
   const calendar = record?.calendar ?? connection.get("calendar") as Calendar | undefined;
-  const startAt = appointmentDateIso(data.startAt);
-  const endAt = appointmentDateIso(data.endAt) ?? (startAt && !data.endAt ? new Date(Date.parse(startAt) + 3600000).toISOString() : null);
-  const title = typeof data.title === "string" && data.title.trim() ? data.title.trim().slice(0, 180) : "Reunião comercial";
-  const remove = data.status === "canceled" && Boolean(record);
-  const details = ["scheduled", "confirmed"].includes(String(data.status || "scheduled")) && startAt && endAt && endAt > startAt
-    ? {summary: title, start: {dateTime: startAt}, end: {dateTime: endAt}} : null;
-  const intended = remove ? hash(["remove"]) : details ? hash(["publish", details]) : null;
+  const {startAt, endAt, title, remove, details, intended} = desiredEvent(data, Boolean(record));
   const authorized = connection.get("eventWriteAuthorized") === true && Boolean(connection.get("refreshToken"));
   const revision = connection.get("revision");
   const ready = authorized && Boolean(calendar && revision && (record || calendar.writable));
   const proof = intended && calendar && ready ? hash([eventId, intended, revision, calendar.id, input.userId]) : null;
   const working = Boolean(record?.lease && record.lease.until > Date.now());
-  return {ref, record, eventId, working, remove, details, calendar, intended, ready, proof, title, startAt, endAt, revision, status: data.status,
+  return {ref, record, eventId, working, remove, details, calendar, intended, ready, proof, title, startAt, endAt, revision, status: data.status, autoSyncKey: connection.get("autoSyncKey"),
     applied: intended !== null && record?.applied === intended};
 }
 
@@ -59,9 +95,13 @@ function display(current: Context) {
   else if (!current.intended) status = current.status === "canceled" ? "unpublished" : "inactive";
   else if (current.remove) status = "remove";
   else status = current.record?.applied ? "update" : "publish";
+  const job = current.record?.autoSync;
+  const automatic = job && job.digest === current.intended && !current.applied ? {
+    state: job.policy !== current.autoSyncKey ? "paused" : job.state, reason: job.reason ?? null,
+  } : null;
   return {
     title: current.title, startAt: current.startAt, endAt: current.endAt,
-    calendar: current.calendar?.name || null, status, ready: current.ready,
+    calendar: current.calendar?.name || null, status, ready: current.ready, automatic,
     proof: current.applied || current.working ? null : current.proof,
   };
 }
@@ -142,20 +182,30 @@ async function syncEvent(token: string, current: Context, beforeWrite: () => Pro
   if ((await written.json() as GoogleEvent).id !== current.eventId) throw providerUnavailable();
 }
 
-export async function syncAppointmentGoogleCalendar(req: Request, input: Subject, membership: TenantMembership, proof: string) {
+export async function syncAppointmentGoogleCalendar(req: Request, input: Subject, membership: TenantMembership | null,
+  authorization: string | {job: AutomaticUpdate; eventId: string; dueAt: number}) {
   const leaseId = randomUUID();
+  const automatic = typeof authorization === "string" ? null : authorization;
   const reserved = await mutate(input, (current, tx) => {
     if (current.record?.lease && current.record.lease.until > Date.now()) {
       throw new GoogleCalendarError("google_event_busy", 409, "A reunião já está sendo sincronizada. Aguarde alguns segundos e tente novamente.");
     }
+    if (automatic) {
+      if (current.eventId !== automatic.eventId) throw appointmentChanged();
+      if (current.record?.autoSyncAtMs !== automatic.dueAt || automatic.dueAt > Date.now()) {
+        throw new GoogleCalendarError("google_event_deferred", 409, "A próxima tentativa de sincronização já está programada.");
+      }
+      validateAutomaticUpdate(current, automatic.job);
+    }
     if (current.applied) return null;
-    if (!current.intended || !current.proof || current.proof !== proof) throw appointmentChanged();
-    tx.set(current.ref, {calendar: current.calendar!, lease: {id: leaseId, until: Date.now() + 90_000}}, {merge: true});
+    if (!current.intended || !current.proof || (!automatic && current.proof !== authorization)) throw appointmentChanged();
+    tx.set(current.ref, {calendar: current.calendar!, lease: {id: leaseId, until: Date.now() + 90_000}, ...(automatic ? {autoSyncAtMs: Date.now() + 90_000} : {})}, {merge: true});
     return current;
   });
-  if (!reserved) return readAppointmentGoogleCalendar(input, membership);
+  if (!reserved) return membership ? readAppointmentGoogleCalendar(input, membership) : mutate(input, current => display(current));
 
   const verifyLease = (current: Context) => {
+    if (automatic) validateAutomaticUpdate(current, automatic.job);
     if (current.record?.lease?.id !== leaseId || current.record.lease.until <= Date.now()
         || current.eventId !== reserved.eventId || current.proof !== reserved.proof) throw appointmentChanged();
   };
@@ -177,4 +227,60 @@ export async function syncAppointmentGoogleCalendar(req: Request, input: Subject
       if ((await tx.get(reserved.ref)).get("lease.id") === leaseId) tx.update(reserved.ref, {lease: FieldValue.delete()});
     }).catch(() => { /* A later operation can take over after the lease expires. */ });
   }
+}
+
+function validateAutomaticUpdate(current: Context, job: AutomaticUpdate) {
+  if (current.record?.autoSync?.id !== job.id || current.record.autoSync.state !== "queued"
+      || current.intended !== job.digest) throw appointmentChanged();
+  if (current.autoSyncKey !== job.policy) {
+    throw new GoogleCalendarError("automatic_sync_paused", 409, "A sincronização automática foi desativada. Você pode atualizar o evento pela Agenda.");
+  }
+}
+
+function retryable(code: string) {
+  return ["provider_unavailable", "connection_changed", "google_event_changed", "unexpected_error"].includes(code);
+}
+
+export async function runAutomaticGoogleCalendarPass(req: Request, limit: number) {
+  const rows = await adminDb.collection("appointment_google_calendar_events")
+    .where("autoSyncAtMs", "<=", Date.now()).orderBy("autoSyncAtMs").limit(limit).get();
+  const results = await Promise.all(rows.docs.map(async row => {
+    const job = row.get("autoSync") as AutomaticUpdate | undefined;
+    if (!job || job.state !== "queued" || !job.tenantId || !job.appointmentId || !job.userId) {
+      // Valid producers always write a job and due time together.
+      await adminDb.runTransaction(async tx => {
+        const fresh = await tx.get(row.ref);
+        if (fresh.updateTime?.isEqual(row.updateTime)) tx.update(row.ref, {autoSyncAtMs: FieldValue.delete()});
+      });
+      return "skipped";
+    }
+    const input = {tenantId: job.tenantId, appointmentId: job.appointmentId, userId: job.userId};
+    let reason: string | null = null;
+    try {
+      await syncAppointmentGoogleCalendar(req, input, null, {job, eventId: row.id, dueAt: row.get("autoSyncAtMs")});
+    } catch (error) {
+      reason = error instanceof GoogleCalendarError ? error.code
+        : error instanceof TenantAccessError ? "appointment_access_changed" : "unexpected_error";
+      if (reason === "google_event_busy" || reason === "google_event_deferred") return "skipped";
+    }
+    return adminDb.runTransaction(async tx => {
+      const fresh = await tx.get(row.ref);
+      const current = fresh.get("autoSync") as AutomaticUpdate | undefined;
+      if (current?.id !== job.id || current.state !== "queued" || Number(fresh.get("lease.until")) > Date.now()) return "skipped";
+      if (!reason) {
+        tx.update(row.ref, {autoSyncAtMs: FieldValue.delete(), autoSync: FieldValue.delete()});
+        return "synced";
+      }
+      const attempts = current.attempts + 1;
+      if (retryable(reason) && attempts < 5) {
+        tx.update(row.ref, {autoSyncAtMs: Date.now() + 60_000 * 2 ** (attempts - 1), "autoSync.attempts": attempts});
+        return "retry";
+      }
+      tx.update(row.ref, {autoSyncAtMs: FieldValue.delete(), "autoSync.state": "attention",
+        "autoSync.attempts": attempts, "autoSync.reason": reason});
+      return "attention";
+    });
+  }));
+  return {checked: rows.size, synced: results.filter(result => result === "synced").length,
+    retry: results.filter(result => result === "retry").length, attention: results.filter(result => result === "attention").length};
 }

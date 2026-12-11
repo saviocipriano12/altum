@@ -4,6 +4,8 @@ import {adminDb} from "@/app/lib/server/firebase-admin";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
 import {assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess} from "@/lib/server/commercial-access";
 import {evaluateCommercialAgentSla} from "@/lib/commercial-agent-action";
+import {appointmentDateIso} from "@/lib/appointment-clock";
+import {prepareAutomaticGoogleCalendarUpdate} from "./google-calendar-appointment";
 import {recordCommercialAppointmentChange} from "@/lib/server/commercial-os/appointment-lifecycle";
 import {type AppointmentCustomerReview} from "@/lib/appointment-request";
 import {appointmentCustomerReview, readAppointmentCustomerEvidence} from "./appointment-customer-evidence";
@@ -28,11 +30,8 @@ async function checkAppointmentCustomerReview(tx: FirebaseFirestore.Transaction,
   if (input.reviewedCustomerRevision === review.revision) return context.evidence;
   throw new AppointmentChangeError(409, "appointment_customer_review_required", "O cliente respondeu depois do pedido. Confira as mensagens antes de salvar o horário.", review);
 }
-export function appointmentDateIso(value: unknown) {
-  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)$/.test(value)) return null;
-  const day = value.slice(0, 10), calendar = new Date(`${day}T12:00:00Z`), date = new Date(value);
-  return Number.isFinite(calendar.getTime()) && calendar.toISOString().slice(0, 10) === day && Number.isFinite(date.getTime()) ? date.toISOString() : null;
-}
+export {appointmentDateIso} from "@/lib/appointment-clock";
+
 export async function prepareAppointmentReservation(tx: FirebaseFirestore.Transaction, input: {
   tenantId: string; appointmentId: string; status: string; startAt: string | null; endAt: string | null;
   leadId: string; ownerUserId: string | null;
@@ -195,6 +194,7 @@ export async function commitAppointmentChange(input: {
       if (data.type !== "review_appointment" || data.leadId !== leadId || data.referenceCollection !== "appointments") throw new AppointmentChangeError(409, "commercial_action_reference_changed", "O vínculo desta revisão mudou.");
       if (evaluateCommercialAgentSla({...data, type: "review_appointment", status: "pending_approval", createdAt: data.createdAt}).state === "expired") throw new AppointmentChangeError(409, "commercial_action_expired", "Esta revisão expirou. Atualize a agenda.");
     }
+    const queueGoogleCalendar = await prepareAutomaticGoogleCalendarUpdate(tx, snapshot, next, input.userId);
     const lifecycleChanged = await recordCommercialAppointmentChange(tx, adminDb, {
       appointment: snapshot, tenantId: input.tenantId, editorId: input.userId, version: version + 1,
       status: next.status, startAt: start, endAt: end,
@@ -204,6 +204,7 @@ export async function commitAppointmentChange(input: {
       ...(evidence ? {reviewedCustomerEvidence: evidence} : {}),
       updatedAt: FieldValue.serverTimestamp(), updatedBy: input.userId, updatedByName: input.userName});
     reserve();
+    queueGoogleCalendar();
     if (current.status === "draft" && ["scheduled", "confirmed", "canceled"].includes(String(next.status))) for (const review of reviews.docs) {
       const data = review.data();
       if (data.type === "review_appointment" && data.leadId === leadId && data.status === "pending_approval") tx.update(review.ref, {

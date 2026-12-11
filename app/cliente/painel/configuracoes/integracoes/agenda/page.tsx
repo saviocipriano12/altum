@@ -8,7 +8,7 @@ import {useClienteTenant} from "@/app/cliente/ClientePanelGuard";
 import {authedFetch} from "@/app/lib/authed-fetch";
 import {CrmButton} from "@/app/cliente/painel/components/crm-workspace";
 
-type Connection = {configured: boolean; authorized: boolean; calendar: string | null; eventWriteAuthorized?: boolean; calendarWritable?: boolean};
+type Connection = {configured: boolean; authorized: boolean; calendar: string | null; eventWriteAuthorized?: boolean; calendarWritable?: boolean; autoSync?: boolean};
 type Choice = {id: string; name: string; writable?: boolean};
 const resultMessages: Record<string, string> = {
   authorized: "Conta autorizada. Escolha o calendário que a equipe vai consultar.",
@@ -144,6 +144,16 @@ function ConnectionPanel({tenantId, initialMessage}: {tenantId: string; initialM
             <CrmButton disabled={!!busy} onClick={resetChoices}>Voltar</CrmButton>
           </div>
         </div>}
+        {connection.configured && connection.eventWriteAuthorized && !choices && !disconnect && (connection.calendarWritable || connection.autoSync) && (
+          <div className="space-y-2 border-t border-[var(--cliente-border)] pt-4 text-sm">
+            <h2 className="font-semibold">Atualização automática</h2>
+            <p>Reagendamentos e cancelamentos feitos na Cyprian atualizam o evento já publicado no calendário original.</p>
+            <p role="status" className="font-medium">{connection.autoSync ? "Ativada" : "Desativada"}</p>
+            <CrmButton disabled={!!busy} onClick={() => void run("auto-sync", async () => {
+              setConnection(await readConnection(endpoint, post({action: "auto-sync", enabled: !connection.autoSync}, 10_000)));
+            })}>{busy === "auto-sync" ? "Salvando…" : connection.autoSync ? "Desativar atualização automática" : "Ativar atualização automática"}</CrmButton>
+          </div>
+        )}
         {connection.authorized && !choices && (disconnect ? <div className="space-y-2" role="group" aria-label="Confirmar desconexão">
           <p className="text-sm">A equipe perderá o acesso ao Google Calendar pela Cyprian. Os compromissos e eventos já salvos permanecem nos calendários em que foram criados.</p>
           <div className="flex flex-wrap gap-2">

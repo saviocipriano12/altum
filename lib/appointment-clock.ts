@@ -50,3 +50,9 @@ export function appointmentWallTimeToIso(value: unknown, timeZone: string): stri
   if (matches.length !== 1) throw new Error(matches.length ? "ambiguous_appointment_wall_time" : "nonexistent_appointment_wall_time");
   return new Date(matches[0]).toISOString();
 }
+
+export function appointmentDateIso(value: unknown) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)$/.test(value)) return null;
+  const day = value.slice(0, 10), calendar = new Date(`${day}T12:00:00Z`), date = new Date(value);
+  return Number.isFinite(calendar.getTime()) && calendar.toISOString().slice(0, 10) === day && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}

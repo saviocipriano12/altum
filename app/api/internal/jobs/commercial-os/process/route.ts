@@ -8,6 +8,7 @@ import { runProposalDeliveryPass } from "@/lib/server/commercial-os/proposal-del
 import { runProposalOutcomePass } from "@/lib/server/commercial-os/proposal-outcome-review";
 import { runProposalQuestionPass } from "@/lib/server/commercial-os/proposal-question-job";
 import { runCommercialHandoffNoticePass } from "@/lib/server/commercial-os/handoff-notice";
+import { runAutomaticGoogleCalendarPass } from "@/lib/server/crm/google-calendar-appointment";
 import { runShopifyPostSalePass } from "@/lib/server/commercial-os/shopify-post-sale";
 
 export const maxDuration = 300;
@@ -28,10 +29,16 @@ export async function GET(req: Request) {
     const raw = new URL(req.url).searchParams.get("limit");
     const limit = raw === null ? 3 : Number(raw);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5) throw new Error("invalid_case_work_pass_limit");
-    const humanObservations = await runCommercialObservationRepairPass({ limit: 10 }).catch((error) => {
-      console.error("[commercial-os] observation repair pass failed", error);
-      return { status: "failed" as const };
-    });
+    const [humanObservations, googleCalendar] = await Promise.all([
+      runCommercialObservationRepairPass({ limit: 10 }).catch((error) => {
+        console.error("[commercial-os] observation repair pass failed", error);
+        return { status: "failed" as const };
+      }),
+      runAutomaticGoogleCalendarPass(req, limit).catch((error) => {
+        console.error("[commercial-os] Google Calendar sync pass failed", error instanceof Error ? error.name : "unknown_error");
+        return { status: "failed" as const };
+      }),
+    ]);
     // Case work and post-confirmation notices both advance case versions, so they are intentionally serialized.
     const caseWork = await runCommercialCaseWorkPass({ limit });
     const fulfillmentNotices = await runOfferFulfillmentNoticePass({
@@ -53,7 +60,7 @@ export async function GET(req: Request) {
       }),
     ]);
     return NextResponse.json({ ok: true, ...caseWork, fulfillmentNotices, proposalDeliveries, proposalOutcomes,
-      proposalQuestions, humanObservations, repairs, handoffNotices, shopifyPostSale });
+      proposalQuestions, humanObservations, repairs, handoffNotices, shopifyPostSale, googleCalendar });
   } catch (error) {
     console.error("[commercial-os] case work pass failed", error);
     return NextResponse.json({ error: "Case work pass failed." }, { status: 500 });

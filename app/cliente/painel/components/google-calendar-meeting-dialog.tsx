@@ -11,6 +11,7 @@ import {CustomerProfileDrawer} from "./customer-profile-drawer";
 
 type Meeting = {
   title: string; startAt: string | null; endAt: string | null; calendar: string | null; ready: boolean; proof: string | null;
+  automatic?: {state: "queued" | "paused" | "attention"; reason: string | null} | null;
   status: "inactive" | "unpublished" | "working" | "publish" | "update" | "remove" | "synced" | "removed";
 };
 const messages = {
@@ -24,6 +25,17 @@ const messages = {
   removed: "O evento foi removido do Google Calendar.",
 };
 const availableActions = {publish: "Publicar reunião", update: "Atualizar no Google", remove: "Remover do Google"} as const;
+const automaticMessages = {
+  queued: "Atualização automática na fila. Este painel acompanha o resultado.",
+  paused: "A atualização automática está desativada. Você pode aplicar a mudança manualmente.",
+  attention: "A atualização automática precisa de atenção. Confira os dados antes de tentar novamente.",
+};
+const automaticReasons: Record<string, string> = {
+  google_event_has_guests: "Este evento tem convidados. Atualize-o no Google Calendar para decidir como avisá-los.",
+  calendar_write_unavailable: "A conta conectada precisa de permissão de edição no calendário original.",
+  reconnect_required: "Peça a um administrador para reconectar o Google Calendar.",
+  appointment_access_changed: "Peça ao responsável atual ou a um gestor para aplicar a alteração.",
+};
 const unavailableMessage = "Um administrador precisa autorizar a publicação e escolher um calendário que a empresa possa editar.";
 
 export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}: {tenantId: string; appointmentId: string; onDismiss: () => void}) {
@@ -35,6 +47,7 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   const blocked = !meeting || !meeting.ready || !meeting.proof;
+  const waiting = meeting?.automatic?.state === "queued" || meeting?.status === "working";
   const action = meeting && meeting.status in availableActions ? availableActions[meeting.status as keyof typeof availableActions] : null;
 
   useEffect(() => {
@@ -45,6 +58,24 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
       .finally(() => { if (!controller.signal.aborted) setBusy(null); });
     return () => controller.abort();
   }, [endpoint]);
+
+  useEffect(() => {
+    if (!waiting || busy) return;
+    const controller = new AbortController();
+    let reading = false;
+    const timer = window.setInterval(() => {
+      if (reading || inFlight.current) return;
+      reading = true;
+      void fetchMeeting(endpoint, {signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)])})
+        .then(result => { if (!controller.signal.aborted) setMeeting(result); })
+        .catch(() => { /* The displayed status remains valid until the next successful read. */ })
+        .finally(() => { reading = false; });
+    }, 5_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [endpoint, waiting, busy]);
 
   async function run(kind: "read" | "sync") {
     if (inFlight.current || busy) return;
@@ -69,7 +100,7 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
     footer={<div className="flex flex-wrap justify-end gap-2">
       <CrmButton disabled={busy === "sync"} onClick={onDismiss}>Fechar</CrmButton>
       {action && !blocked && <CrmButton tone={meeting?.status === "remove" ? "danger" : "primary"} disabled={Boolean(busy)}
-        onClick={() => void run("sync")}>{busy === "sync" ? "Sincronizando…" : action}</CrmButton>}
+        onClick={() => void run("sync")}>{busy === "sync" ? "Sincronizando…" : meeting?.automatic?.state === "queued" ? "Sincronizar agora" : action}</CrmButton>}
     </div>}>
     <div className="space-y-4 text-sm">
       {busy === "read" && <p role="status">Consultando a reunião…</p>}
@@ -77,7 +108,11 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
         <h2 className="break-words text-base font-semibold">{meeting.title}</h2>
         {meeting.startAt && meeting.endAt && <p>{formatLocalCalendarRange(new Date(meeting.startAt), new Date(meeting.endAt), resolveCompanyTimeZone(tenant?.companyTimeZone))}</p>}
         {meeting.calendar && <p className="break-words">Calendário · {meeting.calendar}</p>}
-        <p role="status">{messages[meeting.status]}</p>
+        <p role="status">{meeting.automatic && meeting.status !== "working"
+          ? automaticMessages[meeting.automatic.state] : messages[meeting.status]}</p>
+        {meeting.automatic?.state === "attention" && meeting.automatic.reason && automaticReasons[meeting.automatic.reason] && (
+          <p>{automaticReasons[meeting.automatic.reason]}</p>
+        )}
         {action && !meeting.ready && <p>{unavailableMessage}</p>}
         {(meeting.status === "publish" || meeting.status === "update") && meeting.ready && <p>Os avisos ao cliente continuam em Conversas.</p>}
       </div>}

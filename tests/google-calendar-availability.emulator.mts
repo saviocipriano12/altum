@@ -14,6 +14,8 @@ Object.assign(process.env, {
 const {adminAuth, adminDb} = await import("../app/lib/server/firebase-admin.ts");
 const {GET, POST, DELETE} = await import("../app/api/tenant/[tenantId]/google-calendar/route.ts");
 const {GET: readMeeting, POST: publishMeeting} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/google-calendar/route.ts");
+const {PATCH: saveAppointment} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/route.ts");
+const {runAutomaticGoogleCalendarPass} = await import("../lib/server/crm/google-calendar-appointment.ts");
 const {GET: callback} = await import("../app/api/integrations/google-calendar/callback/route.ts");
 const {buildLeadSchedulingAdapter} = await import("../lib/server/crm/scheduling.ts");
 
@@ -33,6 +35,8 @@ let slowAvailability: {entered: () => void; release: Promise<void>} | null = nul
 let calendarError = false, writeGrant = false, dropInsertResponse = false;
 let remoteEvent: {id: string; etag: string; start: {dateTime: string}; attendees?: unknown[]} | null = null;
 let slowEventRead: {entered: () => void; release: Promise<void>} | null = null;
+let failPatchBeforeWrite = false;
+let slowPatch: {entered: () => void; release: Promise<void>} | null = null;
 const remoteWrites: string[] = [];
 const scopesFor = (publish: boolean) => publish ? grantedScopes + " https://www.googleapis.com/auth/calendar.events" : grantedScopes;
 
@@ -75,6 +79,10 @@ globalThis.fetch = async (input, init) => {
         return remoteEvent?.id === id ? Response.json(remoteEvent) : new Response(null, {status: 404});
       }
       assert.equal(url.searchParams.get("sendUpdates"), "none");
+      if (method === "PATCH" && failPatchBeforeWrite) {
+        failPatchBeforeWrite = false;
+        return new Response(null, {status: 503});
+      }
       remoteWrites.push(method);
       if (method === "POST") {
         const payload = JSON.parse(String(init?.body));
@@ -87,6 +95,10 @@ globalThis.fetch = async (input, init) => {
       assert.equal(remoteEvent?.id, id);
       assert.equal(new Headers(init?.headers).get("if-match"), remoteEvent?.etag);
       if (method === "PATCH") {
+        if (slowPatch) {
+          slowPatch.entered();
+          await slowPatch.release;
+        }
         remoteEvent = {...remoteEvent!, ...JSON.parse(String(init?.body)), etag: '"v2"'};
         return Response.json(remoteEvent);
       }
@@ -298,5 +310,81 @@ test("publishing, retrying, moving and removing a Cyprian meeting use one event 
     const snapshot = await record.get();
     const eventId = createHash("sha256").update(JSON.stringify([tenantId, record.id, snapshot.createTime!.seconds, snapshot.createTime!.nanoseconds])).digest("hex");
     await Promise.all([record.delete(), adminDb.collection("appointment_google_calendar_events").doc(eventId).delete()]);
+  }
+});
+
+test("opt-in jobs synchronize the latest saved change, recover failures, and honor shutdown before work begins", async () => {
+  writeGrant = true;
+  const connect = await startConnection(true);
+  await callback(new NextRequest(connect.cb, {headers: {cookie: connect.cookie}}));
+  assert.equal((await post(owner, {action: "select", calendarId: shared})).status, 200);
+  assert.equal((await post(agent, {action: "auto-sync", enabled: true})).status, 403);
+  assert.equal((await (await post(owner, {action: "auto-sync", enabled: true})).json()).autoSync, true);
+
+  const meeting = adminDb.collection("appointments").doc(tenantId + "_automatic");
+  await meeting.set({tenantId, ownerUserId: owner, status: "confirmed", title: "Reunião automática de teste", startAt: start, endAt: end});
+  const appt = {params: Promise.resolve({tenantId, appointmentId: meeting.id})};
+  const created = (await meeting.get()).createTime!;
+  const eventId = createHash("sha256").update(JSON.stringify([tenantId, meeting.id, created.seconds, created.nanoseconds])).digest("hex");
+  const job = adminDb.collection("appointment_google_calendar_events").doc(eventId);
+  const read = async () => (await readMeeting(request(owner, "GET"), appt)).json();
+  const sync = (proof: string) => publishMeeting(request(owner, "POST", {proof}), appt);
+  const save = async (body: object) => {
+    const response = await saveAppointment(request(owner, "PATCH", body), appt);
+    assert.equal(response.status, 200, await response.clone().text());
+  };
+  const pass = () => runAutomaticGoogleCalendarPass(request(owner, "GET"), 3);
+  const startHour = (hour: number) => "2027-02-16T" + String(hour).padStart(2, "0") + ":00:00.000Z";
+  const reschedule = (hour: number) => save({startAt: startHour(hour), endAt: startHour(hour + 1)});
+  const remoteStart = () => remoteEvent?.start.dateTime;
+  const writesBefore = remoteWrites.length;
+
+  try {
+    await reschedule(14);
+    assert.equal((await job.get()).exists, false);
+    assert.equal((await (await sync((await read()).proof)).json()).status, "synced");
+    await reschedule(15);
+    await reschedule(16);
+    assert.equal((await read()).automatic?.state, "queued");
+    assert.equal(remoteStart(), startHour(14));
+
+    failPatchBeforeWrite = true;
+    assert.equal((await pass()).retry, 1);
+    assert.equal((await job.get()).get("autoSync.attempts"), 1);
+    assert.equal((await pass()).checked, 0);
+    assert.equal(remoteStart(), startHour(14));
+    await job.update({autoSyncAtMs: Date.now() - 1000});
+    assert.equal((await pass()).synced, 1);
+    assert.equal(remoteStart(), startHour(16));
+
+    // Change the meeting back while the first change is already on the wire.
+    await reschedule(17);
+    let enter!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => {enter = resolve;});
+    slowPatch = {entered: enter, release: new Promise<void>(resolve => {release = resolve;})};
+    const inFlight = pass();
+    try {
+      await Promise.race([waiting, inFlight.then(() => {throw new Error("Expected an in-flight calendar write");})]);
+      await reschedule(16);
+    } finally { release(); slowPatch = null; }
+    await inFlight;
+    assert.equal(remoteStart(), startHour(17));
+    assert.equal((await read()).automatic?.state, "queued");
+    assert.equal((await pass()).synced, 1);
+    assert.equal(remoteStart(), startHour(16));
+
+    await save({status: "canceled"});
+    assert.equal((await read()).automatic?.state, "queued");
+    assert.equal((await post(owner, {action: "auto-sync", enabled: false})).status, 200);
+    assert.equal((await read()).automatic?.state, "paused");
+    assert.equal((await pass()).attention, 1);
+    assert.equal((await job.get()).get("autoSync.reason"), "automatic_sync_paused");
+    assert.equal((await post(owner, {action: "auto-sync", enabled: true})).status, 200);
+    assert.equal((await pass()).checked, 0);
+    assert.equal(remoteStart(), startHour(16));
+    assert.equal((await (await sync((await read()).proof)).json()).status, "removed");
+    assert.deepEqual(remoteWrites.slice(writesBefore), ["POST", "PATCH", "PATCH", "PATCH", "DELETE"]);
+  } finally {
+    await Promise.all([meeting.delete(), job.delete()]);
   }
 });

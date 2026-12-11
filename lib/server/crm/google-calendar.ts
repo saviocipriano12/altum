@@ -24,6 +24,7 @@ type Connection = {
   refreshToken?: string;
   calendar?: CalendarChoice;
   eventWriteAuthorized?: true;
+  autoSyncKey?: string;
   pending?: {userId: string; challenge: string; expiresAt: number; publishEvents?: boolean};
 };
 type OAuthBrowser = {tenantId: string; state: string; verifier: string};
@@ -67,7 +68,7 @@ export async function readGoogleCalendarConnection(req: Request, tenantId: strin
   const snap = await googleCalendarConnectionRef(tenantId).get();
   const data = snap.data() as Connection | undefined;
   return {configured: Boolean(env(req)), authorized: Boolean(data?.refreshToken), calendar: data?.calendar?.name || null,
-    ...(data?.eventWriteAuthorized ? {eventWriteAuthorized: true, calendarWritable: data.calendar?.writable === true} : {})};
+    ...(data?.eventWriteAuthorized ? {eventWriteAuthorized: true, calendarWritable: data.calendar?.writable === true, ...(data.autoSyncKey ? {autoSync: true} : {})} : {})};
 }
 
 export async function startGoogleCalendar(req: Request, tenantId: string, userId: string, publishEvents = false) {
@@ -228,6 +229,20 @@ export async function checkGoogleCalendar(req: Request, tenantId: string, startA
   const availability = await freeBusy(accessToken, current.calendar.id, startAt, endAt);
   if ((await googleCalendarConnectionRef(tenantId).get()).get("revision") !== current.revision) throw connectionChanged();
   return {availability, calendar: current.calendar.name};
+}
+
+export async function setGoogleCalendarAutoSync(tenantId: string, userId: string, enabled: boolean) {
+  await adminDb.runTransaction(async tx => {
+    await manage(tx, tenantId, userId);
+    const ref = googleCalendarConnectionRef(tenantId);
+    const current = (await tx.get(ref)).data() as Connection | undefined;
+    if (!enabled && !current?.autoSyncKey) return;
+    if (enabled && (!current?.eventWriteAuthorized || !current.refreshToken || !current.calendar?.writable)) {
+      throw new GoogleCalendarError("calendar_write_unavailable", 409, "Autorize a publicação e escolha um calendário editável antes de ativar a sincronização.");
+    }
+    if (enabled && current?.autoSyncKey) return;
+    tx.update(ref, {autoSyncKey: enabled ? randomBytes(24).toString("base64url") : FieldValue.delete(), updatedAt: FieldValue.serverTimestamp()});
+  });
 }
 
 export async function disconnectGoogleCalendar(tenantId: string, userId: string) {
