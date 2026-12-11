@@ -27,7 +27,10 @@ import { runConversationAgent } from "@/lib/server/ai/router";
 import { boundedConversationText, conversationDeliveryStatus, isUnconfirmedConversationTurn } from "@/lib/server/ai/conversation-context";
 import { conversationMessageRemoved, conversationMessageSender, readConversationThroughSource } from "@/lib/server/ai/conversation-history";
 import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
-import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
+import { aiConversationTextIdentity, deliverAiConversationText } from "@/lib/server/ai/text-delivery";
+import { normalizeAppointmentNoticeProof } from "@/lib/appointment-notice-proof";
+import { parseAppointmentStatusRequest } from "@/lib/server/commercial-os/appointment-status";
+import { prepareAiAppointmentStatus, unverifiedAppointmentStatusReply } from "@/lib/server/crm/ai-appointment-status";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
@@ -5472,6 +5475,33 @@ export async function handleIncomingMessage(
     autonomyMode: aiConfig.autonomyMode,
     tenantContextConfigured,
   });
+  const appointmentInquiry = canConsiderMeeting && !appointmentChange ? parseAppointmentStatusRequest(inboundText) : null;
+  if (appointmentInquiry && !appointmentInquiry.offerName && !appointmentInquiry.detail && !aiConfig.responsePaused &&
+      rolloutDecision.shouldRespond && !aiConfig.rollout.exclusiveTest && !shouldHandoff(inboundText) &&
+      (chatChannel === "site_chat" || isMetaConversation ||
+       chatChannel === "whatsapp" && !isWhatsAppServiceWindowClosed(chatData.lastClientMessageAt))) {
+    if (!await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId })) {
+      return { decision: "skip", reason: "appointment_status_superseded" };
+    }
+    const delivery = { tenantId, chatId, sourceMessageId: messageId, slot: "primary" as const };
+    const { jobId } = aiConversationTextIdentity(delivery);
+    const previous = (await adminDb.collection("chat_outbound_jobs").doc(jobId).get()).data();
+    const previousProof = normalizeAppointmentNoticeProof(previous?.appointmentNoticeProof);
+    const previousStatus = previous?.tenantId === tenantId && previous.chatId === chatId && previous.origin === "ai" &&
+      previous.aiSourceMessageId === messageId && typeof previous.text === "string" &&
+      (previousProof?.kind === "status" || previous.text === unverifiedAppointmentStatusReply);
+    const prepared = previousStatus ? { text: previous!.text as string, proof: previousProof } :
+      conversationFence && tenantEntitlements.modules.crm && specialistExecution.allowedTools.includes("calendar_read")
+        ? await prepareAiAppointmentStatus(conversationFence) : null;
+    const text = prepared?.text || unverifiedAppointmentStatusReply;
+    await deliverAiConversationText({ ...delivery, text, agentName: agentDisplayName, appointmentNoticeProof: prepared?.proof || undefined });
+    const result = { decision: "respond" as const, reason: prepared?.proof ? "appointment_status_verified" : "appointment_status_unverified" };
+    return completeHandlerEffects({ tenantId, chatId, messageId, result, effects: [{ kind: "log", input: { logDocId,
+      data: buildAiLogData({ logDocId, tenantId, chatId, messageId, leadId, ...result, inboundText, outboundText: text,
+        toolCalls: prepared?.proof ? ["calendar_read"] : [], provider: "altum_rules", model: "appointment_status",
+        autonomyMode: aiConfig.autonomyMode, latencyMs: Date.now() - startedAt }),
+    } }] });
+  }
   const preferredContactName =
     sanitizeText(leadMemory?.preferredName, 80) ||
     sanitizeText(runtimeState?.preferredName, 80) ||

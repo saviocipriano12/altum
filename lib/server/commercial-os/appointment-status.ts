@@ -9,10 +9,10 @@ import { readScopedCaseStatusRequest, validCaseStatusId, type CaseStatusRequest 
 import { formatAppointmentSlot, offerFulfillmentConfirmationDigest as digest } from "./offer-fulfillment-confirmation";
 import type { OperatingPlanVersion } from "./operating-plan";
 
-const subject = "(?:(?:a|o) )?(?:(?:minha|meu) )?(?:visita|reuniao|consulta|atendimento|agendamento|compromisso)";
+const subject = "(?:(?:a|o) )?(?:(?:minha|meu|nossa|nosso) )?(?:visita|reuniao|consulta|atendimento|agendamento|compromisso)";
 const offerName = "(?: (?:de|do|da) ([^!?]{2,90}))?";
 const appointmentQuestions = [
-  new RegExp(`^(?:que horas(?: (?:e|ficou|vai ser|sera))?|qual (?:e )?o horario|pra que horario ficou|para que horario ficou|quando (?:e|ficou|vai ser|sera)|qual (?:e )?o status|como (?:esta|ficou)) (?:d[oa] )?${subject}${offerName}$`, "u"),
+  new RegExp(`^(?:que horas(?: (?:e|ficou|vai ser|sera))?|qual (?:e )?(?:o horario|o dia|a data)|(?:pra|para) (?:que horario|quando) ficou(?: marcad[oa])?|quando (?:e|ficou|vai ser|sera)|qual (?:e )?o status|como (?:esta|ficou)) (?:d[oa] )?${subject}${offerName}$`, "u"),
   new RegExp(`^${subject}${offerName} (?:ainda esta (?:marcad[oa]|confirmad[oa])|esta (?:marcad[oa]|confirmad[oa])|foi (?:confirmad[oa]|cancelad[oa]|remarcad[oa]))$`, "u"),
 ];
 
@@ -72,7 +72,7 @@ export function parseContextualAppointmentDetail(text: string): AppointmentDetai
 
 export function parseAppointmentStatusRequest(text: string): AppointmentInquiry | null {
   if (text.length > 250) return null;
-  const question = normalizedCustomerRequest(text);
+  const question = normalizedCustomerRequest(text).replace(/^(?:(?:pode )?me lembra(?:r)?)[,: ]+/u, "");
   for (const { kind, pattern } of explicitDetail) {
     const match = pattern.exec(question);
     if (match) return { detail: kind, ...(match[1] ? { offerName: match[1] } : {}) };

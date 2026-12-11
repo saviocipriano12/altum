@@ -302,6 +302,46 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
         .where("chatId", "==", chat.id).where("sender", "==", "agent").get();
       assert.equal(messages.size, copiedPrompt || whatsapp || splitDay ? 3 : 2);
       console.log(name + ": " + rows.docs[0].get("status"));
+      if (name !== "site_resumed_after_49_hours") return;
+
+      const booking = rows.docs[0];
+      const checksBeforeRecall = calendarChecks;
+      const old = new Date(Date.now() - 49 * 3600_000);
+      await second.reply.ref.update({createdAt: old});
+      const history = adminDb.batch();
+      for (let index = 0; index < 32; index++) {
+        history.set(adminDb.collection("messages").doc(chat.id + "_older_topic_" + index), {
+          tenantId, leadId: lead.id, chatId: chat.id, sender: index % 2 === 0 ? "client" : "agent",
+          type: "text", text: index % 2 === 0 ? "Obrigada pelo material." : "Posso ajudar com alguma dúvida.",
+          ...(index % 2 ? {deliveryStatus: "sent"} : {}),
+          createdAt: new Date(old.getTime() + 1000 + index * 1000),
+        });
+      }
+      await history.commit();
+      const late = await turn("late_recall", "Oi, pode me lembrar para quando ficou marcada a nossa reunião?", new Date());
+      assert.match(late.reply.get("text"), /Seu compromisso está confirmado.*13:00.*14:00/);
+      const notice = (await adminDb.collection("chat_outbound_jobs").doc(late.outboxId).get()).data()!;
+      assert.equal(notice.appointmentNoticeProof.kind, "status");
+      assert.equal(notice.appointmentNoticeProof.appointmentId, booking.id);
+      await assertAppointmentNoticeAuthority(notice);
+      await assert.rejects(assertAppointmentNoticeAuthority({...notice, text: "Uma data diferente."}), AppointmentNoticeChanged);
+      await processAiJobNow(late.job.jobId);
+      assert.equal(calendarChecks, checksBeforeRecall);
+      assert.equal((await booking.ref.get()).updateTime!.isEqual(booking.updateTime!), true);
+
+      const other = appointments.doc(booking.id + "_ambiguous");
+      await other.set({...booking.data(), startAt, endAt});
+      await assert.rejects(assertAppointmentNoticeAuthority(notice), AppointmentNoticeChanged);
+      const ambiguous = await turn("ambiguous_recall", "Qual o horário da reunião?", new Date());
+      assert.equal(ambiguous.reply.get("text"), "Não consegui confirmar o horário do compromisso nesta conversa.");
+      await other.delete();
+      await booking.ref.update({status: "canceled"});
+      await assert.rejects(assertAppointmentNoticeAuthority(notice), AppointmentNoticeChanged);
+      const canceled = await turn("canceled_recall", "Nossa reunião ainda está marcada?", new Date());
+      assert.equal(canceled.reply.get("text"), "Seu compromisso consta como cancelado na Agenda.");
+      assert.equal((await request.get()).size, 1);
+      assert.equal(calendarChecks, checksBeforeRecall);
+      console.log("checked the Agenda after 49 hours and 32 turns; ambiguous or canceled slots did not repeat old times");
     }
     range = {start: endAt, end: siteEndAt};
     await continueConversation("site_resumed_after_49_hours", 13);

@@ -13,6 +13,7 @@ import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operatio
 import { appointmentCustomerReview, readAppointmentCustomerEvidence } from "./appointment-customer-evidence";
 import { appointmentDateIso } from "./appointment-mutation";
 import { isCurrentAiBookingConfirmation } from "./ai-appointment-confirmation";
+import { isCurrentAiAppointmentStatus } from "./ai-appointment-status";
 import { observationSnapshotVersion } from "./observation-receipt-identity";
 
 export class AppointmentNoticeChanged extends Error {
@@ -77,11 +78,12 @@ export async function assertAppointmentNoticeAuthority(job: Record<string, unkno
   if (!proof || !tenantId || !chatId || !userId || job.kind !== "text") throw new AppointmentNoticeChanged();
   if (job.origin === "ai" && userId === "altum_ai" && isConversationMessageId(job.aiSourceMessageId)) {
     const sourceMessageId = job.aiSourceMessageId;
-    const check = (transaction: Transaction) => isCurrentAiBookingConfirmation(transaction, {tenantId, chatId, sourceMessageId, proof, text: job.text});
+    const verify = proof.kind === "status" ? isCurrentAiAppointmentStatus : isCurrentAiBookingConfirmation;
+    const check = (transaction: Transaction) => verify(transaction, {tenantId, chatId, sourceMessageId, proof, text: job.text});
     if (!(tx ? await check(tx) : await adminDb.runTransaction(check, {readOnly: true}))) throw new AppointmentNoticeChanged();
     return;
   }
-  if (job.origin) throw new AppointmentNoticeChanged();
+  if (job.origin || proof.kind) throw new AppointmentNoticeChanged();
   const read = (transaction: Transaction) => readAppointmentNotice(transaction, {tenantId, chatId, userId, appointmentId: proof.appointmentId});
   try {
     const current = tx ? await read(tx) : await adminDb.runTransaction(read, {readOnly: true});
