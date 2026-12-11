@@ -242,6 +242,11 @@
 }
 .scheduledFollowUpTrigger:hover { background: var(--cliente-surface-hover); }
 .scheduledFollowUpTrigger svg { flex-shrink: 0; }
+@media (max-width: 359px) {
+  .headerActions { gap: .25rem; }
+  .scheduledFollowUpTrigger { padding-inline: .5rem; }
+  .scheduledFollowUpTrigger span { max-inline-size: 4.25rem; line-height: 1.15; }
+}
 :global(.client-route-stage):has(> .surface) { animation: none !important; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card) { animation: none !important; }
 

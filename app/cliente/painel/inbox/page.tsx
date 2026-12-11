@@ -6742,12 +6742,12 @@ export default function ClienteInboxPage() {
                     onClick={() => void handleTakeover()}
                     disabled={!selectedChat || updatingAi}
                     data-v4-solid
-                    className="inbox-thread-takeover inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] bg-[var(--cliente-whatsapp)] px-3 text-xs font-semibold text-white hover:brightness-95 disabled:opacity-55"
+                    className="inbox-thread-takeover inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] bg-[var(--cliente-whatsapp)] px-3 text-xs font-semibold text-white hover:brightness-95 disabled:opacity-55 max-sm:min-h-11 max-[359px]:px-2"
                     aria-label="Assumir esta conversa"
                     title="Assumir esta conversa e pausar respostas automaticas aqui"
                   >
                     {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserRound className="h-3.5 w-3.5" />}
-                    <span>Assumir</span>
+                    <span className="text-xs">Assumir</span>
                   </button>
                 ) : canOperate && !commercialExecution && !activeChat?.isGroup ? (
                   <button
@@ -6766,15 +6766,13 @@ export default function ClienteInboxPage() {
                     type="button"
                     onClick={() => void handleCreateCallTask()}
                     disabled={savingLeadTask || !canOperate}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-emerald-300/20 bg-emerald-500/10 text-emerald-700 transition hover:bg-emerald-500/16 disabled:opacity-60 sm:w-auto sm:px-3 sm:py-2.5"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-emerald-300/20 bg-emerald-500/10 text-emerald-700 transition hover:bg-emerald-500/16 disabled:opacity-60 max-sm:min-h-11 max-sm:min-w-11 sm:w-auto sm:px-3 sm:py-2.5"
                     aria-label="Ligar"
                   >
                     {savingLeadTask ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PhoneCall className="h-3.5 w-3.5" />}
                     <span className="hidden sm:inline">Ligar</span>
                   </button>
                 ) : null}
-
-
               </div>
             </div>
 
