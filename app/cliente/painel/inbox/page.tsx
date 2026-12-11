@@ -117,6 +117,7 @@ import {
   normalizePipelineStageId,
 } from "@/lib/pipeline";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
+import { buildInboxHandoffDraft } from "@/lib/inbox-handoff-draft";
 
 const EmojiPicker = dynamic(() => import("emoji-picker-react").then(({ default: Picker, EmojiStyle }) =>
   function NativeEmojiPicker(props: ComponentProps<typeof Picker>) {
@@ -145,6 +146,8 @@ type ChatAiState = {
   aiEnabled?: boolean;
   pausedUntil?: unknown;
   humanOwnerUserId?: string | null;
+  handoffPending?: boolean;
+  handoffSourceMessageId?: string | null;
   updatedByName?: string | null;
   updatedAt?: unknown;
   pauseReason?: string | null;
@@ -217,6 +220,7 @@ type MessageItem = {
   id: string;
   text?: string;
   sender?: "agent" | "client" | "system" | "bot";
+  aiGenerated?: boolean;
   senderName?: string | null;
   status?: string | null;
   deliveryStatus?: string | null;
@@ -4777,6 +4781,21 @@ export default function ClienteInboxPage() {
   const unassignedConversations = filteredChats.filter(isOpenUnassignedConversation).length;
   const aiPausedConversations = filteredChats.filter((chat) => isAiPaused(chat)).length;
   const linkedLeadConversations = filteredChats.filter((chat) => chat.leadId).length;
+  const pendingHandoff = activeChat?.aiState?.handoffPending === true || awaitingHuman;
+  const salesJourney = detail?.chat?.id === selectedChatId ? detail?.salesJourney : null;
+  const canDraftReply = activeChat && activeChat.id === selectedChatId && !activeChat.isGroup && !replyTo &&
+    !["resolved", "archived"].includes(activeChat.status || "") && !whatsappWindowClosed && !salesJourney?.requiresTemplate;
+  let suggestedMessage = "";
+  if (canDraftReply && !pendingHandoff) {
+    suggestedMessage = salesJourney?.suggestedMessage.trim() || "";
+  } else if (canDraftReply && activeChat.aiState?.pauseReason === "human_takeover" &&
+      viewerId && humanOwnerId === viewerId && !loadingMessages && !messagesLoadError) {
+    suggestedMessage = buildInboxHandoffDraft({
+      sourceMessageId: activeChat.aiState.handoffSourceMessageId,
+      contactName: activeChat.contactName || activeLead?.nome,
+      messages,
+    });
+  }
   // The field expands for short replies. CSS leaves room for the thread when a draft is long.
   useLayoutEffect(() => {
     const input = messageInputRef.current;
@@ -4902,7 +4921,7 @@ export default function ClienteInboxPage() {
                 </div>
               </div>
 
-              {detail?.salesJourney ? (
+              {detail?.salesJourney && !pendingHandoff ? (
                 <div className="mt-4 rounded-[20px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_22%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <StateBadge label={detail.salesJourney.lifecycleLabel} tone="ai" />
@@ -4914,17 +4933,16 @@ export default function ClienteInboxPage() {
                   </div>
                   <p className="mt-3 text-sm font-black text-[var(--cliente-card-text)]">{detail.salesJourney.actionLabel}</p>
                   <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{detail.salesJourney.reason}</p>
-                  <div className="mt-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                  {suggestedMessage ? <div className="mt-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
                     <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--cliente-ai)]">Mensagem sugerida</p>
-                    <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">{detail.salesJourney.suggestedMessage}</p>
+                    <p className="mt-2 text-xs leading-5 text-[var(--cliente-card-text)]">{suggestedMessage}</p>
                     <button
                       type="button"
-                      disabled={!canOperate || sending || Boolean(messageText.trim()) || !detail.salesJourney.suggestedMessage?.trim()}
+                      disabled={!canOperate || sending || Boolean(messageText.trim())}
                       className="mr-4 mt-2 inline-flex items-center gap-2 text-xs font-black text-[var(--cliente-primary)] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                       title={messageText.trim() ? "Conclua ou limpe o rascunho atual para inserir a sugestão." : "Revise e edite a sugestão antes de enviar."}
                       onClick={() => {
-                        const suggestion = detail.salesJourney?.suggestedMessage?.trim();
-                        if (suggestion) setMessageText((current) => current.trim() ? current : suggestion);
+                        setMessageText((current) => current.trim() ? current : suggestedMessage);
                       }}
                     >
                       Usar como rascunho
@@ -4932,12 +4950,12 @@ export default function ClienteInboxPage() {
                     <button
                       type="button"
                       className="mt-2 inline-flex items-center gap-2 text-xs font-black text-[var(--cliente-primary)] hover:underline"
-                      onClick={() => navigator.clipboard.writeText(detail.salesJourney?.suggestedMessage || "")}
+                      onClick={() => navigator.clipboard.writeText(suggestedMessage)}
                     >
                       <Copy className="h-3.5 w-3.5" />
                       Copiar para responder
                     </button>
-                  </div>
+                  </div> : null}
                   {detail.salesJourney.requiresTemplate ? (
                     <p className="mt-2 text-xs font-bold text-orange-700">Fora da janela do WhatsApp: envie por template aprovado.</p>
                   ) : null}
@@ -5696,7 +5714,6 @@ export default function ClienteInboxPage() {
   ) : null;
 
   const registeredTasks = leadTasks.filter(task => task.status !== "done").slice(0, 3);
-  const suggestedMessage = detail?.salesJourney?.suggestedMessage?.trim() || "";
   const isCommerceTenant = hasModule("commerce");
   const activeStageId = normalizePipelineStageId(activeLead?.pipelineStage || activeLead?.stage || leadStage || "captado");
   const aiBriefText = activeLead?.aiLeadSummary || commercialDossier?.sellerBrief || "";
@@ -6787,8 +6804,8 @@ export default function ClienteInboxPage() {
             ) : null}
           {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" &&
             !messageText.trim() && !mediaFiles.length && !recordingBusy ? (
-            <aside className={styles.suggestion} aria-label="Sugestão da Cyprian">
-              <div><strong><Bot size={15} /> Sugestão da Cyprian</strong>
+            <aside className={styles.suggestion} aria-label={pendingHandoff ? "Rascunho de atendimento" : "Sugestão da Cyprian"}>
+              <div><strong><Bot size={15} /> {pendingHandoff ? "Rascunho de atendimento" : "Sugestão da Cyprian"}</strong>
                 <button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia}
                   onClick={() => {
                     setMessageText(current => current.trim() ? current : suggestedMessage);

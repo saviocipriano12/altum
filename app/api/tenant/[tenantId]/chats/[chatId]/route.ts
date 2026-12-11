@@ -152,6 +152,8 @@ function serializeAiState(state: Awaited<ReturnType<typeof getChatState>>) {
     aiEnabled: state.aiEnabled,
     pausedUntil: state.pausedUntil ? state.pausedUntil.toISOString() : null,
     humanOwnerUserId: state.humanOwnerUserId,
+    handoffPending: state.handoffPending === true,
+    handoffSourceMessageId: state.handoffSourceMessageId || null,
     updatedByName: state.updatedByName || null,
     updatedAt: state.updatedAt ? state.updatedAt.toISOString() : null,
     pauseReason: state.pauseReason || null,

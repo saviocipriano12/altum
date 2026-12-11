@@ -2115,7 +2115,7 @@ function CrmWorkspaceContent() {
             <p className="mt-3 text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.reason}</p>
             <p className="mt-3 text-xs font-black text-[var(--cliente-ai)]">Como abordar</p>
             <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">{selectedJourney.messageBrief}</p>
-            <div className="mt-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+            {selectedJourney.suggestedMessage && !selectedJourney.requiresTemplate ? <div className="mt-3 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
               <p className="text-xs leading-5 text-[var(--cliente-card-text)]">{selectedJourney.suggestedMessage}</p>
               <CrmButton
                 type="button"
@@ -2126,7 +2126,7 @@ function CrmWorkspaceContent() {
                 <Copy className="h-3.5 w-3.5" />
                 Copiar sugestao
               </CrmButton>
-            </div>
+            </div> : null}
             {selectedJourney.requiresTemplate ? (
               <p className="mt-2 text-xs font-bold text-orange-700">WhatsApp fora da janela de atendimento: use um template aprovado.</p>
             ) : selectedJourney.dueAt && selectedJourney.urgency !== "now" ? (

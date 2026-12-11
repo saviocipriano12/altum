@@ -219,13 +219,13 @@ function buildMessage(input: {
   if (input.action === "send_first_contact") return `${greeting} Vi seu interesse${offerText}. Posso te fazer uma pergunta rápida para indicar a melhor opção?`;
   if (input.action === "follow_up") return `${greeting} Retomando nossa conversa${offerText}: isso ainda faz sentido para você ou prefere que eu encerre por aqui?`;
   if (input.action === "handle_objection") return `${greeting} Entendi seu ponto sobre ${input.objection || "essa decisão"}. O que precisaria ficar claro para você se sentir seguro em avançar?`;
-  if (input.action === "offer_time_slots") return `${greeting} Posso deixar isso encaminhado. Você prefere o primeiro ou o segundo horário disponível?`;
+  if (input.action === "offer_time_slots") return `${greeting} Qual dia ou período funciona melhor para você? Vou conferir os horários disponíveis.`;
   if (input.action === "schedule_visit") return `${greeting} O próximo passo é ver isso de perto. Qual dia e período funcionam melhor para sua visita?`;
   if (input.action === "send_checkout") return `${greeting} Pelo que conversamos, esta é a opção mais adequada${offerText}. Posso te enviar o link para concluir agora?`;
   if (input.action === "send_proposal") return `${greeting} Já tenho contexto para montar a melhor opção${offerText}. Posso te apresentar a recomendação com investimento e próximo passo?`;
   if (input.action === "post_sale_checkin") return `${greeting} Passando para confirmar se ficou tudo certo com sua compra e se posso ajudar em algo.`;
   if (input.action === "suggest_next_offer") return `${greeting} Com base no que você já comprou, existe uma próxima opção que pode complementar seu resultado. Quer que eu te explique em uma mensagem curta?`;
-  return `${greeting} Recebi sua mensagem e vou te ajudar a avançar pelo caminho mais simples.`;
+  return "";
 }
 
 export function deriveSalesJourney(input: SalesJourneyInput): SalesJourneyRecommendation {

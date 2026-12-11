@@ -733,6 +733,8 @@ export type ChatState = {
   aiEnabled: boolean;
   pausedUntil: Date | null;
   humanOwnerUserId: string | null;
+  handoffPending?: boolean;
+  handoffSourceMessageId?: string | null;
   updatedByName?: string | null;
   updatedAt?: Date | null;
   pauseReason?: string | null;
@@ -2384,6 +2386,8 @@ export async function getChatState(tenantId: string, chatId: string, allowAutoRe
     aiEnabled: !pendingHandoff && data.aiEnabled !== false,
     pausedUntil: pendingHandoff ? null : pausedUntil,
     humanOwnerUserId: pendingHandoff?.ownerId || hasHumanOwner,
+    handoffPending: Boolean(pendingHandoff),
+    handoffSourceMessageId: pendingHandoff ? sanitizeText(snap.get("handoffSourceMessageId"), 240) || null : null,
     updatedByName:
       typeof data.updatedByName === "string" && data.updatedByName.trim()
         ? data.updatedByName.trim()

@@ -213,6 +213,7 @@ export async function GET(
           revision: doc.updateTime ? `${String(doc.updateTime.seconds).padStart(12, "0")}:${String(doc.updateTime.nanoseconds).padStart(9, "0")}` : undefined,
           text: messageText(data),
           sender: normalizeSender(data.sender),
+          aiGenerated: data.aiGenerated === true || data.senderId === "altum_ai",
           participantName: cleanText(data.participantName, 180) || null,
           participantJid: cleanText(data.participantJid, 180) || null,
           senderName: cleanText(data.senderName, 180) || cleanText(data.agentName, 180) || null,

@@ -15,6 +15,7 @@ test("barbearia fecha oferecendo horarios, sem inventar reuniao", () => {
   });
   assert.equal(result.action, "offer_time_slots");
   assert.equal(result.urgency, "now");
+  assert.match(result.suggestedMessage, /Qual dia ou período/);
 });
 
 test("ecommerce retoma abandono com cadencia curta", () => {
@@ -48,6 +49,17 @@ test("apos muitas tentativas para de insistir", () => {
   });
   assert.equal(result.lifecycle, "nurture");
   assert.equal(result.action, "move_to_nurture");
+  assert.equal(result.suggestedMessage, "");
+});
+
+test("a conversation needing a reply has an action without a generic draft", () => {
+  const result = deriveSalesJourney({
+    now: NOW,
+    lead: { nome: "Marina" },
+    chats: [{ lastClientMessageAt: "2026-08-23T14:00:00.000Z" }],
+  });
+  assert.equal(result.action, "reply_now");
+  assert.equal(result.suggestedMessage, "");
 });
 
 test("pos-venda prioriza valor antes do upsell e depois sugere oferta", () => {
