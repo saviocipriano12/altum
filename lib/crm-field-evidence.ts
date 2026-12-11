@@ -1,5 +1,4 @@
-import { commercialHref } from "./client-commercial-navigation";
-import { conversationSourceHref, scopeConversationSourceHref } from "./conversation-source-link";
+import { commercialConversationSourceHref, conversationSourceHref } from "./conversation-source-link";
 import { currentCommercialField } from "./crm-current-facts";
 import { crmQualificationFields, type CrmQualificationFieldKey } from "./crm-qualification-fields";
 export type CommercialEvidenceFact = {
@@ -38,15 +37,5 @@ export function commercialEvidenceFacts(lead?: { customFields?: unknown; aiField
 export function crmQualificationSourceHref(fact: CommercialEvidenceFact, context: {
   tenantId: string; leadId: string; returnTo: string;
 }) {
-  const source = scopeConversationSourceHref(fact.conversationHref, context.tenantId);
-  if (!source) return null;
-  const original = new URLSearchParams(source.split("?", 2)[1]);
-  const destination = commercialHref("inbox", { ...context, chatId: original.get("chatId") });
-  const params = new URLSearchParams(destination.split("?", 2)[1]);
-  if (!params.has("chatId")) return null;
-  for (const key of ["messageId", "messageGeneration", "messageRevision"]) {
-    const value = original.get(key);
-    if (value) params.set(key, value);
-  }
-  return "/cliente/painel/inbox?" + params.toString();
+  return commercialConversationSourceHref(fact.conversationHref, context);
 }

@@ -1,3 +1,5 @@
+import { commercialHref } from "./client-commercial-navigation";
+
 const id = (value: unknown, max = 180): value is string => typeof value === "string" && !!value && value.length <= max && !value.includes("/");
 export const isConversationMessageId = (value: unknown): value is string => id(value, 300);
 export function conversationSourceHref(chatId: unknown, messageId?: unknown, generation?: unknown, revision?: unknown) {
@@ -29,5 +31,22 @@ export function scopeConversationSourceHref(href: string | null | undefined, ten
   if (!id(tenantId)) return href;
   const params = new URLSearchParams(href.split("?", 2)[1]);
   params.set("tenantId", tenantId);
+  return "/cliente/painel/inbox?" + params.toString();
+}
+
+
+export function commercialConversationSourceHref(href: string | null | undefined, context: {
+  tenantId: string; leadId: string; returnTo: string;
+}) {
+  const source = scopeConversationSourceHref(href, context.tenantId);
+  if (!source) return null;
+  const original = new URLSearchParams(source.split("?", 2)[1]);
+  const destination = commercialHref("inbox", { ...context, chatId: original.get("chatId") });
+  const params = new URLSearchParams(destination.split("?", 2)[1]);
+  if (!params.has("chatId")) return null;
+  for (const key of ["messageId", "messageGeneration", "messageRevision"]) {
+    const value = original.get(key);
+    if (value) params.set(key, value);
+  }
   return "/cliente/painel/inbox?" + params.toString();
 }

@@ -64,7 +64,7 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 
-import { conversationSourceHref, scopeConversationSourceHref } from "@/lib/conversation-source-link";
+import { commercialConversationSourceHref, conversationSourceHref } from "@/lib/conversation-source-link";
 
 type LeadItem = {
   id: string;
@@ -251,13 +251,15 @@ function UnifiedAgendaWorkspace() {
 
   function recordHref(page: "inbox" | "crm", leadId: string, task?: FollowUpTask) {
     const origin = leadId === leadIdFromQuery ? backLink : null;
-    const chatId = page === "inbox" ? task?.conversationContext?.chatId : undefined;
-    if (origin?.page === page && (page !== "inbox" || !task?.hasConversationOrigin)) return origin.href;
+    const chatId = page === "inbox"
+      ? task?.conversationContext?.chatId || (!task?.hasConversationOrigin && origin?.page === "inbox" ? sourceChatId : undefined)
+      : undefined;
+    if (origin?.page === page && (page === "crm" || !task)) return origin.href;
     return commercialHref(page, {
       tenantId: tenant?.tenantId,
       leadId,
       chatId,
-      returnTo: (!chatId && origin?.href) || commercialHref("agenda", {
+      returnTo: page === "inbox" && task ? followUpHref(task) : origin?.href || commercialHref("agenda", {
         tenantId: tenant?.tenantId,
         leadId,
         appointmentId: !task && leadId === leadIdFromQuery ? appointmentIdFromQuery : null,
@@ -272,6 +274,20 @@ function UnifiedAgendaWorkspace() {
   function followUpHref(task: Pick<FollowUpTask, "id" | "leadId">) {
     return commercialHref("agenda", { tenantId, leadId: task.leadId, taskId: task.id, view: "returns",
       returnTo: task.leadId === leadIdFromQuery ? backLink?.href : undefined });
+  }
+
+  function appointmentHref(appointment: Pick<AppointmentItem, "id" | "leadId">) {
+    return commercialHref("agenda", {
+      tenantId, appointmentId: appointment.id, leadId: appointment.leadId, view: "appointments", calendar: "list",
+      returnTo: appointment.leadId === leadIdFromQuery ? backLink?.href : undefined,
+    });
+  }
+
+  function appointmentInboxHref(appointment: Pick<AppointmentItem, "id" | "leadId">) {
+    return commercialHref("inbox", {
+      tenantId, leadId: appointment.leadId, returnTo: appointmentHref(appointment),
+      chatId: appointment.leadId === leadIdFromQuery ? sourceChatId : null,
+    });
   }
 
   const [kindFilter, setKindFilter] = useState<"all" | "appointments" | "tasks">(initialKind);
@@ -693,7 +709,9 @@ function UnifiedAgendaWorkspace() {
     setError(null);
     try {
       const { chatId } = await requestPostSaleConversation({ tenantId: tenant.tenantId, taskId: task.id });
-      if (active.current) router.push(`/cliente/painel/inbox?${new URLSearchParams({ chatId, tenantId: tenant.tenantId, postSaleTaskId: task.id })}`);
+      if (active.current) router.push(commercialHref("inbox", {
+        tenantId: tenant.tenantId, leadId: task.leadId, chatId, postSaleTaskId: task.id, returnTo: followUpHref(task),
+      }));
     } catch (error) {
       if (active.current) setError(error instanceof Error ? error.message : "Não foi possível abrir a conversa.");
     } finally {
@@ -911,6 +929,8 @@ function UnifiedAgendaWorkspace() {
     onOpenPostSale: canOpenPostSale ? openPostSaleConversation : undefined,
     recordHref,
     followUpHref,
+    appointmentHref,
+    appointmentInboxHref,
   };
   const refreshButton = (
     <ClientActionButton type="button" tone="secondary" aria-label="Atualizar" disabled={loading} onClick={() => { setError(null); void loadAgenda(); }}>
@@ -1513,6 +1533,8 @@ function AgendaBucketSection({
   tenantId,
   recordHref,
   followUpHref,
+  appointmentHref,
+  appointmentInboxHref,
 }: {
   title: string;
   tone: "danger" | "info" | "neutral" | "success";
@@ -1533,6 +1555,8 @@ function AgendaBucketSection({
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
   recordHref: (page: "inbox" | "crm", leadId: string, task?: FollowUpTask) => string;
   followUpHref: (task: FollowUpTask) => string;
+  appointmentHref: (appointment: Pick<AppointmentItem, "id" | "leadId">) => string;
+  appointmentInboxHref: (appointment: Pick<AppointmentItem, "id" | "leadId">) => string;
 }) {
   if (!items.length) return null;
 
@@ -1559,14 +1583,16 @@ function AgendaBucketSection({
             const badge = customerRequest ? { label: customerUpdate ? "Pedido atualizado" : "Pedido do cliente", tone: "ai" as const }
               : customerWithdrawal ? { label: "Retirado pelo cliente", tone: "neutral" as const }
               : appointmentStatusBadge(apt.status);
-            const sourceHref = apt.requestedByCustomer && apt.sourceMessageId ? scopeConversationSourceHref(
-              conversationSourceHref(apt.sourceChatId, apt.sourceMessageId, apt.sourceMessageGeneration, apt.sourceMessageRevision), tenantId,
-            ) : null;
-            const updateHref = customerUpdate ? scopeConversationSourceHref(conversationSourceHref(apt.sourceChatId,
-              customerUpdate.messageId, customerUpdate.messageGeneration, customerUpdate.messageRevision), tenantId) : null;
-            const notifyHref = sourceHref && canReplyInInbox && apt.status === "confirmed" && !apt.confirmedByAi &&
-              entry.start !== null && entry.start > now.getTime()
-              ? sourceHref + "&confirmAppointmentId=" + encodeURIComponent(apt.id) : null;
+            const appointmentTarget = appointmentHref(apt);
+            const source = apt.requestedByCustomer && apt.sourceMessageId
+              ? conversationSourceHref(apt.sourceChatId, apt.sourceMessageId, apt.sourceMessageGeneration, apt.sourceMessageRevision) : null;
+            const update = customerUpdate ? conversationSourceHref(apt.sourceChatId, customerUpdate.messageId,
+              customerUpdate.messageGeneration, customerUpdate.messageRevision) : null;
+            const canNotify = Boolean(source && canReplyInInbox && apt.status === "confirmed" && !apt.confirmedByAi &&
+              entry.start !== null && entry.start > now.getTime());
+            const conversation = tenantId && apt.leadId ? commercialConversationSourceHref(canNotify ? source : update || source,
+              { tenantId, leadId: apt.leadId, returnTo: appointmentTarget }) : null;
+            const notifyHref = canNotify && conversation ? conversation + "&confirmAppointmentId=" + encodeURIComponent(apt.id) : null;
             const open = isOpenAppointment(apt);
             const isBusy = busyId === entry.id;
 
@@ -1581,7 +1607,7 @@ function AgendaBucketSection({
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Link href={commercialHref("agenda", { tenantId, appointmentId: apt.id, leadId: apt.leadId, view: "appointments", calendar: "list" })}
+                      <Link href={appointmentTarget}
                         className="break-words text-[13.5px] font-semibold text-[var(--cliente-text)] hover:underline focus-visible:underline">
                         {apt.title || "Reunião comercial"}
                       </Link>
@@ -1623,11 +1649,11 @@ function AgendaBucketSection({
                   ) : null}
                   {canViewInbox && apt.leadId ? (
                     <Link
-                      href={notifyHref || updateHref || sourceHref || recordHref("inbox", apt.leadId)}
+                      href={notifyHref || conversation || appointmentInboxHref(apt)}
                       className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" aria-hidden="true" />
-                      {notifyHref ? "Avisar cliente" : apt.confirmedByAi && sourceHref ? "Conferir conversa" : updateHref ? "Ver resposta" : sourceHref ? "Ver pedido" : "Chat"}
+                      {notifyHref ? "Avisar cliente" : apt.confirmedByAi && source ? "Conferir conversa" : update ? "Ver resposta" : source ? "Ver pedido" : "Ver conversas"}
                     </Link>
                   ) : null}
                   {apt.leadId && hasAssistedMeetings && apt.startAt && apt.status !== "canceled" ? (

@@ -53,6 +53,34 @@ test("opening another conversation preserves the company and queue without carry
   assert.equal(selectInboxConversation(current, "other/path"), null);
   assert.equal(selectInboxConversation(new URL("https://cyprian.invalid/cliente/painel/crm"), "b"), null);
 });
+test("the first conversation chosen for an appointment can return to it, while switching threads clears the appointment context", () => {
+  const agenda = commercialHref("agenda", { tenantId, leadId, appointmentId: "meeting-1", view: "appointments", calendar: "list" });
+  const inbox = commercialHref("inbox", { tenantId, leadId, inboxQueue: "assigned", returnTo: agenda });
+  const first = selectInboxConversation(new URL(inbox, "https://cyprian.invalid"), "chat-a")!;
+  assert.equal(query(first).get("chatId"), "chat-a");
+  assert.equal(normalizedHref(commercialReturn(query(first), tenantId, leadId)!.href), normalizedHref(agenda));
+  assert.equal(commercialReturn(query(first), tenantId, "other-lead"), null);
+  const second = selectInboxConversation(new URL(first, "https://cyprian.invalid"), "chat-b")!;
+  assert.equal(query(second).get("chatId"), "chat-b");
+  assert.equal(query(second).get("queue"), "assigned");
+  for (const field of ["leadId", "returnLeadId", "returnTo"]) assert.equal(query(second).has(field), false);
+});
+
+test("a post-sale draft has an exact task to return to and keeps that task's CRM origin", () => {
+  const crm = commercialHref("crm", { tenantId, leadId, view: "pipeline", crmFocus: "hot" });
+  const taskId = "delivery-thank-you";
+  const agenda = commercialHref("agenda", { tenantId, leadId, taskId, view: "returns", returnTo: crm });
+  const inbox = commercialHref("inbox", { tenantId, leadId, chatId: "chat-a", postSaleTaskId: taskId, returnTo: agenda });
+  assert.equal(query(inbox).get("postSaleTaskId"), taskId);
+  const agendaReturn = commercialReturn(query(inbox), tenantId, leadId)!;
+  assert.equal(query(agendaReturn.href).get("taskId"), taskId);
+  assert.equal(normalizedHref(commercialReturn(query(agendaReturn.href), tenantId, leadId)!.href), normalizedHref(crm));
+  assert.equal(query(commercialHref("inbox", { tenantId, leadId, postSaleTaskId: taskId })).has("postSaleTaskId"), false);
+  const foreign = commercialHref("agenda", { tenantId, leadId: "other-lead", taskId, view: "returns" });
+  const invalid = query(inbox);
+  invalid.set("returnTo", foreign);
+  assert.equal(commercialReturn(invalid, tenantId, leadId), null);
+});
 function normalizedHref(href: string) {
   const url = new URL(href, "https://cyprian.invalid");
   url.searchParams.sort();

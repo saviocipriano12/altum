@@ -33,6 +33,15 @@ const RETURN_LABELS: Record<CommercialPage, string> = {
   followUps: "Voltar aos retornos",
 };
 
+const NESTED_RETURN_PAGES: Partial<Record<CommercialPage, CommercialPage>> = {
+  agenda: "crm",
+  crm: "inbox",
+  inbox: "capture",
+  proposals: "inbox",
+};
+const INBOX_RECORD_PARAMS = ["leadId", "returnLeadId", "returnTo"] as const;
+const INBOX_MESSAGE_PARAMS = ["messageId", "messageGeneration", "messageRevision", "messagePurpose", "postSaleTaskId", "confirmAppointmentId"] as const;
+
 export function commercialRecordId(value: unknown): string | null {
   return typeof value === "string" && value.length <= 180 && value.trim() === value && !!value
     && !/[/\\\u0000-\u001f\u007f]/u.test(value) && value !== "." && value !== ".." ? value : null;
@@ -173,14 +182,15 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
       if (value && value.length <= 300) search.set(param, value);
     }
     if (tenantId) search.set("tenantId", tenantId);
-    if (depth > 0 && (page === "proposals" || page === "inbox" || page === "crm")) {
+    const nestedReturnPage = NESTED_RETURN_PAGES[page];
+    if (depth > 0 && nestedReturnPage) {
       const leadId = commercialRecordId(search.get("leadId"));
       const returnLeadId = commercialRecordId(url.searchParams.get("returnLeadId"));
       if (leadId && leadId === returnLeadId) {
         const origin = readReturn(url.searchParams.get("returnTo"), tenantId, depth - 1);
         const originLeadId = origin ? new URL(origin.href, BASE).searchParams.get("leadId") : null;
-        if (origin?.page === (page === "inbox" ? "capture" : "inbox") &&
-          (origin.page !== "capture" || originLeadId === leadId) &&
+        if (origin?.page === nestedReturnPage &&
+          ((page !== "inbox" && page !== "agenda") || originLeadId === leadId) &&
           (page !== "crm" || !originLeadId || originLeadId === leadId)) {
           search.set("returnLeadId", leadId);
           search.set("returnTo", origin.href);
@@ -203,7 +213,10 @@ export function commercialReturn(params: Pick<URLSearchParams, "get">, tenantId:
   const scopedLead = commercialRecordId(params.get("returnLeadId"));
   if (!tenantId || !scopedLead || scopedLead !== leadId) return null;
   const destination = readReturn(params.get("returnTo"), tenantId);
-  if (destination?.page === "capture" && new URL(destination.href, BASE).searchParams.get("leadId") !== leadId) return null;
+  if (destination?.page === "capture" || destination?.page === "agenda") {
+    const destinationLead = new URL(destination.href, BASE).searchParams.get("leadId");
+    if ((destination.page === "capture" || destinationLead) && destinationLead !== leadId) return null;
+  }
   return destination;
 }
 
@@ -213,6 +226,7 @@ export function commercialHref(page: CommercialPage, input: {
   chatId?: string | null;
   appointmentId?: string | null;
   taskId?: string | null;
+  postSaleTaskId?: string | null;
   submissionId?: string | null;
   view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue" | "entradas";
   crmChannel?: string | null;
@@ -236,7 +250,11 @@ export function commercialHref(page: CommercialPage, input: {
   const recordId = appointmentId || commercialRecordId(input.taskId);
   if (tenantId) search.set("tenantId", tenantId);
   if (leadId) search.set("leadId", leadId);
-  if (page === "inbox" && chatId) search.set("chatId", chatId);
+  if (page === "inbox" && chatId) {
+    search.set("chatId", chatId);
+    const postSaleTaskId = commercialRecordId(input.postSaleTaskId);
+    if (postSaleTaskId) search.set("postSaleTaskId", postSaleTaskId);
+  }
   if (page === "inbox" && input.inboxQueue) {
     search.set("queue", input.inboxQueue);
     search.set("useSavedFilters", "0");
@@ -292,7 +310,7 @@ export function commercialConversationOrigin(params: UrlParams, tenantId: string
   if (!tenantId || !chatId) return null;
   const current = new URLSearchParams(params.toString());
   if (current.get("chatId") !== chatId) {
-    for (const param of ["leadId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "confirmAppointmentId", "returnLeadId", "returnTo"]) current.delete(param);
+    for (const param of [...INBOX_MESSAGE_PARAMS, ...INBOX_RECORD_PARAMS]) current.delete(param);
   }
   current.set("tenantId", tenantId);
   current.set("chatId", chatId);
@@ -304,7 +322,12 @@ export function selectInboxConversation(current: URL, selectedChatId: string | n
   if (selectedChatId !== null && !commercialRecordId(selectedChatId)) return null;
   if (current.pathname !== PATHS.inbox || current.searchParams.get("chatId") === selectedChatId) return null;
   const query = new URLSearchParams(current.search);
-  for (const key of ["postSaleTaskId", "confirmAppointmentId", "messageId", "messageGeneration", "messageRevision", "messagePurpose", "resumeQueue"]) query.delete(key);
+  for (const key of [...INBOX_MESSAGE_PARAMS, "resumeQueue"]) query.delete(key);
+  const leadId = commercialRecordId(query.get("leadId"));
+  const openingFromOpportunity = selectedChatId && !query.has("chatId") && leadId && query.get("returnLeadId") === leadId;
+  if (!openingFromOpportunity) {
+    for (const key of INBOX_RECORD_PARAMS) query.delete(key);
+  }
   if (selectedChatId) {
     query.set("chatId", selectedChatId);
     if (resumeQueue) query.set("resumeQueue", "1");

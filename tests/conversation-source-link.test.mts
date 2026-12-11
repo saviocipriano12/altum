@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationSourceHref, selectReferencedMessage, referencedMessageChanged, scopeConversationSourceHref } from "../lib/conversation-source-link.ts";
+import { commercialConversationSourceHref, conversationSourceHref, selectReferencedMessage, referencedMessageChanged, scopeConversationSourceHref } from "../lib/conversation-source-link.ts";
+import { commercialHref, commercialReturn } from "../lib/client-commercial-navigation.ts";
 test("CRM source links encode exact message and generation while legacy conversation links still work", () => {
   const href = conversationSourceHref("chat & one", "message ? one", "001234567890:000000001")!;
   const url = new URL(href, "http://localhost");
@@ -34,4 +35,23 @@ test("CRM source links keep an explicit company when another tab changes the act
   const href = scopeConversationSourceHref(conversationSourceHref("chat-a", "message-a"), "workspace-a");
   assert.equal(href, "/cliente/painel/inbox?chatId=chat-a&messageId=message-a&tenantId=workspace-a");
   assert.equal(scopeConversationSourceHref("https://example.com/inbox?chatId=a", "workspace-a"), null);
+});
+
+test("a meeting source keeps its message revision and returns to the exact meeting and then to the CRM", () => {
+  const tenantId = "workspace-a", leadId = "lead-a";
+  const crm = commercialHref("crm", { tenantId, leadId, view: "list", crmChannel: "site_chat" });
+  const returnTo = commercialHref("agenda", { tenantId, leadId, appointmentId: "meeting-a", view: "appointments", calendar: "list", returnTo: crm });
+  const href = commercialConversationSourceHref(conversationSourceHref("chat-a", "source-a", "001234567890:000000001", "1234567890:2"),
+    { tenantId, leadId, returnTo });
+  const params = new URL(href!, "http://localhost").searchParams;
+  assert.equal(params.get("chatId"), "chat-a");
+  assert.equal(params.get("messageId"), "source-a");
+  assert.equal(params.get("messageGeneration"), "001234567890:000000001");
+  assert.equal(params.get("messageRevision"), "1234567890:2");
+  const agenda = commercialReturn(params, tenantId, leadId);
+  const restored = new URL(agenda!.href, "http://localhost").searchParams;
+  assert.equal(agenda?.page, "agenda");
+  assert.equal(restored.get("appointmentId"), "meeting-a");
+  assert.equal(commercialReturn(restored, tenantId, leadId)?.page, "crm");
+  assert.equal(commercialConversationSourceHref("https://other.invalid/cliente/painel/inbox?chatId=a", { tenantId, leadId, returnTo }), null);
 });
