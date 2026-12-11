@@ -1,7 +1,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applySelectedCatalogSize, catalogFollowup, isCatalogTurn, selectedCatalogIntent, usableCommerceContext } from "../lib/shopify-conversation-catalog.ts";
+import { applySelectedCatalogSize, catalogFollowup, catalogSearchPhrase, isCatalogTurn, selectedCatalogIntent, usableCommerceContext } from "../lib/shopify-conversation-catalog.ts";
 
 const original = {
   connectionId: "fixture-shop",
@@ -44,4 +44,15 @@ test("an older selection requires the explicit durable path and still has a time
   assert.equal(usableCommerceContext(original, threeDaysLater), null);
   assert.equal(usableCommerceContext(original, threeDaysLater, 90 * 86_400_000)?.productId, original.productId);
   assert.equal(usableCommerceContext(original, Date.parse(original.updatedAt) + 91 * 86_400_000, 90 * 86_400_000), null);
+});
+
+test("price inquiry searches for the product and price or purchase follow-ups keep the current variant", () => {
+  assert.equal(catalogSearchPhrase("Qual o preço da Aurora G?"), "aurora");
+  for (const text of ["Quero comprar agora", "Ainda está aquele valor?"]) {
+    assert.equal(isCatalogTurn(text, original), true);
+    assert.equal(catalogFollowup(text, original).productId, original.productId);
+    assert.equal(catalogFollowup(text, null).productId, undefined);
+  }
+  assert.equal(catalogFollowup("Vou pensar", original).turn?.status, "selection_deferred");
+  assert.equal(catalogFollowup("Quero comprar a camisa do Flamengo", original).productId, undefined);
 });

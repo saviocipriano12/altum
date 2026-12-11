@@ -47,7 +47,7 @@ const stop = new Set("oi ola bom boa dia tarde noite voce voces vcs tem temos te
 // Model, audience and garment qualifiers must survive search (not interchangeable).
 for (const word of ["camisa", "camiseta", "titular", "reserva", "torcedor", "jogador", "feminino", "feminina", "masculino", "masculina", "uniforme"]) stop.delete(word);
 for (const word of ["agora", "porfavor", "cor", "cores", "sim", "nao", "so", "somente", "entao", "tudo", "bem", "ai", "aqui", "por", "aqui", "obrigado", "obrigada"]) stop.add(word);
-for (const word of "estou estamos buscando procurando procuro busco preciso queria querendo encontrar achar teria queria saber certo beleza la ai algum alguma alguns algumas desta desse dessa tem ter vi anunciado anuncio ser pra pro ta entendi tipo dai pois favor".split(" ")) stop.add(word);
+for (const word of "estou estamos buscando procurando procuro busco preciso queria querendo encontrar achar teria queria saber certo beleza la ai algum alguma alguns algumas desta desse dessa tem ter vi anunciado anuncio ser pra pro ta entendi tipo dai pois favor qual quais".split(" ")) stop.add(word);
 
 export function catalogSocialReply(text: string) {
   const value = normalize(text).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
@@ -153,7 +153,7 @@ export function handoffAcknowledgement(input: { recovery?: boolean; notified: bo
       : `${purpose} Não consegui confirmar o encaminhamento para um vendedor agora. Se quiser, continuamos por aqui procurando outra opção, sem prometer disponibilidade.`;
 }
 
-type SelectedCatalogIntent = { kind: "size"; value: string } | { kind: "resume" } | { kind: "defer" };
+type SelectedCatalogIntent = { kind: "size"; value: string } | { kind: "resume" } | { kind: "defer" } | { kind: "recheck" };
 
 export function selectedCatalogIntent(text: string): SelectedCatalogIntent | null {
   const value = normalize(text).replace(/[,.!?;:]+/g, " ").replace(/\s+/g, " ").trim();
@@ -162,8 +162,11 @@ export function selectedCatalogIntent(text: string): SelectedCatalogIntent | nul
   if (/^(?:voltei|(?:(?:quero|podemos|vamos) )?(?:continuar|retomar) (?:com )?(?:aquela|essa|esta|a mesma) (?:opcao|camisa|escolha|peca|compra|conversa|negociacao))$/.test(value)) {
     return { kind: "resume" };
   }
-  if (/^(?:(?:vou sair e |agora preciso sair e )?(?:volto|falo com voces) (?:mais tarde|depois)|(?:vou|vamos) (?:continuar|ver isso) (?:mais tarde|depois))$/.test(value)) {
+  if (/^(?:(?:vou sair e |agora preciso sair e )?(?:volto|falo com voces) (?:mais tarde|depois)|(?:vou|vamos) (?:continuar|ver isso) (?:mais tarde|depois)|vou pensar)$/.test(value)) {
     return { kind: "defer" };
+  }
+  if (/^(?:(?:eu )?(?:quero|vou|podemos) (?:comprar|fechar)(?: agora)?|ainda (?:esta|e|vale) (?:aquele|esse|o mesmo) (?:valor|preco)|(?:continua|ficou) (?:o mesmo|no mesmo) (?:valor|preco))$/.test(value)) {
+    return { kind: "recheck" };
   }
   return null;
 }
@@ -237,7 +240,7 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
   } };
   if (context.productId && !pending) {
     const intent = selectedCatalogIntent(text);
-    if (intent?.kind === "size" || intent?.kind === "resume") return { productId: context.productId };
+    if (intent?.kind === "size" || intent?.kind === "resume" || intent?.kind === "recheck") return { productId: context.productId };
     if (intent?.kind === "defer") return { turn: {
       ...catalogTurnFallback("selection_deferred", "Claro, quando voltar a gente continua de onde parou."),
       decision: "respond", nextAction: "aguardar_cliente", context: { ...context, awaitingWebsite: false },

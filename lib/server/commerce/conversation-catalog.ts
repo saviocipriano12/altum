@@ -29,7 +29,7 @@ export async function lookupConversationCatalog(input: {
   // Recover a selected item after days only when the customer explicitly
   // refers to it and the stored choice belongs to this lead. Volatile stock,
   // price and publication must still come from a fresh provider lookup.
-  const durable = !recent && !input.resetTopic && referentialIntent && input.leadId
+  const durable = !recent && !input.resetTopic && referentialIntent && referentialIntent.kind !== "recheck" && input.leadId
     ? usableCommerceContext(input.context, Date.now(), 90 * 86_400_000) : null;
   const candidate = recent || (durable?.productId && durable.leadId === input.leadId ? durable : null);
   const previous = candidate && (
@@ -187,7 +187,7 @@ export async function saveConversationCatalogInterest(input: {
       ...(selection?.mode === "opportunity" && selection?.leadId === input.leadId && typeof selection?.id === "string"
         ? { commercialSelectionId: selection.id } : {}) } : input.turn.context!;
     transaction.update(chatRef, { commerceConversationContext: boundContext });
-    if (!input.turn.context!.productId || input.turn.context!.pendingProducts) return;
+    if (!input.turn.context!.productId || input.turn.context!.pendingProducts || input.turn.status === "selection_deferred") return;
     if (!sameLead || !input.allowCrmWrite || !leadRef) return;
     const interest = { ...boundContext, variantId: input.turn.variantId, source: "shopify_live",
       chatId: input.chatId, messageId: input.messageId, status: input.turn.status };
