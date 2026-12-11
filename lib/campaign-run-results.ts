@@ -13,6 +13,22 @@ export type CampaignRecipientException = {
 
 export type CampaignRecoverySource = { sourceCampaignId: string; sourceRunId: string };
 
+const audienceExclusionLabels = {
+  blockedByConsent: "Recusaram o recebimento",
+  missingConsent: "Sem autorização registrada",
+  blockedByFrequency: "Receberam campanha recentemente",
+  missingPhone: "Sem WhatsApp válido",
+  duplicatePhone: "Com número repetido",
+} as const;
+
+export type CampaignAudienceExclusions = Record<keyof typeof audienceExclusionLabels, number>;
+
+export function campaignAudienceExclusionRows(counts: CampaignAudienceExclusions) {
+  return (Object.keys(audienceExclusionLabels) as Array<keyof CampaignAudienceExclusions>)
+    .map(key => ({ label: audienceExclusionLabels[key], value: counts[key] }))
+    .filter(item => item.value > 0);
+}
+
 export function isCampaignRecordId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 180 &&
     value.trim() === value && !value.includes("/");
@@ -44,6 +60,7 @@ export type CampaignRunResults = {
   campaignId: string;
   campaignName: string;
   preflightExcluded: number | null;
+  preflightExclusions: CampaignAudienceExclusions | null;
   audienceKnown: boolean;
   cancelled: boolean;
   cancelScheduledAt: string | null;

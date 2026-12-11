@@ -286,6 +286,18 @@ test("review queues a number once and respects a refusal registered on an alias 
   const run = await enqueueOutboundCampaign({ ...input, reviewToken: updated.reviewToken });
   assert.equal(run.queued, 1);
   assert.deepEqual((await jobsFor(run.runId)).docs.flatMap(job => job.get("leadIds")), [leads[1].ref.id]);
+
+  // The run explains the decision made at review time even if the phone record later changes.
+  await alias.update({ whatsappOptOut: false });
+  const report = await getCampaignRunResults({ ...input, runId: run.runId });
+  assert.equal(report?.preflightExcluded, 6);
+  assert.deepEqual(report?.preflightExclusions, {
+    blockedByConsent: 1,
+    missingConsent: 2,
+    blockedByFrequency: 1,
+    missingPhone: 1,
+    duplicatePhone: 1,
+  });
 });
 
 test("a scheduled recipient whose number changes is skipped before a delivery is created", async () => {
@@ -339,6 +351,7 @@ test("per-recipient results follow the accepted audience and actual receipt evid
   ]);
 
   const report = await getCampaignRunResults({ tenantId, campaignId: input.campaignId, runId });
+  assert.equal(report?.preflightExclusions, null);
   assert.deepEqual(report?.recipients.map(item => item.status),
     ["read", "sent", "failed", "pending_confirmation", "unavailable", "paused", "scheduled", "scheduled"]);
   assert.equal(report?.recipients[6].name, "Contato na agenda");

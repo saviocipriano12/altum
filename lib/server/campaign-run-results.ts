@@ -128,7 +128,8 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
     : null;
   return {
     tenantId, runId, campaignId, campaignName: displayName(run.campaignName) || displayName(plan?.campaign.name),
-    preflightExcluded: plan?.summary.skipped ?? null, audienceKnown: Boolean(plan),
+    preflightExcluded: plan?.summary.skipped ?? null, preflightExclusions: plan?.audienceExclusions ?? null,
+    audienceKnown: Boolean(plan),
     cancelled, cancelScheduledAt: plan && isFutureCampaignRun(run, plan) ? plan.scheduledAt : null, recovery, recipients,
   };
 }

@@ -2,11 +2,12 @@ import { FieldValue, type Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { createChatOutboundFingerprint, normalizeChatOutboundRequestId, ChatOutboundIdempotencyError } from "./chat-outbound-idempotency";
 import type { OutboundCampaignRecord } from "./outbound-campaigns";
-import type { CampaignRecoverySource } from "@/lib/campaign-run-results";
+import type { CampaignAudienceExclusions, CampaignRecoverySource } from "@/lib/campaign-run-results";
 
 export type CampaignRunPlan = {
   campaign: OutboundCampaignRecord; campaignVersion: Timestamp; queued: number;
   scheduledAt: string; summary: { sent: number; skipped: number; failed: number; totalMatched: number; selectedByLimit: number };
+  audienceExclusions?: CampaignAudienceExclusions;
   jobs: Array<{ leadIds: string[]; dueAt: string }>;
   // Older accepted runs predate number verification. New plans align one fingerprint per lead in job order.
   recipientPhoneFingerprints?: string[];

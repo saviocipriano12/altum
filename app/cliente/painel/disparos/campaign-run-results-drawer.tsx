@@ -6,7 +6,7 @@ import { RefreshCw, Search } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { ClientActionButton, StateBadge } from "@/app/cliente/painel/components/ui";
-import { readCampaignRecoverySource, type CampaignRecipientReason, type CampaignRecipientStatus, type CampaignRunResults } from "@/lib/campaign-run-results";
+import { campaignAudienceExclusionRows, readCampaignRecoverySource, type CampaignRecipientReason, type CampaignRecipientStatus, type CampaignRunResults } from "@/lib/campaign-run-results";
 
 const PAGE_SIZE = 25;
 const statusLabels = {
@@ -184,6 +184,11 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
   const matching = result?.recipients.filter(item => (filter === "all" || statusLabels[item.status].group === filter)
     && (!query || searchable(item.name).includes(query))) || [];
 
+  const preflightRows = result?.preflightExclusions ? campaignAudienceExclusionRows(result.preflightExclusions) : [];
+  const excluded = result?.preflightExcluded ?? 0;
+  const preflightLabel = `${excluded} ${excluded === 1 ? "contato ficou fora na revisão do público" : "contatos ficaram fora na revisão do público"}`;
+  const awaitingConfirmation = result?.recipients.filter(item => item.status === "pending_confirmation").length ?? 0;
+
   return (
     <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={result?.campaignName || campaignName} showAvatar={false}>
       <div className="flex flex-wrap items-center justify-end gap-3">
@@ -223,9 +228,23 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
             </section>
           ) : null}
           {!result.audienceKnown ? <p className="text-sm text-[var(--cliente-card-text-soft)]">Este disparo tem somente os registros individuais disponíveis no histórico.</p> : null}
-          {result.preflightExcluded ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
-            {result.preflightExcluded} {result.preflightExcluded === 1 ? "contato ficou fora da fila na revisão do público." : "contatos ficaram fora da fila na revisão do público."}
-          </p> : null}
+          {excluded > 0 && (preflightRows.length ? (
+            <details className="rounded-xl border border-[var(--cliente-border)] px-3">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">{preflightLabel}</summary>
+              <ul className="space-y-1 border-t border-[var(--cliente-border)] py-3 text-sm text-[var(--cliente-card-text-soft)]">
+                {preflightRows.map(({ label, value }) => (
+                  <li key={label} className="flex justify-between gap-3">
+                    <span>{label}</span><span className="tabular-nums">{value}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : <p className="text-sm text-[var(--cliente-card-text-soft)]">{preflightLabel}.</p>)}
+          {awaitingConfirmation > 0 ? (
+            <p className="rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2 text-sm text-[var(--cliente-card-text-soft)]">
+              {awaitingConfirmation} {awaitingConfirmation === 1 ? "envio aguarda" : "envios aguardam"} confirmação do canal. Use Atualizar para conferir o resultado antes de tentar enviar de novo.
+            </p>
+          ) : null}
           {result.recovery?.started ? <p className="text-sm text-[var(--cliente-card-text-soft)]">A recuperação deste envio já consta no histórico.</p> : null}
           {result.recovery && result.recovery.eligibleCount > 0 && !result.recovery.started ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--cliente-border)] px-3 py-2">

@@ -41,7 +41,7 @@ import {
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import { CampaignRunResultsDrawer } from "./campaign-run-results-drawer";
-import { scheduledCampaignsHref, type CampaignRecoverySource } from "@/lib/campaign-run-results";
+import { campaignAudienceExclusionRows, scheduledCampaignsHref, type CampaignAudienceExclusions, type CampaignRecoverySource } from "@/lib/campaign-run-results";
 
 type CampaignStatus = "draft" | "active" | "paused";
 type DeliveryMode = "text" | "template";
@@ -171,17 +171,12 @@ type Campaign = {
 
 type Preview = {
   reviewToken: string;
-  summary: {
+  summary: CampaignAudienceExclusions & {
     totalLeads: number;
     matchedFilters: number;
     selectedByLimit: number;
     maxRecipients: number;
     estimatedSend: number;
-    blockedByConsent: number;
-    missingConsent: number;
-    blockedByFrequency: number;
-    missingPhone: number;
-    duplicatePhone: number;
     truncatedByLimit: boolean;
   };
   sample: Array<{ leadId: string; nome: string; telefone: string; stage: string; origem: string; blockedByConsent?: boolean; missingConsent?: boolean; blockedByFrequency?: boolean; duplicatePhone?: boolean }>;
@@ -2154,13 +2149,7 @@ function ChannelHealthNotice({ capability, loading, error, templateCount }: { ca
 function PreflightResult({ preview }: { preview: Preview }) {
   const { summary } = preview;
   const hasRecipients = summary.estimatedSend > 0;
-  const protections = [
-    { label: "Recusaram o recebimento", value: summary.blockedByConsent },
-    { label: "Sem autorização registrada", value: summary.missingConsent },
-    { label: "Receberam campanha recentemente", value: summary.blockedByFrequency },
-    { label: "Sem WhatsApp válido", value: summary.missingPhone },
-    { label: "Com número repetido", value: summary.duplicatePhone },
-  ].filter((item) => item.value > 0);
+  const protections = campaignAudienceExclusionRows(summary);
   const excluded = summary.selectedByLimit - summary.estimatedSend;
   return (
     <div className="mt-5 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-[var(--cliente-card-text)] sm:p-5">

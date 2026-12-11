@@ -12,7 +12,7 @@ import { deliverCampaignRecipient } from "@/lib/server/campaign-recipient-delive
 import { campaignDeliveryId, CampaignRecipientBlockedError, CampaignRecipientPendingError, type CampaignPayload } from "@/lib/server/campaign-recipient-contract";
 import { createChatOutboundFingerprint } from "@/lib/server/chat-outbound-idempotency";
 import { normalizeOutboundTemplate } from "@/lib/server/chat-outbound-template";
-import { confirmedCampaignFailureNumber, readCampaignRecoverySource, type CampaignRecoverySource, type CampaignRecipientException } from "@/lib/campaign-run-results";
+import { confirmedCampaignFailureNumber, readCampaignRecoverySource, type CampaignAudienceExclusions, type CampaignRecoverySource, type CampaignRecipientException } from "@/lib/campaign-run-results";
 
 export type OutboundAudienceBehavior = "all" | "no_response" | "inactive" | "proposal_stalled" | "new_inbound";
 
@@ -102,17 +102,12 @@ type OutboundLeadRow = {
   data: Record<string, unknown>;
 };
 
-type OutboundAudienceSummary = {
+type OutboundAudienceSummary = CampaignAudienceExclusions & {
   totalLeads: number;
   matchedFilters: number;
   selectedByLimit: number;
   maxRecipients: number;
   estimatedSend: number;
-  blockedByConsent: number;
-  missingConsent: number;
-  blockedByFrequency: number;
-  missingPhone: number;
-  duplicatePhone: number;
   truncatedByLimit: boolean;
 };
 
@@ -1076,6 +1071,13 @@ async function planOutboundCampaign(input: {
       recipientPhoneFingerprint(input.tenantId, id, eligiblePhones.get(id)!))),
     ...(reauthorizations.length ? { recipientReauthorizations: Object.fromEntries(reauthorizations) } : {}),
     scheduledAt: safeBaseDate.toISOString(),
+    audienceExclusions: {
+      blockedByConsent: summary.blockedByConsent,
+      missingConsent: summary.missingConsent,
+      blockedByFrequency: summary.blockedByFrequency,
+      missingPhone: summary.missingPhone,
+      duplicatePhone: summary.duplicatePhone,
+    },
     summary: {
       sent: 0,
       skipped: summary.selectedByLimit - eligiblePhones.size,
