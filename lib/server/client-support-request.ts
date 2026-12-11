@@ -1,13 +1,13 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import type { PortalRequestUser } from "@/app/lib/server/portal-auth";
 import { assertPublicRateLimit } from "@/lib/server/public-abuse";
 import {
   CLIENT_SUPPORT_EMAIL, redactSupportText, type SupportDeliveryReceipt, type SupportHandoffReceipt,
-  type SupportChargeReference, type SupportRequestEntry, type SupportRequestUpdate,
+  type SupportChargeReference, type SupportRequestPage, type SupportRequestUpdate,
 } from "@/lib/client-support";
 
 const SEND_LEASE = 30_000;
@@ -29,37 +29,53 @@ function deliveryState(data: HandoffRecord) {
   return data.delivery === "pending" && expired ? "review" : data.delivery;
 }
 
-export async function listSupportRequests(user: PortalRequestUser): Promise<SupportRequestEntry[]> {
-  const requests = await adminDb.collection("client_support_requests")
-    .where("tenantId", "==", user.tenantId).where("userId", "==", user.uid)
-    .orderBy("requestedAt", "desc").limit(10).get();
-  return requests.docs.flatMap(doc => {
+function supportRequests(user: PortalRequestUser) {
+  return adminDb.collection("client_support_requests").where("tenantId", "==", user.tenantId).where("userId", "==", user.uid);
+}
+
+export async function listSupportRequests(user: PortalRequestUser, cursor: string | null): Promise<SupportRequestPage> {
+  const pageSize = 10;
+  let query = supportRequests(user).orderBy("requestedAt", "desc").orderBy(FieldPath.documentId(), "desc");
+  if (cursor !== null) {
+    const previous = await findSupportRequest(user, cursor);
+    const requestedAt = previous.get("requestedAt");
+    if (!(requestedAt instanceof Timestamp)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
+    query = query.startAfter(requestedAt, previous.id);
+  }
+  const page = await query.limit(pageSize + 1).get();
+  const visible = page.docs.slice(0, pageSize);
+  const requests = visible.flatMap(doc => {
     const data = doc.data() as HandoffRecord;
     const delivery = deliveryState(data);
     if (!data.receipt || !delivery || typeof data.summary !== "string") return [];
     return [{ ...data.receipt, summary: data.summary, requestedAt: data.requestedAt?.toDate().toISOString() || null,
       delivery }];
   });
+  const lastReference = visible.at(-1)?.get("reference");
+  return { requests, nextCursor: page.size > pageSize && typeof lastReference === "string" ? lastReference : null };
 }
 
-function requireSentRequest(data: FirebaseFirestore.DocumentData | undefined, user: PortalRequestUser, reference: string) {
+function requireOwnedRequest(data: FirebaseFirestore.DocumentData | undefined, user: PortalRequestUser, reference: string) {
   if (!data || data.tenantId !== user.tenantId || data.userId !== user.uid || data.reference !== reference) {
     throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
   }
-  if (data.delivery !== "sent") {
+  return data;
+}
+
+function requireSentRequest(data: FirebaseFirestore.DocumentData | undefined, user: PortalRequestUser, reference: string) {
+  const owned = requireOwnedRequest(data, user, reference);
+  if (owned.delivery !== "sent") {
     throw new SupportDeliveryError(409, "Aguarde a confirmação do envio do pedido para acrescentar informações.");
   }
 }
 
 async function findSupportRequest(user: PortalRequestUser, reference: string) {
   if (!/^CY-[A-F0-9]{12}$/.test(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
-  const matches = await adminDb.collection("client_support_requests")
-    .where("tenantId", "==", user.tenantId).where("userId", "==", user.uid)
-    .where("reference", "==", reference).limit(2).get();
+  const matches = await supportRequests(user).where("reference", "==", reference).limit(2).get();
   if (matches.size !== 1) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
   const [request] = matches.docs;
-  requireSentRequest(request.data(), user, reference);
-  return request.ref;
+  requireOwnedRequest(request.data(), user, reference);
+  return request;
 }
 
 function publicUpdate(doc: FirebaseFirestore.DocumentSnapshot): SupportRequestUpdate | null {
@@ -71,20 +87,31 @@ function publicUpdate(doc: FirebaseFirestore.DocumentSnapshot): SupportRequestUp
 
 export async function listSupportUpdates(user: PortalRequestUser, reference: string): Promise<SupportRequestUpdate[]> {
   const parent = await findSupportRequest(user, reference);
-  const updates = await parent.collection("updates").orderBy("requestedAt", "desc").limit(10).get();
+  requireSentRequest(parent.data(), user, reference);
+  const updates = await parent.ref.collection("updates").orderBy("requestedAt", "desc").limit(10).get();
   return updates.docs.map(publicUpdate).filter(update => update !== null);
 }
 
 export async function sendSupportUpdate(req: Request, user: PortalRequestUser, reference: string, summary: string) {
   const parent = await findSupportRequest(user, reference);
+  requireSentRequest(parent.data(), user, reference);
   const id = createHash("sha256").update(JSON.stringify([parent.id, summary])).digest("hex");
-  const document = parent.collection("updates").doc(id);
+  const document = parent.ref.collection("updates").doc(id);
   const receipt = { reference,
     message: `Complemento ao pedido de suporte da Cyprian.\nProtocolo ${reference}\nEmpresa: ${redactSupportText(user.tenantName)}\n\n${summary}` };
-  await deliverSupportRequest(req, user, summary, document, receipt, `Complemento ao pedido de suporte Cyprian · ${reference}`, parent);
+  await deliverSupportRequest(req, user, summary, document, receipt, `Complemento ao pedido de suporte Cyprian · ${reference}`, { parent: parent.ref });
   const update = publicUpdate(await document.get());
   if (!update) throw new SupportDeliveryError(503, "Não foi possível consultar o envio do complemento agora.");
   return update;
+}
+
+export async function retrySupportRequest(req: Request, user: PortalRequestUser, reference: string) {
+  const request = await findSupportRequest(user, reference);
+  const data = request.data() as HandoffRecord;
+  if (!data.delivery || !data.requestedAt || typeof data.summary !== "string" || data.receipt?.reference !== reference) {
+    throw new SupportDeliveryError(409, "Confirme o primeiro envio no formulário do pedido.");
+  }
+  return deliverSupportRequest(req, user, data.summary, request.ref, data.receipt, `Pedido de suporte Cyprian · ${reference}`, { retry: true });
 }
 
 export async function prepareSupportRequest(req: Request, user: PortalRequestUser, summary: string, submit: boolean, charge?: SupportChargeReference | null) {
@@ -115,9 +142,11 @@ export async function prepareSupportRequest(req: Request, user: PortalRequestUse
 
 async function deliverSupportRequest(req: Request, user: PortalRequestUser, summary: string,
   document: FirebaseFirestore.DocumentReference, draft: SupportHandoffReceipt, subject: string,
-  parent?: FirebaseFirestore.DocumentReference): Promise<SupportDeliveryReceipt> {
+  options: { parent?: FirebaseFirestore.DocumentReference; retry?: true } = {}): Promise<SupportDeliveryReceipt> {
   const { reference } = draft;
+  const { parent, retry } = options;
   const previous = (await document.get()).data() as HandoffRecord | undefined;
+  if (retry) requireOwnedRequest(previous, user, reference);
   const previousDelivery = previous && deliveryState(previous);
   if (previous?.receipt && (previousDelivery === "sent" || previousDelivery === "review")) {
     return { ...previous.receipt, delivery: previousDelivery };
@@ -137,6 +166,7 @@ async function deliverSupportRequest(req: Request, user: PortalRequestUser, summ
   const claim = await adminDb.runTransaction(async tx => {
     if (parent) requireSentRequest((await tx.get(parent)).data(), user, reference);
     const current = (await tx.get(document)).data() as HandoffRecord | undefined;
+    if (retry) requireOwnedRequest(current, user, reference);
     const receipt = current?.receipt || draft;
     const now = Date.now();
     if (current?.delivery === "sent" || current?.delivery === "review") {

@@ -6,7 +6,7 @@ import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import {
   clientSupportContactLinks, redactSupportText, SUPPORT_HANDOFF_LIMIT, type SupportDeliveryState,
-  type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestUpdate,
+  type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestPage, type SupportRequestUpdate,
   type SupportChargeReference,
 } from "@/lib/client-support";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -35,6 +35,26 @@ async function saveRequest(tenantId: string, summary: string, send: boolean, sig
   if (!response.ok || !payload.reference || !payload.message || (send && !payload.delivery)) {
     throw new Error(payload.error || "Não foi possível registrar seu pedido agora. Seu resumo continua disponível.");
   }
+  return payload;
+}
+
+async function retryRequest(tenantId: string, reference: string, signal: AbortSignal) {
+  const { response, payload } = await fetchInboxJson<Receipt & { error?: string }>((timeout) =>
+    authedFetch(requestUrl(tenantId) + "&" + new URLSearchParams({ reference }), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "retry" }), signal: AbortSignal.any([signal, timeout]),
+    }), 15_000);
+  if (!response.ok || payload.reference !== reference || !payload.delivery || typeof payload.message !== "string") {
+    throw new Error(payload.error || "Não foi possível conferir o envio agora.");
+  }
+  return { reference: payload.reference, message: payload.message, delivery: payload.delivery };
+}
+
+async function loadRequestPage(tenantId: string, signal: AbortSignal, cursor?: string) {
+  const query = cursor ? "&" + new URLSearchParams({ cursor }) : "";
+  const { response, payload } = await fetchInboxJson<SupportRequestPage & { error?: string }>((timeout) =>
+    authedFetch(requestUrl(tenantId) + query, { signal: AbortSignal.any([signal, timeout]) }), 15_000);
+  if (!response.ok || !Array.isArray(payload.requests)) throw new Error(payload.error || "Não foi possível consultar seus pedidos agora.");
   return payload;
 }
 
@@ -97,7 +117,9 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
     setError("");
     setMessage("");
     try {
-      const payload = await saveRequest(tenantId, summary, send, controller.signal, charge);
+      const payload = send && delivery === "pending" && ready
+        ? await retryRequest(tenantId, ready.reference, controller.signal)
+        : await saveRequest(tenantId, summary, send, controller.signal, charge);
       if (controller.signal.aborted || auth.currentUser?.uid !== userId) return;
       setDraft({ summary, receipt: payload });
       if (send) {
@@ -337,20 +359,26 @@ export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId
   const [retrying, setRetrying] = useState("");
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [moreLoading, setMoreLoading] = useState(false);
+  const nextPage = useRef<AbortController | null>(null);
   const write = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!expanded) return;
     const controller = new AbortController();
     async function load() {
+      nextPage.current?.abort();
+      nextPage.current = null;
+      setMoreLoading(false);
+      setNextCursor(null);
       setLoading(true);
       setError("");
       try {
-        const { response, payload } = await fetchInboxJson<{ requests?: SupportRequestEntry[]; error?: string }>((timeout) =>
-          authedFetch(requestUrl(tenantId), { signal: AbortSignal.any([controller.signal, timeout]) }), 15_000);
+        const payload = await loadRequestPage(tenantId, controller.signal);
         if (controller.signal.aborted) return;
-        if (!response.ok || !Array.isArray(payload.requests)) throw new Error(payload.error || "Não foi possível consultar seus pedidos agora.");
         setEntries(payload.requests);
+        setNextCursor(payload.nextCursor);
       } catch {
         if (!controller.signal.aborted) setError("Não foi possível consultar seus pedidos agora.");
       } finally {
@@ -358,25 +386,54 @@ export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId
       }
     }
     void load();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      nextPage.current?.abort();
+    };
   }, [expanded, refresh, revision, tenantId]);
 
   useEffect(() => () => write.current?.abort(), []);
 
   async function retry(entry: SupportRequestEntry) {
-    if (write.current) return;
+    if (write.current || auth.currentUser?.uid !== userId) return;
     const controller = new AbortController();
     write.current = controller;
     setRetrying(entry.reference);
     setError("");
     try {
-      await saveRequest(tenantId, entry.summary, true, controller.signal);
-      if (!controller.signal.aborted) setRefresh(current => current + 1);
+      const receipt = await retryRequest(tenantId, entry.reference, controller.signal);
+      if (!controller.signal.aborted) setEntries(current => current?.map(item => item.reference === receipt.reference
+        ? { ...item, delivery: receipt.delivery } : item) ?? null);
     } catch (issue) {
       if (!controller.signal.aborted) setError(issue instanceof Error && issue.name === "Error" ? issue.message : "Não foi possível conferir o envio agora.");
     } finally {
       if (write.current === controller) write.current = null;
       if (!controller.signal.aborted) setRetrying("");
+    }
+  }
+
+  async function loadMore() {
+    if (!nextCursor || nextPage.current || auth.currentUser?.uid !== userId) return;
+    const controller = new AbortController();
+    nextPage.current = controller;
+    setMoreLoading(true);
+    setError("");
+    try {
+      const payload = await loadRequestPage(tenantId, controller.signal, nextCursor);
+      if (controller.signal.aborted) return;
+      setEntries(current => {
+        const entries = current ?? [];
+        const existing = new Set(entries.map(item => item.reference));
+        return [...entries, ...payload.requests.filter(item => !existing.has(item.reference))];
+      });
+      setNextCursor(payload.nextCursor);
+    } catch {
+      if (!controller.signal.aborted) setError("Não foi possível consultar os pedidos anteriores agora.");
+    } finally {
+      if (nextPage.current === controller) {
+        nextPage.current = null;
+        if (!controller.signal.aborted) setMoreLoading(false);
+      }
     }
   }
 
@@ -391,7 +448,7 @@ export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId
         <li key={entry.reference} className="grid gap-2 py-2">
           <div className="flex flex-wrap items-center justify-between gap-x-3">
             <strong>{entry.reference}</strong>
-            <span>{deliveryLabel[entry.delivery]}</span>
+            <span aria-live="polite">{deliveryLabel[entry.delivery]}</span>
           </div>
           {entry.requestedAt ? <time dateTime={entry.requestedAt} className="text-[var(--cliente-text-muted)]">
             {new Date(entry.requestedAt).toLocaleDateString("pt-BR")}
@@ -407,8 +464,12 @@ export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId
           </a> : null}
         </li>
       ))}</ul> : null}
-      <button type="button" disabled={loading} onClick={() => setRefresh(current => current + 1)}
-        className={`justify-self-start ${secondary}`}>Atualizar pedidos</button>
+      <div className="flex flex-wrap gap-2">
+        {nextCursor ? <button type="button" disabled={moreLoading || loading} onClick={() => void loadMore()}
+          className={secondary}>{moreLoading ? "Consultando…" : "Ver pedidos anteriores"}</button> : null}
+        <button type="button" disabled={loading || moreLoading || Boolean(retrying)} onClick={() => setRefresh(current => current + 1)}
+          className={secondary}>Atualizar pedidos</button>
+      </div>
     </div>
   </details>;
 }

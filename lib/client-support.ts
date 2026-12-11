@@ -43,6 +43,7 @@ export type SupportHandoffReceipt = { reference: string; message: string };
 export type SupportDeliveryState = "pending" | "sent" | "review";
 export type SupportDeliveryReceipt = SupportHandoffReceipt & { delivery: SupportDeliveryState };
 export type SupportRequestEntry = SupportDeliveryReceipt & { summary: string; requestedAt: string | null };
+export type SupportRequestPage = { requests: SupportRequestEntry[]; nextCursor: string | null };
 export type SupportRequestUpdate = Pick<SupportRequestEntry, "summary" | "requestedAt" | "delivery"> & { id: string };
 
 export function isSupportTopic(value: unknown): value is SupportTopic {

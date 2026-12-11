@@ -80,9 +80,10 @@ test("reviewed support requests are delivered once and can be recovered within t
     return (await response.json()).idToken as string;
   }
 
-  function request(token: string, company: string, body?: Record<string, unknown>, reference?: string) {
+  function request(token: string, company: string, body?: Record<string, unknown>, reference?: string, cursor?: string) {
     const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
-    return new Request("http://localhost/support?tenantId=" + company + (reference === undefined ? "" : "&reference=" + encodeURIComponent(reference)),
+    const query = new URLSearchParams({ tenantId: company, ...(reference !== undefined ? { reference } : {}), ...(cursor !== undefined ? { cursor } : {}) });
+    return new Request("http://localhost/support?" + query,
       body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   }
 
@@ -90,9 +91,14 @@ test("reviewed support requests are delivered once and can be recovered within t
     await tenant.set({ name: "Horizonte Comercial", status: "active", billingStatus: "active" });
     let owner = await account(ownerId, "client_owner");
     const colleague = await account(colleagueId, "client_agent");
+    const finance = adminDb.collection("financeiro").doc(`${tenantId}_charge`);
+    docs.push(finance);
+    await finance.set({ tenantId, ownerId, tipo: "Receita", status: "pendente" });
+    const charge = { kind: "finance", id: finance.id };
     const summary = "O recebimento parou no Instagram. Código: 654321. Contato privado outro@qa.invalid.";
+    const submitCharge = () => POST(request(owner, tenantId, { summary, charge, action: "submit" }));
     const submit = (text: string) => POST(request(owner, tenantId, { summary: text, action: "submit" }));
-    const list = (token = owner, company = tenantId) => GET(request(token, company));
+    const list = (token = owner, company = tenantId, cursor?: string) => GET(request(token, company, undefined, undefined, cursor));
 
     for (const question of ["Quero falar com uma pessoa.", "Tentei reconectar o WhatsApp e não funcionou."]) {
       const reply = await askSupport(request(owner, tenantId, { question, previousTopic: "channels" }));
@@ -109,28 +115,31 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal((await otherTopic.json()).destination, "access");
     assert.equal((await adminDb.collection("client_support_requests").where("tenantId", "==", tenantId).get()).size, 0);
 
-    const prepared = await POST(request(owner, tenantId, { summary }));
+    const prepared = await POST(request(owner, tenantId, { summary, charge }));
     assert.equal(prepared.status, 200);
     const receipt = await prepared.json();
     assert.match(receipt.reference, /^CY-[A-F0-9]{12}$/);
+    assert.ok(receipt.message.includes(finance.id));
+    const retry = (token = owner, reference = receipt.reference) => POST(request(token, tenantId, { action: "retry" }, reference));
     const listUpdates = (token = owner, reference = receipt.reference, company = tenantId) => GET(request(token, company, undefined, reference));
     const sendUpdate = (summary: string, token = owner, reference = receipt.reference) =>
       POST(request(token, tenantId, { summary, action: "submit" }, reference));
     assert.equal((await listUpdates(owner, "")).status, 404);
     assert.equal((await listUpdates()).status, 409);
     assert.equal((await sendUpdate("Ainda não foi encaminhado.")).status, 409);
+    assert.equal((await retry()).status, 409);
     assert.doesNotMatch(receipt.message, /654321|outro@qa\.invalid/);
     assert.deepEqual((await (await list()).json()).requests, []);
-    assert.equal((await submit(summary)).status, 503);
+    assert.equal((await submitCharge()).status, 503);
     assert.equal(sent.length, 0);
     process.env.RESEND_API_KEY = "re_fake_support_delivery";
     assert.equal((await list(owner, tenantId + "_unrelated")).status, 403);
     assert.equal((await POST(request(owner, tenantId + "_unrelated", { summary, action: "submit" }))).status, 403);
 
-    const submission = submit(summary);
+    const submission = submitCharge();
     await Promise.race([firstSend, submission.then(res => assert.fail(`Early status ${res.status}`))]);
     try {
-      const concurrent = await submit(summary);
+      const concurrent = await retry();
       assert.equal(concurrent.status, 200);
       const waiting = await concurrent.json();
       assert.equal(waiting.delivery, "pending");
@@ -140,6 +149,7 @@ test("reviewed support requests are delivered once and can be recovered within t
       assert.equal(history.requests[0].delivery, "pending");
       assert.equal(history.requests[0].reference, receipt.reference);
       assert.deepEqual((await (await list(colleague)).json()).requests, []);
+      assert.equal((await retry(colleague)).status, 404);
     } finally {
       unblock();
     }
@@ -149,7 +159,7 @@ test("reviewed support requests are delivered once and can be recovered within t
     const updated = "updated_" + email;
     await adminAuth.updateUser(ownerId, { email: updated, emailVerified: true });
     owner = await login(updated);
-    const repeated = await submit(summary);
+    const repeated = await retry();
     assert.equal(repeated.status, 200, await repeated.clone().text());
     const retried = await repeated.json();
     assert.equal(retried.delivery, "sent");
@@ -157,8 +167,9 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(accepted.size, 1);
     assert.deepEqual(sent[0], sent[1]);
     assert.equal(JSON.parse(sent[0].body).reply_to, email);
+    assert.ok(JSON.parse(sent[1].body).text.includes(finance.id));
     assert.doesNotMatch(sent[0].body, /654321|outro@qa\.invalid/);
-    assert.equal((await (await submit(summary)).json()).delivery, "sent");
+    assert.equal((await (await retry()).json()).delivery, "sent");
     assert.equal(sent.length, 2);
 
     const history = await (await list()).json();
@@ -234,6 +245,22 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.doesNotMatch(JSON.stringify(reopenedBody), /123456|deliveryLease|reply_to|email-fixture/);
     const unchanged = (await (await list()).json()).requests.find((entry: { reference: string }) => entry.reference === receipt.reference);
     assert.deepEqual(unchanged, history.requests[0]);
+
+    const older = Array.from({ length: 11 }, (_, index) => {
+      const reference = "CY-" + index.toString(16).toUpperCase().padStart(12, "0");
+      return collection.doc(`${tenantId}_old_${index}`).set({ tenantId, userId: ownerId, reference,
+        receipt: { reference, message: "Pedido fictício do histórico" }, summary: "Pedido anterior",
+        delivery: "sent", requestedAt: new Date("2025-01-02T12:00:00Z") });
+    });
+    await Promise.all(older);
+    const recent = await (await list()).json();
+    assert.equal(recent.requests.length, 10);
+    assert.equal(recent.nextCursor, recent.requests.at(-1).reference);
+    const earlier = await (await list(owner, tenantId, recent.nextCursor)).json();
+    assert.equal(earlier.requests.length, 3);
+    assert.equal(earlier.nextCursor, null);
+    assert.equal(new Set([...recent.requests, ...earlier.requests].map(row => row.reference)).size, 13);
+    assert.equal((await list(colleague, tenantId, recent.nextCursor)).status, 404);
 
     await adminAuth.updateUser(ownerId, { emailVerified: false });
     owner = await login(updated);

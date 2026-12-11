@@ -810,7 +810,7 @@ function SupportConversation({ tenantId, userId, charge, companyChannelId }: {
           </div>
         </form>
       </PanelCard>
-      <SupportRequestHistory tenantId={tenantId} userId={userId} revision={requestsRevision} />
+      <SupportRequestHistory key={JSON.stringify([tenantId, userId])} tenantId={tenantId} userId={userId} revision={requestsRevision} />
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
 import { readSupportChargeReference, redactSupportText, SUPPORT_HANDOFF_LIMIT } from "@/lib/client-support";
 import { verifiedSupportCharge } from "@/lib/server/client-support-commercial-billing";
-import { listSupportRequests, listSupportUpdates, prepareSupportRequest, readSupportJson, sendSupportUpdate,
+import { listSupportRequests, listSupportUpdates, prepareSupportRequest, readSupportJson, retrySupportRequest, sendSupportUpdate,
   SupportDeliveryError } from "@/lib/server/client-support-request";
 import { PublicRateLimitError } from "@/lib/server/public-abuse";
 
@@ -29,7 +29,7 @@ export async function GET(req: Request) {
     if (reference !== null) {
       return NextResponse.json({ updates: await listSupportUpdates(user, reference) }, { headers: HEADERS });
     }
-    return NextResponse.json({ requests: await listSupportRequests(user) }, { headers: HEADERS });
+    return NextResponse.json(await listSupportRequests(user, params.get("cursor")), { headers: HEADERS });
   } catch (error) {
     return failure(error, "Não foi possível consultar seus pedidos agora.");
   }
@@ -42,6 +42,13 @@ export async function POST(req: Request) {
     if (!tenantId) return NextResponse.json({ error: "Selecione a empresa para continuar." }, { status: 400, headers: HEADERS });
     const user = await requirePortalRequestUser(req, { tenantId });
     const input = await readSupportJson(req, 8_192) as { summary?: unknown; action?: unknown; charge?: unknown } | null;
+    const reference = params.get("reference");
+    if (input?.action === "retry") {
+      if (!reference || input.summary !== undefined || input.charge !== undefined) {
+        return NextResponse.json({ error: "Selecione o pedido original para conferir o envio." }, { status: 400, headers: HEADERS });
+      }
+      return NextResponse.json(await retrySupportRequest(req, user, reference), { headers: HEADERS });
+    }
     if (input?.action !== undefined && input.action !== "submit") {
       return NextResponse.json({ error: "Ação indisponível para este pedido." }, { status: 400, headers: HEADERS });
     }
@@ -49,7 +56,6 @@ export async function POST(req: Request) {
     if (!summary || summary.length > SUPPORT_HANDOFF_LIMIT) {
       return NextResponse.json({ error: "Escreva um resumo de até 1.200 caracteres." }, { status: 400, headers: HEADERS });
     }
-    const reference = params.get("reference");
     if (reference !== null) {
       if (input?.action !== "submit") {
         return NextResponse.json({ error: "Confirme o envio do complemento." }, { status: 400, headers: HEADERS });
