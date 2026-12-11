@@ -103,12 +103,16 @@ test("conversation alerts open an exact authorized chat or the queue for several
     assert.equal(summary.operationalChannels, 0);
     assert.ok(blockers.some((item: { id: string }) => item.id === "channel_connected"));
 
-    await channel.update({ connectionStatus: "ready", inboundReady: true });
+    await channel.update({
+      provider: "meta_whatsapp", connectionStatus: "ready", phoneNumberId: "123456",
+      accessToken: "fictitious-notification-token", verifyToken: "fictitious-notification-verify", appSecret: "fictitious-notification-secret",
+    });
     const available = await readinessSnapshot(request("readiness"), context());
     assert.equal(available.status, 200);
     const ready = await available.json();
     assert.equal(ready.summary.operationalChannels, 1);
     assert.ok(ready.blockers.every((item: { id: string }) => item.id !== "channel_connected"));
+    await member.set({ tenantId, userId, role: "client_agent", status: "active" });
     await chats.doc(secondId).update({ status: "resolved" });
     await chats.doc(firstId).update({ status: "resolved" });
     assert.deepEqual(await read(), []);
