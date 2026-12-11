@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "../lib/server/ai/published-offer";
+import { acceptsPublishedTeamHandoff, findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "../lib/server/ai/published-offer";
 import {
   commercialOfferReadiness,
   commercialOfferSellability,
@@ -15,6 +15,29 @@ import {
   recommendCommercialOffers,
   type KbDoc,
 } from "../lib/server/ai/agent.ts";
+
+test("the buyer can accept the last sent offer to route their proposal to the team", () => {
+  const offer = {
+    id: "offer", text: "Podemos agilizar o retorno. A equipe prepara a proposta do Plano Atendimento. Quer que eu encaminhe a conversa à equipe?",
+    sender: "agent" as const, senderId: "altum_ai", deliveryStatus: "sent",
+  };
+  const buyer = { id: "reply", sender: "client" as const, text: "Sim, pode chamar." };
+  assert.equal(acceptsPublishedTeamHandoff([offer, buyer], buyer.id), true);
+  assert.equal(acceptsPublishedTeamHandoff([{ ...offer, text: "Recebi seu e-mail para a minuta do Plano Atendimento. A equipe prepara a minuta. Quer que eu chame alguém para seguir por aqui?" }, buyer], buyer.id), true);
+  assert.equal(acceptsPublishedTeamHandoff([buyer], buyer.id), false);
+  for (const invalid of [
+    { ...offer, deliveryStatus: "confirmation_pending" },
+    { ...offer, deliveryStatus: "queued" },
+    { ...offer, deliveryStatus: "failed" },
+    { ...offer, senderId: "employee" },
+    { ...offer, text: "Quer conhecer os detalhes do plano?" },
+    { ...offer, text: `Qual seu prazo? ${offer.text}` },
+  ]) assert.equal(acceptsPublishedTeamHandoff([invalid, buyer], buyer.id), false);
+  for (const text of ["Sim?", "Não, pode deixar.", "Sim, mas pode esperar até amanhã?", "Sim, pode chamar mais tarde."]) {
+    assert.equal(acceptsPublishedTeamHandoff([offer, { ...buyer, text }], buyer.id), false);
+  }
+  assert.equal(acceptsPublishedTeamHandoff([offer, { ...buyer, id: "earlier", text: "Ainda quero avaliar." }, buyer], buyer.id), false);
+});
 
 test("normaliza preco, moeda, estoque e midia em um contrato unico", () => {
   const offer = normalizeCommercialOffer({

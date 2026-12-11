@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
-import { findPublishedContractEmailStep } from "@/lib/server/ai/published-offer";
+import { findPublishedContractEmailStep, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
 import { countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
-  keepConversationQuestionLimit } from "@/lib/server/ai/conversation-policy";
+  keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
   removeAnsweredRelationshipQuestions,
@@ -225,6 +225,18 @@ export function composeAiResponse(input: {
     ))) {
       text = CLOSING_CONFIRMATION;
       blockedReasons.push("closing_process_not_documented");
+      preserveClosingGuidance = true;
+    }
+  }
+
+  const closingSources = input.closingProcessSources;
+  if (!preserveClosingGuidance && !blockedReasons.length && !input.verifiedExecution &&
+    closingSources && (input.decision === "respond" || input.decision === "ask_more")) {
+    const sentences = splitConversationSentences(text);
+    const replies = sentences.map(sentence => findPublishedProposalTeamReply(sentence, closingSources));
+    if (replies.filter(Boolean).length === 1) {
+      text = sentences.map((sentence, index) => replies[index] ?? sentence).join(" ");
+      transformations.push("published_proposal_team_step");
       preserveClosingGuidance = true;
     }
   }

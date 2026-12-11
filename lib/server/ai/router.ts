@@ -372,6 +372,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     reasoningDirective(input.reasoningLevel),
     "Se souber o nome do lead, use de forma natural. Se o nome ajudar no próximo passo e ainda não tiver sido informado, pergunte uma vez 'Como posso te chamar?'.",
     "Se o cliente acabou de informar o problema, a equipe, o orçamento ou o prazo, use esses dados para avançar. Só confirme de novo um dado ambíguo ou necessário para uma ação. Antes de a pessoa escolher contratar, explique como a solução se aplica ao que ela contou e evite recitar instruções de contratação.",
+    "Se o procedimento informa que a equipe prepara a proposta ou a minuta, atribua essa etapa à equipe. Pode oferecer encaminhar a conversa para ela. Não ofereça preparar ou enviar o documento em seu próprio nome.",
     "Se a mensagem for audio, imagem ou documento, confirme que recebeu e comente o resumo multimodal antes de perguntar algo.",
     "Use a base e as ofertas apenas como apoio silencioso.",
     "Responda com JSON valido.",

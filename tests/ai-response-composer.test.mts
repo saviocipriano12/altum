@@ -279,3 +279,20 @@ test("a documented step for the named plan replaces a generic sales detour", () 
     draftText: "Finalize em https://checkout.test/pedido",
   }).text, "Finalize em https://checkout.test/pedido");
 });
+
+test("qualification keeps its useful details and attributes a documented proposal to the team", () => {
+  const policy = { type: "policy", content: "Para contratar o Plano Atendimento, informe o e-mail profissional para a equipe preparar a minuta." };
+  const input = {
+    inboundText: "Pode seguir. Tenho uma equipe de 4 atendentes. Meu orçamento é de até R$ 8 mil.",
+    draftText: "Podemos agilizar o atendimento no WhatsApp. Posso preparar uma proposta do Plano Atendimento para você analisar?",
+    decision: "respond",
+    closingProcessSources: [policy],
+  };
+  const reply = composeAiResponse(input);
+  assert.equal(reply.text, "Podemos agilizar o atendimento no WhatsApp. A equipe prepara a proposta do Plano Atendimento. Quer que eu encaminhe a conversa à equipe?");
+  assert.ok(reply.receipt.transformations.includes("published_proposal_team_step"));
+  assert.equal(composeAiResponse({ ...input, closingProcessSources: [{ ...policy, type: "faq" }] }).text, input.draftText);
+  assert.equal(composeAiResponse({ ...input, verifiedExecution: true }).text, input.draftText);
+  const other = input.draftText.replace("Plano Atendimento", "Plano Atendimento Plus");
+  assert.equal(composeAiResponse({ ...input, draftText: other }).text, other);
+});

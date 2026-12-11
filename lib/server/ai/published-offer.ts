@@ -1,4 +1,4 @@
-import { splitConversationSentences } from "./conversation-policy";
+import { countConversationQuestions, splitConversationSentences } from "./conversation-policy";
 import { isStandaloneBuyerBudget } from "@/lib/server/crm/conversation-facts";
 
 const PRICE_QUESTION = /\b(?:quanto (?:custa|fica)|qual (?:e )?(?:o |a )?(?:preco|valor|mensalidade)|(?:saber|informar) (?:o |a )?(?:preco|valor|mensalidade))\s+(?:(?:do|da|o|a|de)\s+)?((?:plano|pacote|servico) .+)$/;
@@ -9,7 +9,12 @@ const SHARED_EMAIL = /^(?:(?:meu|nosso)\s+e-?mail(?:\s+profissional)?\s*(?:[ée]
 const ASKS_DRAFT_TIMING = /^(?:e )?(?:(?:pode|podem|consegue|conseguem|da para) (?:me )?(?:enviar|mandar|preparar) (?:a )?minuta(?: (?:ainda )?hoje)?|quando (?:a minuta fica pronta|(?:recebo|enviam|mandam) (?:a )?minuta)|qual (?:e )?o prazo (?:da|para a) minuta)$/;
 const ASKS_PAYMENT_METHOD = /^(?:e )?(?:(?:posso|consigo|da para) pagar (?:com|no|via|por) (?:cartao(?: de (?:credito|debito))?|pix|boleto)|(?:aceita|aceitam) (?:cartao(?: de (?:credito|debito))?|pix|boleto)|quais (?:sao )?as formas de pagamento)$/;
 
-type ContractMessage = { id: string; sender: "client" | "agent" | "system"; text: string; deliveryStatus?: string | null };
+const PROPOSAL_PROMISE = /^(?:(?:eu )?(?:posso|vou|consigo) |(?:deixa|deixe) (?:que )?eu )(?:(?:te|lhe) )?(?:preparar|montar|elaborar|gerar|fazer|enviar|mandar) (?:uma |a |sua )?(?:proposta|minuta) (?:do|de|para o) (.+?)(?: para (?:(?:voce|voces) )?(?:avaliar|analisar|revisar))?$/;
+const PROPOSAL_HANDOFF_QUESTION = "Quer que eu encaminhe a conversa à equipe?";
+const CONTRACT_HANDOFF_QUESTION = "Quer que eu chame alguém para seguir por aqui?";
+const HANDOFF_CONSENT = /^(?:sim(?: (?:pode (?:chamar|encaminhar)|por favor))?|pode (?:chamar|encaminhar)(?: por favor)?|por favor (?:chame|encaminhe))$/;
+
+type ContractMessage = { id: string; sender: "client" | "agent" | "system"; text: string; senderId?: string | null; deliveryStatus?: string | null };
 
 function comparable(text: string) {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -48,17 +53,39 @@ export function findPublishedNamedPrice(inbound: string, sources: readonly { typ
   return { kind: "quote" as const, text: [...offer.amounts.values()][0] };
 }
 
-export function findPublishedContractEmailStep(inbound: string, sources: readonly { type?: string; content: string }[]) {
-  const requestedNames = requestedOfferNames(inbound, CONTRACT_QUESTION);
-  if (requestedNames.size !== 1) return null;
+function findTeamContractStep(offerName: string, sources: readonly { type?: string; content: string }[]) {
   for (const source of sources) {
     if (source.type !== "policy") continue;
     for (const sentence of splitConversationSentences(source.content)) {
-      const name = sentence.match(CONTRACT_CONTACT)?.[1];
-      if (name && requestedNames.has(comparable(name))) return sentence;
+      const offer = sentence.match(CONTRACT_CONTACT)?.[1];
+      if (offer && comparable(offer) === offerName) return { offer, sentence };
     }
   }
   return null;
+}
+
+export function findPublishedContractEmailStep(inbound: string, sources: readonly { type?: string; content: string }[]) {
+  const names = requestedOfferNames(inbound, CONTRACT_QUESTION);
+  return names.size === 1 ? findTeamContractStep([...names][0], sources)?.sentence ?? null : null;
+}
+
+export function findPublishedProposalTeamReply(sentence: string, sources: readonly { type?: string; content: string }[]) {
+  const requested = comparable(sentence).match(PROPOSAL_PROMISE)?.[1];
+  if (!requested) return null;
+  const offer = findTeamContractStep(requested, sources)?.offer;
+  return offer ? `A equipe prepara a proposta do ${offer}. ${PROPOSAL_HANDOFF_QUESTION}` : null;
+}
+
+export function acceptsPublishedTeamHandoff(conversation: readonly ContractMessage[], messageId: string) {
+  const index = conversation.findIndex(message => message.id === messageId);
+  const buyer = conversation[index];
+  const offer = conversation[index - 1];
+  if (buyer?.sender !== "client" || countConversationQuestions(buyer.text) || offer?.sender !== "agent" || offer.senderId !== "altum_ai" ||
+    !["sent", "delivered", "read"].includes(offer.deliveryStatus || "") || !HANDOFF_CONSENT.test(comparable(buyer.text)) ||
+    countConversationQuestions(offer.text) !== 1) return false;
+  const sentences = splitConversationSentences(offer.text);
+  return (sentences.at(-2)?.startsWith("A equipe prepara a proposta do ") && sentences.at(-1) === PROPOSAL_HANDOFF_QUESTION) ||
+    (sentences[0]?.startsWith("Recebi seu e-mail para a minuta do ") && sentences.at(-1) === CONTRACT_HANDOFF_QUESTION);
 }
 
 /** Bind the address to the buyer's choice and the email request immediately before it. */
@@ -97,7 +124,7 @@ export function publishedContractContactReply(contact: NonNullable<ReturnType<ty
   const payment = contact.asksPayment && paymentConditions
     ? `As condições de pagamento publicadas para esse plano são ${paymentConditions.replace(/[.!]+$/, "")}.` : "";
   return { kind: "contract_contact_received" as const, text: [
-    `Recebi seu e-mail para a minuta do ${contact.offer}.`, nextStep, payment, "Quer que eu chame alguém para seguir por aqui?",
+    `Recebi seu e-mail para a minuta do ${contact.offer}.`, nextStep, payment, CONTRACT_HANDOFF_QUESTION,
   ].filter(Boolean).join(" ") };
 }
 

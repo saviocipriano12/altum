@@ -23,7 +23,7 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
-import { findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
+import { acceptsPublishedTeamHandoff, findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
@@ -257,6 +257,7 @@ type ConversationMessage = {
   id: string;
   text: string;
   sender: "agent" | "client" | "system";
+  senderId?: string | null;
   type?: string;
   mediaUrl?: string | null;
   sourceMediaUrl?: string | null;
@@ -2244,6 +2245,7 @@ async function fetchConversation(chatId: string, tenantId: string) {
         id: doc.id,
         text: summarizeMessageForAgent(data),
         sender,
+        senderId: sanitizeText(data.senderId, 160) || null,
         type: normalizeMessageType(data.type),
         mediaUrl: sanitizeText(data.mediaUrl, 800) || null,
         sourceMediaUrl: sanitizeText(data.sourceMediaUrl, 1200) || null,
@@ -5392,6 +5394,8 @@ export async function handleIncomingMessage(
   const runtimeStateSummary = turnPolicy.resetCommercialTopic ? "" : summarizeRuntimeStateForAgent(runtimeState);
   const leadMemorySummary = summarizeLeadMemoryForAgent(effectiveLeadMemory);
   const commercialBrainSummary = summarizeCommercialBrainForAgent(aiConfig.commercialBrain);
+  const confirmedTeamHandoff = messageType.toLowerCase() === "text" && !aiConfig.rollout.exclusiveTest &&
+    acceptsPublishedTeamHandoff(conversation, messageId);
   const specialistDecision = superviseAiSpecialist({
     tenantId,
     chatId,
@@ -5401,6 +5405,7 @@ export async function handleIncomingMessage(
     runtimeState,
     leadMemory: effectiveLeadMemory,
     extractedFields: heuristicExtractedFields,
+    confirmedHandoffOffer: confirmedTeamHandoff,
   });
   const effectiveAssistantRole = specialistDecision.selectedSpecialist || aiConfig.assistantRole;
   const specialistRoutingTrace = {
@@ -5443,7 +5448,7 @@ export async function handleIncomingMessage(
   const catalogCommercialSelectionId = chatData.commercialContext && typeof chatData.commercialContext === "object"
     && "id" in chatData.commercialContext && typeof chatData.commercialContext.id === "string"
     ? chatData.commercialContext.id : undefined;
-  let liveCatalogTurn = await lookupConversationCatalog({
+  let liveCatalogTurn = confirmedTeamHandoff ? null : await lookupConversationCatalog({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
     inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
     hasReplied: conversation.some((item) => item.sender === "agent"),
@@ -5479,7 +5484,7 @@ export async function handleIncomingMessage(
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
-  if (shouldUseProviderLlm && !directPublishedReply && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
+  if (shouldUseProviderLlm && !directPublishedReply && !confirmedTeamHandoff && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
       llmRun = await runConversationAgent(
         {
@@ -5602,7 +5607,10 @@ export async function handleIncomingMessage(
     rollout: aiConfig.rollout, tenantId, chatId, inboundText,
     hasModelResponse: Boolean(llmResult?.responseText?.trim()), hasCatalogResponse: Boolean(liveCatalogTurn),
   });
-  const choice = liveCatalogTurn || (!tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
+  const choice = liveCatalogTurn || (confirmedTeamHandoff ? {
+    decision: "handoff" as const, reason: "published_team_handoff_accepted", confidence: 0.99,
+    nextAction: "assumir_handoff_humano", ledBy: "fallback" as const, responseText: null,
+  } : !tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
     decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
     nextAction: "confirmar_pedido_com_vendedor", ledBy: "fallback" as const, responseText: null,
   } : publishedReply
@@ -5710,8 +5718,8 @@ export async function handleIncomingMessage(
   });
   const checkoutActionAuthorized = actionPlanAllows(actionPlan, "prepare_checkout");
   const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
-  const effectiveProvider = directPublishedReply ? "altum_rules" : llmResult?.provider || runtimeProvider;
-  const effectiveModel = directPublishedReply ? "altum_rules_v1" : llmResult?.model || runtimeModel;
+  const effectiveProvider = directPublishedReply || confirmedTeamHandoff ? "altum_rules" : llmResult?.provider || runtimeProvider;
+  const effectiveModel = directPublishedReply || confirmedTeamHandoff ? "altum_rules_v1" : llmResult?.model || runtimeModel;
   const decisionReasonForQueue =
     usageGuardTriggered && choice.reason
       ? `usage_cap_contingency:${sanitizeText(choice.reason, 140)}`

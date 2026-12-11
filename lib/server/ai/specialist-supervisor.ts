@@ -148,6 +148,7 @@ export function superviseAiSpecialist(input: {
   runtimeState: AltumConversationRuntimeState | null;
   leadMemory: AltumLeadMemory | null;
   extractedFields?: Record<string, string> | null;
+  confirmedHandoffOffer?: boolean;
 }): AiSpecialistSupervisorDecision {
   const configuredRole = normalizeAltumAssistantRole(input.configuredRole);
   const text = normalized(input.inboundText);
@@ -182,7 +183,8 @@ export function superviseAiSpecialist(input: {
     });
   };
 
-  if (/\b(humano|pessoa da equipe|atendente humano|falar com (uma )?pessoa|falar com alguem|especialista humano)\b/.test(text)) {
+  if (input.confirmedHandoffOffer ||
+    /\b(humano|pessoa da equipe|atendente humano|falar com (uma )?pessoa|falar com alguem|especialista humano)\b/.test(text)) {
     return decide(null, "explicit_human_request", 0.99, "human_handoff");
   }
 
