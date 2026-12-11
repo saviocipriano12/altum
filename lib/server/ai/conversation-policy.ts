@@ -91,18 +91,39 @@ export function closesAutomaticFollowUp(value: string) {
 
 const callbackPhrase = /^(?:voce )?(?:(?:pode|poderia|consegue) )?(?:me (?:chamar|chama|chame|ligar|liga|ligue|retornar|retorna|retorne)(?: de volta)?|retornar o contato) (?:para |pra |na |no )?(.+)$/;
 const callbackTimeHint = /^(?:(?:hoje|amanha|domingo|segunda|terca|quarta|quinta|sexta|sabado|dia|as|mais tarde|depois do almoco|daqui a|semana que vem|(?:na )?proxima semana)\b|\d)/;
+const callbackAvailability = /^(?:(?:hoje|agora|neste momento) )?(?:eu )?(?:(?:estou|to) (?:em (?:uma )?reuniao|ocupad[oa]|sem tempo)|nao (?:posso|consigo) (?:falar|atender))(?: (?:hoje|agora|neste momento))?$/;
 
-/** A timing request must be attributable to the current buyer, without inferring it from a general conversation about times. */
-export function customerCallbackTiming(value: string) {
-  const turns = splitConversationSentences(value);
-  const request = turns.pop()?.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+function isCallbackContext(value: string) {
+  return requestsTimeToDecide(value) || /^(?:oi|ola|entendi|obrigad[oa]|ok|certo)$/.test(normalize(value)) ||
+    callbackAvailability.test(normalize(value));
+}
+
+function callbackTimingFromSentence(value: string) {
+  const request = value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
     .replace(/\s+/g, " ").replace(/^por favor[, ]+|[, ]+por favor[.!?]*$|[.!?]+$/g, "").trim();
   if (!request || request.length > 180) return null;
-  if (turns.some(turn => !requestsTimeToDecide(turn) && !/^(?:oi|ola|entendi|obrigad[oa]|ok|certo)$/.test(normalize(turn)))) return null;
-  const parts = request.split(/(?:[,;]\s*|\s+e\s+)(?=(?:(?:pode|poderia|consegue) )?(?:me |retornar o contato))/);
+  const parts = request.split(/(?:[,;]\s*|\s+e\s+)(?=(?:voce )?(?:(?:pode|poderia|consegue) )?(?:me |retornar o contato))/);
   const timing = parts.pop()?.match(callbackPhrase)?.[1];
-  if (!timing || !callbackTimeHint.test(timing) || parts.some(part => !requestsTimeToDecide(part))) return null;
+  if (!timing || !callbackTimeHint.test(timing) || !parts.every(isCallbackContext)) return null;
   return timing;
+}
+
+/** A standalone timing request can drive the callback response. Keep other questions on the normal reply path. */
+export function customerCallbackTiming(value: string) {
+  let timing: string | null = null;
+  for (const sentence of splitConversationSentences(value)) {
+    const candidate = callbackTimingFromSentence(sentence);
+    if (candidate) {
+      if (timing) return null;
+      timing = candidate;
+    } else if (!isCallbackContext(sentence)) return null;
+  }
+  return timing;
+}
+
+/** An explicit callback still supersedes generic follow-up when the same message has another question. */
+export function hasCustomerCallbackRequest(value: string) {
+  return splitConversationSentences(value).some(sentence => callbackTimingFromSentence(sentence) !== null);
 }
 
 const anotherQuestion = /\b(?:e|tambem) (?:o que|qual|quais|quanto|quem|como|quando|onde|por que)\b/;

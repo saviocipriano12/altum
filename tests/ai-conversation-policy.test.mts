@@ -6,6 +6,7 @@ import {
   customerCallbackTiming,
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
+  hasCustomerCallbackRequest,
   keepConversationQuestionLimit,
   knowledgeScoreThreshold,
   repeatsConversationQuestion,
@@ -26,7 +27,9 @@ test("generic follow-up respects a closing or refusal and keeps genuine commerci
 });
 
 test("customer callbacks preserve the exact time and ignore unrelated text and untrusted media", () => {
-  for (const request of ["Me chama amanhã às 15h30.", "Vou pensar. Pode me ligar amanhã às 15h30?", "Vou pensar, me chama amanhã às 15h30"]) {
+  for (const request of ["Me chama amanhã às 15h30.", "Vou pensar. Pode me ligar amanhã às 15h30?", "Vou pensar, me chama amanhã às 15h30",
+    "Estou em uma reunião. Pode me ligar amanhã às 15h30?", "Pode me ligar amanhã às 15h30? Hoje não consigo falar.",
+    "Agora não posso atender, pode me ligar amanhã às 15h30?"]) {
     assert.equal(customerCallbackTiming(request), "amanha as 15h30", request);
     assert.equal(classifyConversationTurn(request).kind, "customer_callback");
     assert.equal(classifyConversationTurn(request).shouldRetrieveKnowledge, false);
@@ -34,6 +37,11 @@ test("customer callbacks preserve the exact time and ignore unrelated text and u
   assert.equal(customerCallbackTiming("Me chama de volta depois do almoço."), "depois do almoco");
   assert.equal(customerCallbackTiming("Pode me chamar de Ana?"), null);
   assert.equal(customerCallbackTiming("Não me chama amanhã."), null);
+  assert.equal(customerCallbackTiming("Pode me ligar amanhã às 15h30? Quanto custa a implantação?"), null);
+  assert.equal(customerCallbackTiming("Pode me ligar amanhã às 15h30? Não precisa mais me ligar."), null);
+  assert.equal(customerCallbackTiming("Pode me ligar amanhã às 15h30? Me liga sexta às 16h."), null);
+  assert.equal(hasCustomerCallbackRequest("Pode me ligar amanhã às 15h30? Quanto custa a implantação?"), true);
+  assert.equal(hasCustomerCallbackRequest("O que significa “pode me ligar amanhã?” no exemplo?"), false);
   assert.notEqual(classifyConversationTurn("Me chama amanhã.", "image").kind, "customer_callback");
   assert.notEqual(classifyConversationTurn("Vou pensar.", "audio").kind, "decision_pause");
   assert.equal(classifyConversationTurn("Vou pensar.", "audio", true).kind, "decision_pause");

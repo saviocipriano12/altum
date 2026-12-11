@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 test("a configured assistant resumes a quiet opportunity once and rechecks authorization before delivery", async t => {
-  assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
-  assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
+  const authEmulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d+$/);
+  assert.match(authEmulator || "", /^127\.0\.0\.1:\d+$/);
+  const authOrigin = `http://${authEmulator}`;
   Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
     FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_PRIVATE_KEY: "", FIREBASE_CLIENT_EMAIL: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
   const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin");
@@ -25,7 +27,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
   let onNextTemplateLookup: (() => Promise<void>) | undefined;
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    if (url.origin === "http://127.0.0.1:9099") return originalFetch(input, init);
+    if (url.origin === authOrigin) return originalFetch(input, init);
     assert.equal(url.origin, "https://graph.facebook.com");
     if (url.pathname.endsWith("/qa-auto-return-waba/message_templates")) {
       const onLookup = onNextTemplateLookup;
@@ -55,7 +57,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
         status: "active", connectionStatus: "ready", channelScope: "shared", phoneNumberId: "qa-auto-return-phone",
         wabaId: "qa-auto-return-waba", accessToken: "synthetic-only" }),
     ]);
-    const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local", {
+    const login = await fetch(`${authOrigin}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local`, {
       method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({ email, password, returnSecureToken: true }),
     });
     assert.equal(login.status, 200);
@@ -115,6 +117,8 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     await deliver("pediu_prazo_para_decidir", false, "Me dá até sexta pra avaliar?");
     await deliver("pedido_de_tempo_por_audio", false, "[Áudio recebido]", "Vou pensar.");
     await deliver("horario_solicitado", false, "Pode me ligar amanhã às 15h30?");
+    await deliver("horario_com_contexto", false, "Estou em uma reunião. Pode me ligar amanhã às 15h30?");
+    await deliver("horario_e_pergunta", true, "Pode me ligar amanhã às 15h30? Quanto custa a implantação?");
     await deliver("horario_solicitado_em_audio", false, "[Áudio recebido]", "Me liga amanhã às 15h30.");
     await deliver("despedida", false, "Recebi, obrigada pelo atendimento!");
     await deliver("recusou_proposta", true, "Obrigada. Não tenho mais interesse na proposta.");
@@ -164,29 +168,34 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     assert.equal((await candidates()).size, 4);
     const later = await deliver("retorno_confirmado_apos_dois_dias");
     const edited = await deliver("pausa_informada_por_edicao");
+    const callback = await deliver("horario_atualizado_por_edicao");
     const declined = await deliver("recusa_informada_por_edicao");
     const staleAudio = await deliver("audio_alterado_apos_a_transcricao", true, "[Áudio recebido]", "Gostaria de receber a proposta.");
-    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 4);
+    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 5);
     const [laterJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", later.chat.id).get()).docs;
     const [editedJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", edited.chat.id).get()).docs;
+    const [callbackJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("chatId", "==", callback.chat.id).get()).docs;
     const [declinedJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", declined.chat.id).get()).docs;
     const [staleAudioJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", staleAudio.chat.id).get()).docs;
     await edited.inbound.update({text: "Preciso alinhar com o financeiro antes de decidir."});
+    await callback.inbound.update({text: "Pode me ligar amanhã às 15h30? Quanto custa a implantação?"});
     await declined.inbound.update({text: "Já fechei com outro fornecedor, obrigada."});
     await staleAudio.inbound.update({mediaUrl: "https://fixture.invalid/replaced-audio.ogg"});
     t.mock.timers.enable({ apis: ["Date"], now: laterJob.get("sourceAt") + 24 * 3_600_000 + 1000 });
     try {
       assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 0);
-      t.mock.timers.setTime(Math.max(...[laterJob, editedJob, declinedJob, staleAudioJob].map(row => row.get("executeAfter").toMillis())) + 1000);
+      t.mock.timers.setTime(Math.max(...[laterJob, editedJob, callbackJob, declinedJob, staleAudioJob].map(row => row.get("executeAfter").toMillis())) + 1000);
       const processed = await runScheduledCommercialFollowUpPass(5);
       assert.equal(processed.sent, 1);
-      assert.equal(processed.cancelled, 3);
+      assert.equal(processed.cancelled, 4);
       assert.equal((await editedJob.ref.get()).get("status"), "cancelled");
       assert.match((await editedJob.ref.get()).get("endReason"), /pediu tempo para decidir/);
+      assert.match((await callbackJob.ref.get()).get("endReason"), /retorno em outro horário/);
       assert.match((await declinedJob.ref.get()).get("endReason"), /encerrou a conversa|recusou a proposta/);
       assert.match((await staleAudioJob.ref.get()).get("endReason"), /áudio.*sem transcrição confirmada/);
     } finally {

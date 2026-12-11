@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 test("a seller reviews a dated callback from the inbox and explicitly accepts a later time change", async () => {
-  assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
-  assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
+  const authEmulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d+$/);
+  assert.match(authEmulator || "", /^127\.0\.0\.1:\d+$/);
   Object.assign(process.env, {
     FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
     FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_PRIVATE_KEY: "", FIREBASE_CLIENT_EMAIL: "", GOOGLE_APPLICATION_CREDENTIALS: "",
@@ -42,7 +43,7 @@ test("a seller reviews a dated callback from the inbox and explicitly accepts a 
       chat.set({ tenantId, leadId, channel: "site_chat", status: "open", lastClientMessageAt: new Date(), assignedTo: uid }),
       state.set({ tenantId, chatId, aiEnabled: true }),
     ]);
-    const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local", {
+    const login = await fetch(`http://${authEmulator}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
     });
     assert.equal(login.status, 200);
@@ -66,7 +67,7 @@ test("a seller reviews a dated callback from the inbox and explicitly accepts a 
       return messageId;
     }
     assert.equal(await read(), null);
-    const firstId = await buyer("first", "Pode me chamar amanhã às 15h30?");
+    const firstId = await buyer("first", "Estou em uma reunião. Pode me chamar amanhã às 15h30?");
     const first = await read();
     assert.equal(first.source.messageId, firstId);
     assert.match(first.source.generation, /^\d{12}:\d{9}$/);
@@ -81,7 +82,7 @@ test("a seller reviews a dated callback from the inbox and explicitly accepts a 
     assert.equal(await read(), null);
 
     await settings.update({ "ai.autonomyMode": "autonomous", "ai.operatingProfile.autonomyMode": "autonomous" });
-    const secondId = await buyer("second", "Me liga amanhã às 16h30.");
+    const secondId = await buyer("second", "Me liga amanhã às 16h30. Hoje não consigo falar.");
     const second = await read();
     assert.equal(second.source.messageId, secondId);
     assert.match(second.dueAt, /T20:30:00\.000Z$/);
@@ -118,6 +119,16 @@ test("a seller reviews a dated callback from the inbox and explicitly accepts a 
     await messages.doc(finalAcknowledgement).set({ tenantId, chatId, leadId, sender: "client", text: "Obrigado.", type: "text", createdAt: new Date() });
     await turn.update({ latestMessageId: finalAcknowledgement });
     assert.equal(await read(), null, "A newer acknowledgement cannot revive a cancelled request");
+
+    await buyer("fifth", "Pode me ligar amanhã às 19h30?");
+    const fifth = await read();
+    const mixed = chatId + "_mixed_callback";
+    await messages.doc(mixed).set({ tenantId, chatId, leadId, sender: "client", type: "text", createdAt: new Date(),
+      text: "Pode me ligar amanhã às 20h30? Quanto custa a implantação?" });
+    await turn.update({ latestMessageId: mixed });
+    assert.equal(await read(), null, "A timing change with another question invalidates the former review");
+    assert.equal((await submit(fifth.id, "confirm", fifth.existingTask.revision)).status, 409);
+    assert.equal((await task.ref.get()).get("dueAt").toDate().toISOString(), second.dueAt);
   } finally {
     await adminAuth.deleteUser(uid);
     await adminDb.terminate();

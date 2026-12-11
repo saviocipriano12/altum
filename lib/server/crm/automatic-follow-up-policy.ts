@@ -5,7 +5,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { aiConversationTextIdentity } from "@/lib/server/ai/text-delivery";
-import { closesAutomaticFollowUp, customerCallbackTiming, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
+import { closesAutomaticFollowUp, hasCustomerCallbackRequest, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
 import { observedMessageContent } from "@/lib/server/ai/inbound-enrichment-source";
 import { getConversationTurnDocId } from "@/lib/server/ai/turn-coordinator";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
@@ -63,7 +63,7 @@ function automaticReturnHold(inbound: DocumentSnapshot, tenantId: string, chatId
   if (!message || /^\[[^[\]]+\]$/.test(message)) {
     return "A última mensagem do cliente não tem um texto para orientar o retorno.";
   }
-  if (requestsTimeToDecide(message) || customerCallbackTiming(message)) {
+  if (requestsTimeToDecide(message) || hasCustomerCallbackRequest(message)) {
     return "O cliente pediu tempo para decidir ou um retorno em outro horário.";
   }
   if (closesAutomaticFollowUp(message)) return "O cliente encerrou a conversa ou recusou a proposta.";

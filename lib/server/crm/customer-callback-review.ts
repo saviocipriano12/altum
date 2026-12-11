@@ -4,7 +4,7 @@ import { appointmentTimeZone } from "@/lib/appointment-clock";
 import { readExplicitAppointmentPreference } from "@/lib/appointment-preference";
 import { activityDateIso } from "@/lib/crm-activity";
 import { callbackReviewBinding } from "@/lib/server/ai/action-approval";
-import { classifyConversationTurn, customerCallbackTiming } from "@/lib/server/ai/conversation-policy";
+import { classifyConversationTurn, customerCallbackTiming, hasCustomerCallbackRequest } from "@/lib/server/ai/conversation-policy";
 import { observedMessageContent } from "@/lib/server/ai/inbound-enrichment-source";
 import { getConversationTurnDocId } from "@/lib/server/ai/turn-coordinator";
 import { assertAssignedCommercialRecordAccess, readChatCommercialAccess } from "@/lib/server/commercial-access";
@@ -55,13 +55,16 @@ async function reviewScope(tx: FirebaseFirestore.Transaction, scope: Scope) {
 function readTiming(doc: FirebaseFirestore.DocumentSnapshot) {
   const row = doc.data()!;
   const content = observedMessageContent(row, doc.createTime);
-  const kind = classifyConversationTurn(content.text, String(row.type || "text"), content.kind === "audio_transcription").kind;
-  return { text: content.text, kind };
+  const messageType = String(row.type || "text").toLowerCase();
+  const trustedText = messageType === "text" || content.kind === "audio_transcription";
+  const kind = classifyConversationTurn(content.text, messageType, content.kind === "audio_transcription").kind;
+  return { text: content.text, kind, trustedText };
 }
 
 function interruptsCallback(timing: ReturnType<typeof readTiming>) {
   const text = timing.text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   return timing.kind === "decision_pause" || timing.kind === "customer_callback" ||
+    (timing.trustedText && hasCustomerCallbackRequest(timing.text)) ||
     /\b(?:nao (?:precisa|quero que) (?:mais )?(?:me )?(?:ligar|ligue|chamar|chame|retornar)|nao me (?:liga|ligue|chama|chame)|cancele? (?:o )?retorno)\b/.test(text);
 }
 
