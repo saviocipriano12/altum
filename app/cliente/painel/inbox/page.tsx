@@ -18,7 +18,7 @@ import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHr
 import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachmentAccept, inboxAttachmentLimits,
   inboxAttachmentMediaType, prepareInboxAttachment } from "@/lib/inbox-attachments";
-import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
+import { fetchInboxJson, InboxRequestTimeoutError, retryInitialInboxRead } from "@/lib/inbox-request";
 import { inboxResponseState } from "@/lib/inbox-response-state";
 import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
@@ -4321,7 +4321,8 @@ export default function ClienteInboxPage() {
   async function handleReturnToCommercialAgent() {
     const selection = selectedChatContextRef.current;
     const tenantId = tenant?.tenantId, chatId = selectedChatId, currentCase = commercialCase;
-    if (!tenantId || !chatId || !currentCase || !canReturnToCommercialAgent || updatingAi ||
+    const scope = selection.controller?.signal;
+    if (!tenantId || !chatId || !currentCase || !scope || scope.aborted || !canReturnToCommercialAgent || updatingAi ||
         selection.tenantId !== tenantId || selection.chatId !== chatId) return;
     if (!window.confirm("A IA retoma o atendimento na próxima mensagem do cliente, usando o histórico da oportunidade vinculada. Devolver à IA?")) return;
     const key = JSON.stringify([tenantId, chatId, currentCase.caseId, currentCase.version]);
@@ -4329,13 +4330,17 @@ export default function ClienteInboxPage() {
     commercialReturnAttempt.current = attempt;
     setUpdatingAi(true);
     setError(null);
+    const returnToAgent = () => fetchInboxJson<{ error?: string }>((signal) => authedFetch(
+      `/api/tenant/${encodeURIComponent(tenantId)}/chats/${encodeURIComponent(chatId)}/commercial-handoff`, {
+        method: "POST", signal: AbortSignal.any([scope, signal]), headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ caseId: currentCase.caseId, expectedVersion: currentCase.version,
+          transferId: attempt.transferId }),
+      }));
     try {
-      const { response, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(
-        `/api/tenant/${encodeURIComponent(tenantId)}/chats/${encodeURIComponent(chatId)}/commercial-handoff`, {
-          method: "POST", signal, headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ caseId: currentCase.caseId, expectedVersion: currentCase.version,
-            transferId: attempt.transferId }),
-        }));
+      const { response, payload } = await returnToAgent().catch((error) => {
+        if (scope.aborted || !navigator.onLine || !(error instanceof TypeError || error instanceof InboxRequestTimeoutError)) throw error;
+        return returnToAgent();
+      });
       if (commercialReturnAttempt.current === attempt && (response.ok || response.status === 409)) commercialReturnAttempt.current = null;
       if (selectedChatContextRef.current !== selection) return;
       if (!response.ok) {
