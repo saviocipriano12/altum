@@ -1018,6 +1018,7 @@ function CommercialWorkspace() {
   const chargeableBudgets = selectedBudget ? [selectedBudget, ...budgets.filter(item => item.id !== selectedBudget.id)] : budgets;
   const selectedLeadId = selectedBudget?.leadId || selectedFinance?.leadId || leadFromQuery;
   const linkedConversation = backLink?.page === "inbox" && hasModule("inbox") ? backLink.href : undefined;
+  const linkedOpportunity = backLink?.page === "crm" ? backLink.href : undefined;
   const saleReturn = commercialHref("proposals", {
     tenantId, leadId: selectedLeadId, salesTab: activeTab, salesStatus: activeStatus, recordId: selectedRecord?.id, returnTo: linkedConversation,
   });
@@ -1118,9 +1119,10 @@ function CommercialWorkspace() {
     <div className={styles.detailBody}>
       {!wide && error ? <p role="alert" className={styles.muted}>{error}</p> : null}
       {!wide && notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
-      {(linkedConversation || recordCustomerHref) && <div className={styles.recordActions}>
+      {(linkedConversation || linkedOpportunity || recordCustomerHref) && <div className={styles.recordActions}>
         {linkedConversation && <CrmLinkButton href={linkedConversation}>Voltar à conversa</CrmLinkButton>}
-        {recordCustomerHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
+        {linkedOpportunity ? <CrmLinkButton href={linkedOpportunity}>Voltar à oportunidade</CrmLinkButton>
+          : recordCustomerHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
       </div>}
       {selectedBudget ? (
         <>
