@@ -3,7 +3,7 @@ import { commercialRecordIdentity, commercialPotentialValue, parseCommercialPote
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
-import { normalizePhoneBR } from "@/app/lib/server/phone";
+import { normalizePhone as phoneDigits, normalizePhoneBR } from "@/app/lib/server/phone";
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, getTenantSettings, TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { assertTenantLimitAvailable, assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { normalizePipelineStageId } from "@/lib/pipeline";
@@ -371,27 +371,6 @@ export async function POST(
 
     const potentialValue = parseCommercialPotentialValue(body.potentialValue);
     if (!potentialValue.ok) return NextResponse.json({ error: "Informe um valor previsto válido ou deixe vazio." }, { status: 400 });
-    const tenantLeads = await adminDb.collection("leads").where("tenantId", "==", tenantId).get();
-    const duplicate = tenantLeads.docs.find((doc) => {
-      const data = doc.data() as Record<string, unknown>;
-      const sameEmail = email && cleanString(data.email, 180).toLowerCase() === email;
-      const samePhone = telefone && normalizePhone(data.telefone) === normalizePhone(telefone);
-      return Boolean(sameEmail || samePhone);
-    });
-    if (duplicate) {
-      return NextResponse.json(
-        { error: "Este contato ja existe no CRM.", leadId: duplicate.id },
-        { status: 409 }
-      );
-    }
-
-    await assertTenantLimitAvailable({
-      tenantId,
-      limitId: "contacts",
-      currentUsage: tenantLeads.size,
-      increment: 1,
-    });
-
     const leadRef = adminDb.collection("leads").doc();
     const creationEventRef = leadRef.collection("events").doc();
     const requestedStage = body.pipelineStage === undefined ? null : normalizePipelineStageId(body.pipelineStage, "");
@@ -427,7 +406,24 @@ export async function POST(
       updatedAt: FieldValue.serverTimestamp(),
     };
 
-    const savedPayload = await adminDb.runTransaction(async transaction => {
+    const result = await adminDb.runTransaction(async transaction => {
+      // Keep the duplicate and limit checks in the same commit as the new record.
+      const tenantLeads = await transaction.get(adminDb.collection("leads").where("tenantId", "==", tenantId)
+        .select("email", "telefone", "phoneIncludesCountryCode", "assignedTo", "ownerId", "ownerUserId",
+          "assignedUserId", "responsavelId", "channelScope", "channelOwnerUserId"));
+      const duplicate = tenantLeads.docs.find(doc => {
+        const data = doc.data();
+        const storedPhone = cleanString(data.telefone, 60);
+        const sameEmail = email && cleanString(data.email, 180).toLowerCase() === email;
+        const samePhone = telefone && (data.phoneIncludesCountryCode === true
+          ? phoneDigits(storedPhone) : normalizePhoneBR(storedPhone)) === telefone;
+        return Boolean(sameEmail || samePhone);
+      });
+      if (duplicate) {
+        return { duplicate: true, leadId: canAccessAssignedCommercialRecord(membership, user.uid, duplicate.data()) ? duplicate.id : null } as const;
+      }
+
+      await assertTenantLimitAvailable({ tenantId, limitId: "contacts", currentUsage: tenantLeads.size, increment: 1 });
       const pipeline = await loadTenantPipelineInTransaction(transaction, tenantId);
       const stageId = requestedStage === null ? pipeline.stages[0]?.id || "" : requestedStage;
       assertPipelineStageExists(pipeline.stages, stageId);
@@ -442,8 +438,13 @@ export async function POST(
         actorName: user.name,
         createdAt: FieldValue.serverTimestamp(),
       });
-      return record;
+      return { duplicate: false, record } as const;
     });
+    if (result.duplicate) {
+      return NextResponse.json(result.leadId
+        ? { error: "Este contato já existe no CRM.", leadId: result.leadId }
+        : { error: "Este contato já existe no CRM. Peça ao gestor para localizar a ficha." }, { status: 409 });
+    }
     await upsertContactProfile({
         tenantId,
         phone: telefone,
@@ -463,7 +464,7 @@ export async function POST(
       });
     });
 
-    return NextResponse.json({ ok: true, tenantId, leadId: leadRef.id, item: { id: leadRef.id, ...savedPayload } }, { status: 201 });
+    return NextResponse.json({ ok: true, tenantId, leadId: leadRef.id, item: { id: leadRef.id, ...result.record } }, { status: 201 });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

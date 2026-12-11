@@ -17,7 +17,8 @@ before(async () => {
   await adminAuth.createUser({ uid, email: `${uid}@qa.invalid`, password: "QaManualCreation2026!" });
   await adminDb.collection("users").doc(uid).set({ tenantId, role: "client_agent", status: "active", name: "Vendedor ficticio Shopify" });
   await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({ tenantId, userId: uid, role: "client_agent", status: "active", capabilities: ["edit_leads"] });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, name: "Empresa fictícia", status: "active" });
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{ id: "entrada", label: "Entrada" }, { id: "escolha", label: "Escolhendo" }, { id: "concluido", label: "Concluido", isTerminal: true }] });
   await adminDb.collection("automations").doc(`${tenantId}_auto`).set({ tenantId, name: "Recepcao manual ficticia", enabled: true, status: "active", trigger: "lead_created", conditions: {}, actions: [{ type: "create_task", title: "Acompanhar escolha ficticia" }] });
   const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `${uid}@qa.invalid`, password: "QaManualCreation2026!", returnSecureToken: true }), signal: AbortSignal.timeout(10_000) });
@@ -25,18 +26,24 @@ before(async () => {
 });
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const collection of ["leads", "jobs", "lead_tasks", "lead_notes", "automations", "pipeline", "tenant_users", "users", "tenant_entitlements", "contacts", "contact_identity_aliases", "tenant_usage_monthly", "audit_logs", "ai_logs"]) {
+  for (const collection of ["leads", "jobs", "lead_tasks", "lead_notes", "automations", "pipeline", "tenants", "tenant_users", "users", "tenant_entitlements", "contacts", "contact_identity_aliases", "tenant_usage_monthly", "audit_logs", "ai_logs"]) {
     for (const row of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
   }
   await adminAuth.deleteUser(uid); await adminDb.terminate();
 });
-function request(email: string) { return new Request("http://127.0.0.1/qa", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ nome: "Cliente ficticio da loja", email }) }); }
+function request(email: string, telefone = "") {
+  return new Request("http://127.0.0.1/qa", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ nome: "Cliente ficticio da loja", email, telefone }),
+  });
+}
 async function interruptedCreation() {
   const email = `${randomUUID()}@qa.invalid`, original = adminDb.runTransaction;
   let interrupted = false;
   const hook = mock.method(adminDb, "runTransaction", async function(this: typeof adminDb, ...args: Parameters<typeof original>) {
     const result = await Reflect.apply(original, this, args);
-    if (!interrupted && result && typeof result === "object" && "sourceType" in result && result.sourceType === "manual") { interrupted = true; throw new Error("QA_MANUAL_CREATION_ACK_LOST"); }
+    if (!interrupted && result && typeof result === "object" && "record" in result && (result.record as { sourceType?: string })?.sourceType === "manual") { interrupted = true; throw new Error("QA_MANUAL_CREATION_ACK_LOST"); }
     return result;
   });
   try { assert.equal((await POST(request(email), { params: Promise.resolve({ tenantId }) })).status, 500); }
@@ -60,6 +67,59 @@ async function rootFor(leadId: string) {
   assert.equal(roots.size, 1); return roots.docs[0].ref;
 }
 
+test("simultaneous CRM saves for the same email create one contact and one automatic task", async () => {
+  const email = `${randomUUID()}@qa.invalid`;
+  const context = { params: Promise.resolve({ tenantId }) };
+  const member = adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`);
+  await member.update({ capabilities: ["edit_leads", "manage_pipeline"] });
+  const saves = await Promise.all(Array.from({ length: 4 }, (_, index) => POST(request(index % 2 ? email.toUpperCase() : email), context)))
+    .finally(() => member.update({ capabilities: ["edit_leads"] }));
+  assert.deepEqual(saves.map(response => response.status).sort(), [201, 409, 409, 409]);
+  const [created] = saves.filter(response => response.status === 201);
+  const { leadId } = await created.json();
+  for (const response of saves.filter(item => item.status === 409)) {
+    assert.equal((await response.json()).leadId, leadId);
+  }
+  const rows = await adminDb.collection("leads").where("tenantId", "==", tenantId).where("email", "==", email).get();
+  assert.deepEqual(rows.docs.map(row => row.id), [leadId]);
+  const tasks = await adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId).get();
+  assert.equal(tasks.size, 1);
+  await rows.docs[0].ref.update({ assignedTo: `${uid}_other` });
+  const restricted = await POST(request(email), context);
+  assert.equal(restricted.status, 409);
+  assert.equal((await restricted.json()).leadId, undefined);
+});
+
+test("manual creation recognizes a legacy local phone and keeps an international number distinct", async () => {
+  const context = { params: Promise.resolve({ tenantId }) };
+  const legacy = adminDb.collection("leads").doc();
+  await legacy.set({ tenantId, nome: "Contato antigo fictício", telefone: "(11) 99999-0000", assignedTo: uid });
+
+  const samePhone = await POST(request("", "+55 11 99999 0000"), context);
+  assert.equal(samePhone.status, 409);
+  assert.equal((await samePhone.json()).leadId, legacy.id);
+
+  const international = await POST(request("", "+1 199 999 0000"), context);
+  assert.equal(international.status, 201);
+  assert.equal((await international.json()).item.telefone, "11999990000");
+});
+
+test("two distinct CRM saves cannot consume the final contact slot twice", async () => {
+  const context = { params: Promise.resolve({ tenantId }) };
+  const leads = adminDb.collection("leads").where("tenantId", "==", tenantId);
+  const initialSize = (await leads.count().get()).data().count;
+  const entitlements = adminDb.collection("tenant_entitlements").doc(tenantId);
+  await entitlements.update({ "limits.contacts": initialSize + 1 });
+  try {
+    const saves = await Promise.all(Array.from({ length: 2 }, () => POST(request(`${randomUUID()}@qa.invalid`), context)));
+    assert.deepEqual(saves.map(response => response.status).sort(), [201, 409]);
+    assert.equal((await saves.find(response => response.status === 409)!.json()).code, "tenant_limit_exceeded");
+    assert.equal((await leads.count().get()).data().count, initialSize + 1);
+  } finally {
+    await entitlements.update({ limits: {} });
+  }
+});
+
 test('normal authenticated support creation preserves unassigned contact and one automation receipt', async () => {
   const response = await POST(request(`${randomUUID()}@qa.invalid`), { params: Promise.resolve({ tenantId }) });
   assert.equal(response.status, 201, await response.clone().text());
@@ -70,6 +130,27 @@ test('normal authenticated support creation preserves unassigned contact and one
   const tasks = await adminDb.collection('lead_tasks').where('tenantId', '==', tenantId).where('leadId', '==', body.leadId).get();
   assert.equal(tasks.size, 1); assert.equal(tasks.docs[0].data().stageSourceId, root.id);
   assert.equal((await adminDb.collection('jobs').doc(tasks.docs[0].data().automationEffectId).get()).data()?.status, 'done');
+});
+
+test("a CRM customer can be created with automations disabled, without a retroactive task", async () => {
+  const entitlements = adminDb.collection("tenant_entitlements").doc(tenantId);
+  await entitlements.update({ "modules.automation": false });
+  let leadId: string;
+  try {
+    const response = await POST(request(`${randomUUID()}@qa.invalid`), { params: Promise.resolve({ tenantId }) });
+    assert.equal(response.status, 201, await response.clone().text());
+    leadId = (await response.json()).leadId;
+    const taskQuery = adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId);
+    assert.equal((await taskQuery.get()).size, 0);
+  } finally {
+    await entitlements.update({ "modules.automation": true });
+  }
+
+  await processPendingAutomationActions({ tenantId });
+  const persisted = await adminDb.collection("leads").doc(leadId).get();
+  assert.equal(persisted.get("tenantId"), tenantId);
+  const tasks = await adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId).get();
+  assert.equal(tasks.size, 0);
 });
 
 for (const revocation of ['capability', 'membership', 'actor', 'assignment', 'event_actor', 'authority_downgrade', 'module'] as const) {
@@ -84,7 +165,7 @@ for (const revocation of ['capability', 'membership', 'actor', 'assignment', 'ev
     if (revocation === 'assignment') await lead.update({ assignedTo: `${uid}_other`, ownerId: `${uid}_other`, ownerUserId: `${uid}_other` });
     if (revocation === 'event_actor') await event.update({ actorId: `${uid}_other` });
     if (revocation === 'authority_downgrade') { await root.update({ creationAuthority: 'service' }); await event.update({ creationAuthority: 'service' }); }
-    if (revocation === 'module') await adminDb.collection('tenant_entitlements').doc(tenantId).update({ 'modules.crm': false });
+    if (revocation === 'module') await adminDb.collection('tenant_entitlements').doc(tenantId).update({ 'modules.crm': false, 'modules.automation': false });
     const before = await lead.get();
     try {
       await processPendingAutomationActions({ tenantId });
@@ -93,7 +174,7 @@ for (const revocation of ['capability', 'membership', 'actor', 'assignment', 'ev
       assert.ok((await lead.get()).updateTime!.isEqual(before.updateTime!));
     } finally {
       await member.update({ capabilities: ['edit_leads'], status: 'active' }); await user.update({ status: 'active' });
-      await adminDb.collection('tenant_entitlements').doc(tenantId).update({ 'modules.crm': true });
+      await adminDb.collection('tenant_entitlements').doc(tenantId).update({ 'modules.crm': true, 'modules.automation': true });
     }
   });
 }

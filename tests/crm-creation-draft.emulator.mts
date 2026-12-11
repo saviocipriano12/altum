@@ -32,13 +32,14 @@ before(async () => {
     const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `${id}@qa.invalid`, password: "QaCreationDraft2026!", returnSecureToken: true }), signal: AbortSignal.timeout(10_000) });
     assert.equal(response.status, 200); tokens[id] = (await response.json()).idToken;
   }
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", name: "Empresa fictícia para revisão de cadastros" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{ id: "entrada_loja", label: "Entrada" }, { id: "escolha", label: "Escolhendo" }, { id: "concluido", label: "Concluido", isTerminal: true }] });
   await adminDb.collection("automations").doc(`${tenantId}_auto`).set({ tenantId, name: "Recepcao ficticia", enabled: true, status: "active", trigger: "lead_created", conditions: {}, actions: [{ type: "create_task", title: "Acompanhar cliente da loja" }] });
 });
 after(async () => {
   serverMarker.deregister(); globalThis.fetch = originalFetch;
-  for (const collection of ["mcp_action_drafts", "leads", "jobs", "lead_tasks", "lead_notes", "automations", "pipeline", "tenant_users", "users", "tenant_entitlements", "contacts", "contact_identity_aliases", "tenant_usage_monthly", "audit_logs", "ai_logs"]) for (const row of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
+  for (const collection of ["mcp_action_drafts", "leads", "jobs", "lead_tasks", "lead_notes", "automations", "pipeline", "tenants", "tenant_users", "users", "tenant_entitlements", "contacts", "contact_identity_aliases", "tenant_usage_monthly", "audit_logs", "ai_logs"]) for (const row of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
   for (const id of [uid, reviewer]) await adminAuth.deleteUser(id);
   await adminDb.terminate();
 });

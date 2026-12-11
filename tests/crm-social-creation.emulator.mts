@@ -10,13 +10,14 @@ const tenants: string[] = [], originalFetch = globalThis.fetch;
 globalThis.fetch = (url, init) => { const target = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url); assert.ok(["127.0.0.1", "localhost"].includes(target.hostname), "Only local emulator transport in social creation QA"); return originalFetch(url, init); };
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const tenantId of tenants) for (const collection of ["chats", "leads", "lead_identities", "tenant_channels", "pipeline", "tenant_entitlements", "automations", "jobs", "lead_tasks", "lead_notes", "tenant_usage_monthly", "ai_logs"]) for (const row of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
+  for (const tenantId of tenants) for (const collection of ["chats", "leads", "lead_identities", "tenant_channels", "pipeline", "tenants", "tenant_entitlements", "automations", "jobs", "lead_tasks", "lead_notes", "tenant_usage_monthly", "ai_logs"]) for (const row of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
   await adminDb.terminate();
 });
 async function fixture(channel: "instagram" | "messenger" = "instagram") {
   const tenantId = `qa_social_creation_${randomUUID()}`, channelId = `${tenantId}_channel`; tenants.push(tenantId);
   await adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: channel, status: "active", externalAccountId: `${tenantId}_account` });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", name: "Empresa fictícia de atendimento social" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{ id: "entrada", label: "Entrada" }, { id: "escolha", label: "Escolhendo" }, { id: "concluido", label: "Concluido", isTerminal: true }] });
   await adminDb.collection("automations").doc(`${tenantId}_auto`).set({ tenantId, name: "Recepcao da loja ficticia", enabled: true, status: "active", trigger: "lead_created", conditions: {}, actions: [{ type: "create_task", title: "Receber cliente ficticio" }] });
   return { tenantId, channel, externalProfileId: `${tenantId}_profile`, creationWorkflow: { channelId, actorId: "meta_webhook", actorName: "Meta Webhook" },

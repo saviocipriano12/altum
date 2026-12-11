@@ -26,7 +26,7 @@ before(async () => {
   await adminDb.collection("users").doc(uid).set({ tenantId, role: "agency_agent", status: "active", name: "Vendedor ficticio" });
   await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", name: "Loja Shopify ficticia" });
   await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({ tenantId, userId: uid, role: "agency_agent", status: "active", isDefault: true, capabilities: ["edit_leads"] });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection("automations").doc(`${tenantId}_auto`).set({ tenantId, enabled: true, status: "active", trigger: "lead_created", conditions: {}, actions: [{ type: "create_task", title: "Acompanhar escolha ficticia" }] });
   const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `${uid}@qa.invalid`, password: "QaAgencyCreation2026!", returnSecureToken: true }) });
   assert.equal(response.status, 200); token = (await response.json()).idToken;
@@ -84,7 +84,7 @@ for (const revocation of ["actor", "role", "membership", "capability", "assignme
       if (revocation === "authority") { await root.update({ creationAuthority: "service" }); await event.update({ creationAuthority: "service" }); await lead.update({ creationAuthority: "service" }); }
       if (revocation === "event_actor") await event.update({ actorId: `${uid}_other` });
       if (revocation === "source") await lead.update({ sourceType: "other" });
-      if (revocation === "module") await entitlement.update({ "modules.crm": false });
+      if (revocation === "module") await entitlement.update({ "modules.crm": false, "modules.automation": false });
       const before = await lead.get();
       await processPendingAutomationActions({ tenantId });
       assert.equal((await root.get()).data()?.status, "reconciliation_required");

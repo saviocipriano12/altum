@@ -815,6 +815,7 @@ function CrmWorkspaceContent() {
   const [savingQuickFollowUp, setSavingQuickFollowUp] = useState(false);
   const quickFollowUpPending = useRef(false);
   const [savingNewLead, setSavingNewLead] = useState(false);
+  const [newLeadError, setNewLeadError] = useState<string | null>(null);
   const [updatingEcommerceActionId, setUpdatingEcommerceActionId] = useState<string | null>(null);
   const [deletingLeads, setDeletingLeads] = useState(false);
   const [distributingLeads, setDistributingLeads] = useState(false);
@@ -1882,12 +1883,12 @@ function CrmWorkspaceContent() {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate || savingNewLead) return;
     if (!newLeadForm.nome.trim() && !newLeadForm.telefone.trim() && !newLeadForm.email.trim()) {
-      setError("Informe ao menos nome, telefone ou e-mail.");
+      setNewLeadError("Informe ao menos nome, telefone ou e-mail.");
       return;
     }
 
     setSavingNewLead(true);
-    setError(null);
+    setNewLeadError(null);
     setNotice(null);
     try {
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads`, {
@@ -1899,28 +1900,19 @@ function CrmWorkspaceContent() {
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as { leadId?: string; error?: string };
-      if (res.status === 409 && payload.leadId) {
-        setCreatingLead(false);
-        setSelectedLeadId(payload.leadId);
-        setNotice("Este contato ja estava no CRM. Abrimos a ficha existente.");
-        router.replace(`/cliente/painel/crm?leadId=${encodeURIComponent(payload.leadId)}`);
-        await load();
-        setSelectedLeadId(payload.leadId);
-        await loadDetail(payload.leadId);
-        return;
-      }
-      if (!res.ok || !payload.leadId) throw new Error(payload.error || "Falha ao criar contato.");
+      const existing = res.status === 409 && Boolean(payload.leadId);
+      if ((!res.ok && !existing) || !payload.leadId) throw new Error(payload.error || "Não foi possível criar o contato.");
 
       setCreatingLead(false);
       setNewLeadForm({ ...EMPTY_LEAD_FORM, pipelineStage: stageOptions[0] || "captado" });
       setSelectedLeadId(payload.leadId);
-      setNotice("Contato criado. A ficha comercial ja esta pronta para a proxima acao.");
-      router.replace(`/cliente/painel/crm?leadId=${encodeURIComponent(payload.leadId)}`);
+      setNotice(existing ? "Este contato já estava no CRM. Abrimos a ficha existente." : "Contato criado.");
+      router.replace(commercialHref("crm", { tenantId: tenant.tenantId, leadId: payload.leadId }));
       await load();
       setSelectedLeadId(payload.leadId);
       await loadDetail(payload.leadId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao criar contato.");
+      setNewLeadError(err instanceof Error ? err.message : "Não foi possível criar o contato.");
     } finally {
       setSavingNewLead(false);
     }
@@ -2576,7 +2568,7 @@ function CrmWorkspaceContent() {
             <CrmTabs active={view === "pipeline" ? "Funil" : "Lista"} viewsOnly />
           </div>
           {canOperate ? (
-            <CrmButton type="button" tone="primary" className={styles.createCustomer} onClick={() => { setNewLeadForm(current => ({ ...current, pipelineStage: stageOptions[0] || "captado" })); setCreatingLead(true); }}>
+            <CrmButton type="button" tone="primary" className={styles.createCustomer} onClick={() => { setNewLeadError(null); setNewLeadForm(current => ({ ...current, pipelineStage: stageOptions[0] || "captado" })); setCreatingLead(true); }}>
               <Plus size={16} aria-hidden="true" /> Novo cliente
             </CrmButton>
           ) : <CrmBadge tone="neutral">Somente leitura</CrmBadge>}
@@ -3136,7 +3128,7 @@ function CrmWorkspaceContent() {
 
       <CustomerProfileDrawer
         open={creatingLead}
-        onClose={() => setCreatingLead(false)}
+        onClose={() => { if (!savingNewLead) setCreatingLead(false); }}
         title="Novo cliente ou oportunidade"
         subtitle="Cadastre o essencial agora e complete a ficha durante a venda."
         status={getPipelineStageLabel(newLeadForm.pipelineStage)}
@@ -3148,16 +3140,17 @@ function CrmWorkspaceContent() {
         }
       >
         <form id="lead-create-form" onSubmit={createLead} className="space-y-5">
+          {newLeadError ? <p role="alert" className={styles.profileFeedback}>{newLeadError}</p> : null}
           <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4 text-sm leading-6 text-[var(--cliente-card-text-soft)]">
-            Nome, telefone ou e-mail já são suficientes. A oportunidade entra no funil e fica atribuída a você.
+            Informe pelo menos um dado para cadastrar o cliente.
           </div>
           <div className="space-y-3">
             <p className="text-[11px] font-black uppercase text-[var(--cliente-card-text-soft)]">Dados principais</p>
-            <CrmInput autoFocus value={newLeadForm.nome} onChange={(event) => setNewLeadForm((current) => ({ ...current, nome: event.target.value }))} disabled={!canOperate} placeholder="Nome do cliente" className="w-full" />
+            <CrmInput autoFocus aria-label="Nome do cliente" value={newLeadForm.nome} onChange={(event) => setNewLeadForm((current) => ({ ...current, nome: event.target.value }))} disabled={!canOperate} placeholder="Nome do cliente" className="w-full" />
             <CrmInput value={newLeadForm.empresa} onChange={(event) => setNewLeadForm((current) => ({ ...current, empresa: event.target.value }))} disabled={!canOperate} placeholder="Empresa (opcional)" className="w-full" />
             <div className="grid gap-3 sm:grid-cols-2">
-              <CrmInput value={newLeadForm.telefone} onChange={(event) => setNewLeadForm((current) => ({ ...current, telefone: event.target.value }))} disabled={!canOperate} placeholder="WhatsApp ou telefone" className="w-full" />
-              <CrmInput type="email" value={newLeadForm.email} onChange={(event) => setNewLeadForm((current) => ({ ...current, email: event.target.value }))} disabled={!canOperate} placeholder="E-mail" className="w-full" />
+              <CrmInput type="tel" aria-label="WhatsApp ou telefone" value={newLeadForm.telefone} onChange={(event) => setNewLeadForm((current) => ({ ...current, telefone: event.target.value }))} disabled={!canOperate} placeholder="WhatsApp ou telefone" className="w-full" />
+              <CrmInput type="email" aria-label="E-mail" value={newLeadForm.email} onChange={(event) => setNewLeadForm((current) => ({ ...current, email: event.target.value }))} disabled={!canOperate} placeholder="E-mail" className="w-full" />
             </div>
           </div>
           <div className="space-y-3">

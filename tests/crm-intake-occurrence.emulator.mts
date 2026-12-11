@@ -17,7 +17,7 @@ globalThis.fetch = (url, init) => {
 };
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const tenantId of tenants) for (const collection of ["chats", "tenant_channels", "chat_outbound_jobs", "chat_states", "leads", "lead_identities", "pipeline", "automations", "tenant_entitlements", "jobs", "lead_tasks", "lead_notes", "contacts", "contact_identity_aliases", "ai_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "lead_conversion_trails", "tenant_usage_monthly"]) {
+  for (const tenantId of tenants) for (const collection of ["chats", "tenant_channels", "chat_outbound_jobs", "chat_states", "leads", "lead_identities", "pipeline", "automations", "tenants", "tenant_entitlements", "jobs", "lead_tasks", "lead_notes", "contacts", "contact_identity_aliases", "ai_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "lead_conversion_trails", "tenant_usage_monthly"]) {
     for (const doc of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
   }
   await adminDb.terminate();
@@ -25,7 +25,8 @@ after(async () => {
 async function fixture() {
   const tenantId = `qa_intake_occurrence_${randomUUID()}`; tenants.push(tenantId);
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{ id: "entrada_loja", label: "Entrada" }, { id: "reserva", label: "Separado" }, { id: "finalizado", label: "Concluido", isTerminal: true }] });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", name: "Loja fictícia" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection("automations").doc(`${tenantId}_auto`).set({ tenantId, name: "Recepcao da loja ficticia", enabled: true, status: "active", trigger: "lead_created",
     conditions: {}, actions: [{ type: "create_task", title: "Receber cliente ficticio" }] });
   return { tenantId, sourceType: "shopify_order", sourceId: `${tenantId}_entry`, sourceLabel: "Shopify QA", channel: "ecommerce", nome: "Cliente ficticio", email: `${randomUUID()}@qa.invalid` };
@@ -115,7 +116,7 @@ for (const revoked of ["event", "tenant", "creation_marker", "human_stage", "mod
     if (revoked === "tenant") await lead.update({ tenantId: `${input.tenantId}_foreign` });
     if (revoked === "creation_marker") await lead.update({ intakeCreationEventId: "qa-other-event" });
     if (revoked === "human_stage") await lead.update({ "crmFieldOwnership.pipelineStage": { source: "manual", locked: true, actorId: "qa-human" } });
-    if (revoked === "module") await adminDb.collection("tenant_entitlements").doc(input.tenantId).update({ "modules.crm": false });
+    if (revoked === "module") await adminDb.collection("tenant_entitlements").doc(input.tenantId).update({ "modules.crm": false, "modules.automation": false });
     const before = await lead.get();
     try {
       await processIntakeCreation(root.id, input.tenantId);
