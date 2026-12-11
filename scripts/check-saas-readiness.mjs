@@ -1,5 +1,6 @@
 import nextEnv from "@next/env";
 import { access } from "node:fs/promises";
+import { isIP } from "node:net";
 import process from "node:process";
 import { checkPilotEnvironment, isPilotEnvironment } from "./pilot-environment.mjs";
 
@@ -96,6 +97,70 @@ async function fileExists(path) {
   }
 }
 
+function urlHostname(value) {
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+    return url.hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return null;
+  }
+}
+
+async function checkReleaseDns() {
+  const addresses = new Map();
+  const urlKeys = ["NEXT_PUBLIC_SITE_URL", ...["APP_URL", "NEXT_PUBLIC_APP_URL", "EVOLUTION_API_URL"]
+    .filter(key => process.env[key]?.trim())];
+
+  async function queryDns(hostname, type) {
+    const url = new URL("https://dns.google/resolve");
+    url.search = new URLSearchParams({ name: hostname, type: String(type) });
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error("Consulta DNS indisponível.");
+    const result = await response.json();
+    if (result.Status !== 0 && result.Status !== 3) throw new Error("Resposta DNS inconclusiva.");
+    return { exists: result.Status === 0, hasRecord: result.Answer?.some(answer => answer.type === type) === true };
+  }
+
+  async function checkAddress(key) {
+    const hostname = urlHostname(process.env[key]);
+    if (!hostname) return { key, failure: "informe uma URL HTTP ou HTTPS válida" };
+    if (isIP(hostname)) return { key, literal: true };
+    if (!addresses.has(hostname)) {
+      addresses.set(hostname, Promise.allSettled([queryDns(hostname, 1), queryDns(hostname, 28)]));
+    }
+    const responses = await addresses.get(hostname);
+    if (responses.some(response => response.status === "fulfilled" && response.value.hasRecord)) return { key };
+    const missing = responses.every(response => response.status === "fulfilled");
+    return { key, failure: missing ? "o endereço não resolve no DNS" : "não foi possível confirmar o endereço no DNS" };
+  }
+
+  async function checkSender() {
+    const key = "AUTH_EMAIL_FROM";
+    const sender = process.env[key]?.trim() || "";
+    const address = sender.match(/<([^<>]+)>$/)?.[1] ?? sender;
+    const domain = address.match(/^[^\s<>@]+@([a-z0-9.-]+\.[a-z0-9-]+)$/i)?.[1];
+    if (!domain) return { key, failure: "informe o remetente configurado no provedor de e-mail" };
+    try {
+      // An email subdomain can exist without its own SOA record.
+      if (!(await queryDns(domain, 6)).exists) return { key, failure: "o domínio do remetente não resolve no DNS" };
+    } catch {
+      return { key, failure: "não foi possível confirmar o domínio do remetente no DNS" };
+    }
+    return { key };
+  }
+
+  const results = await Promise.all([...urlKeys.map(checkAddress), checkSender()]);
+  for (const { key, failure, literal } of results) {
+    console.log(failure ? `FALTA - ${key}: ${failure}.` : literal ? `OK - ${key}: endereço IP, sem consulta DNS.` : `OK - ${key}: DNS conferido.`);
+  }
+  if (results.some(result => result.failure)) {
+    process.exitCode = 1;
+    return;
+  }
+  console.log("Confirme também uma sessão do WhatsApp e a entrega do e-mail no piloto.");
+}
+
 async function run() {
   if (process.argv.includes("--pilot") || isPilotEnvironment(process.env)) {
     const failures = checkPilotEnvironment(process.env);
@@ -103,8 +168,12 @@ async function run() {
     if (failures.length) process.exit(1);
     if (process.argv.includes("--pilot")) {
       console.log("Configuração de homologação aprovada. Valide os provedores e os fluxos no ambiente publicado.");
-      return;
+      if (!process.argv.includes("--dns")) return;
     }
+  }
+  if (process.argv.includes("--dns")) {
+    await checkReleaseDns();
+    return;
   }
   console.log("Prontidao SaaS (valores secretos nao sao exibidos)\n");
   const requiredEnvOk = requiredGroups.map((group) => printGroup(group, true)).every(Boolean);

@@ -102,6 +102,41 @@ test("pilot readiness rejects live payment and WhatsApp configuration without pr
   assert.match(valid.stdout, /Configuração de homologação aprovada/);
 });
 
+test("DNS readiness identifies unavailable callback, Evolution and mail domains without echoing configuration", () => {
+  const override = `globalThis.fetch = async input => {
+      const url = new URL(input);
+      if (url.origin !== "https://dns.google") throw new Error("Unexpected host");
+      const host = url.searchParams.get("name");
+      const type = Number(url.searchParams.get("type"));
+      if (host.endsWith(".legacy.invalid")) return Response.json({ Status: 3 });
+      const hasRecord = type === 28 || (type === 1 && host !== "gateway.v6.invalid");
+      return Response.json({ Status: 0, Answer: hasRecord ? [{ type }] : [] });
+    };`;
+  const run = (env: NodeJS.ProcessEnv) => spawnSync(process.execPath, [
+    "--import", `data:text/javascript,${encodeURIComponent(override)}`, "scripts/check-saas-readiness.mjs", "--dns",
+  ], { env: { VERCEL_ENV: "production", ...env }, encoding: "utf8" });
+
+  const missing = run({
+    NEXT_PUBLIC_SITE_URL: "https://site.current.invalid",
+    APP_URL: "https://callback.legacy.invalid",
+    NEXT_PUBLIC_APP_URL: `https://user:${fixtureSecret}@not-a-public-callback.invalid`,
+    EVOLUTION_API_URL: `https://gateway.legacy.invalid/${fixtureSecret}`,
+    AUTH_EMAIL_FROM: `${fixtureSecret} <sender@conta.legacy.invalid>`,
+  });
+  assert.equal(missing.status, 1, missing.stderr);
+  for (const key of ["APP_URL", "NEXT_PUBLIC_APP_URL", "EVOLUTION_API_URL", "AUTH_EMAIL_FROM"]) {
+    assert.match(missing.stdout, new RegExp(`FALTA - ${key}:`));
+  }
+  assert.doesNotMatch(missing.stdout + missing.stderr, new RegExp(fixtureSecret));
+
+  const healthy = run({ NEXT_PUBLIC_SITE_URL: "https://site.current.invalid", APP_URL: "https://site.current.invalid",
+    EVOLUTION_API_URL: "https://gateway.v6.invalid", AUTH_EMAIL_FROM: "Cyprian <sender@conta.current.invalid>" });
+  assert.equal(healthy.status, 0, healthy.stderr);
+  assert.match(healthy.stdout, /OK - EVOLUTION_API_URL: DNS conferido/);
+  assert.match(healthy.stdout, /OK - AUTH_EMAIL_FROM: DNS conferido/);
+  assert.match(healthy.stdout, /entrega do e-mail no piloto/);
+});
+
 test("Next applies noindex across a pilot and refuses misconfigured pilot builds", () => {
   const program = `const { default: config } = require("./next.config.ts");
     config.headers().then(headers => console.log(JSON.stringify(headers)));`;

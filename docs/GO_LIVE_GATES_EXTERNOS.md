@@ -195,6 +195,7 @@ Cada artigo deve responder uma intencao concreta, demonstrar experiencia da Altu
 
 ```bash
 npm run check:saas-readiness
+npm run check:saas-readiness -- --dns
 npm run test:firebase-rules
 npm audit --audit-level=high
 npm run typecheck
@@ -204,7 +205,7 @@ npm run build
 POST_DEPLOY_BASE_URL=https://seu-dominio.com npm run verify:postdeploy
 ```
 
-O primeiro comando informa apenas se configuracoes existem; ele nunca imprime valores secretos. Execute os demais em CI e guarde o log como evidencia.
+O primeiro comando confere se os valores obrigatórios estão configurados. Com `--dns`, a checagem consulta os endereços públicos, o endereço da Evolution quando configurado e o domínio do remetente. A saída mostra os nomes das configurações e o resultado. Antes da publicação, confira também as sessões da Evolution de cada empresa e confirme a entrega e o link de recuperação de um e-mail de teste. Execute as verificações de código no CI e guarde os resultados.
 
 ## Criterio final de liberacao
 
