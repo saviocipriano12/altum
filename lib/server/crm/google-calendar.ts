@@ -8,8 +8,9 @@ import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-
 
 const collection = "tenant_google_calendar_connections";
 const tokenUrl = "https://oauth2.googleapis.com/token";
-const calendarApi = "https://www.googleapis.com/calendar/v3";
+export const calendarApi = "https://www.googleapis.com/calendar/v3";
 const scopes = ["calendar.calendarlist.readonly", "calendar.events.freebusy"].map(scope => "https://www.googleapis.com/auth/" + scope);
+const eventScope = "https://www.googleapis.com/auth/calendar.events";
 export const calendarSettingsPath = "/cliente/painel/configuracoes/integracoes/agenda";
 export const calendarCallbackPath = "/api/integrations/google-calendar/callback";
 export const calendarOAuthCookie = "cyprian_calendar_oauth";
@@ -17,12 +18,13 @@ export const calendarOAuthLifetime = 600;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
 
-type CalendarChoice = {id: string; name: string};
+type CalendarChoice = {id: string; name: string; writable?: true};
 type Connection = {
   revision?: string;
   refreshToken?: string;
   calendar?: CalendarChoice;
-  pending?: {userId: string; challenge: string; expiresAt: number};
+  eventWriteAuthorized?: true;
+  pending?: {userId: string; challenge: string; expiresAt: number; publishEvents?: boolean};
 };
 type OAuthBrowser = {tenantId: string; state: string; verifier: string};
 
@@ -44,41 +46,42 @@ function config(req: Request) {
   return value;
 }
 
-function providerUnavailable() {
-  return new GoogleCalendarError("provider_unavailable", 502, "Não deu para consultar o Google Calendar agora. Tente novamente.");
+export function providerUnavailable() {
+  return new GoogleCalendarError("provider_unavailable", 502, "Não deu para acessar o Google Calendar agora. Tente novamente.");
 }
 
-function reconnectRequired() {
+export function reconnectRequired() {
   return new GoogleCalendarError("reconnect_required", 409, "O acesso ao Google Calendar expirou. Peça a um administrador para reconectar.");
 }
 
-function connectionChanged() {
+export function connectionChanged() {
   return new GoogleCalendarError("connection_changed", 409, "A conexão mudou. Atualize a página e tente novamente.");
 }
 
 const manage = (tx: FirebaseFirestore.Transaction, tenantId: string, userId: string) =>
   assertTransactionalTenantAuthority(tx, {tenantId, userId, capability: "manage_channels", module: "crm"});
 
-const refFor = (tenantId: string) => adminDb.collection(collection).doc(tenantId);
+export const googleCalendarConnectionRef = (tenantId: string) => adminDb.collection(collection).doc(tenantId);
 
 export async function readGoogleCalendarConnection(req: Request, tenantId: string) {
-  const snap = await refFor(tenantId).get();
+  const snap = await googleCalendarConnectionRef(tenantId).get();
   const data = snap.data() as Connection | undefined;
-  return {configured: Boolean(env(req)), authorized: Boolean(data?.refreshToken), calendar: data?.calendar?.name || null};
+  return {configured: Boolean(env(req)), authorized: Boolean(data?.refreshToken), calendar: data?.calendar?.name || null,
+    ...(data?.eventWriteAuthorized ? {eventWriteAuthorized: true, calendarWritable: data.calendar?.writable === true} : {})};
 }
 
-export async function startGoogleCalendar(req: Request, tenantId: string, userId: string) {
+export async function startGoogleCalendar(req: Request, tenantId: string, userId: string, publishEvents = false) {
   const {clientId, redirectUri} = config(req);
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(32).toString("base64url");
   const challenge = hash(verifier);
   await adminDb.runTransaction(async tx => {
     await manage(tx, tenantId, userId);
-    tx.set(refFor(tenantId), {pending: {userId, challenge: hash(state + challenge), expiresAt: Date.now() + calendarOAuthLifetime * 1000}}, {merge: true});
+    tx.set(googleCalendarConnectionRef(tenantId), {pending: {userId, challenge: hash(state + challenge), expiresAt: Date.now() + calendarOAuthLifetime * 1000, publishEvents}}, {merge: true});
   });
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.search = new URLSearchParams({client_id: clientId, redirect_uri: redirectUri,
-    response_type: "code", access_type: "offline", prompt: "consent select_account", scope: scopes.join(" "),
+    response_type: "code", access_type: "offline", prompt: "consent select_account", scope: (publishEvents ? [...scopes, eventScope] : scopes).join(" "),
     state, code_challenge: challenge, code_challenge_method: "S256"}).toString();
   const browser: OAuthBrowser = {tenantId, state, verifier};
   return {url: url.toString(), cookie: JSON.stringify(browser)};
@@ -110,7 +113,7 @@ async function googleToken(input: URLSearchParams) {
 
 export async function finishGoogleCalendar(req: Request, browser: OAuthBrowser, code: string) {
   const {clientId, clientSecret, redirectUri} = config(req);
-  const ref = refFor(browser.tenantId);
+  const ref = googleCalendarConnectionRef(browser.tenantId);
   const challenge = hash(browser.state + hash(browser.verifier));
   const snap = await ref.get();
   const pending = (snap.data() as Connection | undefined)?.pending;
@@ -128,15 +131,15 @@ export async function finishGoogleCalendar(req: Request, browser: OAuthBrowser, 
   try {
     const data = await googleToken(new URLSearchParams({client_id: clientId, client_secret: clientSecret,
       redirect_uri: redirectUri, code, code_verifier: browser.verifier, grant_type: "authorization_code"}));
-    if (!data.refresh_token || !scopes.every(scope => data.scope?.split(/\s+/).includes(scope))) {
-      throw new GoogleCalendarError("permissions_required", 409, "Autorize a consulta de horários no Google Calendar para continuar.");
+    if (!data.refresh_token || !(pending.publishEvents ? [...scopes, eventScope] : scopes).every(scope => data.scope?.split(/\s+/).includes(scope))) {
+      throw new GoogleCalendarError("permissions_required", 409, "Confira as permissões de agenda solicitadas pelo Google para continuar.");
     }
     const encrypted = encryptSecret(data.refresh_token);
     await adminDb.runTransaction(async tx => {
       await manage(tx, browser.tenantId, pending.userId);
       const current = await tx.get(ref);
       if (current.get("completing") !== revision || current.get("pending")) throw connectionChanged();
-      tx.set(ref, {revision, refreshToken: encrypted, updatedAt: FieldValue.serverTimestamp()});
+      tx.set(ref, {revision, refreshToken: encrypted, ...(pending.publishEvents ? {eventWriteAuthorized: true} : {}), updatedAt: FieldValue.serverTimestamp()});
     });
   } finally {
     await adminDb.runTransaction(async tx => {
@@ -158,39 +161,44 @@ async function googleRequest<T>(path: string, token: string, body?: object): Pro
   throw providerUnavailable();
 }
 
-async function withAccess(req: Request, tenantId: string) {
+export async function withGoogleCalendarAccess(req: Request, tenantId: string) {
   const {clientId, clientSecret} = config(req);
-  const current = (await refFor(tenantId).get()).data() as Connection | undefined;
+  const current = (await googleCalendarConnectionRef(tenantId).get()).data() as Connection | undefined;
   if (!current?.refreshToken || !current.revision) throw reconnectRequired();
   const data = await googleToken(new URLSearchParams({client_id: clientId, client_secret: clientSecret,
     refresh_token: decryptSecret(current.refreshToken), grant_type: "refresh_token"}));
   return {current, accessToken: data.access_token!};
 }
 
-type ProviderCalendar = {id?: string; summary?: string; summaryOverride?: string; accessRole?: string; deleted?: boolean};
-function toChoice(value: ProviderCalendar): CalendarChoice | null {
+export type ProviderCalendar = {id?: string; summary?: string; summaryOverride?: string; accessRole?: string; deleted?: boolean};
+function toChoice(value: ProviderCalendar, showWritable = false): CalendarChoice | null {
   if (!value.id || value.deleted || !["freeBusyReader", "reader", "writerWithoutPrivateAccess", "writer", "owner"].includes(value.accessRole || "")) return null;
-  return {id: value.id, name: (value.summaryOverride || value.summary || value.id).slice(0, 180)};
+  return {id: value.id, name: (value.summaryOverride || value.summary || value.id).slice(0, 180),
+    ...(showWritable && canWriteGoogleCalendar(value) ? {writable: true} : {})};
+}
+
+export function canWriteGoogleCalendar(value: ProviderCalendar) {
+  return ["writer", "writerWithoutPrivateAccess", "owner"].includes(value.accessRole || "") && !value.deleted;
 }
 
 export async function listGoogleCalendars(req: Request, tenantId: string, page?: string) {
-  const {current, accessToken} = await withAccess(req, tenantId);
+  const {current, accessToken} = await withGoogleCalendarAccess(req, tenantId);
   const query = new URLSearchParams({maxResults: "100", ...(page ? {pageToken: page} : {})});
   const data = await googleRequest<{items?: ProviderCalendar[]; nextPageToken?: string}>("/users/me/calendarList?" + query, accessToken);
-  if ((await refFor(tenantId).get()).get("revision") !== current.revision) throw connectionChanged();
-  return {calendars: (data.items || []).flatMap(item => { const choice = toChoice(item); return choice ? [choice] : []; }),
+  if ((await googleCalendarConnectionRef(tenantId).get()).get("revision") !== current.revision) throw connectionChanged();
+  return {calendars: (data.items || []).flatMap(item => { const choice = toChoice(item, current.eventWriteAuthorized); return choice ? [choice] : []; }),
     nextPage: data.nextPageToken || null};
 }
 
 export async function selectGoogleCalendar(req: Request, tenantId: string, userId: string, id: string) {
-  const {current, accessToken} = await withAccess(req, tenantId);
-  const choice = toChoice(await googleRequest<ProviderCalendar>("/users/me/calendarList/" + encodeURIComponent(id), accessToken));
+  const {current, accessToken} = await withGoogleCalendarAccess(req, tenantId);
+  const choice = toChoice(await googleRequest<ProviderCalendar>("/users/me/calendarList/" + encodeURIComponent(id), accessToken), current.eventWriteAuthorized);
   if (!choice || choice.id !== id) throw new GoogleCalendarError("calendar_unavailable", 409, "Escolha um calendário com acesso a horários livres e ocupados.");
   const now = Date.now();
   await freeBusy(accessToken, choice.id, new Date(now).toISOString(), new Date(now + 60_000).toISOString());
   await adminDb.runTransaction(async tx => {
     await manage(tx, tenantId, userId);
-    const ref = refFor(tenantId);
+    const ref = googleCalendarConnectionRef(tenantId);
     if ((await tx.get(ref)).get("revision") !== current.revision) throw connectionChanged();
     tx.update(ref, {calendar: choice, revision: randomBytes(24).toString("base64url"), updatedAt: FieldValue.serverTimestamp()});
   });
@@ -215,16 +223,16 @@ async function freeBusy(accessToken: string, id: string, startAt: string, endAt:
 }
 
 export async function checkGoogleCalendar(req: Request, tenantId: string, startAt: string, endAt: string) {
-  const {current, accessToken} = await withAccess(req, tenantId);
+  const {current, accessToken} = await withGoogleCalendarAccess(req, tenantId);
   if (!current.calendar) throw new GoogleCalendarError("choose_calendar", 409, "Escolha um calendário da empresa antes de consultar horários.");
   const availability = await freeBusy(accessToken, current.calendar.id, startAt, endAt);
-  if ((await refFor(tenantId).get()).get("revision") !== current.revision) throw connectionChanged();
+  if ((await googleCalendarConnectionRef(tenantId).get()).get("revision") !== current.revision) throw connectionChanged();
   return {availability, calendar: current.calendar.name};
 }
 
 export async function disconnectGoogleCalendar(tenantId: string, userId: string) {
   await adminDb.runTransaction(async tx => {
     await manage(tx, tenantId, userId);
-    tx.delete(refFor(tenantId));
+    tx.delete(googleCalendarConnectionRef(tenantId));
   });
 }

@@ -8,13 +8,13 @@ import {useClienteTenant} from "@/app/cliente/ClientePanelGuard";
 import {authedFetch} from "@/app/lib/authed-fetch";
 import {CrmButton} from "@/app/cliente/painel/components/crm-workspace";
 
-type Connection = {configured: boolean; authorized: boolean; calendar: string | null};
-type Choice = {id: string; name: string};
+type Connection = {configured: boolean; authorized: boolean; calendar: string | null; eventWriteAuthorized?: boolean; calendarWritable?: boolean};
+type Choice = {id: string; name: string; writable?: boolean};
 const resultMessages: Record<string, string> = {
   authorized: "Conta autorizada. Escolha o calendário que a equipe vai consultar.",
   canceled: "A autorização foi cancelada. Você pode tentar de novo quando quiser.",
   expired: "A autorização expirou. Use Conectar Google Calendar para começar de novo.",
-  permissions: "Para continuar, autorize a lista de calendários e a consulta de horários no Google.",
+  permissions: "Para continuar, confira as permissões de agenda solicitadas pelo Google.",
   failed: "Não foi possível concluir a autorização. Tente conectar o Google Calendar novamente.",
 };
 
@@ -86,6 +86,13 @@ function ConnectionPanel({tenantId, initialMessage}: {tenantId: string; initialM
     setNextPage(result.nextPage);
   }
 
+  function authorize(publishEvents: boolean, upgrade = false) {
+    void run(upgrade ? "publish" : "connect", async () => {
+      const {url} = await readConnection<{url: string}>(endpoint, post({action: "connect", publishEvents}, 8000));
+      window.location.assign(url);
+    });
+  }
+
   function resetChoices() {
     setChoices(null);
     setChoice("");
@@ -103,22 +110,28 @@ function ConnectionPanel({tenantId, initialMessage}: {tenantId: string; initialM
       {connection && <div className="space-y-4">
         <p className="text-sm font-medium break-words">{!connection.configured ? "Conexão indisponível neste ambiente"
           : connection.calendar ? "Calendário da equipe · " + connection.calendar : connection.authorized ? "Conta autorizada · escolha um calendário" : "Google Calendar desconectado"}</p>
+        {connection.calendar && connection.configured && <p className="text-sm text-[var(--cliente-card-text-muted)]">
+          {connection.calendarWritable ? "Consulta e publicação de reuniões" : "Consulta de disponibilidade"}
+        </p>}
         {connection.configured && !choices && <div className="flex flex-wrap gap-2">
           {connection.authorized && <CrmButton tone="primary" disabled={!!busy || disconnect} onClick={() => void run("list", () => list())}>
             {busy === "list" ? "Carregando calendários…" : connection.calendar ? "Trocar calendário" : "Escolher calendário"}
           </CrmButton>}
-          <CrmButton tone={connection.authorized ? "secondary" : "primary"} disabled={!!busy || disconnect} onClick={() => void run("connect", async () => {
-            const {url} = await readConnection<{url: string}>(endpoint, post({action: "connect"}, 8000));
-            window.location.assign(url);
-          })}>{busy === "connect" ? "Abrindo Google…" : connection.authorized ? "Reconectar conta" : "Conectar Google Calendar"}</CrmButton>
+          <CrmButton tone={connection.authorized ? "secondary" : "primary"} disabled={!!busy || disconnect} onClick={() => authorize(connection.eventWriteAuthorized === true)}>{busy === "connect" ? "Abrindo Google…" : connection.authorized ? "Reconectar conta" : "Conectar Google Calendar"}</CrmButton>
         </div>}
+        {connection.configured && connection.authorized && !connection.eventWriteAuthorized && !choices && !disconnect && (
+          <div className="space-y-2 text-sm">
+            <p>Autorize a publicação para enviar título e horário das reuniões escolhidas ao Google Calendar.</p>
+            <CrmButton disabled={!!busy} onClick={() => authorize(true, true)}>{busy === "publish" ? "Abrindo Google…" : "Permitir publicação de reuniões"}</CrmButton>
+          </div>
+        )}
         {choices && !disconnect && <div className="space-y-3">
           {choices.length > 0 ? <div className="grid gap-1 text-sm">
             <label className="font-medium" htmlFor="google-calendar-choice">Calendário da equipe</label>
             <select id="google-calendar-choice" className="min-h-11 w-full rounded-xl border border-[var(--cliente-border)] bg-transparent px-2" value={choice}
               onChange={event => setChoice(event.target.value)} disabled={!!busy}>
               <option value="">Selecione um calendário</option>
-              {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              {choices.map(item => <option key={item.id} value={item.id}>{item.name}{connection.eventWriteAuthorized && !item.writable ? " (somente consulta)" : ""}</option>)}
             </select>
           </div> : <p className="text-sm">Nenhum calendário disponível nesta página.</p>}
           <div className="flex flex-wrap gap-2">
@@ -132,7 +145,7 @@ function ConnectionPanel({tenantId, initialMessage}: {tenantId: string; initialM
           </div>
         </div>}
         {connection.authorized && !choices && (disconnect ? <div className="space-y-2" role="group" aria-label="Confirmar desconexão">
-          <p className="text-sm">A equipe perderá a consulta ao Google Calendar. Os compromissos salvos na Cyprian continuam na Agenda.</p>
+          <p className="text-sm">A equipe perderá o acesso ao Google Calendar pela Cyprian. Os compromissos e eventos já salvos permanecem nos calendários em que foram criados.</p>
           <div className="flex flex-wrap gap-2">
             <CrmButton tone="danger" disabled={!!busy} onClick={() => void run("disconnect", async () => {
               setConnection(await readConnection(endpoint, {method: "DELETE", signal: AbortSignal.timeout(8000)}));

@@ -51,7 +51,7 @@ export async function POST(req: Request, context: Context) {
     const action = body?.action;
     const {tenantId, userId} = await authorize(req, context, action === "check" ? "check" : "manage");
     if (action === "connect") {
-      const {url, cookie} = await startGoogleCalendar(req, tenantId, userId);
+      const {url, cookie} = await startGoogleCalendar(req, tenantId, userId, body.publishEvents === true);
       const response = json({url});
       const callback = new URL(new URL(url).searchParams.get("redirect_uri")!);
       response.cookies.set(calendarOAuthCookie, cookie, {httpOnly: true, sameSite: "lax",

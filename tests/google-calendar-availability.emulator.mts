@@ -13,6 +13,7 @@ Object.assign(process.env, {
 });
 const {adminAuth, adminDb} = await import("../app/lib/server/firebase-admin.ts");
 const {GET, POST, DELETE} = await import("../app/api/tenant/[tenantId]/google-calendar/route.ts");
+const {GET: readMeeting, POST: publishMeeting} = await import("../app/api/tenant/[tenantId]/appointments/[appointmentId]/google-calendar/route.ts");
 const {GET: callback} = await import("../app/api/integrations/google-calendar/callback/route.ts");
 const {buildLeadSchedulingAdapter} = await import("../lib/server/crm/scheduling.ts");
 
@@ -29,7 +30,11 @@ const grantedScopes = "https://www.googleapis.com/auth/calendar.calendarlist.rea
 const tokens: Record<string, string> = {};
 let providerCalls = 0, codeExchanges = 0;
 let slowAvailability: {entered: () => void; release: Promise<void>} | null = null;
-let calendarError = false;
+let calendarError = false, writeGrant = false, dropInsertResponse = false;
+let remoteEvent: {id: string; etag: string; start: {dateTime: string}; attendees?: unknown[]} | null = null;
+let slowEventRead: {entered: () => void; release: Promise<void>} | null = null;
+const remoteWrites: string[] = [];
+const scopesFor = (publish: boolean) => publish ? grantedScopes + " https://www.googleapis.com/auth/calendar.events" : grantedScopes;
 
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
@@ -42,7 +47,7 @@ globalThis.fetch = async (input, init) => {
       assert.equal(body.get("redirect_uri"), app + "/api/integrations/google-calendar/callback");
       const challenge = createHash("sha256").update(body.get("code_verifier")!).digest("base64url");
       assert.equal(body.get("code"), challenge);
-      return Response.json({access_token: "calendar-access-test-only", refresh_token: "calendar-refresh-test-only", scope: grantedScopes});
+      return Response.json({access_token: "calendar-access-test-only", refresh_token: "calendar-refresh-test-only", scope: scopesFor(writeGrant)});
     }
     assert.equal(body.get("refresh_token"), "calendar-refresh-test-only");
     return Response.json({access_token: "calendar-access-test-only"});
@@ -53,10 +58,41 @@ globalThis.fetch = async (input, init) => {
     if (url.pathname.endsWith("/calendarList")) {
       return url.searchParams.get("pageToken") === "p2"
         ? Response.json({items: [{id: personal, summary: "Pessoal", accessRole: "owner"}]})
-        : Response.json({items: [{id: shared, summary: "Comercial", accessRole: "freeBusyReader"}], nextPageToken: "p2"});
+        : Response.json({items: [{id: shared, summary: "Comercial", accessRole: writeGrant ? "writer" : "freeBusyReader"}], nextPageToken: "p2"});
     }
     if (url.pathname.endsWith("/calendarList/" + encodeURIComponent(shared))) {
-      return Response.json({id: shared, summary: "Comercial", accessRole: "freeBusyReader"});
+      return Response.json({id: shared, summary: "Comercial", accessRole: writeGrant ? "writer" : "freeBusyReader"});
+    }
+    if (url.pathname.startsWith("/calendar/v3/calendars/")) {
+      assert.match(url.pathname, new RegExp("^/calendar/v3/calendars/" + encodeURIComponent(shared) + "/events"));
+      const method = init?.method || "GET";
+      const id = url.pathname.split("/")[6];
+      if (method === "GET") {
+        if (slowEventRead) {
+          slowEventRead.entered();
+          await slowEventRead.release;
+        }
+        return remoteEvent?.id === id ? Response.json(remoteEvent) : new Response(null, {status: 404});
+      }
+      assert.equal(url.searchParams.get("sendUpdates"), "none");
+      remoteWrites.push(method);
+      if (method === "POST") {
+        const payload = JSON.parse(String(init?.body));
+        assert.deepEqual(Object.keys(payload).sort(), ["end", "extendedProperties", "id", "start", "summary"]);
+        assert.match(payload.id, /^[a-f0-9]{64}$/);
+        remoteEvent = {...payload, etag: '"v1"'};
+        if (dropInsertResponse) { dropInsertResponse = false; throw new Error("Simulated network loss after Google saved the event"); }
+        return Response.json(remoteEvent);
+      }
+      assert.equal(remoteEvent?.id, id);
+      assert.equal(new Headers(init?.headers).get("if-match"), remoteEvent?.etag);
+      if (method === "PATCH") {
+        remoteEvent = {...remoteEvent!, ...JSON.parse(String(init?.body)), etag: '"v2"'};
+        return Response.json(remoteEvent);
+      }
+      assert.equal(method, "DELETE");
+      remoteEvent = null;
+      return new Response(null, {status: 204});
     }
     if (url.pathname.endsWith("/freeBusy")) {
       const body = JSON.parse(String(init?.body));
@@ -114,8 +150,8 @@ function request(uid: string, method: string, body?: object) {
 
 const post = (uid: string, body: object) => POST(request(uid, "POST", body), context);
 
-async function startConnection() {
-  const res = await post(owner, {action: "connect"});
+async function startConnection(publishEvents = false) {
+  const res = await post(owner, {action: "connect", publishEvents});
   assert.equal(res.status, 200);
   const cookie = res.headers.get("set-cookie");
   assert.match(cookie || "", /HttpOnly/i);
@@ -123,7 +159,7 @@ async function startConnection() {
   const url = new URL((await res.json()).url);
   assert.equal(url.origin, "https://accounts.google.com");
   assert.equal(url.searchParams.get("code_challenge_method"), "S256");
-  assert.equal(url.searchParams.get("scope"), grantedScopes);
+  assert.equal(url.searchParams.get("scope"), scopesFor(publishEvents));
   const cb = new URL("/api/integrations/google-calendar/callback", app);
   cb.searchParams.set("state", url.searchParams.get("state")!);
   cb.searchParams.set("code", url.searchParams.get("code_challenge")!);
@@ -190,4 +226,77 @@ test("disconnect invalidates a pending availability response before it reaches t
   const before = providerCalls;
   await post(agent, {action: "check", startAt: start, endAt: end});
   assert.equal(providerCalls, before);
+});
+
+test("publishing, retrying, moving and removing a Cyprian meeting use one event on its original calendar", async () => {
+  writeGrant = true;
+  const connect = await startConnection(true);
+  const success = await callback(new NextRequest(connect.cb, {headers: {cookie: connect.cookie}}));
+  assert.match(success.headers.get("location") || "", /calendarResult=authorized/);
+  assert.equal((await post(owner, {action: "select", calendarId: shared})).status, 200);
+  assert.equal((await (await GET(request(owner, "GET"), context)).json()).calendarWritable, true);
+
+  const record = adminDb.collection("appointments").doc(tenantId + "_meeting");
+  await record.set({tenantId, ownerUserId: owner, status: "scheduled", startAt: start, endAt: end,
+    title: "Demonstração de teste", notes: "Private CRM notes", leadEmail: "buyer@qa.invalid"});
+  const appt = {params: Promise.resolve({tenantId, appointmentId: record.id})};
+  const read = async () => {
+    const response = await readMeeting(request(owner, "GET"), appt);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const sync = (proof: string) => publishMeeting(request(owner, "POST", {proof}), appt);
+  try {
+    assert.equal((await readMeeting(request(outsider, "GET"), appt)).status, 403);
+    assert.equal((await readMeeting(request(agent, "GET"), appt)).status, 403);
+    const earlier = await read();
+    let enter!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => {enter = resolve;});
+    slowEventRead = {entered: enter, release: new Promise<void>(resolve => {release = resolve;})};
+    const pending = sync(earlier.proof);
+    try {
+      await Promise.race([waiting, pending.then(response => {throw new Error("Unexpected early synchronization: " + response.status);})]);
+      await record.update({title: "Demonstração atualizada"});
+      assert.equal((await read()).status, "working");
+    } finally { release(); slowEventRead = null; }
+    assert.equal((await pending).status, 409);
+    assert.deepEqual(remoteWrites, []);
+    const initial = await read();
+    assert.equal(initial.status, "publish");
+
+    // A calendar write can succeed even when its response is lost.
+    dropInsertResponse = true;
+    const unclear = await sync(initial.proof);
+    assert.equal(unclear.status, 502);
+    assert.equal(remoteWrites.filter(write => write === "POST").length, 1);
+    assert.equal((await read()).status, "publish");
+    assert.equal((await (await sync(initial.proof)).json()).status, "synced");
+    assert.equal(remoteWrites.filter(write => write === "POST").length, 1);
+
+    await record.update({startAt: "2027-02-16T15:00:00.000Z", endAt: "2027-02-16T16:00:00.000Z"});
+    const moved = await read();
+    assert.equal(moved.status, "update");
+    assert.equal((await sync(initial.proof)).status, 409);
+    // The default can change without moving an existing event to another calendar.
+    await connection.update({calendar: {id: personal, name: "Pessoal", writable: true}, revision: "another-default"});
+    assert.equal((await sync(moved.proof)).status, 409);
+    const pinned = await read();
+    assert.equal(pinned.calendar, "Comercial");
+    assert.equal((await (await sync(pinned.proof)).json()).status, "synced");
+    assert.equal(remoteEvent?.start.dateTime, "2027-02-16T15:00:00.000Z");
+
+    await record.update({status: "canceled"});
+    const canceled = await read();
+    assert.equal(canceled.status, "remove");
+    remoteEvent!.attendees = [{email: "buyer@qa.invalid"}];
+    assert.equal((await (await sync(canceled.proof)).json()).code, "google_event_has_guests");
+    delete remoteEvent!.attendees;
+    assert.equal((await (await sync(canceled.proof)).json()).status, "removed");
+    assert.deepEqual(remoteWrites, ["POST", "PATCH", "DELETE"]);
+    assert.equal(remoteEvent, null);
+  } finally {
+    const snapshot = await record.get();
+    const eventId = createHash("sha256").update(JSON.stringify([tenantId, record.id, snapshot.createTime!.seconds, snapshot.createTime!.nanoseconds])).digest("hex");
+    await Promise.all([record.delete(), adminDb.collection("appointment_google_calendar_events").doc(eventId).delete()]);
+  }
 });

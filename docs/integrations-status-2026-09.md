@@ -125,7 +125,7 @@ Claim público seguro:
 
 ## Google Calendar
 
-Em dezembro de 2026, a conexão da Agenda usa um cliente OAuth web do Google Calendar, separado do Google Ads. Configure `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` e a chave da plataforma `SECRET_ENCRYPTION_KEY`. Registre `APP_URL/api/integrations/google-calendar/callback` como URI de redirecionamento. A empresa escolhe um calendário autorizado e a equipe consulta a disponibilidade no formulário de criação ou alteração de reunião. O Google recebe apenas o intervalo e o calendário escolhidos. A consulta é de leitura e a Agenda da Cyprian grava os compromissos internamente. A sincronização de eventos e a validação de uma conta Google real continuam pendentes.
+Em dezembro de 2026, a conexão da Agenda usa um cliente OAuth web do Google Calendar, separado do Google Ads. Configure `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` e a chave da plataforma `SECRET_ENCRYPTION_KEY`. Registre `APP_URL/api/integrations/google-calendar/callback` como URI de redirecionamento. A empresa escolhe um calendário autorizado e a equipe consulta a disponibilidade no formulário de criação ou alteração de reunião. O Google recebe apenas o intervalo e o calendário escolhidos. A consulta lê a disponibilidade. A publicação exige autorização adicional e um calendário editável. Na Agenda, a opção **Google Calendar** publica apenas título e horários. Depois de reagendar ou cancelar, a mesma opção atualiza ou remove o evento associado ao calendário original. A ação parte da Cyprian e é confirmada pela equipe. A operação com uma conta Google real ainda precisa ser verificada.
 
 ### Registro da auditoria de setembro de 2026
 

@@ -23,6 +23,7 @@ import { clearCommercialCreation, commercialHref, commercialRecordId, commercial
 import { type AgendaCalendarMode, agendaCalendarMode, agendaDateKey, agendaEventsByDay, agendaWeekDays, parseAgendaDate } from "@/lib/agenda-calendar";
 import { AgendaCalendar, useDefaultAgendaMode } from "./agenda-calendar";
 import { useAppointmentOwners } from "./use-appointment-owners";
+import { GoogleCalendarMeetingDialog } from "../components/google-calendar-meeting-dialog";
 import { ExternalCalendarAvailability } from '../components/external-calendar-availability';
 import { AppointmentTimeDialog, canRescheduleAppointment } from "../components/appointment-time-dialog";
 import { AppointmentCancellationDialog } from "../components/appointment-cancellation-dialog";
@@ -296,6 +297,9 @@ function UnifiedAgendaWorkspace() {
     appointment: AppointmentItem;
     confirmationReview?: AppointmentCustomerReview;
   } | null>(null);
+  const [googleCalendarTenant, setGoogleCalendarTenant] = useState<string | null>(null);
+  const googleCalendarConfigured = Boolean(tenantId && googleCalendarTenant === tenantId);
+  const [googleCalendarMeeting, setGoogleCalendarMeeting] = useState<string | null>(null);
   const [cancelingAppointment, setCancelingAppointment] = useState<AppointmentItem | null>(null);
   const [canceledAppointment, setCanceledAppointment] = useState<AppointmentItem | null>(null);
   const [postponingTask, setPostponingTask] = useState<FollowUpTask | null>(null);
@@ -874,6 +878,17 @@ function UnifiedAgendaWorkspace() {
     }
   }
 
+  useEffect(() => {
+    if (!tenantId || !canOperate) return;
+    const controller = new AbortController();
+    const endpoint = "/api/tenant/" + encodeURIComponent(tenantId) + "/google-calendar";
+    void authedFetch(endpoint, {cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])})
+      .then(response => response.ok ? response.json() : null)
+      .then(result => { if (!controller.signal.aborted) setGoogleCalendarTenant(result?.configured === true ? tenantId : null); })
+      .catch(() => { /* The internal schedule remains available while Google settings cannot be read. */ });
+    return () => controller.abort();
+  }, [tenantId, canOperate]);
+
   const rowActions = {
     busyId,
     now,
@@ -882,6 +897,7 @@ function UnifiedAgendaWorkspace() {
     onAppointmentAction: saveAppointmentStatus,
     onEditAppointmentTime: (appointment: AppointmentItem) => setEditingAppointmentTime({ appointment }),
     onCancelAppointment: setCancelingAppointment,
+    onGoogleCalendar: googleCalendarConfigured ? setGoogleCalendarMeeting : undefined,
     onToggleTask: toggleTaskStatus,
     onPostponeTask: setPostponingTask,
     canViewInbox: hasModule("inbox"),
@@ -900,6 +916,9 @@ function UnifiedAgendaWorkspace() {
 
   return (
     <CrmWorkspace>
+      {canOperate && tenantId && googleCalendarMeeting && <GoogleCalendarMeetingDialog
+        key={tenantId + "/" + googleCalendarMeeting} tenantId={tenantId} appointmentId={googleCalendarMeeting}
+        onDismiss={() => setGoogleCalendarMeeting(null)} />}
       {canOperate && tenant?.tenantId && editingAppointmentTime ? (
         <AppointmentTimeDialog
           key={editingAppointmentTime.appointment.id}
@@ -992,6 +1011,8 @@ function UnifiedAgendaWorkspace() {
                   returnTo: canceledAppointment.leadId === leadIdFromQuery ? backLink?.href : undefined,
                 })}
               >Ver registro</Link>}
+              {googleCalendarConfigured && canceledAppointment.startAt && <CrmButton type="button" tone="subtle"
+                onClick={() => setGoogleCalendarMeeting(canceledAppointment.id)}>Google Calendar</CrmButton>}
             </CrmNotice>
           </div>
         ) : null}
@@ -1471,6 +1492,7 @@ function AgendaBucketSection({
   onAppointmentAction,
   onEditAppointmentTime,
   onCancelAppointment,
+  onGoogleCalendar,
   onToggleTask,
   onPostponeTask,
   onOpenPostSale,
@@ -1490,6 +1512,7 @@ function AgendaBucketSection({
   onAppointmentAction: (item: AppointmentItem, nextStatus: "confirmed" | "completed") => Promise<void>;
   onEditAppointmentTime: (item: AppointmentItem) => void;
   onCancelAppointment: (item: AppointmentItem) => void;
+  onGoogleCalendar?: (appointmentId: string) => void;
   onToggleTask: (task: FollowUpTask) => Promise<void>;
   onPostponeTask: (task: FollowUpTask) => void;
   canViewInbox: boolean;
@@ -1606,6 +1629,10 @@ function AgendaBucketSection({
                       Definir horário
                     </CrmButton>
                   ) : null}
+                  {canOperate && onGoogleCalendar && apt.startAt && (canRescheduleAppointment(apt) || apt.status === "canceled") && (
+                    <CrmButton type="button" tone="subtle" className="!min-h-11 sm:!min-h-8 !px-2.5 !text-xs"
+                      onClick={() => onGoogleCalendar(apt.id)}>Google Calendar</CrmButton>
+                  )}
                   {canOperate && apt.status === "scheduled" ? (
                     <CrmButton
                       type="button"
