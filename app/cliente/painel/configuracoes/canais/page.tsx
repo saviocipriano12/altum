@@ -6,6 +6,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import {
   AlertTriangle,
   ArrowLeft,
+  CircleHelp,
   ChevronDown,
   Link2,
   Loader2,
@@ -20,6 +21,7 @@ import { whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
 import { inboxChannelReturnHref, takeInboxChannelProviderReturn } from "@/lib/inbox-channel-setup";
 import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn, restoreChannelProviderReturn, type ChannelAuthorizationProvider } from "@/lib/channel-provider-return";
 import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
+import { supportChannelHelpHref } from "@/lib/client-support";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ChannelDirectory } from "./channel-directory-view";
@@ -1585,6 +1587,12 @@ function TenantChannels() {
             </div>
             {selectedCondition ? <StateBadge {...selectedCondition} /> : null}
           </header>
+          {canManage && tenant?.tenantId && selectedChannel?.id && selectedChannel.source !== "agency_env" &&
+            ["whatsapp", "instagram", "messenger"].includes(selectedChannel.type || "") && (
+              <Link href={supportChannelHelpHref(tenant.tenantId, selectedChannel.id)} className={styles.textAction}>
+                <CircleHelp size={16} aria-hidden="true" /> Pedir ajuda com esta conexão
+              </Link>
+            )}
           {directoryError ? <p className={styles.notice}>Atualize a lista antes de alterar esta conta.</p>
             : selectedChannel?.source === "agency_env" ? (
             <p className={styles.notice}>Este número é gerenciado pela Cyprian. As alterações ficam disponíveis na conta que autorizou a conexão.</p>

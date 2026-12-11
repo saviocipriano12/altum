@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
@@ -13,7 +14,7 @@ export async function POST(request: Request) {
     const tenantId = new URL(request.url).searchParams.get("tenantId")?.trim();
     if (!tenantId) return NextResponse.json({ error: "Selecione a empresa para continuar." }, { status: 400, headers });
     const user = await requirePortalRequestUser(request, { tenantId });
-    const input = await readSupportJson(request, 2_048) as { channelId?: unknown; action?: unknown } | null;
+    const input = await readSupportJson(request, 2_048) as { channelId?: unknown; action?: unknown; scope?: unknown; repairRevision?: unknown } | null;
     const channelId = typeof input?.channelId === "string" ? input.channelId : "";
     if (!/^[A-Za-z0-9_.-]{1,180}$/.test(channelId) || channelId === "." || channelId === ".." ||
       (input?.action !== "check" && input?.action !== "repair")) {
@@ -30,12 +31,22 @@ export async function POST(request: Request) {
     const visible = personal
       ? row?.type === "whatsapp" && row.ownerUserId === user.uid && canManagePersonal
       : canManage;
-    if (!row || row.tenantId !== user.tenantId || !visible || !["whatsapp", "instagram", "messenger"].includes(row.type)) {
+    if (!row || row.tenantId !== user.tenantId || !visible || (input.scope === "company" && personal) ||
+      !["whatsapp", "instagram", "messenger"].includes(row.type)) {
       return NextResponse.json({ error: "Esta conexão não está disponível para seu perfil." }, { status: 404, headers });
     }
     const repair = input.action === "repair";
     if (repair && (personal || !canManage || (row.type !== "instagram" && row.type !== "messenger"))) {
       return NextResponse.json({ error: "Este canal precisa ser revisto na tela de conexões." }, { status: 403, headers });
+    }
+    const timestamp = snapshot.updateTime;
+    const secret = process.env.SECRET_ENCRYPTION_KEY?.trim() || process.env.PUBLIC_RATE_LIMIT_SECRET?.trim();
+    const repairRevision = timestamp && secret && createHmac("sha256", secret)
+      .update(JSON.stringify(["support-channel-repair", tenantId, user.uid, channelId, timestamp.seconds, timestamp.nanoseconds]))
+      .digest();
+    if (repair && (!repairRevision || typeof input.repairRevision !== "string" || !/^[a-f0-9]{64}$/.test(input.repairRevision) ||
+      !timingSafeEqual(repairRevision, Buffer.from(input.repairRevision, "hex")))) {
+      return NextResponse.json({ code: "channel_check_changed", error: "Teste a conexão novamente antes de confirmar o reparo." }, { status: 409, headers });
     }
     await assertPublicRateLimit(request, {
       scope: repair ? "client-support-channel-repair" : "client-support-channel-check",
@@ -43,7 +54,11 @@ export async function POST(request: Request) {
       limit: repair ? 1 : 12, windowMs: repair ? 30_000 : 60_000,
     });
     const result = await checkSupportChannelConnection(snapshot, repair);
-    return NextResponse.json({ tenantId: user.tenantId, channelId, ...result }, { headers });
+    const channelName = typeof row.displayName === "string" ? row.displayName.trim().slice(0, 120) : "";
+    const canRepair = result.canRepair && Boolean(repairRevision);
+    return NextResponse.json({ tenantId: user.tenantId, channelId, channelName, state: result.state, canRepair,
+      ...(canRepair && repairRevision ? { repairRevision: repairRevision.toString("hex") } : {}),
+    }, { headers });
   } catch (error) {
     if (error instanceof PortalAuthError) return NextResponse.json({ error: error.message }, { status: error.status, headers });
     if (error instanceof PublicRateLimitError) {

@@ -6,6 +6,7 @@ Object.assign(process.env, {
   FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", META_APP_ID: "999123",
+  PUBLIC_RATE_LIMIT_SECRET: randomUUID(),
 });
 
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin");
@@ -97,10 +98,10 @@ test("support checks and repairs only the selected messaging connection for an a
       }).map(([name, data]) => set(channel.doc(suffix + "_" + name), data)),
     ]);
     const [owner, viewer] = await Promise.all([login("client_owner", tenantId), login("client_viewer", tenantId)]);
-    const call = (name: string, token = owner, action: "check" | "repair" = "check") =>
+    const call = (name: string, token = owner, action: "check" | "repair" = "check", repairRevision?: string) =>
       POST(new Request("http://127.0.0.1/api/client-portal/support/channel?tenantId=" + tenantId, {
         method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify({ channelId: suffix + "_" + name, action }),
+        body: JSON.stringify({ channelId: suffix + "_" + name, action, repairRevision }),
       }));
     assert.equal((await call("target", viewer, "repair")).status, 403);
     assert.equal((await call("foreign")).status, 404);
@@ -113,20 +114,36 @@ test("support checks and repairs only the selected messaging connection for an a
     assert.equal((await expired.json()).state, "reconnect");
     const check = await call("target");
     assert.match(check.headers.get("Cache-Control") || "", /no-store/);
-    assert.deepEqual(await check.json(), { tenantId, channelId: suffix + "_target", state: "webhook_missing", canRepair: true });
+    const { repairRevision, ...details } = await check.json();
+    assert.match(repairRevision, /^[a-f0-9]{64}$/);
+    assert.deepEqual(details, { tenantId, channelId: suffix + "_target", channelName: "", state: "webhook_missing", canRepair: true });
     assert.equal((await channel.doc(suffix + "_target").get()).get("connectionStatus"), "webhook_pending");
     assert.deepEqual(posts, []);
 
-    assert.equal((await (await call("target", owner, "repair")).json()).state, "repaired");
+    const readsBeforeStaleRepairs = reads;
+    assert.equal((await call("target", owner, "repair")).status, 409);
+    assert.equal((await call("sibling", owner, "repair", repairRevision)).status, 409);
+    await channel.doc(suffix + "_target").update({ displayName: "Conta de teste atualizada" });
+    const changed = await call("target", owner, "repair", repairRevision);
+    assert.equal(changed.status, 409);
+    assert.equal((await changed.json()).code, "channel_check_changed");
+    assert.equal(reads, readsBeforeStaleRepairs);
+    assert.deepEqual(posts, []);
+    const refreshed = await (await call("target")).json();
+    assert.equal(refreshed.channelName, "Conta de teste atualizada");
+    assert.notEqual(refreshed.repairRevision, repairRevision);
+    assert.equal((await (await call("target", owner, "repair", refreshed.repairRevision)).json()).state, "repaired");
     assert.equal((await channel.doc(suffix + "_target").get()).get("connectionStatus"), "ready");
     assert.equal((await channel.doc(suffix + "_sibling").get()).get("connectionStatus"), "webhook_pending");
     assert.deepEqual(posts, ["101"]);
 
-    assert.equal((await (await call("stale")).json()).state, "status_outdated");
-    assert.equal((await (await call("stale", owner, "repair")).json()).state, "repaired");
+    const stale = await (await call("stale")).json();
+    assert.equal(stale.state, "status_outdated");
+    assert.equal((await (await call("stale", owner, "repair", stale.repairRevision)).json()).state, "repaired");
     assert.deepEqual(posts, ["101"]);
 
-    assert.equal((await (await call("unconfirmed", owner, "repair")).json()).state, "repair_unconfirmed");
+    const unconfirmed = await (await call("unconfirmed")).json();
+    assert.equal((await (await call("unconfirmed", owner, "repair", unconfirmed.repairRevision)).json()).state, "repair_unconfirmed");
     assert.equal((await channel.doc(suffix + "_unconfirmed").get()).get("connectionStatus"), "webhook_pending");
     assert.deepEqual(posts, ["101", "104"]);
 

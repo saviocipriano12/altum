@@ -2,6 +2,7 @@ import { normalizePersonalName } from "./client-personal-profile";
 import { commercialHref, commercialRecordId } from "./client-commercial-navigation";
 import { clientReadinessHref } from "./client-readiness-navigation";
 import { CAMPAIGN_RUNS_PATH, campaignRunFromQuery, campaignRunHref, type CampaignRunReference } from "./campaign-run-results";
+import { COMPANY_CHANNELS_PATH } from "./channel-provider-return";
 
 export const SUPPORT_MESSAGE_LIMIT = 600;
 export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
@@ -16,6 +17,12 @@ export type SupportChargeReference = { kind: "review" | "finance"; id: string };
 export type SupportConnectionState = "credential_ok" | "paused" | "reconnect" | "use_channel_settings" |
   "unavailable" | "receiving" | "webhook_missing" | "status_outdated" | "repaired" | "repair_unconfirmed" | "changed";
 export type SupportConnectionResult = { state: SupportConnectionState; canRepair: boolean };
+export type SupportChannelCheckResult = SupportConnectionResult & {
+  tenantId: string;
+  channelId: string;
+  channelName: string;
+  repairRevision?: string;
+};
 export type SupportReply = {
   text: string;
   topic: SupportTopic;
@@ -78,6 +85,23 @@ export function supportCampaignFromReturnHref(href: string | null, tenantId: str
 
 export function supportCampaignHelpHref(tenantId: string, run: CampaignRunReference) {
   return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: campaignRunHref(tenantId, run) });
+}
+
+export function supportChannelFromReturnHref(href: string | null, tenantId: string) {
+  if (!href?.startsWith(COMPANY_CHANNELS_PATH + "?") || href.length > 1800) return null;
+  const { searchParams } = new URL(href, "https://cyprian.invalid");
+  const tenants = searchParams.getAll("tenantId");
+  const channels = searchParams.getAll("channelId");
+  return tenants.length === 1 && tenants[0] === tenantId && channels.length === 1
+    ? commercialRecordId(channels[0]) : null;
+}
+
+export function supportChannelHref(tenantId: string, channelId: string) {
+  return COMPANY_CHANNELS_PATH + "?" + new URLSearchParams({ tenantId, channelId });
+}
+
+export function supportChannelHelpHref(tenantId: string, channelId: string) {
+  return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: supportChannelHref(tenantId, channelId) });
 }
 
 export function readSupportChargeReference(input: unknown): SupportChargeReference | null {

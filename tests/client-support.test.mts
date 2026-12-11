@@ -2,6 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildSupportHandoffSummary, clientSupportContactLinks, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportAppointmentFromReturnHref, supportAppointmentHelpHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref } from "../lib/client-support";
 import { requestsSupportChargeDetails, supportChargeFromReturnHref, supportChargeHelpHref } from "../lib/client-support";
+import { supportChannelFromReturnHref, supportChannelHelpHref, supportChannelHref } from "../lib/client-support";
+
+test("support opens an exact company channel and rejects ambiguous or foreign references", () => {
+  const tenantId = "empresa-a";
+  const channelId = "instagram-conta-1";
+  const help = new URL(supportChannelHelpHref(tenantId, channelId), "https://cyprian.invalid");
+  const origin = help.searchParams.get("voltar")!;
+  assert.equal(origin, supportChannelHref(tenantId, channelId));
+  assert.equal(supportChannelFromReturnHref(origin, tenantId), channelId);
+  assert.equal(supportChannelFromReturnHref(origin, "empresa-b"), null);
+  assert.equal(supportChannelFromReturnHref(origin + "&channelId=conta-2", tenantId), null);
+  assert.equal(supportChannelFromReturnHref(origin + "&tenantId=empresa-b", tenantId), null);
+  assert.equal(supportChannelFromReturnHref(origin.replace("/canais?", "/meu-whatsapp?"), tenantId), null);
+});
 
 test("support keeps one charge and one workspace and distinguishes subscription questions", () => {
   for (const kind of ["review", "finance"] as const) {

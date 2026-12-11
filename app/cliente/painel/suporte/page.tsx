@@ -19,7 +19,7 @@ import { CAMPAIGN_RUNS_PATH, campaignRunHref, readCampaignRunReference, type Cam
 import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
-import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportCampaignFromReturnHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportCampaignFromReturnHref, supportChannelFromReturnHref, supportChannelHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportChannelCheckResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import { readSupportChargeReference, supportChargeFromReturnHref, supportChargeHref, type SupportChargeReference } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
@@ -43,6 +43,7 @@ type Turn = {
   role: "user" | "assistant";
   text: string;
   destination?: SupportDestination;
+  channelId?: string;
   conversationId?: string;
   appointmentId?: string;
   campaignRun?: CampaignRunReference;
@@ -54,9 +55,9 @@ type Turn = {
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
-type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "appointmentId" | "campaignRun" | "charge" | "readinessItem">;
+type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "channelId" | "conversationId" | "appointmentId" | "campaignRun" | "charge" | "readinessItem">;
 type SupportChannelOption = { id: string; label: string };
-type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
+type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; repairRevision: string | null };
 type SupportReopenConfirmation = { turnId: string; conversationId: string; revision: string };
 
 const channelNames = { whatsapp: "WhatsApp", instagram: "Instagram", messenger: "Messenger" } as const;
@@ -159,9 +160,12 @@ function readConversation(key: string): Turn[] {
   }
 }
 
-function SupportConversation({ tenantId, userId, charge }: { tenantId: string; userId: string; charge: SupportChargeReference | null }) {
+function SupportConversation({ tenantId, userId, charge, companyChannelId }: {
+  tenantId: string; userId: string; charge: SupportChargeReference | null; companyChannelId: string | null;
+}) {
   const profile = useClientePersonalProfile();
   const { hasCapability } = useClienteTenant();
+  const canManageChannels = hasCapability("manage_channels");
   const canManageImplementation = hasCapability("manage_settings");
   const canRespond = hasCapability("respond_inbox");
   const canEditAgenda = hasCapability("edit_leads");
@@ -173,13 +177,15 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
   const campaignRun = canManageCampaigns ? supportCampaignFromReturnHref(search.get("voltar"), tenantId) : null;
   const home = workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel";
   const back = returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH) ? returnTo : home;
-  const storageKey = JSON.stringify(["cyprian-support", tenantId, userId, ...(charge ? [charge.kind, charge.id] : [])]);
+  const storageKey = JSON.stringify(["cyprian-support", tenantId, userId,
+    ...(charge ? [charge.kind, charge.id] : []), ...(companyChannelId ? ["channel", companyChannelId] : [])]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [restored, setRestored] = useState(false);
   const [question, setQuestion] = useState("");
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [channelCheck, setChannelCheck] = useState<SupportChannelCheck | null>(null);
+  const [channelRepairTurn, setChannelRepairTurn] = useState<string | null>(null);
   const [reopenConfirmation, setReopenConfirmation] = useState<SupportReopenConfirmation | null>(null);
   const [calendarReview, setCalendarReview] = useState<{turnId: string; appointmentId: string; open: boolean} | null>(null);
   const [requestsRevision, setRequestsRevision] = useState(0);
@@ -187,6 +193,8 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
   const end = useRef<HTMLDivElement>(null);
   const supportReplyResult = useRef<HTMLParagraphElement>(null);
   const focusSupportReplyResult = useRef(false);
+  const channelRepairReview = useRef<HTMLParagraphElement>(null);
+  const channelRepairButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setTurns(readConversation(storageKey));
@@ -206,10 +214,16 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
     }
   }, [restored, storageKey, turns]);
 
+  useEffect(() => {
+    if (!channelRepairTurn) return;
+    channelRepairReview.current?.focus({ preventScroll: true });
+    channelRepairReview.current?.scrollIntoView({ block: "nearest" });
+  }, [channelRepairTurn]);
+
   function append(role: Turn["role"], text: string, reply?: SupportTurnContext, browserAlertAction?: Turn["browserAlertAction"]) {
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
-      id, role, text, destination: reply?.destination, conversationId: reply?.conversationId, appointmentId: reply?.appointmentId,
+      id, role, text, destination: reply?.destination, channelId: reply?.channelId, conversationId: reply?.conversationId, appointmentId: reply?.appointmentId,
       campaignRun: reply?.campaignRun, charge: reply?.charge, readinessItem: reply?.readinessItem,
       topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
@@ -329,7 +343,8 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
     const visible = personal
       ? payload.items.filter((channel) => channel.type === "whatsapp" && channel.channelScope === "personal" && channel.ownerUserId === userId)
       : payload.items.filter((channel) => channel.channelScope !== "personal");
-    const matching = visible.filter((channel) => channel.type && Object.hasOwn(channelNames, channel.type) && (!target || channel.type === target));
+    const matching = visible.filter((channel) => channel.type && Object.hasOwn(channelNames, channel.type) &&
+      (!target || channel.type === target) && (personal || !companyChannelId || channel.id === companyChannelId));
     const options = matching.map(channel => ({
       id: channel.id,
       label: channel.displayName?.trim().slice(0, 120) || channelNames[channel.type as SupportChannel],
@@ -342,33 +357,61 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
     return { options, text: `A Cyprian registra uma conexão ativa em ${label}. Teste a conta por aqui para conferir o estado atual.` };
   }
 
-  async function checkChannelProvider(turn: Turn, action: "check" | "repair") {
-    const selection = channelCheck;
-    if (!selection || selection.turnId !== turn.id || request.current || auth.currentUser?.uid !== userId ||
-      (action === "repair" && !selection.canRepair)) return;
+  async function checkChannelProvider(turn: Turn | null, action: "check" | "repair") {
+    const direct = !turn && companyChannelId && canManageChannels && action === "check";
+    const selection = direct ? {
+      turnId: "", selectedId: companyChannelId, options: [{ id: companyChannelId, label: "Conexão selecionada" }], repairRevision: null,
+    } : channelCheck;
+    const destination = direct ? "channels" : turn?.destination;
+    const company = destination === "channels";
+    if (!selection || (!direct && selection.turnId !== turn?.id) || request.current || auth.currentUser?.uid !== userId ||
+      (company && !canManageChannels) ||
+      (action === "repair" && (!selection.repairRevision || channelRepairTurn !== selection.turnId))) return;
     const selected = selection.options.find(option => option.id === selection.selectedId);
     if (!selected) return;
-    const label = redactSupportText(selected.label);
+    const selectionLabel = redactSupportText(selected.label);
+    const context = { topic: "channels", destination } as const;
     const controller = new AbortController();
     const { signal } = controller;
     request.current = controller;
+    setChannelRepairTurn(null);
     setError("");
     setPending(action === "repair" ? "Revisando o recebimento deste canal…" : "Testando a conexão escolhida…");
+    if (direct) append("user", "Conferir esta conexão");
+    if (action === "repair") append("user", `Confirmar o reparo de ${selectionLabel}`);
+
+    const showResult = (state: SupportConnectionState, name = selectionLabel, repairRevision: string | null = null, channelId?: string) => {
+      focusSupportReplyResult.current = true;
+      const turnId = append("assistant", `${name} · ${connectionGuidance[state]}`, {
+        ...context, channelId: company ? channelId : undefined,
+      });
+      setChannelCheck({ ...selection, turnId, repairRevision,
+        options: selection.options.map(option => option.id === selected.id ? { ...option, label: name } : option),
+      });
+    };
+
     try {
-      const { response, payload } = await fetchInboxJson<SupportConnectionResult & { tenantId?: string; channelId?: string }>(deadline =>
+      const { response, payload } = await fetchInboxJson<SupportChannelCheckResult & { code?: string }>(deadline =>
         authedFetch(`/api/client-portal/support/channel?tenantId=${encodeURIComponent(tenantId)}`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ channelId: selection.selectedId, action }), signal: AbortSignal.any([signal, deadline]),
+          body: JSON.stringify({ channelId: selection.selectedId, action,
+            ...(company ? { scope: "company" } : {}), ...(action === "repair" ? { repairRevision: selection.repairRevision } : {}),
+          }), signal: AbortSignal.any([signal, deadline]),
         }), 40_000);
       if (signal.aborted || auth.currentUser?.uid !== userId) return;
       if (!response.ok) {
         if ([401, 403, 404].includes(response.status)) {
-          append("assistant", "Esta conexão deixou de estar disponível para seu perfil.", { topic: "channels", destination: turn.destination });
+          append("assistant", "Esta conexão deixou de estar disponível para seu perfil.", context);
           setChannelCheck(null);
+          return;
+        }
+        if (response.status === 409 && payload.code === "channel_check_changed") {
+          showResult("changed", selectionLabel, null, selected.id);
           return;
         }
         if (response.status === 429) {
           setError("Aguarde alguns instantes antes de testar esta conta novamente.");
+          if (action === "repair") setChannelCheck(null);
           return;
         }
         throw new Error("Falha ao consultar a conexão.");
@@ -376,14 +419,14 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
       if (payload.tenantId !== tenantId || payload.channelId !== selection.selectedId || !Object.hasOwn(connectionGuidance, payload.state)) {
         throw new Error("Resultado da verificação incompleto.");
       }
-      const text = `${label} · ${connectionGuidance[payload.state]}`;
-      const turnId = append("assistant", text, { topic: "channels", destination: turn.destination });
-      setChannelCheck({ ...selection, turnId, canRepair: payload.canRepair === true });
+      const name = typeof payload.channelName === "string" && payload.channelName.trim()
+        ? redactSupportText(payload.channelName.trim().slice(0, 120)) : selectionLabel;
+      const repairRevision = payload.canRepair && payload.repairRevision && /^[a-f0-9]{64}$/.test(payload.repairRevision)
+        ? payload.repairRevision : null;
+      showResult(payload.state, name, repairRevision, payload.channelId);
     } catch {
       if (!signal.aborted && auth.currentUser?.uid === userId) {
-        const text = `${label} · ${action === "repair" ? connectionGuidance.repair_unconfirmed : connectionGuidance.unavailable}`;
-        const turnId = append("assistant", text, { topic: "channels", destination: turn.destination });
-        setChannelCheck({ ...selection, turnId, canRepair: false });
+        showResult(action === "repair" ? "repair_unconfirmed" : "unavailable");
       }
     } finally {
       if (request.current === controller) request.current = null;
@@ -478,6 +521,7 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
         return;
       }
       setChannelCheck(null);
+      setChannelRepairTurn(null);
       setReopenConfirmation(null);
       setCalendarReview(null);
       append("user", redactSupportText(text));
@@ -515,7 +559,7 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
           if (!signal.aborted && auth.currentUser?.uid === userId) {
             const turnId = append("assistant", result.text, payload);
             if (result.options.length) setChannelCheck({
-              turnId, options: result.options, selectedId: result.options[0].id, canRepair: false,
+              turnId, options: result.options, selectedId: result.options[0].id, repairRevision: null,
             });
           }
         } catch {
@@ -555,6 +599,7 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
     turn.destination === "conversations" && turn.conversationId === conversationId)?.id;
   const currentAgendaLinkTurn = [...turns].reverse().find(turn =>
     turn.destination === "agenda" && turn.appointmentId === appointmentId)?.id;
+  const lastChannelTurn = turns.findLast(turn => turn.destination === "channels" && turn.channelId);
   const lastChargeTurn = charge ? turns.findLast(turn => turn.role === "assistant" && turn.destination === "commercial_billing") : undefined;
   const handoffCharge = readSupportChargeReference(lastChargeTurn?.charge);
   const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary} charge={handoffCharge || undefined}
@@ -575,7 +620,7 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
       )}
       <Link href={back}
         className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg text-sm font-medium text-[var(--cliente-primary)]">
-        <ArrowLeft size={16} aria-hidden="true" /> {back === home ? "Voltar ao Início" : "Voltar à tela anterior"}
+        <ArrowLeft size={16} aria-hidden="true" /> {back === home ? "Voltar ao Início" : companyChannelId ? "Voltar à conexão" : "Voltar à tela anterior"}
       </Link>
       <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com uma pessoa" subject="Assistente de suporte"
         handoff={handoff} />} />
@@ -586,7 +631,7 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]"><Sparkles size={16} aria-hidden="true" /></span>
             <p className="min-w-0 rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm">Como posso ajudar com a Cyprian?</p>
           </div>
-          {!turns.length && !pending && !conversationId && !appointmentId && !campaignRun && !charge && <div className="flex flex-wrap gap-2">
+          {!turns.length && !pending && !conversationId && !appointmentId && !campaignRun && !charge && !companyChannelId && <div className="flex flex-wrap gap-2">
             {[
               ...(canManageImplementation ? ["O que falta para começar a atender?"] : []),
               "Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações",
@@ -604,7 +649,9 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
             const supersededAgendaLink = turn.destination === "agenda" && turn.appointmentId === appointmentId &&
               turn.id !== currentAgendaLinkTurn;
             const supersededChargeLink = turn.destination === "commercial_billing" && charge && turn.id !== lastChargeTurn?.id;
-            const showDestination = !supersededConversationLink && !supersededAgendaLink && !supersededChargeLink &&
+            const supersededChannelLink = turn.destination === "channels" && Boolean(turn.channelId) && turn.id !== lastChannelTurn?.id;
+            const showDestination = !supersededConversationLink && !supersededAgendaLink && !supersededChargeLink && !supersededChannelLink &&
+              (turn.destination !== "channels" || canManageChannels) &&
               (turn.destination !== "campaigns" || canManageCampaigns) &&
               (!isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify"));
             const showImplementation = turn.destination === "implementation" && canManageImplementation;
@@ -616,6 +663,8 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
               ? resultRun
                 ? { path: campaignRunHref(tenantId, resultRun), label: "Abrir resultado do disparo" }
                 : resultCharge ? { path: supportChargeHref(tenantId, resultCharge), label: "Abrir esta cobrança" }
+                : turn.destination === "channels" && turn.channelId
+                  ? { path: supportChannelHref(tenantId, turn.channelId), label: "Abrir esta conexão" }
                 : turn.destination === "conversations" && turn.conversationId
                 ? { path: supportConversationHref(tenantId, turn.conversationId), label: "Voltar à conversa" }
                 : turn.destination === "agenda" && turn.appointmentId
@@ -624,7 +673,10 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
                   ? showImplementation ? { ...DESTINATIONS.implementation, path: supportImplementationHref(tenantId, turn.readinessItem, returnTo) } : null
                   : DESTINATIONS[turn.destination]
               : null;
-            const currentCheck = turn.id === channelCheck?.turnId && isLatest ? channelCheck : null;
+            const currentCheck = turn.id === channelCheck?.turnId && isLatest &&
+              (turn.destination !== "channels" || canManageChannels) ? channelCheck : null;
+            const confirmingChannel = currentCheck && channelRepairTurn === turn.id &&
+              currentCheck.options.find(option => option.id === currentCheck.selectedId);
             const reopen = canRespond && isLatest && reopenConfirmation?.turnId === turn.id &&
               reopenConfirmation.conversationId === conversationId ? reopenConfirmation : null;
             return <div key={turn.id} className={`w-fit max-w-[90%] break-words rounded-xl px-3 py-2.5 text-sm ${turn.role === "user"
@@ -638,7 +690,8 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
                     <label className="grid gap-1.5 text-xs font-medium">
                       Canal para testar
                       <select value={currentCheck.selectedId} disabled={Boolean(pending)} onChange={event => {
-                        setChannelCheck({ ...currentCheck, selectedId: event.target.value, canRepair: false });
+                        setChannelRepairTurn(null);
+                        setChannelCheck({ ...currentCheck, selectedId: event.target.value, repairRevision: null });
                       }} className="min-h-11 w-full rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2 text-base sm:text-sm">
                         {currentCheck.options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
                       </select>
@@ -649,11 +702,28 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
                       className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-left font-semibold disabled:opacity-60">
                       Testar conexão
                     </button>
-                    {currentCheck.canRepair ? <button type="button" disabled={Boolean(pending)} onClick={() => void checkChannelProvider(turn, "repair")}
+                    {currentCheck.repairRevision && !confirmingChannel ? <button ref={channelRepairButton} type="button" disabled={Boolean(pending)}
+                      onClick={() => setChannelRepairTurn(turn.id)}
                       className="min-h-11 rounded-lg bg-[var(--cliente-ai)] px-3 text-left font-semibold text-white disabled:opacity-60">
                       Tentar reparar recebimento
                     </button> : null}
                   </div>
+                  {confirmingChannel && <div className="space-y-2 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+                    <p ref={channelRepairReview} tabIndex={-1} className="font-semibold">Reparar o recebimento de {confirmingChannel.label}?</p>
+                    <p>A Cyprian vai renovar o vínculo desta conta com a Meta e conferir se ele ficou ativo.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={Boolean(pending)} onClick={() => void checkChannelProvider(turn, "repair")}
+                        className="min-h-11 rounded-lg bg-[var(--cliente-ai)] px-3 text-left font-semibold text-white disabled:opacity-60">
+                        Confirmar reparo
+                      </button>
+                      <button type="button" onClick={() => {
+                        setChannelRepairTurn(null);
+                        requestAnimationFrame(() => channelRepairButton.current?.focus());
+                      }} className="min-h-11 rounded-lg border border-[var(--cliente-border)] px-3 font-semibold">
+                        Voltar ao diagnóstico
+                      </button>
+                    </div>
+                  </div>}
                 </div>
               ) : null}
               {(destination || reopen || reviewCalendar || (isBrowserAlert && isLatest && turn.browserAlertAction)) &&
@@ -701,6 +771,11 @@ function SupportConversation({ tenantId, userId, charge }: { tenantId: string; u
         </div>
         <form onSubmit={submit} className="grid gap-2 border-t border-[var(--cliente-border)] p-3 sm:p-4">
           {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
+          {companyChannelId && canManageChannels && !channelCheck && <button type="button" disabled={Boolean(pending)}
+            onClick={() => void checkChannelProvider(null, "check")}
+            className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
+            {lastChannelTurn?.channelId === companyChannelId ? "Testar esta conexão novamente" : "Testar esta conexão"}
+          </button>}
           {conversationId && <button type="button" disabled={Boolean(pending)}
             onClick={() => void send("Não consigo responder nesta conversa")}
             className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
@@ -750,5 +825,7 @@ export default function ClientSupportPage() {
 function ScopedSupportConversation({ tenantId, userId }: { tenantId: string; userId: string }) {
   const search = useSearchParams();
   const charge = supportChargeFromReturnHref(search.get("voltar"), tenantId);
-  return <SupportConversation key={JSON.stringify([tenantId, userId, charge])} tenantId={tenantId} userId={userId} charge={charge} />;
+  const companyChannelId = supportChannelFromReturnHref(search.get("voltar"), tenantId);
+  return <SupportConversation key={JSON.stringify([tenantId, userId, charge, companyChannelId])}
+    tenantId={tenantId} userId={userId} charge={charge} companyChannelId={companyChannelId} />;
 }
