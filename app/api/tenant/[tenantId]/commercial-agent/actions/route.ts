@@ -14,7 +14,10 @@ import {
   canAccessAssignedCommercialRecord,
 } from "@/lib/server/commercial-access";
 import { recordCommercialAgentAction } from "@/lib/server/commercial-agent-actions";
+import { normalizeChargeAmount, normalizeChargeBillingType, resolveChargeDueDate, chargeSourceMatches } from "@/lib/server/commercial-charge";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { parseAgendaDate } from "@/lib/agenda-calendar";
+import { prepareProposalChargeReview, proposalChargeReviewQuery } from "@/lib/server/proposal-charge-review";
 import { ACTIVE_SALES_CHARGE_REVIEW_STATUSES, activeSalesChargeReview } from "@/lib/client-commercial-finance";
 import { ActivityPageError, activityPageScope, decodeActivityPageCursor, encodeActivityPageCursor } from "@/lib/server/crm/activity-page-cursor";
 import {
@@ -180,15 +183,15 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       if (!budgetId || params.getAll("budgetId").length !== 1) {
         return NextResponse.json({ error: "Informe uma proposta válida." }, { status: 400 });
       }
-      const budget = (await adminDb.collection("orcamentos").doc(budgetId).get()).data();
+      const budgetSnap = await adminDb.collection("orcamentos").doc(budgetId).get();
+      const budget = budgetSnap.data();
       const leadId = commercialRecordId(budget?.leadId);
       if (!leadId || budget?.tenantId !== tenantId) {
         return NextResponse.json({ error: "Proposta indisponível." }, { status: 404 });
       }
       await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
-      const snap = await actions.where("type", "==", "review_charge")
-        .where("leadId", "==", leadId).where("payload.budgetId", "==", budgetId).get();
-      accessibleItems = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+      const snap = await proposalChargeReviewQuery(tenantId, leadId, budgetId).get();
+      accessibleItems = await accessibleActions(snap.docs.filter(doc => chargeSourceMatches(budgetSnap, doc.get("sourceBudgetGeneration"))), membership, user.uid, tenantId);
     } else {
       const snap = await actions.limit(200).get();
       accessibleItems = await accessibleActions(snap.docs, membership, user.uid, tenantId);
@@ -222,22 +225,17 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     const body = await req.json() as Record<string, unknown>;
     const leadId = commercialRecordId(body.leadId);
     const budgetId = commercialRecordId(body.budgetId);
-    const amount = Number(body.amount);
-    if (!leadId || !Number.isFinite(amount) || amount <= 0 || (body.budgetId != null && body.budgetId !== "" && !budgetId)) {
+    const amount = normalizeChargeAmount(body.amount);
+    if (!leadId || amount == null || amount <= 0 || (body.budgetId != null && body.budgetId !== "" && !budgetId)) {
       return NextResponse.json({ error: "Informe cliente e valor validos." }, { status: 400 });
     }
+    const dueDate = resolveChargeDueDate(body.dueDate);
+    if (!parseAgendaDate(dueDate)) return NextResponse.json({ error: "Informe um vencimento válido." }, { status: 400 });
     await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
-    if (budgetId) {
-      const budgetSnap = await adminDb.collection("orcamentos").doc(budgetId).get();
-      const budget = budgetSnap.data();
-      if (budget?.tenantId !== tenantId || budget.leadId !== leadId) {
-        return NextResponse.json({ error: "Proposta indisponível para este cliente." }, { status: 404 });
-      }
-    }
-    const action = await recordCommercialAgentAction({
+    const input = {
       tenantId,
       leadId,
-      type: "review_charge",
+      type: "review_charge" as const,
       title: clean(body.title, 180) || "Revisar cobranca antes de emitir",
       detail: clean(body.detail, 1000) || "A cobranca so podera ser emitida apos aprovacao humana e confirmacao no financeiro.",
       referenceCollection: budgetId ? "orcamentos" : "leads",
@@ -247,13 +245,18 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       amount,
       currency: clean(body.currency, 12) || "BRL",
       payload: {
-        billingType: clean(body.billingType, 40) || null,
-        dueDate: clean(body.dueDate, 40) || null,
+        billingType: normalizeChargeBillingType(body.billingType),
+        dueDate,
         description: clean(body.description, 180) || null,
         budgetId: budgetId || null,
         requestedBy: user.uid,
       },
-    });
+    };
+    if (budgetId) {
+      const result = await prepareProposalChargeReview({ ...input, budgetId, userId: user.uid });
+      return NextResponse.json({ ok: true, tenantId, ...result }, { status: result.reused ? 200 : 201 });
+    }
+    const action = await recordCommercialAgentAction(input);
     return NextResponse.json({ ok: true, tenantId, action }, { status: 201 });
   } catch (error) {
     if (error instanceof RouteAuthError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

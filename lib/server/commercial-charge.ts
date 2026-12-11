@@ -21,6 +21,25 @@ export function normalizeChargeAmount(value: unknown) {
   return Number.isFinite(parsed) ? Number(parsed.toFixed(2)) : null;
 }
 
+export function sameChargeAmount(left: unknown, right: unknown) {
+  return Math.round(Number(left) * 100) === Math.round(Number(right) * 100);
+}
+
+export function isChargeableProposal(budget: FirebaseFirestore.DocumentData | undefined,
+  input: { tenantId: string; leadId: string; amount: number }) {
+  return Boolean(budget && budget.tenantId === input.tenantId && budget.leadId === input.leadId &&
+    budget.status === "Aprovado" && sameChargeAmount(budget.valorTotal, input.amount) &&
+    budget.commercialNegotiation?.status !== "counterproposal_sent" && !budget.commercialNegotiation?.supersededByProposalId &&
+    (budget.source !== "commercial_os" || budget.commercialOutcomeReviewId));
+}
+
+export function chargeSourceMatches(snapshot: FirebaseFirestore.DocumentSnapshot, generation: unknown) {
+  if (!snapshot.exists) return false;
+  if (generation == null) return true;
+  const stamp = generation as FirebaseFirestore.Timestamp;
+  return typeof stamp.isEqual === "function" && stamp.isEqual(snapshot.createTime!);
+}
+
 export function normalizeChargeBillingType(value: unknown): TenantChargeBillingType {
   const normalized = clean(value, 40).toUpperCase();
   if (normalized === "BOLETO" || normalized === "CREDIT_CARD") return normalized;

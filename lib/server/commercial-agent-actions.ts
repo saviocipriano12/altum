@@ -36,6 +36,7 @@ export type RecordCommercialAgentActionInput = {
   actorVersion?: string | null;
   executed?: boolean;
   reuseExisting?: boolean;
+  chargeSource?: { lead: FirebaseFirestore.Timestamp; proposal: FirebaseFirestore.Timestamp };
 };
 
 /** Prepare the review in the same transaction as a newly created draft. */
@@ -83,17 +84,18 @@ export async function prepareConversationCommercialAction(tx: FirebaseFirestore.
   })};
 }
 
-export async function recordCommercialAgentAction(input: RecordCommercialAgentActionInput) {
-  if (input.conversationFence) return adminDb.runTransaction(async tx => {
+export async function recordCommercialAgentAction(input: RecordCommercialAgentActionInput, transaction?: FirebaseFirestore.Transaction) {
+  async function writeConversationAction(tx: FirebaseFirestore.Transaction) {
     const action = await prepareConversationCommercialAction(tx, input); action.write(); return action.result;
-  });
+  }
+  if (input.conversationFence) return transaction ? writeConversationAction(transaction) : adminDb.runTransaction(writeConversationAction);
   const validation = validateCommercialAgentAction(input);
   if (!validation.valid) throw new Error(`commercial_agent_action_invalid:${validation.issues.join(",")}`);
   const policy = commercialAgentActionPolicy(input.type);
   const ref = adminDb.collection("commercial_agent_actions").doc(actionId([
     input.tenantId, input.leadId, input.type, input.dedupeKey,
   ]));
-  return adminDb.runTransaction(async tx => {
+  async function writeAction(tx: FirebaseFirestore.Transaction) {
     const snap = await tx.get(ref);
     const status: CommercialAgentActionStatus = input.executed && policy.canAutoExecute ? "executed" : "pending_approval";
     const persistedStatus = snap.exists
@@ -122,6 +124,7 @@ export async function recordCommercialAgentAction(input: RecordCommercialAgentAc
       amount: typeof input.amount === "number" ? input.amount : null,
       currency: clean(input.currency, 12) || "BRL",
       payload: input.payload || {},
+      ...(input.chargeSource ? { sourceLeadGeneration: input.chargeSource.lead, sourceBudgetGeneration: input.chargeSource.proposal } : {}),
       dedupeKey: clean(input.dedupeKey, 180),
       actorId: "ai_sales_agent",
       actorName: "Agente Comercial Altum",
@@ -131,5 +134,6 @@ export async function recordCommercialAgentAction(input: RecordCommercialAgentAc
       createdAt: snap.exists ? snap.data()?.createdAt || FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
     }, { merge: true });
     return { id: ref.id, status: persistedStatus, policy };
-  });
+  }
+  return transaction ? writeAction(transaction) : adminDb.runTransaction(writeAction);
 }

@@ -5,14 +5,18 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError, getTenantSettings } from "@/lib/server/tenant";
 import {
   canonicalProposalRevenueId,
+  chargeSourceMatches,
+  isChargeableProposal,
   normalizeChargeAmount,
   normalizeChargeBillingType,
   resolveChargeDescription,
   resolveChargeDueDate,
   resolveChargeMethodForAsaas,
+  sameChargeAmount,
 } from "@/lib/server/commercial-charge";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
-import { assertLeadCommercialAccess } from "@/lib/server/commercial-access";
+import { assertAssignedCommercialRecordAccess, assertLeadCommercialAccess } from "@/lib/server/commercial-access";
+import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 
 const ASAAS_API_URL = process.env.ASAAS_API_URL || "https://api.asaas.com/v3";
 const ASAAS_API_KEY = process.env.ASAAS_API_KEY;
@@ -53,8 +57,22 @@ async function findAsaasChargeByExternalReference(externalReference: string) {
   return charge || null;
 }
 
-function sameMoney(left: unknown, right: unknown) {
-  return Math.round(Number(left) * 100) === Math.round(Number(right) * 100);
+async function readOptionalAsaasPix(chargeId: string) {
+  if (!chargeId) return undefined;
+  try {
+    const response = await fetch(`${ASAAS_API_URL}/payments/${encodeURIComponent(chargeId)}/pixQrCode`, {
+      headers: { access_token: ASAAS_API_KEY as string },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) return undefined;
+    const data = await response.json() as { encodedImage?: unknown; payload?: unknown };
+    const encodedImage = typeof data?.encodedImage === "string" ? data.encodedImage : undefined;
+    const payload = typeof data?.payload === "string" ? data.payload : undefined;
+    return encodedImage || payload ? { encodedImage, payload } : undefined;
+  } catch {
+    // The provider has already confirmed the payment link at this point.
+    return undefined;
+  }
 }
 
 function chargeExecutionExpired(action: FirebaseFirestore.DocumentData | undefined) {
@@ -64,10 +82,7 @@ function chargeExecutionExpired(action: FirebaseFirestore.DocumentData | undefin
 
 function assertChargeableBudget(budget: FirebaseFirestore.DocumentData | undefined,
   input: { tenantId: string; leadId: string; amount: number }) {
-  if (!budget || budget.tenantId !== input.tenantId || budget.leadId !== input.leadId ||
-      budget.status !== "Aprovado" || !sameMoney(budget.valorTotal, input.amount) ||
-      budget.commercialNegotiation?.status === "counterproposal_sent" ||
-      (budget.source === "commercial_os" && !budget.commercialOutcomeReviewId)) {
+  if (!isChargeableProposal(budget, input)) {
     throw new RouteAuthError(409, "charge_budget_not_current",
       "Confira a proposta vigente, o cliente e o valor aprovado antes de emitir a cobrança.");
   }
@@ -152,7 +167,7 @@ export async function POST(
     ) {
       return NextResponse.json({ error: "Aprovacao nao pertence a esta cobranca." }, { status: 403 });
     }
-    if (!sameMoney(action.amount, amount)) {
+    if (!sameChargeAmount(action.amount, amount)) {
       return NextResponse.json({ error: "O valor mudou depois da aprovacao. Prepare uma nova solicitacao." }, { status: 409 });
     }
     if (actionBudgetId !== budgetId) {
@@ -164,6 +179,12 @@ export async function POST(
     if (resolveChargeDueDate(actionPayload.dueDate as string | undefined) !== dueDate) {
       return NextResponse.json({ error: "O vencimento mudou depois da aprovacao." }, { status: 409 });
     }
+    const leadSnap = await adminDb.collection("leads").doc(leadId).get();
+    const lead = leadSnap.data();
+    if (!lead || lead.tenantId !== tenantId || !chargeSourceMatches(leadSnap, action.sourceLeadGeneration)) {
+      throw new RouteAuthError(409, "charge_customer_outdated", "O vínculo do cliente mudou. Confira os dados da cobrança.");
+    }
+    assertAssignedCommercialRecordAccess(membership, user.uid, lead);
 
     const legacyFinanceRef = adminDb.collection("financeiro").doc(`agent_charge_${approvalActionId}`);
     if (actionStatus === "executed") {
@@ -172,17 +193,21 @@ export async function POST(
         ? adminDb.collection("financeiro").doc(storedFinanceId) : legacyFinanceRef;
       const existingFinance = await financeRef.get();
       const existing = existingFinance.data();
-      if (!existing || existing.tenantId !== tenantId || existing.leadId !== leadId) {
+      if (!existing || existing.tenantId !== tenantId || existing.leadId !== leadId ||
+        (existing.commercialAgentActionId && existing.commercialAgentActionId !== approvalActionId) ||
+        (existing.orcamentoId || "") !== budgetId) {
         throw new RouteAuthError(409, "charge_finance_outdated", "Confira o lançamento vinculado à cobrança.");
       }
+      const existingChargeId = clean(existing.asaasChargeId, 180);
       return NextResponse.json({
         ok: true,
         tenantId,
         financeId: financeRef.id,
-        chargeId: clean(existing.asaasChargeId, 180),
+        chargeId: existingChargeId,
         invoiceUrl: clean(existing.invoiceUrl, 600) || undefined,
         bankSlipUrl: clean(existing.bankSlipUrl, 600) || undefined,
         billingType: clean(existing.billingType, 40) || billingType,
+        pix: billingType === "PIX" ? await readOptionalAsaasPix(existingChargeId) : undefined,
         reused: true,
       });
     }
@@ -190,19 +215,10 @@ export async function POST(
       return NextResponse.json({ error: actionStatus === "executing" ? "A cobranca ja esta sendo processada." : "A cobranca ainda nao foi aprovada." }, { status: 409 });
     }
 
-    const leadSnap = await adminDb.collection("leads").doc(leadId).get();
-    if (!leadSnap.exists) {
-      return NextResponse.json({ error: "Lead nao encontrado." }, { status: 404 });
-    }
-    const lead = leadSnap.data() as Record<string, unknown>;
-    if (String(lead.tenantId || "") !== tenantId) {
-      return NextResponse.json({ error: "Lead fora do tenant informado." }, { status: 403 });
-    }
-
     let budget: Record<string, unknown> | null = null;
     if (budgetId) {
       const budgetSnap = await adminDb.collection("orcamentos").doc(budgetId).get();
-      if (budgetSnap.exists && String((budgetSnap.data() as Record<string, unknown>).tenantId || "") === tenantId) {
+      if (chargeSourceMatches(budgetSnap, action.sourceBudgetGeneration) && budgetSnap.get("tenantId") === tenantId) {
         budget = budgetSnap.data() as Record<string, unknown>;
       }
       if (!budget) {
@@ -229,14 +245,20 @@ export async function POST(
 
     const externalReference = `altum:${approvalActionId}`;
     const reservation = await adminDb.runTransaction(async (transaction) => {
-      const freshSnap = await transaction.get(actionRef);
+      const authority = await assertTransactionalTenantAuthority(transaction, { tenantId, userId: user.uid, capability: "manage_commercial", module: "crm" });
+      const [freshSnap, freshLead] = await transaction.getAll(actionRef, leadSnap.ref);
+      if (freshLead.get("tenantId") !== tenantId || !chargeSourceMatches(freshLead, leadSnap.createTime)) {
+        throw new RouteAuthError(409, "charge_customer_outdated", "O vínculo do cliente mudou. Confira a cobrança antes de emitir.");
+      }
+      assertAssignedCommercialRecordAccess(authority, user.uid, freshLead.data()!);
       const freshAction = freshSnap.data(), freshStatus = clean(freshAction?.status, 40);
       const expiredExecution = chargeExecutionExpired(freshAction);
       if (!["approved", "execution_failed"].includes(freshStatus) && !expiredExecution) {
         throw new TenantAccessError("charge_action_not_ready", "Esta cobranca ja foi processada ou nao esta aprovada.");
       }
       if (freshAction?.tenantId !== tenantId || freshAction.leadId !== leadId ||
-          freshAction.type !== "review_charge" || !sameMoney(freshAction.amount, amount) ||
+          freshAction.type !== "review_charge" || !sameChargeAmount(freshAction.amount, amount) ||
+          !chargeSourceMatches(freshLead, freshAction.sourceLeadGeneration) ||
           clean(freshAction.payload?.budgetId, 140) !== budgetId ||
           normalizeChargeBillingType(freshAction.payload?.billingType) !== billingType ||
           resolveChargeDueDate(freshAction.payload?.dueDate) !== dueDate) {
@@ -247,6 +269,9 @@ export async function POST(
       if (budgetId) {
         const freshBudget = await transaction.get(adminDb.collection("orcamentos").doc(budgetId));
         const proposal = freshBudget.data();
+        if (!chargeSourceMatches(freshBudget, freshAction.sourceBudgetGeneration)) {
+          throw new RouteAuthError(409, "charge_budget_not_current", "A proposta vinculada mudou. Confira os dados antes de emitir.");
+        }
         assertChargeableBudget(proposal, { tenantId, leadId, amount });
         const entries = await transaction.get(adminDb.collection("financeiro").where("tenantId", "==", tenantId)
           .where("orcamentoId", "==", budgetId).limit(2));
@@ -254,7 +279,7 @@ export async function POST(
         const finance = entry?.data();
         if (entries.size > 1 || (!entry && proposal?.source === "commercial_os") ||
             (finance && ((finance.leadId != null && finance.leadId !== "" && finance.leadId !== leadId) ||
-              !sameMoney(finance.valor, amount) || finance.status !== "pendente" || finance.asaasChargeId ||
+              !sameChargeAmount(finance.valor, amount) || finance.status !== "pendente" || finance.asaasChargeId ||
               (finance.commercialAgentActionId && finance.commercialAgentActionId !== approvalActionId)))) {
           throw new RouteAuthError(409, "charge_finance_outdated",
             "Confira o lançamento da proposta. Já pode haver uma cobrança em andamento.");
@@ -423,13 +448,7 @@ export async function POST(
       billingType: clean(chargeData.billingType, 40) || billingType,
     };
 
-    if (billingType === "PIX") {
-      const qrRes = await fetch(`${ASAAS_API_URL}/payments/${chargeData.id}/pixQrCode`, {
-        headers: { access_token: ASAAS_API_KEY },
-      });
-      const qrData = await qrRes.json();
-      responseData.pix = { encodedImage: qrData.encodedImage, payload: qrData.payload };
-    }
+    if (billingType === "PIX") responseData.pix = await readOptionalAsaasPix(responseData.chargeId);
 
     if (billingType === "BOLETO") {
       responseData.bankSlipUrl = clean(chargeData.bankSlipUrl, 600) || undefined;

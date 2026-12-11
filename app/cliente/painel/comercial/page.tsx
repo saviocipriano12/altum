@@ -126,6 +126,7 @@ type CommercialChargeAction = {
   leadId?: string;
   type?: string;
   status?: string;
+  slaState?: string;
   title?: string;
   detail?: string | null;
   amount?: number | null;
@@ -811,8 +812,11 @@ function CommercialWorkspace() {
     setError(null);
     setNotice(null);
     setChargePreview(null);
+    const tenantId = tenant.tenantId;
+    const pendingProposalId = commercialRecordId(chargeForm.budgetId);
+    let awaitingReceipt = true;
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/commercial-agent/actions`, {
+      const res = await authedFetch(`/api/tenant/${tenantId}/commercial-agent/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -825,11 +829,14 @@ function CommercialWorkspace() {
           dueDate: chargeForm.dueDate,
           billingType: chargeForm.billingType,
         }),
+        signal: AbortSignal.timeout(18_000),
       });
-      const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; tenantId?: string; error?: string; action?: { id?: string; status?: string } };
-      if (!res.ok || payload.error || !payload.ok || payload.tenantId !== tenant.tenantId || !commercialRecordId(payload.action?.id)) {
+      const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; tenantId?: string; error?: string; reused?: boolean; action?: { id?: string; status?: string } };
+      if (!res.ok || payload.error || !payload.ok || payload.tenantId !== tenantId || !commercialRecordId(payload.action?.id)) {
+        awaitingReceipt = res.ok || res.status >= 500;
         throw new Error(payload.error || "Não foi possível confirmar a preparação da cobrança. Confira as revisões existentes.");
       }
+      awaitingReceipt = false;
       setDrawerMode("none");
       if (!proposalInView) {
         const id = commercialRecordId(payload.action?.id);
@@ -839,13 +846,30 @@ function CommercialWorkspace() {
       await load();
       if (proposalInView) setFocusBillingId(proposalInView);
       if (payload.action?.status === "executed") setNotice("Esta cobrança já foi emitida. Confira o lançamento vinculado.");
+      else if (payload.reused) setNotice("Já havia uma cobrança preparada para esta proposta. Confira o valor, o vencimento e a forma de pagamento salvos.");
       else if (payload.action?.status === "pending_approval") setNotice("Cobrança preparada e aguardando aprovação.");
       else if (activeSalesChargeReview({ type: "review_charge", status: payload.action?.status })) {
         setNotice(proposalInView ? "Confira a situação da cobrança nesta proposta." : "Confira a situação na fila de emissão.");
       } else setError("Esta revisão foi encerrada. Confira os lançamentos antes de preparar outra cobrança.");
     } catch (err) {
-      await load();
-      setError(err instanceof Error ? err.message : "Falha ao preparar cobrança.");
+      const recovered = awaitingReceipt && pendingProposalId ? await loadCommercialItems<CommercialChargeAction>(
+        `/api/tenant/${encodeURIComponent(tenantId)}/commercial-agent/actions?${new URLSearchParams({ budgetId: pendingProposalId })}`,
+        "Não foi possível conferir a revisão.",
+      ).catch(() => []) : [];
+      const matching = recovered.filter(item => item.leadId === chargeForm.leadId && item.payload?.budgetId === pendingProposalId &&
+        (activeSalesChargeReview(item) || item.status === "executed"));
+      if (matching.length === 1 && pendingProposalId) {
+        setDrawerMode("none");
+        if (!proposalInView) setSalesLocation("proposals", { recordId: pendingProposalId, status: "all" });
+        await load();
+        setFocusBillingId(pendingProposalId);
+        setNotice("Encontrei a cobrança vinculada. Confira a situação e os dados salvos na proposta.");
+      } else {
+        await load();
+        setError(awaitingReceipt && pendingProposalId
+          ? "A preparação ainda está sem confirmação. Confira a proposta antes de tentar novamente."
+          : err instanceof Error ? err.message : "Falha ao preparar cobrança.");
+      }
     } finally {
       operation.current = false;
       setCreatingCharge(false);

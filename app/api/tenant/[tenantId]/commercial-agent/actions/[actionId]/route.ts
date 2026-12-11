@@ -7,6 +7,7 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess, assertLeadCommercialAccess } from "@/lib/server/commercial-access";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { chargeSourceMatches } from "@/lib/server/commercial-charge";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { recordAiLearningSignal, refreshTenantLearningRecommendations } from "@/lib/server/ai/learning-signals";
 import {
@@ -111,8 +112,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
       const proposal = (actionType === "review_proposal" || actionType === "review_charge") && action.referenceCollection === "orcamentos";
       const budgetRef = proposal && referenceId ? adminDb.collection("orcamentos").doc(referenceId) : null;
       if (proposal) {
-        const budget = budgetRef ? (await tx.get(budgetRef)).data() : null;
-        if (budget?.tenantId !== tenantId || budget?.leadId !== leadId) {
+        const budget = budgetRef ? await tx.get(budgetRef) : null;
+        if (!budget || budget.get("tenantId") !== tenantId || budget.get("leadId") !== leadId ||
+          !chargeSourceMatches(budget, action.sourceBudgetGeneration)) {
           throw new CommercialReviewError(404, "commercial_action_reference_missing", "Proposta vinculada não encontrada para este cliente.");
         }
       }

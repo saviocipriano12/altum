@@ -12,30 +12,40 @@ Object.assign(process.env, {
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
 const { POST: issueCharge } = await import("../app/api/tenant/[tenantId]/finance/create-charge/route.ts");
 const { POST: prepareCharge } = await import("../app/api/tenant/[tenantId]/commercial-agent/actions/route.ts");
+const { PATCH: decideCharge } = await import("../app/api/tenant/[tenantId]/commercial-agent/actions/[actionId]/route.ts");
 const { PATCH: updateFinance } = await import("../app/api/tenant/[tenantId]/finance/[financeId]/route.ts");
 const { POST: receivePayment } = await import("../app/api/webhooks/asaas/route.ts");
 const { asaasCommercialPaymentProof } = await import("../lib/server/crm/asaas-commercial-proof.ts");
 const tenantId = `qa_charge_${randomUUID()}`, uid = `${tenantId}_operator`, leadId = `${tenantId}_lead`;
+const managerId = `${tenantId}_manager`;
 const context = { params: Promise.resolve({ tenantId }) };
 const originalFetch = globalThis.fetch;
 const payments = new Map<string, { id: string; externalReference: string; invoiceUrl: string; billingType: string }>();
 const emitted: string[] = [];
 const ledgers: string[] = [];
 let providerMode = "lost-response";
+let qrAvailable = true;
 let token: string;
+let managerToken: string;
 
 globalThis.fetch = (url, init) => {
   const target = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
   if (target.hostname === "127.0.0.1") return originalFetch(url, init);
   assert.equal(target.hostname, "asaas-fixture.invalid", "Only the simulated provider may receive a commercial request");
   if (target.pathname === "/v3/customers") return Promise.resolve(Response.json({ data: [{ id: "customer_test" }] }));
+  if (target.pathname.endsWith("/pixQrCode")) {
+    if (!qrAvailable) return Promise.reject(new Error("Simulated QR timeout"));
+    return Promise.resolve(Response.json({ payload: "PIX-ficticio" }));
+  }
   assert.equal(target.pathname, "/v3/payments");
   if (init?.method === "POST") {
-    const { externalReference } = JSON.parse(String(init.body)) as { externalReference: string };
+    const { externalReference, billingType } = JSON.parse(String(init.body)) as { externalReference: string; billingType: string };
     emitted.push(externalReference);
-    assert.equal(providerMode, "lost-response");
-    payments.set(externalReference, { id: "pay_" + externalReference.slice("altum:".length), externalReference,
-      invoiceUrl: "https://example.test/pay", billingType: "BOLETO" });
+    assert.ok(["lost-response", "confirmed"].includes(providerMode));
+    const receipt = { id: "pay_" + externalReference.slice("altum:".length), externalReference,
+      invoiceUrl: "https://example.test/pay", billingType };
+    payments.set(externalReference, receipt);
+    if (providerMode === "confirmed") return Promise.resolve(Response.json(receipt));
     return Promise.reject(new Error("Simulated provider response lost"));
   }
   if (providerMode === "lookup-failed") return Promise.resolve(Response.json({}, { status: 503 }));
@@ -43,19 +53,23 @@ globalThis.fetch = (url, init) => {
   return Promise.resolve(Response.json({ data: receipt ? [receipt] : [] }));
 };
 
-before(async () => {
-  const email = `${uid}@qa.invalid`, password = "QaChargeLocalOnly2026!";
-  await adminAuth.createUser({ uid, email, password });
-  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, name: "Empresa fictícia" });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
-  await adminDb.collection("users").doc(uid).set({ tenantId, uid, name: "Operadora fictícia", role: "client_agent", status: "active" });
-  await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({ tenantId, userId: uid, role: "client_agent", status: "active", capabilities: ["manage_commercial"] });
-  await adminDb.collection("leads").doc(leadId).set({ tenantId, ownerId: uid, nome: "Cliente fictício", email: "contato@qa.invalid" });
+async function signInOperator(userId: string, role: "client_agent" | "client_admin") {
+  const email = `${userId}@qa.invalid`, password = "QaChargeLocalOnly2026!";
+  await adminAuth.createUser({ uid: userId, email, password });
+  await adminDb.collection("users").doc(userId).set({ tenantId, uid: userId, name: "Operadora fictícia", role, status: "active" });
+  await adminDb.collection("tenant_users").doc(`${tenantId}_${userId}`).set({ tenantId, userId, role, status: "active", capabilities: ["manage_commercial"] });
   const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=local-only", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
   });
   assert.equal(response.status, 200);
-  token = (await response.json()).idToken;
+  return (await response.json()).idToken as string;
+}
+
+before(async () => {
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, name: "Empresa fictícia" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("leads").doc(leadId).set({ tenantId, ownerId: uid, nome: "Cliente fictício", email: "contato@qa.invalid" });
+  [token, managerToken] = await Promise.all([signInOperator(uid, "client_agent"), signInOperator(managerId, "client_admin")]);
 });
 
 after(async () => {
@@ -65,12 +79,13 @@ after(async () => {
     for (const record of records.docs) await adminDb.recursiveDelete(record.ref);
   }
   await adminAuth.deleteUser(uid);
+  await adminAuth.deleteUser(managerId);
   for (const id of ledgers) await adminDb.collection("asaas_webhook_events_internal").doc(id).delete();
   await adminDb.terminate();
 });
 
-function request(body: Record<string, unknown>) {
-  return new Request("http://127.0.0.1/qa", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+function request(body: Record<string, unknown>, bearer = token) {
+  return new Request("http://127.0.0.1/qa", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
 }
 
 const input = { leadId, amount: 125, dueDate: "2099-01-31", billingType: "BOLETO", description: "Análise fictícia" };
@@ -132,7 +147,9 @@ for (const hasExistingRevenue of [true, false]) {
       await original.set({ tenantId, leadId, orcamentoId: budgetId, tipo: "Receita", status: "pendente", valor: input.amount });
     }
     const first = await preparedAction(`${budgetId}_first`, budgetId);
-    const other = await preparedAction(`${budgetId}_other`, budgetId);
+    // Earlier versions could create multiple approvals. Issuance still guards them.
+    const other = adminDb.collection("commercial_agent_actions").doc(randomUUID().replaceAll("-", ""));
+    await other.set((await first.get()).data()!);
     const issue = (approvalActionId: string) => issueCharge(request({ ...input, budgetId, approvalActionId }), context);
     const previousCalls = emitted.length;
     providerMode = "lost-response";
@@ -205,4 +222,74 @@ test("a cancellation reviewed while a manual entry was pending cannot cancel a n
   assert.equal(res.status, 409);
   assert.equal((await res.json()).code, "FINANCE_MUTATION_CONFLICT");
   assert.ok((await ref.get()).updateTime!.isEqual(recorded.updateTime!));
+});
+
+test("two sellers preparing the same proposal get one review and keep the saved terms", async () => {
+  const proposal = adminDb.collection("orcamentos").doc(tenantId + "_concurrent_prep");
+  const budgetId = proposal.id;
+  const data = { tenantId, leadId, status: "Aprovado", valorTotal: input.amount };
+  await proposal.set(data);
+  const outstanding = adminDb.collection("commercial_agent_actions").where("tenantId", "==", tenantId).where("payload.budgetId", "==", budgetId);
+  const count = emitted.length;
+  const one = { ...input, budgetId, dedupeKey: "seller-one", description: "Oferta do vendedor 1" };
+  const two = { ...input, budgetId, dedupeKey: "seller-two", dueDate: "2099-02-15", billingType: "PIX", description: "Oferta do vendedor 2" };
+  const answers = await Promise.all([
+    prepareCharge(request(one), context), prepareCharge(request(two, managerToken), context),
+  ]);
+  assert.deepEqual(answers.map(response => response.status).sort(), [200, 201]);
+  const receipts = await Promise.all(answers.map(response => response.json()));
+  assert.equal(receipts[0].action.id, receipts[1].action.id);
+  assert.notEqual(receipts[0].reused, receipts[1].reused);
+  const selected = answers[0].status === 201 ? one : two;
+  const review = (await outstanding.get()).docs[0];
+  assert.equal((await outstanding.get()).size, 1);
+  assert.equal(review.get("payload.billingType"), selected.billingType);
+  assert.equal(review.get("payload.dueDate"), selected.dueDate);
+  assert.equal(review.get("payload.description"), selected.description);
+  assert.equal((await proposal.get()).get("chargePreparationActionId"), review.id);
+
+  const wrongAmount = await prepareCharge(request({ ...input, budgetId, amount: input.amount + 1 }), context);
+  assert.equal(wrongAmount.status, 409);
+  await review.ref.update({ status: "rejected" });
+  const retry = await prepareCharge(request(selected), context);
+  assert.equal(retry.status, 201);
+  const next = (await retry.json()).action.id;
+  assert.notEqual(next, review.id);
+
+  await proposal.delete();
+  await proposal.set(data);
+  const decision = await decideCharge(new Request("http://127.0.0.1/qa", {
+    method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ decision: "approved" }),
+  }), { params: Promise.resolve({ tenantId, actionId: next }) });
+  assert.equal(decision.status, 404);
+  assert.equal((await proposal.get()).get("chargeApprovalStatus"), undefined);
+  assert.equal(emitted.length, count);
+});
+
+test("a provider QR failure preserves the issued Pix and the same receipt can recover its code", async () => {
+  const details = { ...input, billingType: "PIX" };
+  const prep = await prepareCharge(request({ ...details, dedupeKey: "qa-qr-recovery" }), context);
+  const { action } = await prep.json();
+  const ref = adminDb.collection("commercial_agent_actions").doc(action.id);
+  await ref.update({ status: "approved" });
+  const count = emitted.length;
+  const issue = () => issueCharge(request({ ...details, approvalActionId: action.id }), context);
+  providerMode = "confirmed";
+  qrAvailable = false;
+  const first = await issue();
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.ok(receipt.invoiceUrl);
+  assert.equal(receipt.pix, undefined);
+  assert.equal((await ref.get()).get("status"), "executed");
+
+  qrAvailable = true;
+  const retry = await issue();
+  assert.equal(retry.status, 200);
+  const replay = await retry.json();
+  assert.equal(replay.reused, true);
+  assert.equal(replay.chargeId, receipt.chargeId);
+  assert.equal(replay.financeId, receipt.financeId);
+  assert.equal(replay.pix.payload, "PIX-ficticio");
+  assert.equal(emitted.length, count + 1);
 });
