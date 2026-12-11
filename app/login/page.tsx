@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Loader2, ShieldCheck, Lock, Mail, ArrowRight } from "lucide-react";
 import { auth, db } from "@/firebaseConfig";
 import { getMissingFirebaseClientEnvs } from "@/app/lib/firebase-client-env";
+import { SUPPORT_TEAM_PATH } from "@/lib/client-support";
 
 function isClientRole(role: unknown) {
   return (
@@ -23,7 +24,7 @@ function adminLoginDestination() {
   if (requested) {
     try {
       const target = new URL(requested, window.location.origin);
-      if (target.origin === window.location.origin && ["/admin/mcp/autorizar", "/admin/midia"].includes(target.pathname)) {
+      if (target.origin === window.location.origin && ["/admin/mcp/autorizar", "/admin/midia", SUPPORT_TEAM_PATH].includes(target.pathname)) {
         return `${target.pathname}${target.search}`;
       }
     } catch { /* Invalid return addresses use the normal dashboard destination. */ }

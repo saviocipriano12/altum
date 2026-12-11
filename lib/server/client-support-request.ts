@@ -4,10 +4,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import type { PortalRequestUser } from "@/app/lib/server/portal-auth";
+import { getPublicSiteUrl } from "@/lib/server/auth-email";
 import { assertPublicRateLimit } from "@/lib/server/public-abuse";
 import {
   CLIENT_SUPPORT_EMAIL, redactSupportText, type SupportDeliveryReceipt, type SupportHandoffReceipt,
-  type SupportChargeReference, type SupportRequestPage, type SupportRequestUpdate,
+  isSupportReference, SUPPORT_TEAM_PATH, type SupportCaseActivity, type SupportChargeReference, type SupportRequestPage,
+  type SupportRequestUpdate, type SupportTeamCase, type SupportTeamReply,
 } from "@/lib/client-support";
 
 const SEND_LEASE = 30_000;
@@ -17,7 +19,7 @@ const RETRY_WINDOW = 23 * 60 * 60 * 1000;
 type HandoffRecord = {
   summary?: string; receipt: SupportHandoffReceipt; delivery?: SupportDeliveryReceipt["delivery"];
   requestedAt?: FirebaseFirestore.Timestamp; deliveryLease?: { id: string; expiresAt: number };
-  deliveryStartedAt?: number; envelope?: string;
+  deliveryStartedAt?: number; envelope?: string; lastTeamReplyAt?: FirebaseFirestore.Timestamp;
 };
 
 export class SupportDeliveryError extends Error {
@@ -49,7 +51,7 @@ export async function listSupportRequests(user: PortalRequestUser, cursor: strin
     const delivery = deliveryState(data);
     if (!data.receipt || !delivery || typeof data.summary !== "string") return [];
     return [{ ...data.receipt, summary: data.summary, requestedAt: data.requestedAt?.toDate().toISOString() || null,
-      delivery }];
+      delivery, ...(data.lastTeamReplyAt ? { lastTeamReplyAt: data.lastTeamReplyAt.toDate().toISOString() } : {}) }];
   });
   const lastReference = visible.at(-1)?.get("reference");
   return { requests, nextCursor: page.size > pageSize && typeof lastReference === "string" ? lastReference : null };
@@ -70,7 +72,7 @@ function requireSentRequest(data: FirebaseFirestore.DocumentData | undefined, us
 }
 
 async function findSupportRequest(user: PortalRequestUser, reference: string) {
-  if (!/^CY-[A-F0-9]{12}$/.test(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
+  if (!isSupportReference(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
   const matches = await supportRequests(user).where("reference", "==", reference).limit(2).get();
   if (matches.size !== 1) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
   const [request] = matches.docs;
@@ -85,11 +87,81 @@ function publicUpdate(doc: FirebaseFirestore.DocumentSnapshot): SupportRequestUp
   return { id: doc.id, summary: data.summary, delivery, requestedAt: data.requestedAt?.toDate().toISOString() || null };
 }
 
-export async function listSupportUpdates(user: PortalRequestUser, reference: string): Promise<SupportRequestUpdate[]> {
+function publicTeamReply(doc: FirebaseFirestore.DocumentSnapshot): SupportTeamReply | null {
+  const data = doc.data();
+  if (data?.source !== "team" || typeof data.summary !== "string") return null;
+  return { id: doc.id, source: "team", summary: data.summary, requestedAt: data.requestedAt?.toDate().toISOString() || null };
+}
+
+async function supportCaseActivity(parent: FirebaseFirestore.DocumentReference, cursor: string | null): Promise<SupportCaseActivity> {
+  const activity = parent.collection("updates");
+  let query = activity.orderBy("requestedAt", "desc").orderBy(FieldPath.documentId(), "desc");
+  if (cursor !== null) {
+    if (!/^(?:[a-f0-9]{64}|team_[a-f0-9-]{36})$/.test(cursor)) {
+      throw new SupportDeliveryError(404, "Mensagem não encontrada neste pedido.");
+    }
+    const previous = await activity.doc(cursor).get();
+    const requestedAt = previous.get("requestedAt");
+    if (!(requestedAt instanceof Timestamp)) throw new SupportDeliveryError(404, "Mensagem não encontrada neste pedido.");
+    query = query.startAfter(requestedAt, previous.id);
+  }
+  const page = await query.limit(11).get();
+  return {
+    updates: page.docs.slice(0, 10).map(doc => publicTeamReply(doc) || publicUpdate(doc)).filter(update => update !== null),
+    nextUpdateCursor: page.size > 10 ? page.docs[9].id : null,
+  };
+}
+
+export async function listSupportUpdates(user: PortalRequestUser, reference: string, cursor: string | null) {
   const parent = await findSupportRequest(user, reference);
   requireSentRequest(parent.data(), user, reference);
-  const updates = await parent.ref.collection("updates").orderBy("requestedAt", "desc").limit(10).get();
-  return updates.docs.map(publicUpdate).filter(update => update !== null);
+  return supportCaseActivity(parent.ref, cursor);
+}
+
+async function findTeamSupportCase(reference: string) {
+  if (!isSupportReference(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
+  const matches = await adminDb.collection("client_support_requests").where("reference", "==", reference).limit(2).get();
+  const [request] = matches.docs;
+  if (matches.size !== 1 || !request.get("requestedAt") || request.get("delivery") !== "sent") {
+    throw new SupportDeliveryError(404, "Pedido encaminhado ao suporte não encontrado.");
+  }
+  return request;
+}
+
+export async function readTeamSupportCase(reference: string, cursor: string | null): Promise<SupportTeamCase> {
+  const request = await findTeamSupportCase(reference);
+  return { reference, report: String(request.get("receipt.message") || request.get("summary") || ""),
+    ...await supportCaseActivity(request.ref, cursor) };
+}
+
+export async function publishTeamSupportReply(reference: string, actorId: string, replyId: string, summary: string) {
+  const request = await findTeamSupportCase(reference);
+  const document = request.ref.collection("updates").doc("team_" + replyId);
+  await adminDb.runTransaction(async tx => {
+    const [current, previous, actor] = await tx.getAll(request.ref, document, adminDb.collection("users").doc(actorId));
+    if (!actor.exists || actor.get("status") === "blocked" || !["agency_owner", "agency_admin", "admin"].includes(actor.get("role"))) {
+      throw new SupportDeliveryError(403, "Seu acesso ao atendimento mudou. Entre novamente.");
+    }
+    if (current.get("reference") !== reference || current.get("delivery") !== "sent") {
+      throw new SupportDeliveryError(404, "Pedido encaminhado ao suporte não encontrado.");
+    }
+    if (previous.exists) {
+      if (previous.get("actorId") !== actorId || previous.get("summary") !== summary || previous.get("source") !== "team") {
+        throw new SupportDeliveryError(409, "Esta confirmação já foi usada. Atualize o pedido e tente novamente.");
+      }
+      return;
+    }
+    tx.create(document, { source: "team", actorId, summary, requestedAt: FieldValue.serverTimestamp() });
+    tx.update(request.ref, { lastTeamReplyAt: FieldValue.serverTimestamp() });
+  });
+  return publicTeamReply(await document.get());
+}
+
+function supportTeamLink(reference: string) {
+  let origin = "https://cyprian.company";
+  try { origin = getPublicSiteUrl(); }
+  catch { /* A malformed site setting must not block the request email. */ }
+  return new URL(SUPPORT_TEAM_PATH + "?" + new URLSearchParams({ protocolo: reference }), origin).href;
 }
 
 export async function sendSupportUpdate(req: Request, user: PortalRequestUser, reference: string, summary: string) {
@@ -186,7 +258,7 @@ async function deliverSupportRequest(req: Request, user: PortalRequestUser, summ
       payload = JSON.stringify({
         from: process.env.AUTH_EMAIL_FROM?.trim() || "Cyprian <conta@altumia.com.br>",
         to: CLIENT_SUPPORT_EMAIL, reply_to: replyTo, subject,
-        text: receipt.message,
+        text: receipt.message + `\n\nResponder no painel da Cyprian: ${supportTeamLink(reference)}`,
       });
     }
     tx.set(document, {

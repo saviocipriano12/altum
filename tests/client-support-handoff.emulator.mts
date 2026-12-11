@@ -12,12 +12,14 @@ Object.assign(process.env, {
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { GET, POST } = await import("../app/api/client-portal/support/handoff/route.ts");
 const { POST: askSupport } = await import("../app/api/client-portal/support/route.ts");
+const { GET: readTeamCase, POST: publishTeamReply } = await import("../app/api/support/team/route.ts");
 
 test("reviewed support requests are delivered once and can be recovered within the same account", async () => {
   const run = randomUUID().replaceAll("-", "");
   const tenantId = `qa_support_${run}`;
   const ownerId = `qa_owner_${run}`;
   const colleagueId = `qa_colleague_${run}`;
+  const teamId = `qa_team_${run}`;
   const email = ownerId + "@qa.invalid";
   const password = randomUUID() + "Aa!";
   const tenant = adminDb.collection("tenants").doc(tenantId);
@@ -168,6 +170,7 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.deepEqual(sent[0], sent[1]);
     assert.equal(JSON.parse(sent[0].body).reply_to, email);
     assert.ok(JSON.parse(sent[1].body).text.includes(finance.id));
+    assert.match(JSON.parse(sent[1].body).text, new RegExp(`/equipe/suporte\\?protocolo=${receipt.reference}`));
     assert.doesNotMatch(sent[0].body, /654321|outro@qa\.invalid/);
     assert.equal((await (await retry()).json()).delivery, "sent");
     assert.equal(sent.length, 2);
@@ -262,6 +265,58 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(new Set([...recent.requests, ...earlier.requests].map(row => row.reference)).size, 13);
     assert.equal((await list(colleague, tenantId, recent.nextCursor)).status, 404);
 
+    const team = await account(teamId, "agency_admin");
+    const teamRequest = (token: string, body?: Record<string, unknown>, reference = receipt.reference) =>
+      new Request("http://localhost/api/support/team?" + new URLSearchParams({ protocolo: reference }), {
+        method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + token }, body: body ? JSON.stringify(body) : undefined,
+      });
+    const greeting = { replyId: randomUUID(), summary: "Confirmamos o recebimento da cobrança. Código: 452279." };
+    assert.equal((await readTeamCase(new Request("http://localhost/api/support/team"))).status, 401);
+    assert.equal((await readTeamCase(teamRequest(owner))).status, 403);
+    assert.equal((await publishTeamReply(teamRequest(owner, greeting))).status, 403);
+    assert.equal((await readTeamCase(teamRequest(team, undefined, "CY-0000000000FF"))).status, 404);
+
+    const teamCase = await readTeamCase(teamRequest(team));
+    assert.equal(teamCase.status, 200);
+    const teamContext = await teamCase.json();
+    assert.ok(teamContext.report.includes(finance.id));
+    assert.deepEqual(teamContext.updates.map((item: { id: string }) => item.id), [secondUpdate.id, recovered.id]);
+    const publications = await Promise.all([publishTeamReply(teamRequest(team, greeting)), publishTeamReply(teamRequest(team, greeting))]);
+    assert.deepEqual(publications.map(response => response.status), [200, 200]);
+    const published = await publications[0].json();
+    assert.deepEqual((await publications[1].json()).reply, published.reply);
+    assert.equal((await publishTeamReply(teamRequest(team, { ...greeting, summary: "Resposta diferente" }))).status, 409);
+    assert.equal(published.reply.source, "team");
+    assert.match(published.reply.summary, /Confirmamos o recebimento/);
+    assert.doesNotMatch(JSON.stringify(published), new RegExp(teamId + "|452279"));
+    assert.equal((await listUpdates(colleague)).status, 404);
+    assert.equal((await listUpdates(owner, receipt.reference, otherCompany.id)).status, 404);
+
+    const oldDate = new Date("2025-01-02T12:00:00Z");
+    await Promise.all(Array.from({ length: 10 }, (_, index) =>
+      saved.docs[0].ref.collection("updates").doc(randomUUID().replaceAll("-", "").repeat(2)).set({
+        summary: "Complemento anterior " + index, delivery: "sent", requestedAt: oldDate,
+      })));
+    const conversation = await (await listUpdates()).json();
+    assert.deepEqual(conversation.updates[0], published.reply);
+    assert.equal(conversation.updates.length, 10);
+    assert.equal(conversation.nextUpdateCursor, conversation.updates.at(-1).id);
+    const olderConversation = await (await GET(request(owner, tenantId, undefined, receipt.reference + "&"))).json();
+    assert.equal(typeof olderConversation.error, "string");
+    const activityRequest = request(owner, tenantId, undefined, receipt.reference);
+    const activityUrl = new URL(activityRequest.url);
+    activityUrl.searchParams.set("updateCursor", conversation.nextUpdateCursor);
+    const olderActivity = await GET(new Request(activityUrl, { headers: activityRequest.headers }));
+    assert.equal(olderActivity.status, 200);
+    const olderMessages = await olderActivity.json();
+    assert.equal(olderMessages.updates.length, 3);
+    assert.equal(olderMessages.nextUpdateCursor, null);
+    assert.equal(new Set([...conversation.updates, ...olderMessages.updates].map(item => item.id)).size, 13);
+    const originalEntry = (await (await list()).json()).requests.find((entry: { reference: string }) => entry.reference === receipt.reference);
+    assert.equal(originalEntry.lastTeamReplyAt, published.reply.requestedAt);
+    await adminDb.collection("users").doc(teamId).update({ status: "blocked" });
+    assert.equal((await publishTeamReply(teamRequest(team, { replyId: randomUUID(), summary: "Sem acesso" }))).status, 403);
+
     await adminAuth.updateUser(ownerId, { emailVerified: false });
     owner = await login(updated);
     assert.equal((await sendUpdate("Uma nova informação após trocar o e-mail.")).status, 409);
@@ -271,7 +326,7 @@ test("reviewed support requests are delivered once and can be recovered within t
     globalThis.fetch = actualFetch;
     const requests = await adminDb.collection("client_support_requests").where("tenantId", "==", tenantId).get();
     await Promise.all([...docs.map(ref => ref.delete()), ...requests.docs.map(doc => adminDb.recursiveDelete(doc.ref)),
-      ...[ownerId, colleagueId].map(uid => adminAuth.deleteUser(uid).catch(() => undefined))]);
+      ...[ownerId, colleagueId, teamId].map(uid => adminAuth.deleteUser(uid).catch(() => undefined))]);
     await adminDb.terminate();
   }
 });

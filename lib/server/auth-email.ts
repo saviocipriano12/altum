@@ -23,7 +23,7 @@ function escapeHtml(value: unknown) {
     .replaceAll("'", "&#039;");
 }
 
-function getPublicSiteUrl() {
+export function getPublicSiteUrl() {
   const configured =
     clean(process.env.NEXT_PUBLIC_SITE_URL, 500) ||
     clean(process.env.NEXT_PUBLIC_APP_URL, 500) ||

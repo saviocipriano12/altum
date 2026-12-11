@@ -5,6 +5,8 @@ import { CAMPAIGN_RUNS_PATH, campaignRunFromQuery, campaignRunHref, type Campaig
 import { COMPANY_CHANNELS_PATH } from "./channel-provider-return";
 
 export const SUPPORT_MESSAGE_LIMIT = 600;
+export const SUPPORT_TEAM_PATH = "/equipe/suporte";
+export const SUPPORT_TEAM_REPLY_LIMIT = 2_400;
 export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
 export const SUPPORT_HANDOFF_LIMIT = 1_200;
 export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
@@ -42,9 +44,19 @@ export type SupportReply = {
 export type SupportHandoffReceipt = { reference: string; message: string };
 export type SupportDeliveryState = "pending" | "sent" | "review";
 export type SupportDeliveryReceipt = SupportHandoffReceipt & { delivery: SupportDeliveryState };
-export type SupportRequestEntry = SupportDeliveryReceipt & { summary: string; requestedAt: string | null };
+export type SupportRequestEntry = SupportDeliveryReceipt & { summary: string; requestedAt: string | null; lastTeamReplyAt?: string };
 export type SupportRequestPage = { requests: SupportRequestEntry[]; nextCursor: string | null };
-export type SupportRequestUpdate = Pick<SupportRequestEntry, "summary" | "requestedAt" | "delivery"> & { id: string };
+export type SupportRequestUpdate = Pick<SupportRequestEntry, "summary" | "requestedAt" | "delivery"> & { id: string; source?: "customer" };
+export type SupportTeamReply = Pick<SupportRequestEntry, "summary" | "requestedAt"> & { id: string; source: "team" };
+export type SupportCaseActivity = {
+  updates: Array<SupportRequestUpdate | SupportTeamReply>;
+  nextUpdateCursor: string | null;
+};
+export type SupportTeamCase = SupportCaseActivity & { reference: string; report: string };
+
+export function isSupportReference(value: string | null): value is string {
+  return value !== null && /^CY-[A-F0-9]{12}$/.test(value);
+}
 
 export function isSupportTopic(value: unknown): value is SupportTopic {
   return SUPPORT_TOPICS.some((topic) => topic === value);

@@ -6,7 +6,7 @@ import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import {
   clientSupportContactLinks, redactSupportText, SUPPORT_HANDOFF_LIMIT, type SupportDeliveryState,
-  type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestPage, type SupportRequestUpdate,
+  type SupportCaseActivity, type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestPage, type SupportRequestUpdate,
   type SupportChargeReference,
 } from "@/lib/client-support";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -225,7 +225,7 @@ function SupportRequestDetails({ entry, tenantId, userId }: {
 }) {
   const [opened, setOpened] = useState(false);
   return <details onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
-    <summary className="min-h-11 cursor-pointer py-3">{entry.delivery === "sent" ? "Ver relato e complementos" : "Ver relato"}</summary>
+    <summary className="min-h-11 cursor-pointer py-3">{entry.delivery === "sent" ? "Ver conversa do pedido" : "Ver relato"}</summary>
     <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{entry.summary}</p>
     {opened && entry.delivery === "sent" ? <SupportRequestUpdates reference={entry.reference} tenantId={tenantId} userId={userId} /> : null}
   </details>;
@@ -238,7 +238,9 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
     try { return sessionStorage.getItem(storageKey)?.slice(0, SUPPORT_HANDOFF_LIMIT) || ""; }
     catch { return ""; }
   });
-  const [updates, setUpdates] = useState<SupportRequestUpdate[] | null>(null);
+  const [updates, setUpdates] = useState<SupportCaseActivity["updates"] | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [reload, setReload] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [sendError, setSendError] = useState("");
@@ -246,6 +248,7 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
   const [sending, setSending] = useState("");
   const [message, setMessage] = useState("");
   const write = useRef<AbortController | null>(null);
+  const older = useRef<AbortController | null>(null);
 
   function changeDraft(value: string) {
     setDraft(value);
@@ -260,22 +263,60 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
     async function load() {
       setLoadError("");
       try {
-        const { response, payload } = await fetchInboxJson<{ updates?: SupportRequestUpdate[] }>((timeout) =>
+        const { response, payload } = await fetchInboxJson<SupportCaseActivity>((timeout) =>
           authedFetch(url, { signal: AbortSignal.any([controller.signal, timeout]) }), 15_000);
         if (!response.ok || !Array.isArray(payload.updates)) throw new Error();
-        if (!controller.signal.aborted) setUpdates(payload.updates);
+        if (!controller.signal.aborted) {
+          setUpdates(payload.updates);
+          setCursor(payload.nextUpdateCursor);
+        }
       } catch {
-        if (!controller.signal.aborted) setLoadError("Não foi possível consultar os complementos.");
+        if (!controller.signal.aborted) setLoadError("Não foi possível consultar as mensagens deste pedido.");
       }
     }
     void load();
     return () => controller.abort();
   }, [url, reload]);
 
-  useEffect(() => () => write.current?.abort(), []);
+  useEffect(() => () => { write.current?.abort(); older.current?.abort(); }, []);
+
+  async function loadOlder() {
+    if (!cursor || older.current || write.current) return;
+    const controller = new AbortController();
+    older.current = controller;
+    setLoadingOlder(true);
+    setLoadError("");
+    try {
+      const { response, payload } = await fetchInboxJson<SupportCaseActivity>((timeout) =>
+        authedFetch(url + "&updateCursor=" + encodeURIComponent(cursor),
+          { signal: AbortSignal.any([controller.signal, timeout]) }), 15_000);
+      if (!response.ok || !Array.isArray(payload.updates)) throw new Error();
+      if (!controller.signal.aborted) {
+        setUpdates(current => {
+          const items = current || [];
+          const present = new Set(items.map(item => item.id));
+          return [...items, ...payload.updates.filter(item => !present.has(item.id))];
+        });
+        setCursor(payload.nextUpdateCursor);
+      }
+    } catch {
+      if (!controller.signal.aborted) setLoadError("Não foi possível carregar as mensagens anteriores.");
+    } finally {
+      if (older.current === controller) older.current = null;
+      if (!controller.signal.aborted) setLoadingOlder(false);
+    }
+  }
+
+  function refreshActivity() {
+    if (older.current || write.current) return;
+    setUpdates(null);
+    setCursor(null);
+    setLoadError("");
+    setReload(current => current + 1);
+  }
 
   async function send(summary: string, updateId?: string) {
-    if (!summary.trim() || write.current || auth.currentUser?.uid !== userId) return;
+    if (!summary.trim() || write.current || older.current || auth.currentUser?.uid !== userId) return;
     const controller = new AbortController();
     write.current = controller;
     setSending(updateId || "draft");
@@ -294,7 +335,7 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
         const items = current || [];
         return items.some(item => item.id === update.id)
           ? items.map(item => item.id === update.id ? update : item)
-          : [update, ...items].slice(0, 10);
+          : [update, ...items];
       });
       if (!updateId) changeDraft("");
       setMessage(update.delivery === "sent" ? "Complemento encaminhado ao suporte." : deliveryLabel[update.delivery] + ".");
@@ -312,34 +353,39 @@ function SupportRequestUpdates({ tenantId, userId, reference }: { tenantId: stri
   return <div className="mt-4 grid gap-3 border-t border-[var(--cliente-border)] pt-4">
     {loadError ? <div className="grid gap-2">
       <p role="alert">{loadError}</p>
-      <button type="button" disabled={Boolean(sending)} className={`justify-self-start ${secondary}`}
-        onClick={() => { setUpdates(null); setLoadError(""); setReload(current => current + 1); }}>Consultar novamente</button>
-    </div> : updates === null ? <p role="status">Consultando complementos…</p> : null}
+    </div> : updates === null ? <p role="status">Consultando mensagens…</p> : null}
     {updates?.length ? <div className="grid gap-2">
-      <p className="font-semibold">Últimos complementos</p>
+      <p className="font-semibold">Mensagens do pedido</p>
       <ul className="grid gap-2">{updates.map(update => <li key={update.id}
         className="grid min-w-0 gap-1 rounded-lg border border-[var(--cliente-border)] p-3">
+        <p className="font-semibold">{update.source === "team" ? "Equipe Cyprian" : "Você"}</p>
         <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{update.summary}</p>
         <div className="flex flex-wrap gap-x-2 text-xs text-[var(--cliente-text-muted)]">
-          <span>{deliveryLabel[update.delivery]}</span>
+          {update.source !== "team" ? <span>{deliveryLabel[update.delivery]}</span> : null}
           {update.requestedAt ? <time dateTime={update.requestedAt}>{new Date(update.requestedAt).toLocaleDateString("pt-BR")}</time> : null}
         </div>
-        {update.delivery === "pending" ? <button type="button" disabled={Boolean(sending)} className={`mt-1 justify-self-start ${secondary}`}
+        {update.source !== "team" && update.delivery === "pending" ? <button type="button" disabled={Boolean(sending) || loadingOlder} className={`mt-1 justify-self-start ${secondary}`}
           onClick={() => void send(update.summary, update.id)}>{sending === update.id ? "Conferindo…" : "Verificar envio do complemento"}</button> : null}
-        {update.delivery === "review" ? <a className={`mt-1 inline-flex items-center justify-self-start ${secondary}`}
+        {update.source !== "team" && update.delivery === "review" ? <a className={`mt-1 inline-flex items-center justify-self-start ${secondary}`}
           href={clientSupportContactLinks(`Suporte Cyprian · ${reference}`, `Olá, podem conferir o complemento ao protocolo ${reference}?\n\n${update.summary}`).emailUrl}>
           Conferir pelo e-mail
         </a> : null}
       </li>)}</ul>
     </div> : null}
+    <div className="flex flex-wrap gap-2">
+      {cursor ? <button type="button" disabled={Boolean(sending) || loadingOlder} className={secondary}
+        onClick={() => void loadOlder()}>{loadingOlder ? "Consultando…" : "Ver mensagens anteriores"}</button> : null}
+      <button type="button" disabled={Boolean(sending) || loadingOlder || (updates === null && !loadError)}
+        className={secondary} onClick={refreshActivity}>Atualizar conversa</button>
+    </div>
     <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void send(draft); }}>
       <label htmlFor={`support-update-${reference}`} className="font-semibold">Adicionar informação ao pedido</label>
-      <p id={`support-update-help-${reference}`} className="text-[var(--cliente-text-muted)]">A equipe responde pelo e-mail da sua conta.</p>
+      <p id={`support-update-help-${reference}`} className="text-[var(--cliente-text-muted)]">As respostas publicadas pela equipe aparecem neste pedido.</p>
       <textarea id={`support-update-${reference}`} rows={3} maxLength={SUPPORT_HANDOFF_LIMIT} value={draft}
         aria-describedby={`support-update-help-${reference}`}
         readOnly={Boolean(sending)} onChange={event => changeDraft(event.currentTarget.value)}
         className="min-w-0 w-full rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-base" />
-      <button type="submit" disabled={!draft.trim() || Boolean(sending) || (updates === null && !loadError)} className={`justify-self-start ${primary}`}>
+      <button type="submit" disabled={!draft.trim() || Boolean(sending) || loadingOlder || (updates === null && !loadError)} className={`justify-self-start ${primary}`}>
         {sending === "draft" ? "Enviando…" : "Enviar complemento"}
       </button>
       {sendError ? <p role="alert">{sendError}</p> : null}
@@ -448,7 +494,7 @@ export function SupportRequestHistory({ tenantId, userId, revision }: { tenantId
         <li key={entry.reference} className="grid gap-2 py-2">
           <div className="flex flex-wrap items-center justify-between gap-x-3">
             <strong>{entry.reference}</strong>
-            <span aria-live="polite">{deliveryLabel[entry.delivery]}</span>
+            <span aria-live="polite">{entry.lastTeamReplyAt ? "Com resposta da equipe" : deliveryLabel[entry.delivery]}</span>
           </div>
           {entry.requestedAt ? <time dateTime={entry.requestedAt} className="text-[var(--cliente-text-muted)]">
             {new Date(entry.requestedAt).toLocaleDateString("pt-BR")}
