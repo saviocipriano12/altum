@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
-import { fetchInboxJson } from "@/lib/inbox-request";
+import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
 import styles from "./conversations.module.css";
 
 export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, disabled, disabledHint, requiresTemplate, onUse }: {
@@ -32,11 +32,12 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
     try {
       const path = "/api/tenant/" + encodeURIComponent(tenantId) + "/appointments/" + encodeURIComponent(appointmentId)
         + "/confirmation-draft?chatId=" + encodeURIComponent(chatId);
-      const { response, payload } = await fetchInboxJson<{
+      const read = () => fetchInboxJson<{
         appointmentId?: string; chatId?: string; draft?: string; error?: string;
       }>((deadline) => authedFetch(path, {
         cache: "no-store", signal: AbortSignal.any([controller.signal, deadline]),
       }), 15000);
+      const { response, payload } = await retryInitialInboxRead(read, controller.signal);
       if (!response.ok || !payload.draft || payload.chatId !== chatId || payload.appointmentId !== appointmentId) {
         throw new Error(payload.error || "Não foi possível conferir o horário da reunião.");
       }
