@@ -154,7 +154,7 @@ export default function AutomaticFollowUpSettings({ tenantId }: { tenantId: stri
             </label>
             {selectedTemplate && <p className="whitespace-pre-wrap break-words">{selectedTemplate.displayText}</p>}
           </>}
-          <p>A regra vale para as próximas respostas da IA. Os retornos aparecem na Agenda e param se o cliente responder, a equipe assumir ou você desativar a regra.</p>
+          <p>Os retornos aparecem na Agenda. A Cyprian interrompe o envio se o cliente responder, a equipe assumir, a regra for desativada ou já houver um pedido de reunião ou um horário marcado.</p>
         </fieldset>}
         <ClientActionButton type="submit" variant="primary" disabled={saving || loading ||
           enabled && (!draft.stageId || (!draft.siteText.trim() && !channelId) || Boolean(channelId && (!selectedTemplate || loadingTemplates)))}>

@@ -59,6 +59,40 @@ function allowsAutomaticReturn(inbound: DocumentSnapshot, tenantId: string, chat
   return !requestsTimeToDecide(content.text) && !customerCallbackTiming(content.text);
 }
 
+async function assertNoAppointmentForAutomaticReturn(tx: Transaction, input: {
+  tenantId: string; chat: DocumentSnapshot; lead: DocumentSnapshot; proof: AutomaticFollowUpProof;
+}) {
+  const { tenantId, chat, lead, proof } = input;
+  // Times in older appointments can be timestamps or strings. A time range
+  // from Firestore would only cover one representation.
+  const appointments = await tx.get(adminDb.collection("appointments").where("tenantId", "==", tenantId).where("leadId", "==", lead.id)
+    .select("status", "deletedAt", "startAt", "endAt", "completedAt", "sourceLeadGeneration", "sourceChatId", "sourceMessageId",
+      "customerRequestUpdate.messageId", "requestedByCustomer"));
+  const replyAt = proactiveTime(chat.get("lastAgentMessageAt"));
+  const now = Date.now();
+  for (const appointment of appointments.docs) {
+    const row = appointment.data();
+    if (row.deletedAt || (row.sourceLeadGeneration != null
+      ? observationSnapshotVersion(row.sourceLeadGeneration) !== proof.leadGeneration
+      : proactiveTime(appointment.createTime) < proactiveTime(lead.createTime))) continue;
+    const status = String(row.status || "scheduled").toLowerCase();
+    if (status === "draft" && row.requestedByCustomer === true && row.sourceChatId === chat.id &&
+      (row.sourceMessageId === proof.inboundMessageId || row.customerRequestUpdate?.messageId === proof.inboundMessageId)) {
+      throw new AutomaticFollowUpUnavailable("O cliente pediu uma reunião nesta conversa. Confira o pedido na Agenda.");
+    }
+    const start = proactiveTime(row.startAt);
+    const end = proactiveTime(row.endAt);
+    if (["scheduled", "confirmed"].includes(status) && start &&
+      ((end > start ? end : start + 3_600_000) > now || (replyAt > 0 && start >= replyAt))) {
+      throw new AutomaticFollowUpUnavailable("Esta oportunidade já tem uma reunião na Agenda.");
+    }
+    const completedAt = proactiveTime(row.completedAt) || end || start;
+    if (status === "completed" && replyAt > 0 && completedAt >= replyAt) {
+      throw new AutomaticFollowUpUnavailable("Já houve uma reunião nesta oportunidade depois da última resposta da IA.");
+    }
+  }
+}
+
 /** Persist alongside the accepted primary reply. A restart can resume the
  * scheduling request without replaying the outbound provider call. */
 export async function readAutomaticFollowUpCandidate(tx: Transaction, input: {
@@ -140,5 +174,6 @@ export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
   if (!stages.some(stage => stage.id === policy.stageId && !stage.isTerminal)) {
     throw new AutomaticFollowUpUnavailable("A etapa escolhida para a retomada automática mudou.");
   }
+  await assertNoAppointmentForAutomaticReturn(tx, input);
   return policy;
 }

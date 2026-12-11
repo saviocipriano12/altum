@@ -22,11 +22,15 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
   const siteText = "Ainda posso ajudar com a proposta?";
   const originalFetch = globalThis.fetch;
   const requests: Array<Record<string, unknown>> = [];
+  let onNextTemplateLookup: (() => Promise<void>) | undefined;
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if (url.origin === "http://127.0.0.1:9099") return originalFetch(input, init);
     assert.equal(url.origin, "https://graph.facebook.com");
     if (url.pathname.endsWith("/qa-auto-return-waba/message_templates")) {
+      const onLookup = onNextTemplateLookup;
+      onNextTemplateLookup = undefined;
+      await onLookup?.();
       return Response.json({ data: [{ id: templateId, name: "retomar_proposta", language: "pt_BR", status: "APPROVED",
         category: "UTILITY", components: [{ type: "BODY", text: "Podemos retomar a proposta que você pediu?" }] }] });
     }
@@ -183,6 +187,64 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     }
     assert.equal((await longer.ref.get()).get("status"), "cancelled");
     assert.equal(requests.filter(body => body.type === "template").length, 1);
+
+    await save(true);
+    const booked = await deliver("reuniao_marcada");
+    const requested = await deliver("pedido_na_agenda");
+    const historical = await deliver("historico_de_reuniao");
+    const completedDuringWait = await deliver("reuniao_concluida_durante_a_espera");
+    const whileQueued = await deliver("reuniao_durante_a_fila", true);
+    async function appointment(fixture: Awaited<ReturnType<typeof deliver>>, data: FirebaseFirestore.DocumentData) {
+      await adminDb.collection("appointments").add({ tenantId, leadId: fixture.lead.id, ...data });
+    }
+    async function book(fixture: Awaited<ReturnType<typeof deliver>>) {
+      const startAt = new Date(Date.now() + 72 * 3_600_000);
+      await appointment(fixture, { status: "confirmed", startAt: startAt.toISOString(),
+        endAt: new Date(startAt.getTime() + 3_600_000).toISOString() });
+    }
+    await book(booked);
+    await appointment(requested, { status: "draft", requestedByCustomer: true, sourceChatId: requested.chat.id,
+      sourceMessageId: "original-meeting-request", customerRequestUpdate: { messageId: requested.inbound.id },
+      sourceLeadGeneration: (await requested.lead.get()).createTime! });
+    await appointment(historical, { status: "completed", endAt: new Date(Date.now() - 3_600_000) });
+    await appointment(historical, { status: "canceled", startAt: new Date(Date.now() + 72 * 3_600_000) });
+    assert.deepEqual(await runAutomaticFollowUpCandidatePass(5), { scheduled: 3, skipped: 2, pending: 0 });
+    const candidateRows = (await candidates()).docs;
+    assert.match(candidateRows.find(row => row.get("chatId") === booked.chat.id)?.get("reason"), /já tem uma reunião na Agenda/);
+    assert.match(candidateRows.find(row => row.get("chatId") === requested.chat.id)?.get("reason"), /pediu uma reunião nesta conversa/);
+
+    const meetingSchedules = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("status", "==", "scheduled").get()).docs;
+    const lateBooking = meetingSchedules.find(row => row.get("chatId") === whileQueued.chat.id)!;
+    const historicalBooking = meetingSchedules.find(row => row.get("chatId") === historical.chat.id)!;
+    const completedBooking = meetingSchedules.find(row => row.get("chatId") === completedDuringWait.chat.id)!;
+    assert.ok(lateBooking && historicalBooking && completedBooking);
+    await appointment(completedDuringWait, { status: "completed", completedAt: new Date(completedBooking.get("sourceAt") + 10_000) });
+    let bookedDuringTemplateCheck = false;
+    onNextTemplateLookup = async () => {
+      assert.equal((await lateBooking.ref.get()).get("status"), "queued");
+      await book(whileQueued);
+      bookedDuringTemplateCheck = true;
+    };
+    t.mock.timers.enable({ apis: ["Date"], now: Math.max(...meetingSchedules.map(row => row.get("executeAfter").toMillis())) + 1000 });
+    try {
+      assert.deepEqual(await runScheduledCommercialFollowUpPass(5), { sent: 1, cancelled: 2, pending: 0, attention: 0 });
+      assert.ok(bookedDuringTemplateCheck);
+      assert.equal((await historicalBooking.ref.get()).get("status"), "sent");
+      const completedMeetingReturn = await completedBooking.ref.get();
+      assert.equal(completedMeetingReturn.get("status"), "cancelled");
+      assert.match(completedMeetingReturn.get("endReason"), /houve uma reunião nesta oportunidade/);
+      const cancelled = await lateBooking.ref.get();
+      assert.equal(cancelled.get("status"), "cancelled");
+      assert.match(cancelled.get("endReason"), /já tem uma reunião na Agenda/);
+      const receipt = await adminDb.collection("chat_outbound_jobs").doc(cancelled.get("outboundJobId")).get();
+      assert.equal(receipt.get("status"), "dead_letter");
+      assert.equal(receipt.get("errorCode"), "FOLLOW_UP_CONTEXT_CHANGED");
+      assert.equal(receipt.get("providerAttemptStartedAt"), undefined);
+      assert.equal(requests.filter(body => body.type === "template").length, 1);
+    } finally {
+      t.mock.timers.reset();
+    }
   } finally {
     globalThis.fetch = originalFetch;
     for (const collection of await adminDb.listCollections()) {
