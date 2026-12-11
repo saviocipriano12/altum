@@ -6820,14 +6820,7 @@ export default function ClienteInboxPage() {
                   ? "Deixe o campo de mensagem vazio para inserir a confirmação." : undefined}
               onUse={(draft) => {
                 setMessageText(current => current.trim() ? current : draft);
-                const input = messageInputRef.current;
-                input?.focus({ preventScroll: true });
-                window.requestAnimationFrame(() => {
-                  if (input && input === messageInputRef.current && input.value === draft && document.activeElement === input) {
-                    input.setSelectionRange(0, 0);
-                    input.scrollTop = 0;
-                  }
-                });
+                messageInputRef.current?.focus({ preventScroll: true });
               }}
             />
           )}

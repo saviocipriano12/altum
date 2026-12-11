@@ -72,7 +72,7 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
         )}
       </div>
       {requiresTemplate ? <p>Use um modelo aprovado do WhatsApp para avisar o cliente.</p>
-        : inserted ? <p role="status">Confirmação pronta para revisar.</p>
+        : inserted ? <p role="status">{insertedDraft?.split("\n", 1)[0]}</p>
         : disabled && disabledHint ? <span className={styles.hint}>{disabledHint}</span>
         : error ? <p role="status">{error}</p> : <span className={styles.hint}>Confira o horário antes de enviar.</span>}
     </aside>
