@@ -232,6 +232,10 @@ export async function GET(
     }
     const items = visibleTasks.map((task) => {
       const lead = leadsById.get(String(task.leadId || ""));
+      const taskOwnerId = commercialRecordId(task.ownerUserId || task.assignedTo || task.ownerId);
+      const taskOwnerName = taskOwnerId === user.uid ? user.name
+        : typeof task.ownerName === "string" ? task.ownerName.trim()
+        : taskOwnerId && taskOwnerId === (lead?.assignedTo || lead?.ownerId) ? lead?.owner || "" : "";
       const dueAt = task.dueAt || null;
       const dueMillis = toMillis(dueAt);
       const status = task.status;
@@ -276,6 +280,8 @@ export async function GET(
         status,
         shopifyPostSale: (task.metadata as { workflow?: unknown } | undefined)?.workflow === shopifyPostSaleTaskWorkflow,
         ...(agendaView ? {
+          ownerUserId: taskOwnerId,
+          ownerName: taskOwnerName || null,
           hasConversationOrigin: Boolean(commercialRecordId(task.sourceChatId)),
           conversationContext: contexts?.get(task.id) ?? null,
           conversationContextUnavailable: conversationContextUnavailable && Boolean(commercialRecordId(task.sourceChatId)),

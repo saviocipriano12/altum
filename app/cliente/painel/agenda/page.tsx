@@ -91,6 +91,8 @@ type FollowUpTask = {
   leadId: string;
   title: string;
   status: "pending" | "done";
+  ownerUserId?: string | null;
+  ownerName?: string | null;
   shopifyPostSale?: boolean;
   hasConversationOrigin?: boolean;
   conversationContext?: { chatId: string; latestReplyAt: string | null } | null;
@@ -559,7 +561,7 @@ function UnifiedAgendaWorkspace() {
         if (taskIdFromQuery ? task.id !== taskIdFromQuery : (statusFilter === "done") !== isDone) continue;
 
         if (term) {
-          const text = `${task.title || ""} ${task.lead?.nome || ""} ${task.lead?.empresa || ""} ${task.lead?.owner || ""}`.toLowerCase();
+          const text = `${task.title || ""} ${task.lead?.nome || ""} ${task.lead?.empresa || ""} ${task.ownerName || task.lead?.owner || ""}`.toLowerCase();
           if (!text.includes(term)) continue;
         }
 
@@ -1690,6 +1692,8 @@ function AgendaBucketSection({
 
           const task = entry.raw;
           const isBusy = busyId === `task:${task.id}`;
+          const ownerName = task.ownerName?.trim() || (task.ownerUserId ? "Responsável sem nome"
+            : task.lead?.owner?.trim() || (task.lead?.ownerId ? "Responsável sem nome" : "Sem responsável"));
 
           return (
             <article
@@ -1717,7 +1721,7 @@ function AgendaBucketSection({
                   <p className="mt-0.5 break-words text-xs text-[var(--cliente-text-soft)] tabular-nums">
                     {task.lead?.nome || "Cliente"}
                     {task.lead?.empresa ? ` (${task.lead.empresa})` : ""}
-                    {` · ${task.lead?.owner?.trim() || (task.lead?.ownerId ? "Responsável sem nome" : "Sem responsável")}`}
+                    {` · ${ownerName}`}
                   </p>
                   {task.conversationContext?.latestReplyAt ? (
                     <p role="status" className="mt-1 text-xs font-medium text-[var(--cliente-text)]">
