@@ -8,7 +8,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClientActionButton, PageHeader, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import { isTenantReadiness, tenantReadinessUrl, useTenantReadiness, type TenantReadinessPayload } from "@/app/cliente/painel/hooks/use-tenant-readiness";
 import { authedFetch } from "@/app/lib/authed-fetch";
-import { clientReadinessTaskHref } from "@/lib/client-readiness-navigation";
+import { clientReadinessTaskHref, whatsappDeliveryTestHref } from "@/lib/client-readiness-navigation";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
 import { clientSettingsHref } from "@/lib/client-settings-index";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -63,7 +63,11 @@ export default function ClienteGoLivePage() {
   const validation = activation?.validation;
   const approved = activation?.status === "approved";
   const firstBlocker = blockers[0];
-  const firstAction = firstBlocker && taskHref(firstBlocker);
+  const firstAction = blockers.flatMap(item => {
+    const href = taskHref(item);
+    return href ? [{ item, href }] : [];
+  })[0];
+  const whatsappTest = readiness?.whatsappDeliveryTest;
   const manualSteps = readiness?.onboarding?.steps?.filter(step => step.mode === "manual") || [];
 
   function taskHref(item: { href: string; id: string }) {
@@ -154,10 +158,10 @@ export default function ClienteGoLivePage() {
                 {!failed && blockers.length > 0 && validation?.status === "approved" ? " Novas pendências exigem outra verificação." : ""}
               </p>
             </div>
-            {!failed && firstAction && <Link className={primaryLink} href={firstAction}>
-              {firstBlocker.id === "channel_connected"
+            {!failed && firstAction && <Link className={primaryLink} href={firstAction.href}>
+              {firstAction.item.id === "channel_connected"
                 ? readiness.summary.configuredMessagingChannels > 0 ? "Revisar conexão" : "Conectar um canal"
-                : criterionText[firstBlocker.id]?.action || "Resolver pendência"}
+                : criterionText[firstAction.item.id]?.action || "Resolver pendência"}
               <ArrowUpRight size={16} aria-hidden="true" />
             </Link>}
             {!failed && activation?.gateStatus === "open" && <ClientActionButton tone="primary" disabled={loading || operation !== null || !canValidate}
@@ -166,6 +170,22 @@ export default function ClienteGoLivePage() {
             </ClientActionButton>}
           </div>
         </PanelCard>
+
+        {!failed && whatsappTest && canUseInbox && hasModule("whatsapp") && <PanelCard className="p-4 sm:p-5">
+          <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-sm font-semibold">Teste de mensagens no WhatsApp</h2>
+              <p className="mt-1 text-sm text-[var(--cliente-text-muted)]">{whatsappTest.verifiedAt
+                ? `Entrada e entrega confirmadas em ${formatDate.format(new Date(whatsappTest.verifiedAt))}.`
+                : "O número está configurado. Faça uma troca de mensagens antes do primeiro atendimento."}</p>
+            </div>
+            {hasCapability("manage_channels") && hasCapability("respond_inbox") &&
+              <Link className={rowLink} href={whatsappDeliveryTestHref(tenantId, whatsappTest.channelId)}>
+                {whatsappTest.verifiedAt ? "Ver teste do WhatsApp" : "Testar número conectado"}
+                <ArrowUpRight size={15} aria-hidden="true" />
+              </Link>}
+          </div>
+        </PanelCard>}
 
         {!failed && canUseInbox && blockers.length > 0 && firstBlocker?.id !== "channel_connected" && readiness.summary.operationalChannels > 0 &&
           <p className="px-1 text-sm text-[var(--cliente-text-muted)]">

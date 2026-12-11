@@ -25,6 +25,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ChannelDirectory } from "./channel-directory-view";
 import { channelCondition, channelInDirectory, channelType, type ChannelType } from "./channel-directory";
 import styles from "./channels.module.css";
+import WhatsAppDeliveryCheck from "./whatsapp-delivery-check";
 import {
   BrandIcon,
   type BrandIconId,
@@ -469,6 +470,7 @@ function TenantChannels() {
   const searchParams = useSearchParams();
   const returnToConversation = inboxChannelReturnHref(tenant?.tenantId, searchParams);
   const requestedChannelId = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("channelId") : null;
+  const openDeliveryTest = Boolean(requestedChannelId && searchParams.get("deliveryCheck") === "1");
   const requestedPendingId = tenant?.tenantId === searchParams.get("tenantId") ? commercialRecordId(searchParams.get("pendingId")) : null;
   const returnedAuthorization = tenant?.tenantId === searchParams.get("tenantId") ? searchParams.get("authorizationStatus") : null;
   const authorizationError = returnedAuthorization === "cancelled" ? "A autorização foi cancelada. Quando quiser continuar, abra a conexão novamente."
@@ -1654,6 +1656,12 @@ function TenantChannels() {
                   summary={selectedPlaybook.summary}
                   links={selectedPlaybook.links}
                 />
+                {tenant?.tenantId && canManage && hasCapability("respond_inbox") &&
+                  selectedChannel.provider === "meta_whatsapp" && selectedChannel.channelScope !== "personal" &&
+                  selectedChannel.inboundReady && selectedChannel.outboundReady && (
+                    <WhatsAppDeliveryCheck key={selectedChannel.id} tenantId={tenant.tenantId} channelId={selectedChannel.id}
+                      initiallyOpen={openDeliveryTest} />
+                  )}
                 <details className={styles.advanced}>
                   <summary>Alterar método de conexão</summary>
                   <div className="pt-2">{providerOptions}</div>

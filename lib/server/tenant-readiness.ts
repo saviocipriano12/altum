@@ -13,6 +13,7 @@ import {
 import { AI_QUEUE_JOB_TYPE } from "@/lib/server/ai/queue";
 import { getTenantSettings } from "@/lib/server/tenant";
 import { isExternalMessagingChannel, projectTenantChannelReadiness } from "@/lib/server/integrations/channel-readiness";
+import { whatsappDeliveryCheckChannel, whatsappDeliveryCheckRef } from "@/lib/server/integrations/whatsapp-delivery-check";
 
 type Tone = "neutral" | "success" | "warning" | "danger" | "info";
 type ModuleStatus = "ready" | "partial" | "pending";
@@ -197,6 +198,7 @@ export type TenantReadinessSnapshot = {
   onboarding: TenantOnboardingProgress;
   checklist: TenantGoLiveCriterion[];
   activation: TenantGoLiveActivation;
+  whatsappDeliveryTest?: { channelId: string; verifiedAt: string | null };
   blockers: TenantReadinessItem[];
   modules: TenantModuleReadiness[];
   insights: Array<{ id: string; title: string; description: string }>;
@@ -510,6 +512,18 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
   const messagingChannels = channels.filter(item => isExternalMessagingChannel(clean(item.type, 40).toLowerCase()));
   const configuredMessagingChannels = messagingChannels.length;
   const operationalChannels = messagingChannels.filter(isChannelOperational).length;
+  const testableWhatsAppChannels = channelsSnap.docs.flatMap(doc => {
+    const channel = whatsappDeliveryCheckChannel(doc);
+    return channel ? [{ id: doc.id, version: channel.version }] : [];
+  });
+  const deliveryChecks = testableWhatsAppChannels.length
+    ? await adminDb.getAll(...testableWhatsAppChannels.map(channel => whatsappDeliveryCheckRef(tenantId, channel.id))) : [];
+  const deliveryTests = testableWhatsAppChannels.map((channel, index) => {
+    const evidence = deliveryChecks[index]?.data();
+    return { channelId: channel.id, verifiedAt: evidence?.tenantId === tenantId && evidence?.channelId === channel.id &&
+      evidence.verifiedVersion === channel.version ? toIso(evidence.verifiedAt) : null };
+  });
+  const whatsappDeliveryTest = deliveryTests.find(test => test.verifiedAt) || deliveryTests[0];
   const messagingConnectionEvidence = messagingChannels.some(channel => channel.outboundReady === true && channel.inboundReady !== true)
     ? "O envio está configurado. Confira a entrada de mensagens em Canais."
     : messagingChannels.some(channel => channel.inboundReady === true && channel.outboundReady !== true)
@@ -1409,6 +1423,7 @@ export async function getTenantReadinessSnapshot(tenantId: string): Promise<Tena
     onboarding: onboardingProgress,
     checklist,
     activation,
+    ...(whatsappDeliveryTest ? { whatsappDeliveryTest } : {}),
     blockers: blockers.slice(0, 8),
     modules,
     insights,
