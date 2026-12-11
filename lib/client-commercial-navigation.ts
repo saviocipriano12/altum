@@ -18,7 +18,7 @@ const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   capture: [...COMMON, "submissionId", "view"],
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai", "conversationType"],
-  crm: [...COMMON, "view", "channel", "focus"],
+  crm: [...COMMON, "view", "channel", "focus", "resumeList"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab", "recordId", "proposalStatus", "financeStatus"],
   followUps: [...COMMON],
@@ -53,6 +53,39 @@ export function crmChannelFilter(value: string | null | undefined) {
 
 export function crmFocusFilter(value: string | null | undefined): CrmFocusFilter {
   return value === "today" || value === "needs_response" || value === "proposal" || value === "no_owner" || value === "hot" ? value : "all";
+}
+
+export const CRM_LIST_SEARCH_LIMIT = 240;
+type CrmListState = { search: string; stage: string; heat: string; owner: string };
+
+function crmListKey(tenantId: string, userId: string) {
+  return JSON.stringify(["cyprian-crm-list", tenantId, userId]);
+}
+
+export function rememberCrmList(tenantId: string, userId: string, leadId: string, state: CrmListState, storage?: QueueStorage) {
+  if (!commercialRecordId(leadId)) return false;
+  try {
+    (storage ?? sessionStorage).setItem(crmListKey(tenantId, userId), JSON.stringify({
+      leadId, ...state, search: state.search.slice(0, CRM_LIST_SEARCH_LIMIT),
+    }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readCrmList(tenantId: string, userId: string, leadId: string, storage?: QueueStorage): CrmListState | null {
+  try {
+    const saved = JSON.parse((storage ?? sessionStorage).getItem(crmListKey(tenantId, userId)) || "null");
+    if (saved?.leadId !== leadId || typeof saved.search !== "string") return null;
+    const filter = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 240 ? value : "all";
+    return {
+      search: saved.search.slice(0, CRM_LIST_SEARCH_LIMIT),
+      stage: filter(saved.stage), heat: filter(saved.heat), owner: filter(saved.owner),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function appendQuery(path: string, query: URLSearchParams) {
@@ -123,6 +156,7 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
         continue;
       }
       if (page === "crm" && param === "focus" && crmFocusFilter(value) === "all") continue;
+      if (page === "crm" && param === "resumeList" && (value !== "1" || !crmLeadSelection(url.searchParams).id)) continue;
       if (page === "agenda" && param === "calendar" && !agendaCalendarMode(value)) continue;
       if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (page === "proposals" && param === "tab" && value !== "finance") continue;
@@ -178,6 +212,7 @@ export function commercialHref(page: CommercialPage, input: {
   view?: "list" | "pipeline" | "analytics" | "appointments" | "returns" | "overdue" | "entradas";
   crmChannel?: string | null;
   crmFocus?: CrmFocusFilter;
+  crmResumeList?: boolean;
   inboxQueue?: "unassigned" | "assigned_waiting" | "sla_breached";
   calendar?: AgendaCalendarMode;
   date?: string;
@@ -213,6 +248,7 @@ export function commercialHref(page: CommercialPage, input: {
     if (channel !== "all") search.set("channel", channel);
     const focus = crmFocusFilter(input.crmFocus);
     if (focus !== "all") search.set("focus", focus);
+    if (input.crmResumeList && leadId) search.set("resumeList", "1");
   }
   if (page === "agenda" && !recordId && (create === "appointment" || (leadId && create === "return"))) search.set("create", create);
   if (page === "proposals") {

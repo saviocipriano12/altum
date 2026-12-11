@@ -1,7 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { commercialHref, commercialReturn, crmChannelFilter, crmFocusFilter, crmLeadSelection, type CrmFocusFilter } from "@/lib/client-commercial-navigation";
+import {
+  commercialHref, commercialReturn, CRM_LIST_SEARCH_LIMIT, crmChannelFilter, crmFocusFilter, crmLeadSelection,
+  readCrmList, rememberCrmList, type CrmFocusFilter,
+} from "@/lib/client-commercial-navigation";
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
 import { OpportunityConversationFields } from "./opportunity-conversation-fields";
 import { CrmAppointmentCard } from "./crm-appointment-card";
@@ -458,6 +461,7 @@ function defaultServerPhoneViewport() {
 }
 const CRM_PAGE_SIZE = 80;
 const CRM_LEAD_LIST = `leads?limit=${CRM_PAGE_SIZE}&view=compact&signals=deferred`;
+const CRM_RESUME_PAGE_LIMIT = 3;
 
 type CrmLeadPage = {
   tenantId?: string;
@@ -737,6 +741,7 @@ function CrmWorkspaceContent() {
   const searchParams = useSearchParams();
   const { id: leadFromQuery, invalid: invalidLeadBookmark } = crmLeadSelection(searchParams);
   const viewFromQuery = searchParams.get("view");
+  const resumeLeadId = searchParams.get("resumeList") === "1" ? leadFromQuery : null;
   const channelFilter = crmChannelFilter(searchParams.get("channel"));
   const focusFilter = crmFocusFilter(searchParams.get("focus"));
   const { tenant, hasCapability, hasModule } = useClienteTenant();
@@ -760,6 +765,11 @@ function CrmWorkspaceContent() {
   const includeConversationSignals = hasModule("inbox");
   const commercialBack = commercialReturn(searchParams, tenant?.tenantId, leadFromQuery);
 
+  function walletReturnHref(leadId: string) {
+    return commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view, crmChannel: channelFilter,
+      crmFocus: focusFilter, crmResumeList: resumeLeadId === leadId });
+  }
+
   function leadDestination(
     page: "agenda" | "proposals" | "inbox",
     leadId: string,
@@ -767,7 +777,7 @@ function CrmWorkspaceContent() {
   ) {
     const origin = commercialReturn(searchParams, tenant?.tenantId, leadId);
     if (page === "inbox" && !options.chatId && origin?.page === "inbox") return origin.href;
-    const returnTo = origin?.href || commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view, crmChannel: channelFilter, crmFocus: focusFilter });
+    const returnTo = origin?.href || walletReturnHref(leadId);
     return commercialHref(page, { tenantId: tenant?.tenantId, leadId, returnTo, ...options });
   }
   const canManagePipeline = hasCapability("manage_pipeline");
@@ -800,6 +810,9 @@ function CrmWorkspaceContent() {
   const [stageFilter, setStageFilter] = useState("all");
   const [heatFilter, setHeatFilter] = useState("all");
   const [ownerFilter, setOwnerFilter] = useState("all");
+  const resumeScope = JSON.stringify([tenant?.tenantId, tenant?.userId, resumeLeadId]);
+  const [walletResume, setWalletResume] = useState<{ scope: string; hasSnapshot: boolean } | null>(null);
+  const [resumeScan, setResumeScan] = useState<{ id: string; pages: number; lastOffset: number | null } | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -826,6 +839,9 @@ function CrmWorkspaceContent() {
   const [showLeadProfile, setShowLeadProfile] = useState(Boolean(leadFromQuery));
   const [profileSection, setProfileSection] = useState<ProfileSection>("summary");
   const profileTrigger = useRef<HTMLButtonElement | null>(null);
+  const walletHeading = useRef<HTMLHeadingElement>(null);
+  const returnFocusLead = useRef<string | null>(null);
+  const [returnNotice, setReturnNotice] = useState<{ id: string; filterScope: string } | null>(null);
   const [isDesktopCrmViewport, setIsDesktopCrmViewport] = useState(false);
   const showCurrentProfile = showLeadProfile && !invalidLeadBookmark && (!leadFromQuery || leadFromQuery === selectedLeadId);
   const showDesktopDetails = showCurrentProfile && isDesktopCrmViewport;
@@ -873,6 +889,8 @@ function CrmWorkspaceContent() {
     setDetail(null);
     setTotalLeadCount(0);
     setNextLeadOffset(null);
+    setResumeScan(null);
+    setReturnNotice(null);
     setPipelineCoverage(null);
     setMetricsSummary({});
     setLoading(false);
@@ -1040,6 +1058,37 @@ function CrmWorkspaceContent() {
       }
     }
   }, [clearRevokedWorkspace, includeConversationSignals, loadingMore, loadSignals, nextLeadOffset, tenant?.tenantId, totalLeadCount]);
+
+  useEffect(() => {
+    if (!tenant?.tenantId || !tenant.userId || !resumeLeadId || walletResume?.scope === resumeScope) return;
+    const saved = readCrmList(tenant.tenantId, tenant.userId, resumeLeadId);
+    if (saved) {
+      setSearch(saved.search);
+      setStageFilter(saved.stage);
+      setHeatFilter(saved.heat);
+      setOwnerFilter(saved.owner);
+      setResumeScan({ id: resumeLeadId, pages: 0, lastOffset: null });
+    }
+    setWalletResume({ scope: resumeScope, hasSnapshot: Boolean(saved) });
+  }, [resumeLeadId, resumeScope, tenant?.tenantId, tenant?.userId, walletResume?.scope]);
+
+  useEffect(() => {
+    if (!tenant?.tenantId || !tenant.userId || !resumeLeadId || walletResume?.scope !== resumeScope || !walletResume.hasSnapshot) return;
+    rememberCrmList(tenant.tenantId, tenant.userId, resumeLeadId, {
+      search, stage: stageFilter, heat: heatFilter, owner: ownerFilter,
+    });
+  }, [heatFilter, ownerFilter, resumeLeadId, resumeScope, search, stageFilter, tenant?.tenantId, tenant?.userId, walletResume]);
+
+  const resumingMissingLead = Boolean(resumeScan && !unavailableLeadIds.current.has(resumeScan.id)
+    && !leads.some(lead => lead.id === resumeScan.id));
+  const canScanNextPage = resumingMissingLead && resumeScan && nextLeadOffset !== null &&
+    resumeScan.pages < CRM_RESUME_PAGE_LIMIT && resumeScan.lastOffset !== nextLeadOffset;
+  const restoringWalletPage = resumingMissingLead && (loadingMore || Boolean(canScanNextPage));
+  useEffect(() => {
+    if (!canScanNextPage || !resumeScan || loading || loadingMore || nextLeadOffset === null) return;
+    setResumeScan({ ...resumeScan, pages: resumeScan.pages + 1, lastOffset: nextLeadOffset });
+    void loadMoreLeads();
+  }, [canScanNextPage, loadMoreLeads, loading, loadingMore, nextLeadOffset, resumeScan]);
 
   function retryConversationSignals() {
     const tenantId = tenant?.tenantId;
@@ -1236,6 +1285,26 @@ function CrmWorkspaceContent() {
     });
   }, [channelFilter, deferredSearch, focusFilter, heatFilter, leads, ownerFilter, stageFilter]);
 
+  const walletFilterScope = JSON.stringify([view, channelFilter, focusFilter, stageFilter, heatFilter, ownerFilter, search]);
+  useEffect(() => {
+    const id = returnFocusLead.current;
+    if (!id || showCurrentProfile || loading || restoringWalletPage || deferredSearch !== search
+      || (focusFilter === "needs_response" && signalsLoading > 0)) return;
+    const frame = requestAnimationFrame(() => {
+      const row = [...document.querySelectorAll<HTMLButtonElement>(`[data-crm-lead="${CSS.escape(id)}"]`)]
+        .find(button => button.getClientRects().length > 0);
+      const trigger = profileTrigger.current;
+      const target = trigger?.getClientRects().length ? trigger : row;
+      const destination = target || walletHeading.current;
+      destination?.focus({ preventScroll: true });
+      destination?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      setReturnNotice(!target && view !== "analytics" && !error ? { id, filterScope: walletFilterScope } : null);
+      returnFocusLead.current = null;
+      setResumeScan(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [deferredSearch, error, filteredLeads, focusFilter, loading, restoringWalletPage, search, showCurrentProfile, signalsLoading, view, walletFilterScope]);
+
   const availableOwners = useMemo(() => {
     const owners = new Map<string, string>();
     for (const lead of leads) {
@@ -1391,12 +1460,14 @@ function CrmWorkspaceContent() {
   const assignmentOverLimit = assignmentLeadIds.length > MAX_LEAD_ASSIGNMENT_BATCH;
   const assignmentLimitMessage = `Selecione até ${MAX_LEAD_ASSIGNMENT_BATCH} oportunidades por vez para distribuir.`;
 
-  function replaceLeadQuery(leadId: string | null) {
+  function replaceLeadQuery(leadId: string | null, resumeList = false) {
     const url = new URL(window.location.href);
     const selection = crmLeadSelection(url.searchParams);
-    if (!selection.invalid && selection.id === leadId) return;
+    if (!selection.invalid && selection.id === leadId && (url.searchParams.get("resumeList") === "1") === resumeList) return;
     if (leadId) url.searchParams.set("leadId", leadId);
     else url.searchParams.delete("leadId");
+    if (leadId && resumeList) url.searchParams.set("resumeList", "1");
+    else url.searchParams.delete("resumeList");
     if (!leadId || url.searchParams.get("returnLeadId") !== leadId) {
       url.searchParams.delete("returnLeadId");
       url.searchParams.delete("returnTo");
@@ -1406,16 +1477,23 @@ function CrmWorkspaceContent() {
 
   function selectLead(leadId: string, trigger?: HTMLButtonElement) {
     profileTrigger.current = trigger || null;
+    setReturnNotice(null);
+    setResumeScan(null);
+    const saved = Boolean(tenant?.tenantId && tenant.userId && rememberCrmList(tenant.tenantId, tenant.userId, leadId, {
+      search, stage: stageFilter, heat: heatFilter, owner: ownerFilter,
+    }));
+    if (saved) setWalletResume({ scope: JSON.stringify([tenant?.tenantId, tenant?.userId, leadId]), hasSnapshot: true });
     setSelectedLeadId(leadId);
     setShowLeadProfile(true);
     setProfileSection("summary");
-    replaceLeadQuery(leadId);
+    replaceLeadQuery(leadId, saved);
   }
 
   function closeLeadDetails() {
+    returnFocusLead.current = selectedLeadId;
+    setReturnNotice(null);
     setShowLeadProfile(false);
     replaceLeadQuery(null);
-    window.requestAnimationFrame(() => profileTrigger.current?.focus());
   }
 
   function clearFilters() {
@@ -1776,7 +1854,7 @@ function CrmWorkspaceContent() {
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
     agendaHref={commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, view: "returns", calendar: "list",
-      returnTo: commercialHref("crm", { tenantId: tenant.tenantId, leadId: selectedLead.id, view, crmChannel: channelFilter, crmFocus: focusFilter }) })}
+      returnTo: walletReturnHref(selectedLead.id) })}
     conversationHref={leadDestination("inbox", selectedLead.id)} onRefresh={() => void loadDetail(selectedLead.id)} /> : null;
   const stageControl = <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">
     <CrmSelect aria-label="Etapa da oportunidade" value={nextStage} onChange={event => setNextStage(event.target.value)} disabled={!canMoveStage || savingStage}>
@@ -2500,7 +2578,7 @@ function CrmWorkspaceContent() {
     <>
       <CrmWorkspace className={styles.workspace}>
       <header className={styles.header}>
-        <h1 className={styles.heading}>Clientes</h1>
+        <h1 ref={walletHeading} tabIndex={-1} className={styles.heading}>Clientes</h1>
         <div className={styles.headerActions}>
           <div className={styles.viewSwitcher}>
             <CrmTabs active={view === "pipeline" ? "Funil" : "Lista"} viewsOnly />
@@ -2590,7 +2668,8 @@ function CrmWorkspaceContent() {
               </div>
               <div className={styles.searchField}>
                 <Search size={16} aria-hidden="true" />
-                <CrmInput id="crm-customer-search" value={search} onChange={event => setSearch(event.target.value)} aria-label="Buscar clientes" placeholder="Buscar cliente" />
+                <CrmInput id="crm-customer-search" value={search} maxLength={CRM_LIST_SEARCH_LIMIT}
+                  onChange={event => setSearch(event.target.value)} aria-label="Buscar clientes" placeholder="Buscar cliente" />
               </div>
               <CrmButton type="button" aria-expanded={filtersOpen} aria-controls="crm-more-filters" className={filterCount ? styles.filterActive : undefined} onClick={() => setFiltersOpen(open => !open)}>
                 <SlidersHorizontal size={15} aria-hidden="true" /> Filtros{filterCount ? ` (${filterCount})` : ""}
@@ -2639,6 +2718,7 @@ function CrmWorkspaceContent() {
                 <label className={view === "pipeline" ? styles.desktopStageFilter : undefined}><span>Etapa</span>
                   <CrmSelect value={stageFilter} onChange={event => setStageFilter(event.target.value)}>
                     <option value="all">Todas as etapas</option>
+                    {stageFilter !== "all" && !stageOptions.includes(stageFilter) ? <option value={stageFilter}>Etapa anterior</option> : null}
                     {stageOptions.map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
                   </CrmSelect>
                 </label>
@@ -2651,6 +2731,9 @@ function CrmWorkspaceContent() {
                 <label><span>Responsável</span>
                   <CrmSelect value={ownerFilter} onChange={event => setOwnerFilter(event.target.value)}>
                     <option value="all">Todos</option>
+                    {ownerFilter !== "all" && !availableOwners.some(owner => owner.id === ownerFilter) ? (
+                      <option value={ownerFilter}>Responsável anterior</option>
+                    ) : null}
                     {availableOwners.map(owner => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
                   </CrmSelect>
                 </label>
@@ -2665,9 +2748,22 @@ function CrmWorkspaceContent() {
             {view === "pipeline" && phoneStage ? (
               <label className={styles.phoneStage}><span>Etapa exibida</span>
                 <CrmSelect value={phoneStage} onChange={event => setStageFilter(event.target.value)}>
+                  {!stageOptions.includes(phoneStage) ? <option value={phoneStage}>Etapa anterior</option> : null}
                   {stageOptions.map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
                 </CrmSelect>
               </label>
+            ) : null}
+            {restoringWalletPage && !showCurrentProfile ? (
+              <p role="status" className="text-xs text-[var(--cliente-card-text-muted)]">Localizando a ficha na carteira…</p>
+            ) : null}
+            {returnNotice?.filterScope === walletFilterScope && !showCurrentProfile ? (
+              <p role="status" className="rounded-lg bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs text-[var(--cliente-card-text)]">
+                {filteredLeads.some(lead => lead.id === returnNotice.id)
+                  ? "A ficha está em outra etapa exibida no funil."
+                  : leads.some(lead => lead.id === returnNotice.id) || nextLeadOffset === null
+                    ? "A ficha que você abriu está fora desta lista. Ajuste os filtros para encontrá-la."
+                    : "A ficha ainda não apareceu nesta lista. Você pode carregar mais clientes."}
+              </p>
             ) : null}
           </div>
           {choosingContacts ? (
@@ -2712,7 +2808,7 @@ function CrmWorkspaceContent() {
                   <div key={lead.id} className={styles.tableRow} data-active={active}>
                     {choosingContacts ? <input type="checkbox" className={styles.rowCheckbox} checked={selectedLeadIds.includes(lead.id)}
                       onChange={() => toggleLeadSelection(lead.id)} aria-label={`Selecionar ${lead.nome || "contato"}`} /> : null}
-                    <button type="button" onClick={event => selectLead(lead.id, event.currentTarget)} className={styles.rowLink} aria-current={active ? "true" : undefined}>
+                    <button type="button" data-crm-lead={lead.id} onClick={event => selectLead(lead.id, event.currentTarget)} className={styles.rowLink} aria-current={active ? "true" : undefined}>
                       <span className={styles.rowName}>
                         <CrmAvatar name={lead.nome} photoUrl={leadPhotoUrl(lead)}
                           subtitle={[lead.opportunityTitle, lead.empresa || lead.telefone || lead.email].filter(Boolean).join(" · ")} />
@@ -2811,7 +2907,7 @@ function CrmWorkspaceContent() {
                                     <GripVertical size={16} aria-hidden="true" />
                                   </span>
                                 ) : null}
-                                <button type="button" aria-current={active ? "true" : undefined} onClick={event => selectLead(lead.id, event.currentTarget)}
+                                <button type="button" data-crm-lead={lead.id} aria-current={active ? "true" : undefined} onClick={event => selectLead(lead.id, event.currentTarget)}
                                   className={styles.boardLead} data-draggable={canMoveStage}>
                                   <CrmAvatar name={lead.nome} subtitle={lead.opportunityTitle || lead.empresa || lead.telefone || lead.email}
                                     photoUrl={leadPhotoUrl(lead)} size="sm" />

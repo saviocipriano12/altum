@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeConversationMessage, readInboxQueue, rememberInboxQueue, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, crmChannelFilter, crmLeadSelection, selectInboxConversation } from "../lib/client-commercial-navigation.ts";
+import {
+  closeConversationMessage, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn,
+  commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, CRM_LIST_SEARCH_LIMIT,
+  crmChannelFilter, crmLeadSelection, readCrmList, readInboxQueue, rememberCrmList, rememberInboxQueue, selectInboxConversation,
+} from "../lib/client-commercial-navigation.ts";
 import { commercialFinanceStatus, upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
 import { GET as legacyPipeline } from "../app/cliente/painel/pipeline/route.ts";
 
@@ -61,6 +65,35 @@ test("the CRM restores a valid channel on return to the same customer and compan
   assert.equal(commercialReturn(agenda, "other-tenant", leadId), null);
   assert.equal(crmChannelFilter(" ".repeat(70)), "all");
   assert.equal(crmChannelFilter("a\nb"), "all");
+});
+
+test("a CRM return can resume the same customer list without adding its filters to the URL", () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
+  const snapshot = { search: "Mariana", stage: "negociacao", heat: "quente", owner: "Vendedora 1" };
+  assert.equal(rememberCrmList(tenantId, "manager", leadId, snapshot, storage), true);
+  assert.deepEqual(readCrmList(tenantId, "manager", leadId, storage), snapshot);
+  assert.equal(readCrmList(tenantId, "seller", leadId, storage), null);
+  assert.equal(readCrmList("other-tenant", "manager", leadId, storage), null);
+  assert.equal(readCrmList(tenantId, "manager", "other-lead", storage), null);
+  const origin = commercialHref("crm", { tenantId, leadId, view: "pipeline", crmChannel: "instagram", crmResumeList: true });
+  const agenda = query(commercialHref("agenda", { tenantId, leadId, returnTo: origin }));
+  const destination = commercialReturn(agenda, tenantId, leadId);
+  assert.equal(destination?.page, "crm");
+  const restoredParams = query(destination!.href);
+  const originParams = query(origin);
+  restoredParams.sort();
+  originParams.sort();
+  assert.deepEqual([...restoredParams], [...originParams]);
+  assert.equal(query(origin).get("resumeList"), "1");
+  assert.equal(query(origin).get("q"), null);
+  assert.equal(origin.includes(snapshot.search), false);
+  assert.equal(query(commercialHref("crm", { tenantId, crmResumeList: true })).has("resumeList"), false);
+  assert.equal(rememberCrmList(tenantId, "manager", leadId, { ...snapshot, search: "a".repeat(500) }, storage), true);
+  assert.equal(readCrmList(tenantId, "manager", leadId, storage)?.search.length, CRM_LIST_SEARCH_LIMIT);
+  const disabled = { getItem() { throw new Error(); }, setItem() { throw new Error(); } };
+  assert.equal(rememberCrmList(tenantId, "manager", leadId, snapshot, disabled), false);
+  assert.equal(readCrmList(tenantId, "manager", leadId, disabled), null);
 });
 
 test("a return can be scheduled directly and points to the exact conversation and message", () => {
