@@ -6,8 +6,11 @@ import { audioWaveformPeaks } from "../lib/audio-waveform.ts";
 test("stream parses fragmented frames and UTF-8 without waiting for a polling timer", async () => {
   const bytes = new TextEncoder().encode(': heartbeat\r\n\r\ndata: {"kind":"ready"}\r\n\r\ndata: {"kind":"messages","ids":["áudio-1"]}\n\ndata: {"kind":"chats"}\n\n');
   const body = new ReadableStream<Uint8Array>({ start(c) { for (const byte of bytes) c.enqueue(Uint8Array.of(byte)); c.close(); } });
-  const events: unknown[] = []; await readInboxEventStream(body, event => events.push(event));
+  const events: unknown[] = [];
+  let framesSeen = 0;
+  await readInboxEventStream(body, event => events.push(event), () => { framesSeen += 1; });
   assert.deepEqual(events, [{ kind: "ready" }, { kind: "messages", ids: ["áudio-1"] }, { kind: "chats" }]);
+  assert.equal(framesSeen, 4);
 });
 test("invalid message references close the stream", async () => {
   const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode('data: {"kind":"messages","ids":["other/chat"]}\n\n')); c.close(); } });

@@ -3086,7 +3086,11 @@ export default function ClienteInboxPage() {
       }
 
       const closeUnavailableConversation = (response: Response, message?: string) => {
-        if (![401, 403, 404].includes(response.status)) return false;
+        if (response.status === 401) {
+          if (userId) setExpiredSessionScope(JSON.stringify([tenantId, userId]));
+          return true;
+        }
+        if (response.status !== 403 && response.status !== 404) return false;
         controller.abort();
         setDetail(null);
         setMessages([]);
@@ -3461,7 +3465,7 @@ export default function ClienteInboxPage() {
   // The stream's first snapshot also refreshes the list. Start after the
   // initial read, or as soon as a conversation linked directly is available.
   const liveMessagesConnected = useInboxLiveMessages({
-    tenantId: queueOpened || (selectedChatId && detail?.chat?.id === selectedChatId) ? tenant?.tenantId : undefined,
+    tenantId: !requiresSignIn && (queueOpened || (selectedChatId && detail?.chat?.id === selectedChatId)) ? tenant?.tenantId : undefined,
     chatId: selectedChatId,
     oldestMs: messages.length ? toDate(messages[0].createdAt)?.getTime() || 0 : 0,
     onChatsChange: async () => { await loadChats({ silent: true, preserveExisting: true }); },
@@ -3469,7 +3473,7 @@ export default function ClienteInboxPage() {
   });
 
   useAdaptivePolling({
-    enabled: Boolean(tenant?.tenantId && selectedChatId && ["whatsapp", "instagram", "messenger"].includes(detail?.chat?.channel || "")),
+    enabled: !requiresSignIn && Boolean(tenant?.tenantId && selectedChatId && ["whatsapp", "instagram", "messenger"].includes(detail?.chat?.channel || "")),
     onTick: async () => {
       const tenantId = tenant?.tenantId, chatId = selectedChatId;
       if (!tenantId || !chatId) return;
@@ -3493,7 +3497,7 @@ export default function ClienteInboxPage() {
   });
 
   useAdaptivePolling({
-    enabled: Boolean(tenant?.tenantId && selectedChatId),
+    enabled: !requiresSignIn && Boolean(tenant?.tenantId && selectedChatId),
     onTick: () => {
       if (!selectedChatId) return;
       return loadSelectedChat(selectedChatId, { withMessages: true, silent: true, incrementalMessages: true });
@@ -3526,7 +3530,7 @@ export default function ClienteInboxPage() {
   }, [loadingMessages, messages.length, readingPosition.restoring, scrollMessagesToBottom, selectedChatId]);
 
   useAdaptivePolling({
-    enabled: queueOpened,
+    enabled: queueOpened && !requiresSignIn,
     onTick: async () => {
       await loadChats({ silent: true, preserveExisting: true });
     },
@@ -3538,7 +3542,7 @@ export default function ClienteInboxPage() {
   });
 
   useAdaptivePolling({
-    enabled: Boolean(tenant?.tenantId && tenantChannels.some(channel => channel.type === "instagram" || channel.type === "messenger")),
+    enabled: !requiresSignIn && Boolean(tenant?.tenantId && tenantChannels.some(channel => channel.type === "instagram" || channel.type === "messenger")),
     onTick: async () => {
       if (!tenant?.tenantId) return;
       const { response, payload } = await fetchInboxJson<{ synced?: number; profilesUpdated?: number }>((signal) => authedFetch(

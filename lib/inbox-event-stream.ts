@@ -1,7 +1,11 @@
 export type InboxLiveEvent = { kind: "ready" | "chats" } | { kind: "messages"; ids: string[] } | { kind: "closed" };
 
 /** Fetch streaming supports the same Bearer authentication as the other Inbox APIs. */
-export async function readInboxEventStream(body: ReadableStream<Uint8Array>, receive: (event: InboxLiveEvent) => void) {
+export async function readInboxEventStream(
+  body: ReadableStream<Uint8Array>,
+  receive: (event: InboxLiveEvent) => void,
+  onActivity?: () => void,
+) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -14,6 +18,7 @@ export async function readInboxEventStream(body: ReadableStream<Uint8Array>, rec
       let end: number;
       while ((end = buffer.indexOf("\n\n")) >= 0) {
         const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+        if (frame) onActivity?.();
         const raw = frame.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).join("\n");
         if (!raw) continue;
         const event = JSON.parse(raw) as InboxLiveEvent;
