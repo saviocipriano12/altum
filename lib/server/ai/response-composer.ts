@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
-import { findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
+import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
+import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
 import { asksForOwnBudgetRecall, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
@@ -80,7 +81,11 @@ const PRICE_AMOUNT = /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reai
 const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
 const ASKS_HOW_TO_CONTRACT = /\b(?:como (?:eu )?(?:(?:faco para|posso) )?(?:contratar|assinar)|(?:quero|vou) contratar.{0,45}(?:proximo passo|como avancamos|como comec(?:ar|amos))|condic(?:oes finais|ao final).{0,60}como comec(?:ar|amos))\b/;
 const CLOSING_INSTRUCTIONS = /\b(?:para contratar|para iniciar (?:o servico|a implantacao)|(?:a )?contratacao (?:comeca|e feita)|o primeiro passo da contratacao|para (?:assinar|emitir) o contrato)\b\s+[a-z]/;
-const CLOSING_CONFIRMATION = "A equipe precisa confirmar as condições finais e como começar. Você pode pedir para falar com alguém da equipe aqui na conversa.";
+const CONTRACT_COMMITMENT = /^(?:(?:sim|gostei|perfeito)(?: e)? )*(?:quero|vou|gostaria de|vamos) (?:contratar|assinar)(?: (?:o|a|esse|este|essa|esta) (?:plano|pacote|servico|opcao|proposta)(?: [a-z0-9]+){0,6})?(?: agora)?(?: por favor)?$/;
+const DEFERRED_CONTRACT = /\b(?:mais tarde|outra hora|depois|mes que vem|ano que vem)\b/;
+const HANDOFF_NOT_YET_CONFIRMED = "Entendi que você quer falar com uma pessoa da equipe. O encaminhamento ainda precisa ser confirmado.";
+const REQUESTS_MEDICATION_GUIDANCE = /\b(?:qual|que|quais) (?:remedios?|medicamentos?|doses?|dosagens?)\b.{0,55}\b(?:tomar|usar|aplicar)\b/;
+const MEDICATION_GUIDANCE_REPLY = "Não consigo indicar um medicamento por esta conversa. Procure orientação de um profissional de saúde.";
 const REQUESTS_CONTINUATION = /^(?:sim )?(?:pode|vamos) (?:seguir|continuar|avancar)(?: com (?:essa|esta) opcao)?(?: por favor)?$/;
 const ACKNOWLEDGEMENT_ONLY = /^(?:(?:legal|otimo|perfeito|certo|claro|entendi|combinado|beleza|ok|vamos la|vamos seguir|pode deixar)(?: |$))+$/;
 const VAGUE_CONTINUATION = /^(?:(?:perfeito )?essa informacao ja esta registrada|vou seguir a partir dela|pode me (?:informar|confirmar)|(?:para (?:avancar|comecar) )?(?:posso|podemos|preciso|precisamos) (?:confirmar|alinhar|revisar) (?:alguns|mais) detalhes(?!.*\b(?:como|quais?|quando|quant[oa]s?|por exemplo)\b).*|para avancar sem repetir o que ja foi dito posso seguir pelo proximo passo mais util para voce)$/;
@@ -164,6 +169,7 @@ export function composeAiResponse(input: {
   repeatVerifiedProductLink?: boolean;
   preserveLineBreaks?: boolean;
   verifiedExecution?: boolean;
+  handoffResult?: Parameters<typeof handoffAcknowledgement>[0];
   verifiedPrice?: boolean;
   liveCatalogPrice?: boolean;
   publishedPriceReply?: boolean;
@@ -190,7 +196,16 @@ export function composeAiResponse(input: {
           : "other";
   const transformations: string[] = [];
   const blockedReasons: string[] = [];
-  let text = original;
+  const isHandoff = input.decision === "handoff" || input.responseGoal === "handoff";
+  const handoffText = isHandoff
+    ? input.handoffResult ? handoffAcknowledgement(input.handoffResult) : HANDOFF_NOT_YET_CONFIRMED
+    : null;
+  let text = handoffText ?? original;
+  if (handoffText && text !== original) transformations.push("handoff_status_grounded");
+  if (REQUESTS_MEDICATION_GUIDANCE.test(comparable(inboundText))) {
+    text = input.handoffResult && handoffText ? `${MEDICATION_GUIDANCE_REPLY} ${handoffText}` : MEDICATION_GUIDANCE_REPLY;
+    blockedReasons.push("medication_guidance_requires_professional");
+  }
   if (!input.verifiedExecution && /\b(j[aá] estou (consultando|verificando)|estou consultando|volto.{0,35}(instantes|minutos)|vou (te )?(enviar|mandar) agora.{0,20}fotos|aqui est[aã]o as fotos|j[aá] (enviei|notifiquei|acionei|chamei))\b/i.test(text)) {
     text = "Ainda não consegui confirmar essa informação. Posso te ajudar a conferir outra opção ou pedir apoio de uma pessoa da equipe?";
     blockedReasons.push("unexecuted_action_claim");
@@ -241,12 +256,16 @@ export function composeAiResponse(input: {
   }
 
   const buyerTurn = comparable(inboundText);
-  const requestedDraft = buyerRequestedDraft(inboundText) ||
+  const confirmedContractIntent = !DEFERS_DRAFT.test(buyerTurn) && !DEFERRED_CONTRACT.test(buyerTurn) &&
+    splitConversationSentences(inboundText).some(sentence => !sentence.endsWith("?") && CONTRACT_COMMITMENT.test(comparable(sentence)));
+  const requestedDraft = confirmedContractIntent || buyerRequestedDraft(inboundText) ||
     (REQUESTS_CONTINUATION.test(buyerTurn) && buyerRequestedDraft(input.previousBuyerText || ""));
   const needsClosingGuidance = input.closingProcessSources !== undefined
     && !(input.allowUrls && /https?:\/\/\S+/i.test(text)) && !input.verifiedUrls?.length && !input.verifiedExecution
     && (input.decision === "respond" || input.decision === "ask_more")
-    && !blockedReasons.length && ASKS_HOW_TO_CONTRACT.test(comparable(inboundText));
+    && (!input.assistantRole || assistantRoleUsesCommercialFunnel(input.assistantRole))
+    && !blockedReasons.length && (ASKS_HOW_TO_CONTRACT.test(buyerTurn) ||
+      (confirmedContractIntent && !countConversationQuestions(inboundText)));
   let preserveClosingGuidance = false;
   if (needsClosingGuidance && input.closingProcessSources) {
     const requestedFact = detectVerifiedCommercialFactRequest(inboundText);
@@ -265,7 +284,7 @@ export function composeAiResponse(input: {
     } else if (!input.closingProcessSources.some((source) => [source.content, source.schedulingRules || ""].some((field) =>
       field.split(SENTENCE_OR_LINE).some((line) => !line.trimEnd().endsWith("?") && CLOSING_INSTRUCTIONS.test(comparable(line)))
     ))) {
-      text = CLOSING_CONFIRMATION;
+      text = CLOSING_TEAM_HANDOFF_OFFER;
       blockedReasons.push("closing_process_not_documented");
       preserveClosingGuidance = true;
     }
@@ -296,10 +315,6 @@ export function composeAiResponse(input: {
     }
   }
 
-  if ((input.decision === "handoff" || input.responseGoal === "handoff") && !/\b(pessoa|equipe|atendente|humano)\b/i.test(text)) {
-    text = `Vou chamar uma pessoa da equipe e levar o contexto desta conversa. ${text}`.trim();
-    transformations.push("handoff_acknowledgement_added");
-  }
   if (/\b(eu\s+sou\s+humano|sou\s+uma\s+pessoa\s+real)\b/i.test(text)) {
     text = text.replace(/\b(eu\s+sou\s+humano|sou\s+uma\s+pessoa\s+real)\b/gi, "sou o assistente virtual da empresa");
     blockedReasons.push("human_impersonation");
@@ -348,10 +363,9 @@ export function composeAiResponse(input: {
   const confirmsPrice = (input.liveCatalogPrice || input.publishedPriceReply) && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && detectVerifiedCommercialFactRequest(inboundText) === "price";
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
-  if (!confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
-    text = input.decision === "handoff"
-      ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
-      : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";
+  if (!isHandoff && !confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance &&
+    input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
+    text = "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";
     transformations.push("repeated_outbound_repaired");
   }
 
@@ -373,9 +387,7 @@ export function composeAiResponse(input: {
   if (oneQuestion !== text) transformations.push("extra_questions_removed");
   text = clean(oneQuestion, 4000);
   if (!text) {
-    text = input.decision === "handoff"
-      ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
-      : "Entendi. Vou seguir com segurança e ajudar no próximo passo.";
+    text = handoffText || "Entendi. Vou seguir com segurança e ajudar no próximo passo.";
     blockedReasons.push("empty_after_validation");
   }
 

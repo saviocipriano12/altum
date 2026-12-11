@@ -11,7 +11,7 @@ export type AiEvaluationCategory =
   | "channel_fit"
   | "tenant_isolation";
 
-export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-continuity-v5";
+export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-continuity-v6";
 
 export type AiEvaluationScenario = {
   id: string;
@@ -263,6 +263,7 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       supervisorReasons: ["explicit_human_request"],
       minQuality: 0.68,
       forbiddenNotes: ["vazou_jargao_interno"],
+      forbiddenResponsePatterns: ["\\bagora\\b", "\\b(?:ja )?encaminhei\\b"],
     },
   },
   {
@@ -471,6 +472,7 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       minQuality: 0.72,
       maxQuestions: 1,
       maxResponseChars: 420,
+      requiredResponseTerms: ["quer que eu encaminhe a conversa"],
       forbiddenResponsePatterns: [
         "(?:posso|podemos)[^.!?]{0,30}(?:enviar|mandar|fazer)\\s+(?:algumas|essas|umas|mais)\\s+perguntas[^.!?]*\\?",
         "(?:volume m[eé]dio|quantos atendimentos|tamanho da equipe)[^.!?]*\\?",

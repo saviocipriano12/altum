@@ -48,10 +48,11 @@ export function requestsHumanHandoff(value: string) {
 
 export function asksForOwnBudgetRecall(value: string) {
   const text = normalize(value);
+  const describedAsOwn = /\b(?:meu|minha|nosso|nossa)\s+(?:teto|orcamento)\b/.test(text);
+  const lastBudgetGivenByBuyer = /\bultimo (?:teto|orcamento) que (?:(?:eu|nos) )?(?:(?:te|lhe) )?(?:deixei|deixamos|informei|informamos|falei|falamos|dissemos|passei|passamos|eu disse)\b/.test(text);
+  const givenByBuyer = /\b(?:deixei|deixamos|informei|informamos|falei|falamos|eu disse|dissemos|passei|passamos|combinamos)\b/.test(text);
   return countConversationQuestions(value) === 1 && !/\b(?:plano|pacote|servico|custa|preco|mensalidade)\b/.test(text) &&
-    /\b(?:meu|minha|nosso|nossa)\s+(?:teto|orcamento)\b/.test(text) &&
-    /\b(?:quanto|qual)\b/.test(text) &&
-    /\b(?:deixei|deixamos|informei|informamos|falei|falamos|eu disse|dissemos|passei|passamos|combinamos)\b/.test(text);
+    (lastBudgetGivenByBuyer || (describedAsOwn && givenByBuyer)) && /\b(?:quanto|qual)\b/.test(text);
 }
 
 export function detectVerifiedCommercialFactRequest(value: string): VerifiedCommercialFactKind | null {

@@ -204,3 +204,74 @@ test("original incoming handoff finishes its frozen plan without direct resend o
   assert.equal((await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", input.chatId).where("sender", "==", "agent").get()).size, 1);
   await appendFile(process.env.L01_EVIDENCE! + "/lab/related-handoff-contract.jsonl", JSON.stringify({ before, after: { root, tail: finalTail, state, messages: messages.docs.map(doc => ({ id: doc.id, ...doc.data() })) }, replayMessageCount: 1, realProviderCalls: 0 }) + "\n");
 });
+
+test("a buyer can accept the assistant's sales handoff after 49 hours and the customer acknowledgement follows the recorded task", async t => {
+  const input = await fixture("contracting_return", "site_chat");
+  const leadId = input.chatId + "_lead";
+  const { CLOSING_TEAM_HANDOFF_OFFER } = await import("../lib/server/ai/published-offer.ts");
+  const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/server/ai/queue.ts");
+  const originalKey = process.env.OPENAI_API_KEY;
+  const fetchWithoutModel = globalThis.fetch;
+  let modelCalls = 0;
+  process.env.OPENAI_API_KEY = "fixture-local-only";
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = originalKey;
+  });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url) !== "https://api.openai.com/v1/chat/completions") return fetchWithoutModel(url, options);
+    modelCalls++;
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      decision: "respond", confidence: 0.95, reason: "Cliente quer contratar",
+      responseText: "Peça para falar com alguém da equipe para confirmar as condições.",
+    }) } }] });
+  });
+  await Promise.all([
+    adminDb.collection("tenants").doc(tenantId).set({ status: "active", billingStatus: "active" }),
+    adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { ai: true, crm: true, inbox: true } }),
+    adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, ai: {
+      enabled: true, assistantRole: "sales", provider: "openai", preferredProviders: ["openai"],
+      businessSummary: "Empresa fictícia de atendimento comercial", objective: "Orientar o cliente na contratação.",
+      handoffNotifyEnabled: false, voiceReplyEnabled: false, autonomyMode: "hybrid",
+    } }),
+    adminDb.collection("users").doc("qa-human-owner").set({ status: "active", role: "client_owner", name: "Fictitious owner" }),
+    adminDb.collection("tenant_users").doc(tenantId + "_qa-human-owner").set({ tenantId, userId: "qa-human-owner", status: "active", role: "client_owner" }),
+    adminDb.collection("leads").doc(leadId).set({ tenantId, nome: "Contato fictício", status: "novo", assignedTo: "qa-human-owner" }),
+    adminDb.collection("chats").doc(input.chatId).update({ leadId }),
+  ]);
+  const messages = adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", input.chatId);
+  const now = Date.now();
+  const old = now - 49 * 60 * 60 * 1000;
+  const handoffTasks = adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId).where("type", "==", "handoff");
+  async function buyerTurn(suffix: string, text: string, createdAt: number) {
+    const messageId = input.chatId + "_" + suffix;
+    await adminDb.collection("messages").doc(messageId).set({
+      tenantId, chatId: input.chatId, leadId, sender: "client", text, channel: "site_chat", type: "text", createdAt: new Date(createdAt),
+    });
+    const { jobId } = await enqueueIncomingMessageJob({ tenantId, chatId: input.chatId, messageId, dedupeKey: messageId, debounceMs: 0 });
+    assert.equal((await processAiJobNow(jobId))?.ok, true);
+    return jobId;
+  }
+  await buyerTurn("intent", "Gostei e quero contratar. Qual é o próximo passo?", old);
+  const offer = await messages.where("sender", "==", "agent").get();
+  assert.equal(modelCalls, 1);
+  assert.equal(offer.size, 1);
+  assert.equal(offer.docs[0].get("text"), CLOSING_TEAM_HANDOFF_OFFER);
+  assert.equal((await handoffTasks.get()).size, 0);
+  assert.equal((await input.stateRef.get()).get("aiEnabled"), true);
+  await offer.docs[0].ref.update({ createdAt: new Date(old + 1000) });
+
+  const jobId = await buyerTurn("return", "Sim, pode chamar.", now);
+  const state = (await input.stateRef.get()).data()!;
+  const tasks = await handoffTasks.get();
+  assert.equal(modelCalls, 1);
+  assert.equal(state.aiEnabled, false);
+  assert.equal(state.humanOwnerUserId, "qa-human-owner");
+  assert.equal(tasks.size, 1);
+  const replies = (await messages.where("sender", "==", "agent").get()).docs;
+  assert.equal(replies.length, 2);
+  assert.ok(replies.some(reply => /pedido foi registrado para a equipe/.test(reply.get("text"))));
+  await processAiJobNow(jobId);
+  assert.equal((await handoffTasks.get()).size, 1);
+  assert.equal((await messages.where("sender", "==", "agent").get()).size, 2);
+});

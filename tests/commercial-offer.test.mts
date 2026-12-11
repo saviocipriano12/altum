@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "../lib/server/ai/published-offer";
+import { acceptsPublishedTeamHandoff, CLOSING_TEAM_HANDOFF_OFFER, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "../lib/server/ai/published-offer";
 import {
   commercialOfferReadiness,
   commercialOfferSellability,
@@ -28,6 +28,11 @@ test("the buyer can accept the last sent offer to route their proposal to the te
   assert.equal(acceptsPublishedTeamHandoff([offer, { ...offer, id: "sent", text: "Qual dia prefere?" }, buyer], buyer.id), false);
   assert.equal(acceptsPublishedTeamHandoff([offer, { ...offer, id: "unknown", text: "Qual dia prefere?", deliveryStatus: "confirmation_pending" }, buyer], buyer.id), false);
   assert.equal(acceptsPublishedTeamHandoff([{ ...offer, text: "Recebi seu e-mail para a minuta do Plano Atendimento. A equipe prepara a minuta. Quer que eu chame alguém para seguir por aqui?" }, buyer], buyer.id), true);
+  const closingOffer = { ...offer, text: CLOSING_TEAM_HANDOFF_OFFER };
+  assert.equal(acceptsPublishedTeamHandoff([closingOffer, buyer], buyer.id), true);
+  assert.equal(acceptsPublishedTeamHandoff([closingOffer, { ...buyer, text: "Claro, pode encaminhar, por favor." }], buyer.id), true);
+  assert.equal(acceptsPublishedTeamHandoff([{ ...closingOffer, deliveryStatus: "pending_confirmation" }, buyer], buyer.id), false);
+  assert.equal(acceptsPublishedTeamHandoff([closingOffer, { ...buyer, text: "Sim. Qual é o prazo?" }], buyer.id), false);
   assert.equal(acceptsPublishedTeamHandoff([buyer], buyer.id), false);
   for (const invalid of [
     { ...offer, deliveryStatus: "confirmation_pending" },
@@ -366,6 +371,9 @@ test("asking for the buyer's own budget recalls the latest declaration in this c
     { id: "3", sender: "agent" as const, text: "O plano custa R$ 3.800 por mês." },
   ];
   assert.equal(findBuyerBudgetRecall(inbound, history, "current")?.text, "O último orçamento que você informou foi de R$ 5 mil.");
+  assert.equal(findBuyerBudgetRecall("Qual foi o último orçamento que deixei com você?", history, "current")?.text,
+    "O último orçamento que você informou foi de R$ 5 mil.");
+  assert.equal(findBuyerBudgetRecall("Qual foi o último orçamento que você me passou?", history, "current"), null);
   assert.equal(findBuyerBudgetRecall(inbound, [history[2]], "current"), null);
   assert.equal(findBuyerBudgetRecall(inbound + " Quanto custa o plano?", history, "current"), null);
   const newTurn = { id: "current", sender: "client" as const, text: inbound };

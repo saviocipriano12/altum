@@ -31,7 +31,7 @@ import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
-import { handoffAcknowledgement, catalogSearchProposal } from "@/lib/shopify-conversation-catalog";
+import { catalogSearchProposal } from "@/lib/shopify-conversation-catalog";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
 import { getAiMonthlyUsageSnapshot } from "@/lib/server/ai/usage-ledger";
 import { getTenantLearningHints, type AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
@@ -6444,11 +6444,13 @@ await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: 
     if (!(await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId }))) return { decision: "skip", reason: "superseded_after_handoff_execution" };
     const handoffComposition = composeAiResponse({
       inboundText,
-      draftText: handoffAcknowledgement({ recovery: Boolean(liveCatalogTurn), notified: handoffNotifySuccessCount > 0,
-        taskRecorded: handoffTaskRecorded }),
+      draftText: "",
+      handoffResult: { recovery: Boolean(liveCatalogTurn), notified: handoffNotifySuccessCount > 0,
+        taskRecorded: handoffTaskRecorded },
       channel: chatChannel, messageType, decision: "handoff", responseGoal: "handoff",
       relationshipState: effectiveLeadMemory?.relationshipState || null,
-      previousOutboundText: runtimeState?.lastOutboundText || null, verifiedExecution: handoffNotifySuccessCount > 0,
+      previousOutboundText: runtimeState?.lastOutboundText || null,
+      verifiedExecution: handoffNotifySuccessCount > 0 || handoffTaskRecorded,
     });
     const leadAck = handoffComposition.text;
     const quality = scoreAltumConversationQuality({ inboundText, outboundText: leadAck, plan: plannerDecision, runtimeState });

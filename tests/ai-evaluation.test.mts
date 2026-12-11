@@ -94,7 +94,12 @@ test("commercial evaluation rejects repeating discovery and inventing requiremen
     assert.equal(verdict.passed, false);
     assert.ok(verdict.issues.some((issue) => issue.startsWith("padrões proibidos")));
   }
-  const responseText = "A opção está escolhida. A equipe ainda precisa confirmar as condições finais e como começar. Posso te encaminhar para ela?";
+  const passive = evaluateAiScenario({
+    ...preview,
+    responseText: "A equipe precisa confirmar as condições. Você pode pedir para falar com alguém.",
+  }, closing);
+  assert.equal(passive.passed, false);
+  const responseText = "A opção está escolhida. A equipe ainda precisa confirmar as condições finais e como começar. Quer que eu encaminhe a conversa à equipe?";
   assert.equal(evaluateAiScenario({ ...preview, responseText }, closing).passed, true);
   assert.equal(evaluateAiScenario({
     ...preview,

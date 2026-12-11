@@ -15,7 +15,8 @@ const ASKS_PAYMENT_METHOD = /^(?:e )?(?:(?:posso|consigo|da para) pagar (?:com|n
 const PROPOSAL_PROMISE = /^(?:(?:eu )?(?:posso|vou|consigo) |(?:deixa|deixe) (?:que )?eu )(?:(?:te|lhe) )?(?:preparar|montar|elaborar|gerar|fazer|enviar|mandar) (?:uma |a |sua )?(?:proposta|minuta) (?:do|de|para o) (.+?)(?: para (?:(?:voce|voces) )?(?:avaliar|analisar|revisar))?$/;
 const PROPOSAL_HANDOFF_QUESTION = "Quer que eu encaminhe a conversa à equipe?";
 const CONTRACT_HANDOFF_QUESTION = "Quer que eu chame alguém para seguir por aqui?";
-const HANDOFF_CONSENT = /^(?:sim(?: (?:pode (?:chamar|encaminhar)|por favor))?|pode (?:chamar|encaminhar)(?: por favor)?|por favor (?:chame|encaminhe))$/;
+export const CLOSING_TEAM_HANDOFF_OFFER = "A equipe pode confirmar as condições finais e como começar. Quer que eu encaminhe a conversa à equipe?";
+const HANDOFF_CONSENT = /^(?:(?:sim|claro)(?: por favor)?|(?:(?:sim|claro) )?pode (?:chamar|encaminhar)(?: por favor)?|por favor (?:chame|encaminhe))$/;
 
 type ContractMessage = { id: string; sender: "client" | "agent" | "system"; text: string; senderId?: string | null; deliveryStatus?: string | null };
 
@@ -132,7 +133,8 @@ export function acceptsPublishedTeamHandoff(conversation: readonly ContractMessa
     !["sent", "delivered", "read"].includes(offer.deliveryStatus || "") || !HANDOFF_CONSENT.test(comparable(buyer.text)) ||
     countConversationQuestions(offer.text) !== 1) return false;
   const sentences = splitConversationSentences(offer.text);
-  return (sentences.at(-2)?.startsWith("A equipe prepara a proposta do ") && sentences.at(-1) === PROPOSAL_HANDOFF_QUESTION) ||
+  return offer.text === CLOSING_TEAM_HANDOFF_OFFER ||
+    (sentences.at(-2)?.startsWith("A equipe prepara a proposta do ") && sentences.at(-1) === PROPOSAL_HANDOFF_QUESTION) ||
     (sentences[0]?.startsWith("Recebi seu e-mail para a minuta do ") && sentences.at(-1) === CONTRACT_HANDOFF_QUESTION);
 }
 
