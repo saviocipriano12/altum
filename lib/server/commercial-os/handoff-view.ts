@@ -5,8 +5,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { activeHandoff } from "@/lib/server/handoff-queue-state";
-import type { InboxHandoffSource } from "@/lib/inbox-handoff-context";
-import { observationSnapshotVersion } from "@/lib/server/crm/observation-receipt-identity";
+import { conversationMessageReference as messageReference } from "@/lib/server/crm/observation-receipt-identity";
 import { TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { conversationCaseRouteRef } from "./case-routing";
 import { getCommercialHandoffPacket, type CommercialCase } from "./case-store";
@@ -17,12 +16,6 @@ import { currentHandoffQuestion, currentHandoffReason, isHandoffId, isVisibleCom
 
 const hash = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const summaryLimit = 20;
-
-function messageReference(messageId: string, created?: Timestamp, updated?: Timestamp): InboxHandoffSource | null {
-  if (!created) return null;
-  return { messageId, generation: `${String(created.seconds).padStart(12, "0")}:${String(created.nanoseconds).padStart(9, "0")}`,
-    revision: observationSnapshotVersion(updated) || null };
-}
 
 async function readInboxHandoff(tx: Transaction, db: Firestore, tenantId: string, chatDoc: DocumentSnapshot) {
   const chat = chatDoc.data();

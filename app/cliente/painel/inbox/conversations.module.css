@@ -242,6 +242,9 @@
 }
 .scheduledFollowUpTrigger:hover { background: var(--cliente-surface-hover); }
 .scheduledFollowUpTrigger svg { flex-shrink: 0; }
+.callbackReviewTrigger {
+  color: var(--cliente-ai);
+}
 @media (max-width: 359px) {
   .headerActions { gap: .25rem; }
   .scheduledFollowUpTrigger { padding-inline: .5rem; }

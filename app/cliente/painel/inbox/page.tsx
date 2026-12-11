@@ -14,6 +14,7 @@ import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
 import ScheduledFollowUp from "./scheduled-follow-up";
+import CustomerCallbackReview from "./customer-callback-review";
 import { clientLoginHref } from "@/lib/client-access";
 import { canPairInboxChannel, inboxThreadChannelIssue, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
@@ -2611,7 +2612,7 @@ export default function ClienteInboxPage() {
     requestAnimationFrame(() => (opener.current ?? conversationContextButton.current)?.focus({ preventScroll: true }));
   }
 
-  function openHandoffMessage(source: InboxHandoffSource) {
+  function openHandoffMessage(source: InboxHandoffSource, purpose?: "callback") {
     if (!selectedChatId || preparingConversation) return;
     const url = new URL(window.location.href);
     url.searchParams.set("chatId", selectedChatId);
@@ -2619,6 +2620,8 @@ export default function ClienteInboxPage() {
     url.searchParams.set("messageGeneration", source.generation);
     if (source.revision) url.searchParams.set("messageRevision", source.revision);
     else url.searchParams.delete("messageRevision");
+    if (purpose) url.searchParams.set("messagePurpose", purpose);
+    else url.searchParams.delete("messagePurpose");
     contextHandoffOpenerScope.current = null;
     setShowDetailsDrawer(false);
     window.history.replaceState(null, "", url);
@@ -6742,6 +6745,11 @@ export default function ClienteInboxPage() {
 
               <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 max-sm:ml-auto sm:flex-wrap sm:gap-2`}>
                 <div className="xl:hidden"><ClienteHelp compact /></div>
+                {canOperate && canSchedule && hasModule("ai") && tenant?.tenantId && activeChat?.id === selectedChatId && activeChat.leadId ? (
+                  <CustomerCallbackReview key={JSON.stringify([arrivalScope, activeChat.leadId])} tenantId={tenant.tenantId} chatId={activeChat.id}
+                    inboundAt={toDate(activeChat.lastClientMessageAt)?.getTime()} outboundAt={toDate(activeChat.lastAgentMessageAt)?.getTime()}
+                    showSource={(source) => openHandoffMessage(source, "callback")} onReviewed={() => { void refreshSelected(true); }} />
+                ) : null}
                 {canManageScheduledFollowUp && tenant?.tenantId && activeChat ? (
                   <ScheduledFollowUp key={JSON.stringify([arrivalScope, activeChat.leadId])} tenantId={tenant.tenantId} chatId={activeChat.id}
                     scheduleId={activeChat.commercialFollowUpId} lastInboundAt={toDate(activeChat.lastClientMessageAt)?.getTime()}
@@ -6866,7 +6874,8 @@ export default function ClienteInboxPage() {
               threadTitleRef.current?.focus({ preventScroll: true });
             }} key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
-              title={handoffSource?.messageId === searchParams.get("messageId") ? "Mensagem da passagem" : undefined}
+              title={searchParams.get("messagePurpose") === "callback" ? "Pedido de retorno"
+                : handoffSource?.messageId === searchParams.get("messageId") ? "Mensagem da passagem" : undefined}
               renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} transcriptInitiallyOpen /></>} /> : null}
           <div
             ref={messagesScrollRef}

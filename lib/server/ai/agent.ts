@@ -100,7 +100,9 @@ import {
 import { syncLeadCommercialState } from "@/lib/server/crm/operations";
 import { getUnambiguousConversationLead, matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
-import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/lib/server/crm/agent-commercial-task";
+import { AgentCommercialContextChanged, CUSTOMER_CALLBACK_REASON, CUSTOMER_CALLBACK_TITLE,
+  customerCallbackTaskKey, ensureConversationAgentTask, matchingCustomerCallbackTask, pendingConversationTaskQuery } from "@/lib/server/crm/agent-commercial-task";
+import { activityDateIso } from "@/lib/crm-activity";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
 import {confirmCustomerAppointmentWithAi} from "@/lib/server/crm/ai-appointment-confirmation";
 import {changePendingCustomerAppointment, createConversationCommercialDraft, prepareCustomerAppointmentRequest, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
@@ -2899,19 +2901,31 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
   if (input.plan.intent === "customer_callback" && canCreateFollowUp) {
     const dueAt = input.actionPlan.steps.find((step) => step.kind === "create_follow_up")?.dueAt;
     if (!dueAt || Date.parse(dueAt) <= now.getTime()) return ["callback_time_elapsed"];
-    const reasonCode = "customer_requested_callback";
     const taskId = await ensureAiLeadTask({
       conversationFence: input.conversationFence,
       tenantId: input.tenantId,
       leadId,
-      title: "Retorno solicitado pelo cliente",
+      title: CUSTOMER_CALLBACK_TITLE,
       type: "follow_up",
       priority: "medium",
       dueAt: new Date(dueAt),
-      reasonCode,
-      taskKey: buildAiTaskKey(reasonCode, input.chatId),
+      reasonCode: CUSTOMER_CALLBACK_REASON,
+      taskKey: customerCallbackTaskKey(input.chatId),
     });
-    actions.push(taskId ? "create_followup_task" : "followup_task_already_pending");
+    const fence = input.conversationFence;
+    if (!taskId && fence) {
+      const pending = await pendingConversationTaskQuery(input.tenantId, leadId).get();
+      const previous = matchingCustomerCallbackTask(pending.docs, fence);
+      if (previous && (previous.get("callbackMessageId") || previous.get("sourceMessageId")) !== fence.messageId &&
+          activityDateIso(previous.get("dueAt")) !== dueAt) {
+        await ensureAiActionApprovals(input.actionPlan, fence, true);
+        actions.push("approval_requested:create_follow_up");
+      } else {
+        actions.push("followup_task_already_pending");
+      }
+    } else if (taskId) {
+      actions.push("create_followup_task");
+    }
   }
 
   if (!canWriteCrmContext && !canCreateHandoff) return actions.length ? actions : ["action_plan_no_executable_steps"];
@@ -3787,7 +3801,7 @@ export async function executeAltumAgentActions(input: ExecuteAltumAgentActionsIn
       return ["crm_actions_skipped_context_changed"];
     }
   }
-  const approvalKinds = await ensureAiActionApprovals(input.actionPlan);
+  const approvalKinds = await ensureAiActionApprovals(input.actionPlan, input.conversationFence);
   const readySteps = input.actionPlan.steps.filter((step) => step.authorization === "ready");
   if (!readySteps.length) {
     const actions = await executeAltumAgentActionsUnchecked(input);

@@ -335,6 +335,6 @@ export function readInboxQueue(tenantId: string, userId: string, chatId: string,
 export function closeConversationMessage(current: URL, chatId: string, messageId: string) {
   const url = new URL(current.href);
   if (url.pathname !== PATHS.inbox || url.searchParams.get("chatId") !== chatId || url.searchParams.get("messageId") !== messageId) return null;
-  for (const field of ["messageId", "messageRevision", "messageGeneration"]) url.searchParams.delete(field);
+  for (const field of ["messageId", "messageRevision", "messageGeneration", "messagePurpose"]) url.searchParams.delete(field);
   return url.pathname + url.search + url.hash;
 }
