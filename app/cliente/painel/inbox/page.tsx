@@ -127,7 +127,7 @@ import {
 } from "@/lib/pipeline";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
 import { buildInboxHandoffDraft } from "@/lib/inbox-handoff-draft";
-import { nextInboxHandoffAction, type InboxAppointmentRequest, type InboxHandoffDetails, type InboxHandoffSource } from "@/lib/inbox-handoff-context";
+import { nextInboxHandoffAction, type InboxAppointmentRequest, type InboxHandoffDetails, type InboxHandoffSource, type InboxHandoffUpdate } from "@/lib/inbox-handoff-context";
 
 const EmojiPicker = dynamic(() => import("emoji-picker-react").then(({ default: Picker, EmojiStyle }) =>
   function NativeEmojiPicker(props: ComponentProps<typeof Picker>) {
@@ -495,6 +495,7 @@ type CommercialHandoffView = {
   reason: string;
   latestCustomerRequest: { messageId: string; text: string } | null;
   customerMessage?: InboxHandoffSource | null;
+  customerUpdate?: InboxHandoffUpdate | null;
   appointmentRequest?: InboxAppointmentRequest;
   recentMessages: Array<{ kind: string; messageId: string; text: string }>;
   facts: Array<{ key: string; label?: string; value: string; mode: string; evidenceSourceId: string }>;
@@ -5892,12 +5893,18 @@ export default function ClienteInboxPage() {
     !["resolved", "archived"].includes(activeChat?.status || "") && Boolean(pendingHandoff || commercialHandoff || currentInboxHandoff);
   const handoffRequest = commercialHandoff?.latestCustomerRequest?.text || currentInboxHandoff?.text;
   const handoffSource = commercialHandoff?.customerMessage || currentInboxHandoff?.source;
+  const handoffUpdate = commercialHandoff?.customerUpdate || currentInboxHandoff?.customerUpdate;
+  const handoffOwnerId = commercialCase?.owner?.kind === "human" ? commercialCase.owner.id
+    : humanOwnerId || (activeChat ? resolveCommercialAssigneeId(activeChat) : null);
+  const handoffOwnerName = handoffOwnerId ? teamMembers.find(member => member.userId === handoffOwnerId)?.name ||
+    (activeChat && resolveCommercialAssigneeId(activeChat) === handoffOwnerId ? activeChat.assignedUserName || activeChat.ownerName : null) : null;
   const handoffOwnedByViewer = handoffVisible && !awaitingHuman && Boolean(viewerId &&
     (humanOwnerId === viewerId || (commercialCase?.owner?.kind === "human" && commercialCase.owner.id === viewerId)));
   const handoffAppointmentRequest = commercialHandoff?.appointmentRequest || currentInboxHandoff?.appointmentRequest;
   const handoffAppointment = handoffAppointmentRequest?.appointment;
   const handoffAction = nextInboxHandoffAction({ meetingChange: handoffAppointmentRequest?.kind,
-    awaitingHuman, canTakeover: canTakeoverThread, hasCommitments: Boolean(commercialHandoff?.openCommitments.length) });
+    hasCustomerUpdate: Boolean(handoffUpdate), awaitingHuman, canTakeover: canTakeoverThread,
+    hasCommitments: Boolean(commercialHandoff?.openCommitments.length) });
   useEffect(() => {
     if (handoffFocusScope !== arrivalScope || !shouldRenderContextPanel || !handoffVisible) return;
     // Wait for the native dialog to open and finish setting its initial focus.
@@ -5937,14 +5944,21 @@ export default function ClienteInboxPage() {
     </section>
     {handoffVisible ? <section className={styles.contextCard} aria-labelledby="inbox-handoff-title">
       <h2 id="inbox-handoff-title" ref={handoffHeading} tabIndex={-1}>Resumo da passagem</h2>
-      <div className="mt-3">
-        <h3 className="text-xs font-semibold">Pedido do cliente</h3>
+      {handoffUpdate ? <div className="mt-3 rounded-xl bg-[var(--cliente-surface-muted)] px-3 pt-3">
+        <h3 className="text-xs font-semibold">Resposta mais recente</h3>
+        <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{handoffUpdate.text}</p>
+        <button type="button" className={`${styles.textButton} min-h-11`} onClick={() => openCurrentSourceMessage(handoffUpdate.source)}>
+          Abrir resposta <ArrowRight size={14} aria-hidden="true" />
+        </button>
+      </div> : null}
+      <details className="mt-3" open={!handoffUpdate}>
+        <summary className="min-h-8 cursor-pointer text-xs font-semibold">{handoffUpdate ? "Pedido original" : "Pedido do cliente"}</summary>
         {handoffRequest ? <p className="mt-1 whitespace-pre-wrap font-medium">{handoffRequest}</p>
           : <p className={`${styles.hint} mt-1`}>{commercialHandoffLoading ? "Buscando o pedido original…" : "Confira o pedido no histórico da conversa."}</p>}
         {handoffSource ? <button type="button" className={`${styles.textButton} min-h-11`} onClick={() => openCurrentSourceMessage(handoffSource)}>
           Ver mensagem original <ArrowRight size={14} aria-hidden="true" />
         </button> : null}
-      </div>
+      </details>
       {handoffAppointmentRequest || commercialHandoff?.openCommitments.length ? <div className="mt-3">
         <h3 className="text-xs font-semibold">Combinados registrados</h3>
         {handoffAppointment ? <div className="mt-1">
@@ -5961,6 +5975,7 @@ export default function ClienteInboxPage() {
       <div className="mt-3">
         <h3 className="text-xs font-semibold">Próximo passo</h3>
         <p className="mt-1">{handoffAction}</p>
+        {handoffOwnerName ? <p className={`${styles.hint} mt-1`}>Responsável · {handoffOwnerName}</p> : null}
         {awaitingHuman && canTakeoverThread ? <button type="button" className={`${styles.primaryButton} mt-2 min-h-11`}
           disabled={!selectedChat || updatingAi} onClick={() => void handleTakeover()}>
           {updatingAi ? (takeoverNeedsReview ? "Conferindo…" : "Assumindo…") : takeoverNeedsReview ? "Conferir atendimento" : "Assumir atendimento"}
@@ -7029,6 +7044,7 @@ export default function ClienteInboxPage() {
               title={searchParams.get("messagePurpose") === "callback" ? "Pedido de retorno"
                 : searchParams.get("messagePurpose") === "qualification" ? "Origem da qualificação"
                 : searchParams.get("messagePurpose") === "proposal_delivery" && canReturnToProposal ? "Mensagem da proposta"
+                : handoffUpdate?.source.messageId === searchParams.get("messageId") ? "Resposta recente do cliente"
                 : handoffSource?.messageId === searchParams.get("messageId") ? "Mensagem da passagem" : undefined}
               renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} transcriptInitiallyOpen /></>} /> : null}
           <div

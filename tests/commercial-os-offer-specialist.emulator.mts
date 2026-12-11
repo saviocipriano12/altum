@@ -673,6 +673,18 @@ test("products, services and properties use the same source-checked offer specia
         assert.equal(authorized.status, 200, JSON.stringify(view));
         assert.deepEqual(view.handoff.appointmentRequest, { kind: "reschedule",
           appointment: { id: appointmentId, leadId: appointmentLeadId, title: before.get("title") } });
+        assert.equal(view.handoff.customerUpdate, null);
+        const reply = adminDb.collection("messages").doc();
+        await reply.create({ tenantId, chatId: caseId, leadId: appointmentLeadId, sender: "client", type: "text",
+          text: "Podemos manter o horário que já estava combinado." });
+        await recordRoutedCommercialEvent({ tenantId, chatId: caseId, sourceId: `message:${reply.id}`,
+          kind: "customer_message", referenceId: reply.id });
+        const updated = await (await read()).json();
+        assert.equal(updated.handoff.customerUpdate.source.messageId, reply.id);
+        assert.equal(updated.handoff.customerUpdate.text, "Podemos manter o horário que já estava combinado.");
+        assert.equal(updated.handoff.latestCustomerRequest.text, reschedule);
+        await reply.update({ deleted: true });
+        assert.equal((await (await read()).json()).handoff.customerUpdate, null);
         await appointmentRef.update({ ownerUserId: "unrelated-owner" });
         const restricted = await read();
         assert.equal(restricted.status, 200);

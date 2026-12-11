@@ -15,14 +15,18 @@ export function appointmentHandoffKind(reason: unknown) {
 
 export type InboxAppointmentRequest = { kind: keyof typeof appointmentHandoffReasons;
   appointment: { id: string; leadId: string; title: string; statusLabel?: string | null; schedule?: string | null } | null };
-export type InboxHandoffDetails = { text: string | null; source?: InboxHandoffSource | null; appointmentRequest?: InboxAppointmentRequest | null };
+export type InboxHandoffUpdate = { text: string; source: InboxHandoffSource };
+export type InboxHandoffDetails = { text: string | null; source?: InboxHandoffSource | null;
+  appointmentRequest?: InboxAppointmentRequest | null; customerUpdate?: InboxHandoffUpdate | null };
 
 export function nextInboxHandoffAction(input: {
   meetingChange?: "reschedule" | "cancel";
+  hasCustomerUpdate?: boolean;
   awaitingHuman: boolean;
   canTakeover: boolean;
   hasCommitments: boolean;
 }) {
+  if (input.hasCustomerUpdate) return "Confira a resposta mais recente do cliente antes de continuar.";
   if (input.meetingChange === "reschedule") return "Confira o horário na Agenda e combine outro com o cliente.";
   if (input.meetingChange === "cancel") return "Confira o compromisso na Agenda antes de confirmar o cancelamento.";
   if (input.awaitingHuman && input.canTakeover) return "Assuma a conversa para responder ao cliente.";

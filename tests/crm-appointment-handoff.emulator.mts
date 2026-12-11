@@ -109,6 +109,31 @@ test("a booked meeting change reaches the Inbox with the original appointment an
     await first.appointment.update({ startAt: revisedStart, endAt: revisedEnd });
     const current = await (await getPassage(get, params)).json();
     assert.match(current.inboxHandoff.appointmentRequest.appointment.schedule, /16:00.*17:00/);
+    assert.equal(current.inboxHandoff.customerUpdate, null);
+    const reply = adminDb.collection("messages").doc(first.chatId + "_returned");
+    const leadId = first.chatId + "_lead";
+    const requestedAt = (await first.source.get()).get("createdAt").toMillis();
+    const returnedAt = new Date(requestedAt + 49 * 3_600_000);
+    const afterReturn = new Date(returnedAt.getTime() + 3_600_000);
+    const followUp = { tenantId, chatId: first.chatId, leadId, sender: "client", type: "text", channel: "site_chat" };
+    await Promise.all([
+      reply.create({ ...followUp, text: "Pode manter a reunião no novo horário.", createdAt: returnedAt }),
+      reply.parent.doc(first.chatId + "_other_lead").create({ ...followUp, leadId: "other-opportunity", text: "Outro negócio", createdAt: afterReturn }),
+      reply.parent.doc(first.chatId + "_other_chat").create({ ...followUp, chatId: "another-conversation", text: "Outra conversa", createdAt: afterReturn }),
+      reply.parent.doc(first.chatId + "_history").create({ ...followUp, recoveredForHistory: true, text: "Importada do histórico", createdAt: afterReturn }),
+      reply.parent.doc(first.chatId + "_private").create({ ...followUp, internal: true, text: "Interna", createdAt: afterReturn }),
+    ]);
+    const afterReply = (await (await getPassage(get, params)).json()).inboxHandoff;
+    assert.equal(afterReply.customerUpdate.text, "Pode manter a reunião no novo horário.");
+    assert.equal(afterReply.customerUpdate.source.messageId, reply.id);
+    assert.equal(afterReply.source.messageId, first.source.id);
+    assert.equal(afterReply.appointmentRequest.appointment.id, first.appointment.id);
+    await reply.update({ text: "Pode manter a reunião e incluir a Ana." });
+    const edited = (await (await getPassage(get, params)).json()).inboxHandoff.customerUpdate;
+    assert.equal(edited.text, "Pode manter a reunião e incluir a Ana.");
+    assert.notEqual(edited.source.revision, afterReply.customerUpdate.source.revision);
+    await reply.update({ deletedAt: new Date() });
+    assert.equal((await (await getPassage(get, params)).json()).inboxHandoff.customerUpdate, null);
     await first.source.update({ text: "Essa mensagem foi corrigida." });
     assert.equal((await (await getPassage(get, params)).json()).inboxHandoff.appointmentRequest, null);
     await handoff("cancel", "Pode cancelar a nossa reunião?", true);
