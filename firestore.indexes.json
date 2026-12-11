@@ -115,6 +115,16 @@
       "fields": [{ "fieldPath": "type", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "executeAfter", "order": "ASCENDING" }]
     },
     {
+      "collectionGroup": "jobs",
+      "queryScope": "COLLECTION",
+      "fields": [{ "fieldPath": "type", "order": "ASCENDING" }, { "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "requestedFor", "order": "ASCENDING" }]
+    },
+    {
+      "collectionGroup": "jobs",
+      "queryScope": "COLLECTION",
+      "fields": [{ "fieldPath": "type", "order": "ASCENDING" }, { "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "requestedFor", "order": "DESCENDING" }]
+    },
+    {
       "collectionGroup": "chats",
       "queryScope": "COLLECTION",
       "fields": [{ "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "channel", "order": "ASCENDING" }, { "fieldPath": "channelId", "order": "ASCENDING" }, { "fieldPath": "contactExternalId", "order": "ASCENDING" }]

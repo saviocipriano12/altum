@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import test from "node:test";
+import type {ScheduledFollowUpAgendaPage} from "../lib/scheduled-follow-up-agenda";
 
 test("authenticated follow-ups wait for silence, deliver once and stop for a new reply or cancellation", async () => {
   assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d{1,5}$/);
@@ -9,9 +10,12 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
     FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_PRIVATE_KEY: "", FIREBASE_CLIENT_EMAIL: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
   const {adminDb, adminAuth} = await import("../app/lib/server/firebase-admin");
   const {GET, POST, DELETE} = await import("../app/api/tenant/[tenantId]/chats/[chatId]/scheduled-follow-up/route");
+  const {GET: LIST} = await import("../app/api/tenant/[tenantId]/scheduled-follow-ups/route");
+  const {observationSnapshotVersion} = await import("../lib/server/crm/observation-receipt-identity");
   const {runScheduledCommercialFollowUpPass} = await import("../lib/server/crm/scheduled-follow-up");
   const tenantId = "qa_follow_up_" + randomUUID().replaceAll("-", "");
   const uid = tenantId + "_owner", email = uid + "@qa.invalid", password = randomUUID() + "Aa!1";
+  const users = [uid];
   const channelId = tenantId + "_channel", phone = "5511000000102", templateId = "qa-return-template";
   const templateText = "Oi! Se ainda fizer sentido, podemos retomar seu atendimento por aqui.";
   const sent: unknown[] = [];
@@ -79,7 +83,8 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
         get: () => GET(new Request("http://localhost/scheduled", {headers}), params),
         post: (hours: number) => POST(new Request("http://localhost/scheduled", {headers, method: "POST",
           body: JSON.stringify({hours, ...(whatsapp ? {templateId} : {text: "Conseguiu avaliar a proposta?"})})}), params),
-        cancel: (id: string) => DELETE(new Request("http://localhost/scheduled?id=" + id, {headers, method: "DELETE"}), params)};
+        cancel: (id: string, revision?: string) => DELETE(new Request("http://localhost/scheduled?" +
+          new URLSearchParams({id, ...(revision ? {revision} : {})}), {headers, method: "DELETE"}), params)};
     }
     async function schedule(f: Awaited<ReturnType<typeof fixture>>, hours = 24) {
       const response = await f.post(hours);
@@ -92,6 +97,12 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
       const snap = await adminDb.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).where("chatId", "==", chatId).get();
       return snap.size;
     }
+    async function list(query = "", requestHeaders: HeadersInit = headers, company = tenantId) {
+      const response = await LIST(new Request("http://localhost/list?" + query, {headers: requestHeaders}),
+        {params: Promise.resolve({tenantId: company})});
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      return {status: response.status, data: await response.json() as ScheduledFollowUpAgendaPage};
+    }
 
     const pending = await fixture("24 horas");
     const [site, replay] = await Promise.all([schedule(pending), schedule(pending)]);
@@ -102,6 +113,13 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
     const later = await fixture("48 horas");
     const future = await schedule(later, 48);
     assert.equal(Date.parse(future.dueAt), later.agentAt.getTime() + 48 * 3_600_000);
+    const open = await list();
+    assert.equal(open.status, 200, JSON.stringify(open.data));
+    assert.deepEqual(open.data.items.map(item => item.id), [site.id, future.id]);
+    assert.deepEqual(open.data.items[0], {
+      id: site.id, revision: site.revision, chatId: pending.chat.id, customerName: "24 horas", channel: "site_chat",
+      status: "scheduled", dueAt: site.dueAt, reason: null, canCancel: true,
+    });
     const passes = await Promise.all([runScheduledCommercialFollowUpPass(), runScheduledCommercialFollowUpPass()]);
     assert.equal(passes.reduce((total, pass) => total + pass.sent, 0), 1);
     assert.equal((await job(site.id).get()).get("status"), "sent");
@@ -164,12 +182,125 @@ test("authenticated follow-ups wait for silence, deliver once and stop for a new
     await runScheduledCommercialFollowUpPass();
     assert.equal(await outgoingCount(uncertain.chat.id), 1);
     assert.equal(sent.length, 2);
+
+    const attention = await list();
+    assert.deepEqual(attention.data.items.map(item => [item.id, item.status, item.canCancel]), [
+      [receiptPending.id, "attention", false],
+      [future.id, "scheduled", true],
+    ]);
+    const history = await list("view=history");
+    assert.equal(history.status, 200, JSON.stringify(history.data));
+    assert.deepEqual(new Set(history.data.items.filter(item => item.status === "sent").map(item => item.id)), new Set([site.id, approved.id]));
+    assert.equal(history.data.items.find(item => item.id === abandoned.id)?.reason, "Cancelado pela equipe.");
+    assert.ok(history.data.items.every(item => !item.canCancel));
+    const replacement = await schedule(cancelled, 48);
+    assert.equal(replacement.id, abandoned.id);
+    assert.notEqual(replacement.revision, abandoned.revision);
+    assert.equal((await cancelled.cancel(abandoned.id, abandoned.revision)).status, 409);
+    assert.equal((await job(replacement.id).get()).get("status"), "scheduled");
+    assert.equal((await cancelled.cancel(replacement.id, replacement.revision)).status, 200);
+    assert.equal((await list("", {})).status, 401);
+    assert.equal((await list("view=something")).status, 400);
+    assert.equal((await list("cursor=invalid")).status, 400);
+    assert.equal((await list("", headers, tenantId + "_second")).status, 403);
+
+    // During reconciliation, a durable provider receipt is stronger than the
+    // previous scheduler projection. A receipt for another message is ignored.
+    const receiptRow = await job(receiptPending.id).get();
+    const receipt = adminDb.collection("chat_outbound_jobs").doc(receiptRow.get("outboundJobId"));
+    await receipt.update({status: "completed", messageId: "wrong-message"});
+    assert.equal((await list()).data.items[0].status, "attention");
+    await receipt.update({messageId: receiptRow.get("outboundMessageId")});
+    assert.equal((await list()).data.items.some(item => item.id === receiptPending.id), false);
+    assert.equal((await list("view=history")).data.items.find(item => item.id === receiptPending.id)?.status, "sent");
+    assert.equal((await (await uncertain.get()).json()).schedule.status, "sent");
+
+    async function member(role: "client_agent" | "client_viewer") {
+      const userId = tenantId + "_" + role;
+      const memberEmail = userId + "@qa.invalid";
+      users.push(userId);
+      await adminAuth.createUser({uid: userId, email: memberEmail, password, emailVerified: true});
+      await Promise.all([
+        adminDb.collection("users").doc(userId).set({tenantId, uid: userId, role, status: "active"}),
+        adminDb.collection("tenant_users").doc(tenantId + "_" + userId).set({tenantId, userId, role, status: "active"}),
+      ]);
+      const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local-only", {
+        method: "POST", headers: {"content-type": "application/json"},
+        body: JSON.stringify({email: memberEmail, password, returnSecureToken: true}),
+      });
+      assert.ok(response.ok);
+      return {userId, headers: {authorization: "Bearer " + (await response.json()).idToken}};
+    }
+    const seller = await member("client_agent");
+    const viewer = await member("client_viewer");
+    await later.chat.update({ownerId: seller.userId});
+    assert.equal((await list("", seller.headers)).data.items.length, 0, "The chat owner still needs lead access");
+    const inaccessibleMessage = await GET(new Request("http://localhost/scheduled", {headers: seller.headers}),
+      {params: Promise.resolve({tenantId, chatId: later.chat.id})});
+    assert.equal(inaccessibleMessage.status, 403);
+    const deleteAs = (requestHeaders: HeadersInit) => DELETE(
+      new Request("http://localhost/scheduled?id=" + future.id, {headers: requestHeaders, method: "DELETE"}),
+      {params: Promise.resolve({tenantId, chatId: later.chat.id})},
+    );
+    assert.equal((await deleteAs(seller.headers)).status, 403);
+    await later.lead.update({ownerId: seller.userId});
+    assert.equal((await list("", seller.headers)).data.items[0]?.canCancel, true);
+    assert.equal((await list("", viewer.headers)).data.items.length, 0);
+    await Promise.all([later.lead.update({ownerId: viewer.userId}), later.chat.update({ownerId: viewer.userId})]);
+    const viewOnly = await list("", viewer.headers);
+    assert.equal(viewOnly.status, 200);
+    assert.equal(viewOnly.data.items[0]?.id, future.id);
+    assert.equal(viewOnly.data.items[0]?.canCancel, false);
+    assert.equal((await deleteAs(viewer.headers)).status, 403);
+    await Promise.all([later.lead.update({ownerId: seller.userId}), later.chat.update({ownerId: seller.userId})]);
+
+    await Promise.all([
+      uncertain.lead.update({ownerId: seller.userId}),
+      uncertain.chat.update({ownerId: seller.userId, channelScope: "shared"}),
+      adminDb.collection("tenant_channels").doc(channelId).update({channelScope: "personal", ownerUserId: uid}),
+    ]);
+    assert.deepEqual((await list("", seller.headers)).data.items.map(item => item.id), [future.id]);
+
+    const cancelledDoc = await job(abandoned.id).get();
+    const batch = adminDb.batch();
+    // All 26 earlier slots share one timestamp, exercising the document-ID
+    // tie break even when the first page has no accessible results.
+    for (let i = 0; i < 26; i++) {
+      const id = createHash("sha256").update(tenantId + "/page/" + i).digest("hex");
+      batch.set(job(id), {...cancelledDoc.data(), status: "scheduled", requestedFor: new Date(1000), endReason: null});
+    }
+    await batch.commit();
+    const pageOne = await list("", seller.headers);
+    assert.equal(pageOne.status, 200, JSON.stringify(pageOne.data));
+    assert.deepEqual(pageOne.data.items, []);
+    const cursor = pageOne.data.nextCursor;
+    assert.ok(cursor);
+    assert.match(cursor, /^[a-f0-9]{64}$/);
+    // Status changes must not invalidate the saved pagination boundary.
+    await job(cursor).update({status: "cancelled"});
+    const pageTwo = await list("cursor=" + cursor, seller.headers);
+    assert.equal(pageTwo.status, 200, JSON.stringify(pageTwo.data));
+    assert.deepEqual(pageTwo.data.items.map(item => item.id), [future.id]);
+    assert.equal(pageTwo.data.nextCursor, null);
+    assert.equal((await deleteAs(seller.headers)).status, 200);
+    assert.equal((await deleteAs(seller.headers)).status, 200);
+    assert.equal((await list("view=history", seller.headers)).data.items.find(item => item.id === future.id)?.status, "cancelled");
+    assert.equal(await outgoingCount(later.chat.id), 0);
+
+    // Reusing a chat ID must not transfer its scheduled-message history.
+    const formerChat = (await later.chat.get()).data();
+    const originalGeneration = observationSnapshotVersion((await later.chat.get()).createTime);
+    await later.chat.delete();
+    await later.chat.set(formerChat!);
+    assert.notEqual(observationSnapshotVersion((await later.chat.get()).createTime), originalGeneration);
+    assert.equal((await list("view=history", seller.headers)).data.items.some(item => item.id === future.id), false);
+    assert.equal((await deleteAs(seller.headers)).status, 409);
   } finally {
     globalThis.fetch = originalFetch;
     for (const collection of await adminDb.listCollections()) {
       for (const row of (await collection.where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
     }
-    await adminAuth.deleteUser(uid).catch(() => undefined);
+    await Promise.all(users.map(userId => adminAuth.deleteUser(userId).catch(() => undefined)));
     await adminDb.terminate();
   }
 });

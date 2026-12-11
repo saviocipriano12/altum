@@ -1,11 +1,13 @@
 "use client";
 
 import {useId, useState} from "react";
+import Link from "next/link";
 import {authedFetch} from "@/app/lib/authed-fetch";
+import {scheduledFollowUpAgendaHref} from "@/lib/scheduled-follow-up-agenda";
 import styles from "./conversations.module.css";
 
 type Template = {id: string; templateName: string; languageCode: string; displayText: string};
-type Schedule = {id: string; status: "scheduled" | "queued" | "sent" | "cancelled" | "attention"; dueAt: string; reason: string | null;
+type Schedule = {id: string; revision: string | null; status: "scheduled" | "queued" | "sent" | "cancelled" | "attention"; dueAt: string; reason: string | null;
   content?: {kind: "text"; text: string} | {kind: "template"; displayText: string}};
 type Response = {schedule: Schedule | null; channel: "whatsapp" | "site_chat" | null; templates: Template[]; reason: string | null};
 const statusLabels: Record<Schedule["status"], string> = {
@@ -33,7 +35,9 @@ export default function ScheduledFollowUp({tenantId, chatId}: {tenantId: string;
     setBusy(true);
     setError("");
     try {
-      const url = method === "DELETE" ? endpoint + "?id=" + encodeURIComponent(schedule?.id || "") : endpoint;
+      const search = new URLSearchParams({id: schedule?.id || ""});
+      if (schedule?.revision) search.set("revision", schedule.revision);
+      const url = method === "DELETE" ? endpoint + "?" + search : endpoint;
       const response = await authedFetch(url, {method, cache: "no-store", signal: AbortSignal.timeout(15_000),
         ...(method === "POST" ? {headers: {"Content-Type": "application/json"},
           body: JSON.stringify({hours: Number(hours), templateId, text})} : {})});
@@ -94,6 +98,9 @@ export default function ScheduledFollowUp({tenantId, chatId}: {tenantId: string;
           Programar envio
         </button>
       </form>}
+      <Link href={scheduledFollowUpAgendaHref(tenantId)} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
+        Ver mensagens programadas na Agenda
+      </Link>
     </div>}
   </div>;
 }

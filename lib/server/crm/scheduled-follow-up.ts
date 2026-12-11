@@ -1,10 +1,11 @@
 import "server-only";
-import {createHash} from "node:crypto";
-import {FieldValue, type DocumentSnapshot, type Transaction} from "firebase-admin/firestore";
+import {createHash, randomUUID} from "node:crypto";
+import {FieldValue, Timestamp, type DocumentSnapshot, type Transaction} from "firebase-admin/firestore";
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {normalizePhone} from "@/app/lib/server/phone";
 import {getWhatsAppChannelForTenant, isOfficialWhatsAppProvider, listWhatsAppMessageTemplates} from "@/app/lib/server/whatsapp-channel";
 import {commercialRecordId} from "@/lib/client-commercial-navigation";
+import type {ScheduledFollowUpStatus} from "@/lib/scheduled-follow-up-agenda";
 import {hasWhatsAppCampaignPermission, hasWhatsAppOptOut} from "@/lib/server/whatsapp-compliance";
 import {ContactOptOutError} from "@/lib/server/contact-delivery-consent";
 import {assertHumanChatActor} from "@/lib/server/human-outbound-authority";
@@ -20,7 +21,8 @@ import {readUnambiguousConversationLead} from "./conversation-commercial-context
 import {assertTenantModule} from "@/lib/server/tenant-entitlements";
 import {observationSnapshotVersion} from "./observation-receipt-identity";
 
-const type = "commercial_scheduled_follow_up";
+export const scheduledFollowUpJobType = "commercial_scheduled_follow_up";
+const type = scheduledFollowUpJobType;
 type Context = {tenantId: string; chatId: string; userId: string};
 type Target = {channelId: string; phone: string; phoneNumberId: string};
 type Content = {kind: "text"; text: string} |
@@ -109,19 +111,51 @@ async function assertNoNewCustomerReply(tx: Transaction, tenantId: string, leadI
   if (latestReplyAt > sourceAt) throw new ScheduledFollowUpError("O cliente respondeu. Confira as conversas da oportunidade.");
 }
 
+export function scheduledFollowUpRevision(row: FirebaseFirestore.DocumentData) {
+  if (typeof row.scheduleRevision === "string") return row.scheduleRevision;
+  return row.createdAt instanceof Timestamp ? observationSnapshotVersion(row.createdAt) : null;
+}
+
 function publicSchedule(id: string, row: FirebaseFirestore.DocumentData) {
-  return {id, status: row.status, dueAt: new Date(proactiveTime(row.requestedFor || row.executeAfter)).toISOString(),
+  return {id, revision: scheduledFollowUpRevision(row), status: row.status, dueAt: new Date(proactiveTime(row.requestedFor || row.executeAfter)).toISOString(),
     reason: row.endReason || null, content: row.content as Content};
 }
 
+export function projectScheduledFollowUpStatus(id: string, row: FirebaseFirestore.DocumentData, receipt?: FirebaseFirestore.DocumentData) {
+  const evidence = receipt && receipt.tenantId === row.tenantId && receipt.chatId === row.chatId &&
+    receipt.scheduledFollowUpId === id && receipt.messageId === row.outboundMessageId ? receipt : null;
+  let status: ScheduledFollowUpStatus = row.status;
+  if (status === "queued" || status === "attention") {
+    if (evidence?.status === "completed") status = "sent";
+    else if (evidence?.status === "reconciliation_required" ||
+        (evidence?.status === "dead_letter" && evidence.providerAttemptStartedAt)) status = "attention";
+  }
+  return {status, canCancelBeforeDelivery: status === "scheduled" ||
+    (status === "queued" && Boolean(evidence && !evidence.providerAttemptStartedAt))};
+}
+
 export async function readScheduledFollowUp(input: Context) {
-  await assertHumanChatActor(input.tenantId, input.chatId, input.userId);
+  const membership = await assertHumanChatActor(input.tenantId, input.chatId, input.userId);
   const chat = await chats().doc(input.chatId).get();
   const id = commercialRecordId(chat.get("commercialFollowUpId"));
   const current = id ? await jobs().doc(id).get() : null;
   const row = current?.data();
-  const schedule = current && row?.type === type && row.tenantId === input.tenantId && row.chatId === input.chatId &&
-    row.chatGeneration === observationSnapshotVersion(chat.createTime) ? publicSchedule(current.id, row) : null;
+  let schedule: ReturnType<typeof publicSchedule> | null = null;
+  const leadId = commercialRecordId(row?.leadId);
+  if (current && row?.type === type && row.tenantId === input.tenantId && row.chatId === input.chatId &&
+      row.chatGeneration === observationSnapshotVersion(chat.createTime) && leadId && chat.get("leadId") === leadId && !chat.get("deletedAt")) {
+    await assertTenantModule(input.tenantId, "crm");
+    const lead = await adminDb.collection("leads").doc(leadId).get();
+    const leadData = lead.data();
+    if (leadData && leadData.tenantId === input.tenantId && !leadData.deletedAt &&
+        row.leadGeneration === observationSnapshotVersion(lead.createTime)) {
+      assertAssignedCommercialRecordAccess(membership, input.userId, leadData);
+      const outboundJobId = commercialRecordId(row.outboundJobId);
+      const receipt = outboundJobId ? (await adminDb.collection("chat_outbound_jobs").doc(outboundJobId).get()).data() : undefined;
+      const {status} = projectScheduledFollowUpStatus(current.id, row, receipt);
+      schedule = publicSchedule(current.id, {...row, status});
+    }
+  }
   try {
     const context = await adminDb.runTransaction(tx => readContext(tx, input), {readOnly: true});
     const binding = snapshotBindings(context);
@@ -131,7 +165,7 @@ export async function readScheduledFollowUp(input: Context) {
     if (!binding.inboundAt || !binding.sourceMessageId || binding.sourceAt <= binding.inboundAt) {
       throw new ScheduledFollowUpError("Envie uma resposta ao cliente antes de programar a retomada.");
     }
-    if (row?.inboundAt === binding.inboundAt && (row.status === "sent" || row.status === "cancelled" && row.outboundJobId)) {
+    if (row?.inboundAt === binding.inboundAt && (schedule?.status === "sent" || schedule?.status === "cancelled" && row.outboundJobId)) {
       throw new ScheduledFollowUpError("Aguarde uma nova resposta do cliente antes de programar outro retorno.");
     }
     if (schedule?.status === "scheduled" || schedule?.status === "queued" || schedule?.status === "attention") {
@@ -183,7 +217,7 @@ export async function scheduleCommercialFollowUp(input: Context & {hours: number
       }
     }
     const requestedFor = new Date(Math.max(Date.now(), binding.sourceAt + input.hours * 3_600_000));
-    const row = {type, status: "scheduled", tenantId: input.tenantId, chatId: input.chatId,
+    const row = {type, status: "scheduled", tenantId: input.tenantId, chatId: input.chatId, scheduleRevision: randomUUID(),
       actorId: input.userId, actorName: input.userName, ...binding, content, hours: input.hours,
       sourceFingerprint: sourceFingerprint(source),
       requestedFor, executeAfter: requestedFor,
@@ -194,18 +228,35 @@ export async function scheduleCommercialFollowUp(input: Context & {hours: number
   });
 }
 
-export async function cancelScheduledFollowUp(input: Context & {id: string}) {
+export async function cancelScheduledFollowUp(input: Context & {id: string; revision?: string | null}) {
   if (!/^[a-f0-9]{64}$/.test(input.id)) throw new ScheduledFollowUpError("Retorno inválido.", 400);
   return adminDb.runTransaction(async tx => {
-    await assertHumanChatActor(input.tenantId, input.chatId, input.userId, tx);
+    const membership = await assertHumanChatActor(input.tenantId, input.chatId, input.userId, tx);
+    await assertTenantModule(input.tenantId, "crm");
     const ref = jobs().doc(input.id), row = (await tx.get(ref)).data();
     if (!row || row.type !== type || row.tenantId !== input.tenantId || row.chatId !== input.chatId) {
       throw new ScheduledFollowUpError("Retorno não encontrado.", 404);
+    }
+    const leadId = commercialRecordId(row.leadId);
+    if (!leadId) throw new ScheduledFollowUpError("Retorno não encontrado.", 404);
+    const [chat, lead] = await tx.getAll(chats().doc(input.chatId), adminDb.collection("leads").doc(leadId));
+    const leadData = lead.data();
+    if (!leadData || leadData.tenantId !== input.tenantId || leadData.deletedAt || chat.get("deletedAt") ||
+        chat.get("leadId") !== leadId || row.chatGeneration !== observationSnapshotVersion(chat.createTime) ||
+        row.leadGeneration !== observationSnapshotVersion(lead.createTime)) {
+      throw new ScheduledFollowUpError("O vínculo com o cliente mudou. Confira o retorno na conversa.");
+    }
+    assertAssignedCommercialRecordAccess(membership, input.userId, leadData);
+    if (input.revision != null && input.revision !== scheduledFollowUpRevision(row)) {
+      throw new ScheduledFollowUpError("A programação mudou. Atualize a lista antes de cancelar.");
     }
     if (row.status === "cancelled") return publicSchedule(input.id, row);
     if (!["scheduled", "queued"].includes(row.status)) throw new ScheduledFollowUpError("O retorno já foi processado.");
     if (row.outboundJobId) {
       const outbound = await tx.get(adminDb.collection("chat_outbound_jobs").doc(row.outboundJobId));
+      if (outbound.get("status") === "completed" || outbound.get("status") === "reconciliation_required") {
+        throw new ScheduledFollowUpError("O envio já começou. Confira na conversa.");
+      }
       if (outbound.get("providerAttemptStartedAt")) throw new ScheduledFollowUpError("O envio já começou. Confira na conversa.");
       if (outbound.get("status") === "ready" && outbound.get("scheduledFollowUpId") === input.id) {
         tx.update(outbound.ref, {status: "dead_letter", dueAt: null, errorCode: "FOLLOW_UP_CANCELLED",

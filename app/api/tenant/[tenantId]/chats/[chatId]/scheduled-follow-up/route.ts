@@ -45,8 +45,8 @@ export async function POST(req: Request, scope: Scope) {
 export async function DELETE(req: Request, scope: Scope) {
   try {
     const auth = await authorize(req, scope);
-    const id = new URL(req.url).searchParams.get("id") || "";
-    return json({schedule: await cancelScheduledFollowUp({...auth, id})});
+    const search = new URL(req.url).searchParams;
+    return json({schedule: await cancelScheduledFollowUp({...auth, id: search.get("id") || "", revision: search.get("revision")})});
   } catch (error) {
     return failure(error);
   }

@@ -40,6 +40,7 @@ import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
 import { appointmentDateTimeInput, parseAppointmentDateTime } from "@/lib/appointment-clock";
 import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
+import { scheduledFollowUpAgendaHref } from "@/lib/scheduled-follow-up-agenda";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
 import {
@@ -1147,6 +1148,13 @@ function UnifiedAgendaWorkspace() {
             </div>
           </div>
         ) : null}
+
+        {!focusedRecord && tenantId && hasModule("crm") && hasModule("inbox") && kindFilter !== "appointments" && (
+          <Link href={scheduledFollowUpAgendaHref(tenantId)}
+            className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-semibold hover:bg-[var(--cliente-surface-hover)]">
+            <MessageSquare className="size-4" aria-hidden="true" /> Mensagens programadas
+          </Link>
+        )}
 
         {hasResults && (missingResults || waitingForList) && (
           <p role="status" className="text-sm text-[var(--cliente-text-muted)]">
