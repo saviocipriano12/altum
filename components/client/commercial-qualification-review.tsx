@@ -1,18 +1,21 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type MouseEvent } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { scopeConversationSourceHref } from "@/lib/conversation-source-link";
 import { crmQualificationFields, type CrmQualificationFieldKey } from "@/lib/crm-qualification-fields";
 import { crmQualificationSourceHref, type CommercialEvidenceFact as Evidence } from "@/lib/crm-field-evidence";
 import { CommercialEvidenceFact, CommercialEvidenceOrigin } from "./commercial-evidence-fact";
 
 type Review = { revision: string; fields: Record<string, string>; manualFields: string[] };
+type SourceNavigation = NonNullable<ComponentProps<typeof CommercialEvidenceFact>["onSourceNavigate"]>;
 const buttonClass = "inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold disabled:opacity-50";
 const secondaryButton = `${buttonClass} border border-[var(--cliente-border)] text-[var(--cliente-card-text)]`;
 
-export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange, evidence, returnTo }: {
+export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange, evidence, returnTo, onConversationSource }: {
   tenantId: string; leadId: string; canEdit: boolean; onSaved: () => Promise<void>;
-  onEditingChange: (editing: boolean) => void; evidence: Evidence[]; returnTo?: string;
+  onEditingChange?: (editing: boolean) => void; evidence: Evidence[]; returnTo?: string;
+  onConversationSource?: (href: string, event: Parameters<SourceNavigation>[0]) => void;
 }) {
   const titleId = useId();
   const [opened, setOpened] = useState(false);
@@ -35,7 +38,7 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
   editingCallback.current = onEditingChange;
   useEffect(() => () => {
     request.current?.abort();
-    editingCallback.current(false);
+    editingCallback.current?.(false);
   }, []);
   useLayoutEffect(() => {
     if (opened && !busy && snapshot && focusNextField.current) {
@@ -71,7 +74,7 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
     const controller = new AbortController();
     request.current = controller;
     setOpened(true);
-    editingCallback.current(true);
+    editingCallback.current?.(true);
     setBusy("read");
     setError("");
     setNotice("");
@@ -122,7 +125,7 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
     setRefreshNeeded(false);
     setError("");
     setNotice("");
-    editingCallback.current(false);
+    editingCallback.current?.(false);
   }
 
   async function saveReview(event: FormEvent) {
@@ -175,12 +178,14 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
     setConflicts(current => current.filter(field => field !== key));
   }
 
-  return <section aria-labelledby={titleId} className="min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2">
-    <div className="flex min-h-11 items-center justify-between gap-2">
-      <h3 id={titleId} className="text-[.95rem] font-semibold text-[var(--cliente-card-text)]">Qualificação</h3>
+  return <section aria-labelledby={titleId} className={onConversationSource ? "min-w-0" : "min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2"}>
+    <div className={onConversationSource
+      ? `flex justify-end ${canEdit ? "min-h-11" : ""}`
+      : "flex min-h-11 items-center justify-between gap-2"}>
+      <h3 id={titleId} className={onConversationSource ? "sr-only" : "text-[.95rem] font-semibold text-[var(--cliente-card-text)]"}>Qualificação</h3>
       {canEdit ? <button ref={toggle} type="button" disabled={busy === "save"} aria-expanded={opened}
         className={`${buttonClass} text-[var(--cliente-primary)]`}
-        onClick={event => opened ? closeReview() : openReview(event)}>{opened ? "Cancelar" : "Editar"}</button> : null}
+        onClick={event => opened ? closeReview() : openReview(event)}>{opened ? "Cancelar" : onConversationSource ? "Editar dados" : "Editar"}</button> : null}
     </div>
     {notice ? <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-soft)]">{notice}</p> : null}
     {opened ? <form onSubmit={saveReview} className="space-y-3 pb-2" aria-busy={Boolean(busy)}>
@@ -233,14 +238,18 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
       </> : null}
     </form> : null}
     <div hidden={opened}>
-      {evidence.length ? <ul className="divide-y divide-[var(--cliente-border)]">
-        {evidence.map(fact => <CommercialEvidenceFact key={fact.key} fact={fact}
-          sourceHref={returnTo ? crmQualificationSourceHref(fact, { tenantId, leadId, returnTo }) : null}
-          actionSlot={canEdit ? <button type="button" aria-label={`Corrigir ${fact.label}`}
-            onClick={event => openReview(event, fact.key)}
-            className="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-semibold text-[var(--cliente-card-text)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
-            Corrigir
-          </button> : null} />)}
+      {evidence.length ? <ul aria-label="Dados de qualificação" className="divide-y divide-[var(--cliente-border)]">
+        {evidence.map(fact => {
+          const sourceHref = onConversationSource ? scopeConversationSourceHref(fact.conversationHref, tenantId)
+            : returnTo ? crmQualificationSourceHref(fact, { tenantId, leadId, returnTo }) : null;
+          return <CommercialEvidenceFact key={fact.key} fact={fact} sourceHref={sourceHref}
+            onSourceNavigate={onConversationSource && sourceHref ? event => onConversationSource(sourceHref, event) : undefined}
+            actionSlot={canEdit ? <button type="button" aria-label={`Corrigir ${fact.label}`}
+              onClick={event => openReview(event, fact.key)}
+              className="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-semibold text-[var(--cliente-card-text)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
+              Corrigir
+            </button> : null} />;
+        })}
       </ul> : <p className="pb-2 text-sm text-[var(--cliente-card-text-soft)]">Nenhum dado de qualificação registrado.</p>}
     </div>
   </section>;

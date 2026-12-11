@@ -5,10 +5,10 @@ import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { currentCommercialField } from "@/lib/crm-current-facts";
 import { crmQualificationFields } from "@/lib/crm-qualification-fields";
 import { commercialActivityStatus } from "@/lib/crm-activity";
-import { scopeConversationSourceHref } from "@/lib/conversation-source-link";
 import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
 import { ReferencedConversationMessage } from "@/components/client/referenced-conversation-message";
-import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
+import { CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
+import { CommercialQualificationReview } from "@/components/client/commercial-qualification-review";
 import { InboxAudioRecorderControls, VoiceMessagePlayer } from "./voice-message-player";
 import { InstagramStoryPreview } from "./instagram-story-preview";
 import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount, formatChannelLabel } from "./conversation-channel-badge";
@@ -4911,6 +4911,8 @@ export default function ClienteInboxPage() {
     ? incomingCommercialLink : null;
   const canManageProposals = hasCapability("manage_commercial");
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");
+  const canEditConversationQualification = canSchedule && Boolean(activeLead && activeChat?.id === selectedChatId &&
+    !activeChat?.opportunityUnlinked && !loadingDetail);
   const leadTaskScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId, activeLead?.id]);
   const currentLeadTaskFeedback = leadTaskFeedback?.scope === leadTaskScope ? leadTaskFeedback : null;
   const leadTasks = detail?.leadTasks || [];
@@ -6007,29 +6009,25 @@ export default function ClienteInboxPage() {
               ))}
             </select>
           </label>
-          {activeAiEvidence.length > 0 ? (
+          {tenant?.tenantId && (activeAiEvidence.length > 0 || canEditConversationQualification) ? (
             <details key={JSON.stringify([arrivalScope, activeLead.id])} className="mt-3 border-t border-[var(--cliente-border)]">
               <summary className="min-h-11 py-3">{hasModule("crm") ? "Qualificação no CRM" : "Qualificação"}</summary>
-              <ul aria-label="Dados de qualificação" className="divide-y divide-[var(--cliente-border)]">
-                {activeAiEvidence.map(fact => {
-                  const sourceHref = scopeConversationSourceHref(fact.conversationHref, tenant?.tenantId);
-                  return <CommercialEvidenceFact key={fact.key} fact={fact} sourceHref={sourceHref}
-                    onSourceNavigate={event => {
-                      if (!sourceHref) return;
-                      const params = new URLSearchParams(sourceHref.split("?", 2)[1]);
-                      const messageId = params.get("messageId");
-                      if (messageId && params.get("chatId") === selectedChatId) {
-                        event.preventDefault();
-                        openCurrentSourceMessage({
-                          messageId, generation: params.get("messageGeneration"), revision: params.get("messageRevision"),
-                        }, "qualification");
-                      } else {
-                        rememberQueue();
-                        setShowDetailsDrawer(false);
-                      }
-                    }} />;
-                })}
-              </ul>
+              <CommercialQualificationReview key={String(canEditConversationQualification)} tenantId={tenant.tenantId} leadId={activeLead.id}
+                canEdit={canEditConversationQualification} evidence={activeAiEvidence} onSaved={async () => {
+                  if (selectedChatId) await loadSelectedChat(selectedChatId, { withMessages: false, silent: true });
+                }} onConversationSource={(href, event) => {
+                  const params = new URLSearchParams(href.split("?", 2)[1]);
+                  const messageId = params.get("messageId");
+                  if (messageId && params.get("chatId") === selectedChatId) {
+                    event.preventDefault();
+                    openCurrentSourceMessage({
+                      messageId, generation: params.get("messageGeneration"), revision: params.get("messageRevision"),
+                    }, "qualification");
+                  } else {
+                    rememberQueue();
+                    setShowDetailsDrawer(false);
+                  }
+                }} />
             </details>
           ) : null}
           <div className={styles.contextActions}>
