@@ -45,6 +45,7 @@ export type ConversationAgentInput = {
   chatId: string;
   inboundText: string;
   inboundMessageId?: string;
+  hoursSinceLastConfirmedMessage?: number;
   multimodalSummary?: string;
   messageType?: string;
   channel: string;
@@ -387,6 +388,10 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     "Use handoff apenas em risco real, tema sensivel ou pedido claro por humano.",
   ].join(" ");
 
+  const hoursSinceLastConfirmedMessage = input.hoursSinceLastConfirmedMessage ?? 0;
+  const conversationGap = hoursSinceLastConfirmedMessage >= 48
+    ? `${Math.floor(hoursSinceLastConfirmedMessage / 24)} dias`
+    : `${hoursSinceLastConfirmedMessage} horas`;
   const userPrompt = [
     input.tenantContext?.businessPrompt ||
       [
@@ -413,6 +418,9 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     !options?.structuredHistory && conversation ? `Historico recente:\n${conversation}` : "",
     context.omittedTurns ? `Historico limitado: ${context.omittedTurns} mensagens anteriores omitidas. Nao presuma o conteudo ausente.` : "",
     context.previousDeliveryUnconfirmed ? "A última mensagem do atendimento está com entrega sem confirmação. Se o cliente responder de forma ambígua, confirme a qual assunto se refere antes de avançar." : "",
+    hoursSinceLastConfirmedMessage >= 24
+      ? `A última mensagem confirmada no histórico é de ${conversationGap} atrás. Retome o assunto quando a mensagem atual indicar continuidade e confira condições que possam ter mudado.`
+      : "",
     kb ? `Base relevante:\n${kb}` : "",
     `Mensagem atual do lead: ${inboundText}`,
     "Exemplo bom 1: lead='oi' -> responseText='Oi! Tudo bem? Pode falar, como posso te ajudar?'",
@@ -777,4 +785,3 @@ export async function runConversationAgent(
     providerFallbackTriggered: fallbackUsed || Boolean(lastProviderError),
   };
 }
-

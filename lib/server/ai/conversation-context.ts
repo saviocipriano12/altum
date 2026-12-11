@@ -31,6 +31,11 @@ export function isConversationReplyTurn(turn: DeliveryTurn) {
   return turn.sender !== "system" && deliveryState(turn) !== "unsent";
 }
 
+export function boundedConversationText(value: string) {
+  const text = value.replace(/\r/g, "").trim();
+  return text.length <= 4000 ? text : `${text.slice(0, 1950)}\n[trecho intermediario omitido]\n${text.slice(-1950)}`;
+}
+
 export function selectConversationContext(turns: readonly ContextTurn[], currentMessageId?: string) {
   const sourceIndex = currentMessageId === undefined ? -1 : turns.findIndex(turn => turn.id === currentMessageId);
   const previousTurns = sourceIndex < 0 ? turns : turns.slice(0, sourceIndex);
@@ -38,8 +43,7 @@ export function selectConversationContext(turns: readonly ContextTurn[], current
   const selected: ContextTurn[] = [];
   let characters = 0;
   for (const turn of candidates.slice(-24).reverse()) {
-    const raw = turn.text.replace(/\r/g, "").trim();
-    const text = raw.length <= 4000 ? raw : `${raw.slice(0, 1950)}\n[trecho intermediario omitido]\n${raw.slice(-1950)}`;
+    const text = boundedConversationText(turn.text);
     if (characters + text.length > 24000) break;
     selected.unshift({ ...turn, text }); characters += text.length;
   }

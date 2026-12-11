@@ -24,7 +24,8 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
-import { conversationDeliveryStatus, isConversationReplyTurn, isUnconfirmedConversationTurn } from "@/lib/server/ai/conversation-context";
+import { boundedConversationText, conversationDeliveryStatus, isUnconfirmedConversationTurn } from "@/lib/server/ai/conversation-context";
+import { conversationMessageRemoved, conversationMessageSender, readConversationThroughSource } from "@/lib/server/ai/conversation-history";
 import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
@@ -158,7 +159,6 @@ import {
   type AiConversationRollout,
 } from "@/lib/ai-conversation-rollout";
 
-const MAX_CONTEXT_MESSAGES = 24;
 const MAX_KB_DOCS = 200;
 
 export const DEFAULT_GUARDRAILS = [
@@ -614,6 +614,11 @@ function buildPersistentConversationSummary(input: {
   nextAction?: string | null;
 }) {
   return [
+    sanitizeText(input.openQuestion, 180) ? `Pergunta em aberto: ${sanitizeText(input.openQuestion, 180)}` : "",
+    sanitizeText(input.nextAction, 160) ? `Proximo passo: ${sanitizeText(input.nextAction, 160)}` : "",
+    sanitizeText(input.recommendedOffer, 160)
+      ? `Oferta sugerida: ${sanitizeText(input.recommendedOffer, 160)}`
+      : "",
     sanitizeText(input.llmMemorySummary, 220)
       ? `Memoria viva: ${sanitizeText(input.llmMemorySummary, 220)}`
       : "",
@@ -629,11 +634,6 @@ function buildPersistentConversationSummary(input: {
     sanitizeText(input.dominantObjection, 120)
       ? `Objecao: ${sanitizeText(input.dominantObjection, 120)}`
       : "",
-    sanitizeText(input.openQuestion, 180) ? `Pergunta em aberto: ${sanitizeText(input.openQuestion, 180)}` : "",
-    sanitizeText(input.recommendedOffer, 160)
-      ? `Oferta sugerida: ${sanitizeText(input.recommendedOffer, 160)}`
-      : "",
-    sanitizeText(input.nextAction, 160) ? `Proximo passo: ${sanitizeText(input.nextAction, 160)}` : "",
   ]
     .filter(Boolean)
     .slice(0, 7)
@@ -2177,60 +2177,33 @@ async function fetchKbDocs(
   return Array.from(merged.values()).slice(0, 60);
 }
 
-async function fetchConversation(chatId: string, tenantId: string, sourceId: string, sourceTime?: Date | null) {
-  const snap = await (async () => {
-    try {
-      return await adminDb
-        .collection("messages")
-        .where("chatId", "==", chatId)
-        .where("tenantId", "==", tenantId)
-        .orderBy("createdAt", "desc")
-        .limit(300)
-        .get();
-    } catch {
-      return await adminDb
-        .collection("messages")
-        .where("chatId", "==", chatId)
-        .where("tenantId", "==", tenantId)
-        .limit(300)
-        .get();
-    }
-  })();
-
-  const messages: ConversationMessage[] = [...snap.docs]
-    .sort((a, b) => (toDate(a.get("createdAt") || a.get("receivedAt"))?.getTime() || 0) -
-      (toDate(b.get("createdAt") || b.get("receivedAt"))?.getTime() || 0) ||
-      a.createTime.seconds - b.createTime.seconds || a.createTime.nanoseconds - b.createTime.nanoseconds)
-    .map((doc) => {
-      const data = doc.data() as Record<string, unknown>;
-      const senderRaw = String(data.sender || "client").toLowerCase();
-      const sender: ConversationMessage["sender"] =
-        senderRaw === "agent" || senderRaw === "system" ? senderRaw : "client";
-
-      return {
-        id: doc.id,
-        leadId: sanitizeText(data.leadId, 180) || null,
-        text: summarizeMessageForAgent(data),
-        sender,
-        senderId: sanitizeText(data.senderId, 160) || null,
-        type: normalizeMessageType(data.type),
-        mediaUrl: sanitizeText(data.mediaUrl, 800) || null,
-        sourceMediaUrl: sanitizeText(data.sourceMediaUrl, 1200) || null,
-        deliveryStatus: conversationDeliveryStatus(data) || null,
-        mediaName: sanitizeText(data.mediaName, 160) || null,
-        mediaMimeType: sanitizeText(data.mediaMimeType, 120) || null,
-        mediaDuration: numericValue(data.mediaDuration),
-        mediaWidth: numericValue(data.mediaWidth),
-        mediaHeight: numericValue(data.mediaHeight),
-        mediaThumbnail: sanitizeText(data.mediaThumbnail, 800) || null,
-        createdAt: data.createdAt || data.receivedAt,
-      };
-    });
-
-  const sourceIndex = messages.findIndex(message => message.id === sourceId);
-  const throughSource = sourceIndex >= 0 ? messages.slice(0, sourceIndex + 1) :
-    sourceTime ? messages.filter(message => (toDate(message.createdAt)?.getTime() || 0) < sourceTime.getTime()) : messages;
-  return throughSource.filter(isConversationReplyTurn).slice(-MAX_CONTEXT_MESSAGES);
+async function fetchConversation(input: Parameters<typeof readConversationThroughSource>[0]) {
+  const history = await readConversationThroughSource(input);
+  return history.map((doc): ConversationMessage => {
+    const data = doc.data()!;
+    const sender = conversationMessageSender(data.sender);
+    const type = normalizeMessageType(data.type);
+    const removed = conversationMessageRemoved(data);
+    const writtenText = typeof data.text === "string" ? boundedConversationText(data.text) : "";
+    return {
+      id: doc.id,
+      leadId: sanitizeText(data.leadId, 180) || null,
+      text: removed ? "" : (type === "text" && writtenText) || summarizeMessageForAgent(data),
+      sender,
+      senderId: sanitizeText(data.senderId, 160) || null,
+      type,
+      mediaUrl: removed ? null : sanitizeText(data.mediaUrl, 800) || null,
+      sourceMediaUrl: removed ? null : sanitizeText(data.sourceMediaUrl, 1200) || null,
+      deliveryStatus: removed && sender === "agent" ? "confirmation_pending" : conversationDeliveryStatus(data) || null,
+      mediaName: removed ? null : sanitizeText(data.mediaName, 160) || null,
+      mediaMimeType: removed ? null : sanitizeText(data.mediaMimeType, 120) || null,
+      mediaDuration: removed ? null : numericValue(data.mediaDuration),
+      mediaWidth: numericValue(data.mediaWidth),
+      mediaHeight: numericValue(data.mediaHeight),
+      mediaThumbnail: removed ? null : sanitizeText(data.mediaThumbnail, 800) || null,
+      createdAt: data.createdAt || data.receivedAt,
+    };
+  });
 }
 
 export async function getChatState(tenantId: string, chatId: string, allowAutoResume = true): Promise<ChatState> {
@@ -5047,6 +5020,9 @@ export async function handleIncomingMessage(
   if (incomingMessage.chatId !== chatId) {
     return { decision: "skip", reason: "message_chat_mismatch" };
   }
+  if (conversationMessageRemoved(incomingMessage)) {
+    return { decision: "skip", reason: "message_removed" };
+  }
 
   if (chatData.isGroup === true || /@g\.us$/i.test(String(chatData.groupJid || chatData.contactPhone || ""))) {
     return { decision: "skip", reason: "whatsapp_group_ai_disabled" };
@@ -5294,7 +5270,7 @@ export async function handleIncomingMessage(
 
   const turnPolicy = classifyConversationTurn(inboundText, messageType);
   const [conversation, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
-    fetchConversation(chatId, tenantId, messageId, inboundReceivedAt),
+    fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId }),
     fetchKbDocs(
       tenantId,
       inboundText,
@@ -5390,6 +5366,14 @@ export async function handleIncomingMessage(
     acceptsPublishedTeamHandoff(conversation, messageId);
   const inboundConversationIndex = conversation.findIndex(message => message.id === messageId);
   const previousTurn = conversation[inboundConversationIndex - 1];
+  const previousConfirmedTurn = inboundConversationIndex > 0
+    ? conversation.slice(0, inboundConversationIndex).findLast(turn =>
+        turn.text.trim() && (turn.sender === "client" || ["sent", "delivered", "read"].includes(turn.deliveryStatus || "")))
+    : undefined;
+  const previousConfirmedAt = toDate(previousConfirmedTurn?.createdAt);
+  const hoursSinceLastConfirmedMessage = inboundReceivedAt && previousConfirmedAt
+    ? Math.floor((inboundReceivedAt.getTime() - previousConfirmedAt.getTime()) / 3_600_000)
+    : undefined;
   const previousDeliveredReply = previousTurn?.sender === "agent" &&
     ["sent", "delivered", "read"].includes(previousTurn.deliveryStatus || "") ? previousTurn.text : null;
   const canConsiderMeeting = messageType.toLowerCase() === "text" && !confirmedTeamHandoff &&
@@ -5518,6 +5502,7 @@ export async function handleIncomingMessage(
           chatId,
           inboundText,
           inboundMessageId: messageId,
+          hoursSinceLastConfirmedMessage,
           multimodalSummary: multimodalSummaryForAgent || undefined,
           messageType,
           channel: chatChannel,
@@ -7538,5 +7523,3 @@ await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: 
     reason: decisionReasonForQueue,
   };
 }
-
-

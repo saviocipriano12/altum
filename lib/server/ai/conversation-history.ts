@@ -1,0 +1,93 @@
+import { Timestamp, type DocumentSnapshot, type QueryDocumentSnapshot } from "firebase-admin/firestore";
+import { adminDb } from "@/app/lib/server/firebase-admin";
+import { conversationDeliveryStatus, isConversationReplyTurn } from "./conversation-context";
+
+const HISTORY_LIMIT = 24;
+const PAGE_SIZE = 75;
+const MAX_PAGES = 4;
+
+export function conversationMessageRemoved(data: FirebaseFirestore.DocumentData) {
+  return Boolean(data.deletedAt || data.deleted === true || data.isDeleted === true);
+}
+
+export function conversationMessageSender(value: unknown): "agent" | "client" | "system" {
+  const sender = typeof value === "string" ? value.toLowerCase() : "";
+  return sender === "agent" || sender === "system" ? sender : "client";
+}
+
+function eventTime(snapshot: DocumentSnapshot): Timestamp {
+  const raw = snapshot.get("createdAt") || snapshot.get("receivedAt") || snapshot.get("timestamp");
+  if (raw instanceof Timestamp) return raw;
+  const milliseconds = raw instanceof Date ? raw.getTime()
+    : typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN;
+  if (Number.isFinite(milliseconds)) {
+    try { return Timestamp.fromMillis(milliseconds); } catch { /* Preserve the stored record boundary for invalid dates. */ }
+  }
+  return snapshot.createTime!;
+}
+
+function compareTime(left: Timestamp, right: Timestamp) {
+  return left.seconds - right.seconds || left.nanoseconds - right.nanoseconds;
+}
+
+function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot, chatBornAt: Timestamp | undefined, leadId?: string) {
+  const anchor = eventTime(source);
+  const storedAt = source.createTime!;
+  const candidates = rows.filter(row => {
+    if (row.id === source.id || (chatBornAt && compareTime(row.createTime, chatBornAt) < 0) ||
+        ["internal_note", "activity", "system"].includes(String(row.get("type") || "").toLowerCase())) return false;
+    const timestamp = compareTime(eventTime(row), anchor);
+    const storage = compareTime(row.createTime, storedAt);
+    if (storage > 0 || timestamp > 0 || (timestamp === 0 && storage === 0)) return false;
+    return isConversationReplyTurn({
+      sender: conversationMessageSender(row.get("sender")),
+      deliveryStatus: conversationDeliveryStatus(row.data()),
+    });
+  }).sort((a, b) => compareTime(eventTime(b), eventTime(a)) || compareTime(b.createTime, a.createTime));
+
+  const turns: DocumentSnapshot[] = [];
+  for (const row of candidates) {
+    const taggedLead = row.get("leadId");
+    if (taggedLead && taggedLead !== leadId) return { turns, boundary: eventTime(row) };
+    turns.push(row);
+    if (turns.length === HISTORY_LIMIT - 1) return { turns, boundary: eventTime(row) };
+  }
+  return { turns, boundary: null };
+}
+
+/** Anchor to the client message being processed. A busy queue or a late history import
+ * cannot substitute later customer turns for the conversation that preceded it. */
+export async function readConversationThroughSource(input: {
+  tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string;
+}): Promise<DocumentSnapshot[]> {
+  const { tenantId, chatId, source, chatBornAt, leadId } = input;
+  if (!source.exists || source.get("tenantId") !== tenantId || source.get("chatId") !== chatId ||
+      conversationMessageRemoved(source.data()!) || conversationMessageSender(source.get("sender")) !== "client" ||
+      source.get("leadId") && source.get("leadId") !== leadId) return [];
+
+  const scoped = adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", chatId);
+  const createdAt = source.get("createdAt");
+  const ordered = scoped.orderBy("createdAt", "desc");
+  const query = createdAt instanceof Timestamp ? ordered.where("createdAt", "<=", createdAt) : ordered;
+  const rows: QueryDocumentSnapshot[] = [];
+  let cursor: QueryDocumentSnapshot | undefined;
+  let turns: DocumentSnapshot[] = [];
+  try {
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const snapshot = await (cursor ? query.startAfter(cursor) : query).limit(PAGE_SIZE).get();
+      rows.push(...snapshot.docs);
+      const selected = precedingTurns(rows, source, chatBornAt, leadId);
+      turns = selected.turns;
+      cursor = snapshot.docs.at(-1);
+      if (!cursor || snapshot.size < PAGE_SIZE ||
+          (selected.boundary && compareTime(eventTime(cursor), selected.boundary) < 0)) break;
+    }
+  } catch (error) {
+    // Older installations can be missing the compound index. Keep the source
+    // boundary and scope even on the bounded compatibility query.
+    if ((error as { code?: unknown })?.code !== 9) throw error;
+    const legacy = await scoped.limit(PAGE_SIZE * MAX_PAGES).get();
+    turns = precedingTurns(legacy.docs, source, chatBornAt, leadId).turns;
+  }
+  return [...turns.reverse(), source];
+}
