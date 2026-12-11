@@ -105,7 +105,6 @@ import {
   PanelCard,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
-import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import {
   DEFAULT_PIPELINE_STAGES,
   getPipelineStageLabel,
@@ -2447,6 +2446,8 @@ export default function ClienteInboxPage() {
   const [filtersHydrated, setFiltersHydrated] = useState(false);
   const [showQueueOverview, setShowQueueOverview] = useState(false);
   const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
+  const conversationContextRef = useRef<HTMLDialogElement>(null);
+  const conversationContextButton = useRef<HTMLButtonElement>(null);
   const [pinConversationContext, setPinConversationContext] = useState(true);
   const contextPreferenceKey = tenant?.userId ? `cyprian:inbox-context:${tenant.userId}` : "";
   useEffect(() => {
@@ -2490,7 +2491,8 @@ export default function ClienteInboxPage() {
   const canManageQueue = canViewTeamRecords;
   const allowAdvanced = experienceMode === "completo";
   const showContextPanel = Boolean(selectedChatId);
-  const showDesktopContextPanel = Boolean(selectedChatId) && pinConversationContext;
+  const showDesktopContextPanel = showContextPanel && isWideContextViewport && (pinConversationContext || showDetailsDrawer);
+  const contextMode = showDesktopContextPanel ? "inline" : showContextPanel && showDetailsDrawer ? "modal" : "closed";
   const returnFocusChatId = useRef<string | null>(null);
   const [queueReturnNotice, setQueueReturnNotice] = useState<{ id: string; scope: string } | null>(null);
 
@@ -2521,11 +2523,59 @@ export default function ClienteInboxPage() {
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1440px)");
-    const sync = () => setIsWideContextViewport(media.matches);
-    sync();
+    const sync = (event: MediaQueryListEvent) => {
+      if (!event.matches) setShowDetailsDrawer(Boolean(conversationContextRef.current?.contains(document.activeElement)));
+      setIsWideContextViewport(event.matches);
+    };
+    setIsWideContextViewport(media.matches);
     media.addEventListener("change", sync);
     return () => media.removeEventListener("change", sync);
   }, []);
+
+  useLayoutEffect(() => {
+    const panel = conversationContextRef.current;
+    if (!panel) return;
+    const active = document.activeElement;
+    const focusedInPanel = active instanceof HTMLElement && panel.contains(active);
+    const scrollTop = panel.scrollTop;
+    if (panel.open) panel.close();
+    if (contextMode === "modal") panel.showModal();
+    if (contextMode === "inline") panel.setAttribute("open", "");
+    if (focusedInPanel && contextMode !== "closed") {
+      active.focus({ preventScroll: true });
+      panel.scrollTop = scrollTop;
+    }
+    if (contextMode === "closed") return;
+
+    // The panel and the field can wrap at different widths. Keep the focused
+    // control visible after both the panel resize and the grid reflow.
+    const header = panel.firstElementChild;
+    const revealFocusedControl = () => {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLElement) || !panel.contains(field) || header?.contains(field)) return;
+      const bounds = panel.getBoundingClientRect();
+      const control = (field.closest("label") ?? field).getBoundingClientRect();
+      const top = bounds.top + (header?.getBoundingClientRect().height ?? 0) + 8;
+      const bottom = bounds.bottom - 8;
+      if (control.top < top) panel.scrollTop += control.top - top;
+      else if (control.bottom > bottom) panel.scrollTop += control.bottom - bottom;
+    };
+    let revealFrame = requestAnimationFrame(revealFocusedControl);
+    const resizeObserver = new ResizeObserver(() => {
+      cancelAnimationFrame(revealFrame);
+      revealFrame = requestAnimationFrame(revealFocusedControl);
+    });
+    resizeObserver.observe(panel);
+    return () => {
+      resizeObserver.disconnect();
+      cancelAnimationFrame(revealFrame);
+    };
+  }, [contextMode]);
+
+  function closeConversationContext() {
+    setShowDetailsDrawer(false);
+    requestAnimationFrame(() => conversationContextButton.current?.focus({ preventScroll: true }));
+  }
 
   useEffect(() => {
     if (!allowAdvanced) {
@@ -4728,7 +4778,7 @@ export default function ClienteInboxPage() {
     searchInput.current?.focus();
   }
 
-  const shouldRenderContextPanel = showDetailsDrawer || (showDesktopContextPanel && isWideContextViewport);
+  const shouldRenderContextPanel = contextMode !== "closed";
   const extendedContextPanelContent = shouldRenderContextPanel ? (
     <div className="space-y-4">
       <PanelCard className="p-4">
@@ -5038,13 +5088,6 @@ export default function ClienteInboxPage() {
 
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Link
-                onNavigate={rememberQueue} href={commercialHref("crm", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin })}
-                className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
-              >
-                <span>Abrir ficha completa</span>
-                <ArrowRight className="h-4 w-4" />
-              </Link>
-              <Link
                 onNavigate={rememberQueue} href={commercialHref("proposals", { tenantId: tenant?.tenantId, leadId: activeLead.id, returnTo: conversationOrigin, create: canManageProposals ? "proposal" : undefined })}
                 className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)]"
               >
@@ -5216,23 +5259,6 @@ export default function ClienteInboxPage() {
                 {PRIORITY_OPTIONS.map((priority) => (
                   <option key={priority} value={priority}>
                     {formatPriorityLabel(priority)}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="space-y-2 text-xs uppercase tracking-[0.14em] text-[var(--cliente-card-text-soft)]">
-              <span>Responsavel</span>
-              <select
-                value={metaForm.assignedUserId}
-                onChange={(event) => setMetaForm((current) => ({ ...current, assignedUserId: event.target.value }))}
-                disabled={!canOperate || !canManageQueue}
-                className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none"
-              >
-                <option value="">Sem atribuicao</option>
-                {teamMembers.map((member) => (
-                  <option key={member.userId} value={member.userId}>
-                    {member.name}
                   </option>
                 ))}
               </select>
@@ -5457,49 +5483,49 @@ export default function ClienteInboxPage() {
 
             {activeLead && canSchedule && canOperate ? (
               <form aria-label="Nova tarefa do cliente" onSubmit={handleCreateLeadTask} className="space-y-3 border-t border-[var(--cliente-border)] pt-4">
-                <input
-                  aria-label="Título da tarefa"
-                  value={leadTaskTitle}
-                  onChange={(event) => setLeadTaskTitle(event.target.value)}
-                  placeholder="Ex: Retornar proposta ainda hoje"
-                  disabled={savingLeadTask}
-                  className="client-input w-full rounded-xl border px-3 py-2 text-sm outline-none placeholder:text-[var(--cliente-card-text-soft)]"
-                />
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <input
-                    aria-label="Prazo da tarefa"
-                    type="datetime-local"
-                    value={leadTaskDueAt}
-                    onChange={(event) => setLeadTaskDueAt(event.target.value)}
-                    disabled={savingLeadTask}
-                    className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                  />
-                  <select
-                    aria-label="Tipo da tarefa"
-                    value={leadTaskType}
-                    onChange={(event) => setLeadTaskType(event.target.value as (typeof TASK_TYPES)[number])}
-                    disabled={savingLeadTask}
-                    className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                  >
-                    {TASK_TYPES.map((taskType) => (
-                      <option key={taskType} value={taskType}>
-                        {formatTaskType(taskType)}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Prioridade da tarefa"
-                    value={leadTaskPriority}
-                    onChange={(event) => setLeadTaskPriority(event.target.value as (typeof TASK_PRIORITIES)[number])}
-                    disabled={savingLeadTask}
-                    className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
-                  >
-                    {TASK_PRIORITIES.map((taskPriority) => (
-                      <option key={taskPriority} value={taskPriority}>
-                        {formatPriorityLabel(taskPriority)}
-                      </option>
-                    ))}
-                  </select>
+                <div className={styles.contextTaskFields}>
+                  <label className={styles.contextTaskFull}>Título da tarefa
+                    <input value={leadTaskTitle} onChange={(event) => setLeadTaskTitle(event.target.value)}
+                      placeholder="Ex.: Retornar proposta" disabled={savingLeadTask}
+                      className="client-input rounded-xl border px-3 py-2 text-sm outline-none" />
+                  </label>
+                  <label className={styles.contextTaskFull}>Prazo da tarefa
+                    <input
+                      type="datetime-local"
+                      value={leadTaskDueAt}
+                      onChange={(event) => setLeadTaskDueAt(event.target.value)}
+                      disabled={savingLeadTask}
+                      className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
+                    />
+                  </label>
+                  <label>Tipo da tarefa
+                    <select
+                      value={leadTaskType}
+                      onChange={(event) => setLeadTaskType(event.target.value as (typeof TASK_TYPES)[number])}
+                      disabled={savingLeadTask}
+                      className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
+                    >
+                      {TASK_TYPES.map((taskType) => (
+                        <option key={taskType} value={taskType}>
+                          {formatTaskType(taskType)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>Prioridade da tarefa
+                    <select
+                      value={leadTaskPriority}
+                      onChange={(event) => setLeadTaskPriority(event.target.value as (typeof TASK_PRIORITIES)[number])}
+                      disabled={savingLeadTask}
+                      className="client-input rounded-xl border px-3 py-2 text-sm outline-none"
+                    >
+                      {TASK_PRIORITIES.map((taskPriority) => (
+                        <option key={taskPriority} value={taskPriority}>
+                          {formatPriorityLabel(taskPriority)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
                 <button
                   type="submit"
@@ -5788,26 +5814,8 @@ export default function ClienteInboxPage() {
           <Bot className="h-4 w-4" aria-hidden="true" /> Devolver à IA
         </button>
       ) : null}
-      <label>Responsável<select aria-label="Responsável pelo atendimento" value={metaForm.assignedUserId} disabled={!canOperate || !canManageQueue || savingMeta} onChange={event => setMetaForm(current => ({ ...current, assignedUserId: event.target.value }))}><option value="">Sem responsável</option>{teamMembers.map(member => <option key={member.userId} value={member.userId}>{member.name}</option>)}</select></label>
-      {canOperate && canManageQueue ? <button type="button" className={`${styles.secondaryButton} mt-2`} disabled={savingMeta} onClick={() => void handleSaveMeta()}>{savingMeta ? "Salvando…" : "Salvar responsável"}</button> : null}
-      <div className={styles.contextActions}><button type="button" className={styles.secondaryButton} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir atendimento" : "Resolver atendimento"}</button></div>
-      <div className={styles.contextActions}>
-        <button type="button" className={styles.secondaryButton} onClick={() => void refreshSelected(true, true)}>
-          <RefreshCw size={14} aria-hidden="true" /> Atualizar histórico
-        </button>
-        {canOperate && selectedChatId && allowAdvanced && (
-          <button type="button" className={`${styles.secondaryButton} text-[var(--cliente-danger)]`}
-            onClick={() => void deleteChats([selectedChatId])} disabled={deletingChats}>
-            {deletingChats ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
-            Mover conversa para a lixeira
-          </button>
-        )}
-      </div>
-    </section>
-
-    <section className={styles.contextCard}>
-      <div className="flex items-center justify-between gap-2">
-        <h2>Atendimento & IA</h2>
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold">Controles do atendimento</h3>
         <StateBadge
           label={threadControlLabel}
           tone={humanOwnerId || aiPaused ? "warning" : "ai"}
@@ -5815,7 +5823,7 @@ export default function ClienteInboxPage() {
       </div>
 
       <label>
-        Responsável (SDR / Closer / Atendente)
+        Responsável pelo atendimento
         <select
           aria-label="Responsável pelo atendimento"
           value={metaForm.assignedUserId}
@@ -5830,7 +5838,7 @@ export default function ClienteInboxPage() {
       <div className={styles.contextActions}>
         {canOperate && canManageQueue ? (
           <button type="button" className={styles.secondaryButton} disabled={savingMeta} onClick={() => void handleSaveMeta()}>
-            {savingMeta ? "Salvando…" : "Atribuir"}
+            {savingMeta ? "Salvando…" : "Salvar responsável"}
           </button>
         ) : null}
         {canOperate && !activeChat?.isGroup ? (
@@ -5844,8 +5852,18 @@ export default function ClienteInboxPage() {
           disabled={!canOperate || savingMeta}
           onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}
         >
-          {["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}
+          {["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir atendimento" : "Resolver atendimento"}
         </button>
+        <button type="button" className={styles.secondaryButton} onClick={() => void refreshSelected(true, true)}>
+          <RefreshCw size={14} aria-hidden="true" /> Atualizar histórico
+        </button>
+        {canOperate && selectedChatId && allowAdvanced && (
+          <button type="button" className={`${styles.secondaryButton} text-[var(--cliente-danger)]`}
+            onClick={() => void deleteChats([selectedChatId])} disabled={deletingChats}>
+            {deletingChats ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
+            Mover conversa para a lixeira
+          </button>
+        )}
       </div>
     </section>
 
@@ -6000,7 +6018,7 @@ export default function ClienteInboxPage() {
 
       <section
         ref={conversationWorkspaceRef}
-        data-has-context={showDesktopContextPanel && isWideContextViewport}
+        data-has-context={showDesktopContextPanel}
         data-chat-open={Boolean(selectedChatId)}
         style={workspaceHeight ? { height: workspaceHeight, maxHeight: workspaceHeight, minHeight: 0, gridTemplateRows: "minmax(0, 1fr)" } : undefined}
         className={cn(
@@ -6008,7 +6026,7 @@ export default function ClienteInboxPage() {
           selectedChatId
             ? "min-h-0 max-xl:fixed max-xl:inset-0 max-xl:z-[60] max-xl:block max-xl:bg-white"
             : "max-xl:min-h-[82vh]",
-          showDesktopContextPanel && isWideContextViewport
+          showDesktopContextPanel
             ? "2xl:grid-cols-[minmax(280px,330px)_minmax(0,1.7fr)_minmax(280px,320px)]"
             : "2xl:grid-cols-[minmax(280px,330px)_minmax(0,1.8fr)]"
         )}
@@ -6519,11 +6537,13 @@ export default function ClienteInboxPage() {
                   </button>
                 ) : null}
                 <button
+                  ref={conversationContextButton}
                   type="button"
                   onClick={() => {
                     if (isWideContextViewport) {
-                      const next = !pinConversationContext;
+                      const next = !showDesktopContextPanel;
                       setPinConversationContext(next);
+                      setShowDetailsDrawer(false);
                       if (contextPreferenceKey) writeClientPreference(contextPreferenceKey, next ? "open" : "closed");
                     } else {
                       setShowDetailsDrawer(true);
@@ -6531,8 +6551,10 @@ export default function ClienteInboxPage() {
                   }}
                   disabled={!showContextPanel}
                   className="inbox-thread-details-button inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50"
-                  aria-label={showDesktopContextPanel && isWideContextViewport ? "Ocultar ficha do cliente" : "Abrir ficha do cliente"}
-                  aria-expanded={isWideContextViewport ? showDesktopContextPanel : showDetailsDrawer}
+                  aria-label={showDesktopContextPanel ? "Ocultar ficha do cliente" : "Abrir ficha do cliente"}
+                  aria-expanded={shouldRenderContextPanel}
+                  aria-controls="inbox-customer-context"
+                  aria-haspopup={isWideContextViewport ? undefined : "dialog"}
                 >
                   <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
                   <span className="hidden sm:inline">Ficha</span>
@@ -6950,23 +6972,23 @@ export default function ClienteInboxPage() {
           </dialog>
         </PanelCard>
 
-        {showDesktopContextPanel && isWideContextViewport ? (
-          <div className={`${styles.contextDesktop} hidden h-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto`}>
-            {!showDetailsDrawer ? contextPanelContent : null}
-          </div>
-        ) : null}
-      </section>
-
-      {showDetailsDrawer ? (
-        <CustomerProfileDrawer
-          open={showDetailsDrawer}
-          onClose={() => setShowDetailsDrawer(false)}
-          title="Cliente e atendimento"
-          subtitle="Contexto e próximas ações da conversa"
-        >
+        <dialog ref={conversationContextRef} id="inbox-customer-context" data-mode={contextMode} className={styles.contextPanel}
+          aria-labelledby="inbox-customer-context-title"
+          onCancel={event => { event.preventDefault(); closeConversationContext(); }}
+          onClick={event => {
+            if (contextMode !== "modal" || event.target !== event.currentTarget) return;
+            const panel = event.currentTarget.getBoundingClientRect();
+            if (event.clientX < panel.left || event.clientX > panel.right ||
+              event.clientY < panel.top || event.clientY > panel.bottom) closeConversationContext();
+          }}>
+          <header className={styles.contextHeader}>
+            <h2 id="inbox-customer-context-title">Cliente e atendimento</h2>
+            {contextMode === "modal" ? <button type="button" aria-label="Fechar ficha do cliente"
+              className={styles.iconButton} onClick={closeConversationContext}><X size={17} aria-hidden="true" /></button> : null}
+          </header>
           {contextPanelContent}
-        </CustomerProfileDrawer>
-      ) : null}
+        </dialog>
+      </section>
     </div>
   );
 }

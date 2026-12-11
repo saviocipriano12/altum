@@ -67,6 +67,66 @@
 .hint { display: inline-flex; align-items: center; gap: 6px; color: var(--cliente-card-text-soft); font-size: 11.5px; line-height: 1.45; }
 
 .context { display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+.contextPanel {
+  box-sizing: border-box;
+  color: var(--cliente-card-text);
+  container-type: inline-size;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.contextPanel[data-mode="inline"][open] {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden auto;
+}
+.contextPanel[data-mode="modal"][open] {
+  position: fixed;
+  inset: var(--inbox-viewport-top, 0px) 0 auto auto;
+  width: min(100%, 37rem);
+  max-width: none;
+  height: var(--inbox-viewport-height, 100dvh);
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--cliente-card);
+  box-shadow: var(--cliente-shadow-hard);
+  overflow: hidden auto;
+  scroll-padding-block-start: 4.75rem;
+}
+.contextPanel::backdrop { background: rgb(0 0 0 / .35); }
+.contextHeader { position: sticky; inset-block-start: 0; z-index: 1; color: var(--cliente-card-text); font-size: .875rem; font-weight: 650; }
+.contextPanel[data-mode="inline"] .contextHeader {
+  padding: .25rem 0 .5rem;
+  background: var(--cliente-bg);
+}
+.contextPanel[data-mode="modal"] .contextHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: max(.625rem, env(safe-area-inset-top)) 1rem .625rem;
+  border-bottom: 1px solid var(--cliente-border);
+  background: var(--cliente-card);
+}
+.contextPanel[data-mode="modal"] .contextHeader button { width: 44px; height: 44px; }
+.contextPanel[data-mode="modal"] .context { padding: .75rem 1rem max(1rem, env(safe-area-inset-bottom)); }
+.contextTaskFields { display: grid; grid-template-columns: minmax(0, 1fr); gap: .625rem; }
+.contextTaskFields label { min-width: 0; margin: 0; }
+.contextTaskFields :is(input, select) { width: 100%; min-width: 0; min-height: 44px; font-size: 1rem; }
+@container (min-width: 28rem) {
+  .contextTaskFields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .contextTaskFull { grid-column: 1 / -1; }
+}
 .contextCard { background: var(--cliente-card); border: 1px solid var(--cliente-border); border-radius: 10px; padding: 12px; min-width: 0; }
 .contextCard h2, .contextCard summary { font-size: 12.5px; font-weight: 600; color: var(--cliente-card-text); }
 .contextCard summary { cursor: pointer; }
@@ -136,7 +196,6 @@
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace) { grid-template-columns: 296px minmax(0, 1fr) !important; }
 }
 @media (min-width: 1440px) {
-  .contextDesktop { display: block !important; }
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace[data-has-context="true"]) { grid-template-columns: clamp(15.5rem, 17vw, 18.25rem) minmax(0, 1fr) clamp(15.5rem, 17vw, 19rem) !important; }
 }
 @media (max-width: 1279px) {
