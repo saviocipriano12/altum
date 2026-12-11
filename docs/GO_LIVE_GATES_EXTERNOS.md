@@ -11,6 +11,8 @@ Este documento separa o que ja existe no codigo do que ainda depende de console,
 
 O projeto `cyprian-hml-cipriano` usa e-mail e senha, com mínimo de oito caracteres e proteção contra enumeração de contas. Para repetir a configuração do provedor em um projeto novo de teste, use `firebase deploy --only auth --config infra/firebase/pilot-auth.json --project ID_DO_PROJETO_DE_TESTE`. Confira a política de senha e a proteção de e-mail nas configurações do Firebase Authentication desse projeto. [Autenticação por senha no Firebase](https://firebase.google.com/docs/auth/web/password-auth)
 
+No aplicativo de teste da Meta, use o endereço do [projeto isolado de entrada do WhatsApp](../infra/whatsapp-pilot-relay/README.md). Depois de cadastrar as credenciais de homologação, confira o desafio de verificação e conclua a troca com dois telefones em **Implantação → Testar número conectado**.
+
 Em homologação, três contas fictícias passaram pelo cadastro e login, e o Firestore confirmou a edição autorizada, a separação entre empresas e a perda de acesso do atendente bloqueado com a sessão aberta. O Firebase confirmou e-mail e trocou senha com códigos de uso único gerados para o ensaio. A entrega por e-mail, o fluxo pelo portal publicado e os demais provedores seguem como verificações da jornada do primeiro cliente.
 
 ## Estado atual

@@ -1,0 +1,8 @@
+{
+  "framework": null,
+  "outputDirectory": "public",
+  "regions": ["gru1"],
+  "functions": {
+    "api/whatsapp.mjs": { "maxDuration": 30 }
+  }
+}
