@@ -18,6 +18,19 @@ test("uses a nearby delivered meeting question to interpret a short answer", () 
   assert.equal(requestsNewAppointment("Sim.", question), false);
 });
 
+test("recognizes colloquial preferences without guessing invalid dates or unrelated intent", () => {
+  const question = "Qual o melhor dia para a reunião?";
+  for (const text of [
+    "Segunda, às 15h", "Segunda às 15h!", "Pode ser na segunda às 15h",
+    "Dia 15/12 às 15h", "15/12", "Prefiro dia 6/1, às 9h", "Às 15h!",
+  ]) assert.equal(requestsNewAppointment(text, question), true, text);
+  for (const text of [
+    "Dia 31/02 às 15h", "Dia 15/17 às 15h", "Segunda às 15h tenho cliente",
+    "Quero remarcar a reunião para segunda, às 15h",
+  ]) assert.equal(requestsNewAppointment(text, question), false, text);
+  assert.equal(requestsNewAppointment("Dia 15/12 às 15h"), false);
+});
+
 test("keeps informational, negative, status and change requests out of the booking path", () => {
   const question = "Podemos marcar uma demonstração. Qual horário seria melhor para você?";
   for (const text of [

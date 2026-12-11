@@ -55,7 +55,8 @@ test("chosen range, review decision and appointment history commit together", as
 });
 test("direct confirmation of a draft with a real time also completes the pending review", async () => {
   const f = await fixture();
-  const response = await patch(request({status: "confirmed", startAt, endAt}),
+  const range = { startAt: "2026-11-20T15:00:00.000Z", endAt: "2026-11-20T16:00:00.000Z" };
+  const response = await patch(request({status: "confirmed", ...range}),
     {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})});
   assert.equal(response.status, 200);
   assert.equal((await f.appointment.get()).get("status"), "confirmed");

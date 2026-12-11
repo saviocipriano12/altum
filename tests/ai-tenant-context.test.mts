@@ -187,6 +187,12 @@ test("condutas proibidas bloqueiam promessa ou desconto antes do envio", () => {
 
 test("estrategia de follow-up configurada ajusta apenas o prazo operacional", () => {
   assert.equal(resolveConfiguredFollowUpDelayHours("Retomar em 48 horas com contexto.", 6), 48);
+  assert.equal(resolveConfiguredFollowUpDelayHours("Retome após um dia sem resposta.", 6), 24);
+  assert.equal(resolveConfiguredFollowUpDelayHours("Se ainda não respondeu depois de dois dias.", 6), 48);
+  assert.equal(resolveConfiguredFollowUpDelayHours("Não enviar amanhã, aguarde 2 dias.", 6), 48);
+  assert.equal(resolveConfiguredFollowUpDelayHours("Não ligue antes de dois dias.", 6), 48);
+  assert.equal(resolveConfiguredFollowUpDelayHours("Retomar em 1,5 dias.", 6), 36);
+  assert.equal(resolveConfiguredFollowUpDelayHours("Não ligar agora.", 24), 24);
   assert.equal(resolveConfiguredFollowUpDelayHours("Fazer contato amanha.", 6), 24);
   assert.equal(resolveConfiguredFollowUpDelayHours("Retomar imediatamente se o lead estiver quente.", 24), 2);
   assert.equal(resolveConfiguredFollowUpDelayHours("Retomar de forma consultiva.", 6), 6);

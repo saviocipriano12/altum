@@ -103,6 +103,11 @@ export function deriveHandoffTopicsFromCommercialCriteria(value: unknown) {
   return topics.slice(0, 12);
 }
 
+const followUpAmounts: Record<string, number> = {
+  um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5,
+  seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12,
+};
+
 export function resolveConfiguredFollowUpDelayHours(value: unknown, fallbackHours: number) {
   const source = clean(value, 700)
     .normalize("NFD")
@@ -110,16 +115,19 @@ export function resolveConfiguredFollowUpDelayHours(value: unknown, fallbackHour
     .toLowerCase();
   const fallback = Math.max(1, Math.min(24 * 30, Math.round(fallbackHours || 24)));
   if (!source) return fallback;
-  if (/imediat|agora|ainda hoje/.test(source)) return Math.min(fallback, 2);
-  if (/amanha/.test(source)) return 24;
-
-  const match = source.match(/\b(\d{1,3})\s*(hora|horas|h|dia|dias|semana|semanas)\b/);
-  if (!match) return fallback;
-  const amount = Number(match[1]);
-  if (!Number.isFinite(amount) || amount < 1) return fallback;
-  const unit = match[2];
-  const multiplier = unit.startsWith("dia") ? 24 : unit.startsWith("semana") ? 24 * 7 : 1;
-  return Math.max(1, Math.min(24 * 30, Math.round(amount * multiplier)));
+  const clauses = source.split(/[;!?]|[.,](?!\d)/u).filter(clause =>
+    !/\b(?:nao|nunca)\s+(?:(?:envi\w*|mand\w*|retom\w*|lig\w*|fazer contato)\s+(?!antes\b)|amanha\b|agora\b|imediat\w*)/u.test(clause)
+  );
+  const timing = clauses.join(" ");
+  const match = timing.match(/\b(\d{1,3}(?:[.,]\d{1,2})?|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)\s*(h|horas?|dias?|semanas?)\b/u);
+  if (match) {
+    const amount = followUpAmounts[match[1]] ?? Number(match[1].replace(",", "."));
+    const unit = match[2];
+    const multiplier = unit.startsWith("dia") ? 24 : unit.startsWith("semana") ? 24 * 7 : 1;
+    return amount > 0 ? Math.max(1, Math.min(24 * 30, Math.round(amount * multiplier))) : fallback;
+  }
+  if (/\b(?:imediat\w*|agora|ainda hoje)\b/u.test(timing)) return Math.min(fallback, 2);
+  return /\bamanha\b/u.test(timing) ? 24 : fallback;
 }
 
 export function compileTenantAiContext(input: TenantAiContextInput): CompiledTenantAiContext {
