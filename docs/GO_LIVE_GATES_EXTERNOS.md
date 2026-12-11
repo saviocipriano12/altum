@@ -1,4 +1,4 @@
-# Gates externos para o go-live da Altum
+# Gates externos para o go-live da Cyprian
 
 Este documento separa o que ja existe no codigo do que ainda depende de console, credencial, decisao comercial ou teste real. Nenhum gate externo deve ser considerado concluido sem evidencia (captura, log, ID da transacao ou registro do teste).
 
@@ -68,6 +68,15 @@ A configuração padrão `resend` exige `RESEND_API_KEY` e um `AUTH_EMAIL_FROM` 
 Para usar `AUTH_EMAIL_PROVIDER=firebase`, valide o remetente próprio do Firebase Authentication e a configuração SMTP aplicável. Confirme os modelos de confirmação e redefinição, o domínio autorizado, o endereço de ação e a entrega em homologação antes de habilitar esse provedor em produção. [Configuração dos modelos e do endereço de ação](https://firebase.google.com/docs/auth/custom-email-handler)
 
 ### 2. Firebase Rules e isolamento
+
+Confira os índices com o projeto esperado e a autenticação padrão do Google Cloud. Também é possível reutilizar a sessão do Firebase CLI passando `--firebase-cli` com o caminho absoluto do `package.json` da ferramenta. [Credenciais do Google Cloud](https://docs.cloud.google.com/docs/authentication/provide-credentials-adc)
+
+```bash
+npm run firestore:indexes:deploy -- --project ID_DO_PROJETO --dry-run
+npm run firestore:indexes:deploy -- --project ID_DO_PROJETO --check
+```
+
+`--dry-run` lista as diferenças. `--check` consulta os mesmos dados e retorna erro enquanto houver índices pendentes. Depois da aprovação e da verificação da recuperação do banco, execute o comando com `--project` e sem essas opções para instalar os índices que faltam. Se a sessão ou o tempo de espera terminar, use `--check` para conferir quais índices o Firestore aceitou e repita a instalação para os que ainda estiverem ausentes. [Estados dos índices](https://docs.cloud.google.com/firestore/docs/reference/rest/Shared.Types/State)
 
 - [x] O ruleset anterior do Firestore foi validado e publicado conforme o registro operacional atual.
 - [ ] Publicar as novas regras endurecidas de Firestore e Storage. Em 06/09/2026, ambas compilaram no Firebase Rules API e passaram pela matriz local no Emulator; os rulesets publicados ainda diferem das versoes locais aprovadas.
