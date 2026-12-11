@@ -2364,6 +2364,7 @@ export default function ClienteInboxPage() {
   const [inboxHandoff, setInboxHandoff] = useState<{ tenantId: string; chatId: string; text: string | null } | null>(null);
   const [commercialCase, setCommercialCase] = useState<CommercialCaseView | null>(null);
   const [commercialHandoffError, setCommercialHandoffError] = useState(false);
+  const [commercialHandoffLoading, setCommercialHandoffLoading] = useState(false);
   const { text: messageText, postSaleProof, attempt: textAttempt, setText: setMessageText, beginAttempt: beginTextAttempt, readAttempt: readTextAttempt,
     acknowledge: acknowledgeTextAttempt, completeLeadStart, isActive: isActiveDraft,
     persistenceFailed: draftPersistenceFailed } = useInboxDraft(
@@ -3057,6 +3058,41 @@ export default function ClienteInboxPage() {
     }
   }
 
+  const loadSelectedHandoff = useCallback(async (chatId: string) => {
+    const context = selectedChatContextRef.current;
+    const tenantId = tenant?.tenantId;
+    const scopeSignal = context.controller?.signal;
+    if (!tenantId || !scopeSignal || scopeSignal.aborted || context.chatId !== chatId ||
+        context.tenantId !== tenantId || commercialContextRequest.current) return;
+    const request = new AbortController();
+    commercialContextRequest.current = request;
+    const isCurrent = () => selectedChatContextRef.current === context && !scopeSignal.aborted && !request.signal.aborted;
+    setCommercialHandoffLoading(true);
+    try {
+      const { response, payload } = await fetchInboxJson<{
+        handoff?: CommercialHandoffView | null;
+        inboxHandoff?: { text: string | null } | null;
+        commercialCase?: CommercialCaseView | null;
+      }>(signal => authedFetch(`/api/tenant/${tenantId}/chats/${chatId}/commercial-handoff`, {
+        signal: AbortSignal.any([signal, scopeSignal, request.signal]),
+      }));
+      if (!isCurrent()) return;
+      setCommercialHandoff(response.ok ? payload.handoff || null : null);
+      setInboxHandoff(response.ok && payload.inboxHandoff ? { tenantId, chatId, text: payload.inboxHandoff.text } : null);
+      setCommercialCase(response.ok ? payload.commercialCase || null : null);
+      setCommercialHandoffError(!response.ok && response.status !== 404);
+    } catch {
+      if (!isCurrent()) return;
+      setCommercialHandoff(null);
+      setInboxHandoff(null);
+      setCommercialCase(null);
+      setCommercialHandoffError(true);
+    } finally {
+      if (commercialContextRequest.current === request) commercialContextRequest.current = null;
+      if (isCurrent()) setCommercialHandoffLoading(false);
+    }
+  }, [tenant?.tenantId]);
+
   const loadSelectedChat = useCallback(
     async (chatId: string, options?: { withMessages?: boolean; silent?: boolean; incrementalMessages?: boolean }) => {
       const context = selectedChatContextRef.current;
@@ -3227,41 +3263,16 @@ export default function ClienteInboxPage() {
         }
       }
 
-      const readHandoff = () => {
-        if (commercialContextRequest.current) return;
-        const commercialRequest = new AbortController();
-        commercialContextRequest.current = commercialRequest;
-        const canApplyCommercialContext = () => isCurrentRequest() && !commercialRequest.signal.aborted;
-        void fetchInboxJson<{ handoff?: CommercialHandoffView | null; inboxHandoff?: { text: string | null } | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
-          endpoint + "/commercial-handoff",
-          { signal: AbortSignal.any([signal, commercialRequest.signal]) },
-        )).then(({ response, payload }) => {
-          if (!canApplyCommercialContext()) return;
-          setCommercialHandoff(response.ok ? payload.handoff || null : null);
-          setInboxHandoff(response.ok && payload.inboxHandoff ? { tenantId, chatId, text: payload.inboxHandoff.text } : null);
-          setCommercialCase(response.ok ? payload.commercialCase || null : null);
-          setCommercialHandoffError(!response.ok && response.status !== 404);
-        }).catch(() => {
-          if (!canApplyCommercialContext()) return;
-          setCommercialHandoff(null);
-          setInboxHandoff(null);
-          setCommercialCase(null);
-          setCommercialHandoffError(true);
-        }).finally(() => {
-          if (commercialContextRequest.current === commercialRequest) commercialContextRequest.current = null;
-        });
-      };
-
       try {
         // Each endpoint authorizes its own response. The handoff can appear
         // while the history and contact details are still loading.
-        readHandoff();
+        void loadSelectedHandoff(chatId);
         await Promise.all([readDetail(), withMessages ? readMessages() : true]);
       } finally {
         selectedChatLoadGateRef.current.finish(loadToken);
       }
     },
-    [tenant?.tenantId, tenant?.userId, readTextAttempt, acknowledgeTextAttempt, setSelectedChatId]
+    [tenant?.tenantId, tenant?.userId, loadSelectedHandoff, readTextAttempt, acknowledgeTextAttempt, setSelectedChatId]
   );
 
   const loadOlderMessages = useCallback(async () => {
@@ -3413,6 +3424,7 @@ export default function ClienteInboxPage() {
     setInboxHandoff(null);
     setCommercialCase(null);
     setCommercialHandoffError(false);
+    setCommercialHandoffLoading(false);
     const controller = new AbortController();
     selectedChatContextRef.current = { tenantId: tenant?.tenantId, chatId: selectedChatId, controller };
     setPreparedConversationScope(arrivalScope);
@@ -5734,11 +5746,18 @@ export default function ClienteInboxPage() {
       </div> : <p className={`${styles.hint} mt-2`}>Confira o pedido original no histórico da conversa.</p>}
       {inboxHandoffFacts.length ? <details className="mt-3">
         <summary className="cursor-pointer font-medium">Na ficha do CRM</summary>
-        <dl className="mt-2 space-y-1 [overflow-wrap:anywhere]">{inboxHandoffFacts.map(({ label, value }) =>
-          <div key={label}><dt className="inline font-medium">{label}</dt>{" · "}<dd className="inline">{value}</dd></div>)}</dl>
+        <dl className={styles.handoffFacts}>{inboxHandoffFacts.map(({ label, value }) =>
+          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       </details> : null}
-    </section> : commercialHandoffError ? <section className={styles.contextCard} role="status">
-      <h2>Passagem indisponível</h2><p className="mt-2 text-[var(--cliente-card-text-soft)]">Não foi possível carregar o contexto da transferência. Atualize a conversa antes de responder.</p>
+    </section> : commercialHandoffError ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
+      <h2>Passagem indisponível</h2>
+      <p role="status" className="mt-2 text-[var(--cliente-card-text-soft)]">
+        {commercialHandoffLoading ? "Buscando o pedido e o contexto…" : "Não foi possível carregar o contexto da transferência."}
+      </p>
+      <button type="button" className={`${styles.textButton} mt-1 min-h-11`} disabled={commercialHandoffLoading || !selectedChatId}
+        onClick={() => { if (selectedChatId) void loadSelectedHandoff(selectedChatId); }}>
+        Tentar carregar a passagem novamente
+      </button>
     </section> : null}
     {!loadingDetail && (activeLead || !activeChat?.isGroup || activeChat.opportunityUnlinked) ? (
       <section className={styles.contextCard}>
