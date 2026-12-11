@@ -215,6 +215,10 @@ export async function POST(req: Request) {
       payload.tenantId = (await getTenantForCurrentUser(ownerId || user.uid)) || null;
     }
 
+    if ("telefone" in payload || "tenantId" in payload) {
+      payload.crmContactLookupScope = FieldValue.delete();
+      payload.crmContactLookupTokens = FieldValue.delete();
+    }
     payload.updatedAt = FieldValue.serverTimestamp();
 
     await leadRef.set(payload, { merge: true });

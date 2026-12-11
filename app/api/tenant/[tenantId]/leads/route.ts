@@ -3,11 +3,12 @@ import { commercialRecordIdentity, commercialPotentialValue, parseCommercialPote
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
-import { normalizePhone as phoneDigits, normalizePhoneBR } from "@/app/lib/server/phone";
+import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, getTenantSettings, TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { assertTenantLimitAvailable, assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { commitManualLeadCreationOccurrence, intakeCreationJobId, processIntakeCreation } from "@/lib/server/crm/intake-occurrence";
+import { readCrmContactAdmission } from "@/lib/server/crm/contact-lookup";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { deriveSalesJourney, type SalesJourneyRecommendation } from "@/lib/sales-journey";
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
@@ -407,23 +408,12 @@ export async function POST(
     };
 
     const result = await adminDb.runTransaction(async transaction => {
-      // Keep the duplicate and limit checks in the same commit as the new record.
-      const tenantLeads = await transaction.get(adminDb.collection("leads").where("tenantId", "==", tenantId)
-        .select("email", "telefone", "phoneIncludesCountryCode", "assignedTo", "ownerId", "ownerUserId",
-          "assignedUserId", "responsavelId", "channelScope", "channelOwnerUserId"));
-      const duplicate = tenantLeads.docs.find(doc => {
-        const data = doc.data();
-        const storedPhone = cleanString(data.telefone, 60);
-        const sameEmail = email && cleanString(data.email, 180).toLowerCase() === email;
-        const samePhone = telefone && (data.phoneIncludesCountryCode === true
-          ? phoneDigits(storedPhone) : normalizePhoneBR(storedPhone)) === telefone;
-        return Boolean(sameEmail || samePhone);
-      });
+      const { count, duplicate } = await readCrmContactAdmission(transaction, tenantId, { email, phone: telefone });
       if (duplicate) {
         return { duplicate: true, leadId: canAccessAssignedCommercialRecord(membership, user.uid, duplicate.data()) ? duplicate.id : null } as const;
       }
 
-      await assertTenantLimitAvailable({ tenantId, limitId: "contacts", currentUsage: tenantLeads.size, increment: 1 });
+      await assertTenantLimitAvailable({ tenantId, limitId: "contacts", currentUsage: count, increment: 1 });
       const pipeline = await loadTenantPipelineInTransaction(transaction, tenantId);
       const stageId = requestedStage === null ? pipeline.stages[0]?.id || "" : requestedStage;
       assertPipelineStageExists(pipeline.stages, stageId);

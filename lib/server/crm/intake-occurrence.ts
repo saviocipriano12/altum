@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
+import { crmContactLookupFields } from "@/lib/server/crm/contact-lookup";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertTenantAccess, hasTenantCapability, TenantAccessError } from "@/lib/server/tenant";
@@ -72,7 +73,7 @@ export async function commitManualLeadCreationOccurrence(tx: FirebaseFirestore.T
   const approval = input.approval ? { sourceDraftId: input.approval.draftId, draftFingerprint: input.approval.fingerprint,
     draftReviewedBy: input.approval.reviewedBy, draftReviewDecision: input.approval.reviewDecision, authoredBy: "mcp" } : {};
   const saved: FirebaseFirestore.DocumentData = { ...record, ...approval, ...producer, intakeCreationEventId: eventRef.id, creationAuthority };
-  tx.create(leadRef, saved);
+  tx.create(leadRef, { ...saved, ...crmContactLookupFields(saved) });
   tx.create(eventRef, { tenantId: record.tenantId, type: "system", title: "Contato criado", detail: `Cadastrado manualmente por ${actorName}.`,
     actorId, actorName, creationAuthority, initialOwnerId: assignedOwner(record) || null, intakeCreated: true, intakeWorkflows: "enabled", creationJobId: id,
     ...approval, ...producer, sourceType: record.sourceType, sourceId, createdAt: FieldValue.serverTimestamp() });
@@ -101,7 +102,7 @@ export async function commitSocialLeadCreationOccurrence(tx: FirebaseFirestore.T
   const proof = { creationAuthority: "social_channel", creationChannelId: input.channelId,
     creationAccountId: typeof channel.externalAccountId === "string" ? channel.externalAccountId : "",
     creationPageId: typeof channel.pageId === "string" ? channel.pageId : "", sourceProfileId: record.externalProfileId };
-  tx.create(leadRef, { ...record, ...proof, intakeCreationEventId: eventRef.id, createdAt });
+  tx.create(leadRef, { ...record, ...crmContactLookupFields(record), ...proof, intakeCreationEventId: eventRef.id, createdAt });
   tx.create(eventRef, { tenantId: record.tenantId, type: "system", title: "Lead criado", detail: `Lead criado automaticamente a partir de ${record.channel}.`,
     ...proof, actorId: input.actorId, actorName: input.actorName, intakeCreated: true, intakeWorkflows: "enabled", creationJobId: id,
     sourceType, sourceId: record.sourceId || null, createdAt });

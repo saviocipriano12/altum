@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { commercialPotentialValue } from "@/lib/crm-commercial-record";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { crmContactLookupFields } from "@/lib/server/crm/contact-lookup";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { TenantAccessError } from "@/lib/server/tenant";
@@ -181,7 +182,7 @@ function writeOpportunity(tx: FirebaseFirestore.Transaction, ref: FirebaseFirest
   const { tenantId, actorId, actorName, ownerId, ownerName, title, contactId, sourceLeadId, requestHash,
     stage, explicitStage, amount, channel, identity } = input;
   const now = FieldValue.serverTimestamp();
-  tx.create(ref, { tenantId, ...identity, recordKind: "opportunity", contactId, opportunityTitle: title,
+  tx.create(ref, { tenantId, ...identity, ...crmContactLookupFields({ tenantId, ...identity }), recordKind: "opportunity", contactId, opportunityTitle: title,
     opportunitySourceLeadId: sourceLeadId, opportunityRequestHash: requestHash,
     pipelineStage: stage, stage, status: "novo", potentialValue: amount, sourceType: "manual_opportunity", origem: "manual", channel,
     ownerId, ownerUserId: ownerId, assignedTo: ownerId, owner: ownerName, ownerName, assignedUserName: ownerName,

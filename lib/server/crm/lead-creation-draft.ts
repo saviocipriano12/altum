@@ -4,11 +4,12 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { assertTenantLimitAvailable, assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
-import { normalizePhone, normalizePhoneBR } from "@/app/lib/server/phone";
+import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
 import { CrmDraftMutationConflict, crmDraftFingerprint } from "@/lib/server/crm/draft-mutation";
 import { assertLeadCreationActor, commitManualLeadCreationOccurrence, intakeCreationJobId } from "@/lib/server/crm/intake-occurrence";
+import { readCrmContactAdmission } from "@/lib/server/crm/contact-lookup";
 
 function clean(value: unknown, max = 180) { return typeof value === "string" ? value.trim().slice(0, max) : ""; }
 function record(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
@@ -45,11 +46,9 @@ export async function applyApprovedLeadCreationDraft(input: {
     if (!pipeline.stages.some(item => item.id === stage)) throw new CrmDraftMutationConflict("Etapa aprovada nao existe no funil da empresa.");
     const name = clean(proposed.name), email = clean(proposed.email).toLowerCase(), phone = normalizePhoneBR(clean(proposed.phone, 60));
     if (!name && !email && !phone) throw new CrmDraftMutationConflict("Informe nome, telefone ou email.");
-    // The query participates in the commit, including the empty result: two
-    // approved drafts cannot concurrently bypass duplicate/contact limits.
-    const leads = await tx.get(adminDb.collection("leads").where("tenantId", "==", input.tenantId));
-    if (leads.docs.some(doc => { const value = doc.data(); return Boolean(email && clean(value.email).toLowerCase() === email || phone && normalizePhone(String(value.telefone || "")) === normalizePhone(phone)); })) throw new CrmDraftMutationConflict("Este contato ja existe no CRM.");
-    await assertTenantLimitAvailable({ tenantId: input.tenantId, limitId: "contacts", currentUsage: leads.size, increment: 1 });
+    const { count, duplicate } = await readCrmContactAdmission(tx, input.tenantId, { email, phone });
+    if (duplicate) throw new CrmDraftMutationConflict("Este contato ja existe no CRM.");
+    await assertTenantLimitAvailable({ tenantId: input.tenantId, limitId: "contacts", currentUsage: count, increment: 1 });
     let ownerId = clean(proposed.ownerUserId), ownerName = "";
     if (ownerId) {
       if (ownerId.includes("/") || ownerId !== input.actorId && !hasTeamWideCommercialAccess(membership)) throw new CrmDraftMutationConflict("Atribuicao nao autorizada.");
@@ -66,7 +65,8 @@ export async function applyApprovedLeadCreationDraft(input: {
     const potentialValue = typeof proposed.potentialValue === "number" && Number.isFinite(proposed.potentialValue) ? Math.max(0, proposed.potentialValue) : 0;
     const saved = await commitManualLeadCreationOccurrence(tx, { leadRef, eventRef, actorId: input.actorId, actorName: input.actorName,
       approval: { draftId: input.draftId, fingerprint, reviewedBy: draft.reviewedBy, reviewDecision: draft.reviewDecision },
-      record: { tenantId: input.tenantId, nome: name || "Contato sem nome", email, telefone: phone, empresa: clean(proposed.company),
+      record: { tenantId: input.tenantId, nome: name || "Contato sem nome", email, telefone: phone, phoneIncludesCountryCode: Boolean(phone),
+        empresa: clean(proposed.company),
         origem: clean(proposed.source, 120) || "mcp", channel: clean(proposed.channel, 80) || "mcp", sourceType: "mcp", status: "novo",
         stage, pipelineStage: stage, priority: clean(proposed.priority, 40) || "medium", heat: clean(proposed.heat, 20) || "morno",
         potentialValue, valorPotencial: potentialValue, notes: clean(proposed.notes, 4000), ownerId: ownerId || null, ownerUserId: ownerId || null,

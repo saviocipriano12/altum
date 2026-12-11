@@ -16,11 +16,11 @@ import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
 import { normalizePhone as phoneDigits, normalizePhoneBR } from "@/app/lib/server/phone";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
-import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
+import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { loadCurrentTenantMemberNames } from "@/lib/server/current-tenant-member-names";
 import { isCrmFieldManuallyOwned, ownedCrmFields } from "@/lib/server/crm/field-ownership";
-import { commitManualLeadPatch, ManualLeadUpdateConflict } from "@/lib/server/crm/manual-update";
+import { commitManualLeadPatch, ManualLeadIdentityConflict, ManualLeadUpdateConflict } from "@/lib/server/crm/manual-update";
 import { commercialCrmGeneration, readCommercialCrmFields } from "@/lib/server/commercial-os/crm-fields";
 import { presentCommercialOrder } from "@/lib/server/commerce/shopify-delivery-confirmation";
 import { latestPostSaleOrder } from "@/lib/crm-post-sale";
@@ -569,27 +569,17 @@ export async function PATCH(
       return NextResponse.json({ ok: true, tenantId, leadId, unchanged: true });
     }
 
-    if (body.email !== undefined || body.telefone !== undefined) {
-      const tenantLeads = await adminDb.collection("leads").where("tenantId", "==", tenantId).get();
-      const duplicate = tenantLeads.docs.find((doc) => {
-        if (doc.id === leadId) return false;
-        const data = doc.data() as Record<string, unknown>;
-        return Boolean(
-          (email && cleanString(data.email, 180).toLowerCase() === email) ||
-          (telefone && (data.phoneIncludesCountryCode === true
-            ? phoneDigits(cleanString(data.telefone, 40)) : normalizePhoneBR(cleanString(data.telefone, 40))) === phoneDigits(telefone))
-        );
-      });
-      if (duplicate) {
-        return NextResponse.json(
-          { error: "Telefone ou e-mail ja pertence a outro cliente.", leadId: duplicate.id },
-          { status: 409 }
-        );
-      }
+    const identityToValidate = body.email !== undefined || body.telefone !== undefined
+      ? { email, phone: phoneDigits(telefone) } : undefined;
+    let mutation;
+    try {
+      mutation = await commitManualLeadPatch({ tenantId, leadId, expectedVersion: version, patch, fields: manualFields,
+        actorId: user.uid, actorName: user.name, detail: changes.join(" | "), identityToValidate });
+    } catch (error) {
+      if (!(error instanceof ManualLeadIdentityConflict)) throw error;
+      const canOpen = canAccessAssignedCommercialRecord(membership, user.uid, error.duplicate.data());
+      return NextResponse.json({ error: error.message, ...(canOpen ? { leadId: error.duplicate.id } : {}) }, { status: 409 });
     }
-
-    const mutation = await commitManualLeadPatch({ tenantId, leadId, expectedVersion: version, patch, fields: manualFields,
-      actorId: user.uid, actorName: user.name, detail: changes.join(" | ") });
     await upsertContactProfile({
         tenantId,
         phone: body.telefone !== undefined ? telefone : currentPhone,

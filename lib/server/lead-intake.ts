@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { crmContactLookupFields } from "@/lib/server/crm/contact-lookup";
 import { normalizePhone, normalizePhoneBR } from "@/app/lib/server/phone";
 import { INTAKE_CREATED_JOB_TYPE, intakeCreationJobId, processIntakeCreation } from "@/lib/server/crm/intake-occurrence";
 import { buildBasicAssistedTouches, readLeadAssistedTouches } from "@/lib/server/attribution";
@@ -732,13 +733,17 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
     attributionState.patch.fbclid ? `FBCLID: ${String(attributionState.patch.fbclid)}` : "",
   ].filter(Boolean);
 
+  const contactFields = {
+    ...(!clean(existingData.email, 180) ? { email } : {}),
+    ...(!storedPhone ? { telefone, phoneIncludesCountryCode: Boolean(telefone) } : {}),
+  };
   tx.set(leadRef,
     {
       tenantId,
       ...(created ? { intakeCreationEventId: eventId } : {}),
       ...(!clean(existingData.nome, 180) ? { nome: nome || "Lead sem nome" } : {}),
-      ...(!clean(existingData.email, 180) ? { email } : {}),
-      ...(!storedPhone ? { telefone, phoneIncludesCountryCode: Boolean(telefone) } : {}),
+      ...contactFields,
+      ...crmContactLookupFields({ ...existingData, ...contactFields, tenantId }),
       ...(!clean(existingData.empresa, 180) ? { empresa } : {}),
       channel: clean(input.channel, 60) || clean(existingData.channel, 60),
       sourceType,

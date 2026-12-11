@@ -3,8 +3,14 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { manualCrmOwnershipPatch, type OwnedCrmField } from "@/lib/server/crm/field-ownership";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { assertPipelineStageExists, loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
+import { crmContactLookupForPatch, readCrmContactAdmission } from "@/lib/server/crm/contact-lookup";
 
 export class ManualLeadUpdateConflict extends Error {}
+export class ManualLeadIdentityConflict extends Error {
+  constructor(readonly duplicate: FirebaseFirestore.QueryDocumentSnapshot) {
+    super("Telefone ou e-mail já pertence a outro cliente.");
+  }
+}
 
 /** Called after route authentication/capability/record-access checks. Comparing
  * the original snapshot also prevents a changed tenant/assignee bypassing them.
@@ -14,6 +20,7 @@ export async function commitManualLeadPatch(input: {
   fields: readonly OwnedCrmField[]; patch: Record<string, unknown>; detail: string;
   audit?: { type: string; title: string; forced?: boolean; missingFields?: string[] };
   stageAuthorization?: "edit_leads" | "edit_leads_or_manage_pipeline";
+  identityToValidate?: { email: string; phone: string };
 }) {
   const ref = adminDb.collection("leads").doc(input.leadId), eventRef = ref.collection("events").doc();
   const transitionRef = adminDb.collection("jobs").doc(`crm_manual_stage_${eventRef.id}`);
@@ -21,6 +28,11 @@ export async function commitManualLeadPatch(input: {
     const snapshot = await tx.get(ref);
     if (!snapshot.exists || snapshot.data()?.tenantId !== input.tenantId || !snapshot.updateTime?.isEqual(input.expectedVersion)) {
       throw new ManualLeadUpdateConflict("Este cliente foi alterado. Recarregue os dados antes de salvar novamente.");
+    }
+    if (input.identityToValidate) {
+      const { duplicate } = await readCrmContactAdmission(tx, input.tenantId, input.identityToValidate,
+        { exceptLeadId: input.leadId, phoneLength: 40 });
+      if (duplicate) throw new ManualLeadIdentityConflict(duplicate);
     }
     const previousStage = normalizePipelineStageId(snapshot.data()?.pipelineStage || snapshot.data()?.stage || "captado");
     const nextStage = input.patch.pipelineStage === undefined ? previousStage : normalizePipelineStageId(input.patch.pipelineStage, "");
@@ -32,7 +44,7 @@ export async function commitManualLeadPatch(input: {
       pipelineVersion = pipeline.version; knownStage = true;
     }
     const owners = input.fields.length ? manualCrmOwnershipPatch(input.fields, input.actorId).crmFieldOwnership : {};
-    tx.set(ref, input.patch, { merge: true });
+    tx.set(ref, { ...input.patch, ...crmContactLookupForPatch(snapshot.data()!, input.patch) }, { merge: true });
     if (input.fields.length) tx.update(ref, Object.fromEntries(input.fields.map(field => [`crmFieldOwnership.${field}`, owners[field]])));
     if (stageChanged) tx.update(ref, { "crmFieldOwnership.pipelineStage.transitionId": transitionRef.id });
     tx.create(eventRef, { type: "lead_profile_update", title: "Lead atualizado", ...input.audit, tenantId: input.tenantId, detail: input.detail,

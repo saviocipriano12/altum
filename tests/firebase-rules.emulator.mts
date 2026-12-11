@@ -7,7 +7,7 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { deleteField, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { getBytes, ref, uploadBytes } from "firebase/storage";
 
 const PROJECT_ID = "demo-altum-rules";
@@ -124,6 +124,22 @@ test("o CRM pode atualizar o contato e a autorização de campanha é gravada pe
   });
   await assertSucceeds(updateDoc(lead, { nome: "Nome revisado" }));
   await assertFails(updateDoc(lead, { "whatsappCampaignConsent.allowed": false }));
+});
+
+test("índice do CRM não aceita chaves forjadas nem dados de contato divergentes", async () => {
+  const manager = environment.authenticatedContext(identities.tenantOwner).firestore();
+  const lead = doc(manager, "leads", "indexed-contact");
+  const index = { crmContactLookupScope: "1:tenant-a", crmContactLookupTokens: ["fixture-key"] };
+  const record = { tenantId: "tenant-a", nome: "Contato fictício", email: "antigo@qa.invalid" };
+  await assertFails(setDoc(lead, { ...record, ...index }));
+  await environment.withSecurityRulesDisabled(context => setDoc(doc(context.firestore(), "leads", lead.id), { ...record, ...index }));
+  await assertSucceeds(updateDoc(lead, { nome: "Nome atualizado" }));
+  await assertFails(updateDoc(lead, { email: "alterado@qa.invalid" }));
+  await assertFails(updateDoc(lead, { crmContactLookupTokens: [] }));
+  await assertFails(updateDoc(lead, { email: "alterado@qa.invalid", crmContactLookupScope: deleteField() }));
+  await assertSucceeds(updateDoc(lead, {
+    email: "alterado@qa.invalid", crmContactLookupScope: deleteField(), crmContactLookupTokens: deleteField(),
+  }));
 });
 
 test("conversas e mensagens seguem a atribuição atual e o canal pessoal", async () => {

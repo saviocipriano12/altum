@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { FieldValue, type DocumentReference, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { crmContactLookupFields } from "@/lib/server/crm/contact-lookup";
 import { commitSocialLeadCreationOccurrence, intakeCreationJobId } from "@/lib/server/crm/intake-occurrence";
 
 type SocialChannel = "instagram" | "messenger";
@@ -69,7 +70,7 @@ export async function resolveCanonicalSocialLead(input: {
       if (input.createData.tenantId !== input.tenantId || input.createData.channel !== input.channel || input.createData.externalProfileId !== input.externalProfileId) throw new Error("social_lead_creation_scope_invalid");
       creationJobId = await commitSocialLeadCreationOccurrence(transaction, { leadRef, eventRef: creationEventRef,
         record: input.createData, ...input.creationWorkflow });
-    } else if (created) transaction.set(leadRef, input.createData);
+    } else if (created) transaction.set(leadRef, { ...input.createData, ...crmContactLookupFields(input.createData) });
     transaction.set(identityRef, {
       tenantId: input.tenantId,
       contactId: clean(input.contactId, 220) || null,

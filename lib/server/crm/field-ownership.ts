@@ -1,5 +1,6 @@
 import { FieldValue, type Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { crmContactLookupForPatch } from "@/lib/server/crm/contact-lookup";
 
 export const ownedCrmFields = ["pipelineStage", "priority", "tags"] as const;
 export type OwnedCrmField = typeof ownedCrmFields[number];
@@ -50,7 +51,7 @@ export async function commitAutomaticLeadPatch(input: {
     // A rejected plan or failed event/task write must roll back the projection.
     const effects = input.prepareEffects ? await input.prepareEffects(tx, lead) : undefined;
     if (effects === null) return false;
-    tx.set(ref, patch, { merge: true });
+    tx.set(ref, { ...patch, ...crmContactLookupForPatch(lead, patch) }, { merge: true });
     effects?.();
     return true;
   });

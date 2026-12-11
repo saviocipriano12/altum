@@ -326,10 +326,18 @@ service cloud.firestore {
     }
 
     match /leads/{leadId} {
+      function keepsContactLookupValid() {
+        let lookupFields = ['crmContactLookupScope', 'crmContactLookupTokens'];
+        return !request.resource.data.keys().hasAny(lookupFields) ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(
+            ['crmContactLookupScope', 'crmContactLookupTokens', 'email', 'telefone', 'phoneIncludesCountryCode']);
+      }
+
       allow read: if canReadCommercialRecord(resource.data.tenantId, resource.data);
       allow create: if canWriteCommercialRecord(request.resource.data.tenantId) &&
-        !request.resource.data.keys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId', 'whatsappCampaignConsent']);
-      allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId) &&
+        !request.resource.data.keys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId', 'whatsappCampaignConsent',
+          'crmContactLookupScope', 'crmContactLookupTokens']);
+      allow update: if tenantIdIsUnchanged() && canWriteCommercialRecord(resource.data.tenantId) && keepsContactLookupValid() &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['commercialCrmRestoredGeneration', 'restorationTrashId', 'whatsappCampaignConsent']);
       allow delete: if canWriteCommercialRecord(resource.data.tenantId);
 

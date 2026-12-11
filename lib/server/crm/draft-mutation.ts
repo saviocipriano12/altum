@@ -7,6 +7,7 @@ import { normalizePipelineStageId } from "@/lib/pipeline";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { isCrmFieldManuallyOwned, ownedCrmFields } from "@/lib/server/crm/field-ownership";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
+import { crmContactLookupForPatch } from "@/lib/server/crm/contact-lookup";
 
 export const crmDraftTypes = new Set(["update_lead", "assign_lead", "create_proposal"]);
 export class CrmDraftMutationConflict extends Error {}
@@ -95,7 +96,11 @@ export async function applyApprovedCrmDraft(input: {
     }
     const before = Object.fromEntries(Object.keys(patch).filter(field => field !== "stageUpdatedAt").map(field => [field, lead[field] ?? null]));
     const manualFields = ownedCrmFields.filter(field => patch[field] !== undefined);
-    if (Object.keys(patch).length) tx.set(leadRef, { ...patch, updatedAt: FieldValue.serverTimestamp(), updatedBy: input.actorId, updatedByName: input.actorName }, { merge: true });
+    if (Object.keys(patch).length) {
+      const writePatch = "telefone" in patch ? { ...patch, phoneIncludesCountryCode: Boolean(patch.telefone) } : patch;
+      tx.set(leadRef, { ...writePatch, ...crmContactLookupForPatch(lead, writePatch),
+        updatedAt: FieldValue.serverTimestamp(), updatedBy: input.actorId, updatedByName: input.actorName }, { merge: true });
+    }
     for (const field of manualFields) tx.update(leadRef, { [`crmFieldOwnership.${field}`]: { source: humanDecisionBy ? "manual" : "approved_mcp",
       locked: Boolean(humanDecisionBy), actorId: humanDecisionBy || input.actorId, authoredBy: "mcp", sourceDraftId: input.draftId,
       appliedBy: input.actorId, updatedAt: FieldValue.serverTimestamp() } });

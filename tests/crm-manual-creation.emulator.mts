@@ -191,3 +191,85 @@ test('occurrence write failure rolls back manual customer and audit atomically',
   assert.equal((await adminDb.collection('leads').where('tenantId', '==', tenantId).where('email', '==', email).get()).size, 0);
   assert.equal((await adminDb.collection('audit_logs').where('tenantId', '==', tenantId).get()).size, before.size);
 });
+
+
+test("lookups read one matching record after indexing a large portfolio and still catch old contacts before migration", async () => {
+  const { Transaction } = await import("firebase-admin/firestore");
+  const { backfillCrmContactLookupPage, crmContactLookupMatches } = await import("../lib/server/crm/contact-lookup.ts");
+  const { PATCH } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/route.ts");
+  const existingEmail = `antigo-${randomUUID()}@qa.invalid`;
+  const newEmail = `atual-${randomUUID()}@qa.invalid`;
+  const phone = "+55 31 99999-8888";
+  const tenantLeads = adminDb.collection("leads");
+  const old = tenantLeads.doc();
+  const batch = adminDb.batch();
+  const originalUpdatedAt = new Date("2025-01-02T03:00:00Z");
+  batch.create(old, { tenantId, email: " " + existingEmail.toUpperCase() + " ", telefone: "(31) 99999-8888",
+    assignedTo: uid, nome: "Cadastro anterior", updatedAt: originalUpdatedAt });
+  const filler = Array.from({ length: 235 }, () => tenantLeads.doc());
+  filler.forEach((ref, index) => {
+    batch.create(ref, { tenantId, nome: "Contato de volume " + index, email: `volume-${index}@qa.invalid` });
+  });
+  await batch.commit();
+  const context = { params: Promise.resolve({ tenantId }) };
+
+  const original = Transaction.prototype.get;
+  const leadQuerySizes: number[] = [];
+  const hook = mock.method(Transaction.prototype, "get", async function(this: FirebaseFirestore.Transaction, query: unknown) {
+    const result = await Reflect.apply(original, this, [query]);
+    if (result?.docs?.[0]?.ref.parent.id === "leads") leadQuerySizes.push(result.size);
+    return result;
+  });
+  try {
+    const oldMatch = await POST(request(existingEmail), context);
+    assert.equal(oldMatch.status, 409);
+    assert.equal((await oldMatch.json()).leadId, old.id);
+    assert.ok(Math.max(...leadQuerySizes) >= 236);
+    const dryRun = await backfillCrmContactLookupPage(tenantId, undefined, false);
+    assert.equal(dryRun.inspected, 150);
+    assert.equal((await old.get()).get("crmContactLookupScope"), undefined);
+
+    let cursor: string | undefined;
+    let indexed = 0;
+    do {
+      const page = await backfillCrmContactLookupPage(tenantId, cursor, true);
+      indexed += page.pending;
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.ok(indexed >= 236);
+    assert.equal(crmContactLookupMatches((await old.get()).data()!), true);
+    assert.equal((await old.get()).get("updatedAt").toDate().toISOString(), originalUpdatedAt.toISOString());
+    assert.equal((await backfillCrmContactLookupPage(tenantId, undefined, false)).pending, 0);
+
+    leadQuerySizes.length = 0;
+    const indexedMatch = await POST(request("", phone), context);
+    assert.equal(indexedMatch.status, 409);
+    assert.equal((await indexedMatch.json()).leadId, old.id);
+    assert.deepEqual(leadQuerySizes, [1]);
+
+    const edit = new Request("http://127.0.0.1/qa", {
+      method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ email: newEmail }),
+    });
+    const [creation, change] = await Promise.all([
+      POST(request(newEmail), context),
+      PATCH(edit, { params: Promise.resolve({ tenantId, leadId: old.id }) }),
+    ]);
+    const conflict = [creation, change].find(item => item.status === 409);
+    assert.ok(conflict);
+    assert.ok(creation.status === 201 || change.status === 200, `Unexpected statuses ${creation.status}, ${change.status}`);
+    assert.equal((await tenantLeads.where("tenantId", "==", tenantId).where("email", "==", newEmail).count().get()).data().count, 1);
+
+    // An old writer that does not maintain the index must trigger the fallback.
+    const raw = tenantLeads.doc();
+    await raw.create({ tenantId, nome: "Outro legado", telefone: "(81) 99999-7777", assignedTo: uid });
+    const rawMatch = await POST(request("", "+55 81 99999-7777"), context);
+    assert.equal(rawMatch.status, 409);
+    assert.equal((await rawMatch.json()).leadId, raw.id);
+  } finally {
+    hook.mock.restore();
+    const cleanup = adminDb.batch();
+    filler.forEach(ref => cleanup.delete(ref));
+    await cleanup.commit();
+  }
+});
