@@ -15,10 +15,11 @@ import { SupportHandoff, SupportRequestHistory } from "./support-handoff";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
+import { CAMPAIGN_RUNS_PATH, campaignRunHref, readCampaignRunReference, type CampaignRunReference } from "@/lib/campaign-run-results";
 import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
-import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportCampaignFromReturnHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -31,6 +32,7 @@ const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> 
   commercial_billing: { path: "/cliente/painel/comercial?tab=finance", label: "Abrir cobranças de clientes" },
   conversations: { path: "/cliente/painel/inbox", label: "Abrir Conversas" },
   agenda: { path: "/cliente/painel/agenda", label: "Abrir Agenda" },
+  campaigns: { path: CAMPAIGN_RUNS_PATH, label: "Abrir Disparos" },
   calendar_integration: { path: "/cliente/painel/configuracoes/integracoes/agenda", label: "Configurar Google Calendar" },
   notifications: { path: "/cliente/painel/conta?secao=preferencias", label: "Abrir preferências" },
 };
@@ -42,6 +44,7 @@ type Turn = {
   destination?: SupportDestination;
   conversationId?: string;
   appointmentId?: string;
+  campaignRun?: CampaignRunReference;
   readinessItem?: string;
   topic?: SupportTopic;
   offerHandoff?: boolean;
@@ -49,7 +52,7 @@ type Turn = {
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
-type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "appointmentId" | "readinessItem">;
+type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "appointmentId" | "campaignRun" | "readinessItem">;
 type SupportChannelOption = { id: string; label: string };
 type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
 type SupportReopenConfirmation = { turnId: string; conversationId: string; revision: string };
@@ -160,10 +163,12 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const canManageImplementation = hasCapability("manage_settings");
   const canRespond = hasCapability("respond_inbox");
   const canEditAgenda = hasCapability("edit_leads");
+  const canManageCampaigns = hasCapability("manage_automations");
   const search = useSearchParams();
   const returnTo = workspaceReturnHref(search.get("voltar"), tenantId);
   const conversationId = supportConversationFromReturnHref(returnTo, tenantId);
   const appointmentId = supportAppointmentFromReturnHref(returnTo, tenantId);
+  const campaignRun = canManageCampaigns ? supportCampaignFromReturnHref(search.get("voltar"), tenantId) : null;
   const home = workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel";
   const back = returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH) ? returnTo : home;
   const storageKey = JSON.stringify(["cyprian-support", tenantId, userId]);
@@ -203,7 +208,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
       id, role, text, destination: reply?.destination, conversationId: reply?.conversationId, appointmentId: reply?.appointmentId,
-      readinessItem: reply?.readinessItem, topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
+      campaignRun: reply?.campaignRun, readinessItem: reply?.readinessItem, topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
     return id;
   }
@@ -461,7 +466,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       const { response, payload } = await fetchInboxJson<SupportReply & { error?: string }>((deadline) =>
         authedFetch(`/api/client-portal/support?tenantId=${encodeURIComponent(tenantId)}`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: text, previousTopic, conversationId, appointmentId }), signal: AbortSignal.any([signal, deadline]),
+          body: JSON.stringify({ question: text, previousTopic, conversationId, appointmentId, campaignRun }), signal: AbortSignal.any([signal, deadline]),
         }), 25_000);
       if (signal.aborted || auth.currentUser?.uid !== userId) return;
       if (!response.ok || !payload.text) {
@@ -575,7 +580,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]"><Sparkles size={16} aria-hidden="true" /></span>
             <p className="min-w-0 rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm">Como posso ajudar com a Cyprian?</p>
           </div>
-          {!turns.length && !pending && !conversationId && !appointmentId && <div className="flex flex-wrap gap-2">
+          {!turns.length && !pending && !conversationId && !appointmentId && !campaignRun && <div className="flex flex-wrap gap-2">
             {[
               ...(canManageImplementation ? ["O que falta para começar a atender?"] : []),
               "Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações",
@@ -593,12 +598,16 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             const supersededAgendaLink = turn.destination === "agenda" && turn.appointmentId === appointmentId &&
               turn.id !== currentAgendaLinkTurn;
             const showDestination = !supersededConversationLink && !supersededAgendaLink &&
+              (turn.destination !== "campaigns" || canManageCampaigns) &&
               (!isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify"));
             const showImplementation = turn.destination === "implementation" && canManageImplementation;
             const reviewCalendar = isLatest && canEditAgenda && calendarReview?.turnId === turn.id &&
               calendarReview.appointmentId === appointmentId ? calendarReview : null;
+            const resultRun = turn.destination === "campaigns" ? readCampaignRunReference(turn.campaignRun) : null;
             const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination)
-              ? turn.destination === "conversations" && turn.conversationId
+              ? resultRun
+                ? { path: campaignRunHref(tenantId, resultRun), label: "Abrir resultado do disparo" }
+                : turn.destination === "conversations" && turn.conversationId
                 ? { path: supportConversationHref(tenantId, turn.conversationId), label: "Voltar à conversa" }
                 : turn.destination === "agenda" && turn.appointmentId
                   ? { path: supportAppointmentHref(tenantId, turn.appointmentId), label: "Abrir reunião na Agenda" }
@@ -692,6 +701,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             onClick={() => void send("Conferir sincronização desta reunião")}
             className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
             {turns.at(-1)?.appointmentId === appointmentId ? "Conferir a reunião novamente" : "Conferir esta reunião"}
+          </button>}
+          {campaignRun && <button type="button" disabled={Boolean(pending)}
+            onClick={() => void send("Conferir a situação deste disparo")}
+            className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
+            {turns.at(-1)?.campaignRun?.runId === campaignRun.runId ? "Conferir o disparo novamente" : "Conferir este disparo"}
           </button>}
           <div className="flex items-end gap-2">
             <label className="min-w-0 flex-1">

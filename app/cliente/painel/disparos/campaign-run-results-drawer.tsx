@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
-import { RefreshCw, Search } from "lucide-react";
+import { CircleHelp, RefreshCw, Search } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { ClientActionButton, StateBadge } from "@/app/cliente/painel/components/ui";
 import { campaignAudienceExclusionRows, readCampaignRecoverySource, type CampaignRecipientReason, type CampaignRecipientStatus, type CampaignRunResults } from "@/lib/campaign-run-results";
+import { supportCampaignHelpHref } from "@/lib/client-support";
 
 const PAGE_SIZE = 25;
 const statusLabels = {
@@ -193,6 +194,12 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
     <CustomerProfileDrawer open onClose={onClose} title="Destinatários" subtitle={result?.campaignName || campaignName} showAvatar={false}>
       <div className="flex flex-wrap items-center justify-end gap-3">
         {date ? <p className="mr-auto text-sm text-[var(--cliente-card-text-soft)]">Disparo de {date}</p> : null}
+        {result && !mutation && !confirmCancel ? (
+          <Link href={supportCampaignHelpHref(tenantId, { campaignId, runId })}
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-[var(--cliente-primary)] hover:bg-[var(--cliente-surface-hover)]">
+            <CircleHelp aria-hidden="true" className="h-4 w-4" /> Pedir ajuda com este disparo
+          </Link>
+        ) : null}
         <ClientActionButton tone="secondary" onClick={refresh} disabled={loading || Boolean(mutation)}>
           <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loading ? "motion-safe:animate-spin" : ""}`} /> Atualizar
         </ClientActionButton>

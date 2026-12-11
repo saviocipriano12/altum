@@ -52,7 +52,10 @@ function receiptOutcome(receipt: FirebaseFirestore.DocumentData | undefined): Ou
   return null;
 }
 
-export async function getCampaignRunResults(input: { tenantId: string; campaignId: string; runId: string }): Promise<CampaignRunResults | null> {
+export async function getCampaignRunResults(
+  input: { tenantId: string; campaignId: string; runId: string },
+  { includeRecipientNames = true } = {},
+): Promise<CampaignRunResults | null> {
   const { tenantId, campaignId, runId } = input;
   if (![tenantId, campaignId, runId].every(documentId)) return null;
   const run = (await adminDb.collection("outbound_campaign_runs").doc(runId).get()).data();
@@ -63,7 +66,8 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
   const cancelled = run.status === "cancelled";
   const activeRun = !cancelled && !["completed", "failed"].includes(run.status);
   const deliveries = adminDb.collection("outbound_campaign_deliveries");
-  const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "leadName", "status", "deliveryStatus", "deliveryErrorCode", "metaMessageId", "sentAt", "phone"];
+  const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "status", "deliveryStatus", "deliveryErrorCode", "metaMessageId", "sentAt", "phone"];
+  if (includeRecipientNames) receiptFields.push("leadName");
 
   const [receipts, batches, leads] = await Promise.all([
     plan ? adminDb.getAll(...leadIds.map(id => deliveries.doc(campaignDeliveryId(tenantId, runId, id))), { fieldMask: receiptFields })
@@ -73,7 +77,8 @@ export async function getCampaignRunResults(input: { tenantId: string; campaignI
       "tenantId", "runId", "campaignId", "admissionPlanHash", "status", "dueAt", "pendingLeadIds",
       "recipientExceptions",
     ] }) : [],
-    leadIds.length ? adminDb.getAll(...leadIds.map(id => adminDb.collection("leads").doc(id)), { fieldMask: ["tenantId", "nome"] }) : [],
+    includeRecipientNames && leadIds.length
+      ? adminDb.getAll(...leadIds.map(id => adminDb.collection("leads").doc(id)), { fieldMask: ["tenantId", "nome"] }) : [],
   ]);
   const receiptByLead = new Map<string, FirebaseFirestore.DocumentData>();
   for (const doc of receipts) {

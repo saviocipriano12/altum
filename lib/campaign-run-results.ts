@@ -81,6 +81,33 @@ export type ScheduledCampaignRun = {
   due: boolean;
 };
 
+export type CampaignRunReference = Pick<ScheduledCampaignRun, "campaignId" | "runId">;
+export const CAMPAIGN_RUNS_PATH = "/cliente/painel/disparos";
+
+export function readCampaignRunReference(value: unknown): CampaignRunReference | null {
+  if (!value || typeof value !== "object" || !("campaignId" in value) || !("runId" in value)) return null;
+  return isCampaignRecordId(value.campaignId) && isCampaignRecordId(value.runId)
+    ? { campaignId: value.campaignId, runId: value.runId }
+    : null;
+}
+
+export function campaignRunFromQuery(params: Pick<URLSearchParams, "getAll">, tenantId: string) {
+  const tenants = params.getAll("tenantId");
+  const campaigns = params.getAll("campanha");
+  const runs = params.getAll("envio");
+  if (tenants.length !== 1 || tenants[0] !== tenantId || campaigns.length !== 1 || runs.length !== 1) return null;
+  return readCampaignRunReference({ campaignId: campaigns[0], runId: runs[0] });
+}
+
+export function campaignRunHref(tenantId: string, run?: CampaignRunReference) {
+  const params = new URLSearchParams({ tenantId });
+  if (run) {
+    params.set("campanha", run.campaignId);
+    params.set("envio", run.runId);
+  }
+  return `${CAMPAIGN_RUNS_PATH}?${params}`;
+}
+
 export function scheduledCampaignsHref(tenantId: string, run?: Pick<ScheduledCampaignRun, "campaignId" | "runId">) {
   const params = new URLSearchParams({ tenantId });
   if (run) {

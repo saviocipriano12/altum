@@ -1,15 +1,16 @@
 import { normalizePersonalName } from "./client-personal-profile";
 import { commercialHref, commercialRecordId } from "./client-commercial-navigation";
 import { clientReadinessHref } from "./client-readiness-navigation";
+import { CAMPAIGN_RUNS_PATH, campaignRunFromQuery, campaignRunHref, type CampaignRunReference } from "./campaign-run-results";
 
 export const SUPPORT_MESSAGE_LIMIT = 600;
 export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
 export const SUPPORT_HANDOFF_LIMIT = 1_200;
 export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
 export const CLIENT_SUPPORT_EMAIL = "suporte.altum@gmail.com";
-export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels", "conversations", "agenda", "billing", "commercial_billing", "notifications", "unknown"] as const;
+export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels", "conversations", "agenda", "campaigns", "billing", "commercial_billing", "notifications", "unknown"] as const;
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
-export type SupportDestination = "profile" | "access" | "implementation" | "channels" | "personal_channel" | "conversations" | "agenda" | "calendar_integration" | "billing" | "commercial_billing" | "notifications";
+export type SupportDestination = "profile" | "access" | "implementation" | "channels" | "personal_channel" | "conversations" | "agenda" | "calendar_integration" | "campaigns" | "billing" | "commercial_billing" | "notifications";
 export type SupportChannel = "whatsapp" | "instagram" | "messenger";
 export type SupportConnectionState = "credential_ok" | "paused" | "reconnect" | "use_channel_settings" |
   "unavailable" | "receiving" | "webhook_missing" | "status_outdated" | "repaired" | "repair_unconfirmed" | "changed";
@@ -20,6 +21,7 @@ export type SupportReply = {
   destination?: SupportDestination;
   conversationId?: string;
   appointmentId?: string;
+  campaignRun?: CampaignRunReference;
   readinessItem?: string;
   offerHandoff?: boolean;
   action?: { kind: "rename_profile"; name: string } |
@@ -67,6 +69,15 @@ export function supportAppointmentHelpHref(tenantId: string, appointmentId: stri
   return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: supportAppointmentHref(tenantId, appointmentId) });
 }
 
+export function supportCampaignFromReturnHref(href: string | null, tenantId: string) {
+  if (!href?.startsWith(CAMPAIGN_RUNS_PATH + "?") || href.length > 1800) return null;
+  return campaignRunFromQuery(new URL(href, "https://cyprian.invalid").searchParams, tenantId);
+}
+
+export function supportCampaignHelpHref(tenantId: string, run: CampaignRunReference) {
+  return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: campaignRunHref(tenantId, run) });
+}
+
 export function supportImplementationHref(tenantId: string, readinessItem?: string, returnTo?: string | null) {
   const url = new URL(clientReadinessHref(tenantId, readinessItem), "https://cyprian.invalid");
   url.searchParams.set("from", "suporte");
@@ -99,6 +110,7 @@ export function requestsHumanSupport(message: string) {
 
 export function detectSupportTopic(message: string): SupportTopic {
   const text = normalText(message);
+  if (/\b(disparos?|mensagens? em massa|campanhas? (?:de|do|no|pelo) whatsapp)\b/.test(text)) return "campaigns";
   if (/\b(notificac\w*|alertas?|avisos?|push)\b/.test(text)) return "notifications";
   if (/\b(assinatura|plano|fatura|cobranca|pagamento) d[ao] (cyprian|plataforma)\b/.test(text)) return "billing";
   const mentionsCharge = /\b(pagament\w*|pagou|pagar|cobranc\w*|faturas?|pix|boletos?|recebiment\w*|cobrar)\b/.test(text);
@@ -125,6 +137,10 @@ export function continuesSupportImplementation(message: string) {
 
 export function continuesSupportAgenda(message: string) {
   return /^(?:e\s+)?(?:agora\b|(?:ainda )?nao (?:apareceu|sincronizou)\b|(?:ja )?(?:conectei|reconectei)\b|(?:confira|confere|conferir|veja|tente) de novo\b|(?:confira|confere|conferir|tente) novamente\b)/.test(normalText(message).trim());
+}
+
+export function continuesSupportCampaign(message: string) {
+  return /^(?:e\s+)?(?:agora\b|(?:confira|confere|conferir|veja|tente) (?:de novo|novamente)\b|(?:ainda )?nao (?:chegou|saiu|enviou)\b|(?:ainda )?(?:esta|continua) (?:em fila|parado|pendente)\b)/.test(normalText(message).trim());
 }
 
 export function requestsSubscriptionStatus(message: string) {

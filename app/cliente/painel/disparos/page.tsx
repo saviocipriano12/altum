@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -41,7 +42,7 @@ import {
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import { CampaignRunResultsDrawer } from "./campaign-run-results-drawer";
-import { campaignAudienceExclusionRows, scheduledCampaignsHref, type CampaignAudienceExclusions, type CampaignRecoverySource } from "@/lib/campaign-run-results";
+import { campaignAudienceExclusionRows, campaignRunFromQuery, campaignRunHref, scheduledCampaignsHref, type CampaignAudienceExclusions, type CampaignRecoverySource } from "@/lib/campaign-run-results";
 
 type CampaignStatus = "draft" | "active" | "paused";
 type DeliveryMode = "text" | "template";
@@ -744,8 +745,19 @@ function humanizeTemplateError(message: string) {
 }
 
 export default function BulkMessagingPage() {
+  return (
+    <Suspense fallback={<p role="status" className="p-4 text-sm">Carregando disparos…</p>}>
+      <BulkMessagingWorkspace />
+    </Suspense>
+  );
+}
+
+function BulkMessagingWorkspace() {
   const { tenant, hasCapability } = useClienteTenant();
   const canManage = hasCapability("manage_automations");
+  const router = useRouter();
+  const params = useSearchParams();
+  const linkedRun = tenant && canManage ? campaignRunFromQuery(params, tenant.tenantId) : null;
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -1331,8 +1343,15 @@ export default function BulkMessagingPage() {
     ? `/cliente/painel/configuracoes/canais?tenantId=${encodeURIComponent(tenant.tenantId)}`
     : undefined;
   const showRun = canManage && tenant ? (run: Run) => setRunSelection({ tenantId: tenant.tenantId, userId: tenant.userId, run }) : undefined;
-  const savedEditor = runSelection && workspace === "builder" ? campaigns.find(campaign => campaign.id === editor.id) : null;
+  const selectedRun = tenant && runSelection?.tenantId === tenant.tenantId && runSelection.userId === tenant.userId
+    ? runSelection.run : null;
+  const drawerRun = linkedRun || (selectedRun ? { campaignId: selectedRun.campaignId, runId: selectedRun.id } : null);
+  const savedEditor = drawerRun && workspace === "builder" ? campaigns.find(campaign => campaign.id === editor.id) : null;
   const canOpenRecovery = workspace === "overview" || (savedEditor && draftSignature(hydrateCampaign(savedEditor)) === draftSignature(editor));
+  function closeRun() {
+    setRunSelection(null);
+    if (linkedRun && tenant) router.replace(campaignRunHref(tenant.tenantId), { scroll: false });
+  }
   function openRecoveryDraft(source: Record<string, unknown>) {
     const draft = hydrateCampaign(source as Partial<Campaign>);
     hydratedDraft.current = { id: draft.id, signature: draftSignature(draft) };
@@ -1348,19 +1367,19 @@ export default function BulkMessagingPage() {
     setAudienceImport(null);
     setWorkspace("builder");
     setStep("publico");
-    setRunSelection(null);
+    closeRun();
     setError("");
     setNotice(draft.executionStatus === "idle" ? "Rascunho de recuperação pronto para simular." : "");
   }
-  const runPanel = canManage && tenant && runSelection?.tenantId === tenant.tenantId && runSelection.userId === tenant.userId ? (
+  const runPanel = canManage && tenant && drawerRun ? (
     <CampaignRunResultsDrawer
-      key={`${tenant.tenantId}:${runSelection.run.id}`}
+      key={JSON.stringify([tenant.tenantId, tenant.userId, drawerRun.campaignId, drawerRun.runId])}
       tenantId={tenant.tenantId}
-      campaignId={runSelection.run.campaignId}
-      runId={runSelection.run.id}
-      campaignName={runSelection.run.campaignName}
-      date={runSelection.run.createdAt ? formatDate(runSelection.run.createdAt) : undefined}
-      onClose={() => setRunSelection(null)}
+      campaignId={drawerRun.campaignId}
+      runId={drawerRun.runId}
+      campaignName={linkedRun ? "" : selectedRun?.campaignName || ""}
+      date={!linkedRun && selectedRun?.createdAt ? formatDate(selectedRun.createdAt) : undefined}
+      onClose={closeRun}
       onOpenRecovery={canOpenRecovery ? openRecoveryDraft : undefined}
       onCancelled={reloadCampaignsAfterCancellation}
     />
