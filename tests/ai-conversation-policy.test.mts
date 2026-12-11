@@ -2,12 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classifyConversationTurn,
+  customerCallbackTiming,
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
   keepConversationQuestionLimit,
   knowledgeScoreThreshold,
   repeatsConversationQuestion,
 } from "../lib/server/ai/conversation-policy.ts";
+
+test("customer callbacks preserve the exact time and ignore unrelated text and untrusted media", () => {
+  for (const request of ["Me chama amanhã às 15h30.", "Vou pensar. Pode me ligar amanhã às 15h30?", "Vou pensar, me chama amanhã às 15h30"]) {
+    assert.equal(customerCallbackTiming(request), "amanha as 15h30", request);
+    assert.equal(classifyConversationTurn(request).kind, "customer_callback");
+    assert.equal(classifyConversationTurn(request).shouldRetrieveKnowledge, false);
+  }
+  assert.equal(customerCallbackTiming("Me chama de volta depois do almoço."), "depois do almoco");
+  assert.equal(customerCallbackTiming("Pode me chamar de Ana?"), null);
+  assert.equal(customerCallbackTiming("Não me chama amanhã."), null);
+  assert.notEqual(classifyConversationTurn("Me chama amanhã.", "image").kind, "customer_callback");
+  assert.notEqual(classifyConversationTurn("Vou pensar.", "audio").kind, "decision_pause");
+  assert.equal(classifyConversationTurn("Vou pensar.", "audio", true).kind, "decision_pause");
+  assert.equal(classifyConversationTurn("Me chama amanhã.", "audio", true).kind, "customer_callback");
+});
 
 test("repeated questions compare the question itself, excluding recaps of the same topic", () => {
   const previous = "Entendi que sua loja precisa agilizar o atendimento no WhatsApp. Posso te explicar como o Plano Atendimento pode ajudar nisso?";

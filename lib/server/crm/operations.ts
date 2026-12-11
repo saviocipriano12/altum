@@ -218,6 +218,7 @@ export async function syncLeadCommercialState(input: {
   actorId?: string | null;
   actorName?: string | null;
   allowStageAdvance?: boolean;
+  customerControlsTiming?: boolean;
   preserveManualScore?: boolean;
   conversationFence?: ConversationCommercialFence;
 }) {
@@ -298,7 +299,7 @@ export async function syncLeadCommercialState(input: {
   const policyStage = analysis.stages.find((item) => item.id === policyStageId) || analysis.stages[0];
   const journey = analysis.salesJourney;
   const journeyDueAt = journey.dueAt ? new Date(journey.dueAt) : null;
-  if (policyStage && !policyStage.isTerminal && journeyDueAt && journey.action !== "move_to_nurture") {
+  if (!input.customerControlsTiming && policyStage && !policyStage.isTerminal && journeyDueAt && journey.action !== "move_to_nurture") {
     const journeyTaskType = journey.action === "send_proposal"
       ? "proposta"
       : journey.action === "offer_time_slots" || journey.action === "schedule_visit"

@@ -64,6 +64,57 @@ test("one scoped acknowledgement is permitted under its own handoff pause, witho
   await assert.rejects(deliverAiConversationText({ ...input, slot: "primary", text: "Resposta normal bloqueada" }), pending);
   await assert.rejects(deliverAiConversationText({ ...input, slot: "primary", handoffAckAuthorization: authorization }), /restrita/);
 });
+
+test("a verified customer audio requesting a callback creates one internal CRM task at the local time", async () => {
+  const input = await fixture("customer_callback", "site_chat");
+  const leadId = input.chatId + "_lead";
+  const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/server/ai/queue.ts");
+  const { inboundSourceProof } = await import("../lib/server/ai/inbound-enrichment-source.ts");
+  const previousSettings = await adminDb.collection("tenant_settings").doc(tenantId).get();
+  try {
+    await Promise.all([
+      adminDb.collection("tenants").doc(tenantId).set({ status: "active", billingStatus: "active" }),
+      adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { ai: true, crm: true, inbox: true } }),
+      previousSettings.ref.set({ tenantId, timezone: "America/Porto_Velho", ai: {
+        enabled: true, assistantRole: "sales", provider: "altum_rules", preferredProviders: ["altum_rules"],
+        businessSummary: "Empresa fictícia de atendimento comercial", objective: "Orientar o cliente na contratação.",
+        handoffNotifyEnabled: false, voiceReplyEnabled: false, autonomyMode: "autonomous",
+        operatingProfile: { autonomyMode: "autonomous", preferredProviders: ["altum_rules"] },
+      } }),
+      adminDb.collection("leads").doc(leadId).set({ tenantId, nome: "Contato fictício", status: "novo" }),
+      adminDb.collection("chats").doc(input.chatId).update({ leadId }),
+    ]);
+    const receivedAt = Date.now();
+    const companyTomorrow = new Date(receivedAt + 20 * 3_600_000).toISOString().slice(0, 10);
+    const expected = new Date(companyTomorrow + "T19:30:00.000Z");
+    const inbound = adminDb.collection("messages").doc(input.chatId + "_source");
+    const transcript = "Pode me chamar amanhã às 15h30?";
+    await inbound.set({ tenantId, leadId, chatId: input.chatId, sender: "client", text: "[Áudio recebido]",
+      type: "audio", channel: "site_chat", createdAt: new Date(receivedAt) });
+    const source = await inbound.get();
+    await inbound.update({ aiNormalizedText: transcript, aiMultimodalSummary: "Audio transcrito: " + transcript,
+      aiMediaWriteToken: source.id + "_fixture", aiMediaSourceProof: inboundSourceProof(source.data()!, source.createTime!) });
+    const { jobId } = await enqueueIncomingMessageJob({ tenantId, chatId: input.chatId, messageId: inbound.id, dedupeKey: inbound.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(jobId))?.ok, true);
+    const tasks = adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId);
+    const saved = await tasks.get();
+    const replies = await adminDb.collection("messages").where("tenantId", "==", tenantId)
+      .where("chatId", "==", input.chatId).where("sender", "==", "agent").get();
+    assert.equal(replies.size, 1);
+    assert.match(replies.docs[0].get("text"), /horário que você pediu/);
+    assert.equal(saved.size, 1, saved.docs.map((doc) => doc.get("reasonCode")).join(", "));
+    assert.equal(saved.docs[0].get("type"), "follow_up");
+    assert.equal(saved.docs[0].get("reasonCode"), "customer_requested_callback");
+    assert.equal(saved.docs[0].get("sourceMessageId"), inbound.id);
+    assert.equal(saved.docs[0].get("dueAt").toDate().toISOString(), expected.toISOString());
+    await processAiJobNow(jobId);
+    assert.equal((await tasks.get()).size, 1);
+    assert.equal((await input.stateRef.get()).get("aiEnabled"), true);
+  } finally {
+    if (previousSettings.exists) await previousSettings.ref.set(previousSettings.data()!);
+    else await previousSettings.ref.delete();
+  }
+});
 test("human takeover/resume, changed owner/deadline or newer source revoke an acknowledgement queued behind another operation", async () => {
   for (const mode of ["takeover", "resume", "owner", "deadline", "source"] as const) {
     const input = await fixture(mode), authorization = await pauseForAiHandoff(input); assert.ok(authorization); const before = acknowledgements;

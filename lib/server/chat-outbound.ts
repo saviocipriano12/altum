@@ -158,7 +158,7 @@ export async function queueTenantChatText(input: QueuedText) {
     build: (chat) => ({
       message: { text, type: "text", channel: clean(chat.channel, 40) || "whatsapp",
         ...(appointmentNoticeProof ? {appointmentNoticeId: appointmentNoticeProof.appointmentId} : {}),
-        ...(input.origin === "ai" ? { aiGenerated: true } : {}) },
+        ...(input.origin === "ai" ? { aiGenerated: true, aiSourceMessageId } : {}) },
       job: { kind: "text", text, ...(mcpApproval ? { mcpApproval } : {}), ...(postSaleProof ? { postSaleProof } : {}),
         ...(appointmentNoticeProof ? { appointmentNoticeProof } : {}),
         ...(input.origin === "ai" ? { origin: "ai", aiSourceMessageId,
@@ -235,7 +235,7 @@ export async function queueTenantChatVoice(input: {
     fingerprint: createChatOutboundFingerprint(["ai-voice-v1", tenantId, chatId, aiSourceMessageId, request]),
     build: (chat) => {
       if (chat.channel && chat.channel !== "whatsapp") throw new Error("Resposta em voz automatica disponivel apenas para WhatsApp.");
-      return { message: { text: request.transcript, type: "audio", channel: "whatsapp", aiGenerated: true, voiceReply: true,
+      return { message: { text: request.transcript, type: "audio", channel: "whatsapp", aiGenerated: true, aiSourceMessageId, voiceReply: true,
         voiceReplyVoice: request.voice, voiceReplyTranscript: request.transcript },
       job: { kind: "ai_voice", origin: "ai", aiSourceMessageId, ...request,
         ...(input.aiDeliveryExpiresAt ? { aiDeliveryExpiresAt: input.aiDeliveryExpiresAt } : {}) } };

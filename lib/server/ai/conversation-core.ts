@@ -1,4 +1,4 @@
-import { DECISION_PAUSE_REPLY, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
+import { CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
 
 type CoreDecision = "respond" | "ask_more" | "handoff";
 
@@ -13,6 +13,8 @@ type FallbackChoice = {
 type ResolveConversationalChoiceInput = {
   fallbackChoice: FallbackChoice;
   inboundText: string;
+  messageType?: string;
+  trustedAudioText?: boolean;
   llmDecision?: "respond" | "ask_more" | "handoff" | "skip" | null;
   llmReason?: string | null;
   llmConfidence?: number | null;
@@ -105,7 +107,18 @@ function shouldTrustLlm(input: ResolveConversationalChoiceInput) {
 }
 
 export function resolveConversationalChoice(input: ResolveConversationalChoiceInput): ConversationalChoice {
-  if (requestsTimeToDecide(input.inboundText)) {
+  const turnKind = classifyConversationTurn(input.inboundText, input.messageType, input.trustedAudioText).kind;
+  if (turnKind === "customer_callback") {
+    return {
+      decision: "respond",
+      reason: "customer_requested_callback",
+      confidence: 0.95,
+      nextAction: "preparar_retorno_solicitado",
+      responseText: CALLBACK_TIMING_REVIEW_REPLY,
+      ledBy: "fallback",
+    };
+  }
+  if (turnKind === "decision_pause") {
     return {
       decision: "respond",
       reason: "customer_requested_decision_time",

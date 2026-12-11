@@ -21,7 +21,8 @@ import { normalizeAiConversationRollout } from "@/lib/ai-conversation-rollout";
 import { normalizeCommercialOffer } from "@/lib/commercial-offer";
 import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
-import { classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
+import { classifyConversationTurn, customerCallbackTiming } from "@/lib/server/ai/conversation-policy";
+import { readExplicitAppointmentPreference } from "@/lib/appointment-preference";
 import { deriveOperationalPlan } from "@/lib/server/ai/operational-plan";
 import { scoreAltumConversationQuality } from "@/lib/server/ai/quality-score";
 import { getBusinessProfile, normalizeBusinessProfileId } from "@/lib/business-profiles";
@@ -627,10 +628,16 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       type: clean(effectiveBody.messageType, 40) || "text",
     };
     const conversation = [...history, currentMessage];
-    const decisionPause = classifyConversationTurn(inboundText, currentMessage.type).kind === "decision_pause";
+    const trustedAudioText = currentMessage.type === "audio";
+    const turn = classifyConversationTurn(inboundText, currentMessage.type, trustedAudioText);
+    const customerSetsTiming = turn.kind === "decision_pause" || turn.kind === "customer_callback";
+    const callbackTiming = turn.kind === "customer_callback" ? customerCallbackTiming(inboundText) : null;
+    const customerCallbackAt = callbackTiming
+      ? readExplicitAppointmentPreference(callbackTiming, Date.now(), settings?.timezone)?.startAt || null
+      : null;
 
     const inferenceStartedAt = Date.now();
-    let liveCatalogTurn = decisionPause ? null : await lookupConversationCatalog({
+    let liveCatalogTurn = customerSetsTiming ? null : await lookupConversationCatalog({
       tenantId, inboundText, context: effectiveBody.commerceContext, preview: true,
       hasReplied: history.some((item) => item.sender === "agent"),
       allowSemanticRetry: runtimePolicy.primaryProvider !== "altum_rules",
@@ -638,7 +645,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       allowedTools: previewSpecialistExecution.taskKind === "human_handoff" ? [] : previewSpecialistExecution.allowedTools,
     });
     const llmRun =
-      !decisionPause && runtimePolicy.primaryProvider !== "altum_rules" && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)
+      !customerSetsTiming && runtimePolicy.primaryProvider !== "altum_rules" && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)
         ? await runConversationAgent(
             {
               tenantId,
@@ -684,7 +691,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     });
     const llmResult = previewSpecialistValidation.accepted ? rawLlmResult : null;
     const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
-    if (!decisionPause && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
+    if (!customerSetsTiming && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
       liveCatalogTurn = await lookupConversationCatalog({
         tenantId, inboundText, context: effectiveBody.commerceContext, preview: true,
         hasReplied: history.some((item) => item.sender === "agent"), interpretation: proposedCatalogSearch, finalAttempt: true,
@@ -766,11 +773,14 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
           llmResponseText: llmResult?.responseText || null,
           llmTurnGoal: llmResult?.turnGoal || null,
           inboundText,
+          messageType: currentMessage.type,
+          trustedAudioText,
         })
       : { ...fallbackChoice, ledBy: "fallback" as const });
     const plannerDecision = deriveOperationalPlan({
       inboundText,
       messageType: clean(effectiveBody.messageType, 40) || "text",
+      trustedAudioText,
       choice,
       llmDecision: liveCatalogTurn ? liveCatalogTurn.decision : llmResult?.decision,
       llmReason: llmResult?.reason || null,
@@ -802,6 +812,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       extractedFieldKeys: Object.keys(extractedFields || {}),
       confirmedFactKeys,
       verifiedOffer: kbDocs.some((doc) => doc.type === "catalog"),
+      customerCallbackAt,
       explicitPurchaseIntent:
         plannerDecision.intent === "purchase_interest" ||
         /\b(quero\s+(comprar|fechar|contratar)|pode\s+(fechar|gerar|mandar)|vou\s+fechar|finalizar\s+(a\s+)?compra)\b/i.test(inboundText),
@@ -814,6 +825,8 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       draftText: liveCatalogTurn ? liveCatalogTurn.responseText : cleanPreviewResponseForLead(choice.responseText || fallbackChoice.responseText || "", inboundText),
       channel: effectiveBody.channel || "whatsapp",
       messageType: clean(effectiveBody.messageType, 40) || "text",
+      trustedAudioText,
+      verifiedCallbackTime: Boolean(customerCallbackAt),
       decision: choice.decision,
       responseGoal: plannerDecision.responseGoal,
       assistantRole: effectiveAssistantRole,
@@ -852,7 +865,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
         quality,
         providerFallbackTriggered: Boolean(llmRun?.providerFallbackTriggered || false),
         providerChainError: llmRun?.providerChainError || null,
-        matchedKbDocs: kbDocs.map((doc) => ({
+        matchedKbDocs: (customerSetsTiming ? [] : kbDocs).map((doc) => ({
           id: doc.id,
           type: doc.type,
           score: doc.score,

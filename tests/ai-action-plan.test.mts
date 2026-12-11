@@ -97,6 +97,23 @@ test("checkout permanece sujeito a aprovacao mesmo no modo autonomo", () => {
   assert.match(checkout?.authorizationReason || "", /financial/);
 });
 
+test("a dated customer callback schedules an internal action only with the configured authority", () => {
+  const dueAt = "2027-01-03T18:30:00.000Z";
+  const callback = {
+    ...planner,
+    intent: "customer_callback",
+    nextAction: "preparar_retorno_solicitado",
+  };
+  const options = { planner: callback, customerCallbackAt: dueAt };
+  const autonomous = plan("autonomous", options);
+  assert.deepEqual(autonomous.steps.map(({ kind }) => kind), ["update_crm_context", "create_follow_up"]);
+  assert.equal(autonomous.steps.find((step) => step.kind === "create_follow_up")?.dueAt, dueAt);
+  assert.equal(actionPlanAllows(autonomous, "create_follow_up"), true);
+  assert.equal(plan("hybrid", options).steps.find((step) => step.kind === "create_follow_up")?.authorization, "approval_required");
+  assert.equal(plan("copilot", options).steps.find((step) => step.kind === "create_follow_up")?.authorization, "approval_required");
+  assert.equal(plan("autonomous", { planner: callback }).steps.some((step) => step.kind === "create_follow_up"), false);
+});
+
 test("checkout sem intencao ou oferta verificada e bloqueado", () => {
   const blocked = plan("autonomous", { verifiedOffer: false, explicitPurchaseIntent: false });
   const checkout = blocked.steps.find((step) => step.kind === "prepare_checkout");

@@ -33,6 +33,7 @@ import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/li
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
 import { catalogSearchProposal } from "@/lib/shopify-conversation-catalog";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
+import { readExplicitAppointmentPreference } from "@/lib/appointment-preference";
 import { getAiMonthlyUsageSnapshot } from "@/lib/server/ai/usage-ledger";
 import { getTenantLearningHints, type AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
 import { deriveDeterministicConversationFields } from "@/lib/server/ai/deterministic-field-extraction";
@@ -133,6 +134,7 @@ import { recordCommercialAgentAction } from "@/lib/server/commercial-agent-actio
 import {
   classifyConversationTurn,
   countConversationQuestions,
+  customerCallbackTiming,
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
   knowledgeScoreThreshold,
@@ -2894,7 +2896,25 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
     return ["copilot_actions_suppressed", "handoff_to_human", "notify_internal_team"];
   }
 
-  if (!canWriteCrmContext && !canCreateHandoff) return ["action_plan_no_executable_steps"];
+  if (input.plan.intent === "customer_callback" && canCreateFollowUp) {
+    const dueAt = input.actionPlan.steps.find((step) => step.kind === "create_follow_up")?.dueAt;
+    if (!dueAt || Date.parse(dueAt) <= now.getTime()) return ["callback_time_elapsed"];
+    const reasonCode = "customer_requested_callback";
+    const taskId = await ensureAiLeadTask({
+      conversationFence: input.conversationFence,
+      tenantId: input.tenantId,
+      leadId,
+      title: "Retorno solicitado pelo cliente",
+      type: "follow_up",
+      priority: "medium",
+      dueAt: new Date(dueAt),
+      reasonCode,
+      taskKey: buildAiTaskKey(reasonCode, input.chatId),
+    });
+    actions.push(taskId ? "create_followup_task" : "followup_task_already_pending");
+  }
+
+  if (!canWriteCrmContext && !canCreateHandoff) return actions.length ? actions : ["action_plan_no_executable_steps"];
 
   const leadSnap = await leadRef.get();
   const leadData = leadSnap.exists ? (leadSnap.data() as Record<string, unknown>) : {};
@@ -3750,6 +3770,7 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
       // This message already owns its stage occurrence when the proposal moved
       // the lead. The score sync must not commit a second transition for it.
       allowStageAdvance: canMovePipelineStage && canAdvanceStage && !aiMovedStage,
+      customerControlsTiming: input.plan.intent === "customer_callback" || input.plan.intent === "decision_pause",
       preserveManualScore: true,
     });
     actions.push(synced ? "sync_crm_state" : "crm_sync_skipped_snapshot_conflict");
@@ -5268,8 +5289,15 @@ export async function handleIncomingMessage(
     return { decision: "skip", reason: "human_takeover_active" };
   }
 
-  const turnPolicy = classifyConversationTurn(inboundText, messageType);
-  const decisionPause = turnPolicy.kind === "decision_pause";
+  const trustedAudioText = messageType.toLowerCase() === "audio" &&
+    Boolean(multimodal.summary?.startsWith("Audio transcrito:"));
+  const turnPolicy = classifyConversationTurn(inboundText, messageType, trustedAudioText);
+  const customerSetsTiming = turnPolicy.kind === "decision_pause" || turnPolicy.kind === "customer_callback";
+  const callbackTiming = turnPolicy.kind === "customer_callback" ? customerCallbackTiming(inboundText) : null;
+  const callbackTime = callbackTiming && inboundReceivedAt
+    ? readExplicitAppointmentPreference(callbackTiming, inboundReceivedAt.getTime(), tenantSettings.timezone)
+    : null;
+  const customerCallbackAt = callbackTime && Date.parse(callbackTime.startAt) > Date.now() ? callbackTime.startAt : null;
   const [conversation, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
     fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId }),
     fetchKbDocs(
@@ -5363,7 +5391,7 @@ export async function handleIncomingMessage(
   const runtimeStateSummary = turnPolicy.resetCommercialTopic ? "" : summarizeRuntimeStateForAgent(runtimeState);
   const leadMemorySummary = summarizeLeadMemoryForAgent(effectiveLeadMemory);
   const commercialBrainSummary = summarizeCommercialBrainForAgent(aiConfig.commercialBrain);
-  const confirmedTeamHandoff = messageType.toLowerCase() === "text" && !aiConfig.rollout.exclusiveTest &&
+  const confirmedTeamHandoff = messageType.toLowerCase() === "text" && !customerSetsTiming && !aiConfig.rollout.exclusiveTest &&
     acceptsPublishedTeamHandoff(conversation, messageId);
   const inboundConversationIndex = conversation.findIndex(message => message.id === messageId);
   const previousTurn = conversation[inboundConversationIndex - 1];
@@ -5377,7 +5405,7 @@ export async function handleIncomingMessage(
     : undefined;
   const previousDeliveredReply = previousTurn?.sender === "agent" &&
     ["sent", "delivered", "read"].includes(previousTurn.deliveryStatus || "") ? previousTurn.text : null;
-  const canConsiderMeeting = messageType.toLowerCase() === "text" && !confirmedTeamHandoff &&
+  const canConsiderMeeting = messageType.toLowerCase() === "text" && !confirmedTeamHandoff && !customerSetsTiming &&
     !requestsHumanHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
   const appointmentChange = canConsiderMeeting ? readPendingAppointmentChange(inboundText, previousDeliveredReply) : null;
   const specialistDecision = superviseAiSpecialist({
@@ -5433,7 +5461,7 @@ export async function handleIncomingMessage(
   const catalogCommercialSelectionId = chatData.commercialContext && typeof chatData.commercialContext === "object"
     && "id" in chatData.commercialContext && typeof chatData.commercialContext.id === "string"
     ? chatData.commercialContext.id : undefined;
-  let liveCatalogTurn = confirmedTeamHandoff || appointmentChange || decisionPause ? null : await lookupConversationCatalog({
+  let liveCatalogTurn = confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await lookupConversationCatalog({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
     inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
     hasReplied: conversation.some((item) => item.sender === "agent"),
@@ -5494,7 +5522,7 @@ export async function handleIncomingMessage(
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
-  if (shouldUseProviderLlm && !decisionPause && !meetingRequest && !directPublishedReply && !documentedDetailReply && !confirmedTeamHandoff &&
+  if (shouldUseProviderLlm && !customerSetsTiming && !meetingRequest && !directPublishedReply && !documentedDetailReply && !confirmedTeamHandoff &&
       (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
       llmRun = await runConversationAgent(
@@ -5551,7 +5579,7 @@ export async function handleIncomingMessage(
   });
   const llmResult = specialistOutputValidation.accepted ? rawLlmResult : null;
   const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
-  if (!decisionPause && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
+  if (!customerSetsTiming && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
     liveCatalogTurn = await lookupConversationCatalog({
       tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
       inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
@@ -5590,6 +5618,8 @@ export async function handleIncomingMessage(
         llmResponseText: llmResult?.responseText || null,
         llmTurnGoal: llmResult?.turnGoal || null,
         inboundText,
+        messageType,
+        trustedAudioText,
       })
     : {
         ...fallbackChoice,
@@ -5614,7 +5644,7 @@ export async function handleIncomingMessage(
     });
   const missingVerifiedCommercialFact =
     Boolean(verifiedFactKind) && !hasVerifiedCommercialFactSource(verifiedFactKind, kbDocs);
-  const safeTestFallback = !decisionPause && exclusiveTestNeedsHumanFallback({
+  const safeTestFallback = !customerSetsTiming && exclusiveTestNeedsHumanFallback({
     rollout: aiConfig.rollout, tenantId, chatId, inboundText,
     hasModelResponse: Boolean(llmResult?.responseText?.trim()), hasCatalogResponse: Boolean(liveCatalogTurn),
   });
@@ -5690,6 +5720,7 @@ export async function handleIncomingMessage(
   const plannerDecision = deriveOperationalPlan({
     inboundText,
     messageType: sanitizeText(incomingMessage.type, 40) || null,
+    trustedAudioText,
     choice,
     llmDecision: liveCatalogTurn ? liveCatalogTurn.decision : choice.decision === "handoff"
       ? "handoff"
@@ -5740,6 +5771,7 @@ export async function handleIncomingMessage(
     extractedFieldKeys: Object.keys(extractedFields || {}),
     confirmedFactKeys: relationshipTrace?.confirmedFactKeys || [],
     verifiedOffer: !contractContactReply && Boolean(commercialOfferBundle.primaryOfferData),
+    customerCallbackAt: tenantEntitlements.modules.crm ? customerCallbackAt : null,
     explicitPurchaseIntent:
       plannerDecision.intent === "purchase_interest" ||
       /\b(quero\s+(comprar|fechar|contratar)|pode\s+(fechar|gerar|mandar)|vou\s+fechar|finalizar\s+(a\s+)?compra)\b/i.test(inboundText),
@@ -5748,7 +5780,7 @@ export async function handleIncomingMessage(
   });
   const checkoutActionAuthorized = actionPlanAllows(actionPlan, "prepare_checkout");
   const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
-  const usedDeterministicReply = directPublishedReply || documentedDetailReply || confirmedTeamHandoff || decisionPause;
+  const usedDeterministicReply = directPublishedReply || documentedDetailReply || confirmedTeamHandoff || customerSetsTiming;
   const effectiveProvider = usedDeterministicReply ? "altum_rules" : llmResult?.provider || runtimeProvider;
   const effectiveModel = usedDeterministicReply ? "altum_rules_v1" : llmResult?.model || runtimeModel;
   const decisionReasonForQueue =
@@ -5778,6 +5810,8 @@ export async function handleIncomingMessage(
         leadMemory,
       }) || "Sem resposta candidata gerada para este turno.";
     const shadowComposition = composeAiResponse({
+      trustedAudioText,
+      verifiedCallbackTime: Boolean(customerCallbackAt),
       inboundText,
       draftText: shadowDraftText,
       channel: chatChannel,
@@ -6787,8 +6821,8 @@ const handlerEffects: HandlerEffect[] = [];
     : shouldSendVoiceReply
       ? "explicit_voice_request"
       : voiceReplyDecision.reason;
-  const shouldAskResponseFormatNow = !appointmentReply &&
-    !["greeting", "relational", "correction", "conversation_request", "decision_pause"].includes(turnPolicy.kind) &&
+  const shouldAskResponseFormatNow = !appointmentReply && !customerSetsTiming &&
+    !["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind) &&
     !(checkoutAction.shouldSend && checkoutActionAuthorized) && !shouldSendVoiceReply && shouldOfferResponseFormatChoice({
     chatState,
     messageType,
@@ -6951,7 +6985,7 @@ const handlerEffects: HandlerEffect[] = [];
       .filter(Boolean)
       .join(",");
   }
-  if (["greeting", "relational", "correction", "conversation_request", "decision_pause"].includes(turnPolicy.kind)) {
+  if (customerSetsTiming || ["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind)) {
     secondaryResponseText = "";
   }
   if (secondaryResponseText) {
@@ -6967,6 +7001,8 @@ const handlerEffects: HandlerEffect[] = [];
       responseText: "Preciso verificar o estoque novamente antes de confirmar a disponibilidade. Posso pedir à equipe para conferir?" };
   }
   const responseComposition = composeAiResponse({
+    trustedAudioText,
+    verifiedCallbackTime: Boolean(customerCallbackAt),
     inboundText,
     draftText: liveCatalogTurn ? liveCatalogTurn.responseText : secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : finalOutboundText,
     channel: chatChannel,

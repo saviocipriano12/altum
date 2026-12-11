@@ -10,6 +10,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
   const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin");
   const { GET, POST } = await import("../app/api/tenant/[tenantId]/automatic-follow-up/route");
   const { deliverAiConversationText } = await import("../lib/server/ai/text-delivery");
+  const { inboundSourceProof } = await import("../lib/server/ai/inbound-enrichment-source");
   const { getConversationTurnDocId } = await import("../lib/server/ai/turn-coordinator");
   const { getChatStateDocId } = await import("../lib/server/chat-state-identity");
   const { runAutomaticFollowUpCandidatePass } = await import("../lib/server/crm/automatic-follow-up-worker");
@@ -71,7 +72,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
 
     const jobs = adminDb.collection("jobs");
     const candidates = () => jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_automatic_follow_up_candidate").get();
-    async function deliver(name: string, whatsapp = false, inboundText = "Eu gostaria da proposta.") {
+    async function deliver(name: string, whatsapp = false, inboundText = "Eu gostaria da proposta.", audioTranscript?: string) {
       const chat = adminDb.collection("chats").doc(tenantId + "_" + name);
       const lead = adminDb.collection("leads").doc(chat.id + "_lead");
       const inbound = adminDb.collection("messages").doc(chat.id + "_inbound");
@@ -83,10 +84,20 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
           whatsappCampaignConsent: { allowed: true, phone } } : {}) }),
         chat.set({ tenantId, leadId: lead.id, channel, status: "open", lastClientMessageAt,
           ...(whatsapp ? { channelId, contactPhone: phone, channelPhoneNumberId: "qa-auto-return-phone" } : {}) }),
-        inbound.set({ tenantId, chatId: chat.id, leadId: lead.id, sender: "client", channel, type: "text", text: inboundText, createdAt: lastClientMessageAt }),
+        inbound.set({ tenantId, chatId: chat.id, leadId: lead.id, sender: "client", channel,
+          type: audioTranscript ? "audio" : "text", text: inboundText, createdAt: lastClientMessageAt }),
         turn.set({ tenantId, chatId: chat.id, latestMessageId: inbound.id }),
         state.set({ tenantId, chatId: chat.id, aiEnabled: true }),
       ]);
+      if (audioTranscript) {
+        const source = await inbound.get();
+        await inbound.update({
+          aiNormalizedText: audioTranscript,
+          aiMultimodalSummary: "Audio transcrito: " + audioTranscript,
+          aiMediaWriteToken: source.id + "_fixture",
+          aiMediaSourceProof: inboundSourceProof(source.data()!, source.createTime!),
+        });
+      }
       const output = await deliverAiConversationText({ tenantId, chatId: chat.id, sourceMessageId: inbound.id,
         slot: "primary", text: "Segue a proposta conversada.", agentName: "Assistente QA" });
       assert.ok(output.messageId);
@@ -96,6 +107,9 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     assert.equal((await candidates()).size, 0);
     await save(true);
     await deliver("pedido_de_tempo", false, "Entendi, mas vou pensar. Eu te aviso.");
+    await deliver("pedido_de_tempo_por_audio", false, "[Áudio recebido]", "Vou pensar.");
+    await deliver("horario_solicitado", false, "Pode me ligar amanhã às 15h30?");
+    await deliver("horario_solicitado_em_audio", false, "[Áudio recebido]", "Me liga amanhã às 15h30.");
     assert.equal((await candidates()).size, 0);
     const site = await deliver("retorno_site"), wa = await deliver("retorno_whatsapp", true);
     const answered = await deliver("respondeu_antes_do_prazo");

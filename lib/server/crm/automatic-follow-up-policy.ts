@@ -5,7 +5,8 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { aiConversationTextIdentity } from "@/lib/server/ai/text-delivery";
-import { requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
+import { customerCallbackTiming, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
+import { observedMessageContent } from "@/lib/server/ai/inbound-enrichment-source";
 import { getConversationTurnDocId } from "@/lib/server/ai/turn-coordinator";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { proactiveTime } from "@/lib/server/ai/proactive-activity";
@@ -52,9 +53,10 @@ function allowsChat(policy: NonNullable<ReturnType<typeof readAutomaticFollowUpP
 
 function allowsAutomaticReturn(inbound: DocumentSnapshot, tenantId: string, chatId: string, leadId: string) {
   const item = inbound.data();
-  return item?.tenantId === tenantId && item.chatId === chatId &&
-    (item.leadId == null || item.leadId === leadId) && item.sender === "client" && !item.deletedAt &&
-    !requestsTimeToDecide(typeof item.text === "string" ? item.text : "");
+  if (item?.tenantId !== tenantId || item.chatId !== chatId || (item.leadId != null && item.leadId !== leadId) ||
+      item.sender !== "client" || item.deletedAt) return false;
+  const content = observedMessageContent(item, inbound.createTime);
+  return !requestsTimeToDecide(content.text) && !customerCallbackTiming(content.text);
 }
 
 /** Persist alongside the accepted primary reply. A restart can resume the
@@ -127,7 +129,7 @@ export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
   }
   await assertTenantModule(tenantId, "ai");
   if (!allowsAutomaticReturn(inbound, tenantId, chat.id, lead.id)) {
-    throw new AutomaticFollowUpUnavailable("A última mensagem mudou ou o cliente pediu tempo para decidir.");
+    throw new AutomaticFollowUpUnavailable("A última mensagem mudou ou o cliente pediu tempo para decidir ou um retorno em outro horário.");
   }
   const { stages } = await loadTenantPipelineInTransaction(tx, tenantId).catch(error => {
     if (error instanceof TenantPipelineConfigurationError) {

@@ -32,6 +32,7 @@ export async function ensureAiActionApprovals(plan: AiActionPlan) {
         reason: step.authorizationReason,
         preconditions: step.preconditions,
         expectedEvidence: step.expectedEvidence,
+        ...(step.dueAt ? { dueAt: step.dueAt } : {}),
         compensation: step.compensation,
         idempotencyKey: step.idempotencyKey,
         status: "pending",

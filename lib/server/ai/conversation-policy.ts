@@ -4,6 +4,7 @@ export type ConversationTurnKind =
   | "correction"
   | "conversation_request"
   | "decision_pause"
+  | "customer_callback"
   | "product_request"
   | "direct_question"
   | "commercial_need"
@@ -53,11 +54,29 @@ const afterDecisionPause = / (?:e )?(?:eu )?(?:te aviso|entro em contato|volto a
 const thinkingItOver = /^(?:(?:eu|nos) )?(?:vou|vamos|quero|preciso|prefiro|deixa eu) (?:pensar|avaliar|analisar)(?: (?:melhor|um pouco|com calma|sobre isso|(?:essa|a) (?:proposta|opcao))){0,2}(?: antes de decidir)?$/;
 const decidingLater = /^(?:depois|mais tarde) (?:eu )?(?:vejo|decido)$|^(?:ainda )?nao (?:decidi|decidimos|sei se vou contratar)$/;
 export const DECISION_PAUSE_REPLY = "Claro, fique à vontade para avaliar com calma. Se quiser retomar ou se surgir uma dúvida, é só me chamar por aqui.";
+export const CALLBACK_REVIEW_REPLY = "Entendi o horário que você pediu. A equipe ainda precisa confirmar o retorno.";
+export const CALLBACK_TIMING_REVIEW_REPLY = "Entendi que você pediu um retorno. A equipe ainda precisa conferir o dia e o horário.";
 
 /** A short request for decision time is distinct from a price question, a refusal or an instruction to proceed. */
 export function requestsTimeToDecide(value: string) {
   const text = normalize(value).replace(beforeDecisionPause, "").replace(afterDecisionPause, "");
   return asksForDecisionTime.test(text) || thinkingItOver.test(text) || decidingLater.test(text);
+}
+
+const callbackPhrase = /^(?:voce )?(?:(?:pode|poderia|consegue) )?(?:me (?:chamar|chama|chame|ligar|liga|ligue|retornar|retorna|retorne)(?: de volta)?|retornar o contato) (?:para |pra |na |no )?(.+)$/;
+const callbackTimeHint = /^(?:(?:hoje|amanha|domingo|segunda|terca|quarta|quinta|sexta|sabado|dia|as|mais tarde|depois do almoco|daqui a|semana que vem|(?:na )?proxima semana)\b|\d)/;
+
+/** A timing request must be attributable to the current buyer, without inferring it from a general conversation about times. */
+export function customerCallbackTiming(value: string) {
+  const turns = splitConversationSentences(value);
+  const request = turns.pop()?.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/\s+/g, " ").replace(/^por favor[, ]+|[, ]+por favor[.!?]*$|[.!?]+$/g, "").trim();
+  if (!request || request.length > 180) return null;
+  if (turns.some(turn => !requestsTimeToDecide(turn) && !/^(?:oi|ola|entendi|obrigad[oa]|ok|certo)$/.test(normalize(turn)))) return null;
+  const parts = request.split(/(?:[,;]\s*|\s+e\s+)(?=(?:(?:pode|poderia|consegue) )?(?:me |retornar o contato))/);
+  const timing = parts.pop()?.match(callbackPhrase)?.[1];
+  if (!timing || !callbackTimeHint.test(timing) || parts.some(part => !requestsTimeToDecide(part))) return null;
+  return timing;
 }
 
 export function asksForOwnBudgetRecall(value: string) {
@@ -144,10 +163,11 @@ export function repeatsConversationQuestion(current: string, previous: string) {
   }));
 }
 
-export function classifyConversationTurn(value: string, messageType = "text"): ConversationTurnPolicy {
+export function classifyConversationTurn(value: string, messageType = "text", trustedAudioText = false): ConversationTurnPolicy {
   const text = normalize(value).slice(0, 800);
   const normalizedMessageType = normalize(messageType);
   const mediaMessage = /^(image|video|document|audio)$/.test(normalizedMessageType);
+  const canReadCustomerIntent = !mediaMessage || (normalizedMessageType === "audio" && trustedAudioText);
   const correction = /\b(nao pedi|nao falei|nao perguntei|nao foi isso|entendeu errado|voce entendeu errado|nada a ver|eu quis dizer|na verdade)\b/.test(text);
   const asksToTalk = /\b(conversar primeiro|podemos conversar|pode conversar|quero conversar|so conversar|vamos conversar)\b/.test(text);
   const greeting = /^(oi|ola|opa|e ai|eai|bom dia|boa tarde|boa noite|fala)( tudo bem)?[?\s]*$/.test(text);
@@ -162,7 +182,8 @@ export function classifyConversationTurn(value: string, messageType = "text"): C
   let kind: ConversationTurnKind = "continuation";
   if (correction) kind = "correction";
   else if (asksToTalk) kind = "conversation_request";
-  else if (!mediaMessage && requestsTimeToDecide(value)) kind = "decision_pause";
+  else if (canReadCustomerIntent && requestsTimeToDecide(value)) kind = "decision_pause";
+  else if (canReadCustomerIntent && customerCallbackTiming(value)) kind = "customer_callback";
   else if (greeting && !commercialNeed && !productRequest && text.split(" ").length <= 5) kind = "greeting";
   else if (relational && !commercialNeed && !productRequest) kind = "relational";
   else if (productRequest || (mediaMessage && normalizedMessageType !== "audio")) kind = "product_request";
@@ -170,7 +191,8 @@ export function classifyConversationTurn(value: string, messageType = "text"): C
   else if (commercialNeed) kind = "commercial_need";
 
   const rejectsTopic = correction && /\b(nao pedi|nao falei|nao perguntei|nao foi isso|nada a ver)\b/.test(text);
-  const noRetrieval = kind === "greeting" || kind === "relational" || rejectsTopic || kind === "conversation_request" || kind === "decision_pause";
+  const noRetrieval = kind === "greeting" || kind === "relational" || rejectsTopic ||
+    kind === "conversation_request" || kind === "decision_pause" || kind === "customer_callback";
   return {
     kind,
     normalizedText: text,
@@ -178,7 +200,7 @@ export function classifyConversationTurn(value: string, messageType = "text"): C
     allowCatalog: kind === "product_request" || (mediaMessage && normalizedMessageType !== "audio"),
     mustAcknowledgeFirst: kind === "correction" || kind === "conversation_request" || kind === "relational",
     resetCommercialTopic: rejectsTopic || kind === "conversation_request",
-    maxQuestions: kind === "decision_pause" ? 0 : 1,
+    maxQuestions: kind === "decision_pause" || kind === "customer_callback" ? 0 : 1,
   };
 }
 
@@ -196,6 +218,7 @@ export function conversationPolicyInstruction(policy: ConversationTurnPolicy) {
     : "O lead corrigiu um detalhe: use o valor mais recente, preserve o restante da conversa e responda ao pedido atual sem reiniciar o atendimento.";
   if (policy.kind === "conversation_request") return "O lead pediu conversa: converse primeiro, sem diagnostico, oferta ou coleta mecanica de dados.";
   if (policy.kind === "decision_pause") return "A pessoa pediu tempo para decidir. Reconheça a pausa sem pressionar, fazer perguntas ou combinar um retorno que ela não pediu.";
+  if (policy.kind === "customer_callback") return "A pessoa pediu retorno em outro momento. Preserve a preferência e só confirme uma ação que tenha sido registrada.";
   if (policy.kind === "product_request") return "O lead pediu produto, servico ou midia: use somente fatos relevantes da base e responda ao pedido antes de conduzir.";
   if (policy.kind === "direct_question") return "O lead fez uma pergunta ou pediu ajuda: responda diretamente ou acolha o pedido especifico antes de qualquer proximo passo comercial.";
   if (policy.kind === "commercial_need") return "O lead mostrou uma necessidade: entenda o momento com uma pergunta contextual antes de recomendar uma oferta.";

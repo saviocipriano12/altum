@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assistantRoleUsesCommercialFunnel } from "@/lib/ai-assistant-role";
 import type { AltumAiAutonomyMode } from "@/lib/server/ai/operating-layer";
 import type { AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
 import type { AiSpecialistExecutionContract, AiSpecialistToolFamily } from "@/lib/server/ai/specialist-execution";
@@ -44,6 +45,7 @@ export type AiActionPlanStep = {
   idempotencyKey: string;
   preconditions: string[];
   expectedEvidence: string[];
+  dueAt?: string;
   compensation: string;
   toolContract: AiActionToolContract;
 };
@@ -91,6 +93,7 @@ function requiredAuthorization(input: {
   explicitPurchaseIntent: boolean;
   verifiedOffer: boolean;
   sensitiveDataDetected: boolean;
+  verifiedCustomerCallback: boolean;
 }) {
   if (input.shadowMode) return { authorization: "blocked" as const, reason: "shadow_mode_no_side_effects" };
   if (input.kind === "create_handoff_task") {
@@ -112,7 +115,10 @@ function requiredAuthorization(input: {
   if (input.autonomyMode === "copilot") {
     return { authorization: "approval_required" as const, reason: "copilot_never_executes_mutation" };
   }
-  if (!input.specialist.allowedTools.includes(input.tool)) {
+  // A buyer's dated callback can be recorded before the commercial catalog is ready.
+  const canRecordRequestedCallback = input.kind === "create_follow_up" && input.verifiedCustomerCallback &&
+    !!input.specialist.specialist && assistantRoleUsesCommercialFunnel(input.specialist.specialist);
+  if (!input.specialist.allowedTools.includes(input.tool) && !canRecordRequestedCallback) {
     return { authorization: "blocked" as const, reason: `tool_not_allowed:${input.tool}` };
   }
   if (input.kind === "move_pipeline_stage" || input.kind === "create_follow_up") {
@@ -144,8 +150,11 @@ export function compileAiActionPlan(input: {
   verifiedOffer?: boolean;
   explicitPurchaseIntent?: boolean;
   sensitiveDataDetected?: boolean;
+  customerCallbackAt?: string | null;
 }) {
   const leadId = clean(input.leadId, 160) || null;
+  const customerCallback = input.planner.intent === "customer_callback";
+  const customerSetsTiming = customerCallback || input.planner.intent === "decision_pause";
   const candidates: Array<{
     kind: AiActionKind;
     tool: AiSpecialistToolFamily;
@@ -153,6 +162,7 @@ export function compileAiActionPlan(input: {
     preconditions: string[];
     evidence: string[];
     compensation: string;
+    dueAt?: string;
   }> = [];
 
   if (input.planner.decision === "handoff" || input.planner.stateAfter === "handoff") {
@@ -173,7 +183,7 @@ export function compileAiActionPlan(input: {
       evidence: ["campos gravados", "timestamp e fonte registrados"],
       compensation: "restaurar valor anterior preservado na evidencia do campo",
     });
-    if (input.planner.intent !== "decision_pause" && input.planner.stateBefore !== input.planner.stateAfter) {
+    if (!customerSetsTiming && input.planner.stateBefore !== input.planner.stateAfter) {
       candidates.push({
         kind: "move_pipeline_stage",
         tool: "crm_write",
@@ -183,17 +193,19 @@ export function compileAiActionPlan(input: {
         compensation: "reverter para etapa anterior usando evento de compensacao",
       });
     }
-    if (contains(input.planner.nextAction, /(follow|retorno|acompanhar|lembrar|agendar|reuniao|diagnostico|objecao|proximo_passo)/)) {
+    const callbackAt = customerCallback && input.customerCallbackAt ? input.customerCallbackAt : undefined;
+    if (callbackAt || (!customerSetsTiming && contains(input.planner.nextAction, /(follow|retorno|acompanhar|lembrar|agendar|reuniao|diagnostico|objecao|proximo_passo)/))) {
       candidates.push({
         kind: "create_follow_up",
         tool: "crm_write",
         risk: "medium",
-        preconditions: ["prazo calculado", "nenhum follow-up equivalente pendente"],
+        preconditions: [callbackAt ? "horário explícito informado pelo cliente" : "prazo calculado", "nenhum follow-up equivalente pendente"],
         evidence: ["taskId", "dueAt", "dedupeKey"],
         compensation: "cancelar tarefa pendente criada por esta chave idempotente",
+        dueAt: callbackAt,
       });
     }
-    if (contains(input.planner.nextAction, /(proposta|orcamento)/)) {
+    if (!customerSetsTiming && contains(input.planner.nextAction, /(proposta|orcamento)/)) {
       candidates.push({
         kind: "prepare_proposal_draft",
         tool: "proposal_prepare",
@@ -203,7 +215,7 @@ export function compileAiActionPlan(input: {
         compensation: "arquivar rascunho nao enviado",
       });
     }
-    if (contains(input.planner.nextAction, /(checkout|pagamento|concluir_compra)/)) {
+    if (!customerSetsTiming && contains(input.planner.nextAction, /(checkout|pagamento|concluir_compra)/)) {
       candidates.push({
         kind: "prepare_checkout",
         tool: "checkout_prepare",
@@ -227,6 +239,7 @@ export function compileAiActionPlan(input: {
       explicitPurchaseIntent: input.explicitPurchaseIntent === true,
       verifiedOffer: input.verifiedOffer === true,
       sensitiveDataDetected: input.sensitiveDataDetected === true,
+      verifiedCustomerCallback: customerCallback && Boolean(candidate.dueAt),
     });
     return {
       id: `${candidate.kind}_${index + 1}`,
@@ -244,6 +257,7 @@ export function compileAiActionPlan(input: {
       }),
       preconditions: candidate.preconditions,
       expectedEvidence: candidate.evidence,
+      ...(candidate.dueAt ? { dueAt: candidate.dueAt } : {}),
       compensation: candidate.compensation,
       toolContract: AI_ACTION_TOOL_CONTRACTS[candidate.kind],
     };

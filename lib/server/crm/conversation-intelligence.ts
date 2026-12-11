@@ -7,6 +7,7 @@ import { commercialObservationReceiptIdentity, observationSnapshotVersion } from
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { readContractContactFollowUp } from "@/lib/server/ai/published-offer";
+import { classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
 import { conversationDeliveryStatus, isConversationReplyTurn, isUnconfirmedConversationTurn,
   isUndeliveredConversationTurn } from "@/lib/server/ai/conversation-context";
 import { syncLeadCommercialState } from "@/lib/server/crm/operations";
@@ -281,6 +282,15 @@ export async function observeConversationCommercialState(input: {
     timeline.filter(message => timestamp(message.createdAt) < sourceTime);
   const sourceContent = observedMessageContent(sourceMessage, sourceMessageSnap.createTime);
   const sourceText = clean(sourceContent.text, 4000);
+  const latestBuyer = conversation.findLast(message => message.sender === "client");
+  const timingMessage = source === "client" ? sourceMessageSnap : sourceMessage.aiGenerated === true && latestBuyer?.id === sourceMessage.aiSourceMessageId
+    ? eligibleSources.find(doc => doc.id === latestBuyer?.id)
+    : undefined;
+  const timingRow = timingMessage?.data();
+  const timingContent = timingRow && observedMessageContent(timingRow, timingMessage?.createTime);
+  const timingKind = timingContent && classifyConversationTurn(timingContent.text, String(timingRow?.type || "text"),
+    timingContent.kind === "audio_transcription").kind;
+  const customerControlsTiming = timingKind === "decision_pause" || timingKind === "customer_callback";
   const extracted: Record<string, string> = {};
   const evidence: Record<string, { messageId: string; excerpt: string; occurredAtMs: number; kind: string; enrichmentToken: string; sourceOrder?: string; sourceRevision?: string }> = {};
   let contractContextMessageIds: string[] = [];
@@ -396,6 +406,7 @@ export async function observeConversationCommercialState(input: {
       }
     }
     const evidenceIds = new Set([...Object.values(evidence).map(item => item.messageId), ...contractContextMessageIds]);
+    if (customerControlsTiming && timingMessage) evidenceIds.add(timingMessage.id);
     if (budgetPromptId) evidenceIds.add(budgetPromptId);
     const evidenceSources = eligibleSources.filter(doc => evidenceIds.has(doc.id));
     if (evidenceSources.length) {
@@ -408,7 +419,7 @@ export async function observeConversationCommercialState(input: {
       if (original?.createTime) item.sourceOrder = `${String(original.createTime.seconds).padStart(12, "0")}:${String(original.createTime.nanoseconds).padStart(9, "0")}`;
       if (original?.updateTime) item.sourceRevision = `${original.updateTime.seconds}:${original.updateTime.nanoseconds}`;
     }
-    canAdvanceStage = observation.canAdvanceStage && sourceMessage.aiGenerated !== true && sourceMessage.automationGenerated !== true &&
+    canAdvanceStage = !customerControlsTiming && observation.canAdvanceStage && sourceMessage.aiGenerated !== true && sourceMessage.automationGenerated !== true &&
       sourceTime >= timestamp(freshLead.data()?.aiLastConversationObservedMessageAt);
     const fieldPatch = buildFieldPatch({
       fields: extracted,
@@ -513,6 +524,7 @@ export async function observeConversationCommercialState(input: {
     actorId: input.actorId || "crm_conversation_observer",
     actorName: input.actorName || "Inteligencia Comercial Altum",
     allowStageAdvance: canAdvanceStage,
+    customerControlsTiming,
     preserveManualScore: true,
     conversationFence,
   });
