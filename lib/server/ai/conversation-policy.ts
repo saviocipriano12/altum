@@ -57,19 +57,32 @@ export function detectVerifiedCommercialFactRequest(value: string): VerifiedComm
   return null;
 }
 
-export function keepConversationQuestionLimit(value: string, maxQuestions = 1) {
-  const clean = String(value || "").replace(/\s+/g, " ").trim();
-  if (!clean || maxQuestions < 1) return clean.replace(/\?/g, ".");
-  if ((clean.match(/\?/g) || []).length <= maxQuestions) return clean;
+const URL_IN_CONVERSATION = /https?:\/\/[^\s<>]+/gi;
 
-  const segments = (clean.match(/[^.!?]+[.!?]?/g) || [])
-    .map((item) => item.trim())
-    .filter(Boolean);
+export function countConversationQuestions(text: string) {
+  return (text.replace(URL_IN_CONVERSATION, "").match(/\?/g) || []).length;
+}
+
+export function splitConversationSentences(text: string) {
+  // Keep original offsets so dots and query strings inside a URL are never
+  // treated as sentence boundaries or altered in the returned text.
+  const masked = text.replace(URL_IN_CONVERSATION, (url) => url.replace(/[.!?]/g, "_"));
+  return Array.from(masked.matchAll(/[^.!?\r\n]+[.!?]?/g), (segment) =>
+    text.slice(segment.index, segment.index + segment[0].length).trim()).filter(Boolean);
+}
+
+export function keepConversationQuestionLimit(value: string, maxQuestions = 1) {
+  const raw = String(value || "").trim();
+  const clean = raw.replace(/\s+/g, " ");
+  if (!clean || maxQuestions < 1) return clean.replace(/https?:\/\/[^\s<>]+|\?/gi, (part) => part === "?" ? "." : part);
+  if (countConversationQuestions(clean) <= maxQuestions) return clean;
+
+  const segments = splitConversationSentences(raw);
   const kept: string[] = [];
   let questionCount = 0;
 
   for (const segment of segments) {
-    if (!segment.includes("?")) {
+    if (!countConversationQuestions(segment)) {
       kept.push(segment);
       continue;
     }
@@ -162,5 +175,5 @@ export function enforceConversationTurnPolicy(input: {
     }
     return "Tudo certo por aqui 😊 E com você?";
   }
-  return keepConversationQuestionLimit(outbound, policy.maxQuestions);
+  return keepConversationQuestionLimit(input.outboundText, policy.maxQuestions);
 }

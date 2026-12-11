@@ -55,6 +55,18 @@ function https(value: unknown) {
   } catch { return null; }
 }
 
+export function shopifyVariantProductUrl(productUrl: string | null, variantId: string): string | null {
+  const match = /^gid:\/\/shopify\/ProductVariant\/(\d+)$/.exec(variantId);
+  if (!match || !productUrl) return null;
+  try {
+    const url = new URL(productUrl);
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    url.searchParams.set("variant", match[1]);
+    url.hash = "";
+    return url.href;
+  } catch { return null; }
+}
+
 function nodes(value: unknown) {
   const data = record(value);
   return Array.isArray(data.nodes) ? data.nodes.map(record) : [];

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
-import { detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy } from "@/lib/server/ai/conversation-policy";
+import { countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
+  keepConversationQuestionLimit } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
   removeAnsweredRelationshipQuestions,
@@ -38,21 +39,6 @@ function channelLimit(channel: AiResponseChannel) {
   if (channel === "facebook") return 900;
   if (channel === "whatsapp") return 1100;
   return 1600;
-}
-
-function removeExtraQuestions(text: string) {
-  if ((text.match(/\?/g) || []).length <= 1) return text;
-  let seen = false;
-  return text
-    .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => {
-      if (!sentence.includes("?")) return true;
-      if (seen) return false;
-      seen = true;
-      return true;
-    })
-    .join(" ")
-    .trim();
 }
 
 function splitForChannel(text: string, limit: number) {
@@ -144,6 +130,7 @@ export function composeAiResponse(input: {
   previousOutboundText?: string | null;
   allowUrls?: boolean;
   verifiedUrls?: readonly string[];
+  repeatVerifiedProductLink?: boolean;
   preserveLineBreaks?: boolean;
   verifiedExecution?: boolean;
   verifiedPrice?: boolean;
@@ -281,7 +268,8 @@ export function composeAiResponse(input: {
 
   const confirmsLivePrice = input.liveCatalogPrice && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && detectVerifiedCommercialFactRequest(inboundText) === "price";
-  if (!confirmsLivePrice && !closingProcessMissing && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
+  const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
+  if (!confirmsLivePrice && !repeatsProductLink && !closingProcessMissing && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
     text = input.decision === "handoff"
       ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
       : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";
@@ -302,7 +290,7 @@ export function composeAiResponse(input: {
     }
   }
 
-  const oneQuestion = removeExtraQuestions(text);
+  const oneQuestion = countConversationQuestions(text) > 1 ? keepConversationQuestionLimit(text) : text;
   if (oneQuestion !== text) transformations.push("extra_questions_removed");
   text = clean(oneQuestion, 4000);
   if (!text) {
@@ -326,7 +314,7 @@ export function composeAiResponse(input: {
       transformations,
       blockedReasons,
       removedRelationshipQuestionKeys: relationship.removedFactKeys,
-      questionCount: (finalText.match(/\?/g) || []).length,
+      questionCount: countConversationQuestions(finalText),
       messageCount: messages.length,
       inputFingerprint: fingerprint(original),
       outputFingerprint: fingerprint(finalText),

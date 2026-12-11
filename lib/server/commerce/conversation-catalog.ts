@@ -26,10 +26,11 @@ export async function lookupConversationCatalog(input: {
   if (!input.preview && process.env.SHOPIFY_LIVE_CATALOG_MODE !== "live" && !input.chatId) return null;
   const recent = input.resetTopic ? null : usableCommerceContext(input.context);
   const referentialIntent = selectedCatalogIntent(input.inboundText);
+  const purchaseLinkRequested = referentialIntent?.kind === "purchase_link";
   // Recover a selected item after days only when the customer explicitly
   // refers to it and the stored choice belongs to this lead. Volatile stock,
   // price and publication must still come from a fresh provider lookup.
-  const durable = !recent && !input.resetTopic && referentialIntent && referentialIntent.kind !== "recheck" && input.leadId
+  const durable = !recent && !input.resetTopic && referentialIntent && referentialIntent.kind !== "recheck" && !purchaseLinkRequested && input.leadId
     ? usableCommerceContext(input.context, Date.now(), 90 * 86_400_000) : null;
   const candidate = recent || (durable?.productId && durable.leadId === input.leadId ? durable : null);
   const previous = candidate && (
@@ -115,7 +116,17 @@ export async function lookupConversationCatalog(input: {
     const oldRequest = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(input.inboundText)
       ? (compatiblePrevious?.requestedText || "").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : compatiblePrevious?.requestedText || "";
     const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : input.inboundText;
-    const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection });
+    const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection, purchaseLinkRequested });
+    if (turn.reason === "shopify_live_purchase_link") {
+      const lease = shopifyConnectionLease(connection.id, data);
+      await adminDb.runTransaction(async (tx) => {
+        await assertShopifyConnectionLease(tx, connection.id, input.tenantId, lease);
+        const current = await tx.get(connection.ref);
+        if (!current.createTime || !connection.createTime || !current.createTime.isEqual(connection.createTime)) {
+          throw new Error("COMMERCE_PURCHASE_CONNECTION_RECREATED");
+        }
+      });
+    }
     if (turn.context && aliasResolution) turn.context.aliasResolution = aliasResolution;
     if (turn.context && query) turn.context.searchQuery = query;
     if (aliasResolution && !catalog.products.length) return present({ ...turn, decision: "ask_more",
@@ -195,8 +206,8 @@ export async function saveConversationCatalogInterest(input: {
     transaction.set(leadRef, { commerceInterest: interest }, { merge: true });
     transaction.set(leadRef.collection("events").doc(eventId), {
       type: "commerce_product_interest", title: "Interesse em produto da loja",
-      detail: `${input.turn.context!.productName}. Opções: ${Object.entries(input.turn.context!.selection).map(([key, value]) => `${key}: ${value}`).join(", ") || "a confirmar"}. Consulta, não compra.`,
-      metadata: interest, actorId: "ai_sales_agent", actorName: "Assistente Altum", createdAt: FieldValue.serverTimestamp(),
+      detail: [input.turn.context!.productName, ...Object.entries(input.turn.context!.selection).map(([key, value]) => `${key} ${value}`)].join(" · "),
+      metadata: interest, actorId: "ai_sales_agent", actorName: "Assistente Cyprian", createdAt: FieldValue.serverTimestamp(),
     });
   });
 }

@@ -1,4 +1,4 @@
-import { selectLiveCatalogVariant, type LiveCatalogProduct, type LiveCatalogResult } from "./shopify-live-catalog";
+import { selectLiveCatalogVariant, shopifyVariantProductUrl, type LiveCatalogProduct, type LiveCatalogResult } from "./shopify-live-catalog";
 
 export type CommerceConversationContext = {
   connectionId: string; productId: string; productName: string;
@@ -153,10 +153,16 @@ export function handoffAcknowledgement(input: { recovery?: boolean; notified: bo
       : `${purpose} Não consegui confirmar o encaminhamento para um vendedor agora. Se quiser, continuamos por aqui procurando outra opção, sem prometer disponibilidade.`;
 }
 
-type SelectedCatalogIntent = { kind: "size"; value: string } | { kind: "resume" } | { kind: "defer" } | { kind: "recheck"; priceQuestion: boolean };
+type SelectedCatalogIntent = { kind: "size"; value: string } | { kind: "resume" } | { kind: "defer" } | { kind: "recheck"; priceQuestion: boolean } | { kind: "purchase_link" };
 
 export function selectedCatalogIntent(text: string): SelectedCatalogIntent | null {
   const value = normalize(text).replace(/[,.!?;:]+/g, " ").replace(/\s+/g, " ").trim();
+  // A generic "manda o link" can refer to the store or another item. Keep
+  // product links tied to a request to buy or to the selected product.
+  if (/^(?:sim )?(?:(?:pode|poderia) )?(?:me )?(?:(?:manda[r]?|envia[r]?|passa[r]?) )?(?:me )?(?:o )?link(?: direto)? (?:do produto|do modelo|desse produto|desse modelo|dessa camisa|dessa opcao|de compra|para comprar)(?: para comprar)?(?: por favor)?$/.test(value)
+    || /^(?:eu )?(?:quero|vou) (?:comprar|fechar)(?: agora)? (?:pode )?(?:me )?(?:manda[r]?|envia[r]?|passa[r]?) (?:me )?(?:o )?link(?: por favor)?$/.test(value)) {
+    return { kind: "purchase_link" };
+  }
   const size = value.match(/^(?:(?:na verdade|corrigindo|mudei de ideia) )?(?:(?:eu )?(?:quero|prefiro|vou querer|pode ser|fica|e|seria) )?(?:o )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: por favor)?$/);
   if (size) return { kind: "size", value: size[1].toUpperCase() };
   if (/^(?:voltei|(?:(?:quero|podemos|vamos) )?(?:continuar|retomar) (?:com )?(?:aquela|essa|esta|a mesma) (?:opcao|camisa|escolha|peca|compra|conversa|negociacao))$/.test(value)) {
@@ -230,6 +236,11 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
   if (context.awaitingWebsite && /^(nao|nao obrigado|nao obrigada)[!.\s]*$/.test(value)) return {
     turn: { ...catalogTurnFallback("website_declined", "Sem problema! Continuamos por aqui. 😊\n\nO que você gostaria de conferir?"), context: { ...context, awaitingWebsite: false } },
   };
+  if (selectedCatalogIntent(text)?.kind === "purchase_link") {
+    if (context.productId && !pending) return { productId: context.productId };
+    const choices = pending ? `\n\n${productMenu(pending)}` : "";
+    return { turn: { ...catalogTurnFallback("purchase_selection", `Qual modelo e tamanho você quer comprar?${choices}`), context } };
+  }
   if (/\b(foto|fotos|imagem|imagens|carrinho|link)\b/.test(value)) {
     const limitation = /\b(carrinho)\b/.test(value) ? "Ainda não consigo montar o carrinho por aqui." : /\b(link)\b/.test(value) ? "Posso te passar o site da loja para você conferir os modelos." : "Ainda não consigo enviar as fotos dos produtos nesta conversa.";
     return { turn: { ...catalogTurnFallback("unsupported_media", `${limitation} Mas posso continuar te ajudando a escolher. 😊${pending ? `\n\n${productMenu(pending)}` : ""}\n\nQuer que eu te passe o site da loja para ver as fotos e os modelos?`), context: { ...context, awaitingWebsite: true } } };
@@ -303,6 +314,7 @@ export function resolveStoreWebsite(catalog: LiveCatalogResult, previous: Commer
 
 export function resolveCatalogConversation(input: {
   catalog: LiveCatalogResult; inboundText: string; previous?: CommerceConversationContext | null; now?: number;
+  purchaseLinkRequested?: boolean;
 }): CommerceConversationTurn {
   const { catalog, inboundText } = input;
   const age = (input.now ?? Date.now()) - Date.parse(catalog.checkedAt);
@@ -320,7 +332,11 @@ export function resolveCatalogConversation(input: {
   }
   const product = catalog.products[0];
   const sameProduct = input.previous?.productId === product.id && input.previous.connectionId === catalog.connectionId;
-  const selection = optionsFromText(product, inboundText, sameProduct ? input.previous!.selection : {});
+  if (input.purchaseLinkRequested && !sameProduct) {
+    return catalogTurnFallback("purchase_selection", "Preciso confirmar o modelo e o tamanho antes de indicar o link. Qual opção você quer comprar?");
+  }
+  const previousSelection = sameProduct ? input.previous!.selection : {};
+  const selection = input.purchaseLinkRequested ? previousSelection : optionsFromText(product, inboundText, previousSelection);
   const sameSelection = sameProduct && Object.entries(selection).every(([name, value]) => input.previous?.selection[name] === value)
     && Object.keys(selection).length === Object.keys(input.previous?.selection || {}).length;
   const context: CommerceConversationContext = { connectionId: catalog.connectionId, productId: product.id, productName: product.name, selection, updatedAt: catalog.checkedAt,
@@ -366,6 +382,16 @@ export function resolveCatalogConversation(input: {
     : [];
   const intent = selectedCatalogIntent(inboundText);
   const confirmsPrice = price && intent?.kind === "recheck" && intent.priceQuestion;
+  if (input.purchaseLinkRequested && variant.availability === "in_stock") {
+    const url = price && shopifyVariantProductUrl(product.onlineStoreUrl, variant.id);
+    return { ...base, status: "in_stock", decision: "respond", reason: url ? "shopify_live_purchase_link" : "shopify_live_purchase_link_unavailable",
+      nextAction: url ? "aguardar_cliente" : base.nextAction,
+      variantId: variant.id, verifiedInventory: true, verifiedPrice: Boolean(price),
+      ...(url ? { verifiedUrls: [url] } : {}),
+      responseText: url
+        ? `Conferi agora na loja. ${label} está por ${price}.\n\nVocê pode abrir a opção selecionada por aqui.\n${url}\n\nConfira o total e a disponibilidade na loja antes de concluir.`
+        : "Encontrei a opção escolhida. Ainda preciso confirmar o preço ou o endereço da página. Posso pedir à equipe para conferir?" };
+  }
   const availableResponse = confirmsPrice
     ? `Conferi agora na loja. O preço atual de ${label} é ${price}.`
     : `Boa notícia! Consultei a loja agora e ${label} está disponível${price ? ` por ${price}` : ""}. 😊 O estoque pode mudar até a finalização.\n\nQuer que eu te passe o site da loja para conferir os detalhes?`;

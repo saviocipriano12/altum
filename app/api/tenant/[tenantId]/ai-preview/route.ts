@@ -818,6 +818,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       relationshipState: previewLeadMemory?.relationshipState || null,
       allowUrls: false,
       verifiedUrls: liveCatalogTurn?.verifiedUrls,
+      repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
       preserveLineBreaks: Boolean(liveCatalogTurn),
       verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
       pricePolicySources: kbDocs,

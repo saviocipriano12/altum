@@ -91,6 +91,16 @@ test("verified browsing URL does not authorize other URLs or commerce facts", ()
   assert.ok(price.receipt.blockedReasons.includes("unverified_price"));
 });
 
+test("question limits preserve a URL with query parameters alongside a real question", () => {
+  const url = "https://example.com/products/shirt?variant=11&view=regular";
+  const response = composeAiResponse({ inboundText: "Pode compartilhar a página?",
+    draftText: `Veja a página.\n${url}\nQual cor você prefere? Precisa de mais alguma coisa?`, verifiedUrls: [url] });
+  assert.ok(response.text.includes(url));
+  assert.match(response.text, /Qual cor você prefere\?/);
+  assert.doesNotMatch(response.text, /Precisa de mais alguma coisa/);
+  assert.equal(response.receipt.questionCount, 1);
+});
+
 test("no unexecuted search, media or notification claims reach a client", () => {
   for (const draftText of ["Já estou consultando o estoque e volto em instantes.", "Aqui estão as fotos dos modelos.", "Já notifiquei o vendedor."]) {
     const response = composeAiResponse({ inboundText: "Tem camisa?", draftText });

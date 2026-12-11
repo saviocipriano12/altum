@@ -1,6 +1,6 @@
 import type { AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
 import type { AltumConversationRuntimeState } from "@/lib/server/ai/runtime-state";
-import { classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
+import { classifyConversationTurn, countConversationQuestions } from "@/lib/server/ai/conversation-policy";
 
 function cleanText(value: unknown, max = 1200) {
   if (typeof value !== "string") return "";
@@ -88,7 +88,7 @@ export function scoreAltumConversationQuality(input: QualityInput): AltumQuality
     notes.push("resposta_curta_demais");
   }
 
-  const questionMarks = (outbound.match(/\?/g) || []).length;
+  const questionMarks = countConversationQuestions(outbound);
   if (questionMarks <= 1) {
     score += 0.06;
     notes.push("uma_pergunta_por_vez");

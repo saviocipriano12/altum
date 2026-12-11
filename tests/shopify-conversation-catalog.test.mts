@@ -6,6 +6,7 @@ import { catalogSearchPhrase, isCatalogTurn, resolveCatalogConversation, usableC
   catalogSocialReply, welcomeCatalogTurn, resolveStoreWebsite, productDisplayName } from "../lib/shopify-conversation-catalog.ts";
 import { acceptedCatalogInterpretation, catalogAlternativePhrase, catalogRecoveryTurn, handoffAcknowledgement, catalogSearchProposal } from "../lib/shopify-conversation-catalog.ts";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
+import { mergeRelationshipState } from "../lib/server/ai/relationship-state.ts";
 const now = Date.parse("2026-10-13T18:00:00Z");
 test("live pilot is limited to exact tenant/chat and a temporary window", () => {
   const pilot = { enabled: true, tenantId: "tenant-1", chatIds: ["chat-7782"], expiresAt: new Date(now + 3_600_000).toISOString() };
@@ -251,6 +252,44 @@ test("only fresh Shopify primary domain becomes a browsing link, never a checkou
     assert.equal(resolveStoreWebsite({ ...data, storeUrl }, null, now).status, "website_unavailable");
   }
   assert.equal(resolveStoreWebsite(data, null, now + 30_001).status, "website_unavailable");
+});
+
+test("a direct product link uses the freshly priced exact variant of the known product", () => {
+  const previous = resolveCatalogConversation({ catalog: catalog(), inboundText: "G", now }).context!;
+  const rechecked = catalog();
+  rechecked.products[0].variants[1].price = "169.90";
+  rechecked.products[0].onlineStoreUrl = "https://example.com/products/real?variant=10#reviews";
+  const input = { catalog: rechecked, inboundText: "Pode mandar o link direto do produto para comprar?", previous, now, purchaseLinkRequested: true };
+  const turn = resolveCatalogConversation(input);
+  const url = "https://example.com/products/real?variant=11";
+  assert.deepEqual(turn.verifiedUrls, [url]);
+  assert.equal(turn.variantId, "gid://shopify/ProductVariant/11");
+  assert.match(turn.responseText, /R\$\s*169,90/);
+  assert.doesNotMatch(turn.responseText, /149,90|compr[ao] (?:fechada|confirmada)|pagamento confirmado/i);
+  const relationshipState = mergeRelationshipState({ tenantId: "tenant1", leadId: "lead1", occurredAtMs: Date.now(),
+    sourceMessageId: "known", inboundText: "Meu objetivo é melhorar atendimento", derivedFacts: { primaryGoal: "melhorar atendimento" } }).state;
+  const composed = composeAiResponse({ ...input, draftText: turn.responseText, verifiedPrice: turn.verifiedPrice,
+    verifiedInventory: turn.verifiedInventory, verifiedUrls: turn.verifiedUrls, preserveLineBreaks: true, relationshipState });
+  assert.equal(composed.text, turn.responseText);
+  assert.equal(composed.receipt.questionCount, 0);
+  assert.match(composeAiResponse({ ...input, draftText: turn.responseText, previousOutboundText: turn.responseText,
+    verifiedPrice: turn.verifiedPrice, verifiedInventory: turn.verifiedInventory, verifiedUrls: turn.verifiedUrls,
+    repeatVerifiedProductLink: true, preserveLineBreaks: true }).text, /variant=11/);
+
+  for (const denied of [
+    resolveCatalogConversation({ ...input, previous: null }),
+    resolveCatalogConversation({ ...input, previous: { ...previous, connectionId: "another-store" } }),
+    resolveCatalogConversation({ ...input, previous: { ...previous, selection: {} } }),
+    resolveCatalogConversation({ ...input, catalog: catalog(0) }),
+    resolveCatalogConversation({ ...input, now: now + 30_001 }),
+  ]) {
+    assert.equal(denied.verifiedUrls, undefined);
+  }
+  rechecked.products[0].variants[1].price = null;
+  assert.equal(resolveCatalogConversation(input).verifiedUrls, undefined);
+  rechecked.products[0].variants[1].price = "169.90";
+  rechecked.products[0].onlineStoreUrl = "http://example.com/products/real";
+  assert.equal(resolveCatalogConversation(input).verifiedUrls, undefined);
 });
 
 test("single model media/cart requests cannot trigger legacy offers either", () => {

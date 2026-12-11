@@ -56,3 +56,17 @@ test("price inquiry searches for the product and price or purchase follow-ups ke
   assert.equal(catalogFollowup("Vou pensar", original).turn?.status, "selection_deferred");
   assert.equal(catalogFollowup("Quero comprar a camisa do Flamengo", original).productId, undefined);
 });
+
+test("explicit requests for a purchase link follow only a selected product", () => {
+  for (const text of ["Pode mandar o link direto do produto para comprar?", "Quero comprar, pode mandar o link?", "Manda o link dessa camisa."]) {
+    assert.equal(isCatalogTurn(text, original), true);
+    assert.equal(selectedCatalogIntent(text)?.kind, "purchase_link");
+    assert.equal(catalogFollowup(text, original).productId, original.productId);
+    const pending = { ...original, productId: "", pendingProducts: [{ id: original.productId, name: original.productName }] };
+    assert.equal(catalogFollowup(text, pending).turn?.status, "purchase_selection");
+  }
+  for (const text of ["Manda o link", "Manda o link do site", "Manda o link da camisa do Flamengo", "Manda o link do comprovante"]) {
+    assert.notEqual(selectedCatalogIntent(text)?.kind, "purchase_link");
+    assert.equal(catalogFollowup(text, original).productId, undefined);
+  }
+});

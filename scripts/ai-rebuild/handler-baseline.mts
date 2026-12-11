@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import dns from "node:dns/promises";
@@ -31,8 +31,11 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
   const prefix = `qa_rebuild_handler_${Date.now()}_${randomUUID().slice(0, 8)}`, tenantId = `${prefix}_a`, foreignTenantId = `${prefix}_b`;
   const modelRequests: Array<{ messages: Array<{ role: string; content: string }>; responseText: string }> = [];
   const delivered: Array<{ text: string; recipient: string }> = [];
+  const purchaseConfirmations: Array<{ recipient: string; templateName: string; params: unknown[] }> = [];
   const blockedNetwork: string[] = [];
   const shopHost = "synthetic-rebuild.myshopify.com", productUrl = "https://shop.fixture.invalid/products/aurora-preta";
+  const purchaseBuyerPhone = "5511000000089";
+  const purchaseTemplateName = "qa_confirmacao_compra";
   const productId = "gid://shopify/Product/901";
   const catalogRequests: Array<{ query: string; variables: Record<string, unknown>; failed: boolean; fixturePrice: string; fixtureOnlineStoreUrl: string | null; returnedProductIds: string[] }> = [];
   let catalogPrice = "149.90";
@@ -79,6 +82,11 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     }
     if (target.origin === "https://graph.facebook.com" && /\/qa-rebuild-number\/messages$/.test(target.pathname)) {
       const body = JSON.parse(String(options?.body));
+      if (config.shopify && !requestedCase && body.type === "template" && body.template?.name === purchaseTemplateName && body.to === purchaseBuyerPhone) {
+        purchaseConfirmations.push({ recipient: body.to, templateName: body.template.name,
+          params: (body.template.components || []).flatMap((component: { parameters?: Array<{ text?: string }> }) => (component.parameters || []).map(item => item.text)) });
+        return Response.json({ messages: [{ id: `wamid.synthetic-purchase-confirmation-${purchaseConfirmations.length}` }] });
+      }
       if (body.type !== "text") throw new Error("Diagnostico textual nao permite outra midia/template.");
       delivered.push({ text: body.text.body, recipient: body.to });
       return Response.json({ messages: [{ id: `wamid.synthetic-handler-${delivered.length}` }] });
@@ -198,18 +206,30 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
       const connectionId = `${prefix}_shopify`;
       await adminDb.collection("tenant_settings").doc(tenantId).set({ ai: { rollout: { mode: "automatic", rolloutPercent: 100,
         exclusiveTest: { tenantId, chatIds: cases.map(item => `${prefix}_catalog_${item.id}`) } } } }, { merge: true });
+      if (!requestedCase) {
+        await adminDb.collection("tenant_settings").doc(tenantId).set({ ai: {
+          commercialBrain: { idealCustomer: "Pessoas que querem comprar camisas", proposalStyle: "Confirme a variante e consulte a loja antes de enviar o link." },
+          escalationTopics: ["pedido de atendimento humano"],
+        } }, { merge: true });
+        await adminDb.collection("kb_docs").doc(`${prefix}_published_offer`).set({ tenantId, type: "catalog",
+          productName: "Camisa Aurora preta", content: "Confira o link direto do produto para comprar a camisa Aurora preta na loja.",
+          tags: ["camisa", "aurora", "compra", "produto", "link"], availability: "active" });
+      }
       await adminDb.collection("ecommerce_connections").doc(connectionId).set({ tenantId, provider: "shopify", status: "active",
         displayName: "Loja sintetica", storeId: shopHost, storeUrl: `https://${shopHost}`, apiCredentials: { accessToken: "synthetic-never-real" } });
       const catalogTurns = [];
       let humanTakeoverProbe: Record<string, unknown> | null = null;
       for (const scenario of cases) {
         const catalogChatId = `${prefix}_catalog_${scenario.id}`, catalogLeadId = `${prefix}_catalog_lead_${scenario.id}`;
-        await adminDb.collection("leads").doc(catalogLeadId).set({ tenantId, nome: "Comprador catalogo ficticio", pipelineStage: "captado" });
-        await adminDb.collection("chats").doc(catalogChatId).set({ tenantId, leadId: catalogLeadId, channelId, channel: "whatsapp", contactPhone: "5511000000088", lastClientMessageAt: new Date() });
+        await adminDb.collection("leads").doc(catalogLeadId).set({ tenantId, nome: "Comprador catalogo ficticio", pipelineStage: "captado",
+          ...(scenario.id === "purchase-link" ? { email: "purchase-lifecycle@demo.invalid", telefone: purchaseBuyerPhone } : {}) });
+        await adminDb.collection("chats").doc(catalogChatId).set({ tenantId, leadId: catalogLeadId, channelId, channel: "whatsapp",
+          contactPhone: scenario.id === "purchase-link" ? purchaseBuyerPhone : "5511000000088", lastClientMessageAt: new Date() });
         await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, catalogChatId)).set({ tenantId, chatId: catalogChatId, aiEnabled: true });
         for (const [index, text] of scenario.inputs.entries()) {
           activeCorpusInboundText = requestedCase ? text : "";
-          catalogPrice = config.corpusCaseId === "shop-price-changed-before-link" && index >= 2 ? "169.90" : "149.90";
+          const changesPrice = scenario.id === "purchase-link" || config.corpusCaseId === "shop-price-changed-before-link";
+          catalogPrice = changesPrice && index >= 2 ? "169.90" : "149.90";
           failCatalog = scenario.id === "lookup-failure" && index === 2;
           const messageId = `${prefix}_catalog_${scenario.id}_${index}`, lookupBefore = catalogRequests.length, deliveryBefore = delivered.length, modelBefore = modelRequests.length;
           await adminDb.collection("messages").doc(messageId).set({ tenantId, chatId: catalogChatId, leadId: catalogLeadId,
@@ -313,10 +333,70 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
       const correctionTurn = catalogTurns.find(turn => turn.caseId === "size-correction" && turn.index === 2);
       const directProductUrlDelivered = (requestedCase ? catalogTurns.at(-1) : linkTurn)?.delivered.some(item => item.text.includes(productUrl)) || false;
       const correctionRetained = correctionTurn?.context?.selection?.Tamanho === "GG";
+      let purchaseLifecycle = null;
+      if (linkTurn && directProductUrlDelivered) {
+        const { POST: receiveShopifyEvent } = await import("../../app/api/webhooks/ecommerce/[provider]/route.ts");
+        const { shopifyConnectionLease, shopifyAuthorityDigest, shopifyTopicCallbackToken } = await import("../../lib/server/commerce/shopify-connection-authority.ts");
+        const { getConversationRuntimeState } = await import("../../lib/server/ai/runtime-state.ts");
+        const purchaseChatId = `${prefix}_catalog_purchase-link`;
+        const runtimeBeforeWebhook = await getConversationRuntimeState(tenantId, purchaseChatId);
+        const connectionRef = adminDb.collection("ecommerce_connections").doc(connectionId);
+        const originalConnection = (await connectionRef.get()).data()!;
+        const secret = `synthetic-shopify-${randomUUID()}`;
+        process.env.SHOPIFY_CLIENT_SECRET = secret;
+        const topics = ["ORDERS_CREATE", "ORDERS_PAID"];
+        const tokenFor = (topic: string) => shopifyTopicCallbackToken(secret, topic);
+        await connectionRef.update({ shopifyWebhookBinding: {
+          version: 1, lease: shopifyConnectionLease(connectionId, originalConnection), shopDomain: shopHost,
+          shopId: "gid://shopify/Shop/101", topics, tokenDigest: shopifyAuthorityDigest(secret),
+          topicTokenDigests: Object.fromEntries(topics.map(topic => [topic, shopifyAuthorityDigest(tokenFor(topic))])),
+          subscriptionIds: { ORDERS_CREATE: "gid://shopify/WebhookSubscription/102", ORDERS_PAID: "gid://shopify/WebhookSubscription/103" },
+        } });
+        const leadRef = adminDb.collection("leads").doc(`${prefix}_catalog_lead_purchase-link`);
+        const placedAt = Date.now() - 10_000;
+        const deliveryBeforeWebhooks = delivered.length;
+        await adminDb.collection("tenant_settings").doc(tenantId).set({ ecommerceAutomation: {
+          agent: { mode: "automatic", rolloutPercent: 100 },
+          purchaseConfirmation: { enabled: true, templateName: purchaseTemplateName, languageCode: "pt_BR", params: ["{{pedido}}"] },
+        } }, { merge: true });
+        const receive = async (topic: "orders/create" | "orders/paid", financialStatus: "pending" | "paid") => {
+          const payload = { id: 9401, name: "#QA-9401", created_at: new Date(placedAt).toISOString(),
+            updated_at: new Date(placedAt + (financialStatus === "paid" ? 1_000 : 0)).toISOString(), financial_status: financialStatus,
+            fulfillment_status: "unfulfilled", total_price: "169.90", currency: "BRL",
+            customer: { id: 2201, first_name: "Comprador", last_name: "Fictício", email: "purchase-lifecycle@demo.invalid", phone: purchaseBuyerPhone },
+            line_items: [{ id: 3301, product_id: 901, variant_id: 9011, title: "Camisa Aurora preta", variant_title: "G", quantity: 1, price: "169.90" }] };
+          const raw = JSON.stringify(payload);
+          const search = new URLSearchParams({ tenantId, connectionId, origin: tokenFor(topic.toUpperCase().replaceAll("/", "_")) });
+          const request = new Request(`http://127.0.0.1/api/webhooks/ecommerce/shopify?${search}`, { method: "POST", body: raw,
+            headers: { "content-type": "application/json", "x-shopify-topic": topic, "x-shopify-shop-domain": shopHost,
+              "x-shopify-webhook-id": `${prefix}-${financialStatus}`, "x-shopify-hmac-sha256": createHmac("sha256", secret).update(raw).digest("base64") } });
+          const response = await receiveShopifyEvent(request, { params: Promise.resolve({ provider: "shopify" }) });
+          return { status: response.status, body: await response.json() };
+        };
+        const snapshot = async () => {
+          const [lead, orders, actions] = await Promise.all([
+            leadRef.get(), adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).get(),
+            adminDb.collection("ecommerce_commercial_actions").where("tenantId", "==", tenantId).get(),
+          ]);
+          const commercial = lead.data()?.commercialState;
+          return { stage: lead.data()?.pipelineStage, paidOrders: commercial?.ecommerceCustomerOrders ?? 0,
+            paidTotal: commercial?.ecommerceCustomerLifetimeValue ?? 0,
+            orders: orders.docs.map(doc => ({ id: doc.id, leadId: doc.data().leadId, paymentStatus: doc.data().paymentStatus })),
+            confirmations: actions.docs.filter(doc => doc.data().type === "purchase_confirmation")
+              .map(doc => ({ status: doc.data().status, chatId: doc.data().whatsappChatId ?? null, messageId: doc.data().whatsappMetaMessageId ?? null })) };
+        };
+        const pending = await receive("orders/create", "pending"), pendingState = await snapshot();
+        const paid = await receive("orders/paid", "paid"), paidState = await snapshot();
+        const duplicate = await receive("orders/paid", "paid"), replayed = await snapshot();
+        purchaseLifecycle = { leadId: leadRef.id, chatId: purchaseChatId, pending, pendingState, paid, paidState, duplicate, replayed,
+          pendingQuestionAfterLink: runtimeBeforeWebhook?.pendingQuestion,
+          sentConfirmations: purchaseConfirmations,
+          additionalMessages: delivered.length - deliveryBeforeWebhooks };
+      }
       catalogProbe = { productUrl, productId, boundary: "Actual handler and Shopify provider; DNS/GraphQL/model/channel are synthetic and never forwarded.",
         requests: catalogRequests, turns: catalogTurns,
         humanTakeoverProbe, handoffProbe,
-        directProductUrlDelivered, correctionRetained,
+        directProductUrlDelivered, correctionRetained, purchaseLifecycle,
         findings: [
           ...(linkTurn && !directProductUrlDelivered ? [{ id: "requested_product_link_not_delivered", caseId: "purchase-link" }] : []),
           ...(correctionTurn && !correctionRetained ? [{ id: "size_correction_not_applied", caseId: "size-correction" }] : []),

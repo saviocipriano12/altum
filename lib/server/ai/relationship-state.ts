@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { countConversationQuestions, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 
 export const RELATIONSHIP_STATE_VERSION = 1 as const;
 
@@ -412,13 +413,11 @@ export function removeAnsweredRelationshipQuestions(
       .filter((fact) => fact.status === "confirmed" && (fact.expiresAtMs === null || fact.expiresAtMs > nowMs))
       .map((fact) => fact.key)
   );
-  if (!confirmedKeys.size || !text.includes("?")) return { text, removedFactKeys: [] as string[] };
+  if (!confirmedKeys.size || !countConversationQuestions(text)) return { text, removedFactKeys: [] as string[] };
   const removedFactKeys: string[] = [];
-  const segments = (text.match(/[^.!?]+[.!?]?/g) || [text])
-    .map((segment) => segment.trim())
-    .filter(Boolean)
+  const segments = splitConversationSentences(responseText.trim())
     .filter((segment) => {
-      if (!segment.includes("?")) return true;
+      if (!countConversationQuestions(segment)) return true;
       const match = QUESTION_FACT_PATTERNS.find(
         (item) => confirmedKeys.has(item.key) && item.pattern.test(normalized(segment))
       );
@@ -426,7 +425,7 @@ export function removeAnsweredRelationshipQuestions(
       removedFactKeys.push(match.key);
       return false;
     });
-  const result = segments.join(" ").replace(/\s+/g, " ").trim();
+  const result = clean(segments.join(" "), 1800);
   return {
     text: result || "Perfeito, essa informacao ja esta registrada. Vou seguir a partir dela.",
     removedFactKeys: Array.from(new Set(removedFactKeys)),

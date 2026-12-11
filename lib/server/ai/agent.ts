@@ -124,6 +124,7 @@ import {
 import { recordCommercialAgentAction } from "@/lib/server/commercial-agent-actions";
 import {
   classifyConversationTurn,
+  countConversationQuestions,
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
   knowledgeScoreThreshold,
@@ -5702,6 +5703,7 @@ export async function handleIncomingMessage(
       previousOutboundText: runtimeState?.lastOutboundText || null,
       allowUrls: checkoutActionAuthorized,
       verifiedUrls: liveCatalogTurn?.verifiedUrls,
+      repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
       preserveLineBreaks: Boolean(liveCatalogTurn),
       verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
       liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
@@ -6834,6 +6836,7 @@ const handlerEffects: HandlerEffect[] = [];
     previousOutboundText: runtimeState?.lastOutboundText || null,
     allowUrls: checkoutActionAuthorized,
     verifiedUrls: liveCatalogTurn?.verifiedUrls,
+    repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
     preserveLineBreaks: Boolean(liveCatalogTurn),
     verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
     liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
@@ -7300,7 +7303,7 @@ const handlerEffects: HandlerEffect[] = [];
     } });
   }
 
-  const openQuestionForMemory = finalOutboundText.includes("?") ? finalOutboundText : "";
+  const openQuestionForMemory = countConversationQuestions(finalOutboundText) ? finalOutboundText : "";
   const conversationSummary = buildPersistentConversationSummary({
     llmMemorySummary: llmResult?.memorySummary || null,
     preferredName: preferredContactName || null,

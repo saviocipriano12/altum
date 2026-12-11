@@ -6,6 +6,7 @@ import { prepareAiExecutionAuthority } from "./execution-authority";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { extractLeadAttributionSummary } from "@/lib/server/attribution";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import { countConversationQuestions, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
   mergeRelationshipState,
   normalizeRelationshipState,
@@ -114,10 +115,8 @@ function hasKeyword(text: string, words: string[]) {
 }
 
 function extractQuestion(text: string) {
-  const clean = cleanText(text, 400);
-  if (!clean || !clean.includes("?")) return "";
-  const match = clean.match(/([^?]+\?)/);
-  return cleanText(match?.[1] || clean, 220);
+  const first = splitConversationSentences(text).find((sentence) => countConversationQuestions(sentence) > 0);
+  return cleanText(first, 220);
 }
 
 function humanizeOutboundToken(value: unknown) {

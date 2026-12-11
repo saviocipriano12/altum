@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { matchesShopifyConnectionLease } from "@/lib/server/commerce/shopify-connection-authority";
-import type { LiveCatalogResult } from "@/lib/shopify-live-catalog";
+import { shopifyVariantProductUrl, type LiveCatalogResult } from "@/lib/shopify-live-catalog";
 import type { CatalogVariantSelection } from "./catalog-selection";
 import { operatingPlanRefs } from "./operating-plan";
 import { commercialWorkflowPatch } from "./case-workflow";
@@ -29,18 +29,6 @@ export type CatalogPurchaseEvidence = {
 
 export type PurchaseCatalogLookup = ShopifyCatalogLookup<{ productId: string }>;
 
-function exactPurchaseUrl(productUrl: string | null, variantId: string): string | null {
-  const match = /^gid:\/\/shopify\/ProductVariant\/(\d+)$/.exec(variantId);
-  if (!match || !productUrl) return null;
-  try {
-    const url = new URL(productUrl);
-    if (url.protocol !== "https:" || url.username || url.password) return null;
-    url.searchParams.set("variant", match[1]);
-    url.hash = "";
-    return url.href;
-  } catch { return null; }
-}
-
 export function purchaseEvidenceFromLive(input: { catalog: LiveCatalogResult;
   selection: Pick<CatalogVariantSelection, "connectionId" | "productId" | "variantId" | "customerSourceId"> }):
 CatalogPurchaseEvidence {
@@ -61,7 +49,7 @@ CatalogPurchaseEvidence {
       checkedAt: catalog.checkedAt, availability: variant?.availability || "unknown",
       purchaseState: "incomplete", purchaseUrl: null };
   }
-  const purchaseUrl = exactPurchaseUrl(product.onlineStoreUrl, variant.id);
+  const purchaseUrl = shopifyVariantProductUrl(product.onlineStoreUrl, variant.id);
   const purchaseState = variant.availability === "out_of_stock" ? "unavailable"
     : purchaseUrl && ["in_stock", "backorder_possible"].includes(variant.availability) ? "ready"
       : "incomplete";
