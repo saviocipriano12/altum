@@ -5793,10 +5793,17 @@ export default function ClienteInboxPage() {
   const handoffSource = commercialHandoff?.customerMessage || currentInboxHandoff?.source;
   const handoffAction = nextInboxHandoffAction({ meetingChange: commercialHandoff?.appointmentRequest?.kind,
     awaitingHuman, canTakeover: canTakeoverThread, hasCommitments: Boolean(commercialHandoff?.openCommitments.length) });
-  useLayoutEffect(() => {
-    if (handoffFocusScope !== arrivalScope || !shouldRenderContextPanel || !handoffHeading.current) return;
-    handoffHeading.current.focus();
-    setHandoffFocusScope(null);
+  useEffect(() => {
+    if (handoffFocusScope !== arrivalScope || !shouldRenderContextPanel || !handoffVisible) return;
+    // Wait for the native dialog to open and finish setting its initial focus.
+    const frame = requestAnimationFrame(() => {
+      const heading = handoffHeading.current;
+      if (!heading || !conversationContextRef.current?.open) return;
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: "nearest" });
+      setHandoffFocusScope(null);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [arrivalScope, handoffFocusScope, handoffVisible, shouldRenderContextPanel]);
   const inboxHandoffFacts = currentInboxHandoff && activeLead && !loadingDetail && hasModule("crm")
     ? crmQualificationFields.flatMap(({ fact, label }) => {
