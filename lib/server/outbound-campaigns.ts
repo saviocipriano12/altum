@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { FieldValue, type Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhone } from "@/app/lib/server/phone";
@@ -904,6 +905,9 @@ function recipientPhoneFingerprint(tenantId: string, leadId: string, phone: stri
   return createChatOutboundFingerprint(["campaign-reviewed-phone-v1", tenantId, leadId, phone]);
 }
 
+const CAMPAIGN_BATCH_LEASE_MS = 15 * 60_000;
+const finishedBatchStatuses = ["completed", "completed_with_failures", "failed"];
+
 export async function dispatchOutboundCampaign(input: {
   tenantId: string;
   campaignId: string;
@@ -912,8 +916,19 @@ export async function dispatchOutboundCampaign(input: {
   runId?: string;
   accumulate?: boolean;
   batchJobId?: string;
+  batchClaimId?: string;
+  batchLeaseUntil?: number;
 }) {
   if (!input.runId || !input.batchJobId || !Array.isArray(input.leadIds) || !input.leadIds.length || input.leadIds.length > 120) throw new Error("Use uma execucao e lote persistentes para enviar a campanha.");
+  const batchRef = adminDb.collection("outbound_campaign_jobs").doc(input.batchJobId);
+  if (input.batchClaimId) {
+    const batch = await batchRef.get();
+    if (batch.get("status") !== "processing" || batch.get("batchClaimId") !== input.batchClaimId ||
+      batch.get("tenantId") !== input.tenantId || batch.get("runId") !== input.runId || batch.get("campaignId") !== input.campaignId ||
+      createChatOutboundFingerprint([batch.get("leadIds")]) !== createChatOutboundFingerprint([input.leadIds])) {
+      throw new Error("O lote foi assumido por outra execução.");
+    }
+  }
   const { campaignRef } = await loadCampaignContext(input);
   const runRef = adminDb.collection("outbound_campaign_runs").doc(input.runId), run = await runRef.get();
   const plan = run.data()?.admissionPlan as CampaignRunPlan | undefined;
@@ -944,6 +959,7 @@ export async function dispatchOutboundCampaign(input: {
   const errors: Array<{ leadId: string; leadName: string; message: string }> = [];
 
   for (const item of matchedLeads) {
+    if (input.batchLeaseUntil && Date.now() >= input.batchLeaseUntil) throw new Error("Prazo de processamento do lote esgotado.");
     try {
       await deliverCampaignRecipient({ tenantId: input.tenantId, campaignId: input.campaignId, runId: input.runId, leadId: item.id, actor: input.actor, prepare: async () => {
       if (!item.data) throw new CampaignRecipientBlockedError("Contato removido ou fora da empresa.", "recipient_unavailable");
@@ -1016,13 +1032,23 @@ export async function dispatchOutboundCampaign(input: {
     selectedByLimit: matchedLeads.length,
   };
 
-  const batchRef = adminDb.collection("outbound_campaign_jobs").doc(input.batchJobId);
-  await adminDb.runTransaction(async tx => {
+  const status = pending ? "delivery_pending" : failed ? (sent ? "completed_with_failures" : "failed") : "completed";
+  const dispatchError = errors[0]?.message || "Falha ao enviar uma ou mais mensagens deste lote.";
+  const batchStatus = await adminDb.runTransaction(async tx => {
     const [batch, currentRun, currentCampaign] = await Promise.all([tx.get(batchRef), tx.get(runRef), tx.get(campaignRef)]);
     if (batch.data()?.tenantId !== input.tenantId || batch.data()?.runId !== input.runId || batch.data()?.campaignId !== input.campaignId ||
       createChatOutboundFingerprint([batch.data()?.leadIds]) !== createChatOutboundFingerprint([input.leadIds]) ||
       currentRun.data()?.tenantId !== input.tenantId || currentCampaign.data()?.tenantId !== input.tenantId) throw new Error("Resumo de campanha fora do lote original.");
-    if (["completed", "failed"].includes(String(currentRun.data()?.status))) return;
+    if (["completed", "failed", "cancelled"].includes(String(currentRun.data()?.status))) return null;
+    if (input.batchClaimId && (batch.get("status") !== "processing" || batch.get("batchClaimId") !== input.batchClaimId ||
+      currentCampaign.get("activeRunId") !== input.runId)) return null;
+
+    const completing = Boolean(input.batchClaimId && !pending && batch.get("completionCounted") !== true);
+    const jobs = completing ? await tx.get(adminDb.collection("outbound_campaign_jobs").where("runId", "==", input.runId).limit(501)) : null;
+    const finish = jobs !== null && jobs.size === currentRun.get("totalJobs") &&
+      Number(currentRun.get("summary.pending") || 0) - Number(batch.get("dispatchSummary.pending") || 0) === 0 &&
+      jobs.docs.every(job => job.get("tenantId") === input.tenantId && job.get("campaignId") === input.campaignId &&
+        (job.id === batchRef.id || finishedBatchStatuses.includes(String(job.get("status")))));
     const previous = batch.data()?.dispatchSummary || {}, runPatch: Record<string, unknown> = { status: currentRun.data()?.status === "paused" ? "paused" : "running", updatedAt: FieldValue.serverTimestamp() };
     const campaignPatch: Record<string, unknown> = { executionStatus: currentCampaign.data()?.status === "paused" ? "paused" : "running", lastRunAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
     for (const key of ["sent", "skipped", "failed", "pending"] as const) {
@@ -1030,12 +1056,28 @@ export async function dispatchOutboundCampaign(input: {
       runPatch[`summary.${key}`] = FieldValue.increment(delta); campaignPatch[`lastRunSummary.${key}`] = FieldValue.increment(delta);
     }
     if (errors.length) runPatch.errors = FieldValue.arrayUnion(...errors.slice(0, 20));
-    tx.update(batchRef, { dispatchSummary: summary, pendingLeadIds, recipientExceptions, updatedAt: FieldValue.serverTimestamp() });
+    if (completing) runPatch.completedJobs = FieldValue.increment(1);
+    if (finish) {
+      const totalFailed = Number(currentRun.get("summary.failed") || 0) + failed - Number(previous.failed || 0);
+      const totalSent = Number(currentRun.get("summary.sent") || 0) + sent - Number(previous.sent || 0);
+      const finalStatus = totalFailed > 0 && totalSent === 0 ? "failed" : "completed";
+      Object.assign(runPatch, { status: finalStatus, completedAt: FieldValue.serverTimestamp() });
+      Object.assign(campaignPatch, { executionStatus: finalStatus, activeRunId: null });
+    }
+    tx.update(batchRef, { dispatchSummary: summary, pendingLeadIds, recipientExceptions, updatedAt: FieldValue.serverTimestamp(),
+      ...(input.batchClaimId ? {
+        status, batchClaimId: FieldValue.delete(), batchLeaseUntil: FieldValue.delete(),
+        dueAt: new Date(),
+        error: pending || failed ? dispatchError : FieldValue.delete(),
+        ...(!pending ? { completedAt: FieldValue.serverTimestamp(), completionCounted: true } : {}),
+      } : {}),
+    });
     tx.update(runRef, runPatch);
     if (currentCampaign.data()?.activeRunId === input.runId) tx.update(campaignRef, campaignPatch);
+    return input.batchClaimId ? status : null;
   });
 
-  return { campaign, summary, runId: runRef.id, errors };
+  return { campaign, summary, runId: runRef.id, errors, batchStatus };
 }
 
 async function planOutboundCampaign(input: {
@@ -1189,7 +1231,7 @@ async function reconcileOutboundCampaignBatch(ref: FirebaseFirestore.DocumentRef
 export async function processOutboundCampaignJobs(input?: { limit?: number; tenantId?: string; runId?: string; dueOnly?: boolean }) {
   const limit = Math.max(1, Math.min(100, Number(input?.limit || 40)));
   const now = Date.now();
-  function readBatches(status: "ready" | "delivery_pending") {
+  function readBatches(status: "ready" | "delivery_pending" | "processing") {
     const queue = adminDb.collection("outbound_campaign_jobs").where("status", "==", status);
     // The frequent worker reads due timestamps only. The existing pass also checks legacy due-date representations.
     if (input?.dueOnly && !input.tenantId && !input.runId) {
@@ -1197,8 +1239,15 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
     }
     return queue.orderBy("dueAt", "asc").limit(1000).get();
   }
-  const snap = await readBatches("ready");
-  const dueJobs = snap.docs
+  function isExpiredClaim(job: FirebaseFirestore.DocumentData, time: number) {
+    if (job.batchClaimId) return Number(readTimestampMs(job.batchLeaseUntil) || 0) <= time;
+    // An older deployment had no claim deadline. Give a previous worker time to finish.
+    const lastActivity = Math.max(readTimestampMs(job.startedAt) || 0, readTimestampMs(job.updatedAt) || 0);
+    return lastActivity + CAMPAIGN_BATCH_LEASE_MS <= time;
+  }
+
+  const [snap, interrupted] = await Promise.all([readBatches("ready"), readBatches("processing")]);
+  const dueJobs = [...interrupted.docs.filter(doc => isExpiredClaim(doc.data(), now)), ...snap.docs]
     .filter((doc) => !input?.tenantId || clean(doc.data().tenantId, 180) === input.tenantId)
     .filter((doc) => !input?.runId || doc.data().runId === input.runId)
     .filter((doc) => {
@@ -1224,86 +1273,92 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
     }
   }
 
-  async function finalizeRunIfDone(runId: string, campaignId: string, tenantId: string) {
-    const runRef = adminDb.collection("outbound_campaign_runs").doc(runId);
-    const campaignRef = adminDb.collection("outbound_campaigns").doc(campaignId);
-    await adminDb.runTransaction(async tx => {
-      const [run, campaign, jobs] = await Promise.all([tx.get(runRef), tx.get(campaignRef),
-        tx.get(adminDb.collection("outbound_campaign_jobs").where("runId", "==", runId).limit(1000))]);
-      if (run.data()?.tenantId !== tenantId || run.data()?.campaignId !== campaignId || campaign.data()?.tenantId !== tenantId ||
-        jobs.docs.some(job => job.data().tenantId !== tenantId || job.data().campaignId !== campaignId)) throw new Error("Finalizacao de campanha fora do tenant.");
-      if (run.data()?.status === "cancelled" ||
-        jobs.docs.some(job => ["staging", "ready", "processing", "paused", "delivery_pending"].includes(String(job.data().status))) ||
-        (run.data()?.admissionProtocol === 1 && jobs.size !== run.data()?.totalJobs)) return;
-      const summary = (run.data()?.summary || {}) as Record<string, unknown>;
-      const finalStatus = Number(summary.failed || 0) > 0 && Number(summary.sent || 0) === 0 ? "failed" : "completed";
-      tx.update(runRef, { status: finalStatus, completedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-      if (campaign.data()?.activeRunId === runId) tx.update(campaignRef,
-        { executionStatus: finalStatus, lastRunAt: FieldValue.serverTimestamp(), activeRunId: null, updatedAt: FieldValue.serverTimestamp() });
-    });
-  }
-
   for (const jobDoc of dueJobs.slice(0, limit - reconciliationBatches.length)) {
+    const batchClaimId = randomUUID();
     const claimed = await adminDb.runTransaction(async (transaction) => {
       const fresh = await transaction.get(jobDoc.ref);
-      if (!fresh.exists || String(fresh.data()?.status || "") !== "ready") return null;
-      const job = fresh.data()!;
-      if ((readTimestampMs(job.dueAt) ?? 0) > Date.now()) return null;
+      const job = fresh.data();
+      const time = Date.now();
+      if (!job || (job.status !== "ready" && (job.status !== "processing" || !isExpiredClaim(job, time))) ||
+        (readTimestampMs(job.dueAt) ?? 0) > time || (input?.tenantId && job.tenantId !== input.tenantId) ||
+        (input?.runId && job.runId !== input.runId)) return null;
       const candidateRunId = clean(job.runId, 180);
+      let matchedManifest = false;
       if (candidateRunId && candidateRunId === job.runId && !candidateRunId.includes("/")) {
         const run = await transaction.get(adminDb.collection("outbound_campaign_runs").doc(candidateRunId));
-        if (run.get("tenantId") === job.tenantId && run.get("campaignId") === job.campaignId && run.get("status") === "cancelled") {
-          transaction.update(jobDoc.ref, { status: "cancelled", updatedAt: FieldValue.serverTimestamp() });
-          return null;
+        if (run.exists && run.get("tenantId") === job.tenantId && run.get("campaignId") === job.campaignId) {
+          if (run.get("status") === "cancelled") {
+            transaction.update(jobDoc.ref, { status: "cancelled", batchClaimId: FieldValue.delete(),
+              batchLeaseUntil: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+            return null;
+          }
+          matchedManifest = run.get("admissionProtocol") === 1 && campaignBatchMatchesPlan(jobDoc.id, job, run.data()!);
         }
       }
+      const leaseUntil = time + CAMPAIGN_BATCH_LEASE_MS;
       transaction.set(
         jobDoc.ref,
         {
           status: "processing",
           attempts: FieldValue.increment(1),
+          batchClaimId,
+          batchLeaseUntil: new Date(leaseUntil),
+          // Reuse the due-time query. Only batches verified against the manifest get a new due time.
+          ...(matchedManifest ? { dueAt: new Date(leaseUntil) } : {}),
           startedAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
-      return fresh.data() as Record<string, unknown>;
+      return { job, leaseUntil, matchedManifest };
     });
     if (!claimed) continue;
 
-    const tenantId = clean(claimed.tenantId, 180);
-    const campaignId = clean(claimed.campaignId, 180);
-    const runId = clean(claimed.runId, 180);
-    if (!Array.isArray(claimed.leadIds) || !claimed.leadIds.length || claimed.leadIds.length > 120 ||
-      claimed.leadIds.some(id => typeof id !== "string" || !id || id.length > 180 || id.trim() !== id || id.includes("/"))) {
-      await jobDoc.ref.update({ status: "failed", error: "invalid_campaign_recipients", updatedAt: FieldValue.serverTimestamp() });
-      results.push({ jobId: jobDoc.id, status: "failed", error: "invalid_campaign_recipients" });
+    const { job, leaseUntil, matchedManifest } = claimed;
+    async function closeClaim(status: "failed" | "paused", error?: string, pausedCampaign?: FirebaseFirestore.DocumentReference) {
+      const closed = await adminDb.runTransaction(async tx => {
+        const batch = await tx.get(jobDoc.ref);
+        if (batch.get("status") !== "processing" || batch.get("batchClaimId") !== batchClaimId) return null;
+        const next = pausedCampaign && (await tx.get(pausedCampaign)).get("status") !== "paused" ? "ready" : status;
+        tx.update(jobDoc.ref, { status: next, ...(error ? { error } : {}), ...(job.dueAt ? { dueAt: job.dueAt } : {}),
+          batchClaimId: FieldValue.delete(), batchLeaseUntil: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+        return next;
+      });
+      if (closed) results.push({ jobId: jobDoc.id, status: closed, ...(error ? { error } : {}) });
+    }
+
+    const tenantId = clean(job.tenantId, 180);
+    const campaignId = clean(job.campaignId, 180);
+    const runId = clean(job.runId, 180);
+    if (!Array.isArray(job.leadIds) || !job.leadIds.length || job.leadIds.length > 120 ||
+      job.leadIds.some(id => typeof id !== "string" || !id || id.length > 180 || id.trim() !== id || id.includes("/"))) {
+      await closeClaim("failed", "invalid_campaign_recipients");
       continue;
     }
-    if (!tenantId || !campaignId || !runId || claimed.tenantId !== tenantId || claimed.campaignId !== campaignId || claimed.runId !== runId ||
+    if (!tenantId || !campaignId || !runId || job.tenantId !== tenantId || job.campaignId !== campaignId || job.runId !== runId ||
       [tenantId, campaignId, runId].some(id => id.includes("/"))) {
-      await jobDoc.ref.update({ status: "failed", error: "invalid_campaign_job_scope", updatedAt: FieldValue.serverTimestamp() });
-      results.push({ jobId: jobDoc.id, status: "failed", error: "invalid_campaign_job_scope" }); continue;
+      await closeClaim("failed", "invalid_campaign_job_scope");
+      continue;
     }
-    const [campaignSnap, runSnap] = await Promise.all([adminDb.collection("outbound_campaigns").doc(campaignId).get(), adminDb.collection("outbound_campaign_runs").doc(runId).get()]);
+    const campaignRef = adminDb.collection("outbound_campaigns").doc(campaignId);
+    const runRef = adminDb.collection("outbound_campaign_runs").doc(runId);
+    const [campaignSnap, runSnap] = await Promise.all([campaignRef.get(), runRef.get()]);
     const campaignData = campaignSnap.data() as Record<string, unknown> | undefined;
     if (!campaignSnap.exists || clean(campaignData?.tenantId, 180) !== tenantId) {
-      await jobDoc.ref.set({ status: "failed", error: "campaign_not_found", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      results.push({ jobId: jobDoc.id, status: "failed", error: "campaign_not_found" });
+      await closeClaim("failed", "campaign_not_found");
       continue;
     }
     if (!runSnap.exists || runSnap.data()?.tenantId !== tenantId || runSnap.data()?.campaignId !== campaignId || campaignData?.activeRunId !== runId ||
       ["completed", "failed", "cancelled"].includes(String(runSnap.data()?.status))) {
-      await jobDoc.ref.update({ status: "failed", error: "campaign_run_scope_or_activity_changed", updatedAt: FieldValue.serverTimestamp() });
-      results.push({ jobId: jobDoc.id, status: "failed", error: "campaign_run_scope_or_activity_changed" }); continue;
+      await closeClaim("failed", "campaign_run_scope_or_activity_changed");
+      continue;
     }
-    if (!campaignBatchMatchesPlan(jobDoc.id, claimed, runSnap.data()!)) {
-      await jobDoc.ref.update({ status: "failed", error: "campaign_manifest_mismatch", updatedAt: FieldValue.serverTimestamp() });
-      results.push({ jobId: jobDoc.id, status: "failed", error: "campaign_manifest_mismatch" }); continue;
+    if (!matchedManifest || !campaignBatchMatchesPlan(jobDoc.id, job, runSnap.data()!)) {
+      await closeClaim("failed", "campaign_manifest_mismatch");
+      continue;
     }
     if (clean(campaignData?.status, 20) === "paused") {
-      await jobDoc.ref.set({ status: "paused", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      results.push({ jobId: jobDoc.id, status: "paused" });
+      await closeClaim("paused", undefined, campaignRef);
       continue;
     }
 
@@ -1313,74 +1368,31 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
         campaignId,
         runId,
         batchJobId: jobDoc.id,
-        leadIds: Array.isArray(claimed.leadIds) ? claimed.leadIds.map((item) => clean(item, 180)).filter(Boolean) : [],
+        batchClaimId,
+        batchLeaseUntil: leaseUntil,
+        leadIds: job.leadIds,
         actor: {
-          id: clean(claimed.createdBy, 180) || "outbound_worker",
-          name: clean(claimed.createdByName, 180) || "Motor de disparos",
+          id: clean(job.createdBy, 180) || "outbound_worker",
+          name: clean(job.createdByName, 180) || "Motor de disparos",
         },
         accumulate: true,
       });
-      const dispatchFailed = Number(dispatch.summary.failed || 0);
-      const dispatchPending = Number(dispatch.summary.pending || 0);
-      const dispatchError = dispatch.errors[0]?.message || "Falha ao enviar uma ou mais mensagens deste lote.";
-      const batchStatus = dispatchPending ? "delivery_pending" : dispatchFailed ? (dispatch.summary.sent > 0 ? "completed_with_failures" : "failed") : "completed";
-      await adminDb.runTransaction(async tx => {
-        const runRef = adminDb.collection("outbound_campaign_runs").doc(runId);
-        const [batch, currentRun] = await Promise.all([tx.get(jobDoc.ref), tx.get(runRef)]);
-        if (batch.data()?.tenantId !== tenantId || batch.data()?.runId !== runId || currentRun.data()?.tenantId !== tenantId) throw new Error("Finalizacao do lote fora do tenant.");
-        tx.update(jobDoc.ref, { status: batchStatus, ...(dispatchFailed || dispatchPending ? { error: dispatchError } : {}),
-          ...(!dispatchPending ? { completedAt: FieldValue.serverTimestamp(), completionCounted: true } : {}), updatedAt: FieldValue.serverTimestamp() });
-        if (!dispatchPending && batch.data()?.completionCounted !== true) tx.update(runRef, { completedJobs: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
-      });
-
-      await finalizeRunIfDone(runId, campaignId, tenantId);
-      results.push({
+      if (dispatch.batchStatus) results.push({
         jobId: jobDoc.id,
-        status: batchStatus,
-        ...(dispatchFailed ? { error: dispatchError } : {}),
+        status: dispatch.batchStatus,
+        ...(dispatch.summary.failed ? { error: dispatch.errors[0]?.message } : {}),
       });
     } catch (error) {
-      const latest = await jobDoc.ref.get();
-      const acceptedDeliveries = runSnap.data()?.admissionProtocol === 1
-        ? await adminDb.collection("outbound_campaign_deliveries").where("tenantId", "==", tenantId).where("runId", "==", runId).limit(501).get() : null;
-      const selected = new Set(Array.isArray(claimed.leadIds) ? claimed.leadIds : []);
-      if (latest.data()?.completionCounted === true || latest.data()?.status === "delivery_pending" || acceptedDeliveries?.docs.some(row => selected.has(row.data().leadId))) {
-        await jobDoc.ref.update({ ...(latest.data()?.completionCounted === true ? {} : { status: "delivery_pending" }),
-          error: error instanceof Error ? error.message : "batch_summary_requires_reconciliation", updatedAt: FieldValue.serverTimestamp() });
-        results.push({ jobId: jobDoc.id, status: latest.data()?.completionCounted === true ? String(latest.data()?.status) : "delivery_pending" }); continue;
-      }
-      const attempts = Number(claimed.attempts || 0) + 1;
-      const terminal = attempts >= 3;
-      await jobDoc.ref.set(
-        {
-          status: terminal ? "failed" : "ready",
-          error: error instanceof Error ? error.message : "outbound_job_failed",
-          dueAt: terminal ? claimed.dueAt || new Date() : new Date(Date.now() + attempts * 60_000),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-      if (terminal) {
-        await adminDb.collection("outbound_campaign_runs").doc(runId).update({
-          completedJobs: FieldValue.increment(1),
-          "summary.failed": FieldValue.increment(
-            Array.isArray(claimed.leadIds) ? claimed.leadIds.length : 1
-          ),
-          errors: FieldValue.arrayUnion({
-            jobId: jobDoc.id,
-            message: error instanceof Error ? error.message : "outbound_job_failed",
-          }),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        await adminDb.collection("outbound_campaigns").doc(campaignId).update({
-          "lastRunSummary.failed": FieldValue.increment(
-            Array.isArray(claimed.leadIds) ? claimed.leadIds.length : 1
-          ),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        await finalizeRunIfDone(runId, campaignId, tenantId);
-      }
-      results.push({ jobId: jobDoc.id, status: terminal ? "failed" : "retry", error: error instanceof Error ? error.message : "outbound_job_failed" });
+      const message = error instanceof Error ? error.message : "outbound_job_failed";
+      const retry = await adminDb.runTransaction(async tx => {
+        const batch = await tx.get(jobDoc.ref);
+        if (batch.get("status") !== "processing" || batch.get("batchClaimId") !== batchClaimId) return false;
+        const minutes = Math.min(15, Number(batch.get("attempts") || 1));
+        tx.update(jobDoc.ref, { status: "ready", error: message, dueAt: new Date(Date.now() + minutes * 60_000),
+          batchClaimId: FieldValue.delete(), batchLeaseUntil: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+        return true;
+      });
+      if (retry) results.push({ jobId: jobDoc.id, status: "retry", error: message });
     }
   }
 

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 
 assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
-assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
+assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d+$/);
 const { adminDb } = await import("../app/lib/server/firebase-admin");
 const { admitCampaignRun } = await import("../lib/server/campaign-run-admission");
 const { campaignDeliveryId, campaignRecipientRequestId } = await import("../lib/server/campaign-recipient-contract");

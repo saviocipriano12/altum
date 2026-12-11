@@ -1,8 +1,10 @@
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+const firestoreEmulator = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+assert.match(firestoreEmulator, /^127\.0\.0\.1:\d+$/);
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
+  FIRESTORE_EMULATOR_HOST: firestoreEmulator, FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { admitCampaignRun, CampaignRecoveryError, CampaignReviewChangedError, CampaignRunCancellationError, cancelScheduledCampaignRun } = await import("../lib/server/campaign-run-admission.ts");
 const { normalizeOutboundCampaign, enqueueOutboundCampaign, previewOutboundCampaign, prepareCampaignRecovery, dispatchOutboundCampaign, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");

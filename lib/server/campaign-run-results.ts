@@ -108,7 +108,7 @@ export async function getCampaignRunResults(
       }
     }
     const pending = new Set<string>(Array.isArray(batch?.pendingLeadIds) ? batch.pendingLeadIds : []);
-    const dueAt = readTimestampMs(batch?.dueAt) ?? new Date(planned.dueAt).getTime();
+    const dueAt = (batch?.status === "processing" ? null : readTimestampMs(batch?.dueAt)) ?? new Date(planned.dueAt).getTime();
     const waiting = batch ? ["staging", "ready", "processing"].includes(batch.status) : activeRun && run.activationComplete !== true;
 
     return planned.leadIds.map(id => {

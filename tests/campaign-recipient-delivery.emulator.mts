@@ -86,7 +86,11 @@ globalThis.fetch = async (url, options) => {
   return Response.json({ messages: omitId ? [] : [{ id }] });
 };
 let sequence = 0;
-async function fixture(name: string, mode: "text" | "template" | "media" | "header" = "text", provider: "meta" | "legacy" | "evolution" = "meta", options?: { delayMs?: number; shared?: { leadId: string; phone: string } }) {
+async function fixture(name: string, mode: "text" | "template" | "media" | "header" = "text", provider: "meta" | "legacy" | "evolution" = "meta", options?: {
+  delayMs?: number;
+  shared?: { leadId: string; phone: string };
+  additionalRecipient?: { leadId: string; chatId: string };
+}) {
   const leadId = options?.shared?.leadId || `${tenantId}_${name}_lead`, campaignId = `${tenantId}_${name}_campaign`, channelId = `${tenantId}_${name}_channel`, chatId = `${tenantId}_${name}_chat`;
   const phone = options?.shared?.phone || `55110000${String(++sequence).padStart(5, "0")}`;
   await adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", status: "active", provider: provider === "meta" ? "meta_whatsapp" : provider === "legacy" ? "custom_gateway" : "evolution",
@@ -100,12 +104,18 @@ async function fixture(name: string, mode: "text" | "template" | "media" | "head
   const payload: CampaignRecipientRequest["payload"] = mode === "media" ? { kind: "media", text: "Ola Cliente QA", source } : mode === "template" || mode === "header"
     ? { kind: "template", text: "Ola Cliente QA", template: normalizeOutboundTemplate({ templateName: "qa_campaign", bodyParams: ["Cliente QA"], headerMedia: mode === "header" ? { type: "image", link: source.url } : null }) }
     : { kind: "text", text: "Ola Cliente QA" };
+  const leadIds = [leadId];
+  if (options?.additionalRecipient) {
+    leadIds.push(options.additionalRecipient.leadId);
+    await adminDb.collection("chats").doc(options.additionalRecipient.chatId).update({ channelId });
+  }
   const campaignRef = adminDb.collection("outbound_campaigns").doc(campaignId);
   await campaignRef.set({ tenantId, name: "Campanha QA", channelId, messageTemplate: "Ola {nome}", deliveryMode: payload.kind === "template" ? "template" : "text", templateName: "qa_campaign", bodyParams: ["{nome}"],
-    headerMedia: mode === "header" || mode === "media" ? { type: "image", link: source.url, filename: source.filename } : null, status: "active", maxRecipients: 1 });
+    headerMedia: mode === "header" || mode === "media" ? { type: "image", link: source.url, filename: source.filename } : null, status: "active", maxRecipients: leadIds.length });
   const snapshot = await campaignRef.get(), campaign = normalizeOutboundCampaign({ id: campaignId, data: snapshot.data()! }), due = new Date(Date.now() + (options?.delayMs ?? -1000)).toISOString();
   const run = await admitCampaignRun({ tenantId, campaignId, actor: { id: "qa-manager", name: "Gestor QA" }, clientRequestId: `recipient-${name}-0001`, scheduledAt: new Date(due),
-    plan: async () => ({ campaign, campaignVersion: snapshot.updateTime!, queued: 1, scheduledAt: due, summary: { sent: 0, skipped: 0, failed: 0, selectedByLimit: 1, totalMatched: 1 }, jobs: [{ leadIds: [leadId], dueAt: due }] }) });
+    plan: async () => ({ campaign, campaignVersion: snapshot.updateTime!, queued: leadIds.length, scheduledAt: due,
+      summary: { sent: 0, skipped: 0, failed: 0, selectedByLimit: leadIds.length, totalMatched: leadIds.length }, jobs: [{ leadIds, dueAt: due }] }) });
   const request: CampaignRecipientRequest = { campaignId, runId: run.runId, leadId, channelId, phone, phoneNumberId: "qa-campaign-number", provider: provider === "meta" ? "meta_whatsapp" : provider === "legacy" ? "legacy_gateway" : "evolution",
     payload, context: { campaignName: "Campanha QA", outboundType: campaign.deliveryMode }, leadName: "Cliente QA", leadSource: "QA" };
   return { tenantId, campaignId, runId: run.runId, leadId, chatId, channelId, request, actor: { id: "qa-manager", name: "Gestor QA" },
@@ -161,6 +171,58 @@ test("the cloud scheduler sends a due campaign and recovers a queued delivery on
   for (const tick of deliveryTicks) assert.equal(tick.status, 200, await tick.clone().text());
   assert.equal(sends, before + 2);
   assert.equal((await adminDb.collection("chat_outbound_jobs").doc(accepted.jobId).get()).get("status"), "completed");
+});
+
+test("an interrupted multi-recipient batch resumes without duplicating past sends or summary counts", async () => {
+  const remaining = await fixture("batch-recovery-remaining", "text", "meta", { delayMs: 3_600_000 });
+  const input = await fixture("batch-recovery", "text", "meta", { additionalRecipient: remaining });
+  const job = adminDb.collection("outbound_campaign_jobs").doc(`${input.runId}_0`);
+  const run = adminDb.collection("outbound_campaign_runs").doc(input.runId);
+  const campaign = adminDb.collection("outbound_campaigns").doc(input.campaignId);
+  const receipt = adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, input.runId, remaining.leadId));
+  const originalDueAt = (await job.get()).get("dueAt");
+  const leasedUntil = new Date(Date.now() + 600_000);
+  await job.update({ attempts: 1, status: "processing", batchClaimId: "first-worker", batchLeaseUntil: leasedUntil, dueAt: leasedUntil });
+  const originalSends = sends;
+  const first = await queue(input);
+  await processChatOutboundJobs({ jobId: first.jobId, limit: 1 });
+  assert.equal(sends, originalSends + 1);
+  assert.equal((await run.get()).get("summary.sent"), 0);
+
+  const tick = () => processOutboundCampaignJobs({ tenantId, runId: input.runId, limit: 1 });
+  assert.equal((await tick()).processed, 0);
+  await assert.rejects(dispatchOutboundCampaign({
+    ...input, leadIds: [input.leadId, remaining.leadId], batchJobId: job.id, batchClaimId: "stale-worker",
+  }), /lote foi assumido/);
+  assert.equal((await receipt.get()).exists, false);
+
+  await job.update({ batchLeaseUntil: new Date(0), dueAt: originalDueAt });
+  await Promise.all([tick(), tick()]);
+  await tick();
+  assert.equal(sends, originalSends + 2);
+  assert.equal((await receipt.get()).get("status"), "sent");
+  const [finalJob, finalRun, finalCampaign] = await Promise.all([job.get(), run.get(), campaign.get()]);
+  assert.equal(finalJob.get("attempts"), 2);
+  assert.equal(finalJob.get("status"), "completed");
+  assert.equal(finalJob.get("batchClaimId"), undefined);
+  assert.equal(finalRun.get("summary.sent"), 2);
+  assert.equal(finalRun.get("completedJobs"), 1);
+  assert.equal(finalRun.get("status"), "completed");
+  assert.equal(finalCampaign.get("lastRunSummary.sent"), 2);
+  assert.equal(finalCampaign.get("activeRunId"), null);
+});
+
+test("a processing batch from the older worker can resume after its last activity expires", async () => {
+  const input = await fixture("batch-recovery-legacy");
+  const job = adminDb.collection("outbound_campaign_jobs").doc(`${input.runId}_0`);
+  const before = sends;
+  await job.update({ status: "processing", attempts: 1, startedAt: new Date(0), updatedAt: new Date() });
+  const tick = () => processOutboundCampaignJobs({ tenantId, runId: input.runId, limit: 1 });
+  assert.equal((await tick()).processed, 0);
+  await job.update({ updatedAt: new Date(0) });
+  assert.equal((await tick()).results[0]?.status, "completed");
+  assert.equal(sends, before + 1);
+  assert.equal((await job.get()).get("attempts"), 2);
 });
 
 for (const mode of ["text", "template", "media", "header"] as const) test(`${mode} recipient has one persistent job/message/receipt on replay`, async () => {

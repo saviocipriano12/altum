@@ -4,6 +4,8 @@ A VPS dispara os endpoints protegidos da Altum, preservando o processamento freq
 
 Nos projetos Vercel com suporte a execuções por minuto, `/api/internal/jobs/outbound/recover` usa `CRON_SECRET` para processar as campanhas com horário já alcançado e recuperar mensagens pendentes. A fila mantém o controle de cada lote e destinatário quando a rotina da Vercel coincide com o timer da VPS.
 
+Quando a execução de um lote é interrompida, outro processo pode retomá-lo após expirar a reserva de 15 minutos. A retomada usa o mesmo manifesto e os registros de entrega de cada contato. O fechamento do lote e a atualização do total da campanha são gravados juntos.
+
 - `ai`: a cada minuto, para recuperar decisoes de IA que ficaram pendentes apos o webhook ou uma tentativa inline
 - `chat`: a cada minuto, para retomar mensagens e midias que ficaram pendentes
 - `outbound`: a cada minuto
