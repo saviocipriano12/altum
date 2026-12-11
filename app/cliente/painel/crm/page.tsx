@@ -76,7 +76,8 @@ import { CrmStageEditor } from "./crm-stage-editor";
 import { crmPipelineStageOptions } from "@/lib/crm-pipeline-view";
 import { RelationshipHistory } from "./relationship-history";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
-import { deriveEcommerceOrderJourney, type EcommerceOrderJourneyState } from "@/lib/ecommerce-journey";
+import type { EcommerceOrderJourneyState } from "@/lib/ecommerce-journey";
+import { presentCrmOrderPayment, summarizeCrmOrderPayments } from "@/lib/crm-order-payment";
 import { inferClientAccessProfile } from "@/lib/client-access-profiles";
 import styles from "./customers.module.css";
 
@@ -108,25 +109,6 @@ const ECOMMERCE_ACTION_LABELS: Record<string, string> = {
 function ecommerceActionLabel(value: unknown) {
   const key = String(value || "");
   return ECOMMERCE_ACTION_LABELS[key] || "Acao de ecommerce";
-}
-
-function ecommerceJourneyState(value: unknown, paymentStatus?: unknown, fulfillmentStatus?: unknown) {
-  const saved = String(value || "") as EcommerceOrderJourneyState;
-  return ECOMMERCE_JOURNEY_LABELS[saved]
-    ? saved
-    : deriveEcommerceOrderJourney({ paymentStatus, fulfillmentStatus }).state;
-}
-
-function ecommerceJourneyLabel(value: unknown, paymentStatus?: unknown, fulfillmentStatus?: unknown) {
-  const state = ecommerceJourneyState(value, paymentStatus, fulfillmentStatus);
-  return ECOMMERCE_JOURNEY_LABELS[state] || "Pedido em andamento";
-}
-
-function ecommerceJourneyTone(value: unknown, paymentStatus?: unknown, fulfillmentStatus?: unknown): "red" | "green" | "orange" {
-  const state = ecommerceJourneyState(value, paymentStatus, fulfillmentStatus);
-  if (state === "cancelled" || state === "refunded") return "red";
-  if (state === "delivered" || state === "payment_confirmed") return "green";
-  return "orange";
 }
 
 type LeadTask = {
@@ -1865,10 +1847,12 @@ function CrmWorkspaceContent() {
       {savingStage ? "Salvando etapa…" : "Salvar etapa"}
     </CrmButton>
   </div>;
-  const selectedRevenue = selectedOrders.reduce((total, order) => total + Number(order.totalPrice || 0), 0);
   const selectedEcommerceState = selectedLead?.commercialState || {};
-  const selectedCustomerOrders = Math.max(selectedOrders.length, Number(selectedEcommerceState.ecommerceCustomerOrders || 0));
-  const selectedCustomerLtv = Number(selectedEcommerceState.ecommerceCustomerLifetimeValue || selectedRevenue || 0);
+  const selectedPayments = summarizeCrmOrderPayments(selectedOrders, {
+    count: selectedEcommerceState.ecommerceCustomerOrders,
+    amount: selectedEcommerceState.ecommerceCustomerLifetimeValue,
+  });
+  const showOrderHistory = selectedOrders.length > 0 || selectedPayments.count > 0;
   const selectedRecommendedOffer = cleanCrmText(selectedEcommerceState.ecommerceRecommendedOfferName);
   const selectedRecommendedOfferUrl = cleanCrmText(selectedEcommerceState.ecommerceRecommendedOfferCheckoutUrl);
   const selectedRecommendationRelation = selectedEcommerceState.ecommerceRecommendationRelation === "cross_sell"
@@ -2149,42 +2133,44 @@ function CrmWorkspaceContent() {
         </details>
         {appointmentCard}
         {postSaleCard}
-        {selectedOrders.length || selectedCustomerOrders || selectedEcommerceActions.length ? (
+        {showOrderHistory || selectedEcommerceActions.length > 0 ? (
           <details className={styles.profileDisclosure}>
             <summary>Compras e ações de pós-venda</summary>
             <div className="mt-3 space-y-3">
-              {selectedOrders.length || selectedCustomerOrders ? (
-          <div className="rounded-[18px] border border-[color:color-mix(in_srgb,var(--cliente-success)_24%,var(--cliente-border))] bg-[linear-gradient(135deg,color-mix(in_srgb,var(--cliente-success)_8%,var(--cliente-card)),var(--cliente-card))] p-4">
-            <div className="flex items-start justify-between gap-3">
+              {showOrderHistory ? (
+          <div className="rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
+            <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
               <div>
-                <p className="text-xs font-black uppercase text-[var(--cliente-success)]">Compras e receita</p>
-                <p className="mt-2 text-sm font-bold text-[var(--cliente-card-text)]">
-                  {selectedCustomerOrders} pedido(s) no historico deste cliente
-                </p>
+                <dt className="text-xs text-[var(--cliente-card-text-soft)]">Compras pagas</dt>
+                <dd className="mt-1 font-bold text-[var(--cliente-card-text)]">{selectedPayments.count}</dd>
               </div>
-              <CrmBadge tone="green">LTV {formatCrmMoney(selectedCustomerLtv)}</CrmBadge>
-            </div>
-            <p className="mt-2 text-[11px] leading-4 text-[var(--cliente-card-text-soft)]">
-              Receita confirmada na loja. Pedidos pendentes e estornos integrais nao entram no LTV.
-            </p>
+              {selectedPayments.amount !== null ? <div>
+                <dt className="text-xs text-[var(--cliente-card-text-soft)]">Valor das compras pagas</dt>
+                <dd className="mt-1 font-bold tabular-nums text-[var(--cliente-card-text)]">{formatCrmMoney(selectedPayments.amount)}</dd>
+              </div> : null}
+            </dl>
+            {selectedPayments.scopedToLoadedOrders ? <p className="mt-2 text-xs text-[var(--cliente-card-text-soft)]">Com base nos pedidos carregados.</p> : null}
             <div className="mt-4 space-y-2">
-              {selectedOrders.slice(0, 3).map((order) => (
-                <div key={order.id} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
+              {selectedOrders.slice(0, 3).map((order) => {
+                const payment = presentCrmOrderPayment(order);
+                const journey = postSaleOrderState(order);
+                const showOrderStatus = ["fulfillment_pending", "shipped", "delivered", "cancelled"].includes(journey);
+                const orderName = `Pedido ${order.orderNumber || order.id.slice(-8)}`;
+                return <article key={order.id} aria-label={orderName} className="rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-black text-[var(--cliente-card-text)]">
-                        Pedido {order.orderNumber || order.id.slice(-8)}
+                        {orderName}
                       </p>
                       <p className="mt-1 truncate text-[11px] text-[var(--cliente-card-text-soft)]">
                         {(order.purchasedProductNames || []).join(", ") || order.provider || "E-commerce"}
                       </p>
                     </div>
-                    <span className="shrink-0 text-xs font-black text-[var(--cliente-card-text)]">{formatCrmMoney(order.totalPrice)}</span>
+                    <span className="shrink-0 text-xs font-black text-[var(--cliente-card-text)]">{formatCrmMoney(order.totalPrice, order.currency)}</span>
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <CrmBadge tone={ecommerceJourneyTone(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}>
-                      {ecommerceJourneyLabel(order.journeyState, order.paymentStatus, order.fulfillmentStatus)}
-                    </CrmBadge>
+                    <CrmBadge tone={payment.tone}>{payment.label}</CrmBadge>
+                    {showOrderStatus ? <CrmBadge tone={journey === "cancelled" ? "red" : "neutral"}>{ECOMMERCE_JOURNEY_LABELS[journey]}</CrmBadge> : null}
                     {order.trackingCode ? <CrmBadge tone="blue">rastreio {order.trackingCode}</CrmBadge> : null}
                     <span className="text-[11px] text-[var(--cliente-card-text-muted)]">
                       {formatCrmDate(order.orderedAt || order.updatedAt || order.createdAt, "sem data")}
@@ -2200,7 +2186,7 @@ function CrmWorkspaceContent() {
                       Acompanhar entrega
                     </a>
                   ) : null}
-                  {ecommerceJourneyState(order.journeyState, order.paymentStatus, order.fulfillmentStatus) === "order_created" && order.checkoutUrl?.startsWith("https://") ? (
+                  {journey === "order_created" && order.checkoutUrl?.startsWith("https://") ? (
                     <a
                       href={order.checkoutUrl}
                       target="_blank"
@@ -2210,8 +2196,8 @@ function CrmWorkspaceContent() {
                       Abrir checkout do pedido
                     </a>
                   ) : null}
-                </div>
-              ))}
+                </article>;
+              })}
             </div>
             {selectedRecommendedOffer ? (
               <div className="mt-3 rounded-[14px] border border-[color:color-mix(in_srgb,var(--cliente-ai)_26%,var(--cliente-border))] bg-[var(--cliente-ai-soft)] p-3">

@@ -482,9 +482,12 @@ export function formatCrmDate(value: unknown, fallback = "Sem data") {
   });
 }
 
-export function formatCrmMoney(value?: number | null) {
-  if (typeof value !== "number" || Number.isNaN(value)) return "--";
-  return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+export function formatCrmMoney(value?: number | null, currency: string | null = "BRL") {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "--";
+  const code = currency?.trim().toUpperCase() || "BRL";
+  return /^[A-Z]{3}$/.test(code)
+    ? value.toLocaleString("pt-BR", { style: "currency", currency: code })
+    : value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function initials(value?: string | null) {
