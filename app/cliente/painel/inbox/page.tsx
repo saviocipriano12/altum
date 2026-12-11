@@ -40,7 +40,7 @@ import { agendaDateKey } from "@/lib/agenda-calendar";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
 import NextImage from "next/image";
 import dynamic from "next/dynamic";
-import { CSSProperties, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useSearchParams } from "next/navigation";
 import { ref as storageRef, uploadBytesResumable, getMetadata } from "firebase/storage";
 import {
@@ -113,7 +113,10 @@ import {
 } from "@/lib/pipeline";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
 
-const EmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false });
+const EmojiPicker = dynamic(() => import("emoji-picker-react").then(({ default: Picker, EmojiStyle }) =>
+  function NativeEmojiPicker(props: ComponentProps<typeof Picker>) {
+    return <Picker {...props} emojiStyle={EmojiStyle.NATIVE} />;
+  }), { ssr: false });
 const CommercialOperationInbox = dynamic(() => import("./commercial-operation-inbox").then((module) => module.CommercialOperationInbox));
 const HistoryLinkControl = dynamic(() => import("./history-link-control").then((module) => module.HistoryLinkControl));
 const PostSaleDraft = dynamic(() => import("./post-sale-draft").then((module) => module.PostSaleDraft));
@@ -2246,7 +2249,10 @@ export default function ClienteInboxPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const attachmentDialogRef = useRef<HTMLDialogElement | null>(null);
+  const emojiDialogRef = useRef<HTMLDialogElement | null>(null);
   const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const emojiCaret = useRef<{ input: HTMLTextAreaElement; offset: number } | null>(null);
+  const compositionEndedAt = useRef(-Infinity);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingGateRef = useRef(new InboxRecordingGate());
   const removeRecordingListeners = useRef<(() => void) | null>(null);
@@ -2854,7 +2860,12 @@ export default function ClienteInboxPage() {
   const canConnectChannel = canManageChannels || canManagePersonalChannel;
   const canManageSiteChat = hasModule("marketing") && hasCapability("manage_settings");
 
-  useEffect(() => { setComposerMode("message"); }, [selectedChatId]);
+  useEffect(() => {
+    setComposerMode("message");
+    emojiDialogRef.current?.close();
+    setEmojiOpen(false);
+    compositionEndedAt.current = -Infinity;
+  }, [selectedChatId]);
 
   useLayoutEffect(() => {
     aiScopeRef.current = aiScope;
@@ -3723,8 +3734,15 @@ export default function ClienteInboxPage() {
   }
 
   function appendEmoji(emoji: string) {
-    setMessageText((current) => `${current}${emoji}`);
+    const input = messageInputRef.current;
+    if (!input) return;
+    const { selectionStart, selectionEnd, value } = input;
+    emojiCaret.current = { input, offset: selectionStart + emoji.length };
+    emojiDialogRef.current?.close();
     setEmojiOpen(false);
+    setConfirmedTextScope(null);
+    setMessageText(value.slice(0, selectionStart) + emoji + value.slice(selectionEnd));
+    input.focus({ preventScroll: true });
   }
 
   async function startAudioRecording() {
@@ -4657,25 +4675,35 @@ export default function ClienteInboxPage() {
   useLayoutEffect(() => {
     const input = messageInputRef.current;
     if (!input) return;
+    const keepLastLineVisible = () => {
+      if (document.activeElement === input && input.selectionStart === input.value.length) input.scrollTop = input.scrollHeight;
+    };
     const resize = () => {
       const scrollTop = input.scrollTop;
-      const caretAtEnd = document.activeElement === input && input.selectionEnd === input.value.length;
       input.style.height = "auto";
       const borderHeight = input.offsetHeight - input.clientHeight;
       input.style.height = `${input.scrollHeight + borderHeight}px`;
-      input.scrollTop = caretAtEnd ? input.scrollHeight : scrollTop;
+      input.scrollTop = scrollTop;
+      keepLastLineVisible();
     };
+    const selection = emojiCaret.current;
+    if (selection?.input === input) input.setSelectionRange(selection.offset, selection.offset);
+    emojiCaret.current = null;
     resize();
     let width = input.clientWidth;
+    let height = input.clientHeight;
     const observer = new ResizeObserver(() => {
       if (input.clientWidth !== width) {
         width = input.clientWidth;
         resize();
+      } else if (input.clientHeight !== height) {
+        keepLastLineVisible();
       }
+      height = input.clientHeight;
     });
     observer.observe(input);
     return () => observer.disconnect();
-  }, [messageText, composerMode, selectedChatId, whatsappWindowClosed]);
+  }, [emojiOpen, messageText, composerMode, selectedChatId, whatsappWindowClosed]);
 
   const activeFilterCount = [
     statusFilter !== "all",
@@ -6397,7 +6425,7 @@ export default function ClienteInboxPage() {
         <PanelCard className={cn(
           "inbox-thread-shell min-h-0 min-w-0 flex-col overflow-hidden max-xl:rounded-none max-xl:border-0 max-xl:shadow-none",
           activeChat?.channel === "instagram" && channelStyles.instagramThread,
-          selectedChatId ? "flex h-[100dvh] max-h-[100dvh] xl:h-full xl:max-h-none" : "hidden"
+          selectedChatId ? "flex h-full" : "hidden"
         )}>
           {(error || conversationLoadError) && selectedChatId ? (
             <div role="alert" className="inbox-notice inbox-notice-danger flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs">
@@ -6412,7 +6440,7 @@ export default function ClienteInboxPage() {
             </div>
           ) : null}
           <div className="inbox-thread-header inbox-chat-header max-h-[45%] shrink-0 overflow-y-auto border-b border-[var(--cliente-border)] p-2.5 pt-[calc(env(safe-area-inset-top)+0.625rem)] sm:p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+            <div className={`${styles.threadHeaderRow} flex flex-wrap items-center justify-between gap-2 sm:gap-3`}>
               <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:flex-1 sm:basis-56 sm:gap-3">
                 <button
                   type="button"
@@ -6647,7 +6675,10 @@ export default function ClienteInboxPage() {
             <aside className={styles.suggestion} aria-label="Sugestão da Cyprian">
               <div><strong><Bot size={15} /> Sugestão da Cyprian</strong>
                 <button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia}
-                  onClick={() => setMessageText(current => current.trim() ? current : suggestedMessage)}>Usar rascunho</button>
+                  onClick={() => {
+                    setMessageText(current => current.trim() ? current : suggestedMessage);
+                    messageInputRef.current?.focus({ preventScroll: true });
+                  }}>Usar rascunho</button>
               </div>
               <p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span>
             </aside>
@@ -6710,18 +6741,6 @@ export default function ClienteInboxPage() {
               <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-soft)]">Mensagem registrada no histórico.</p>
             ) : null}
             <div className="relative">
-              {emojiOpen ? (
-                <div className="absolute bottom-[calc(100%+0.5rem)] left-0 z-30 overflow-hidden rounded-3xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] shadow-[var(--cliente-shadow-hard)]">
-                  <EmojiPicker
-                    onEmojiClick={(emoji) => appendEmoji(emoji.emoji)}
-                    lazyLoadEmojis
-                    searchPlaceHolder="Buscar emoji"
-                    width="min(360px, calc(100vw - 1.25rem))"
-                    height={360}
-                  />
-                </div>
-              ) : null}
-
               {replyTo ? (
                 <div className="mb-2 flex items-start gap-3 rounded-3xl border border-[#b7e4d4] bg-[#e7fce3] px-3 py-2 text-[#111b21] shadow-[0_12px_30px_-24px_rgba(15,23,42,0.5)]">
                   <div className="min-w-0 flex-1 border-l-4 border-[#25D366] pl-3">
@@ -6801,7 +6820,11 @@ export default function ClienteInboxPage() {
             <div className="inbox-compose-row flex min-w-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setEmojiOpen((current) => !current)}
+                onClick={() => {
+                  emojiDialogRef.current?.showModal();
+                  setEmojiOpen(true);
+                }}
+                aria-haspopup="dialog"
                 disabled={!selectedChatId || sending || sendingMedia || recordingAudio || !canOperate}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] transition hover:bg-[var(--cliente-surface-muted)] disabled:opacity-50"
                 aria-label="Adicionar emoji"
@@ -6867,11 +6890,19 @@ export default function ClienteInboxPage() {
                 }}
                 placeholder={recordedAudioFirst ? "Mensagem para depois do áudio" : mediaFiles.length ? "Legenda para o primeiro arquivo" : canOperate ? "Mensagem" : "Sem permissao para responder"}
                 rows={1}
+                enterKeyHint="enter"
+                onCompositionStart={() => { compositionEndedAt.current = Infinity; }}
+                onCompositionEnd={() => { compositionEndedAt.current = performance.now(); }}
+                onBlur={() => {
+                  if (compositionEndedAt.current === Infinity) compositionEndedAt.current = performance.now();
+                }}
                 className="inbox-chat-input min-h-11 min-w-0 flex-1 resize-none rounded-[22px] border border-transparent px-4 py-3 text-sm outline-none focus:border-[var(--cliente-border-strong)]"
                 disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate}
                 onKeyDown={(event) => {
-                  if (sendOnEnter && window.matchMedia("(min-width: 640px) and (any-pointer: fine)").matches && event.key === "Enter"
-                    && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                  // Some input methods dispatch the confirmation key just after compositionend.
+                  if (sendOnEnter && window.matchMedia("(min-width: 640px) and (pointer: fine) and (hover: hover)").matches && event.key === "Enter"
+                    && !event.shiftKey && !event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+                    && performance.now() - compositionEndedAt.current > 40) {
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
                   }
@@ -6905,6 +6936,18 @@ export default function ClienteInboxPage() {
             </div>
             </div>
           </form>}
+          <dialog ref={emojiDialogRef} aria-labelledby="inbox-emoji-title" className={styles.emojiDialog}
+            onClose={() => setEmojiOpen(false)}
+            onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+            <div className="flex items-center justify-between px-3">
+              <h2 id="inbox-emoji-title" className="text-sm font-semibold">Adicionar emoji</h2>
+              <button type="button" aria-label="Fechar emojis" className="grid size-11 place-items-center rounded-lg hover:bg-[var(--cliente-surface-hover)]"
+                onClick={() => emojiDialogRef.current?.close()}><X size={17} aria-hidden="true" /></button>
+            </div>
+            {emojiOpen ? <EmojiPicker onEmojiClick={emoji => appendEmoji(emoji.emoji)}
+              lazyLoadEmojis autoFocusSearch={false} searchPlaceHolder="Buscar emoji" previewConfig={{ showPreview: false }}
+              width="100%" height="min(360px, calc(var(--inbox-viewport-height, 100dvh) - 4.25rem))" /> : null}
+          </dialog>
         </PanelCard>
 
         {showDesktopContextPanel && isWideContextViewport ? (

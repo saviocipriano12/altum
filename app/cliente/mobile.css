@@ -117,15 +117,3 @@
   .client-portal .client-customer-drawer,
   .client-portal .client-drawer-backdrop { transition: none !important; }
 }
-@media (max-width: 1279px) {
-  .client-portal[data-client-area="inbox"] .inbox-thread-shell {
-    position: fixed;
-    inset: 0;
-    top: var(--inbox-viewport-top, 0px);
-    bottom: auto;
-    z-index: 60;
-    height: var(--inbox-viewport-height, 100dvh);
-    max-height: var(--inbox-viewport-height, 100dvh);
-    min-height: 0;
-  }
-}
