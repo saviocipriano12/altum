@@ -177,10 +177,10 @@ export async function commitAppointmentChange(input: {
       ...(lifecycleChanged ? {commercialAppointmentScheduleVersion: version + 1} : {}),
       updatedAt: FieldValue.serverTimestamp(), updatedBy: input.userId, updatedByName: input.userName});
     reserve();
-    if (current.status === "draft" && ["scheduled", "canceled"].includes(String(next.status))) for (const review of reviews.docs) {
+    if (current.status === "draft" && ["scheduled", "confirmed", "canceled"].includes(String(next.status))) for (const review of reviews.docs) {
       const data = review.data();
       if (data.type === "review_appointment" && data.leadId === leadId && data.status === "pending_approval") tx.update(review.ref, {
-        status: next.status === "scheduled" ? "approved" : "rejected", reviewedBy: input.userId, reviewedByName: input.userName,
+        status: next.status === "canceled" ? "rejected" : "approved", reviewedBy: input.userId, reviewedByName: input.userName,
         ...(input.review ? {reviewNote: input.review.note || null} : {}), reviewedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       });
     }

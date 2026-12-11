@@ -53,6 +53,14 @@ test("chosen range, review decision and appointment history commit together", as
   assert.equal((await f.appointment.get()).data()?.version, 2); assert.equal((await f.appointment.get()).data()?.startAt, startAt);
   assert.equal((await f.review.get()).data()?.status, "approved"); assert.equal((await f.lead.collection("events").get()).size, 1);
 });
+test("direct confirmation of a draft with a real time also completes the pending review", async () => {
+  const f = await fixture();
+  const response = await patch(request({status: "confirmed", startAt, endAt}),
+    {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})});
+  assert.equal(response.status, 200);
+  assert.equal((await f.appointment.get()).get("status"), "confirmed");
+  assert.equal((await f.review.get()).get("status"), "approved");
+});
 test("stale revision, deleted appointment and revoked access produce no change", async () => {
   for (const scenario of ["revision", "delete", "access"] as const) {
     const f = await fixture();

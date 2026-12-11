@@ -89,6 +89,8 @@ test("one customer event selects one plan-authored question and persists one act
     roles: [{ roleId: "reception", assignees: [owner], actions: { send_text: "execute", send_media: "execute" } },
       { roleId: "catalog", assignees: [{ kind: "agent", id: "catalog" }],
         actions: { send_text: "deny", send_media: "deny" } },
+      { roleId: "scheduling", assignees: [{ kind: "human", id: "seller" }],
+        actions: { send_text: "execute", send_media: "deny" } },
       { roleId: "sales", assignees: [{ kind: "human", id: "seller" }],
         actions: { send_text: "execute", send_media: "deny" } }],
     intakeFields: [
@@ -115,6 +117,23 @@ test("one customer event selects one plan-authored question and persists one act
   assert.equal(second.application.status, "duplicate");
   assert.equal(modelCalls, 1);
   assert.equal((await getCommercialCase({ tenantId, caseId: input.caseId }))?.version, 3);
+});
+
+test("a request for a new meeting is routed to the human scheduler without promising a booking", async () => {
+  await adminDb.collection("users").doc("seller").set({ uid: "seller", tenantId, role: "client_agent", status: "active" });
+  await adminDb.collection("tenant_users").doc(tenantId + "_seller").set({ tenantId, userId: "seller", role: "client_agent", status: "active" });
+  await adminDb.collection("tenant_channels").doc("channel-1").set({ tenantId, channelScope: "shared" });
+  const input = await ready(`meeting-request-${suffix}`,
+    "Pode ser quinta à tarde para a demonstração. Dá pra reservar às 15h?");
+  const selected = await selectNextCommercialWork(input, async () => assert.fail("meeting requests must not depend on generated decisions"));
+  assert.equal(selected.decision.outcome, "handoff");
+  assert.ok(selected.decision.outcome === "handoff");
+  assert.match(selected.decision.reason, /valide a disponibilidade/);
+  const application = await applyCommercialDecision({ tenantId, caseId: input.caseId, sourceId: selected.sourceId });
+  assert.equal(application.status, "applied");
+  const action = await getCommercialAction({ tenantId, caseId: input.caseId, actionId: application.resultId });
+  assert.match(action?.text || "", /vou chamar uma pessoa da equipe/i);
+  assert.doesNotMatch(action?.text || "", /confirmad|reservad/i);
 });
 
 test("a social-only message becomes one safe deterministic reply", async () => {

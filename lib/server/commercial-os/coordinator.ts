@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { requestsNewAppointment } from "@/lib/appointment-request";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { catalogMediaPayloadHash, getCommercialAction, proposeCommercialAction, renderCommercialHandoffCustomerText } from "./action-store";
 import { getCommercialCaseContext } from "./case-context";
@@ -60,11 +61,14 @@ export async function selectNextCommercialWork(input: {
       role.assignees.some((person) => person.kind === "agent" && context.owner?.kind === "agent" && person.id === context.owner.id));
   const appointmentAvailable = canReply && appointmentStatusEnabled(activePlan.plan);
   const explicitChange = appointmentAvailable ? parseAppointmentChangeRequest(customerText) : null;
-  const orderRequest = canReply && !explicitChange && shopifyOrderStatusEnabled(activePlan.plan) && parseOrderStatusRequest(customerText);
-  const explicitInquiry = appointmentAvailable && !explicitChange && !orderRequest ? parseAppointmentStatusRequest(customerText) : null;
-  const contextualChange = appointmentAvailable && !explicitChange && !orderRequest && !explicitInquiry
+  const previousMessage = context.events.findLast(event => event.version < latest.version && event.message && canProcessAfterAgentReturn(context, event));
+  const newMeetingRequest = appointmentAvailable && !explicitChange &&
+    requestsNewAppointment(customerText, previousMessage?.kind === "assistant_message" ? previousMessage.message?.text : null);
+  const orderRequest = canReply && !explicitChange && !newMeetingRequest && shopifyOrderStatusEnabled(activePlan.plan) && parseOrderStatusRequest(customerText);
+  const explicitInquiry = appointmentAvailable && !explicitChange && !newMeetingRequest && !orderRequest ? parseAppointmentStatusRequest(customerText) : null;
+  const contextualChange = appointmentAvailable && !explicitChange && !newMeetingRequest && !orderRequest && !explicitInquiry
     ? parseContextualAppointmentChange(customerText) : null;
-  const contextualInquiry = appointmentAvailable && !explicitChange && !orderRequest && !explicitInquiry && !contextualChange
+  const contextualInquiry = appointmentAvailable && !explicitChange && !newMeetingRequest && !orderRequest && !explicitInquiry && !contextualChange
     ? parseContextualAppointmentDetail(customerText) : null;
   const shouldLookUp = !!(orderRequest || explicitInquiry || contextualInquiry || contextualChange);
   const statusChatId = shouldLookUp ? (await getCommercialCase(input))?.primaryChatId : null;
@@ -74,7 +78,7 @@ export async function selectNextCommercialWork(input: {
   const order = scope && orderRequest ? await findOrderStatus(scope) : null;
   const agenda = scope && (explicitInquiry || contextualInquiry) ? await findAppointmentStatus(scope) : null;
   const appointment = agenda?.proof;
-  const schedulingRequest = !!(explicitInquiry || agenda || appointmentRequest);
+  const schedulingRequest = !!(explicitInquiry || agenda || appointmentRequest || newMeetingRequest);
   if ((orderRequest || schedulingRequest) && context.owner?.kind === "agent") {
     const roles = schedulingRequest ? ["scheduling", "relationship", "sales"] : ["relationship", "sales"];
     const humanRole = roles.map((roleId) => activePlan.plan.roles.find((role) =>
@@ -82,6 +86,7 @@ export async function selectNextCommercialWork(input: {
       ?? activePlan.plan.roles.find((role) => role.assignees.some((person) => person.kind === "human"));
     const reason = appointmentRequest
       ? appointmentRequest.kind === "cancel" ? "O cliente pediu o cancelamento de um compromisso." : "O cliente pediu a remarcação de um compromisso."
+      : newMeetingRequest ? "O cliente pediu uma reunião. Confira a mensagem de origem e valide a disponibilidade antes de confirmar."
       : (agenda?.request.detail ?? explicitInquiry?.detail) ? "O cliente pediu o endereço ou link de um compromisso. A equipe precisa conferir o dado na Agenda antes de responder."
       : schedulingRequest ? "O cliente perguntou pelo compromisso e a Altum precisa de ajuda para confirmar qual agendamento está vinculado a esta conversa."
       : "O cliente pediu o status do pedido e a Altum não conseguiu confirmar um pedido vinculado à conversa.";

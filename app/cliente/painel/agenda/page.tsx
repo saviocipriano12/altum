@@ -57,6 +57,8 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 
+import { conversationSourceHref, scopeConversationSourceHref } from "@/lib/conversation-source-link";
+
 type LeadItem = {
   id: string;
   nome?: string;
@@ -72,6 +74,11 @@ type AppointmentItem = EditableAppointment & {
   meetingUrl?: string | null;
   notes?: string | null;
   ownerUserId?: string | null;
+  requestedByCustomer?: boolean;
+  sourceChatId?: string;
+  sourceMessageId?: string;
+  sourceMessageGeneration?: string;
+  sourceMessageRevision?: string;
 };
 
 type FollowUpTask = {
@@ -862,6 +869,7 @@ function UnifiedAgendaWorkspace() {
     onToggleTask: toggleTaskStatus,
     onPostponeTask: setPostponingTask,
     canViewInbox: hasModule("inbox"),
+    tenantId: tenant?.tenantId,
     onOpenPostSale: canOpenPostSale ? openPostSaleConversation : undefined,
     recordHref,
     followUpHref,
@@ -1444,6 +1452,7 @@ function AgendaBucketSection({
   onPostponeTask,
   onOpenPostSale,
   canViewInbox,
+  tenantId,
   recordHref,
   followUpHref,
 }: {
@@ -1459,6 +1468,7 @@ function AgendaBucketSection({
   onToggleTask: (task: FollowUpTask) => Promise<void>;
   onPostponeTask: (task: FollowUpTask) => void;
   canViewInbox: boolean;
+  tenantId?: string;
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
   recordHref: (page: "inbox" | "crm", leadId: string, task?: FollowUpTask) => string;
   followUpHref: (task: FollowUpTask) => string;
@@ -1478,7 +1488,11 @@ function AgendaBucketSection({
         {items.map((entry) => {
           if (entry.kind === "appointment") {
             const apt = entry.raw;
-            const badge = appointmentStatusBadge(apt.status);
+            const customerRequest = apt.status === "draft" && apt.requestedByCustomer;
+            const badge = customerRequest ? { label: "Pedido do cliente", tone: "ai" as const } : appointmentStatusBadge(apt.status);
+            const sourceHref = apt.requestedByCustomer && apt.sourceMessageId ? scopeConversationSourceHref(
+              conversationSourceHref(apt.sourceChatId, apt.sourceMessageId, apt.sourceMessageGeneration, apt.sourceMessageRevision), tenantId,
+            ) : null;
             const open = isOpenAppointment(apt);
             const isBusy = busyId === entry.id;
 
@@ -1511,6 +1525,9 @@ function AgendaBucketSection({
                       {apt.leadCompany ? ` (${apt.leadCompany})` : ""}
                       {apt.ownerName ? ` · Resp: ${apt.ownerName}` : ""}
                     </p>
+                    {customerRequest && apt.notes ? (
+                      <p className="mt-1 max-w-prose break-words text-xs text-[var(--cliente-text)]">{apt.notes}</p>
+                    ) : null}
                   </div>
                 </div>
 
@@ -1526,12 +1543,13 @@ function AgendaBucketSection({
                       <Video className="h-3.5 w-3.5" /> Entrar <ExternalLink className="h-3 w-3" />
                     </a>
                   ) : null}
-                  {apt.leadId ? (
+                  {canViewInbox && apt.leadId ? (
                     <Link
-                      href={recordHref("inbox", apt.leadId)}
+                      href={sourceHref || recordHref("inbox", apt.leadId)}
                       className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
-                      <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" /> Chat
+                      <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" aria-hidden="true" />
+                      {sourceHref ? "Ver pedido" : "Chat"}
                     </Link>
                   ) : null}
                   {apt.leadId && hasAssistedMeetings ? (

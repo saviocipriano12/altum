@@ -99,6 +99,7 @@ import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/
 import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/lib/server/crm/agent-commercial-task";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
 import {createConversationCommercialDraft} from "@/lib/server/crm/agent-commercial-draft";
+import { requestsNewAppointment } from "@/lib/appointment-request";
 import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
 import { prepareConversationProjectionEffects } from "@/lib/server/crm/conversation-projection-effects";
@@ -5471,6 +5472,14 @@ export async function handleIncomingMessage(
     (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer") &&
     specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read") &&
     !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
+  const previousTurn = conversation[inboundConversationIndex - 1];
+  const meetingRequest = messageType.toLowerCase() === "text" && !liveCatalogTurn && !confirmedTeamHandoff &&
+    !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics) &&
+    requestsNewAppointment(inboundText, previousTurn?.sender === "agent" &&
+      ["sent", "delivered", "read"].includes(previousTurn.deliveryStatus || "") ? previousTurn.text : null);
+  const canPrepareAppointment = meetingRequest && Boolean(conversationFence) && tenantEntitlements.modules.crm &&
+    specialistExecution.allowedTools.includes("calendar_write") && specialistExecution.allowedCapabilities.includes("schedule") &&
+    !/\b(senha|cvv|codigo de seguranca|cartao completo)\b/i.test(normalizeResponsePreferenceText(inboundText));
   const directReply = canUsePublishedReply
     ? findDirectPublishedReply(inboundText, kbDocs) ||
       findReferencedPublishedPrice(inboundText, kbDocs, conversation, messageId) ||
@@ -5483,7 +5492,7 @@ export async function handleIncomingMessage(
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
-  if (shouldUseProviderLlm && !directPublishedReply && !confirmedTeamHandoff && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
+  if (shouldUseProviderLlm && !meetingRequest && !directPublishedReply && !confirmedTeamHandoff && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
       llmRun = await runConversationAgent(
         {
@@ -5609,6 +5618,13 @@ export async function handleIncomingMessage(
   const choice = liveCatalogTurn || (confirmedTeamHandoff ? {
     decision: "handoff" as const, reason: "published_team_handoff_accepted", confidence: 0.99,
     nextAction: "assumir_handoff_humano", ledBy: "fallback" as const, responseText: null,
+  } : meetingRequest ? canPrepareAppointment ? {
+    decision: "respond" as const, reason: "appointment_request_for_review", confidence: 0.99,
+    nextAction: "revisar_pedido_de_agenda", ledBy: "fallback" as const,
+    responseText: "A equipe precisa conferir a disponibilidade antes de confirmar a reunião.",
+  } : {
+    decision: "handoff" as const, reason: "appointment_request_needs_team", confidence: 0.99,
+    nextAction: "assumir_handoff_humano", ledBy: "fallback" as const, responseText: null,
   } : !tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
     decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
     nextAction: "confirmar_pedido_com_vendedor", ledBy: "fallback" as const, responseText: null,
@@ -5695,7 +5711,7 @@ export async function handleIncomingMessage(
     ? null
     : commercialOfferBundle.primaryOffer;
   const checkoutAction = resolveCommercialCheckoutAction({
-    offer: liveCatalogTurn || contractContactReply ? null : commercialOfferBundle.primaryOfferData,
+    offer: liveCatalogTurn || contractContactReply || meetingRequest ? null : commercialOfferBundle.primaryOfferData,
     inboundText,
   });
   const actionPlan = compileAiActionPlan({
@@ -6637,8 +6653,21 @@ const handlerEffects: HandlerEffect[] = [];
     }
   }
 
-  let responseText =
-    chooseConversationalReply({
+  let appointmentRequestDraftId: string | null = null;
+  if (canPrepareAppointment && conversationFence) {
+    try {
+      appointmentRequestDraftId = await createConversationCommercialDraft({
+        tenantId, leadId: conversationFence.leadId, conversationFence, kind: "appointment",
+        title: "Pedido de reunião", summary: inboundText, requestedByCustomer: true,
+      });
+    } catch (error) {
+      if (error instanceof AgentCommercialContextChanged) return { decision: "skip", reason: "appointment_request_context_changed" };
+      throw error;
+    }
+  }
+  let responseText = appointmentRequestDraftId
+    ? "Registrei seu pedido de reunião. A equipe ainda precisa conferir a disponibilidade antes de confirmar."
+    : chooseConversationalReply({
       llmResponseText: controlledReply || llmResult?.responseText || choice.responseText || "",
       previousOutboundText: runtimeState?.lastOutboundText || null,
       fallbackWriterText: makeLeadFacingReply({
@@ -6907,6 +6936,7 @@ const handlerEffects: HandlerEffect[] = [];
     verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
     verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),
     audioDelivery: shouldSendVoiceReply,
+    verifiedExecution: Boolean(appointmentRequestDraftId),
   });
   finalOutboundText = responseComposition.text;
   responseText = responseComposition.messages[0] || finalOutboundText;
@@ -7083,7 +7113,7 @@ const handlerEffects: HandlerEffect[] = [];
       slot: "checkout", text: checkoutStandaloneText, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
   }
 
-  const mediaDoc = liveCatalogTurn ? null : selectMediaDocForLead({
+  const mediaDoc = liveCatalogTurn || meetingRequest ? null : selectMediaDocForLead({
     inboundText,
     kbDocs,
     conversation,
@@ -7179,6 +7209,7 @@ const handlerEffects: HandlerEffect[] = [];
       "chat_state",
       "tenant_settings.ai",
       ...(directPublishedReply ? ["published_policy_reply"] : []),
+      ...(appointmentRequestDraftId ? ["appointment_request_draft_committed"] : []),
       shouldUseWhatsApp ? "whatsapp_send" : isMetaConversation ? "meta_send" : "site_chat_reply",
       ...(checkoutAction.shouldSend && checkoutActionAuthorized ? ["catalog_checkout"] : []),
       ...(checkoutAction.shouldSend && !checkoutActionAuthorized ? ["catalog_checkout_approval_required"] : []),
