@@ -2475,7 +2475,7 @@ export default function ClienteInboxPage() {
   const conversationContextButton = useRef<HTMLButtonElement>(null);
   const handoffSummaryButton = useRef<HTMLButtonElement>(null);
   const handoffHeading = useRef<HTMLHeadingElement>(null);
-  const contextOpenedFromHandoff = useRef(false);
+  const contextHandoffOpenerScope = useRef<string | null>(null);
   const [handoffFocusScope, setHandoffFocusScope] = useState<string | null>(null);
   const [pinConversationContext, setPinConversationContext] = useState(true);
   const contextPreferenceKey = tenant?.userId ? `cyprian:inbox-context:${tenant.userId}` : "";
@@ -2603,8 +2603,8 @@ export default function ClienteInboxPage() {
 
   function closeConversationContext() {
     setShowDetailsDrawer(false);
-    const opener = contextOpenedFromHandoff.current ? handoffSummaryButton : conversationContextButton;
-    contextOpenedFromHandoff.current = false;
+    const opener = contextHandoffOpenerScope.current === arrivalScope ? handoffSummaryButton : conversationContextButton;
+    contextHandoffOpenerScope.current = null;
     requestAnimationFrame(() => (opener.current ?? conversationContextButton.current)?.focus({ preventScroll: true }));
   }
 
@@ -2616,7 +2616,7 @@ export default function ClienteInboxPage() {
     url.searchParams.set("messageGeneration", source.generation);
     if (source.revision) url.searchParams.set("messageRevision", source.revision);
     else url.searchParams.delete("messageRevision");
-    contextOpenedFromHandoff.current = false;
+    contextHandoffOpenerScope.current = null;
     setShowDetailsDrawer(false);
     window.history.replaceState(null, "", url);
   }
@@ -3467,8 +3467,6 @@ export default function ClienteInboxPage() {
     setCommercialCase(null);
     setCommercialHandoffError(false);
     setCommercialHandoffLoading(false);
-    setHandoffFocusScope(null);
-    contextOpenedFromHandoff.current = false;
     const controller = new AbortController();
     selectedChatContextRef.current = { tenantId: tenant?.tenantId, chatId: selectedChatId, controller };
     setPreparedConversationScope(arrivalScope);
@@ -6747,7 +6745,7 @@ export default function ClienteInboxPage() {
                   ref={conversationContextButton}
                   type="button"
                   onClick={() => {
-                    contextOpenedFromHandoff.current = false;
+                    contextHandoffOpenerScope.current = null;
                     if (isWideContextViewport) {
                       const next = !showDesktopContextPanel;
                       setPinConversationContext(next);
@@ -6810,8 +6808,9 @@ export default function ClienteInboxPage() {
             <button ref={handoffSummaryButton} type="button" aria-controls="inbox-customer-context"
               aria-haspopup={isWideContextViewport ? undefined : "dialog"}
               className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 font-semibold text-[var(--cliente-primary)] hover:bg-[var(--cliente-surface-hover)] focus-visible:outline focus-visible:outline-2"
-              onClick={() => {
-                contextOpenedFromHandoff.current = true;
+              onClick={event => {
+                event.currentTarget.focus({ preventScroll: true });
+                contextHandoffOpenerScope.current = arrivalScope;
                 setHandoffFocusScope(arrivalScope);
                 setShowDetailsDrawer(true);
               }}>Ver resumo <ArrowRight size={14} aria-hidden="true" /></button>
