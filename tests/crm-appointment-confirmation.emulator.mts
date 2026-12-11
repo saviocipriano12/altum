@@ -115,6 +115,45 @@ test("the current customer review can be acknowledged and the reviewed slot save
   assert.equal((await f.lead.collection("events").get()).size, 1);
 });
 
+test("a customer reply after a reservation must be reviewed before confirming the same slot", async () => {
+  const f = await customerRequestFixture();
+  const slot = {startAt: "2026-12-17T13:00:00.000Z", endAt: "2026-12-17T14:00:00.000Z"};
+  assert.equal((await patch(request({status: "scheduled", ...slot}), f.context)).status, 200);
+  const text = "Quinta não consigo mais. Pode ser sexta às 10h?";
+  const reply = await f.add("after_reservation", 1440, text);
+  const rejected = await patch(request({status: "confirmed"}), f.context);
+  assert.equal(rejected.status, 409);
+  const first = (await rejected.json()).customerReview;
+  assert.deepEqual(first.messages, [{id: reply.id, text}]);
+  assert.equal((await f.appointment.get()).get("status"), "scheduled");
+  assert.equal((await f.appointment.get()).get("startAt"), slot.startAt);
+
+  await f.add("clarified", 1460, "Consegui ajustar. Mantemos quinta às 10h.");
+  const newer = await patch(request({status: "confirmed", reviewedCustomerRevision: first.revision}), f.context);
+  assert.equal(newer.status, 409);
+  const second = (await newer.json()).customerReview;
+  assert.equal(second.messageCount, 2);
+  assert.notEqual(second.revision, first.revision);
+  const approved = {status: "confirmed", reviewedCustomerRevision: second.revision};
+  assert.equal((await patch(request(approved), f.context)).status, 200);
+  assert.equal((await patch(request(approved), f.context)).status, 200);
+  assert.equal((await f.appointment.get()).get("status"), "confirmed");
+  assert.equal((await f.appointment.get()).get("startAt"), slot.startAt);
+  assert.equal((await f.lead.collection("events").get()).size, 2);
+});
+
+test("confirming an unchanged reservation reuses the review already completed when assigning its slot", async () => {
+  const f = await customerRequestFixture();
+  await f.add("preference", 1500, "Pode ser sexta às 10h.");
+  const scheduled = {status: "scheduled", startAt: "2026-12-18T13:00:00.000Z", endAt: "2026-12-18T14:00:00.000Z"};
+  const response = await patch(request(scheduled), f.context);
+  assert.equal(response.status, 409);
+  const {customerReview} = await response.json();
+  assert.equal((await patch(request({...scheduled, reviewedCustomerRevision: customerReview.revision}), f.context)).status, 200);
+  assert.equal((await patch(request({status: "confirmed"}), f.context)).status, 200);
+  assert.equal((await f.appointment.get()).get("status"), "confirmed");
+});
+
 test("appointment approval verifies the original request and keeps the no-change path available", async () => {
   const fresh = await customerRequestFixture();
   await fresh.add("old_import", -240, "Histórico antigo");

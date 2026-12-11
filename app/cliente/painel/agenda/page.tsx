@@ -31,6 +31,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { CrmDetailRequests, crmDetailScope } from "@/lib/crm-detail-refresh";
 import { fetchInboxJson, retryInitialInboxRead } from "@/lib/inbox-request";
 import type { EditableAppointment } from "@/lib/appointment-update";
+import type { AppointmentCustomerReview } from "@/lib/appointment-request";
 import { hasTeamWideCommercialAccess, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
@@ -290,7 +291,10 @@ function UnifiedAgendaWorkspace() {
     if (requestedCreation === "return" && leadIdFromQuery) return "task";
     return requestedCreation === "appointment" ? "appointment" : null;
   });
-  const [editingAppointmentTime, setEditingAppointmentTime] = useState<AppointmentItem | null>(null);
+  const [editingAppointmentTime, setEditingAppointmentTime] = useState<{
+    appointment: AppointmentItem;
+    confirmationReview?: AppointmentCustomerReview;
+  } | null>(null);
   const [cancelingAppointment, setCancelingAppointment] = useState<AppointmentItem | null>(null);
   const [canceledAppointment, setCanceledAppointment] = useState<AppointmentItem | null>(null);
   const [postponingTask, setPostponingTask] = useState<FollowUpTask | null>(null);
@@ -615,7 +619,13 @@ function UnifiedAgendaWorkspace() {
           }),
         }
       );
-      const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; appointmentId?: string; error?: string };
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean; appointmentId?: string; error?: string; customerReview?: AppointmentCustomerReview;
+      };
+      if (res.status === 409 && nextStatus === "confirmed" && payload.customerReview) {
+        setEditingAppointmentTime({ appointment: item, confirmationReview: payload.customerReview });
+        return;
+      }
       if (!res.ok || payload?.ok !== true || payload.appointmentId !== item.id) {
         if (res.status === 409) await loadAgenda();
         throw new Error(payload?.error || "Não foi possível confirmar a alteração do compromisso.");
@@ -869,7 +879,7 @@ function UnifiedAgendaWorkspace() {
     canOperate,
     hasAssistedMeetings,
     onAppointmentAction: saveAppointmentStatus,
-    onEditAppointmentTime: setEditingAppointmentTime,
+    onEditAppointmentTime: (appointment: AppointmentItem) => setEditingAppointmentTime({ appointment }),
     onCancelAppointment: setCancelingAppointment,
     onToggleTask: toggleTaskStatus,
     onPostponeTask: setPostponingTask,
@@ -891,14 +901,16 @@ function UnifiedAgendaWorkspace() {
     <CrmWorkspace>
       {canOperate && tenant?.tenantId && editingAppointmentTime ? (
         <AppointmentTimeDialog
-          key={editingAppointmentTime.id}
+          key={editingAppointmentTime.appointment.id}
           tenantId={tenant.tenantId}
-          appointment={editingAppointmentTime}
+          appointment={editingAppointmentTime.appointment}
+          confirmationReview={editingAppointmentTime.confirmationReview}
           onDismiss={(refresh) => { setEditingAppointmentTime(null); if (refresh) void loadAgenda(); }}
           onConfirm={(startAt, wasDraft) => {
             setEditingAppointmentTime(null);
             revealSavedDate(startAt);
-            setNotice(`Compromisso ${wasDraft ? "agendado" : "reagendado"} para ${formatLocalCalendarTime(startAt, "Sem data", companyTimeZone)}.`);
+            const action = editingAppointmentTime.confirmationReview ? "confirmado" : wasDraft ? "agendado" : "reagendado";
+            setNotice(`Compromisso ${action} para ${formatLocalCalendarTime(startAt, "Sem data", companyTimeZone)}.`);
             void loadAgenda();
           }}
         />

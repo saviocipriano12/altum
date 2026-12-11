@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, useEffect, useRef } from "react";
+import { ReactNode, useEffect, useRef, type RefObject } from "react";
 import { X } from "lucide-react";
 import { CrmAvatar, CrmBadge, type CrmTone } from "@/app/cliente/painel/components/crm-workspace";
 
@@ -20,6 +20,7 @@ type CustomerProfileDrawerProps = {
   footer?: ReactNode;
   width?: "md" | "lg";
   scrollKey?: string;
+  initialFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 };
 
@@ -39,6 +40,7 @@ export function CustomerProfileDrawer({
   footer,
   width = "lg",
   scrollKey,
+  initialFocusRef,
   children,
 }: CustomerProfileDrawerProps) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -59,7 +61,10 @@ export function CustomerProfileDrawer({
 
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
-    const focusDrawer = window.requestAnimationFrame(() => closeButtonRef.current?.focus());
+    const focusDrawer = window.requestAnimationFrame(() => {
+      const initialFocus = initialFocusRef?.current;
+      (initialFocus && drawerRef.current?.contains(initialFocus) ? initialFocus : closeButtonRef.current)?.focus();
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -94,7 +99,7 @@ export function CustomerProfileDrawer({
       document.removeEventListener("keydown", onKeyDown);
       previousFocus?.focus();
     };
-  }, [open]);
+  }, [open, initialFocusRef]);
 
   if (!open) return null;
 

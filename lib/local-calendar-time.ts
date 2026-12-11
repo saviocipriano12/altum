@@ -26,8 +26,18 @@ export function differentCompanyTimeZone(companyTimeZone?: string) {
 export function formatLocalCalendarTime(value: unknown, fallback = "Sem prazo", timeZone?: string) {
   const iso = activityDateIso(value);
   if (!iso) return fallback;
+  return calendarTimeFormatter(timeZone).format(new Date(iso));
+}
+
+function calendarTimeFormatter(timeZone?: string) {
   return new Intl.DateTimeFormat("pt-BR", {
     weekday: "short", day: "2-digit", month: "2-digit", year: "numeric",
     hour: "2-digit", minute: "2-digit", timeZone, timeZoneName: "short",
-  }).format(new Date(iso));
+  });
+}
+
+export function formatLocalCalendarRange(start: Date, end: Date, timeZone?: string) {
+  const formatter = calendarTimeFormatter(timeZone);
+  const zoneAt = (date: Date) => formatter.formatToParts(date).find(part => part.type === "timeZoneName")?.value;
+  return zoneAt(start) === zoneAt(end) ? formatter.formatRange(start, end) : `${formatter.format(start)} – ${formatter.format(end)}`;
 }
