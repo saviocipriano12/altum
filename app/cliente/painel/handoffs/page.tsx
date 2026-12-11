@@ -15,6 +15,7 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 const filters = [
   { id: "all", label: "Todos" },
   { id: "waiting", label: "Sem responsável" },
+  { id: "mine", label: "Comigo" },
   { id: "assigned", label: "Com responsável" },
 ] as const;
 const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
@@ -45,7 +46,7 @@ function HandoffQueue({ tenantId }: { tenantId: string }) {
   const actionRequest = useRef<AbortController | null>(null);
 
   const load = useCallback(async (quiet = false) => {
-    if (quiet && (loadingRequest.current || actionRequest.current)) return;
+    if (quiet && (loadingRequest.current || actionRequest.current)) return null;
     loadingRequest.current?.abort();
     const controller = new AbortController();
     loadingRequest.current = controller;
@@ -53,12 +54,15 @@ function HandoffQueue({ tenantId }: { tenantId: string }) {
     try {
       const { response, payload } = await fetchInboxJson<{ items?: HandoffQueueRow[]; error?: string }>(signal =>
         authedFetch(endpoint, { signal: AbortSignal.any([controller.signal, signal]) }));
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return null;
       if (!response.ok) throw new Error(payload.error || "Não foi possível carregar a fila.");
-      setRows(payload.items ?? []);
+      const items = payload.items ?? [];
+      setRows(items);
       setLoadError("");
+      return items;
     } catch (error) {
       if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Não foi possível carregar a fila.");
+      return null;
     } finally {
       if (loadingRequest.current === controller) {
         loadingRequest.current = null;
@@ -90,21 +94,33 @@ function HandoffQueue({ tenantId }: { tenantId: string }) {
     actionRequest.current = controller;
     setActing(row.chatId);
     setNotice(null);
+    const conversationPath = commercialHref("inbox", { tenantId, chatId: row.chatId });
     try {
       const { response, payload } = await fetchInboxJson<{ chatId?: string; error?: string }>(signal =>
         authedFetch(endpoint, { method: "POST", signal: AbortSignal.any([controller.signal, signal]),
           headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatId: row.chatId, version: row.version }) }));
       if (controller.signal.aborted) return;
       if (response.ok && payload.chatId === row.chatId) {
-        router.push(commercialHref("inbox", { tenantId, chatId: row.chatId }));
+        router.push(conversationPath);
         return;
       }
+      if (response.ok || response.status >= 500) throw new Error("Confirmação do atendimento pendente.");
       setNotice({ chatId: row.chatId, text: payload.error || "Não foi possível confirmar. Confira a fila e tente novamente." });
       await load();
     } catch {
       if (!controller.signal.aborted) {
-        setNotice({ chatId: row.chatId, text: "A confirmação não chegou. Confira a fila antes de tentar novamente." });
-        await load();
+        const refreshed = await load();
+        if (controller.signal.aborted) return;
+        if (refreshed?.some(item => item.chatId === row.chatId && item.version === row.version &&
+            item.ownedByViewer && item.canOpen)) {
+          router.push(conversationPath);
+          return;
+        }
+        setNotice({
+          chatId: row.chatId,
+          text: refreshed ? "A confirmação não chegou. Confira a fila antes de tentar novamente."
+            : "Ainda não foi possível confirmar quem assumiu. Atualize a fila para conferir.",
+        });
       }
     } finally {
       if (actionRequest.current === controller) {
@@ -116,7 +132,8 @@ function HandoffQueue({ tenantId }: { tenantId: string }) {
 
   const term = search.trim().toLocaleLowerCase("pt-BR");
   const visible = (rows || []).filter(row => (!chatIdFilter || row.chatId === chatIdFilter) &&
-    (filter === "all" || (filter === "waiting" ? !row.ownerName : Boolean(row.ownerName))) &&
+    (filter === "all" || (filter === "mine" && row.ownedByViewer) ||
+      (filter === "waiting" && !row.ownerName) || (filter === "assigned" && Boolean(row.ownerName))) &&
     (!term || `${row.contactName} ${row.ownerName} ${row.reason}`.toLocaleLowerCase("pt-BR").includes(term)));
   const showQueue = Boolean(rows?.length);
 
@@ -179,7 +196,7 @@ function HandoffQueue({ tenantId }: { tenantId: string }) {
                   <p className="break-words text-sm text-[var(--cliente-card-text-muted)]">{row.reason}</p>
                   <p className="break-words text-xs text-[var(--cliente-card-text-muted)]">
                     <time dateTime={new Date(row.requestedAt).toISOString()} title={dateFormat.format(row.requestedAt)}>Encaminhado {formatWait(row.requestedAt)}</time>
-                    {" · "}{row.ownerName || "Sem responsável"}{" · "}{row.aiPaused ? "IA pausada" : "IA sem pausa"}
+                    {" · "}{row.ownedByViewer ? "Com você" : row.ownerName || "Sem responsável"}{" · "}{row.aiPaused ? "IA pausada" : "IA sem pausa"}
                   </p>
                   {notice?.chatId === row.chatId && <p role="status" className="break-words text-sm font-medium">{notice.text}</p>}
                 </div>

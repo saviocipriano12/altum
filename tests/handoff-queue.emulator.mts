@@ -97,6 +97,7 @@ test("team queue survives expiration and admits exactly one scoped claimant", as
     assert.equal(items[0].aiPaused, true);
     assert.equal(items[0].contactName, "Novo pedido");
     assert.equal(items[0].canOpen, false);
+    assert.equal(items[0].ownedByViewer, false);
     const managed = await GET(request(manager.token), context);
     const managerItems = (await managed.json()).items;
     assert.deepEqual(managerItems.map((row: { contactName: string }) => row.contactName),
@@ -121,7 +122,12 @@ test("team queue survives expiration and admits exactly one scoped claimant", as
     const messages = await scoped("chats", urgent.id).firestore.collection("messages").where("chatId", "==", urgent.id).get();
     assert.equal(messages.size, 1);
     const own = await GET(request(winner.token), context);
-    assert.equal((await own.json()).items[0].contactName, "Urgente antigo");
+    const winnerItem = (await own.json()).items[0];
+    assert.equal(winnerItem.contactName, "Urgente antigo");
+    assert.equal(winnerItem.ownedByViewer, true);
+    assert.equal(winnerItem.version, version);
+    const managerView = await GET(request(manager.token), context);
+    assert.equal((await managerView.json()).items.find((row: { chatId: string }) => row.chatId === urgent.id).ownedByViewer, false);
     const other = await GET(request(loser.token), context);
     assert.equal((await other.json()).items.some((row: { chatId: string }) => row.chatId === urgent.id), false);
 

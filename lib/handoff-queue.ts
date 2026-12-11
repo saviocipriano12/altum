@@ -6,6 +6,7 @@ export type HandoffQueueRow = {
   reason: string;
   requestedAt: number;
   ownerName: string;
+  ownedByViewer: boolean;
   priority: "high" | "medium" | "low";
   aiPaused: boolean;
   canOpen: boolean;

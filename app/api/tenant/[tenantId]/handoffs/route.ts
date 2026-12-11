@@ -90,6 +90,7 @@ export async function GET(req: Request, context: Context) {
         reason = handoffReasonLabel(reason);
         const priority = chat.priority === "high" || chat.priority === "medium" ? chat.priority : "low";
         items.push({ chatId: doc.id, version: handoff.version, ownerName: handoff.ownerId ? handoff.ownerName || "Atendente" : "",
+          ownedByViewer: canOpen && handoff.ownerId === user.uid,
           requestedAt: handoff.requestedAt, aiPaused: handoff.aiPaused, canOpen, canClaim, priority,
           channel: clean(chat.channel, 40),
           contactName: canOpen ? clean(chat.contactName, 140) || clean(chat.contactPhone, 60) || "Cliente" : "Novo pedido",
