@@ -9,6 +9,8 @@ test("buyer budget is explicit, never a telephone, year or quoted seller price",
   for (const text of ["Meu telefone é 11999998888", "Estamos no ano 2026", "Tenho 250 funcionários", "O vendedor cobrou R$ 5000", "Qual o orçamento de 5000?", "Se eu posso investir 5000", "Não posso investir 5000"]) assert.equal(facts(text).budgetBand, undefined, text);
   assert.equal(facts("Meu orçamento é R$ 5.000 reais").budgetBand, "5.000 reais");
   assert.equal(facts("Posso investir até 8 mil").budgetBand, "8 mil");
+  assert.equal(facts("Tenho até R$ 8 mil e quero começar no próximo mês.").budgetBand, "8 mil");
+  assert.equal(facts("Tenho até R$ 8 mil em dívidas e quero começar no próximo mês.").budgetBand, undefined);
   assert.equal(facts("Meu orçamento é de até R$ 8 mil.").budgetBand, "8 mil");
   assert.equal(facts("Meu orçamento é de até R$ 5.000,50. Qual é o preço do plano?").budgetBand, "5.000,50");
   assert.equal(facts("Posso pagar 4 parcelas").budgetBand, undefined);
@@ -44,6 +46,8 @@ test("CRM keeps specific facts without mentioned-in-conversation placeholders", 
   assert.equal(facts("Meu problema é perder pedidos depois das 18h. Como funciona o plano?").need, "perder pedidos depois das 18h");
   assert.equal(facts("Preciso começar até sexta-feira").deadline, "até sexta-feira");
   assert.equal(facts("Nossa equipe de 4 vendedores").teamSize, "4 vendedores");
+  assert.equal(facts("Nossos quatro atendentes demoram no WhatsApp.").teamSize, "4 atendentes");
+  assert.equal(facts("Não temos quatro atendentes.").teamSize, undefined);
   assert.equal(facts("Não sou o dono").decisionMaker, undefined);
   assert.equal(facts("Não moro em Recife").city, undefined);
   assert.equal(facts("Não achei caro").dominantObjection, undefined);

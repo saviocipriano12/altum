@@ -113,6 +113,22 @@ export function keepConversationQuestionLimit(value: string, maxQuestions = 1) {
   return kept.join(" ").replace(/\s+/g, " ").trim() || clean;
 }
 
+export function repeatsConversationQuestion(current: string, previous: string) {
+  const questions = (text: string) => splitConversationSentences(text)
+    .filter(sentence => countConversationQuestions(sentence) > 0)
+    .map(sentence => normalize(sentence).replace(/\?+/g, "").trim()).filter(Boolean);
+  const keyWords = (question: string) => new Set(question.split(" ").filter(word =>
+    word.length >= 4 && !/^(?:voce|voces|pode|posso|para|como|qual|quais|hoje|agora|sabe|mesmo|mesma)$/.test(word)));
+  const earlierQuestions = questions(previous);
+  return questions(current).some(question => earlierQuestions.some(earlier => {
+    if (question === earlier) return true;
+    const left = keyWords(question);
+    const right = keyWords(earlier);
+    const hits = [...left].filter(word => right.has(word)).length;
+    return hits >= 3 && hits / Math.max(left.size, right.size) >= 0.8;
+  }));
+}
+
 export function classifyConversationTurn(value: string, messageType = "text"): ConversationTurnPolicy {
   const text = normalize(value).slice(0, 800);
   const normalizedMessageType = normalize(messageType);

@@ -131,9 +131,12 @@ import {
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
   knowledgeScoreThreshold,
+  repeatsConversationQuestion,
   requestsHumanHandoff,
+  splitConversationSentences,
   type ConversationTurnPolicy,
 } from "@/lib/server/ai/conversation-policy";
+import { asksForDocumentedCapabilityDetail, buildKnowledgeQuestionReply, replyToDemoContinuation } from "@/lib/server/ai/knowledge-reply";
 import {
   assistantRoleAllowsProactiveClosing,
   normalizeAltumAssistantRole,
@@ -423,7 +426,7 @@ function chooseConversationalReply(input: {
     if (questionMatches.length <= 1) return clean;
     if (!turn.isGreeting && !turn.isPureRelational) return clean;
 
-    const segments = (clean.match(/[^.!?]+[.!?]?/g) || []).map((item) => item.trim()).filter(Boolean);
+    const segments = splitConversationSentences(clean);
     const kept: string[] = [];
     let keptQuestion = false;
 
@@ -454,9 +457,9 @@ function chooseConversationalReply(input: {
 
   const trimBusinessPushOnHumanTurn = (value: string, inboundText: string) => {
     const turn = classifyLeadTurn(inboundText);
-    if (!turn.isPureRelational && !turn.isDirectQuestion) return sanitizeText(value, 1600);
+    if (!turn.isPureRelational || turn.isDirectQuestion) return sanitizeText(value, 1600);
 
-    const segments = (sanitizeText(value, 1600).match(/[^.!?]+[.!?]?/g) || []).map((item) => item.trim()).filter(Boolean);
+    const segments = splitConversationSentences(sanitizeText(value, 1600));
     if (!segments.length) return sanitizeText(value, 1600);
 
     const businessPattern =
@@ -464,8 +467,7 @@ function chooseConversationalReply(input: {
 
     const kept: string[] = [];
     for (const segment of segments) {
-      if (turn.isPureRelational && businessPattern.test(segment) && kept.length > 0) break;
-      if (turn.isDirectQuestion && /\?/.test(segment) && kept.length > 0) break;
+      if (businessPattern.test(segment) && kept.length > 0) break;
       kept.push(segment);
       if (kept.length >= 2) break;
     }
@@ -490,19 +492,7 @@ function chooseConversationalReply(input: {
     input.inboundText || ""
   );
   const previousResponse = normalizeComparable(String(input.previousOutboundText || ""));
-  const previousQuestion = previousResponse.includes("?") ? previousResponse : "";
-  const questionLooksRepeated = (value: string) => {
-    const comparable = normalizeComparable(value);
-    if (!previousQuestion || !comparable.includes("?")) return false;
-    const important = previousQuestion
-      .replace(/\b(pra|para|voce|você|me|te|um|uma|com|que|qual|quais|hoje|agora|rapidinho)\b/g, " ")
-      .split(/\s+/)
-      .filter((item) => item.length >= 4)
-      .slice(0, 10);
-    if (important.length < 3) return false;
-    const hits = important.filter((word) => comparable.includes(word)).length;
-    return hits >= Math.min(4, important.length);
-  };
+  const questionLooksRepeated = (value: string) => repeatsConversationQuestion(value, input.previousOutboundText || "");
 
   const llmComparable = normalizeComparable(llmResponse);
   const fallbackComparable = normalizeComparable(fallbackResponse);
@@ -1425,6 +1415,13 @@ function isClarificationRequest(text: string) {
   ]);
 }
 
+function asksSpecificQuestion(text: string) {
+  const turn = classifyConversationTurn(text);
+  return turn.kind === "direct_question" ||
+    (turn.kind === "product_request" && text.includes("?")) ||
+    /\b(?:a|minha) duvida (?:e|seria)\b/.test(turn.normalizedText);
+}
+
 function pickNextMandatoryQuestion(messages: ConversationMessage[], questions: string[]) {
   if (!questions.length) return "";
 
@@ -1603,20 +1600,6 @@ function makeLeadFacingReply(input: {
   const nextMandatoryQuestion =
     pickNextMandatoryQuestion(input.conversation, input.tenantAi.mandatoryQuestions) ||
     "O que seria mais importante resolver agora?";
-  const leadFacingKbDocs = input.kbDocs.filter((doc) => doc.type !== "policy");
-  const primaryKbDoc = leadFacingKbDocs[0] || input.kbDocs[0] || null;
-  const primaryKbSnippet = primaryKbDoc
-    ? sanitizeText(
-        primaryKbDoc.content
-          .replace(/^catalog[_\s-]*struct\s*:\s*/i, "")
-          .replace(/^faq:\s*/i, "")
-          .replace(/^oferta:\s*/i, "")
-          .replace(/^politica:\s*/i, "")
-          .replace(/^pergunta:\s*/i, "")
-          .replace(/^resposta:\s*/i, ""),
-        220
-      )
-    : "";
 
   if (turn.isCorrection) {
     return "Você tem razão — eu me adiantei e entendi errado. Vamos recomeçar sem presumir nada: sobre o que você gostaria de conversar?";
@@ -1679,26 +1662,25 @@ function makeLeadFacingReply(input: {
       : "Oi! Tudo bem? Pode falar — como eu posso te ajudar?";
   }
 
+  if (asksSpecificQuestion(input.inboundText)) {
+    return buildKnowledgeQuestionReply(input.inboundText, input.kbDocs);
+  }
+
   if (isClarificationRequest(input.inboundText)) {
-    return primaryKbSnippet
-      ? `Claro. ${primaryKbSnippet}`
-      : "Claro. Você quer entender como funciona o atendimento ou algum produto ou serviço específico?";
+    return "Claro. Você quer entender como funciona o atendimento ou algum produto ou serviço específico?";
+  }
+
+  if (!countConversationQuestions(input.inboundText)) {
+    const budget = extractObservedBuyerBudget(input.inboundText);
+    if (budget !== undefined) return budget
+      ? "Entendi o limite de orçamento que você informou."
+      : "Entendi que o orçamento ainda está em aberto.";
   }
 
   if (input.decision === "ask_more") {
     const base = inboundHasPriceSignal
       ? "Consigo te passar isso, sim. Antes, me conta rapidinho seu momento para eu nao te falar algo fora do seu caso."
       : `Me ajuda com mais um ponto so: ${nextMandatoryQuestion}`;
-    if (shouldAskNameLater && !base.includes("?")) {
-      return `${base} Como posso te chamar?`;
-    }
-    return base;
-  }
-
-  // Knowledge supports the answer; it is not itself a customer-facing
-  // template. Broad statements require discovery before catalog content.
-  if (primaryKbSnippet && (turn.isDirectQuestion || inboundHasPriceSignal)) {
-    const base = `Entendi. ${primaryKbSnippet}`;
     if (shouldAskNameLater && !base.includes("?")) {
       return `${base} Como posso te chamar?`;
     }
@@ -1845,20 +1827,6 @@ function buildQualityRescueReply(input: {
     recommendedOffer: input.recommendedOffer || null,
     nextAction: input.nextAction || null,
   });
-}
-
-function looksLikeRepeatedQuestion(currentText: string, previousText?: string | null) {
-  const current = normalizeComparable(currentText);
-  const previous = normalizeComparable(String(previousText || ""));
-  if (!current.includes("?") || !previous.includes("?")) return false;
-  const previousWords = previous
-    .replace(/\b(pra|para|voce|você|me|te|um|uma|com|que|qual|quais|hoje|agora|rapidinho|principal)\b/g, " ")
-    .split(/\s+/)
-    .filter((word) => word.length >= 4)
-    .slice(0, 12);
-  if (previousWords.length < 3) return false;
-  const hits = previousWords.filter((word) => current.includes(word)).length;
-  return hits >= Math.min(4, previousWords.length);
 }
 
 function comparableSignificantWords(value: string) {
@@ -5489,10 +5457,18 @@ export async function handleIncomingMessage(
     ? readContractContactFollowUp(conversation, inboundConversationIndex) : null;
   const contractContactReply = canUsePublishedReply && contractContact ? publishedContractContactReply(contractContact, kbDocs) : null;
   const directPublishedReply = contractContactReply || (directReply?.kind === "contract" && buyerEmailPreviouslyShared ? null : directReply);
+  const verifiedFactKind = detectVerifiedCommercialFactRequest(inboundText);
+  const canUseKnowledgeQuestionReply = canUsePublishedReply && !meetingRequest && !directPublishedReply &&
+    !confirmedTeamHandoff && !verifiedFactKind && countConversationQuestions(inboundText) <= 1 &&
+    asksSpecificQuestion(inboundText);
+  const documentedDetailReply = canUseKnowledgeQuestionReply && asksForDocumentedCapabilityDetail(inboundText)
+    ? buildKnowledgeQuestionReply(inboundText, kbDocs)
+    : canUseKnowledgeQuestionReply ? replyToDemoContinuation(inboundText, previousBuyerText) : null;
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
-  if (shouldUseProviderLlm && !meetingRequest && !directPublishedReply && !confirmedTeamHandoff && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
+  if (shouldUseProviderLlm && !meetingRequest && !directPublishedReply && !documentedDetailReply && !confirmedTeamHandoff &&
+      (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
       llmRun = await runConversationAgent(
         {
@@ -5593,7 +5569,6 @@ export async function handleIncomingMessage(
         nextAction: fallbackChoice.nextAction || "aprofundar_oportunidade",
         responseText: fallbackChoice.responseText || null,
   };
-  const verifiedFactKind = detectVerifiedCommercialFactRequest(inboundText);
   const publishedPrice = !directPublishedReply && verifiedFactKind === "price" && conversationalChoice.decision !== "handoff" &&
     specialistExecution.taskKind !== "human_handoff" ? findPublishedNamedPrice(inboundText, kbDocs) : null;
   const publishedReply = directPublishedReply || (publishedPrice?.kind === "quote" ? { kind: "price" as const, text: publishedPrice.text } : null);
@@ -5638,6 +5613,14 @@ export async function handleIncomingMessage(
           contract_process: "explicar_processo_de_contratacao", contract_contact_received: "confirmar_minuta_com_equipe", buyer_budget: "confirmar_orcamento_informado" }[publishedReply.kind],
         ledBy: "fallback" as const,
         responseText: publishedReply.text,
+      }
+    : documentedDetailReply ? {
+        decision: "respond" as const,
+        reason: "documented_capability_detail",
+        confidence: 0.92,
+        nextAction: "responder_duvida_sobre_funcionalidade",
+        ledBy: "fallback" as const,
+        responseText: documentedDetailReply,
       }
     : publishedPrice?.kind === "conflict"
     ? {
@@ -5735,8 +5718,8 @@ export async function handleIncomingMessage(
   });
   const checkoutActionAuthorized = actionPlanAllows(actionPlan, "prepare_checkout");
   const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
-  const effectiveProvider = directPublishedReply || confirmedTeamHandoff ? "altum_rules" : llmResult?.provider || runtimeProvider;
-  const effectiveModel = directPublishedReply || confirmedTeamHandoff ? "altum_rules_v1" : llmResult?.model || runtimeModel;
+  const effectiveProvider = directPublishedReply || documentedDetailReply || confirmedTeamHandoff ? "altum_rules" : llmResult?.provider || runtimeProvider;
+  const effectiveModel = directPublishedReply || documentedDetailReply || confirmedTeamHandoff ? "altum_rules_v1" : llmResult?.model || runtimeModel;
   const decisionReasonForQueue =
     usageGuardTriggered && choice.reason
       ? `usage_cap_contingency:${sanitizeText(choice.reason, 140)}`
@@ -5744,7 +5727,8 @@ export async function handleIncomingMessage(
       ? `provider_fallback_contingency:${sanitizeText(choice.reason, 140)}`
       : choice.reason;
   const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText :
-    choice.reason.startsWith("published_") || choice.reason.startsWith("offer_selection_required_")
+    choice.reason.startsWith("published_") || choice.reason.startsWith("offer_selection_required_") ||
+      choice.reason === "buyer_budget_recalled" || choice.reason === "documented_capability_detail"
     ? choice.responseText || ""
     : "";
   const providerFallbackToolCalls = [
@@ -6665,21 +6649,25 @@ const handlerEffects: HandlerEffect[] = [];
       throw error;
     }
   }
+  const fallbackWriterText = makeLeadFacingReply({
+    tenantAi: aiConfig,
+    decision: choice.decision,
+    inboundText,
+    messageType: sanitizeText(incomingMessage.type, 40) || null,
+    multimodalSummary: multimodal.summary || null,
+    kbDocs: specialistExecution.allowedTools.includes("knowledge_read") ? kbDocs : [],
+    conversation,
+    contactName: preferredContactName || null,
+  });
+  const focusedQuestion = !appointmentRequestDraftId && !controlledReply &&
+    messageType.toLowerCase() === "text" && asksSpecificQuestion(inboundText);
   let responseText = appointmentRequestDraftId
     ? "Registrei seu pedido de reunião. A equipe ainda precisa conferir a disponibilidade antes de confirmar."
-    : chooseConversationalReply({
-      llmResponseText: controlledReply || llmResult?.responseText || choice.responseText || "",
+    : controlledReply || chooseConversationalReply({
+      llmResponseText: llmResult?.responseText || choice.responseText || "",
       previousOutboundText: runtimeState?.lastOutboundText || null,
-      fallbackWriterText: makeLeadFacingReply({
-        tenantAi: aiConfig,
-        decision: choice.decision,
-        inboundText,
-        messageType: sanitizeText(incomingMessage.type, 40) || null,
-        multimodalSummary: multimodal.summary || null,
-        kbDocs,
-        conversation,
-        contactName: preferredContactName || null,
-      }),
+      inboundText,
+      fallbackWriterText,
     }) || "Perfeito. Me conta so mais um ponto rapido para eu te orientar melhor.";
   const outboundCampaignContinuation = buildOutboundCampaignContinuation({
     inboundText,
@@ -6759,16 +6747,18 @@ const handlerEffects: HandlerEffect[] = [];
       : responseFormatPrompt;
   }
   let finalOutboundText = secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : responseText;
-  if (looksLikeRepeatedQuestion(finalOutboundText, runtimeState?.lastOutboundText || null)) {
-    const diagnosticClose = buildDirectDiagnosticClose({
+  const priorOutbound = runtimeState?.lastOutboundText || "";
+  const repeatsQuestion = repeatsConversationQuestion(finalOutboundText, priorOutbound);
+  if (!controlledReply && repeatsQuestion) {
+    const repairedReply = focusedQuestion ? fallbackWriterText : buildDirectDiagnosticClose({
       businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
       primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
       currentChannels: extractedFields?.currentChannels || leadMemory?.currentChannels || null,
       recommendedOffer: recommendedOfferResolved,
       nextAction,
     });
-    if (diagnosticClose) {
-      finalOutboundText = diagnosticClose;
+    if (repairedReply) {
+      finalOutboundText = repairedReply;
       secondaryResponseText = "";
     }
   }
@@ -6793,20 +6783,24 @@ const handlerEffects: HandlerEffect[] = [];
     plan: plannerDecision,
     runtimeState,
   });
-  const previousOutboundSimilar = isHighlySimilarOutbound(finalOutboundText, runtimeState?.lastOutboundText || null);
+  const asksDifferentQuestion = countConversationQuestions(priorOutbound) > 0 &&
+    countConversationQuestions(finalOutboundText) > 0 && !repeatsQuestion;
+  const previousOutboundSimilar = !asksDifferentQuestion && isHighlySimilarOutbound(finalOutboundText, priorOutbound);
   const qualityNeedsRescue =
     quality.score < 0.58 ||
     quality.notes.includes("vazou_jargao_interno") ||
     quality.notes.includes("resposta_repetida") ||
-    quality.notes.includes("muito_parecida_com_a_anterior") ||
+    (!asksDifferentQuestion && quality.notes.includes("muito_parecida_com_a_anterior")) ||
     previousOutboundSimilar ||
     shouldForceCampaignContextReply({
       inboundText,
       responseText: finalOutboundText,
       leadMemory,
     });
-  if (qualityNeedsRescue) {
-    const rawRescueReply = previousOutboundSimilar
+  if (qualityNeedsRescue && !controlledReply && !appointmentRequestDraftId) {
+    const rawRescueReply = focusedQuestion && !forcedCampaignContextReply
+      ? fallbackWriterText
+      : previousOutboundSimilar
       ? buildNonRepeatingProgressReply({
           inboundText,
           leadMemory,
@@ -6829,7 +6823,8 @@ const handlerEffects: HandlerEffect[] = [];
         inboundText,
         leadMemory,
       }) || "";
-    if (rescueReply && isHighlySimilarOutbound(rescueReply, runtimeState?.lastOutboundText || null)) {
+    if (!focusedQuestion && rescueReply &&
+        isHighlySimilarOutbound(rescueReply, runtimeState?.lastOutboundText || null)) {
       const nonRepeatingOffer =
         cleanLeadFacingCampaignText(leadMemory?.campaignOfferName, 180) ||
         cleanLeadFacingCampaignText(recommendedOfferResolved, 180) ||

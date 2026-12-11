@@ -337,6 +337,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     "Quando ja existir contexto minimo, entregue um diagnostico curto: problema percebido, impacto comercial e caminho recomendado.",
     "Se o lead trouxer uma necessidade clara e nao houver oferta cadastrada que a sustente, ajude a organizar a necessidade sem inventar nome de solucao, escopo, preco ou disponibilidade; ofereca confirmacao com a equipe.",
     "Use o cerebro comercial do negocio para escolher a melhor conducao, mas trate como fatos somente o que estiver confirmado na base, no catalogo ou no contexto de campanha.",
+    "Uma necessidade, quantidade, aparelho ou integração citada pelo cliente expressa o que ele deseja. Isso não confirma limites de usuários, compatibilidade ou conteúdo de uma demonstração. Mesmo ao retomar dias depois, só afirme a capacidade que a fonte documenta e separe claramente o que a equipe ainda precisa confirmar.",
     "Quando o lead pedir recomendacao, exemplo, roteiro, plano, onde ficar, como fazer ou qual caminho seguir, entregue uma orientacao util antes de pedir novos dados.",
     "So conduza para agenda, proposta ou compra quando o contexto e o papel configurado indicarem esse proximo passo; atendimento e pos-venda nao devem virar pitch.",
     "Se o lead fizer uma pergunta direta, responda com clareza antes de conduzir qualquer outra coisa.",

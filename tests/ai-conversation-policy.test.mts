@@ -6,7 +6,16 @@ import {
   enforceConversationTurnPolicy,
   keepConversationQuestionLimit,
   knowledgeScoreThreshold,
+  repeatsConversationQuestion,
 } from "../lib/server/ai/conversation-policy.ts";
+
+test("repeated questions compare the question itself, excluding recaps of the same topic", () => {
+  const previous = "Entendi que sua loja precisa agilizar o atendimento no WhatsApp. Posso te explicar como o Plano Atendimento pode ajudar nisso?";
+  const followUp = "Vamos reunir o atendimento no WhatsApp mantendo o número da loja. Quer que eu explique como funciona a implantação do Plano Atendimento?";
+  assert.equal(repeatsConversationQuestion(followUp, previous), false);
+  assert.equal(repeatsConversationQuestion("Valeu pelo detalhe. Posso te explicar como o Plano Atendimento pode ajudar nisso?", previous), true);
+  assert.equal(repeatsConversationQuestion("Você sabe qual o prazo da importação de contatos?", "Qual é o prazo da importação de contatos?"), true);
+});
 
 test("transactional facts are identified before the model can improvise them", () => {
   assert.equal(detectVerifiedCommercialFactRequest("Qual o preco desse produto?"), "price");

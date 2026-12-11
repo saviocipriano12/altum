@@ -13,6 +13,7 @@ const budgetAmount = String.raw`(?:r\$\s*)?(${budgetNumber})\b(?![.,]\d|\s*%|\s*
 const buyerBudgetPatterns = [
   new RegExp(String.raw`\b(?:meu|nosso)\s+(?:orcamento|teto(?: de (?:orcamento|investimento|gasto))?)\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:posso|podemos|consigo|conseguimos)\s+(?:investir|pagar|gastar)\s*(?:ate\s*)?${budgetAmount}`, "g"),
+  new RegExp(String.raw`\b(?:tenho|temos)\s+ate\s+r\$\s*(${budgetNumber})\b(?=\s+(?:para (?:investir|contratar|implantar)|e (?:quero|queremos) (?:comecar|contratar|implantar))\b)`, "g"),
   new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s+era\s+(?:r\$\s*)?${budgetNumber}\s*[,;.]?\s*(?:mas\s+)?agora\s+(?:e|sao|fica em|ficou em)\s*(?:ate\s*)?${budgetAmount}`, "g"),
   /\b(?:nao\s+(?:defini|definimos)\s+(?:(?:o|meu|nosso)\s+)?orcamento|nao\s+(?:tenho|temos)\s+(?:(?:um|o)\s+)?orcamento\s+definido|(?:meu|nosso)\s+orcamento\s+(?:esta|ficou)\s+(?:indefinido|a definir))\b/g,
 ];
@@ -76,6 +77,15 @@ export function extractObservedCommercialFacts(value: string) {
     if (city) facts.city = city[1].trim();
   }
   capture("teamSize", /\b(?:equipe|time)\s+(?:de|com)\s+(\d{1,3}\s*(?:pessoas|vendedores|atendentes|funcion[áa]rios)?)/i);
+  if (!facts.teamSize) {
+    const staffing = normalized.match(new RegExp(String.raw`\b(?:meus|nossos|tenho|temos)\s+(\d{1,3}|${under100})\s+(atendentes|vendedores|funcionarios)\b`));
+    const prefix = staffing?.index === undefined ? "" : normalized.slice(0, staffing.index);
+    if (staffing && !/\b(?:nao|nunca)\s*$/.test(prefix)) {
+      const amount = /^\d+$/.test(staffing[1]) ? Number(staffing[1]) :
+        staffing[1].split(" ").reduce((total, word) => total + (wordValues[word] || 0), 0);
+      facts.teamSize = `${amount} ${staffing[2]}`;
+    }
+  }
   capture("serviceInterest", /\b(?:tenho interesse (?:em|no|na)|quero contratar|preciso contratar|procuro)\s+([^.!?;]{3,160})/i);
   capture("primaryGoal", /\b(?:meu objetivo [ée]|nosso objetivo [ée]|quero melhorar|precisamos melhorar)\s+([^.!?;]{3,160})/i);
   capture("need", /\b(?:meu problema [ée]|nosso problema [ée]|a dificuldade [ée]|estamos com dificuldade (?:em|para))\s+([^.!?;]{3,200})/i);
