@@ -155,12 +155,16 @@ test("team queue survives expiration and admits exactly one scoped claimant", as
     const requestTime = (await leadHandoff.state.get()).get("handoffRequestedAt");
     const pending = await readHandoff(request(manager.token), leadContext);
     assert.equal(pending.status, 200);
-    assert.deepEqual((await pending.json()).inboxHandoff, { text: sourceData.text });
+    const originalSnapshot = await source.get();
+    const expectedHandoff = { text: sourceData.text, source: { messageId: source.id,
+      generation: `${String(originalSnapshot.createTime!.seconds).padStart(12, "0")}:${String(originalSnapshot.createTime!.nanoseconds).padStart(9, "0")}`,
+      revision: `${originalSnapshot.updateTime!.seconds}:${originalSnapshot.updateTime!.nanoseconds}` } };
+    assert.deepEqual((await pending.json()).inboxHandoff, expectedHandoff);
     const queue = await GET(request(first.token), context);
     const queueItem = (await queue.json()).items.find((item: { chatId: string }) => item.chatId === leadHandoff.id);
     assert.equal((await POST(request(first.token, { chatId: leadHandoff.id, version: queueItem.version }), context)).status, 200);
     assert.equal(requestTime.toMillis(), (await leadHandoff.state.get()).get("handoffRequestedAt").toMillis());
-    assert.deepEqual((await (await readHandoff(request(first.token), leadContext)).json()).inboxHandoff, { text: sourceData.text });
+    assert.deepEqual((await (await readHandoff(request(first.token), leadContext)).json()).inboxHandoff, expectedHandoff);
     assert.equal((await readHandoff(request(second.token), leadContext)).status, 403);
     await source.update({ deleted: true });
     assert.equal((await (await readHandoff(request(first.token), leadContext)).json()).inboxHandoff, null);

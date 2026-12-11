@@ -120,6 +120,7 @@ import {
 } from "@/lib/pipeline";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
 import { buildInboxHandoffDraft } from "@/lib/inbox-handoff-draft";
+import { nextInboxHandoffAction, type InboxHandoffSource } from "@/lib/inbox-handoff-context";
 
 const EmojiPicker = dynamic(() => import("emoji-picker-react").then(({ default: Picker, EmojiStyle }) =>
   function NativeEmojiPicker(props: ComponentProps<typeof Picker>) {
@@ -481,6 +482,7 @@ type CommercialHandoffView = {
   transferId: string;
   reason: string;
   latestCustomerRequest: { messageId: string; text: string } | null;
+  customerMessage?: InboxHandoffSource | null;
   appointmentRequest?: { kind: "reschedule" | "cancel"; appointment: { id: string; leadId: string; title: string } | null };
   recentMessages: Array<{ kind: string; messageId: string; text: string }>;
   facts: Array<{ key: string; label?: string; value: string; mode: string; evidenceSourceId: string }>;
@@ -2364,7 +2366,7 @@ export default function ClienteInboxPage() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [detail, setDetail] = useState<ChatDetailPayload | null>(null);
   const [commercialHandoff, setCommercialHandoff] = useState<CommercialHandoffView | null>(null);
-  const [inboxHandoff, setInboxHandoff] = useState<{ tenantId: string; chatId: string; text: string | null } | null>(null);
+  const [inboxHandoff, setInboxHandoff] = useState<{ tenantId: string; chatId: string; text: string | null; source?: InboxHandoffSource | null } | null>(null);
   const [commercialCase, setCommercialCase] = useState<CommercialCaseView | null>(null);
   const [commercialHandoffError, setCommercialHandoffError] = useState(false);
   const [commercialHandoffLoading, setCommercialHandoffLoading] = useState(false);
@@ -2471,6 +2473,10 @@ export default function ClienteInboxPage() {
   const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
   const conversationContextRef = useRef<HTMLDialogElement>(null);
   const conversationContextButton = useRef<HTMLButtonElement>(null);
+  const handoffSummaryButton = useRef<HTMLButtonElement>(null);
+  const handoffHeading = useRef<HTMLHeadingElement>(null);
+  const contextOpenedFromHandoff = useRef(false);
+  const [handoffFocusScope, setHandoffFocusScope] = useState<string | null>(null);
   const [pinConversationContext, setPinConversationContext] = useState(true);
   const contextPreferenceKey = tenant?.userId ? `cyprian:inbox-context:${tenant.userId}` : "";
   useEffect(() => {
@@ -2597,7 +2603,22 @@ export default function ClienteInboxPage() {
 
   function closeConversationContext() {
     setShowDetailsDrawer(false);
-    requestAnimationFrame(() => conversationContextButton.current?.focus({ preventScroll: true }));
+    const opener = contextOpenedFromHandoff.current ? handoffSummaryButton : conversationContextButton;
+    contextOpenedFromHandoff.current = false;
+    requestAnimationFrame(() => (opener.current ?? conversationContextButton.current)?.focus({ preventScroll: true }));
+  }
+
+  function openHandoffMessage(source: InboxHandoffSource) {
+    if (!selectedChatId || preparingConversation) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("chatId", selectedChatId);
+    url.searchParams.set("messageId", source.messageId);
+    url.searchParams.set("messageGeneration", source.generation);
+    if (source.revision) url.searchParams.set("messageRevision", source.revision);
+    else url.searchParams.delete("messageRevision");
+    contextOpenedFromHandoff.current = false;
+    setShowDetailsDrawer(false);
+    window.history.replaceState(null, "", url);
   }
 
   useEffect(() => {
@@ -3086,14 +3107,14 @@ export default function ClienteInboxPage() {
     try {
       const { response, payload } = await fetchInboxJson<{
         handoff?: CommercialHandoffView | null;
-        inboxHandoff?: { text: string | null } | null;
+        inboxHandoff?: { text: string | null; source?: InboxHandoffSource | null } | null;
         commercialCase?: CommercialCaseView | null;
       }>(signal => authedFetch(`/api/tenant/${tenantId}/chats/${chatId}/commercial-handoff`, {
         signal: AbortSignal.any([signal, scopeSignal, request.signal]),
       }));
       if (!isCurrent()) return;
       setCommercialHandoff(response.ok ? payload.handoff || null : null);
-      setInboxHandoff(response.ok && payload.inboxHandoff ? { tenantId, chatId, text: payload.inboxHandoff.text } : null);
+      setInboxHandoff(response.ok && payload.inboxHandoff ? { ...payload.inboxHandoff, tenantId, chatId } : null);
       setCommercialCase(response.ok ? payload.commercialCase || null : null);
       setCommercialHandoffError(!response.ok && response.status !== 404);
     } catch {
@@ -3446,6 +3467,8 @@ export default function ClienteInboxPage() {
     setCommercialCase(null);
     setCommercialHandoffError(false);
     setCommercialHandoffLoading(false);
+    setHandoffFocusScope(null);
+    contextOpenedFromHandoff.current = false;
     const controller = new AbortController();
     selectedChatContextRef.current = { tenantId: tenant?.tenantId, chatId: selectedChatId, controller };
     setPreparedConversationScope(arrivalScope);
@@ -5764,6 +5787,17 @@ export default function ClienteInboxPage() {
   const activeStageId = normalizePipelineStageId(activeLead?.pipelineStage || activeLead?.stage || leadStage || "captado");
   const aiBriefText = activeLead?.aiLeadSummary || commercialDossier?.sellerBrief || "";
   const currentInboxHandoff = inboxHandoff?.tenantId === tenant?.tenantId && inboxHandoff?.chatId === selectedChatId ? inboxHandoff : null;
+  const handoffVisible = !preparingConversation && Boolean(selectedChatId) && activeChat?.id === selectedChatId && !activeChat?.isGroup &&
+    !["resolved", "archived"].includes(activeChat?.status || "") && Boolean(pendingHandoff || commercialHandoff || currentInboxHandoff);
+  const handoffRequest = commercialHandoff?.latestCustomerRequest?.text || currentInboxHandoff?.text;
+  const handoffSource = commercialHandoff?.customerMessage || currentInboxHandoff?.source;
+  const handoffAction = nextInboxHandoffAction({ meetingChange: commercialHandoff?.appointmentRequest?.kind,
+    awaitingHuman, canTakeover: canTakeoverThread, hasCommitments: Boolean(commercialHandoff?.openCommitments.length) });
+  useLayoutEffect(() => {
+    if (handoffFocusScope !== arrivalScope || !shouldRenderContextPanel || !handoffHeading.current) return;
+    handoffHeading.current.focus();
+    setHandoffFocusScope(null);
+  }, [arrivalScope, handoffFocusScope, handoffVisible, shouldRenderContextPanel]);
   const inboxHandoffFacts = currentInboxHandoff && activeLead && !loadingDetail && hasModule("crm")
     ? crmQualificationFields.flatMap(({ fact, label }) => {
         const field = currentCommercialField(activeLead, fact);
@@ -5789,45 +5823,49 @@ export default function ClienteInboxPage() {
         </Link>
       ) : null}
     </section>
-    {commercialHandoff ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
-      {commercialHandoff.noticeStatus ? <p role="status" className={`${styles.hint} mb-2`}>{HANDOFF_NOTICE_COPY[commercialHandoff.noticeStatus]}</p> : null}
-      <h2>Passagem da Cyprian para a equipe</h2>
-      {commercialHandoff.latestCustomerRequest ? <div className="mt-3">
-        <p className={styles.hint}>Pedido que motivou a passagem</p>
-        <p className="mt-1 whitespace-pre-wrap break-words font-medium">{commercialHandoff.latestCustomerRequest.text}</p>
-      </div> : null}
-      <p className={`${styles.hint} mt-3`}>Motivo sugerido para a passagem</p>
-      <p className="mt-1 whitespace-pre-wrap break-words">{commercialHandoff.reason}</p>
-      {commercialHandoff.appointmentRequest ? <div className="mt-3">
-        {commercialHandoff.appointmentRequest.appointment ? <>
-          <p className={styles.hint}>Compromisso associado</p>
+    {handoffVisible ? <section className={styles.contextCard} aria-labelledby="inbox-handoff-title">
+      <h2 id="inbox-handoff-title" ref={handoffHeading} tabIndex={-1}>Resumo da passagem</h2>
+      <div className="mt-3">
+        <h3 className="text-xs font-semibold">Pedido do cliente</h3>
+        {handoffRequest ? <p className="mt-1 whitespace-pre-wrap font-medium">{handoffRequest}</p>
+          : <p className={`${styles.hint} mt-1`}>{commercialHandoffLoading ? "Buscando o pedido original…" : "Confira o pedido no histórico da conversa."}</p>}
+        {handoffSource ? <button type="button" className={`${styles.textButton} min-h-11`} onClick={() => openHandoffMessage(handoffSource)}>
+          Ver mensagem original <ArrowRight size={14} aria-hidden="true" />
+        </button> : null}
+      </div>
+      {commercialHandoff?.appointmentRequest?.appointment || commercialHandoff?.openCommitments.length ? <div className="mt-3">
+        <h3 className="text-xs font-semibold">Combinados registrados</h3>
+        {commercialHandoff.appointmentRequest?.appointment ? <div className="mt-1">
           <p className="mt-1 break-words font-medium">{commercialHandoff.appointmentRequest.appointment.title}</p>
-          <Link className={styles.textButton} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: commercialHandoff.appointmentRequest.appointment.leadId, appointmentId: commercialHandoff.appointmentRequest.appointment.id, view: "appointments", returnTo: conversationOrigin })}>
-            Abrir compromisso na Agenda <ArrowRight size={14} />
+          <Link className={`${styles.textButton} min-h-11`} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: commercialHandoff.appointmentRequest.appointment.leadId, appointmentId: commercialHandoff.appointmentRequest.appointment.id, view: "appointments", returnTo: conversationOrigin })}>
+            Abrir compromisso na Agenda <ArrowRight size={14} aria-hidden="true" />
           </Link>
-        </> : <p className={styles.hint}>Confira o compromisso na Agenda antes de responder.</p>}
+        </div> : null}
+        {commercialHandoff.openCommitments.length ? <ul className="mt-1 list-disc space-y-1 pl-5 text-sm [overflow-wrap:anywhere]">{commercialHandoff.openCommitments.map(item =>
+          <li key={item.commitmentId}>{item.title}{Number.isFinite(item.dueAtMs) && item.dueAtMs > 0 ? ` · ${new Date(item.dueAtMs).toLocaleString("pt-BR")}` : ""}</li>)}</ul> : null}
       </div> : null}
-      {commercialHandoff.openCommitments.length ? <div className="mt-3">
-        <p className="font-semibold">Pendências em aberto</p>
-        <ul className="mt-1 list-disc space-y-1 pl-5">{commercialHandoff.openCommitments.map(item =>
-          <li key={item.commitmentId}>{item.title}{Number.isFinite(item.dueAtMs) && item.dueAtMs > 0 ? ` · ${new Date(item.dueAtMs).toLocaleString("pt-BR")}` : ""}</li>)}</ul>
-      </div> : null}
-      {commercialHandoff.facts.length || commercialHandoff.specialistChecks.length || commercialHandoff.recentMessages.length ?
-        <details className="mt-3"><summary className="cursor-pointer font-medium">Contexto e verificações</summary>
+      <div className="mt-3">
+        <h3 className="text-xs font-semibold">Próximo passo</h3>
+        <p className="mt-1">{handoffAction}</p>
+        {awaitingHuman && canTakeoverThread ? <button type="button" className={`${styles.primaryButton} mt-2 min-h-11`}
+          disabled={!selectedChat || updatingAi} onClick={() => void handleTakeover()}>
+          {updatingAi ? "Assumindo…" : "Assumir atendimento"}
+        </button> : null}
+      </div>
+      {commercialHandoff ? <>
+        <details className="mt-3"><summary className="inline-flex min-h-11 items-center font-medium">Contexto e verificações</summary>
+          <p className={styles.hint}>Motivo sugerido pela Cyprian</p>
+          <p className="mt-1 whitespace-pre-wrap">{commercialHandoff.reason}</p>
+          {commercialHandoff.noticeStatus ? <p className={`${styles.hint} mt-2`}>{HANDOFF_NOTICE_COPY[commercialHandoff.noticeStatus]}</p> : null}
           {commercialHandoff.facts.length ? <div className="mt-2"><p className={styles.hint}>Dados registrados</p><ul className="mt-1 space-y-1">{commercialHandoff.facts.map(fact =>
             <li key={fact.key}><strong>{fact.label || fact.key}:</strong> {fact.value}{fact.mode === "inferred" ? " · inferido, confirme com o cliente" : ""}</li>)}</ul></div> : null}
           {commercialHandoff.specialistChecks.length ? <div className="mt-3"><p className={styles.hint}>Consultas feitas</p><ul className="mt-1 space-y-1">{commercialHandoff.specialistChecks.map((check, index) =>
             <li key={`${check.roleId}-${index}`}>{check.roleId === "catalog" ? "Catálogo" : check.roleId === "knowledge" ? "Conhecimento da empresa" : check.roleId}: {check.status}</li>)}</ul></div> : null}
           {commercialHandoff.recentMessages.length ? <div className="mt-3"><p className={styles.hint}>Mensagens anteriores</p><ul className="mt-1 space-y-2">{commercialHandoff.recentMessages.map((message, index) =>
             <li key={`${message.messageId}-${index}`}><strong>{message.kind === "customer_message" ? "Cliente" : message.kind === "human_message" ? "Equipe" : "Cyprian"}:</strong> {message.text}</li>)}</ul></div> : null}
-        </details> : null}
-      {commercialHandoff.contextTruncated ? <p className={`${styles.hint} mt-2`}>Há mais histórico nesta conversa. Confira as mensagens antes de responder.</p> : null}
-    </section> : currentInboxHandoff ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
-      <h2>Passagem da Cyprian para a equipe</h2>
-      {currentInboxHandoff.text ? <div className="mt-3">
-        <p className={styles.hint}>Mensagem que motivou a passagem</p>
-        <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-medium">{currentInboxHandoff.text}</p>
-      </div> : <p className={`${styles.hint} mt-2`}>Confira o pedido original no histórico da conversa.</p>}
+        </details>
+        {commercialHandoff.contextTruncated ? <p className={`${styles.hint} mt-2`}>Há mais histórico nesta conversa. Confira as mensagens antes de responder.</p> : null}
+      </> : null}
       {inboxHandoffFacts.length ? <details className="mt-3">
         <summary className="cursor-pointer font-medium">Na ficha do CRM</summary>
         <dl className={styles.handoffFacts}>{inboxHandoffFacts.map(({ fact, label, value }) =>
@@ -5835,6 +5873,8 @@ export default function ClienteInboxPage() {
             <dt>{label}</dt><dd>{value}</dd>
           </div>)}</dl>
       </details> : null}
+      {commercialHandoffError ? <button type="button" className={`${styles.textButton} mt-2 min-h-11`} disabled={commercialHandoffLoading || !selectedChatId}
+        onClick={() => { if (selectedChatId) void loadSelectedHandoff(selectedChatId); }}>Tentar carregar o resumo novamente</button> : null}
     </section> : commercialHandoffError ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
       <h2>Passagem indisponível</h2>
       <p role="status" className="mt-2 text-[var(--cliente-card-text-soft)]">
@@ -6700,6 +6740,7 @@ export default function ClienteInboxPage() {
                   ref={conversationContextButton}
                   type="button"
                   onClick={() => {
+                    contextOpenedFromHandoff.current = false;
                     if (isWideContextViewport) {
                       const next = !showDesktopContextPanel;
                       setPinConversationContext(next);
@@ -6757,6 +6798,18 @@ export default function ClienteInboxPage() {
 
           </div>
 
+          {handoffVisible ? <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 text-xs">
+            <span className="min-w-0 font-medium text-[var(--cliente-card-text)]">Passagem para a equipe</span>
+            <button ref={handoffSummaryButton} type="button" aria-controls="inbox-customer-context"
+              aria-haspopup={isWideContextViewport ? undefined : "dialog"}
+              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 font-semibold text-[var(--cliente-primary)] hover:bg-[var(--cliente-surface-hover)] focus-visible:outline focus-visible:outline-2"
+              onClick={() => {
+                contextOpenedFromHandoff.current = true;
+                setHandoffFocusScope(arrivalScope);
+                setShowDetailsDrawer(true);
+              }}>Ver resumo <ArrowRight size={14} aria-hidden="true" /></button>
+          </div> : null}
+
           {conversationChannelNeedsAttention && activeChannelConfig && <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-1.5 text-xs text-[var(--cliente-text)]" role="status">
             <p className="min-w-0 flex-1">{activeChannelConfig.displayName || "O canal desta conversa"} precisa de atenção.
               {!canReconnectConversation && !canManageChannels ? " Peça a um administrador para revisar o canal." : ""}</p>
@@ -6770,6 +6823,7 @@ export default function ClienteInboxPage() {
               threadTitleRef.current?.focus({ preventScroll: true });
             }} key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
+              title={handoffSource?.messageId === searchParams.get("messageId") ? "Mensagem da passagem" : undefined}
               renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} transcriptInitiallyOpen /></>} /> : null}
           <div
             ref={messagesScrollRef}

@@ -5,8 +5,8 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 import { selectReferencedMessage, referencedMessageChanged, isConversationMessageId } from "@/lib/conversation-source-link";
 
 /** Kept separate from the paginated timeline: a direct lookup cannot fill its gaps. */
-export function ReferencedConversationMessage<T extends { id: string; generation?: string; revision?: string }>({ tenantId, chatId, messageId, generation, expectedRevision, renderMessage, onClose }: {
-  tenantId: string; chatId: string; messageId: string; generation?: string | null; expectedRevision?: string | null; renderMessage: (message: T) => ReactNode; onClose: () => void;
+export function ReferencedConversationMessage<T extends { id: string; generation?: string; revision?: string }>({ tenantId, chatId, messageId, generation, expectedRevision, title = "Mensagem vinculada ao CRM", renderMessage, onClose }: {
+  tenantId: string; chatId: string; messageId: string; generation?: string | null; expectedRevision?: string | null; title?: string; renderMessage: (message: T) => ReactNode; onClose: () => void;
 }) {
   const [item, setItem] = useState<T | null>(null), [busy, setBusy] = useState(true), [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -33,12 +33,12 @@ export function ReferencedConversationMessage<T extends { id: string; generation
     })();
     return () => request.abort();
   }, [tenantId, chatId, messageId, generation, attempt]);
-  return <section ref={panel} tabIndex={-1} aria-label="Mensagem vinculada ao CRM"
+  return <section ref={panel} tabIndex={-1} aria-label={title}
     onKeyDown={event => {
       if (event.key === "Escape" && [panel.current, message.current].includes(event.target as HTMLElement)) onClose();
     }} className="max-h-[45%] shrink-0 overflow-y-auto border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3">
     <div className="mb-3 flex items-center justify-between gap-3 text-xs">
-      <p className="font-semibold text-[var(--cliente-primary)]">Mensagem vinculada ao CRM</p>
+      <p className="font-semibold text-[var(--cliente-primary)]">{title}</p>
       <button type="button" onClick={onClose} className="min-h-11 font-semibold">Fechar mensagem</button>
     </div>
     {busy ? <p role="status" className="text-xs">Abrindo mensagem…</p> : null}
@@ -46,7 +46,7 @@ export function ReferencedConversationMessage<T extends { id: string; generation
       panel.current?.focus({ preventScroll: true });
       setAttempt(value => value + 1);
     }} className="min-h-11 font-semibold underline">Tentar novamente</button></div> : null}
-    {item && referencedMessageChanged(item.revision, expectedRevision) ? <p role="status" className="mb-2 text-xs text-amber-700">Esta mensagem foi atualizada após o registro no CRM. Confira o conteúdo atual antes de usar a informação.</p> : null}
+    {item && referencedMessageChanged(item.revision, expectedRevision) ? <p role="status" className="mb-2 text-xs text-amber-700">Esta mensagem foi atualizada. Confira o conteúdo atual antes de usar a informação.</p> : null}
     {item && <article ref={message} tabIndex={-1} aria-label="Mensagem de origem">{renderMessage(item)}</article>}
   </section>;
 }

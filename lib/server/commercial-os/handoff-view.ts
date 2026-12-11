@@ -5,6 +5,8 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { activeHandoff } from "@/lib/server/handoff-queue-state";
+import type { InboxHandoffSource } from "@/lib/inbox-handoff-context";
+import { observationSnapshotVersion } from "@/lib/server/crm/observation-receipt-identity";
 import { TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { conversationCaseRouteRef } from "./case-routing";
 import { getCommercialHandoffPacket, type CommercialCase } from "./case-store";
@@ -15,6 +17,12 @@ import { currentHandoffQuestion, currentHandoffReason, isHandoffId, isVisibleCom
 
 const hash = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const summaryLimit = 20;
+
+function messageReference(messageId: string, created?: Timestamp, updated?: Timestamp): InboxHandoffSource | null {
+  if (!created) return null;
+  return { messageId, generation: `${String(created.seconds).padStart(12, "0")}:${String(created.nanoseconds).padStart(9, "0")}`,
+    revision: observationSnapshotVersion(updated) || null };
+}
 
 async function readInboxHandoff(tx: Transaction, db: Firestore, tenantId: string, chatDoc: DocumentSnapshot) {
   const chat = chatDoc.data();
@@ -33,7 +41,8 @@ async function readInboxHandoff(tx: Transaction, db: Firestore, tenantId: string
       !isVisibleCommercialMessage(message) || message.tenantId !== tenantId || message.chatId !== chatId ||
       message.sender !== "client") return null;
   const text = typeof message.text === "string" ? message.text.trim() : "";
-  return { text: text.length > 1200 ? `${text.slice(0, 1199)}…` : text || null };
+  return { text: text.length > 1200 ? `${text.slice(0, 1199)}…` : text || null,
+    source: messageReference(source.id, source.createTime, source.updateTime) };
 }
 
 /** Expose current facts and tasks for the active conversation while retaining the transfer snapshot for audit. */
@@ -85,12 +94,15 @@ export async function readActiveCommercialHandoff(input: { tenantId: string; cha
       ...currentFacts.map(item => item.evidenceSourceId), ...currentCommitments.map(item => item.promiseSourceId),
     ]);
     const latestCustomerRequest = currentHandoffQuestion(packet, sources);
+    const requestSource = latestCustomerRequest && sources.get(latestCustomerRequest.sourceId);
+    const customerMessage = latestCustomerRequest && requestSource
+      ? messageReference(latestCustomerRequest.messageId, requestSource.messageCreatedAt, requestSource.messageUpdatedAt) : null;
     const recentMessages = quotes.flatMap(quote => {
       const source = sources.get(quote.sourceId);
       return source?.kind === quote.kind && source.referenceId === quote.messageId && source.text
         ? [{ ...quote, text: source.text.slice(0, 1200) }] : [];
     });
-    const handoff = { ...packet, latestCustomerRequest, recentMessages, reason: currentHandoffReason(packet, latestCustomerRequest),
+    const handoff = { ...packet, latestCustomerRequest, customerMessage, recentMessages, reason: currentHandoffReason(packet, latestCustomerRequest),
       facts: currentFacts.flatMap(fact => {
         const source = sources.get(fact.evidenceSourceId);
         if (!source || source.version !== fact.evidenceEventVersion ||
