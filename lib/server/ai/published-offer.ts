@@ -1,5 +1,5 @@
 import { countConversationQuestions, splitConversationSentences } from "./conversation-policy";
-import { extractObservedBuyerBudget, isStandaloneBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { extractObservedBuyerBudget, isStandaloneBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { asksForOwnBudgetRecall } from "./conversation-policy";
 import { selectConversationContext } from "./conversation-context";
 
@@ -78,9 +78,13 @@ export function findReferencedPublishedPrice(inbound: string, sources: readonly 
 
 export function findBuyerBudgetRecall(inbound: string, conversation: readonly ContractMessage[], messageId: string) {
   if (!asksForOwnBudgetRecall(inbound)) return null;
-  for (const message of [...conversation].reverse()) {
-    if (message.sender !== "client" || message.id === messageId) continue;
-    const budget = extractObservedBuyerBudget(message.text);
+  const currentIndex = conversation.findIndex(turn => turn.id === messageId);
+  const previousTurns = conversation.slice(0, currentIndex === -1 ? conversation.length : currentIndex)
+    .filter(turn => turn.sender !== "system");
+  for (let index = previousTurns.length - 1; index >= 0; index--) {
+    const message = previousTurns[index];
+    if (message.sender !== "client") continue;
+    const budget = extractObservedBuyerBudget(message.text) ?? readContextualBuyerBudget(message.text, previousTurns[index - 1]);
     if (budget === undefined) continue;
     if (!budget) return { kind: "buyer_budget" as const, text: "Seu último retorno deixou o orçamento em aberto." };
     const amount = budget.replace(/ reais?$/, "");

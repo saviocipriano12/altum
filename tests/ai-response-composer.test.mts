@@ -328,3 +328,13 @@ test("the buyer's qualification is preserved before asking for a draft email", (
   const unrelated = "Qual e-mail você usa para entrar na conta?";
   assert.equal(composeAiResponse({ ...input, draftText: unrelated }).text, unrelated);
 });
+test("a verified buyer budget passes the composer without authorizing an offer price", () => {
+  const inboundText = "Quanto eu falei que era meu orçamento?";
+  const draftText = "O último orçamento que você informou foi de R$ 5 mil.";
+  const context = { inboundText, verifiedBuyerBudgetReply: draftText, previousOutboundText: draftText };
+  assert.equal(composeAiResponse({ ...context, draftText }).text, draftText);
+  for (const alternate of [draftText.replace("5 mil", "8 mil"), `${draftText} Podemos fechar por R$ 5 mil.`]) {
+    assert.ok(composeAiResponse({ ...context, draftText: alternate }).receipt.blockedReasons.includes("unverified_price"));
+  }
+  assert.ok(composeAiResponse({ ...context, inboundText: "Qual o preço do plano?", draftText }).receipt.blockedReasons.includes("unverified_price"));
+});

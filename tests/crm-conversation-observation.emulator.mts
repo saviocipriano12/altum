@@ -270,6 +270,53 @@ test("a correção e a retirada do orçamento permanecem no CRM mesmo com um job
   assert.notEqual(final.pipelineStage, "ganho");
 });
 
+test("a resposta de orçamento após 75 horas atualiza a ficha sem transformar perguntas e preços em orçamento", async () => {
+  const buyerLead = `lead_delayed_budget_${suffix}`;
+  const buyerChat = `chat_delayed_budget_${suffix}`;
+  const ref = adminDb.collection("leads").doc(buyerLead);
+  await Promise.all([
+    ref.set({ tenantId, nome: "Comprador fictício", pipelineStage: "captado" }),
+    adminDb.collection("chats").doc(buyerChat).set({ tenantId, leadId: buyerLead, channel: "whatsapp" }),
+  ]);
+  const hour = 3_600_000;
+  const start = Date.now() - 76 * hour;
+  async function store(key: string, sender: "client" | "agent", text: string, offset: number, deliveryStatus?: string) {
+    const messageId = `message_delayed_budget_${key}_${suffix}`;
+    await seedMessage(messageId, sender, text, { chatId: buyerChat, leadId: buyerLead,
+      createdAt: new Date(start + offset), ...(deliveryStatus ? { deliveryStatus } : {}) });
+    return messageId;
+  }
+  async function observe(messageId: string) {
+    const { jobId } = await enqueueConversationCommercialObservation({ tenantId, chatId: buyerChat, messageId, source: "inbound_message" });
+    assert.equal((await processConversationCommercialObservationJobs({ jobId })).results[0]?.status, "completed");
+  }
+
+  const initial = await store("initial", "client", "Meu orçamento é de R$ 8 mil.", 0);
+  await store("failed", "agent", "Qual é o seu orçamento?", 2_000, "failed");
+  await observe(await store("unbound", "client", "Até R$ 9 mil", 3_000));
+  assert.equal((await ref.get()).get("customFields.orcamento"), "8 mil");
+
+  await store("question", "agent", "Qual é o seu orçamento para este projeto?", 10_000, "read");
+  const correction = await store("correction", "client", "Voltei. Na verdade, até R$ 5 mil.", 75 * hour + 10_000);
+  await observe(correction);
+  await observe(initial);
+  const corrected = await ref.get();
+  assert.equal(corrected.get("customFields.orcamento"), "5 mil");
+  assert.equal(corrected.data()?.aiFieldEvidence["custom.orcamento"].messageId, correction);
+
+  await store("quote", "agent", "Este plano custa R$ 4 mil. Qual seria o melhor horário para a reunião?", 75 * hour + 11_000, "delivered");
+  await observe(await store("ambiguous", "client", "Até R$ 4 mil?", 75 * hour + 12_000));
+  assert.equal((await ref.get()).get("customFields.orcamento"), "5 mil");
+
+  await store("confirmation", "agent", "Quanto vocês podem investir?", 75 * hour + 13_000, "sent");
+  const withdrawal = await store("withdrawal", "client", "Ainda não definimos.", 75 * hour + 14_000);
+  await observe(withdrawal);
+  const cleared = await ref.get();
+  assert.equal(cleared.get("customFields.orcamento"), "");
+  assert.equal(cleared.data()?.aiFieldEvidence["custom.orcamento"].messageId, withdrawal);
+  assert.ok(cleared.get("qualification.missingFields").includes("orcamento"));
+});
+
 test("o e-mail da minuta mantém a origem e preserva o e-mail principal e a revisão humana", async () => {
   const buyerLead = `lead_contract_email_${suffix}`;
   const buyerChat = `chat_contract_email_${suffix}`;

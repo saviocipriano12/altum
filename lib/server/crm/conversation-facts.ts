@@ -10,6 +10,9 @@ const under1000 = `(?:cem|(?:${Object.keys(hundreds).join("|")})(?: e ${under100
 const amountInWords = `(?:(?:${under1000} )?mil(?: e ${under1000})?|${under1000}|zero)(?: de)? reais?`;
 const budgetNumber = String.raw`(?:\d+(?:[.,]\d+)*(?:\s*(?:mil(?:\s+reais?)?|reais?|k))?|${amountInWords})`;
 const budgetAmount = String.raw`(?:r\$\s*)?(${budgetNumber})\b(?![.,]\d|\s*%|\s*(?:x\b|×)|\s+(?:parcelas?|vezes|meses|dias|pessoas?|unidades?)\b)`;
+const numericAmount = String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,7})(?:,\d{1,2})?`;
+const shortBudgetAmount = new RegExp(String.raw`^(?:(?:tenho|temos) )?(?:ate )?(r\$\s*${numericAmount}(?:\s*(?:mil(?: reais?)?|reais?))?|${numericAmount}\s*(?:mil(?: reais?)?|reais?|k)|${amountInWords})$`);
+const budgetQuestion = /^(?:qual(?: e)? (?:(?:o|a) )?(?:(?:seu|sua) )?(?:orcamento|faixa de (?:orcamento|investimento)|limite de investimento)|quanto (?:(?:voce|voces) )?(?:pode[m]?|pretende[m]?|consegue[m]?|pensa[m]?) (?:em )?investir)\b/;
 const buyerBudgetPatterns = [
   new RegExp(String.raw`\b(?:meu|nosso)\s+(?:orcamento|teto(?: de (?:orcamento|investimento|gasto))?)\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:posso|podemos|consigo|conseguimos)\s+(?:investir|pagar|gastar)\s*(?:ate\s*)?${budgetAmount}`, "g"),
@@ -39,7 +42,10 @@ function budgetFromStatements(normalized: string): string | undefined {
     }
   }
   if (!latest) return undefined;
-  const amount = latest[1]?.trim() ?? "";
+  return normalizeBudgetAmount(latest[1]?.trim() ?? "");
+}
+
+function normalizeBudgetAmount(amount: string) {
   if (!amount || /^\d/.test(amount)) return amount;
   const words = amount.replace(/(?: de)? reais?$/, "");
   const thousands = words.match(/^(?:(.*) )?mil(?: e (.+))?$/);
@@ -51,6 +57,23 @@ function budgetFromStatements(normalized: string): string | undefined {
 /** An empty value records a buyer's explicit withdrawal of the previous amount. */
 export function extractObservedBuyerBudget(value: string): string | undefined {
   return budgetFromStatements(normalizeCommercialText(buyerStatements(value)));
+}
+
+/** A short amount is evidence only when it answers a single budget question that reached the buyer. */
+export function readContextualBuyerBudget(value: string, prompt?: { sender: string; text: string; deliveryStatus?: string | null }) {
+  if (prompt?.sender !== "agent" || !["sent", "delivered", "read"].includes(prompt.deliveryStatus?.toLowerCase() ?? "") ||
+      countConversationQuestions(prompt.text) !== 1 || countConversationQuestions(value) !== 0) return undefined;
+  const question = splitConversationSentences(prompt.text).find(sentence => sentence.endsWith("?"));
+  if (!question || !budgetQuestion.test(normalizeCommercialText(question))) return undefined;
+
+  const statements = splitConversationSentences(normalizeCommercialText(value)).map(sentence =>
+    sentence.replace(/[.!]$/, "").replace(/\s+/g, " ").trim()
+  ).filter(sentence => !/^(?:oi|ola|voltei|(?:oi|ola),? voltei|obrigad[oa]|valeu)$/.test(sentence));
+  if (statements.length !== 1) return undefined;
+  const answer = statements[0].replace(/^(?:corrigindo|na verdade)[ ,:]+/, "");
+  if (/^(?:ainda )?nao (?:defini|definimos)$/.test(answer)) return "";
+  const amount = answer.match(shortBudgetAmount)?.[1];
+  return amount === undefined ? undefined : normalizeBudgetAmount(amount.replace(/^r\$\s*/, ""));
 }
 
 export function isStandaloneBuyerBudget(value: string) {

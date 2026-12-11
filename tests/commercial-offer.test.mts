@@ -358,4 +358,27 @@ test("asking for the buyer's own budget recalls the latest declaration in this c
   assert.equal(findBuyerBudgetRecall(inbound, history, "current")?.text, "O último orçamento que você informou foi de R$ 5 mil.");
   assert.equal(findBuyerBudgetRecall(inbound, [history[2]], "current"), null);
   assert.equal(findBuyerBudgetRecall(inbound + " Quanto custa o plano?", history, "current"), null);
+  const newTurn = { id: "current", sender: "client" as const, text: inbound };
+  const later = { id: "later", sender: "client" as const, text: "Meu orçamento agora é de R$ 7 mil." };
+  assert.equal(findBuyerBudgetRecall(inbound, [...history, newTurn, later], "current")?.text,
+    "O último orçamento que você informou foi de R$ 5 mil.");
+});
+
+test("budget recall uses a short correction only when the buyer received a single budget question", () => {
+  const question = { id: "budget-question", sender: "agent" as const, text: "Qual é o seu orçamento para este projeto?", deliveryStatus: "delivered" };
+  const original = { id: "original", sender: "client" as const, text: "Meu orçamento é de oito mil reais." };
+  const reply = { id: "late-reply", sender: "client" as const, text: "Oi, voltei. Na verdade, até R$ 5 mil." };
+  const recall = (prompt = question, answer = reply) => findBuyerBudgetRecall("Quanto eu falei que era meu orçamento?", [original, prompt, answer], "current")?.text;
+  assert.equal(recall(), "O último orçamento que você informou foi de R$ 5 mil.");
+  assert.equal(recall(question, { ...reply, text: "Ainda não defini." }), "Seu último retorno deixou o orçamento em aberto.");
+  for (const prompt of [
+    { ...question, deliveryStatus: "failed" },
+    { ...question, deliveryStatus: "" },
+    { ...question, text: "O plano está por R$ 7 mil." },
+    { ...question, text: "Qual é o seu orçamento? E quantas pessoas vão usar?" },
+    { ...question, text: "Qual é o seu telefone?" },
+  ]) assert.equal(recall(prompt), "O último orçamento que você informou foi de R$ 8000.", prompt.text);
+  for (const text of ["2026", "5 parcelas", "Até R$ 5 mil?", "Até R$ 5 mil, se o preço baixar", "Até R$ 5 mil em dívidas", "R$ 5 mil ou R$ 8 mil"]) {
+    assert.equal(recall(question, { ...reply, text }), "O último orçamento que você informou foi de R$ 8000.", text);
+  }
 });

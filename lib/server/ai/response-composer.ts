@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
 import { findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
-import { countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
+import { asksForOwnBudgetRecall, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
@@ -167,6 +167,7 @@ export function composeAiResponse(input: {
   verifiedPrice?: boolean;
   liveCatalogPrice?: boolean;
   publishedPriceReply?: boolean;
+  verifiedBuyerBudgetReply?: string | null;
   pricePolicySources?: readonly { content: string }[];
   closingProcessSources?: readonly { type?: string; content: string; schedulingRules?: string | null }[];
   buyerEmailPreviouslyShared?: boolean;
@@ -214,6 +215,7 @@ export function composeAiResponse(input: {
     }).replace(/[ \t]+([.,!?])/g, "$1").trim();
     if (removed) transformations.push("unauthorized_url_removed");
   }
+  const buyerBudgetReply = asksForOwnBudgetRecall(inboundText) ? clean(input.verifiedBuyerBudgetReply) : "";
   if (hasUnverifiedPricingPolicy(text, input.pricePolicySources || [])) {
     text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("unverified_pricing_policy");
@@ -221,7 +223,7 @@ export function composeAiResponse(input: {
     && asksForUndocumentedQuoteInputs(text, input.pricePolicySources || [])) {
     text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("undocumented_quote_inputs");
-  } else if (!input.verifiedPrice && PRICE_AMOUNT.test(text)) {
+  } else if (!input.verifiedPrice && text !== buyerBudgetReply && PRICE_AMOUNT.test(text)) {
     text = "Para confirmar o valor correto, preciso consultar a oferta exata. Qual produto ou serviço você quer verificar?";
     blockedReasons.push("unverified_price");
   }
@@ -346,7 +348,7 @@ export function composeAiResponse(input: {
   const confirmsPrice = (input.liveCatalogPrice || input.publishedPriceReply) && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && detectVerifiedCommercialFactRequest(inboundText) === "price";
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
-  if (!confirmsPrice && !repeatsProductLink && !preserveClosingGuidance && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
+  if (!confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
     text = input.decision === "handoff"
       ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
       : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";

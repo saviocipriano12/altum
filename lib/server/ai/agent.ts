@@ -1,6 +1,6 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { qualificationEvidenceAllowsMemoryUpdate } from "@/lib/crm-qualification-policy";
-import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { extractObservedBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { commercialFieldDefinitions, currentCommercialField, type CommercialField } from "@/lib/crm-current-facts";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
@@ -260,6 +260,7 @@ export type KbDoc = {
 
 type ConversationMessage = {
   id: string;
+  leadId?: string | null;
   text: string;
   sender: "agent" | "client" | "system";
   senderId?: string | null;
@@ -1578,6 +1579,7 @@ function makeLeadFacingReply(input: {
   kbDocs: KbDoc[];
   conversation: ConversationMessage[];
   contactName?: string | null;
+  buyerBudget?: string;
 }) {
   const normalizedInbound = sanitizeText(input.inboundText, 500);
   const turn = classifyLeadTurn(normalizedInbound);
@@ -1646,6 +1648,10 @@ function makeLeadFacingReply(input: {
     return `Perfeito, recebi o arquivo. ${multimodalNote}${tail}`.trim();
   }
 
+  if (input.buyerBudget !== undefined && !countConversationQuestions(input.inboundText)) {
+    return input.buyerBudget ? "Entendi o limite de orçamento que você informou." : "Entendi que o orçamento ainda está em aberto.";
+  }
+
   if (asksWellbeing && !turn.hasBusinessTerms) {
     return "Tudo certo por aqui 😊 E com você?";
   }
@@ -1670,13 +1676,6 @@ function makeLeadFacingReply(input: {
 
   if (isClarificationRequest(input.inboundText)) {
     return "Claro. Você quer entender como funciona o atendimento ou algum produto ou serviço específico?";
-  }
-
-  if (!countConversationQuestions(input.inboundText)) {
-    const budget = extractObservedBuyerBudget(input.inboundText);
-    if (budget !== undefined) return budget
-      ? "Entendi o limite de orçamento que você informou."
-      : "Entendi que o orçamento ainda está em aberto.";
   }
 
   if (input.decision === "ask_more") {
@@ -2204,6 +2203,7 @@ async function fetchConversation(chatId: string, tenantId: string) {
 
       return {
         id: doc.id,
+        leadId: sanitizeText(data.leadId, 180) || null,
         text: summarizeMessageForAgent(data),
         sender,
         senderId: sanitizeText(data.senderId, 160) || null,
@@ -4804,7 +4804,8 @@ export function buildOperationalPlan(input: {
   };
 }
 
-export function extractBusinessFields(inboundText: string, tenantAi: TenantAiConfig) {
+export function extractBusinessFields(inboundText: string, tenantAi: TenantAiConfig,
+  previousTurn?: Pick<ConversationMessage, "sender" | "text" | "deliveryStatus">) {
   const normalizedText = sanitizeText(inboundText, 1000);
   if (!normalizedText) return undefined;
 
@@ -4818,7 +4819,7 @@ export function extractBusinessFields(inboundText: string, tenantAi: TenantAiCon
     }
   }
 
-  const budget = extractObservedBuyerBudget(inboundText);
+  const budget = extractObservedBuyerBudget(inboundText) ?? readContextualBuyerBudget(inboundText, previousTurn);
   if (budget !== undefined) extracted.budgetBand = budget;
 
   if (textHasAny(normalizedText, ["urgente", "urgencia", "hoje", "imediato", "essa semana"])) {
@@ -5342,7 +5343,11 @@ export async function handleIncomingMessage(
     learningHints,
   };
 
-  const heuristicExtractedFields = extractBusinessFields(inboundText, aiConfig) || null;
+  const budgetConversation = conversation.filter(turn => turn.sender !== "system" &&
+    (!conversationFence || !turn.leadId || turn.leadId === conversationFence.leadId));
+  const budgetTurnIndex = budgetConversation.findIndex(turn => turn.id === messageId);
+  const previousBudgetTurn = turnPolicy.resetCommercialTopic || budgetTurnIndex <= 0 ? undefined : budgetConversation[budgetTurnIndex - 1];
+  const heuristicExtractedFields = extractBusinessFields(inboundText, aiConfig, previousBudgetTurn) || null;
   let effectiveLeadMemory = turnPolicy.resetCommercialTopic ? null : leadMemory;
   const buyerBudget = heuristicExtractedFields?.budgetBand;
   if (effectiveLeadMemory && buyerBudget !== undefined) {
@@ -5455,11 +5460,15 @@ export async function handleIncomingMessage(
   const previousBuyerText = !turnPolicy.resetCommercialTopic && inboundConversationIndex > 0
     ? conversation.slice(0, inboundConversationIndex).findLast(message => message.sender === "client")?.text
     : undefined;
-  const canUsePublishedReply = shouldUseProviderLlm && messageType.toLowerCase() === "text" && tenantContextConfigured &&
+  const canUseCommercialReply = messageType.toLowerCase() === "text" && !confirmedTeamHandoff &&
     !liveCatalogTurn && !turnPolicy.resetCommercialTopic && !aiConfig.rollout.exclusiveTest && rolloutDecision.reason !== "shadow_only" &&
-    (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer") &&
     specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read") &&
     !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
+  const canUsePublishedReply = canUseCommercialReply && shouldUseProviderLlm && tenantContextConfigured &&
+    (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer");
+  const recordedBudgetReply = canUseCommercialReply && budgetTurnIndex >= 0 &&
+    ["sdr", "sales", "closer", "consultant"].includes(effectiveAssistantRole)
+    ? findBuyerBudgetRecall(inboundText, budgetConversation, messageId) : null;
   const previousTurn = conversation[inboundConversationIndex - 1];
   const meetingRequest = messageType.toLowerCase() === "text" && !liveCatalogTurn && !confirmedTeamHandoff &&
     !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics) &&
@@ -5468,11 +5477,10 @@ export async function handleIncomingMessage(
   const canPrepareAppointment = meetingRequest && Boolean(conversationFence) && tenantEntitlements.modules.crm &&
     specialistExecution.allowedTools.includes("calendar_write") && specialistExecution.allowedCapabilities.includes("schedule") &&
     !/\b(senha|cvv|codigo de seguranca|cartao completo)\b/i.test(normalizeResponsePreferenceText(inboundText));
-  const directReply = canUsePublishedReply
+  const directReply = recordedBudgetReply || (canUsePublishedReply
     ? findDirectPublishedReply(inboundText, kbDocs) ||
-      findReferencedPublishedPrice(inboundText, kbDocs, conversation, messageId) ||
-      findBuyerBudgetRecall(inboundText, conversation, messageId)
-    : null;
+      findReferencedPublishedPrice(inboundText, kbDocs, conversation, messageId)
+    : null);
   const contractContact = messageType.toLowerCase() === "text" && !turnPolicy.resetCommercialTopic
     ? readContractContactFollowUp(conversation, inboundConversationIndex) : null;
   const contractContactReply = canUsePublishedReply && contractContact ? publishedContractContactReply(contractContact, kbDocs) : null;
@@ -5783,6 +5791,7 @@ export async function handleIncomingMessage(
       verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
       liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
       publishedPriceReply: choice.reason === "published_named_price",
+      verifiedBuyerBudgetReply: choice.reason === "buyer_budget_recalled" ? recordedBudgetReply?.text : null,
       pricePolicySources: kbDocs,
       closingProcessSources: kbDocs,
       buyerEmailPreviouslyShared,
@@ -6678,6 +6687,7 @@ const handlerEffects: HandlerEffect[] = [];
     kbDocs: specialistExecution.allowedTools.includes("knowledge_read") ? kbDocs : [],
     conversation,
     contactName: preferredContactName || null,
+    buyerBudget,
   });
   const focusedQuestion = !appointmentRequestDraftId && !controlledReply &&
     messageType.toLowerCase() === "text" && asksSpecificQuestion(inboundText);
@@ -6943,6 +6953,7 @@ const handlerEffects: HandlerEffect[] = [];
     verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
     liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
     publishedPriceReply: choice.reason === "published_named_price",
+    verifiedBuyerBudgetReply: choice.reason === "buyer_budget_recalled" ? recordedBudgetReply?.text : null,
     pricePolicySources: kbDocs,
     closingProcessSources: kbDocs,
     buyerEmailPreviouslyShared,

@@ -5,7 +5,7 @@ import { observationSourceBinding, sameObservationOccurrence, type ObservationSo
 import { crmObservationIdentity } from "@/lib/crm-observation-identity";
 import { commercialObservationReceiptIdentity, observationSnapshotVersion } from "@/lib/server/crm/observation-receipt-identity";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { extractObservedCommercialFacts } from "@/lib/server/crm/conversation-facts";
+import { extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { syncLeadCommercialState } from "@/lib/server/crm/operations";
 import { getUnambiguousConversationLead, matchesConversationCommercialFence, messageInCommercialTarget, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
@@ -279,9 +279,14 @@ export async function observeConversationCommercialState(input: {
   const extracted: Record<string, string> = {};
   const evidence: Record<string, { messageId: string; excerpt: string; occurredAtMs: number; kind: string; enrichmentToken: string; sourceOrder?: string; sourceRevision?: string }> = {};
   let contractContextMessageIds: string[] = [];
+  let budgetPromptId: string | undefined;
   for (const [index, item] of conversation.entries()) {
     if (item.sender !== "client") continue;
     const fields = extractObservedCommercialFacts(item.text);
+    const prompt = conversation[index - 1];
+    const contextualBudget = fields.budgetBand === undefined ? readContextualBuyerBudget(item.text, prompt) : undefined;
+    if (contextualBudget !== undefined) fields.budgetBand = contextualBudget;
+    if (fields.budgetBand !== undefined) budgetPromptId = contextualBudget === undefined ? undefined : prompt.id;
     const contractContact = item.kind === "text" ? readContractContactFollowUp(conversation, index) : null;
     if (contractContact) {
       fields.contractEmail = contractContact.email;
@@ -318,6 +323,7 @@ export async function observeConversationCommercialState(input: {
         (previousIndex > incomingIndex || (previousIndex === incomingIndex && fact.field === "budgetBand")))) continue;
     extracted[fact.field] = fact.value;
     evidence[fact.field] = { messageId: fact.messageId, excerpt: fact.excerpt, occurredAtMs: timestamp(item.createdAt), kind: fact.kind, enrichmentToken: item.enrichmentToken };
+    if (fact.field === "budgetBand") budgetPromptId = undefined;
   }
   const observation = inferObservation({
     source: source === "client" ? "client" : "agent",
@@ -380,6 +386,7 @@ export async function observeConversationCommercialState(input: {
       }
     }
     const evidenceIds = new Set([...Object.values(evidence).map(item => item.messageId), ...contractContextMessageIds]);
+    if (budgetPromptId) evidenceIds.add(budgetPromptId);
     const evidenceSources = eligibleSources.filter(doc => evidenceIds.has(doc.id));
     if (evidenceSources.length) {
       const currentSources = await transaction.getAll(...evidenceSources.map(doc => doc.ref));

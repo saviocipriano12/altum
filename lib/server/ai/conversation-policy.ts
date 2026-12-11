@@ -51,7 +51,7 @@ export function asksForOwnBudgetRecall(value: string) {
   return countConversationQuestions(value) === 1 && !/\b(?:plano|pacote|servico|custa|preco|mensalidade)\b/.test(text) &&
     /\b(?:meu|minha|nosso|nossa)\s+(?:teto|orcamento)\b/.test(text) &&
     /\b(?:quanto|qual)\b/.test(text) &&
-    /\b(?:deixei|deixamos|informei|informamos|te falei|te passamos|passei|passamos|combinamos)\b/.test(text);
+    /\b(?:deixei|deixamos|informei|informamos|falei|falamos|eu disse|dissemos|passei|passamos|combinamos)\b/.test(text);
 }
 
 export function detectVerifiedCommercialFactRequest(value: string): VerifiedCommercialFactKind | null {
