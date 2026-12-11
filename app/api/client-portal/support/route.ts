@@ -4,7 +4,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { PortalAuthError, requirePortalRequestUser, type PortalRequestUser } from "@/app/lib/server/portal-auth";
 import { requestRuntimeModel } from "@/lib/server/agent-os/openclaw-model-gateway";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
-import { readSupportJson } from "@/lib/server/client-support-request";
+import { findSubmittedSupportCaseStatus, readSupportJson } from "@/lib/server/client-support-request";
 import { conversationSupportGuide, diagnoseSupportConversation } from "@/lib/server/client-support-conversation";
 import { diagnoseSupportImplementation } from "@/lib/server/client-support-implementation";
 import { diagnoseSupportAppointment } from "@/lib/server/client-support-agenda";
@@ -15,7 +15,7 @@ import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { canManageClientBilling } from "@/lib/tenant-billing-access";
 import {
   continuesSupportAgenda, continuesSupportCampaign, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, SUPPORT_MESSAGE_LIMIT,
-  readSupportChargeReference, requestsSupportChargeDetails,
+  isSupportReference, readSupportChargeReference, requestsSupportCaseStatus, requestsSupportChargeDetails,
   type SupportReply, type SupportTopic,
 } from "@/lib/client-support";
 
@@ -26,13 +26,16 @@ const CLASSIFICATION_TIMEOUT_MS = 6_000;
 
 async function readQuestion(req: Request) {
   const input = await readSupportJson(req, MAX_BODY) as {
-    question?: unknown; previousTopic?: unknown; conversationId?: unknown; appointmentId?: unknown; campaignRun?: unknown; charge?: unknown;
+    question?: unknown; previousTopic?: unknown; previousSupportReference?: unknown;
+    conversationId?: unknown; appointmentId?: unknown; campaignRun?: unknown; charge?: unknown;
   } | null;
   const question = typeof input?.question === "string" ? input.question.trim() : "";
   return question && question.length <= SUPPORT_MESSAGE_LIMIT
     ? { question, conversationId: commercialRecordId(input?.conversationId), appointmentId: commercialRecordId(input?.appointmentId),
       campaignRun: readCampaignRunReference(input?.campaignRun),
       charge: readSupportChargeReference(input?.charge),
+      previousSupportReference: typeof input?.previousSupportReference === "string" && isSupportReference(input.previousSupportReference)
+        ? input.previousSupportReference : null,
       previousTopic: isSupportTopic(input?.previousTopic) ? input.previousTopic : "unknown" as const }
     : null;
 }
@@ -59,13 +62,16 @@ async function classifyWithModel(req: Request, question: string, user: PortalReq
         maxTokens: 32,
         signal,
         tenantId: user.tenantId,
-        acceptAnswer: (answer) => isSupportTopic(answer.trim().toLowerCase()),
+        acceptAnswer: (answer) => {
+          const topic = answer.trim().toLowerCase();
+          return topic !== "support_case" && isSupportTopic(topic);
+        },
         messages: [{ role: "system", content: MODEL_INSTRUCTIONS }, { role: "user", content: redactSupportText(question) }],
       }),
       delay(CLASSIFICATION_TIMEOUT_MS, null, { signal }),
     ]);
     const topic = result?.answer.trim().toLowerCase();
-    return isSupportTopic(topic) ? topic : "unknown";
+    return topic !== "support_case" && isSupportTopic(topic) ? topic : "unknown";
   } catch {
     return "unknown";
   } finally {
@@ -167,7 +173,7 @@ export async function POST(req: Request) {
     if (requestsHumanSupport(input.question)) {
       const reply: SupportReply = {
         topic: input.previousTopic, offerHandoff: true,
-        text: "Você pode revisar o relato antes de enviar à equipe. Depois do envio, acompanhe o pedido aqui e confira a resposta no seu e-mail.",
+        text: "Você pode revisar o relato antes de enviar à equipe. Depois do envio, acompanhe o pedido no painel. O sino avisa quando chegar uma resposta.",
       };
       return NextResponse.json(reply, { headers: HEADERS });
     }
@@ -175,6 +181,27 @@ export async function POST(req: Request) {
     if (name) {
       await assertPublicRateLimit(req, { scope: "client-support-profile", subject: user.uid, limit: 10, windowMs: 60_000 });
       const reply: SupportReply = { topic: "profile", text: "Vou atualizar seu nome de exibição.", action: { kind: "rename_profile", name } };
+      return NextResponse.json(reply, { headers: HEADERS });
+    }
+    const caseLookup = requestsSupportCaseStatus(input.question, input.previousTopic, input.previousSupportReference);
+    if (caseLookup) {
+      if (caseLookup.kind === "multiple") {
+        return NextResponse.json({ topic: "support_case", text: "Qual desses protocolos você quer conferir? Envie um código por vez." } satisfies SupportReply,
+          { headers: HEADERS });
+      }
+      await assertPublicRateLimit(req, { scope: "client-support-case-status", subject: `${user.uid}:${user.tenantId}`, limit: 12, windowMs: 60_000 });
+      const result = await findSubmittedSupportCaseStatus(user, caseLookup.kind === "reference" ? caseLookup.reference : null);
+      const reply: SupportReply = result ? {
+        topic: "support_case",
+        supportCase: { reference: result.reference, replyId: result.replyId },
+        text: result.replied ? "A equipe já respondeu neste pedido. Você pode abrir o protocolo e continuar a conversa."
+          : "Seu pedido está registrado e aguarda a resposta da equipe. Abra o protocolo se precisar acrescentar informações.",
+      } : {
+        topic: "support_case",
+        offerHandoff: caseLookup.kind === "latest",
+        text: caseLookup.kind === "reference" ? "Não encontrei um pedido enviado com esse protocolo nesta empresa. Confira o código ou veja seus pedidos."
+          : "Ainda não encontrei um pedido enviado por você nesta empresa. Se precisar, posso preparar um relato para a equipe.",
+      };
       return NextResponse.json(reply, { headers: HEADERS });
     }
     let topic = detectSupportTopic(input.question);

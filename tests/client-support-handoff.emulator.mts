@@ -107,6 +107,17 @@ test("reviewed support requests are delivered once and can be recovered within t
     const submitCharge = () => POST(request(owner, tenantId, { summary, charge, action: "submit" }));
     const submit = (text: string) => POST(request(owner, tenantId, { summary: text, action: "submit" }));
     const list = (token = owner, company = tenantId, cursor?: string) => GET(request(token, company, undefined, undefined, cursor));
+    const askCase = async (question: string, input: Record<string, unknown> = {}, token = owner) => {
+      const response = await askSupport(request(token, tenantId, { question, ...input }));
+      assert.equal(response.status, 200);
+      const reply = await response.json();
+      assert.equal(reply.topic, "support_case");
+      assert.doesNotMatch(JSON.stringify(reply), /outro@qa\.invalid|deliveryLease|email-fixture|452279/);
+      return reply;
+    };
+    const noCase = await askCase("Acompanhar meu último pedido de suporte");
+    assert.equal(noCase.offerHandoff, true);
+    assert.equal(noCase.supportCase, undefined);
 
     for (const question of ["Quero falar com uma pessoa.", "Tentei reconectar o WhatsApp e não funcionou."]) {
       const reply = await askSupport(request(owner, tenantId, { question, previousTopic: "channels" }));
@@ -136,11 +147,16 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal((await listUpdates()).status, 409);
     assert.equal((await sendUpdate("Ainda não foi encaminhado.")).status, 409);
     assert.equal((await retry()).status, 409);
+    assert.equal((await askCase(receipt.reference)).supportCase, undefined);
     assert.doesNotMatch(receipt.message, /654321|outro@qa\.invalid/);
     assert.deepEqual((await (await list()).json()).requests, []);
     const submittedWithoutEmail = await submitCharge();
     assert.equal(submittedWithoutEmail.status, 200);
     assert.deepEqual(await submittedWithoutEmail.json(), { ...receipt, delivery: "pending" });
+    const pendingCase = await askCase("Acompanhar meu último pedido de suporte");
+    assert.deepEqual(pendingCase.supportCase, { reference: receipt.reference });
+    assert.match(pendingCase.text, /registrado e aguarda a resposta/);
+    assert.equal((await askCase(receipt.reference, {}, colleague)).supportCase, undefined);
     assert.equal((await listUpdates()).status, 200);
     assert.equal(sent.length, 0);
     process.env.RESEND_API_KEY = "re_fake_support_delivery";
@@ -315,6 +331,11 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(published.reply.source, "team");
     assert.match(published.reply.summary, /Confirmamos o recebimento/);
     assert.doesNotMatch(JSON.stringify(published), new RegExp(teamId + "|452279"));
+    const answeredCase = await askCase("Conferir protocolo " + receipt.reference.toLowerCase());
+    assert.deepEqual(answeredCase.supportCase, { reference: receipt.reference, replyId: published.reply.id });
+    assert.match(answeredCase.text, /A equipe já respondeu/);
+    assert.doesNotMatch(JSON.stringify(answeredCase), /Confirmamos o recebimento/);
+    assert.equal((await askCase("E agora?", { previousTopic: "support_case", previousSupportReference: receipt.reference }, colleague)).supportCase, undefined);
     assert.equal((await listUpdates(colleague)).status, 404);
     assert.equal((await listUpdates(owner, receipt.reference, otherCompany.id)).status, 404);
 
@@ -385,6 +406,12 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(newNotice.length, 1);
     assert.notEqual(newNotice[0].id, read[0].id);
     assert.equal(newNotice[0].read, false);
+    const continuedCase = await askCase("E agora?", { previousTopic: "support_case", previousSupportReference: receipt.reference });
+    assert.deepEqual(continuedCase.supportCase, { reference: receipt.reference, replyId: "team_" + secondReply.replyId });
+    await saved.docs[0].ref.update({ lastTeamReplyId: null });
+    const olderCase = await askCase("O suporte já respondeu?", { previousTopic: "support_case", previousSupportReference: receipt.reference });
+    assert.deepEqual(olderCase.supportCase, { reference: receipt.reference });
+    assert.match(olderCase.text, /A equipe já respondeu/);
 
     const configuredSender = process.env.AUTH_EMAIL_FROM;
     delete process.env.AUTH_EMAIL_FROM;

@@ -3,7 +3,20 @@ import { test } from "node:test";
 import { buildSupportHandoffSummary, clientSupportContactLinks, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportAppointmentFromReturnHref, supportAppointmentHelpHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref } from "../lib/client-support";
 import { requestsSupportChargeDetails, supportChargeFromReturnHref, supportChargeHelpHref } from "../lib/client-support";
 import { supportChannelFromReturnHref, supportChannelHelpHref, supportChannelHref } from "../lib/client-support";
-import { supportCampaignHelpHref, supportConversationOrigin } from "../lib/client-support";
+import { requestsSupportCaseStatus, supportCampaignHelpHref, supportConversationOrigin, supportRequestHref } from "../lib/client-support";
+
+test("support case questions keep one protocol and use the last discussed case on a follow-up", () => {
+  const reference = "CY-A123B456C789";
+  assert.deepEqual(requestsSupportCaseStatus("Acompanhar meu último pedido de suporte", "unknown", null), { kind: "latest" });
+  assert.deepEqual(requestsSupportCaseStatus("O suporte já respondeu?", "support_case", reference), { kind: "reference", reference });
+  assert.deepEqual(requestsSupportCaseStatus("E agora?", "support_case", reference), { kind: "reference", reference });
+  assert.deepEqual(requestsSupportCaseStatus("Conferir protocolo cy-a123b456c789", "unknown", null), { kind: "reference", reference });
+  assert.deepEqual(requestsSupportCaseStatus("Acompanhar chamado CY-A123B456C789 e CY-0000000000FF", "unknown", null), { kind: "multiple" });
+  assert.equal(requestsSupportCaseStatus("O cliente já pagou o pedido?", "unknown", null), null);
+  assert.equal(requestsSupportCaseStatus("Como troco meu cartão?", "support_case", reference), null);
+  assert.equal(supportRequestHref("empresa-qa", reference, "team_01234567-89ab-cdef-0123-456789abcdef"),
+    "/cliente/painel/suporte?tenantId=empresa-qa&protocolo=CY-A123B456C789&resposta=team_01234567-89ab-cdef-0123-456789abcdef");
+});
 
 test("support opens an exact company channel and rejects ambiguous or foreign references", () => {
   const tenantId = "empresa-a";

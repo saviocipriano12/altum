@@ -12,7 +12,7 @@ export const SUPPORT_HANDOFF_LIMIT = 1_200;
 export const SUPPORT_SUBSCRIPTION_CARD_SUMMARY = "Preciso de orientação para trocar o cartão vinculado à minha assinatura da Cyprian no Asaas.";
 export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
 export const CLIENT_SUPPORT_EMAIL = "suporte.altum@gmail.com";
-export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels", "conversations", "agenda", "campaigns", "billing", "commercial_billing", "notifications", "unknown"] as const;
+export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels", "conversations", "agenda", "campaigns", "billing", "commercial_billing", "notifications", "support_case", "unknown"] as const;
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
 export type SupportDestination = "profile" | "access" | "implementation" | "channels" | "personal_channel" | "conversations" | "agenda" | "calendar_integration" | "campaigns" | "billing" | "commercial_billing" | "notifications";
 export type SupportChannel = "whatsapp" | "instagram" | "messenger";
@@ -34,6 +34,7 @@ export type SupportReply = {
   appointmentId?: string;
   campaignRun?: CampaignRunReference;
   charge?: SupportChargeReference;
+  supportCase?: { reference: string; replyId?: string };
   readinessItem?: string;
   offerHandoff?: boolean;
   action?: { kind: "rename_profile"; name: string } |
@@ -61,7 +62,7 @@ export type SupportTeamQueue = {
 export type ClientSupportCase = SupportCaseActivity & { report: string; highlightedReply: SupportTeamReply | null };
 
 export function isSupportReference(value: string | null): value is string {
-  return value !== null && /^CY-[A-F0-9]{12}$/.test(value);
+  return typeof value === "string" && /^CY-[A-F0-9]{12}$/.test(value);
 }
 
 export function isSupportTeamReplyId(value: unknown): value is string {
@@ -72,6 +73,27 @@ export function supportRequestHref(tenantId: string, reference: string, replyId?
   const params = new URLSearchParams({ tenantId, protocolo: reference });
   if (replyId) params.set("resposta", replyId);
   return CLIENT_SUPPORT_PATH + "?" + params;
+}
+
+export function supportRequestHistoryHref(tenantId: string) {
+  return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, historico: "1" });
+}
+
+export function requestsSupportCaseStatus(message: string, previousTopic: SupportTopic, previousReference: string | null):
+  { kind: "reference"; reference: string } | { kind: "latest" | "multiple" } | null {
+  const references = [...new Set((message.match(/\bCY-[a-f\d]{12}\b/gi) || []).map(reference => reference.toUpperCase()))];
+  if (references.length > 1) return { kind: "multiple" };
+  if (references.length === 1) return { kind: "reference", reference: references[0] };
+
+  const text = normalText(message).trim();
+  const mentionsSupport = /\b(?:chamado|(?:pedido|solicitacao) (?:de|do) suporte|resposta (?:do suporte|da equipe)|suporte (?:ja )?(?:me )?(?:respondeu|retornou))\b/.test(text);
+  const asksStatus = /\b(?:acompanhar|consultar|conferir|ver|status|situacao|respostas?|respondeu|respondid[oa]|retorno|retornou|novidades?|andamento)\b/.test(text);
+  const followsCase = /^(?:e\s+)?(?:agora\b|(?:ja )?(?:me )?responderam\b|(?:tem )?(?:alguma )?novidade\b|(?:confira|confere|conferir|veja) (?:de novo|novamente)\b)/.test(text);
+  if (!(mentionsSupport && asksStatus) && !(previousTopic === "support_case" && followsCase)) return null;
+  if (previousTopic === "support_case" && isSupportReference(previousReference) && !/\b(?:ultim[oa]|mais recente)\b/.test(text)) {
+    return { kind: "reference", reference: previousReference };
+  }
+  return { kind: "latest" };
 }
 
 export function supportSubscriptionCardHref(tenantId: string) {

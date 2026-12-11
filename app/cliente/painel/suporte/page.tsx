@@ -20,7 +20,7 @@ import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
 import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentHref, supportChannelHref, supportConversationHref, supportConversationOrigin, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportChannelCheckResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
-import { isSupportReference, isSupportTeamReplyId, readSupportChargeReference,
+import { isSupportReference, isSupportTeamReplyId, readSupportChargeReference, supportRequestHistoryHref, supportRequestHref,
   supportChargeHref, SUPPORT_SUBSCRIPTION_CARD_SUMMARY, type SupportChargeReference } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 import { canManageClientBilling } from "@/lib/tenant-billing-access";
@@ -50,6 +50,7 @@ type Turn = {
   appointmentId?: string;
   campaignRun?: CampaignRunReference;
   charge?: SupportChargeReference;
+  supportCase?: SupportReply["supportCase"];
   readinessItem?: string;
   topic?: SupportTopic;
   offerHandoff?: boolean;
@@ -57,7 +58,7 @@ type Turn = {
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
-type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "channelId" | "conversationId" | "appointmentId" | "campaignRun" | "charge" | "readinessItem">;
+type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "channelId" | "conversationId" | "appointmentId" | "campaignRun" | "charge" | "supportCase" | "readinessItem">;
 type SupportChannelOption = { id: string; label: string };
 type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; repairRevision: string | null };
 type SupportReopenConfirmation = { turnId: string; conversationId: string; revision: string };
@@ -221,6 +222,7 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
     setTurns((current) => [...current, {
       id, role, text, destination: reply?.destination, channelId: reply?.channelId, conversationId: reply?.conversationId, appointmentId: reply?.appointmentId,
       campaignRun: reply?.campaignRun, charge: reply?.charge, readinessItem: reply?.readinessItem,
+      supportCase: isSupportReference(reply?.supportCase?.reference ?? null) ? reply?.supportCase : undefined,
       topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
     return id;
@@ -504,11 +506,14 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
     setError("");
     setPending("Consultando a Cyprian…");
     try {
-      const previousTopic = [...turns].reverse().find((turn) => isSupportTopic(turn.topic))?.topic;
+      const previous = turns.findLast(turn => turn.role === "assistant" && isSupportTopic(turn.topic));
+      const previousTopic = previous?.topic;
+      const previousSupportReference = previousTopic === "support_case" ? previous?.supportCase?.reference : undefined;
       const { response, payload } = await fetchInboxJson<SupportReply & { error?: string }>((deadline) =>
         authedFetch(`/api/client-portal/support?tenantId=${encodeURIComponent(tenantId)}`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: text, previousTopic, conversationId, appointmentId, campaignRun, charge }), signal: AbortSignal.any([signal, deadline]),
+          body: JSON.stringify({ question: text, previousTopic, previousSupportReference, conversationId, appointmentId, campaignRun, charge }),
+          signal: AbortSignal.any([signal, deadline]),
         }), 25_000);
       if (signal.aborted || auth.currentUser?.uid !== userId) return;
       if (!response.ok || !payload.text) {
@@ -523,7 +528,7 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
       append("user", redactSupportText(text));
       setQuestion("");
       if (!payload.action) {
-        if (payload.topic === "commercial_billing" && charge) focusSupportReplyResult.current = true;
+        if (payload.topic === "support_case" || (payload.topic === "commercial_billing" && charge)) focusSupportReplyResult.current = true;
         append("assistant", payload.text, payload);
         return;
       }
@@ -597,6 +602,7 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
     turn.destination === "agenda" && turn.appointmentId === appointmentId)?.id;
   const lastChannelTurn = turns.findLast(turn => turn.destination === "channels" && turn.channelId);
   const lastChargeTurn = charge ? turns.findLast(turn => turn.role === "assistant" && turn.destination === "commercial_billing") : undefined;
+  const lastCaseTurn = turns.findLast(turn => turn.role === "assistant" && turn.topic === "support_case");
   const handoffCharge = readSupportChargeReference(lastChargeTurn?.charge);
   const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary} charge={handoffCharge || undefined}
     originScope={storageScope}
@@ -631,7 +637,7 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
           {!turns.length && !pending && !conversationId && !appointmentId && !campaignRun && !charge && !companyChannelId && <div className="flex flex-wrap gap-2">
             {[
               ...(canManageImplementation ? ["O que falta para começar a atender?"] : []),
-              "Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações",
+              "Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações", "Acompanhar meu último pedido de suporte",
             ].map((suggestion) => (
               <button key={suggestion} type="button" onClick={() => void send(suggestion)} className="min-h-11 rounded-xl border border-[var(--cliente-border)] px-3 text-left text-sm hover:bg-[var(--cliente-surface-hover)]">
                 {suggestion}
@@ -656,7 +662,13 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
               calendarReview.appointmentId === appointmentId ? calendarReview : null;
             const resultRun = turn.destination === "campaigns" ? readCampaignRunReference(turn.campaignRun) : null;
             const resultCharge = turn.destination === "commercial_billing" ? readSupportChargeReference(turn.charge) : null;
-            const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination)
+            const activeCase = lastCaseTurn?.id === turn.id;
+            const caseReference = turn.supportCase?.reference ?? null;
+            const caseReply = isSupportTeamReplyId(turn.supportCase?.replyId) ? turn.supportCase?.replyId : undefined;
+            const caseDestination = activeCase && (isSupportReference(caseReference)
+              ? { path: supportRequestHref(tenantId, caseReference, caseReply), label: caseReply ? "Abrir resposta do suporte" : "Abrir protocolo" }
+              : { path: supportRequestHistoryHref(tenantId), label: "Ver meus pedidos" });
+            const destination = caseDestination || (showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination)
               ? resultRun
                 ? { path: campaignRunHref(tenantId, resultRun), label: "Abrir resultado do disparo" }
                 : resultCharge ? { path: supportChargeHref(tenantId, resultCharge), label: "Abrir esta cobrança" }
@@ -669,7 +681,7 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
                   : turn.destination === "implementation"
                   ? showImplementation ? { ...DESTINATIONS.implementation, path: supportImplementationHref(tenantId, turn.readinessItem, returnTo) } : null
                   : DESTINATIONS[turn.destination]
-              : null;
+              : null);
             const currentCheck = turn.id === channelCheck?.turnId && isLatest &&
               (turn.destination !== "channels" || canManageChannels) ? channelCheck : null;
             const confirmingChannel = currentCheck && channelRepairTurn === turn.id &&
@@ -750,6 +762,9 @@ function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }:
                   className="inline-flex min-h-11 items-center gap-1.5 font-semibold text-[var(--cliente-primary)]">
                   {destination.label} <ArrowRight size={15} aria-hidden="true" />
                 </Link>}
+                {isLatest && activeCase && isSupportReference(caseReference) && <button type="button" disabled={Boolean(pending)}
+                  onClick={() => void send(`Conferir protocolo ${caseReference}`)}
+                  className="min-h-11 rounded-lg text-left font-semibold text-[var(--cliente-ai)] disabled:opacity-60">Conferir novamente</button>}
                 {showImplementation && isLatest && <button type="button" disabled={Boolean(pending)}
                   onClick={() => void send("Conferir implantação novamente")}
                   className="min-h-11 rounded-lg text-left font-semibold text-[var(--cliente-ai)] disabled:opacity-60">
@@ -825,7 +840,7 @@ function ScopedSupportConversation({ tenantId, userId, canManageBilling }: { ten
   const reference = search.get("protocolo");
   const focusedReply = search.get("resposta");
   const assistant = CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId });
-  const history = assistant + "&historico=1";
+  const history = supportRequestHistoryHref(tenantId);
   if (isSupportReference(reference)) {
     const focusedReplyId = isSupportTeamReplyId(focusedReply) ? focusedReply : undefined;
     return <div className="mx-auto grid w-full max-w-3xl min-w-0 gap-4">

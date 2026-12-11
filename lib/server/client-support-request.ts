@@ -82,6 +82,20 @@ async function findSupportRequest(user: PortalRequestUser, reference: string) {
   return request;
 }
 
+export async function findSubmittedSupportCaseStatus(user: PortalRequestUser, reference: string | null) {
+  const request = reference === null
+    ? (await supportRequests(user).orderBy("requestedAt", "desc").orderBy(FieldPath.documentId(), "desc")
+      .select("reference", "requestedAt", "lastTeamReplyAt", "lastTeamReplyId").limit(1).get()).docs[0]
+    : await findSupportRequest(user, reference).catch(error => {
+      if (error instanceof SupportDeliveryError && error.status === 404) return undefined;
+      throw error;
+    });
+  if (!request || !isSupportReference(request.get("reference")) || !(request.get("requestedAt") instanceof Timestamp)) return null;
+  const replied = request.get("lastTeamReplyAt") instanceof Timestamp;
+  const replyId = request.get("lastTeamReplyId");
+  return { reference: request.get("reference") as string, replied, ...(replied && isSupportTeamReplyId(replyId) ? { replyId } : {}) };
+}
+
 function publicUpdate(doc: FirebaseFirestore.DocumentSnapshot): SupportRequestUpdate | null {
   const data = doc.data() as HandoffRecord | undefined;
   const delivery = data && deliveryState(data);
@@ -185,7 +199,7 @@ export async function publishTeamSupportReply(reference: string, actorId: string
     }
     await recordSupportReplyNotice(tx, tenantId, userId, reference, document.id);
     tx.create(document, { source: "team", actorId, summary, requestedAt: FieldValue.serverTimestamp() });
-    tx.update(request.ref, { lastTeamReplyAt: FieldValue.serverTimestamp() });
+    tx.update(request.ref, { lastTeamReplyAt: FieldValue.serverTimestamp(), lastTeamReplyId: document.id });
   });
   return publicTeamReply(await document.get());
 }
