@@ -16,6 +16,8 @@ export type RuntimeModelRequest = {
   model: string;
   messages: RuntimeModelMessage[];
   maxTokens: number;
+  signal?: AbortSignal;
+  acceptAnswer?: (answer: string) => boolean;
   /** Optional explicit route used by the Comando or MCP. Automatic routing is
    * the default; a request is never silently pinned to a provider. */
   providerId?: string;
@@ -24,6 +26,7 @@ export type RuntimeModelRequest = {
 };
 
 const RUNTIME_PROVIDER_ORDER = ["groq", "nvidia-nim", "cerebras", "openrouter", "huggingface", "mistral", "alibaba-model-studio", "custom-openai-compatible"];
+const GROQ_CLASSIFICATION_MODEL = "qwen/qwen3.8-27b";
 
 function clean(value: unknown, max = 24_000) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -111,11 +114,14 @@ export type RuntimeModelResult = {
  * VPS receives neither provider API keys nor a provider-specific decision.
  */
 export async function requestRuntimeModel(input: RuntimeModelRequest): Promise<RuntimeModelResult> {
+  const { maxTokens, signal, acceptAnswer } = input;
+  signal?.throwIfAborted();
   const messages = messagesForProvider(input.messages);
   if (!messages.length) throw new Error("runtime_model_messages_missing");
   const requestedProvider = clean(input.providerId, 120).toLowerCase();
   const requestedConnection = clean(input.connectionId, 180);
   const allConnections = await configuredConnections(input.tenantId);
+  signal?.throwIfAborted();
   const connections = allConnections.filter((connection) => (!requestedProvider || connection.providerId === requestedProvider) && (!requestedConnection || connection.id === requestedConnection));
   if ((requestedProvider || requestedConnection) && !connections.length) throw new Error("runtime_requested_route_unavailable");
   const freeGateway = connections.find((connection) => connection.providerId === "freellmapi");
@@ -128,9 +134,12 @@ export async function requestRuntimeModel(input: RuntimeModelRequest): Promise<R
         apiKey: freeKey,
         model: input.model === "altum-agent" ? "auto" : input.model,
         messages,
+        maxTokens,
+        signal,
       });
+      signal?.throwIfAborted();
       await recordRuntimeConnectionResult({ connectionId: freeGateway.id, succeeded: true, providerId: "freellmapi", model: result.routedVia || result.model });
-      return {
+      if (!acceptAnswer || acceptAnswer(result.answer)) return {
         answer: result.answer,
         model: result.routedVia || result.model,
         provider: "freellmapi",
@@ -138,6 +147,7 @@ export async function requestRuntimeModel(input: RuntimeModelRequest): Promise<R
         outputTokens: result.outputTokens,
       };
     } catch (error) {
+      signal?.throwIfAborted();
       await recordRuntimeConnectionResult({ connectionId: freeGateway.id, succeeded: false, providerId: "freellmapi", reason: error instanceof Error ? error.message : "freellmapi_unavailable" });
       console.warn("[openclaw-model-gateway] FreeLLMAPI unavailable; trying a compatible connection.", error instanceof Error ? error.message.slice(0, 180) : "unknown");
     }
@@ -152,6 +162,7 @@ export async function requestRuntimeModel(input: RuntimeModelRequest): Promise<R
     });
   const routingPrompt = promptForRouting(input.messages);
   for (const connection of compatible) {
+    signal?.throwIfAborted();
     const key = decryptSecret(typeof connection.credential === "string" ? connection.credential : "");
     if (!key) continue;
     const baseUrl = runtimeCompatibleBaseUrl(connection.providerId, connection.baseUrl);
@@ -160,22 +171,38 @@ export async function requestRuntimeModel(input: RuntimeModelRequest): Promise<R
     let catalog = Array.isArray(connection.modelCatalog) ? connection.modelCatalog : [];
     if (!catalog.length) {
       try {
-        catalog = await listOpenAiCompatibleModels({ baseUrl, apiKey: key });
+        catalog = await listOpenAiCompatibleModels({ baseUrl, apiKey: key, signal });
       } catch {
         catalog = [];
       }
     }
-    const candidates = selectCompatibleModels({ preferredModel, modelCatalog: catalog, prompt: routingPrompt });
+    signal?.throwIfAborted();
+    const useGroqClassifier = acceptAnswer && input.model === "altum-agent" && connection.providerId === "groq" &&
+      new URL(baseUrl).hostname === "api.groq.com" && catalog.includes(GROQ_CLASSIFICATION_MODEL);
+    const candidates = selectCompatibleModels({
+      preferredModel: useGroqClassifier ? GROQ_CLASSIFICATION_MODEL : preferredModel,
+      modelCatalog: catalog,
+      prompt: acceptAnswer ? "" : routingPrompt,
+    });
+    let providerResponded = false;
     for (const model of candidates) {
       try {
-        const result = await requestOpenAiCompatibleChat({ baseUrl, apiKey: key, model, messages });
+        const result = await requestOpenAiCompatibleChat({ baseUrl, apiKey: key, model, messages, maxTokens, signal,
+          reasoningEffort: useGroqClassifier && model === GROQ_CLASSIFICATION_MODEL ? "none" : undefined });
+        signal?.throwIfAborted();
+        providerResponded = true;
         await recordRuntimeConnectionResult({ connectionId: connection.id, succeeded: true, providerId: connection.providerId, model: result.model });
-        return { answer: result.answer, model: result.model, provider: connection.providerId, inputTokens: result.inputTokens, outputTokens: result.outputTokens };
+        if (!acceptAnswer || acceptAnswer(result.answer)) {
+          return { answer: result.answer, model: result.model, provider: connection.providerId, inputTokens: result.inputTokens, outputTokens: result.outputTokens };
+        }
       } catch (error) {
+        signal?.throwIfAborted();
         console.warn("[openclaw-model-gateway] compatible model unavailable.", { provider: connection.providerId, model, reason: error instanceof Error ? error.message.slice(0, 180) : "unknown" });
       }
     }
-    await recordRuntimeConnectionResult({ connectionId: connection.id, succeeded: false, providerId: connection.providerId, reason: "all_candidate_models_failed" });
+    if (!providerResponded && candidates.length) {
+      await recordRuntimeConnectionResult({ connectionId: connection.id, succeeded: false, providerId: connection.providerId, reason: "all_candidate_models_failed" });
+    }
   }
   throw new Error("runtime_model_unavailable");
 }

@@ -44,18 +44,23 @@ export async function requestOpenAiCompatibleChat(input: {
   apiKey: string;
   model: string;
   messages: CompatibleMessage[];
+  maxTokens?: number;
+  signal?: AbortSignal;
+  reasoningEffort?: "none";
 }) {
   const baseUrl = normalizeOpenAiCompatibleBaseUrl(input.baseUrl);
   const key = input.apiKey.trim();
   const model = input.model.trim();
   if (!key) throw new RouteAuthError(409, "compatible_key_missing", "A conexão não possui uma chave salva.");
   if (!model) throw new RouteAuthError(409, "compatible_model_missing", "Escolha um modelo disponível nesta conexão.");
+  const timeout = AbortSignal.timeout(30_000);
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1_000, messages: input.messages.map((item) => ({ role: item.role, content: item.content.slice(0, 24_000) })) }),
+    body: JSON.stringify({ model, temperature: 0.3, max_tokens: input.maxTokens ?? 1_000, reasoning_effort: input.reasoningEffort,
+      messages: input.messages.map((item) => ({ role: item.role, content: item.content.slice(0, 24_000) })) }),
     cache: "no-store",
-    signal: AbortSignal.timeout(30_000),
+    signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
   });
   const payload = await response.json().catch(() => ({})) as ChatCompletionPayload;
   if (!response.ok) throw new Error(providerMessage(payload, `A API compatível retornou HTTP ${response.status}.`));
@@ -92,15 +97,16 @@ export async function probeOpenAiCompatibleChat(input: { baseUrl: unknown; apiKe
 /** Best-effort catalog discovery. Some compatible gateways intentionally do
  * not expose /models, so an unavailable catalog never invalidates a live
  * completion test. */
-export async function listOpenAiCompatibleModels(input: { baseUrl: unknown; apiKey: string }) {
+export async function listOpenAiCompatibleModels(input: { baseUrl: unknown; apiKey: string; signal?: AbortSignal }) {
   const baseUrl = normalizeOpenAiCompatibleBaseUrl(input.baseUrl);
   const key = input.apiKey.trim();
   if (!key) return [];
+  const timeout = AbortSignal.timeout(12_000);
   try {
     const response = await fetch(`${baseUrl}/models`, {
       headers: { Authorization: `Bearer ${key}` },
       cache: "no-store",
-      signal: AbortSignal.timeout(12_000),
+      signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     });
     if (!response.ok) return [];
     const payload = await response.json().catch(() => ({})) as ModelsPayload;

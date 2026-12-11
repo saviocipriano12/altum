@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { PortalAuthError, requirePortalRequestUser, type PortalRequestUser } from "@/app/lib/server/portal-auth";
@@ -21,6 +22,7 @@ import {
 export const runtime = "nodejs";
 const HEADERS = { "Cache-Control": "private, no-store" };
 const MAX_BODY = 4_096;
+const CLASSIFICATION_TIMEOUT_MS = 6_000;
 
 async function readQuestion(req: Request) {
   const input = await readSupportJson(req, MAX_BODY) as {
@@ -46,19 +48,28 @@ const MODEL_INSTRUCTIONS = "Classifique o assunto da mensagem de suporte à plat
 
 async function classifyWithModel(req: Request, question: string, user: PortalRequestUser): Promise<SupportTopic> {
   await assertPublicRateLimit(req, { scope: "client-support-ai", subject: `${user.uid}:${user.tenantId}`, limit: 15, windowMs: 60_000 });
+  const controller = new AbortController();
+  const signal = AbortSignal.any([req.signal, controller.signal]);
   try {
     // Only the anonymized description is sent. The model selects a guide,
     // while account changes follow an explicit request and the profile route.
-    const result = await requestRuntimeModel({
-      model: "altum-agent",
-      maxTokens: 12,
-      tenantId: user.tenantId,
-      messages: [{ role: "system", content: MODEL_INSTRUCTIONS }, { role: "user", content: redactSupportText(question) }],
-    });
-    const topic = result.answer.trim().toLowerCase();
+    const result = await Promise.race([
+      requestRuntimeModel({
+        model: "altum-agent",
+        maxTokens: 32,
+        signal,
+        tenantId: user.tenantId,
+        acceptAnswer: (answer) => isSupportTopic(answer.trim().toLowerCase()),
+        messages: [{ role: "system", content: MODEL_INSTRUCTIONS }, { role: "user", content: redactSupportText(question) }],
+      }),
+      delay(CLASSIFICATION_TIMEOUT_MS, null, { signal }),
+    ]);
+    const topic = result?.answer.trim().toLowerCase();
     return isSupportTopic(topic) ? topic : "unknown";
   } catch {
     return "unknown";
+  } finally {
+    controller.abort();
   }
 }
 

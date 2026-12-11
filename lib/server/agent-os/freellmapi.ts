@@ -85,22 +85,25 @@ export async function requestFreeLlmChat(input: {
   apiKey: string;
   messages: FreeLlmApiMessage[];
   model?: string;
+  maxTokens?: number;
+  signal?: AbortSignal;
 }) {
   const apiKey = input.apiKey.trim();
   if (!apiKey) throw new Error("freellmapi_key_missing");
   const baseUrl = normalizeFreeLlmApiUrl(input.baseUrl);
+  const timeout = AbortSignal.timeout(30_000);
   const response = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
-    signal: AbortSignal.timeout(30_000),
+    signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     body: JSON.stringify({
       // "auto" é o modo oficial do FreeLLMAPI para escolher o provider/modelo.
       model: input.model?.trim() || "auto",
       temperature: 0.3,
-      max_tokens: 1_000,
+      max_tokens: input.maxTokens ?? 1_000,
       stream: false,
       messages: input.messages.map((message) => ({ role: message.role, content: message.content.slice(0, 24_000) })),
     }),

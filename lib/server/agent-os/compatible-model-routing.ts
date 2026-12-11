@@ -16,6 +16,8 @@ function byWords(catalog: string[], words: string[]) {
   return words.flatMap((word) => catalog.filter((model) => model.toLowerCase().includes(word)));
 }
 
+const NON_CHAT_MODELS = /(?:^|[/_-])(?:orpheus|whisper|prompt-guard|safeguard)(?:$|[/_-])/i;
+
 export function selectCompatibleModels(input: {
   preferredModel: unknown;
   modelCatalog: unknown;
@@ -23,7 +25,7 @@ export function selectCompatibleModels(input: {
 }) {
   const preferred = normalizeModel(input.preferredModel);
   const catalog = Array.isArray(input.modelCatalog)
-    ? unique(input.modelCatalog.map(normalizeModel))
+    ? unique(input.modelCatalog.map(normalizeModel)).filter(model => !NON_CHAT_MODELS.test(model))
     : [];
   const text = input.prompt.toLocaleLowerCase("pt-BR");
   const isCode = /\b(c[oó]digo|programa[çc][aã]o|typescript|javascript|python|sql|api|bug|desenvolv)/i.test(text);
