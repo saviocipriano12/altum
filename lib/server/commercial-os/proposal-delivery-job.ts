@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { conversationMessageReference } from "@/lib/server/crm/observation-receipt-identity";
 import { getCommercialAction, proposeCommercialAction } from "./action-store";
 import { commercialOsOutboundJobCertificate } from "./activation-readiness";
 import { getCommercialCaseContext } from "./case-context";
@@ -88,6 +89,7 @@ export async function finalizeProposalDelivery(input: { tenantId: string; caseId
     const caseData = caseSnap.data();
     const negotiation = negotiationSnap?.data(), baseProposal = baseProposalSnap?.data();
     const delivery = proposal?.commercialDelivery;
+    const reference = conversationMessageReference(messageId, messageSnap.createTime);
     const previouslyCompleted = job?.status === "completed" &&
       job.tenantId === input.tenantId && job.caseId === input.caseId && job.actionId === input.actionId &&
       job.proposalId === proof.proposalId && job.approvalId === proof.approvalId &&
@@ -101,7 +103,7 @@ export async function finalizeProposalDelivery(input: { tenantId: string; caseId
         delivery?.approvalId !== proof.approvalId || delivery?.jobId !== proof.jobId ||
         delivery?.contentHash !== proof.contentHash || job?.tenantId !== input.tenantId ||
         job.caseId !== input.caseId || job.proposalId !== proof.proposalId ||
-        job.approvalId !== proof.approvalId || message?.tenantId !== input.tenantId ||
+        job.approvalId !== proof.approvalId || !reference || message?.tenantId !== input.tenantId ||
         message.chatId !== job.chatId || message.commercialActionId !== input.actionId ||
         message.status !== "sent" || caseData?.tenantId !== input.tenantId ||
         caseData.caseId !== input.caseId || proof.revision &&
@@ -117,6 +119,7 @@ export async function finalizeProposalDelivery(input: { tenantId: string; caseId
     tx.update(proposalRef, { status: "Enviado", "commercialDelivery.state": state,
       "commercialDelivery.actionId": input.actionId,
       "commercialDelivery.messageId": messageId,
+      "commercialDelivery.messageGeneration": reference.generation,
       "commercialDelivery.providerReference": action.providerReference,
       "commercialDelivery.sentAt": now, updatedAt: now });
     tx.update(caseRef, { activeProposal: { schema: 1, proposalId: proof.proposalId,

@@ -4905,12 +4905,17 @@ export default function ClienteInboxPage() {
   const activeLead = useMemo(() => activeLeadRecord && personalName && viewerId === activeLeadRecord.ownerId
     ? { ...activeLeadRecord, owner: personalName } : activeLeadRecord, [activeLeadRecord, personalName, viewerId]);
   const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
-  const incomingCommercialLink = commercialReturn(searchParams, tenant?.tenantId, activeLead?.id || activeChat?.leadId);
+  const conversationLeadId = activeLead?.id || activeChat?.leadId;
+  const incomingCommercialLink = commercialReturn(searchParams, tenant?.tenantId, conversationLeadId);
+  const canManageProposals = hasCapability("manage_commercial");
+  const proposalReturn = incomingCommercialLink?.page === "proposals" && canManageProposals && hasModule("crm")
+    ? new URLSearchParams(incomingCommercialLink.href.split("?", 2)[1]) : null;
+  const canReturnToProposal = proposalReturn?.get("leadId") === conversationLeadId &&
+    proposalReturn?.get("tab") !== "finance" && Boolean(commercialRecordId(proposalReturn?.get("recordId")));
   const returnLink = incomingCommercialLink?.page === "capture"
-    || ((incomingCommercialLink?.page === "agenda" || incomingCommercialLink?.page === "crm") &&
+    || ((incomingCommercialLink?.page === "agenda" || incomingCommercialLink?.page === "crm" || canReturnToProposal) &&
       searchParams.get("chatId") === activeChat?.id)
     ? incomingCommercialLink : null;
-  const canManageProposals = hasCapability("manage_commercial");
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");
   const canEditConversationQualification = canSchedule && Boolean(activeLead && activeChat?.id === selectedChatId &&
     !activeChat?.opportunityUnlinked && !loadingDetail);
@@ -7018,6 +7023,7 @@ export default function ClienteInboxPage() {
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
               title={searchParams.get("messagePurpose") === "callback" ? "Pedido de retorno"
                 : searchParams.get("messagePurpose") === "qualification" ? "Origem da qualificação"
+                : searchParams.get("messagePurpose") === "proposal_delivery" && canReturnToProposal ? "Mensagem da proposta"
                 : handoffSource?.messageId === searchParams.get("messageId") ? "Mensagem da passagem" : undefined}
               renderMessage={message => <><p className="mb-2 text-xs">{formatDateTime(message.createdAt)}</p><MessageBubble message={message} chatId={selectedChatId} canOperate={false} transcriptInitiallyOpen /></>} /> : null}
           <div

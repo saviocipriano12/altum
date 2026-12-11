@@ -4,8 +4,48 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { commitProposalMutation, processProposalMutation } from "@/lib/server/crm/proposal-mutation";
-import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
+import { assertAssignedCommercialRecordAccess, readChatCommercialAccess } from "@/lib/server/commercial-access";
 import { proposalDeliveryRevision } from "@/lib/server/commercial-os/proposal-delivery-review";
+import { proposalDeliveryDigest } from "@/lib/server/commercial-os/proposal-delivery-contract";
+import { isVisibleCommercialMessage } from "@/lib/server/commercial-os/handoff-evidence";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { conversationMessageReference } from "@/lib/server/crm/observation-receipt-identity";
+
+async function readDeliveryMessage(budgetId: string, budget: FirebaseFirestore.DocumentData, scope: Pick<
+  Parameters<typeof readChatCommercialAccess>[0], "membership" | "userId" | "tenantId"
+>) {
+  const delivery = budget.commercialDelivery;
+  if (budget.source !== "commercial_os" || (delivery?.state !== "sent" && delivery?.state !== "delivered")) return;
+  const chatId = commercialRecordId(delivery.chatId), caseId = commercialRecordId(budget.commercialCaseId);
+  const actionId = commercialRecordId(delivery.actionId), approvalId = commercialRecordId(delivery.approvalId);
+  if (!chatId || !caseId || !actionId || !approvalId || delivery.caseId !== caseId) return;
+  const messageId = proposalDeliveryDigest(scope.tenantId, caseId, actionId, "outbound");
+  if (delivery.messageId !== messageId) return;
+
+  try {
+    await assertTenantModule(scope.tenantId, "inbox");
+    const { chat, snapshot: chatSnapshot } = await readChatCommercialAccess({ ...scope, chatId });
+    if (chat.leadId !== budget.leadId || chat.isGroup) return;
+    const [snapshot, approvalSnapshot] = await adminDb.getAll(adminDb.collection("messages").doc(messageId),
+      adminDb.collection("commercial_os_proposal_delivery_approvals_v1").doc(approvalId));
+    const message = snapshot.data(), approval = approvalSnapshot.data();
+    const created = snapshot.createTime;
+    const reference = conversationMessageReference(messageId, created);
+    const state = message?.deliveryStatus || message?.status;
+    if (!reference || !created || !chatSnapshot.createTime || created.toMillis() < chatSnapshot.createTime.toMillis() ||
+      (delivery.messageGeneration != null && delivery.messageGeneration !== reference.generation) ||
+      !isVisibleCommercialMessage(message) || message.tenantId !== scope.tenantId || message.chatId !== chatId ||
+      message.sender !== "agent" || message.source !== "commercial_os" || message.commercialCaseId !== caseId ||
+      message.commercialActionId !== actionId || !["sent", "delivered", "read"].includes(state) ||
+      approval?.tenantId !== scope.tenantId || approval.proposalId !== budgetId || approval.leadId !== budget.leadId ||
+      approval.chatId !== chatId || approval.caseId !== caseId || approval.approvalId !== approvalId ||
+      approval.status !== "approved" || !approval.contentHash || approval.contentHash !== delivery.contentHash ||
+      typeof approval.deliveryText !== "string" || !approval.deliveryText || approval.deliveryText !== message.text) return;
+    return { chatId, messageId, generation: reference.generation, state: state === "sent" ? "sent" as const : "delivered" as const };
+  } catch (error) {
+    if (!(error instanceof TenantAccessError)) console.warn("Falha ao consultar a mensagem de envio da proposta.");
+  }
+}
 
 export async function GET(req: Request, context: { params: Promise<{ tenantId: string; budgetId: string }> }) {
   try {
@@ -25,6 +65,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       return NextResponse.json({ error: "Proposta indisponível." }, { status: 404 });
     }
     assertAssignedCommercialRecordAccess(membership, user.uid, lead);
+    const deliveryMessage = await readDeliveryMessage(budgetId, budget, { membership, userId: user.uid, tenantId });
     return NextResponse.json({ item: {
       id: snapshot.id,
       revision: Number(budget.revision || 0),
@@ -39,6 +80,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       source: budget.source,
       updatedAt: budget.updatedAt,
       commercialDelivery: budget.commercialDelivery?.state ? { state: budget.commercialDelivery.state } : undefined,
+      deliveryMessage,
       commercialRevision: budget.commercialRevision ? { kind: budget.commercialRevision.kind, baseProposalId: budget.commercialRevision.baseProposalId } : undefined,
       commercialNegotiation: budget.commercialNegotiation ? {
         status: budget.commercialNegotiation.status,

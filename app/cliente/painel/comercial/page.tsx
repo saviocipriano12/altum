@@ -46,6 +46,7 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 import { supportChargeHelpHref } from "@/lib/client-support";
 import { canEditProposalDraft, ProposalDraftEditor } from "./proposal-draft-editor";
 import { expiredProposal, localDay, proposalStatus, proposalStatusLabel, supersededProposal } from "@/lib/commercial-proposal-status";
+import { proposalDeliveryConversationHref } from "@/lib/conversation-source-link";
 import styles from "./sales-workspace.module.css";
 
 type LeadItem = {
@@ -88,6 +89,7 @@ type BudgetItem = {
     actionId?: string;
     providerReference?: string;
   };
+  deliveryMessage?: { chatId: string; messageId: string; generation: string; state: "sent" | "delivered" };
   commercialRevision?: {
     kind?: "counterproposal";
     baseProposalId?: string;
@@ -1020,8 +1022,13 @@ function CommercialWorkspace() {
   const linkedConversation = backLink?.page === "inbox" && hasModule("inbox") ? backLink.href : undefined;
   const linkedOpportunity = backLink?.page === "crm" ? backLink.href : undefined;
   const saleReturn = commercialHref("proposals", {
-    tenantId, leadId: selectedLeadId, salesTab: activeTab, salesStatus: activeStatus, recordId: selectedRecord?.id, returnTo: linkedConversation,
+    tenantId, leadId: selectedLeadId, salesTab: activeTab, salesStatus: activeStatus, recordId: selectedRecord?.id,
+    returnTo: linkedConversation || linkedOpportunity,
   });
+  const deliveryMessageHref = tenantId && selectedBudget?.leadId && selectedBudget.deliveryMessage && hasModule("inbox")
+    ? proposalDeliveryConversationHref(selectedBudget.deliveryMessage, { tenantId, leadId: selectedBudget.leadId, returnTo: saleReturn })
+    : null;
+  const deliveryState = selectedBudget?.deliveryMessage?.state ?? selectedBudget?.commercialDelivery?.state;
   const recordCustomerHref = selectedLeadId && commercialHref("crm", { tenantId, leadId: selectedLeadId, returnTo: saleReturn });
   const detailTitle = selectedBudget?.titulo || selectedFinance?.descricao || "Detalhe da venda";
   const detailSubtitle = selectedBudget?.leadName || selectedFinance?.leadName || undefined;
@@ -1133,12 +1140,12 @@ function CommercialWorkspace() {
           <dl>
             <div><dt>Validade</dt><dd>{formatIsoDayPt(selectedBudget.validade)}</dd></div>
             {selectedBudget.commercialRevision?.kind === "counterproposal" ? <div><dt>Versão</dt><dd>Contraproposta</dd></div> : null}
-            {selectedBudget.commercialDelivery?.state ? (
+            {deliveryState ? (
               <div><dt>Envio</dt><dd>{({
-                approved_for_delivery: "Aguardando aprovação final", sending: "Em andamento", provider_accepted: "Aceito pelo canal",
+                approved_for_delivery: "Aprovada para envio", sending: "Em andamento", provider_accepted: "Aceito pelo canal",
                 sent: "Enviado", delivered: "Entregue", projection_pending: "Aceito pelo canal, aguardando registro",
                 uncertain: "Aguardando confirmação", needs_attention: "Precisa de revisão",
-              })[selectedBudget.commercialDelivery.state]}</dd></div>
+              })[deliveryState]}</dd></div>
             ) : null}
           </dl>
           <div className={styles.recordActions}>
@@ -1150,7 +1157,8 @@ function CommercialWorkspace() {
                 selectedBudget.deliveryRevision && !selectedBudget.commercialDelivery?.state && !expiredProposal(selectedBudget) && !supersededProposal(selectedBudget) ? (
               <CrmButton type="button" tone="primary" disabled={Boolean(busyId) || loading} onClick={() => setReview({ kind: "proposal", item: selectedBudget })}>Aprovar e enviar</CrmButton>
             ) : null}
-            {!linkedConversation && selectedBudget.leadId && hasModule("inbox") ? (
+            {deliveryMessageHref ? <CrmLinkButton href={deliveryMessageHref}>Ver mensagem enviada</CrmLinkButton>
+              : !linkedConversation && selectedBudget.leadId && hasModule("inbox") ? (
               <CrmLinkButton href={commercialHref("inbox", { tenantId, leadId: selectedBudget.leadId })}>Abrir conversa</CrmLinkButton>
             ) : null}
           </div>

@@ -189,7 +189,8 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
       if (leadId && leadId === returnLeadId) {
         const origin = readReturn(url.searchParams.get("returnTo"), tenantId, depth - 1);
         const originLeadId = origin ? new URL(origin.href, BASE).searchParams.get("leadId") : null;
-        if (origin?.page === nestedReturnPage &&
+        const proposalFromOpportunity = page === "proposals" && origin?.page === "crm" && originLeadId === leadId;
+        if (origin && (origin.page === nestedReturnPage || proposalFromOpportunity) &&
           ((page !== "inbox" && page !== "agenda") || originLeadId === leadId) &&
           (page !== "crm" || !originLeadId || originLeadId === leadId)) {
           search.set("returnLeadId", leadId);

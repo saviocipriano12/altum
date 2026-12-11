@@ -1,4 +1,4 @@
-import { commercialHref } from "./client-commercial-navigation";
+import { commercialHref, commercialRecordId, commercialReturn } from "./client-commercial-navigation";
 
 const id = (value: unknown, max = 180): value is string => typeof value === "string" && !!value && value.length <= max && !value.includes("/");
 export const isConversationMessageId = (value: unknown): value is string => id(value, 300);
@@ -49,4 +49,22 @@ export function commercialConversationSourceHref(href: string | null | undefined
     if (value) params.set(key, value);
   }
   return "/cliente/painel/inbox?" + params.toString();
+}
+
+export function proposalDeliveryConversationHref(reference: { chatId: string; messageId: string; generation: string }, context: {
+  tenantId: string; leadId: string; returnTo: string;
+}) {
+  if (!isConversationMessageId(reference.messageId) || !/^\d{12}:\d{9}$/.test(reference.generation)) return null;
+  const destination = commercialReturn(new URLSearchParams({
+    returnLeadId: context.leadId, returnTo: context.returnTo,
+  }), context.tenantId, context.leadId);
+  if (destination?.page !== "proposals") return null;
+  const proposal = new URLSearchParams(destination.href.split("?", 2)[1]);
+  if (proposal.get("leadId") !== context.leadId || proposal.get("tab") === "finance" ||
+    !commercialRecordId(proposal.get("recordId"))) return null;
+  const href = commercialConversationSourceHref(
+    conversationSourceHref(reference.chatId, reference.messageId, reference.generation),
+    { ...context, returnTo: destination.href }
+  );
+  return href ? href + "&messagePurpose=proposal_delivery" : null;
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loseStageHookAcknowledgement, freezeLegacyApprovalRecipe } from "./fixtures/stage-hook-ack-fault.mts";
+import { proposalDeliveryDigest } from "../lib/server/commercial-os/proposal-delivery-contract.ts";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
   ASAAS_API_URL: "http://127.0.0.1:9791", ASAAS_API_KEY: "qa-proposal-charge-only",
@@ -59,6 +60,59 @@ async function fixture(name: string, manual = true) {
 function request(body: unknown, authenticated = true) {
   return new Request("http://127.0.0.1/qa-proposal-update", { method: "PATCH", headers: { "content-type": "application/json", ...(authenticated ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
 }
+
+test("the proposal only links to the approved message in an accessible current conversation", async () => {
+  const input = await fixture("delivery-source");
+  const chatId = input.leadId + "_chat", caseId = input.budgetId + "_case";
+  const actionId = input.budgetId + "_action", approvalId = input.budgetId + "_approval";
+  const messageId = proposalDeliveryDigest(tenantId, caseId, actionId, "outbound");
+  const message = adminDb.collection("messages").doc(messageId);
+  const chat = adminDb.collection("chats").doc(chatId);
+  const approval = adminDb.collection("commercial_os_proposal_delivery_approvals_v1").doc(approvalId);
+  const entitlement = adminDb.collection("tenant_entitlements").doc(tenantId);
+  const deliveryText = "Proposta de teste aprovada pela equipe.";
+  const messageData = { tenantId, chatId, source: "commercial_os", sender: "agent", status: "read",
+    commercialCaseId: caseId, commercialActionId: actionId, text: deliveryText };
+  const read = async () => {
+    const response = await readProposal(new Request("http://127.0.0.1/qa-proposal-update", {
+      headers: { authorization: `Bearer ${token}` },
+    }), input.context);
+    assert.equal(response.status, 200);
+    return (await response.json()).item;
+  };
+  try {
+    await entitlement.update({ "modules.inbox": true });
+    await chat.set({ tenantId, leadId: input.leadId, ownerId: uid, assignedTo: uid, channel: "site_chat" });
+    await message.set(messageData);
+    await input.budget.update({ status: "Enviado" });
+    assert.equal((await read()).deliveryMessage, undefined, "Manual status is not an observed send");
+    await input.budget.update({ source: "commercial_os", commercialCaseId: caseId,
+      commercialDelivery: { state: "uncertain", chatId, caseId, approvalId, actionId, messageId, contentHash: "qa-content" } });
+    await approval.set({ tenantId, proposalId: input.budgetId, leadId: input.leadId, chatId, caseId, approvalId,
+      status: "approved", contentHash: "qa-content", deliveryText });
+    assert.equal((await read()).deliveryMessage, undefined, "An unconfirmed send has no link");
+    await input.budget.update({ "commercialDelivery.state": "sent" });
+    const linked = (await read()).deliveryMessage;
+    assert.ok(linked, "The linked and approved message is visible");
+    assert.deepEqual(linked, { chatId, messageId, generation: linked.generation, state: "delivered" });
+    assert.match(linked.generation, /^\d{12}:\d{9}$/);
+    await input.budget.update({ "commercialDelivery.messageGeneration": linked.generation });
+    await message.update({ text: "Outro texto" });
+    assert.equal((await read()).deliveryMessage, undefined);
+    await message.update({ text: deliveryText });
+    await chat.update({ ownerId: "outro-vendedor", assignedTo: "outro-vendedor" });
+    assert.equal((await read()).deliveryMessage, undefined);
+    await chat.update({ ownerId: uid, assignedTo: uid });
+    await chat.update({ leadId: tenantId + "_outra_oportunidade" });
+    assert.equal((await read()).deliveryMessage, undefined);
+    await chat.update({ leadId: input.leadId });
+    await message.delete();
+    await message.set(messageData);
+    assert.equal((await read()).deliveryMessage, undefined, "A recreated message cannot inherit the link");
+  } finally {
+    await Promise.all([approval.delete(), entitlement.update({ "modules.inbox": false })]);
+  }
+});
 
 test("draft edits and acceptance require the version the user reviewed", async () => {
   const input = await fixture("draft-version");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commercialConversationSourceHref, conversationSourceHref, selectReferencedMessage, referencedMessageChanged, scopeConversationSourceHref } from "../lib/conversation-source-link.ts";
+import { commercialConversationSourceHref, conversationSourceHref, proposalDeliveryConversationHref, selectReferencedMessage, referencedMessageChanged, scopeConversationSourceHref } from "../lib/conversation-source-link.ts";
 import { commercialHref, commercialReturn } from "../lib/client-commercial-navigation.ts";
 test("CRM source links encode exact message and generation while legacy conversation links still work", () => {
   const href = conversationSourceHref("chat & one", "message ? one", "001234567890:000000001")!;
@@ -54,4 +54,33 @@ test("a meeting source keeps its message revision and returns to the exact meeti
   assert.equal(restored.get("appointmentId"), "meeting-a");
   assert.equal(commercialReturn(restored, tenantId, leadId)?.page, "crm");
   assert.equal(commercialConversationSourceHref("https://other.invalid/cliente/painel/inbox?chatId=a", { tenantId, leadId, returnTo }), null);
+});
+
+test("a proposal message returns to the exact proposal and retains the originating opportunity", () => {
+  const tenantId = "workspace-a", leadId = "lead-a";
+  const crm = commercialHref("crm", { tenantId, leadId, view: "pipeline", crmChannel: "site_chat" });
+  const returnTo = commercialHref("proposals", { tenantId, leadId, recordId: "proposal-a", returnTo: crm });
+  const proof = { chatId: "chat-a", messageId: "message-a", generation: "001234567890:000000001" };
+  const link = proposalDeliveryConversationHref(proof, { tenantId, leadId, returnTo });
+  assert.ok(link);
+  const chat = new URL(link, "https://app.invalid").searchParams;
+  assert.equal(chat.get("chatId"), proof.chatId);
+  assert.equal(chat.get("messageId"), proof.messageId);
+  assert.equal(chat.get("messageGeneration"), proof.generation);
+  assert.equal(chat.get("messagePurpose"), "proposal_delivery");
+  const sale = commercialReturn(chat, tenantId, leadId);
+  assert.equal(sale?.label, "Voltar à proposta");
+  assert.equal(commercialReturn(chat, tenantId, "lead-b"), null);
+  const destination = new URL(sale!.href, "https://app.invalid").searchParams;
+  assert.equal(destination.get("recordId"), "proposal-a");
+  const restored = commercialReturn(destination, tenantId, leadId);
+  assert.equal(restored?.page, "crm");
+  assert.equal(new URL(restored!.href, "https://app.invalid").searchParams.get("view"), "pipeline");
+  for (const invalid of [
+    commercialHref("proposals", { tenantId: "workspace-b", leadId, recordId: "proposal-b" }),
+    commercialHref("proposals", { tenantId, leadId: "lead-b", recordId: "proposal-b" }),
+    commercialHref("proposals", { tenantId, leadId, salesTab: "finance", recordId: "charge-a" }),
+    commercialHref("proposals", { tenantId, leadId }),
+  ]) assert.equal(proposalDeliveryConversationHref(proof, { tenantId, leadId, returnTo: invalid }), null);
+  assert.equal(proposalDeliveryConversationHref({ ...proof, generation: "" }, { tenantId, leadId, returnTo }), null);
 });
