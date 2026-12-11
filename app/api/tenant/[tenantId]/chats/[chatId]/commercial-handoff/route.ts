@@ -103,6 +103,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     if (error instanceof Error) {
       const conflictMessages: Record<string, string> = {
         commercial_opportunity_unlinked: "Vincule uma oportunidade para devolver este atendimento à IA.",
+        commercial_opportunity_binding_changed: "O vínculo com a oportunidade mudou. Confira a oportunidade da conversa antes de devolver à IA.",
         commercial_os_not_exclusive_executor: "Confira se a IA está ativa para esta empresa.",
         commercial_return_agent_unavailable: "Defina um agente que possa receber conversas no plano da empresa.",
         commercial_case_not_held_by_human: "O responsável pela conversa mudou. Atualize a conversa.",

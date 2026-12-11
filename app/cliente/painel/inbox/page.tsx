@@ -2282,6 +2282,7 @@ export default function ClienteInboxPage() {
   const [recordingNotice, setRecordingNotice] = useState<string | null>(null);
   const [attachmentNotices, setAttachmentNotices] = useState<string[]>([]);
   const [updatingAi, setUpdatingAi] = useState(false);
+  const commercialReturnAttempt = useRef<{ key: string; transferId: string } | null>(null);
   const [retryingAi, setRetryingAi] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
   const [uploadingContactPhoto, setUploadingContactPhoto] = useState(false);
@@ -3597,7 +3598,13 @@ export default function ClienteInboxPage() {
   const aiStateDescription = useMemo(() => getAiStateDescription(activeChat), [activeChat]);
   const awaitingHuman = aiPaused && activeChat?.aiState?.pauseReason === "handoff_requested";
   const humanOwnerId = activeChat?.aiState?.humanOwnerUserId;
-  const threadControlLabel = awaitingHuman ? "Aguardando equipe" : humanOwnerId ? "Equipe no controle" : aiPaused ? "IA pausada" : "IA ativa";
+  const commercialAgentActive = commercialExecution?.status === "active" && commercialCase?.owner?.kind === "agent" && !commercialCase.humanOverride;
+  const commercialHumanActive = Boolean(commercialExecution && (commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride));
+  const threadControlLabel = commercialAgentActive ? "IA ativa" : commercialHumanActive ? "Equipe no controle" :
+    commercialExecution?.status === "suspended" ? "IA pausada" :
+      awaitingHuman ? "Aguardando equipe" : humanOwnerId ? "Equipe no controle" : aiPaused ? "IA pausada" : "IA ativa";
+  const threadControlTone = commercialAgentActive ? "ai" : awaitingHuman ? "warning" :
+    commercialHumanActive || commercialExecution?.status === "suspended" || humanOwnerId || aiPaused ? "neutral" : "ai";
   const canTakeoverThread = canOperate && (!humanOwnerId || awaitingHuman && humanOwnerId === viewerId);
   const commercialWorkflow = commercialCase?.workflow
     ? COMMERCIAL_WORKFLOW_COPY[commercialCase.workflow.state] : null;
@@ -4316,7 +4323,10 @@ export default function ClienteInboxPage() {
     const tenantId = tenant?.tenantId, chatId = selectedChatId, currentCase = commercialCase;
     if (!tenantId || !chatId || !currentCase || !canReturnToCommercialAgent || updatingAi ||
         selection.tenantId !== tenantId || selection.chatId !== chatId) return;
-    if (!window.confirm("A IA continua este atendimento a partir da próxima mensagem do cliente, com o histórico da conversa. Devolver à IA?")) return;
+    if (!window.confirm("A IA retoma o atendimento na próxima mensagem do cliente, usando o histórico da oportunidade vinculada. Devolver à IA?")) return;
+    const key = JSON.stringify([tenantId, chatId, currentCase.caseId, currentCase.version]);
+    const attempt = commercialReturnAttempt.current?.key === key ? commercialReturnAttempt.current : { key, transferId: crypto.randomUUID() };
+    commercialReturnAttempt.current = attempt;
     setUpdatingAi(true);
     setError(null);
     try {
@@ -4324,8 +4334,9 @@ export default function ClienteInboxPage() {
         `/api/tenant/${encodeURIComponent(tenantId)}/chats/${encodeURIComponent(chatId)}/commercial-handoff`, {
           method: "POST", signal, headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ caseId: currentCase.caseId, expectedVersion: currentCase.version,
-            transferId: crypto.randomUUID() }),
+            transferId: attempt.transferId }),
         }));
+      if (commercialReturnAttempt.current === attempt && (response.ok || response.status === 409)) commercialReturnAttempt.current = null;
       if (selectedChatContextRef.current !== selection) return;
       if (!response.ok) {
         setError(payload.error || "Não foi possível devolver a conversa à IA.");
@@ -5921,7 +5932,7 @@ export default function ClienteInboxPage() {
         <h3 className="text-xs font-semibold">Controles do atendimento</h3>
         <StateBadge
           label={threadControlLabel}
-          tone={humanOwnerId || aiPaused ? "warning" : "ai"}
+          tone={threadControlTone}
         />
       </div>
 
@@ -6598,8 +6609,8 @@ export default function ClienteInboxPage() {
                     <span className={styles.owner} title={activeChatOwnerName}>{activeChatOwnerName}</span>
                     {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
                     {activeChat && !activeChat.isGroup && <span className={styles.threadControlState}
-                      data-handoff={awaitingHuman || Boolean(humanOwnerId)} role="status">
-                      <StateBadge label={threadControlLabel} tone={awaitingHuman ? "warning" : humanOwnerId || aiPaused ? "neutral" : "ai"} />
+                      data-handoff={!commercialAgentActive && (awaitingHuman || commercialHumanActive || Boolean(humanOwnerId))} role="status">
+                      <StateBadge label={threadControlLabel} tone={threadControlTone} />
                     </span>}
                   </div>
                   {returnLink ? (

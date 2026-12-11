@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import { GET, DELETE as deleteLead } from "@/app/api/tenant/[tenantId]/leads/[leadId]/route";
 import { GET as getFieldHistory, PATCH as correctField } from "@/app/api/tenant/[tenantId]/leads/[leadId]/conversation-field/route";
@@ -12,6 +13,10 @@ import { GET as getConversationOpportunities, POST as changeConversationOpportun
 import { commercialCrmGeneration, readCommercialCrmFields } from "@/lib/server/commercial-os/crm-fields";
 import { getConversationCaseRoute, recordRoutedCommercialEvent, switchActiveCommercialCase } from "@/lib/server/commercial-os/case-routing";
 import { commercialProviderDispatchFenceRef } from "@/lib/server/commercial-os/provider-dispatch-fence";
+import { commercialCaseWorkRef } from "@/lib/server/commercial-os/case-work-queue";
+import { runCommercialCaseCycle } from "@/lib/server/commercial-os/case-cycle";
+import { executeCommercialTextAction } from "@/lib/server/commercial-os/text-executor";
+import { observePersistedInboundMessage } from "@/lib/server/commercial-os/shadow-ingest";
 import { getCommercialCase, getCommercialHandoffPacket, transferCommercialCase } from "@/lib/server/commercial-os/case-store";
 import { claimCommercialAction, proposeCommercialAction } from "@/lib/server/commercial-os/action-store";
 import { extractCurrentIntakeMemory } from "@/lib/server/commercial-os/intake-memory";
@@ -57,7 +62,8 @@ after(async () => {
   for (const tenantId of tenants) {
     for (const name of ["contacts", "leads", "chats", "chat_state", "messages", "jobs", "deletion_audits", "deletion_certificates", "tenant_channels", "tenant_users", "tenant_entitlements", "tenant_settings", "tenant_trash",
       "commercial_cases_v1", "commercial_source_claims_v1", "commercial_conversation_routes_v1",
-      "commercial_operating_plan_heads_v1", "commercial_os_activations_v1", "commercial_os_case_work_v1", "commercial_provider_dispatch_fences_v1"]) {
+      "commercial_operating_plan_heads_v1", "commercial_os_activations_v1", "commercial_os_case_work_v1", "commercial_provider_dispatch_fences_v1",
+      "commercial_provider_message_bindings_v1"]) {
       const rows = await adminDb.collection(name).where("tenantId", "==", tenantId).get();
       await Promise.all(rows.docs.map((row) => adminDb.recursiveDelete(row.ref)));
     }
@@ -520,4 +526,89 @@ test("an authenticated operator can switch and revisit opportunities without lea
   assert.equal(restoreOld.status, 200);
   assert.equal((await chat.get()).get("leadId"), newChoices.options[0].id);
   assert.equal((await fieldsFor(tenantId, first))[0]?.value, "camisa");
+
+  const active = await getConversationCaseRoute({ tenantId, chatId: chat.id });
+  assert.ok(active?.lastOpportunitySwitchAt);
+  const target = { tenantId, caseId: active.activeCaseId, roleId: "sales" };
+  const currentLeadId = newChoices.options[0].id;
+  const humanReply = adminDb.collection("messages").doc();
+  await humanReply.set({ tenantId, chatId: chat.id, sender: "agent", senderId: uid,
+    text: "Vou ajudar você com o pedido novo.", deliveryStatus: "sent" });
+  await recordRoutedCommercialEvent({ tenantId, chatId: chat.id, kind: "human_message",
+    referenceId: humanReply.id, sourceId: `message:${humanReply.id}` });
+  const returnVersion = (await getCommercialCase(target))!.version;
+  const returnRequest = { caseId: target.caseId, expectedVersion: returnVersion, transferId: "return-new-opportunity" };
+  const returnToAgent = () => returnInboxToAi(new Request("http://localhost/commercial-handoff", { method: "POST", headers,
+    body: JSON.stringify(returnRequest) }), context);
+
+  await chat.update({ leadId: first.id });
+  const mismatched = await returnToAgent();
+  assert.equal(mismatched.status, 409);
+  assert.match((await mismatched.json()).error, /vínculo com a oportunidade mudou/);
+  assert.deepEqual((await getCommercialCase(target))?.owner, { kind: "human", id: uid });
+  await chat.update({ leadId: currentLeadId });
+
+  const beforeReturnMs = active.lastOpportunitySwitchAt.toMillis() + 1;
+  // Leave one whole provider second between the switch and the release.
+  await delay(Math.max(0, beforeReturnMs + 1_050 - Date.now()));
+  const returned = await returnToAgent();
+  assert.equal(returned.status, 200, await returned.clone().text());
+  assert.equal((await returned.json()).status, "transferred");
+  const replay = await returnToAgent();
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).status, "duplicate");
+  assert.equal((await chat.get()).get("assignedTo"), null);
+  assert.equal((await adminDb.collection("leads").doc(currentLeadId).get()).get("ownerId"), uid);
+  assert.deepEqual((await getCommercialCase(target))?.owner, { kind: "agent", id: "sales" });
+  assert.equal((await runCommercialCaseCycle(target, { selectModel: async () => assert.fail("the return must await a customer turn") })).status, "idle");
+
+  async function delayedDelivery(text: string) {
+    const source = adminDb.collection("messages").doc();
+    await source.set({ tenantId, chatId: chat.id, sender: "client", text, type: "text",
+      inboundCanonicalVersion: CANONICAL_INBOUND_EVENT_VERSION, providerOccurredAtMs: beforeReturnMs,
+      createdAt: new Date(beforeReturnMs), receivedAt: FieldValue.serverTimestamp() });
+    return source;
+  }
+  const delayedBefore = await delayedDelivery("Uma mensagem enviada enquanto a equipe atendia.");
+  const observe = (messageId: string) => observePersistedInboundMessage({ tenantId, chatId: chat.id, messageId });
+  assert.equal(await observe(delayedBefore.id), "created");
+  assert.equal(await observe(delayedBefore.id), "duplicate");
+  assert.equal((await commercialCaseWorkRef(target).get()).exists, false);
+  assert.equal((await runCommercialCaseCycle(target, { selectModel: async () => assert.fail("a late message must stay in review") })).status, "idle");
+
+  const next = adminDb.collection("messages").doc();
+  await next.set({ tenantId, chatId: chat.id, sender: "client", text: "Podemos seguir com o pedido novo?", type: "text",
+    createdAt: FieldValue.serverTimestamp() });
+  await chat.update({ lastClientMessageAt: FieldValue.serverTimestamp() });
+  assert.deepEqual(await observe(next.id), { status: "queued", caseId: target.caseId });
+  const versionWithWork = (await getCommercialCase(target))?.version;
+  const delayedAfter = await delayedDelivery("Outra mensagem antiga entregue depois da pergunta nova.");
+  assert.equal(await observe(delayedAfter.id), "created");
+  assert.equal((await getCommercialCase(target))?.version, versionWithWork);
+  assert.equal((await commercialCaseWorkRef(target).get()).get("latestSourceId"), `message:${next.id}`);
+
+  const delivered: string[] = [];
+  const result = await runCommercialCaseCycle(target, {
+    extractMemory: async () => ({ status: "skipped", count: 0 }),
+    selectModel: async ({ context }) => {
+      assert.equal(context.caseId, target.caseId);
+      const texts = context.events.flatMap(event => event.message ? [event.message.text] : []);
+      assert.deepEqual(texts, ["Vou ajudar você com o pedido novo.", "Podemos seguir com o pedido novo?"]);
+      return { model: "fixture", candidate: { outcome: "ask_field", fieldId: "primary", roleId: "", request: "", reason: "" } };
+    },
+    sendText: (action) => executeCommercialTextAction(action, {
+      resolveChannel: async () => ({ id: channelId, tenantId, source: "tenant_channel",
+        provider: "evolution", phoneNumberId: "fixture", accessToken: "test" }),
+      sendText: async (_channel, outgoing) => {
+        delivered.push(outgoing.text);
+        assert.equal(outgoing.to, phone);
+        return { provider: "evolution", externalMessageId: `switch-return-${suffix}`, payload: {} };
+      },
+    }),
+  });
+  assert.equal(result.status, "action_processed");
+  assert.equal(result.sendStatus, "accepted");
+  assert.deepEqual(delivered, ["Qual produto você procura?"]);
+  assert.equal((await getCommercialCaseContext(target)).events.at(-1)?.message?.text, delivered[0]);
+  assert.equal((await runCommercialCaseCycle(target, { selectModel: async () => assert.fail("the fresh turn already received an answer") })).status, "idle");
 });

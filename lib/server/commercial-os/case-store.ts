@@ -11,7 +11,7 @@ import { getOperatingPlanReturnAgent, operatingPlanRefs, type OperatingPlanVersi
 import type { CommercialHandoffPacket } from "./handoff-packet";
 import { readCurrentHandoffSources } from "./handoff-evidence";
 import { commercialWorkflowPatch, type CommercialCaseWorkflow } from "./case-workflow";
-import type { CommercialCrmBinding } from "./crm-fields";
+import { matchesCommercialCrmBinding, readCommercialCrmBinding, type CommercialCrmBinding } from "./crm-fields";
 
 export type CaseOwner = { kind: "human" | "agent"; id: string };
 export type CaseEventKind = "customer_message" | "human_message" | "assistant_message" | "automation_message" | "system_event";
@@ -319,6 +319,9 @@ export async function transferCommercialCase(
             ? { ...chat, channelScope: channel.channelScope, channelOwnerUserId: channel.ownerUserId } : chat) ||
           humanId !== operator.userId && !hasTeamWideCommercialAccess(operator)) {
         throw new Error("commercial_return_forbidden");
+      }
+      if (current.crmBinding && !matchesCommercialCrmBinding(current.crmBinding, await readCommercialCrmBinding(tx, db, tenantId, chat))) {
+        throw new Error("commercial_opportunity_binding_changed");
       }
       // Keep the CRM owner. The operator releases only the conversation.
       handoffProjection = { chatRef, stateRef, leadRef: null, recipientName: "", humanOwnerUserId: null,

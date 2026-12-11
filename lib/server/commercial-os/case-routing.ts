@@ -34,6 +34,10 @@ function digest(...parts: string[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
+function atOrBefore(value: Timestamp, deadline: Timestamp) {
+  return value.seconds < deadline.seconds || value.seconds === deadline.seconds && value.nanoseconds <= deadline.nanoseconds;
+}
+
 export function conversationCaseRouteRef(db: Firestore, tenantId: string, chatId: string) {
   return db.collection("commercial_conversation_routes_v1").doc(digest(tenantId, chatId));
 }
@@ -123,9 +127,7 @@ export async function recordRoutedCommercialEvent(input: {
       }));
     let historicalAfterSwitch = claim?.historicalAfterOpportunitySwitch === true;
     let caseId = claim ? id(claim.caseId, "case_id") : route?.activeCaseId ?? chatId;
-    if (!claim && routeTime && route?.lastOpportunitySwitchAt instanceof Timestamp &&
-        (routeTime.seconds < route.lastOpportunitySwitchAt.seconds || routeTime.seconds === route.lastOpportunitySwitchAt.seconds &&
-          routeTime.nanoseconds <= route.lastOpportunitySwitchAt.nanoseconds)) {
+    if (!claim && routeTime && route?.lastOpportunitySwitchAt instanceof Timestamp && atOrBefore(routeTime, route.lastOpportunitySwitchAt)) {
       const changes = await tx.get(routeRef.collection("switches").where("opportunitySwitchedAt", ">=", routeTime)
         .orderBy("opportunitySwitchedAt").limit(1));
       const boundary = changes.docs[0]?.data();
@@ -135,26 +137,35 @@ export async function recordRoutedCommercialEvent(input: {
       caseId = id(boundary.fromCaseId, "case_id");
       historicalAfterSwitch = true;
     }
-    const historical = historicalAfterSwitch || (claim ? claim.outOfOrder === true : outOfOrder);
-    const currentRef = caseRef(caseId);
-    const eventRef = currentRef.collection(historical ? "historical_events" : "events").doc(digest(sourceId));
+    const knownHistorical = historicalAfterSwitch || (claim ?
+      claim.outOfOrder === true || claim.historicalBeforeAgentReturn === true : outOfOrder);
+    const currentRef = caseRef(caseId), eventId = digest(sourceId);
+    const historicalEvents = currentRef.collection("historical_events");
+    const initialEventRef = (knownHistorical ? historicalEvents : currentRef.collection("events")).doc(eventId);
     const workRef = db.collection("commercial_os_case_work_v1").doc(digest(tenantId, caseId));
-    const [caseSnapshot, eventSnapshot, workSnapshot, activationSnapshot] = await Promise.all([
-      tx.get(currentRef), tx.get(eventRef), input.queueWork ? tx.get(workRef) : Promise.resolve(null),
+    const [caseSnapshot, initialEvent, workSnapshot, activationSnapshot] = await Promise.all([
+      tx.get(currentRef), tx.get(initialEventRef), input.queueWork ? tx.get(workRef) : Promise.resolve(null),
       input.queueWork ? tx.get(commercialOsActivationRefs(db, tenantId).headRef) : Promise.resolve(null),
     ]);
     const current = caseData(caseSnapshot.data(), tenantId, caseId);
     if (historicalAfterSwitch && !current) throw new Error("invalid_opportunity_switch_history");
+    const returnTime = current?.agentReturn?.returnedAt;
+    const precedesReturn = input.kind === "customer_message" && returnTime instanceof Timestamp &&
+      (!persistedAt || atOrBefore(persistedAt, returnTime));
+    // A trusted provider timestamp can put a newly imported message before the
+    // handback, even when it does not precede the active chat's inbound cursor.
+    const historicalBeforeReturn = !claim && !initialEvent.exists && input.kind === "customer_message" &&
+      routeTime && persistedAt && returnTime instanceof Timestamp &&
+      !atOrBefore(persistedAt, returnTime) && atOrBefore(routeTime, returnTime);
+    const historical = knownHistorical || historicalBeforeReturn;
+    const eventSnapshot = !knownHistorical && historicalBeforeReturn ? await tx.get(historicalEvents.doc(eventId)) : initialEvent;
+    const eventRef = eventSnapshot.ref;
     const intentionallyUnlinked = typeof route?.unlinkedContactId === "string";
     const canBindCrm = !intentionallyUnlinked && !historical && !claim && !eventSnapshot.exists && ["customer_message", "human_message"].includes(input.kind);
     const freshBinding = canBindCrm ? await readCommercialCrmBinding(tx, db, tenantId, chatSnapshot.data()) : null;
     const changedOpportunity = canBindCrm && current?.crmBinding && !matchesCommercialCrmBinding(current.crmBinding, freshBinding);
     const crmBinding = changedOpportunity ? null : freshBinding;
     const activation = activationSnapshot?.data();
-    const returnTime = current?.agentReturn?.returnedAt;
-    const precedesReturn = input.kind === "customer_message" && returnTime instanceof Timestamp &&
-      (!persistedAt || persistedAt.seconds < returnTime.seconds ||
-        persistedAt.seconds === returnTime.seconds && persistedAt.nanoseconds <= returnTime.nanoseconds);
     const admissionChanged = input.admittedCertificateId !== undefined &&
       (!input.admittedCertificateId || activation?.certificateId !== input.admittedCertificateId);
     const needsHuman = intentionallyUnlinked || historical || outOfOrder || input.requireHumanReview === true ||
@@ -200,9 +211,11 @@ export async function recordRoutedCommercialEvent(input: {
       const event: RecordedEvent = { tenantId, caseId, sourceId, kind: input.kind, referenceId,
         version, createdAt: now, requiresHumanReview: true };
       tx.create(eventRef, { ...event, originalMessagePersistedAt: persistedAt, messageRoutingTime: routeTime,
+        ...(historicalBeforeReturn ? { historicalBeforeAgentReturn: true } : {}),
         ...(outOfOrder ? { outOfOrder: true } : {}) });
       tx.create(claimRef, { tenantId, chatId, caseId, sourceId, kind: input.kind, referenceId,
         ...(historicalAfterSwitch ? { historicalAfterOpportunitySwitch: true } : {}),
+        ...(historicalBeforeReturn ? { historicalBeforeAgentReturn: true } : {}),
         ...(outOfOrder ? { outOfOrder: true } : {}), createdAt: now });
       return { status: "created" as const, caseId, caseVersion: version, event, requiresHumanReview: true as const };
     }
