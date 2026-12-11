@@ -1415,7 +1415,7 @@ function BulkMessagingWorkspace() {
           schedulesHref={showRun && tenant ? scheduledCampaignsHref(tenant.tenantId) : undefined}
           canManage={canManage}
           onOpenRun={showRun}
-          onCreate={createNew}
+          onCreate={() => createNew()}
           onStart={createNew}
           onOpen={(campaignId) => {
             setSelectedId(campaignId);
