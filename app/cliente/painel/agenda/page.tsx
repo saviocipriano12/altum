@@ -74,9 +74,7 @@ type AppointmentItem = EditableAppointment & {
   type?: string;
   location?: string | null;
   meetingUrl?: string | null;
-  notes?: string | null;
   ownerUserId?: string | null;
-  requestedByCustomer?: boolean;
   sourceChatId?: string;
   sourceMessageId?: string;
   sourceMessageGeneration?: string;

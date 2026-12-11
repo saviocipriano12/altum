@@ -141,7 +141,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
 
     return NextResponse.json({ ok: true, tenantId, actionId, status: decision });
   } catch (error) {
-    if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code}, {status: error.status});
+    if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.customerReview
+      ? "O cliente respondeu depois do pedido. Abra o compromisso na Agenda para revisar as mensagens antes de agendar."
+      : error.message, code: error.code}, {status: error.status});
     if (error instanceof RouteAuthError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     if (error instanceof TenantAccessError) return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
     console.error("Erro ao revisar decisao do agente comercial:", error);

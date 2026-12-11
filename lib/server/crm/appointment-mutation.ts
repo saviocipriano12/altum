@@ -1,13 +1,61 @@
-import {FieldValue, type Firestore} from "firebase-admin/firestore";
+import {FieldValue, Timestamp, type Firestore} from "firebase-admin/firestore";
 import {createHash} from "node:crypto";
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
-import {assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess} from "@/lib/server/commercial-access";
+import {assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess} from "@/lib/server/commercial-access";
 import {evaluateCommercialAgentSla} from "@/lib/commercial-agent-action";
 import {recordCommercialAppointmentChange} from "@/lib/server/commercial-os/appointment-lifecycle";
+import {type AppointmentCustomerReview} from "@/lib/appointment-request";
+import {conversationSourceHref, isConversationMessageId, scopeConversationSourceHref} from "@/lib/conversation-source-link";
+import {observationSnapshotVersion} from "@/lib/server/crm/observation-receipt-identity";
+import {assertTenantCapability, type TenantMembership} from "@/lib/server/tenant";
+import {assertTenantModule} from "@/lib/server/tenant-entitlements";
 
 export class AppointmentChangeError extends Error {
-  constructor(public status: number, public code: string, message: string) {super(message);}
+  constructor(public status: number, public code: string, message: string, public customerReview?: AppointmentCustomerReview) {super(message);}
+}
+
+async function checkAppointmentCustomerReview(tx: FirebaseFirestore.Transaction, appointment: FirebaseFirestore.DocumentSnapshot,
+  input: {tenantId: string; leadId: string; userId: string; membership: TenantMembership; reviewedCustomerRevision?: string}) {
+  const chatId = appointment.get("sourceChatId"), messageId = appointment.get("sourceMessageId");
+  const conflict = () => new AppointmentChangeError(409, "appointment_customer_request_unavailable",
+    "O pedido original mudou ou saiu desta conversa. Confira com o cliente antes de marcar um novo compromisso.");
+  if (!conversationSourceHref(chatId) || !isConversationMessageId(messageId)) throw conflict();
+  const [chat, source] = await tx.getAll(adminDb.collection("chats").doc(chatId), adminDb.collection("messages").doc(messageId));
+  const born = source.createTime;
+  const generation = born && `${String(born.seconds).padStart(12, "0")}:${String(born.nanoseconds).padStart(9, "0")}`;
+  const originalTime = source.get("createdAt");
+  if (chat.get("tenantId") !== input.tenantId || chat.get("leadId") !== input.leadId || chat.get("deletedAt") ||
+    chat.get("opportunityUnlinked") || chat.get("isGroup") || chat.get("groupJid") ||
+    source.get("tenantId") !== input.tenantId || source.get("chatId") !== chatId || source.get("sender") !== "client" ||
+    source.get("deletedAt") || source.get("leadId") && source.get("leadId") !== input.leadId ||
+    !generation || generation !== appointment.get("sourceMessageGeneration") ||
+    observationSnapshotVersion(source.updateTime) !== appointment.get("sourceMessageRevision") || !(originalTime instanceof Timestamp)) throw conflict();
+
+  const updates = await tx.get(adminDb.collection("messages").where("tenantId", "==", input.tenantId)
+    .where("chatId", "==", chatId).where("sender", "==", "client").where("createdAt", ">=", originalTime).orderBy("createdAt", "desc")
+    .select("leadId", "type", "text", "message", "body", "content", "caption", "deletedAt", "recoveredForHistory"));
+  const newer = updates.docs.filter(row => row.id !== messageId && row.get("recoveredForHistory") !== true &&
+    (!row.get("leadId") || row.get("leadId") === input.leadId));
+  if (!newer.length) return;
+
+  assertTenantCapability(input.membership, "respond_inbox");
+  await assertTenantModule(input.tenantId, "inbox");
+  await assertChatCommercialAccess({...input, chatId, transaction: tx});
+  const revision = createHash("sha256").update(JSON.stringify([appointment.ref.path, observationSnapshotVersion(appointment.updateTime),
+    input.userId, newer.map(row => [row.id, observationSnapshotVersion(row.updateTime)])])).digest("hex");
+  if (input.reviewedCustomerRevision === revision) return;
+  const messages = newer.slice(0, 3).reverse().map(row => {
+    const text = ["text", "message", "body", "content", "caption"].map(field => row.get(field))
+      .find(value => typeof value === "string" && value.trim());
+    const format = row.get("type");
+    return {id: row.id, text: row.get("deletedAt") ? "Mensagem apagada" : typeof text === "string" ? text.trim().slice(0, 600) :
+      format === "audio" ? "Mensagem de áudio" : "Mensagem sem texto"};
+  });
+  throw new AppointmentChangeError(409, "appointment_customer_review_required", "O cliente respondeu depois do pedido. Confira as novas mensagens antes de agendar.", {
+    revision, messages, messageCount: newer.length,
+    conversationHref: scopeConversationSourceHref(conversationSourceHref(chatId, messageId, generation, appointment.get("sourceMessageRevision")), input.tenantId)!,
+  });
 }
 export function appointmentDateIso(value: unknown) {
   if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)$/.test(value)) return null;
@@ -129,7 +177,7 @@ export async function createCommercialAppointmentInTransaction(tx: FirebaseFires
 export async function commitAppointmentChange(input: {
   tenantId: string; appointmentId: string; userId: string; userName: string;
   expected: FirebaseFirestore.DocumentSnapshot; patch: Record<string, unknown>;
-  expectedVersion?: number; expectedRevision?: string; detail: string;
+  expectedVersion?: number; expectedRevision?: string; detail: string; reviewedCustomerRevision?: string;
   review?: {snapshot: FirebaseFirestore.DocumentSnapshot; decision: "approved" | "rejected"; note?: string};
 }) {
   const ref = adminDb.collection("appointments").doc(input.appointmentId);
@@ -160,6 +208,9 @@ export async function commitAppointmentChange(input: {
     const scheduled = ["scheduled", "confirmed"].includes(String(next.status)) || current.status === "draft" && ["completed", "no_show"].includes(String(next.status));
     const start = appointmentDateIso(next.startAt), end = appointmentDateIso(next.endAt);
     if (scheduled && (!start || !end || Date.parse(end) <= Date.parse(start))) throw new AppointmentChangeError(400, "appointment_date_required", "Defina início e fim válidos na Agenda antes de confirmar o compromisso.");
+    if (scheduled && current.status === "draft" && current.requestedByCustomer === true) {
+      await checkAppointmentCustomerReview(tx, snapshot, {...input, leadId, membership});
+    }
     const reserve = await prepareAppointmentReservation(tx, {tenantId: input.tenantId, appointmentId: ref.id, status: String(next.status), startAt: start, endAt: end, leadId, ownerUserId: next.ownerUserId || null});
     const reviews = await tx.get(adminDb.collection("commercial_agent_actions").where("tenantId", "==", input.tenantId).where("referenceId", "==", ref.id));
     if (input.review) {

@@ -12,6 +12,8 @@ export type EditableAppointment = {
   status?: string;
   startAt?: string | null;
   endAt?: string | null;
+  requestedByCustomer?: boolean;
+  notes?: string | null;
   version?: number;
   expectedRevision?: string;
 };

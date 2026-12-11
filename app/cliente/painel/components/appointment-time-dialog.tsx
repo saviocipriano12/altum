@@ -9,6 +9,7 @@ import { appointmentRevision, readCurrentAppointment, type EditableAppointment }
 import { appointmentDateTimeInput, parseAppointmentDateTime } from "@/lib/appointment-clock";
 import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
 import { differentCompanyTimeZone, formatLocalCalendarTime } from "@/lib/local-calendar-time";
+import type { AppointmentCustomerReview } from "@/lib/appointment-request";
 import { CrmButton, CrmInput } from "./crm-workspace";
 import { CustomerProfileDrawer } from "./customer-profile-drawer";
 
@@ -37,9 +38,10 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
   const companyTimeZone = resolveCompanyTimeZone(tenant?.companyTimeZone);
   const showDeviceTime = Boolean(differentCompanyTimeZone(companyTimeZone));
   const confirmingDraft = appointment.status === "draft";
+  const needsNewTime = confirmingDraft && appointment.requestedByCustomer && !appointment.startAt;
   const [baseline, setBaseline] = useState(appointment);
-  const [start, setStart] = useState(() => appointmentDateTimeInput(appointmentRange(appointment).start, companyTimeZone));
-  const [end, setEnd] = useState(() => appointmentDateTimeInput(appointmentRange(appointment).end, companyTimeZone));
+  const [start, setStart] = useState(() => needsNewTime ? "" : appointmentDateTimeInput(appointmentRange(appointment).start, companyTimeZone));
+  const [end, setEnd] = useState(() => needsNewTime ? "" : appointmentDateTimeInput(appointmentRange(appointment).end, companyTimeZone));
   const [endEdited, setEndEdited] = useState(false);
   const pending = useRef(false);
   const active = useRef(false);
@@ -47,6 +49,9 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
   const [error, setError] = useState<string | null>(null);
   const [needsReview, setNeedsReview] = useState(() => !appointmentRevision(appointment));
   const [latest, setLatest] = useState<EditableAppointment | null | undefined>(undefined);
+  const [customerReview, setCustomerReview] = useState<AppointmentCustomerReview | null>(null);
+  const [reviewedCustomerRevision, setReviewedCustomerRevision] = useState<string>();
+  const mustReviewCustomer = customerReview !== null && customerReview.revision !== reviewedCustomerRevision;
 
   const original = appointmentRange(baseline);
   const startDate = parseAppointmentDateTime(start, companyTimeZone);
@@ -89,11 +94,13 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
     setBaseline(latest);
     setNeedsReview(false);
     setError(null);
+    setCustomerReview(null);
+    setReviewedCustomerRevision(undefined);
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (pending.current || needsReview || unchanged) return;
+    if (pending.current || needsReview || unchanged || mustReviewCustomer) return;
     if (!startDate || !endDate || endDate <= startDate) {
       setError("Escolha um início e um fim válidos. O fim deve ser depois do início.");
       return;
@@ -108,7 +115,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
     setError(null);
     try {
       const { response, payload } = await fetchInboxJson<{
-        ok?: boolean; appointmentId?: string; code?: string; error?: string;
+        ok?: boolean; appointmentId?: string; code?: string; error?: string; customerReview?: AppointmentCustomerReview;
       }>((signal) => authedFetch(
         "/api/tenant/" + encodeURIComponent(tenantId) + "/appointments/" + encodeURIComponent(appointment.id),
         {
@@ -117,6 +124,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
           body: JSON.stringify({
             ...revision,
             ...(confirmingDraft ? { status: "scheduled" } : {}),
+            reviewedCustomerRevision,
             startAt: startDate.toISOString(),
             endAt: endDate.toISOString(),
           }),
@@ -132,6 +140,11 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
       if (response.status === 409 && payload?.code === "appointment_version_conflict") {
         setNeedsReview(true);
         await readLatest();
+        return;
+      }
+      if (response.status === 409 && payload.customerReview) {
+        setCustomerReview(payload.customerReview);
+        setReviewedCustomerRevision(undefined);
         return;
       }
       if (!response.ok || payload?.ok !== true || payload.appointmentId !== appointment.id) {
@@ -155,7 +168,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
       subtitle={baseline.leadName || undefined} onClose={dismiss}
       footer={<div className="flex flex-wrap justify-end gap-2">
         <CrmButton type="button" onClick={dismiss} disabled={!!busy}>Cancelar</CrmButton>
-        <CrmButton type="submit" form="appointment-time" tone="primary" disabled={!!busy || needsReview || unchanged || !startDate || !endDate}>
+        <CrmButton type="submit" form="appointment-time" tone="primary" disabled={!!busy || needsReview || unchanged || mustReviewCustomer || !startDate || !endDate}>
           {busy === "saving" && <Loader2 className="h-4 w-4 animate-spin" />}
           {busy === "saving" ? "Salvando…" : confirmingDraft ? "Agendar" : "Salvar novo horário"}
         </CrmButton>
@@ -163,11 +176,28 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
       <form id="appointment-time" noValidate onSubmit={(event) => void submit(event)} className="space-y-4">
         <div className="space-y-1.5">
           <h2 className="text-base font-semibold text-[var(--cliente-card-text)]">{baseline.title || "Compromisso com o cliente"}</h2>
+          {confirmingDraft && baseline.requestedByCustomer && baseline.notes && <div className="space-y-1 text-sm">
+            <p className="font-medium">Pedido original</p>
+            <p className="whitespace-pre-wrap break-words text-[var(--cliente-card-text-muted)]">{baseline.notes}</p>
+          </div>}
           {!confirmingDraft && <div className="text-sm text-[var(--cliente-card-text-muted)]">
             <p>Início atual · {formatLocalCalendarTime(baseline.startAt, "Sem data", companyTimeZone)}</p>
             {baseline.endAt && <p>Fim atual · {formatLocalCalendarTime(baseline.endAt, "Sem data", companyTimeZone)}</p>}
           </div>}
         </div>
+        {customerReview && !needsReview && <section aria-labelledby="appointment-new-messages" className="space-y-3 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
+          <h3 id="appointment-new-messages" className="font-semibold" role="status">O cliente respondeu depois do pedido</h3>
+          {customerReview.messages.map((message) => <blockquote key={message.id} className="whitespace-pre-wrap break-words border-l-2 border-[var(--cliente-border)] pl-2">{message.text}</blockquote>)}
+          <a href={customerReview.conversationHref} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center font-medium underline">
+            {customerReview.messageCount > customerReview.messages.length ? "Ler todas as novas mensagens" : "Abrir conversa"}
+          </a>
+          <label className="flex min-h-11 items-center gap-2">
+            <input type="checkbox" checked={!mustReviewCustomer} disabled={!!busy} onChange={event => {
+              setReviewedCustomerRevision(event.target.checked ? customerReview.revision : undefined);
+            }} />
+            Conferi as mensagens do cliente
+          </label>
+        </section>}
         {!needsReview && <fieldset disabled={!!busy} className="min-w-0 space-y-3">
           <legend className="mb-2 text-sm font-semibold text-[var(--cliente-card-text)]">Horário no fuso da empresa</legend>
           <label className="grid gap-1.5 text-sm font-semibold">

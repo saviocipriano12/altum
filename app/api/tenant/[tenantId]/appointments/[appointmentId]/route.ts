@@ -17,6 +17,7 @@ import { assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess } fro
 type Body = {
   expectedVersion?: number;
   expectedRevision?: string;
+  reviewedCustomerRevision?: string;
   title?: string;
   type?: string;
   status?: string;
@@ -160,7 +161,8 @@ export async function PATCH(
     }
 
     const mutation = await commitAppointmentChange({tenantId, appointmentId, userId: user.uid, userName: user.name,
-      expected: snap, patch, expectedVersion: body.expectedVersion, expectedRevision: body.expectedRevision, detail: changes.join(" | ")});
+      expected: snap, patch, expectedVersion: body.expectedVersion, expectedRevision: body.expectedRevision,
+      reviewedCustomerRevision: body.reviewedCustomerRevision, detail: changes.join(" | ")});
 
     if (leadId) {
       await trackAppointmentOutcome({
@@ -215,7 +217,8 @@ export async function PATCH(
 
     return NextResponse.json({ ok: true, tenantId, appointmentId, version: mutation.version });
   } catch (error) {
-    if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code}, {status: error.status});
+    if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code,
+      ...(error.customerReview ? {customerReview: error.customerReview} : {})}, {status: error.status});
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

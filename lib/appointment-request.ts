@@ -4,6 +4,13 @@ const change = /\b(?:remarcar|reagendar|cancelar|desmarcar|mudar o horario|alter
 const timePreference = /\b(?:hoje|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo|(?:[01]?\d|2[0-3])(?:\s*h(?:[0-5]\d)?|:[0-5]\d))\b/u;
 const timeAcceptance = /^(?:pode ser |prefiro |consigo )?(?:para |na |no |as )?/u;
 
+export type AppointmentCustomerReview = {
+  revision: string;
+  conversationHref: string;
+  messages: { id: string; text: string }[];
+  messageCount: number;
+};
+
 function normalize(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/gu, " ").trim();
 }

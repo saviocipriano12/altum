@@ -18,14 +18,14 @@ before(async () => {
   await adminAuth.createUser({uid, email: `${uid}@qa.invalid`, password: "AppointmentQa2026!"});
   await adminDb.collection("users").doc(uid).set({tenantId, role: "client_owner", status: "active"});
   await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({tenantId, userId: uid, role: "client_owner", status: "active"});
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({tenantId, mode: "custom", modules: {crm: true}, limits: {}});
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({tenantId, mode: "custom", modules: {crm: true, inbox: true}, limits: {}});
   const res = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-only", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({email: `${uid}@qa.invalid`, password: "AppointmentQa2026!", returnSecureToken: true})});
   assert.equal(res.status, 200); token = (await res.json()).idToken;
 });
 after(async () => {
   mock.restoreAll();
   globalThis.fetch = originalFetch;
-  for (const name of ["users", "tenant_users", "tenant_entitlements", "tenant_settings", "leads", "appointments", "commercial_agent_actions", "audit_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "ai_learning_signals", "ai_tenant_learning_signal_daily", "ai_tenant_learning_recommendations", "lead_conversion_trails"]) {
+  for (const name of ["users", "tenant_users", "tenant_entitlements", "tenant_settings", "leads", "chats", "messages", "appointments", "commercial_agent_actions", "audit_logs", "ai_learning_outcomes", "ai_tenant_learning_daily", "ai_learning_signals", "ai_tenant_learning_signal_daily", "ai_tenant_learning_recommendations", "lead_conversion_trails"]) {
     for (const doc of (await adminDb.collection(name).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
   }
   await adminAuth.deleteUser(uid); await adminDb.terminate();
@@ -41,6 +41,94 @@ async function fixture() {
   return {lead, appointment, review, input};
 }
 function request(body: unknown) {return new Request("http://localhost/appointment", {method: "PATCH", headers: {authorization: `Bearer ${token}`, "content-type": "application/json"}, body: JSON.stringify(body)});}
+
+async function customerRequestFixture() {
+  const f = await fixture();
+  const chat = adminDb.collection("chats").doc(`${f.lead.id}_chat`);
+  const source = adminDb.collection("messages").doc(`${chat.id}_source`);
+  const initialTime = Date.parse("2026-12-08T13:00:00Z");
+  await chat.set({tenantId, leadId: f.lead.id, contactPhone: "5531999999910", channel: "whatsapp"});
+  await source.set({tenantId, chatId: chat.id, leadId: f.lead.id, sender: "client", type: "text",
+    text: "Quero marcar uma reunião quinta às 15h", createdAt: new Date(initialTime)});
+  const snapshot = await source.get();
+  await f.appointment.update({requestedByCustomer: true, sourceLeadGeneration: (await f.lead.get()).createTime,
+    sourceChatId: chat.id, sourceMessageId: source.id,
+    sourceMessageGeneration: `${String(snapshot.createTime!.seconds).padStart(12, "0")}:${String(snapshot.createTime!.nanoseconds).padStart(9, "0")}`,
+    sourceMessageRevision: `${snapshot.updateTime!.seconds}:${snapshot.updateTime!.nanoseconds}`});
+  const add = async (id: string, minutes: number, text: string, fields: FirebaseFirestore.DocumentData = {}) => {
+    const ref = adminDb.collection("messages").doc(`${chat.id}_${id}`);
+    await ref.set({tenantId, chatId: chat.id, leadId: f.lead.id, sender: "client", type: "text", text,
+      createdAt: new Date(initialTime + minutes * 60_000), ...fields});
+    return ref;
+  };
+  return {...f, chat, source, add, context: {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})}};
+}
+
+test("a delayed preference change requires explicit review and a newer response invalidates that review", async () => {
+  const f = await customerRequestFixture();
+  await f.add("late_history", -60, "Pode reservar terça", {createdBy: "history_import"});
+  await f.add("agent", 30, "Vou confirmar com a equipe", {sender: "agent"});
+  await f.add("other_opportunity", 1440, "Outro assunto", {leadId: "different_lead"});
+  const changed = await f.add("changed", 2940, "Quinta não consigo mais. Pode ser sexta às 10h?");
+  const proposed = {status: "scheduled", startAt: "2026-12-11T13:00:00.000Z", endAt: "2026-12-11T14:00:00.000Z"};
+  const older = await patch(request(proposed), f.context);
+  assert.equal(older.status, 409);
+  const first = await older.json();
+  assert.equal(first.code, "appointment_customer_review_required");
+  assert.deepEqual(first.customerReview.messages, [{id: changed.id, text: "Quinta não consigo mais. Pode ser sexta às 10h?"}]);
+  assert.equal(first.customerReview.messageCount, 1);
+  assert.equal(new URL(first.customerReview.conversationHref, "http://localhost").searchParams.get("chatId"), f.chat.id);
+  assert.equal((await f.appointment.get()).get("status"), "draft");
+  assert.equal((await f.review.get()).get("status"), "pending_approval");
+
+  const alternate = await reviewRoute(request({decision: "approved", startAt: proposed.startAt, endAt: proposed.endAt}),
+    {params: Promise.resolve({tenantId, actionId: f.review.id})});
+  assert.equal(alternate.status, 409);
+  assert.match((await alternate.json()).error, /Agenda/);
+
+  const canceled = await f.add("canceled", 2950, "Pode cancelar o pedido. Decidi adiar a reunião.");
+  const stale = await patch(request({...proposed, reviewedCustomerRevision: first.customerReview.revision}), f.context);
+  assert.equal(stale.status, 409);
+  const second = (await stale.json()).customerReview;
+  assert.notEqual(second.revision, first.customerReview.revision);
+  assert.deepEqual(second.messages.map(({id}: {id: string}) => id), [changed.id, canceled.id]);
+  assert.equal((await f.appointment.get()).get("status"), "draft");
+  assert.equal((await f.lead.collection("events").get()).size, 0);
+
+  const discard = await patch(request({status: "canceled"}), f.context);
+  assert.equal(discard.status, 200);
+  assert.equal((await f.review.get()).get("status"), "rejected");
+});
+
+test("the current customer review can be acknowledged and the reviewed slot saved exactly once", async () => {
+  const f = await customerRequestFixture();
+  await f.add("new_preference", 2800, "Sexta às 15h fica melhor");
+  const proposed = {status: "scheduled", startAt: "2026-12-11T18:00:00.000Z", endAt: "2026-12-11T19:00:00.000Z"};
+  const conflict = await patch(request(proposed), f.context);
+  assert.equal(conflict.status, 409);
+  const reviewed = (await conflict.json()).customerReview.revision;
+  const approved = {...proposed, reviewedCustomerRevision: reviewed};
+  assert.equal((await patch(request(approved), f.context)).status, 200);
+  assert.equal((await patch(request(approved), f.context)).status, 200);
+  assert.equal((await f.appointment.get()).get("startAt"), proposed.startAt);
+  assert.equal((await f.review.get()).get("status"), "approved");
+  assert.equal((await f.lead.collection("events").get()).size, 1);
+});
+
+test("appointment approval verifies the original request and keeps the no-change path available", async () => {
+  const fresh = await customerRequestFixture();
+  await fresh.add("old_import", -240, "Histórico antigo");
+  await fresh.add("history_recovery", 10, "Cópia de histórico", {recoveredForHistory: true});
+  const proposed = {status: "scheduled", startAt: "2026-12-14T13:00:00.000Z", endAt: "2026-12-14T14:00:00.000Z"};
+  assert.equal((await patch(request(proposed), fresh.context)).status, 200);
+
+  const edited = await customerRequestFixture();
+  await edited.source.update({text: "Ainda não quero marcar"});
+  const rejected = await patch(request(proposed), edited.context);
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).code, "appointment_customer_request_unavailable");
+  assert.equal((await edited.review.get()).get("status"), "pending_approval");
+});
 test("both real approval routes refuse an undated AI draft without approving its review", async () => {
   const f = await fixture();
   const first = await patch(request({status: "scheduled"}), {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})});
