@@ -46,11 +46,17 @@ function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot,
   }).sort((a, b) => compareTime(eventTime(b), eventTime(a)) || compareTime(b.createTime, a.createTime));
 
   const turns: DocumentSnapshot[] = [];
+  let availableTurns = 0;
+  let lastWasRemoved = false;
   for (const row of candidates) {
     const taggedLead = row.get("leadId");
     if (taggedLead && taggedLead !== leadId) return { turns, boundary: eventTime(row) };
-    turns.push(row);
-    if (turns.length === HISTORY_LIMIT - 1) return { turns, boundary: eventTime(row) };
+    const removed = conversationMessageRemoved(row.data());
+    // A removed turn still separates replies, but a run of removals should not exhaust the history window.
+    if (!removed || !lastWasRemoved) turns.push(row);
+    lastWasRemoved = removed;
+    if (!removed) availableTurns += 1;
+    if (availableTurns === HISTORY_LIMIT - 1) return { turns, boundary: eventTime(row) };
   }
   return { turns, boundary: null };
 }

@@ -1,7 +1,11 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+const firestoreEmulator = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+const authEmulator = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+assert.match(firestoreEmulator, /^127\.0\.0\.1:\d+$/);
+assert.match(authEmulator, /^127\.0\.0\.1:\d+$/);
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIRESTORE_EMULATOR_HOST: firestoreEmulator, FIREBASE_AUTH_EMULATOR_HOST: authEmulator,
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { recordAiConversationMessage } = await import("../lib/server/ai/agent.ts");
@@ -56,7 +60,7 @@ test("text history accepts no empty message but retains audio-only records and f
 });
 
 
-test("the queued assistant keeps the actual 49-hour reply context even after 310 newer internal records", async t => {
+test("the queued assistant keeps the 49-hour reply context across deleted messages and newer internal records", async t => {
   const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/server/ai/queue.ts");
   const { readConversationThroughSource } = await import("../lib/server/ai/conversation-history.ts");
   const thread = adminDb.collection("chats").doc(tenantId + "_site");
@@ -101,12 +105,22 @@ test("the queued assistant keeps the actual 49-hour reply context even after 310
     lead.set({ tenantId, nome: "Contato fictício", stage: "captado" }),
     thread.set({ tenantId, channel: "site_chat", leadId: lead.id, contactName: "Contato fictício", status: "open" }),
   ]);
-  await oldest.set({ ...tagged, leadId: tenantId + "_other_deal", sender: "agent", type: "text", deliveryStatus: "delivered",
+  await adminDb.collection("messages").add({ ...tagged, sender: "client", type: "text",
+    text: "REGISTRO ANTERIOR À TROCA DE CONTEXTO.", createdAt: new Date(yesterday - 6_000) });
+  await oldest.set({ ...tagged, leadId: tenantId + "_other_deal", sender: "agent", type: "text", deliveryStatus: "delivered", deleted: true,
     text: "OUTRA NEGOCIAÇÃO TEM UMA CONDIÇÃO DIFERENTE.", createdAt: new Date(yesterday - 5_000) });
   await question.set({ ...tagged, sender: "agent", type: "text", deliveryStatus: "delivered",
     text: priorText, createdAt: new Date(yesterday) });
   await removed.set({ ...tagged, sender: "agent", type: "text", deliveryStatus: "read", deletedAt: new Date(yesterday + 60_000),
-    text: "CONTEÚDO QUE FOI APAGADO.", createdAt: new Date(yesterday + 1_000) });
+    text: "CONTEÚDO QUE FOI APAGADO.", createdAt: new Date(yesterday + 2_000) });
+  const deletedBatch = adminDb.batch();
+  const markers = [{ deleted: true }, { isDeleted: true }, { deletedAt: new Date(yesterday + 60_000) }];
+  for (let index = 0; index < 84; index++) {
+    deletedBatch.create(adminDb.collection("messages").doc(), { ...tagged, sender: index % 2 ? "agent" : "client",
+      type: "text", deliveryStatus: "read", ...markers[index % markers.length], text: "OUTRO TEXTO REMOVIDO",
+      createdAt: new Date(yesterday + 1_000 + index) });
+  }
+  await deletedBatch.commit();
   await source.set({ ...tagged, sender: "client", type: "text", text: "Voltei, pode explicar o próximo passo?",
     createdAt: new Date(now) });
 
@@ -131,7 +145,7 @@ test("the queued assistant keeps the actual 49-hour reply context even after 310
   assert.ok(prompt.some(turn => turn.role === "assistant" && turn.content.endsWith(allowedTail)));
   assert.match(prompt.at(-1)!.content, /entrega sem confirmação/);
   assert.match(prompt.at(-1)!.content, /mensagem confirmada no histórico é de 2 dias atrás/);
-  assert.doesNotMatch(JSON.stringify(prompt), /OUTRA NEGOCIAÇÃO|CONTEÚDO QUE FOI APAGADO|REGISTRO INTERNO POSTERIOR|IMPORTAÇÃO ANTIGA GRAVADA DEPOIS/);
+  assert.doesNotMatch(JSON.stringify(prompt), /OUTRA NEGOCIAÇÃO|CONTEÚDO QUE FOI APAGADO|OUTRO TEXTO REMOVIDO|REGISTRO INTERNO POSTERIOR|IMPORTAÇÃO ANTIGA GRAVADA DEPOIS|REGISTRO ANTERIOR À TROCA DE CONTEXTO/);
   const root = (await adminDb.collection("jobs").doc(jobId).get()).data()!;
   assert.equal(root.status, "done");
 });
