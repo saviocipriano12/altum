@@ -318,6 +318,7 @@ for (const scenario of selectedScenarios) {
       allowUrls: false,
       verifiedPrice: kbDocs.some((doc) => doc.type === "catalog" && doc.priceFrom !== null && doc.priceFrom !== undefined),
       pricePolicySources: kbDocs,
+      closingProcessSources: kbDocs,
       verifiedInventory: kbDocs.some((doc) => doc.type === "catalog" && doc.inventoryQuantity !== null && doc.inventoryQuantity !== undefined),
       verifiedPayment: kbDocs.some((doc) => doc.type === "catalog" && Boolean(doc.paymentConditions)),
       verifiedDelivery: kbDocs.some((doc) => doc.type === "catalog" && Boolean(doc.stockDelivery)),

@@ -32,6 +32,8 @@ test("uma oferta com preço cadastrado não comprova a regra de formação do pr
     assert.match(result.text, /posso pedir à equipe para conferir/i);
     assert.deepEqual(result.receipt.blockedReasons, ["unverified_pricing_policy"]);
   }
+  const conditional = composeAiResponse({ inboundText, draftText: draftText.replace("varia", "pode variar"), channel: "whatsapp" });
+  assert.deepEqual(conditional.receipt.blockedReasons, ["unverified_pricing_policy"]);
 });
 
 test("mantém condição publicada e recusa regra parecida, negada ou em forma de pergunta", () => {
@@ -154,4 +156,29 @@ test("pressao comercial e contradicao com memoria confirmada nao chegam ao clien
   });
   assert.doesNotMatch(corrected.text, /sua clínica/i);
   assert.ok(corrected.receipt.blockedReasons.some((reason) => reason.startsWith("confirmed_memory_contradiction")));
+});
+test("closing without company instructions offers the team instead of making up prerequisites", () => {
+  const draftText = "Para preparar sua proposta, pode me dizer o volume médio de atendimentos?";
+  const input = {
+    inboundText: "Gostei e quero contratar. Qual é o próximo passo?",
+    draftText,
+    decision: "respond",
+    closingProcessSources: [{ content: "Como contratar o atendimento comercial?" }],
+  };
+  const reply = composeAiResponse(input);
+  assert.match(reply.text, /confirmar as condições finais/);
+  assert.match(reply.text, /falar com alguém da equipe/);
+  assert.deepEqual(reply.receipt.blockedReasons, ["closing_process_not_documented"]);
+
+  const finalTerms = composeAiResponse({ ...input, inboundText: "Minha dúvida é a condição final e como começamos hoje." });
+  assert.equal(finalTerms.text, reply.text);
+  assert.equal(composeAiResponse({ ...input, previousOutboundText: reply.text }).text, reply.text);
+
+  const documented = "Use o e-mail da empresa para receber o contrato. Qual é o melhor e-mail?";
+  assert.equal(composeAiResponse({ ...input, draftText: documented,
+    closingProcessSources: [{ content: "Para emitir o contrato, a equipe precisa do e-mail da empresa." }],
+  }).text, documented);
+  const checkout = "Finalize pelo link https://checkout.test/pedido";
+  assert.equal(composeAiResponse({ ...input, draftText: checkout, verifiedUrls: ["https://checkout.test/pedido"] }).text, checkout);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Como contrato alguém para o meu time?" }).text, draftText);
 });

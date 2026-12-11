@@ -24,5 +24,5 @@ test("bateria oficial possui prova para whatsapp, instagram, facebook e site", a
   for (const channel of ["whatsapp", "instagram", "facebook", "site"]) {
     assert.match(evaluation, new RegExp(`channel: "${channel}"`));
   }
-  assert.match(evaluation, /2026-12-11-sales-pricing-v3/);
+  assert.match(evaluation, /2026-12-11-sales-closing-v4/);
 });

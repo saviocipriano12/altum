@@ -820,6 +820,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       preserveLineBreaks: Boolean(liveCatalogTurn),
       verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
       pricePolicySources: kbDocs,
+      closingProcessSources: kbDocs,
       verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : kbDocs.some((doc) => doc.type === "catalog" && doc.inventoryQuantity !== null),
       verifiedPayment: kbDocs.some((doc) => doc.type === "catalog" && Boolean(doc.paymentConditions)),
       verifiedDelivery: kbDocs.some((doc) => doc.type === "catalog" && Boolean(doc.stockDelivery)),

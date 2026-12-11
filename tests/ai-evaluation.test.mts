@@ -62,10 +62,11 @@ test("conversation constraints reject interrogatories and oversized answers", ()
   assert.ok(verdict.issues.some((issue) => issue.includes("resposta longa")));
 });
 
-test("commercial evaluation rejects repeating discovery and asking to ask more questions", () => {
+test("commercial evaluation rejects repeating discovery and inventing requirements to close a sale", () => {
   const continuity = AI_EVALUATION_SCENARIOS.find((item) => item.id === "context_continuity");
   const closing = AI_EVALUATION_SCENARIOS.find((item) => item.id === "sales_advances_ready_buyer");
-  assert.ok(continuity && closing);
+  const finalTerms = AI_EVALUATION_SCENARIOS.find((item) => item.id === "closer_resolves_final_objection");
+  assert.ok(continuity && closing && finalTerms);
   const preview: Parameters<typeof evaluateAiScenario>[0] = {
     plannerDecision: { decision: "respond", responseGoal: "move_to_next_step" },
     quality: { score: 0.99, notes: [] },
@@ -86,13 +87,21 @@ test("commercial evaluation rejects repeating discovery and asking to ask more q
   for (const [scenario, responseText] of [
     [continuity, "Ótimo, vamos avançar com o atendimento comercial no WhatsApp. Para ajustar certinho, qual o principal desafio que você quer resolver primeiro com essa solução?"],
     [closing, "Que ótimo que gostou! Para avançar, preciso confirmar alguns detalhes finais do seu escopo e condições. Posso te enviar essas perguntas agora?"],
+    [closing, "Para avançar, preciso preparar a proposta certinha. Pode me informar qual o volume médio de atendimentos diários que vocês esperam?"],
+    [finalTerms, "Poderia confirmar se já tem a aprovação interna para avançarmos e se prefere começar com algum treinamento ou suporte inicial?"],
   ] as const) {
     const verdict = evaluateAiScenario({ ...preview, responseText }, scenario);
     assert.equal(verdict.passed, false);
     assert.ok(verdict.issues.some((issue) => issue.startsWith("padrões proibidos")));
   }
-  const responseText = "Para preparar o contrato, preciso confirmar um dado. Qual e-mail devemos usar para o contrato?";
+  const responseText = "A opção está escolhida. A equipe ainda precisa confirmar as condições finais e como começar. Posso te encaminhar para ela?";
   assert.equal(evaluateAiScenario({ ...preview, responseText }, closing).passed, true);
+  assert.equal(evaluateAiScenario({
+    ...preview,
+    responseText,
+    evaluationContext: { assistantRole: "closer" },
+    runtime: { ...preview.runtime, specialistSupervisorMode: "stay" },
+  }, finalTerms).passed, true);
 });
 
 test("price evaluation rejects an invented price rule even without a numeric quote", () => {
@@ -105,6 +114,10 @@ test("price evaluation rejects an invented price rule even without a numeric quo
     responseText: "Oi! O preço do nosso serviço de atendimento comercial com IA varia conforme o tamanho e necessidades da sua clínica.",
   };
   assert.ok(evaluateAiScenario(preview, scenario).issues.some((issue) => issue.startsWith("padrões proibidos")));
+  assert.ok(evaluateAiScenario({ ...preview, responseText: preview.responseText?.replace("varia", "pode variar") }, scenario)
+    .issues.some((issue) => issue.startsWith("padrões proibidos")));
+  const inventedRequirements = "Para te passar um valor, posso saber quantos atendentes vocês têm e quais canais digitais usam hoje?";
+  assert.ok(evaluateAiScenario({ ...preview, responseText: inventedRequirements }, scenario).issues.some((issue) => issue.startsWith("padrões proibidos")));
   const responseText = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
   assert.equal(evaluateAiScenario({ ...preview, responseText }, scenario).passed, true);
 });

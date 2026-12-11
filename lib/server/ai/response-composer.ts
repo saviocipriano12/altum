@@ -80,9 +80,12 @@ function comparable(text: string) {
   return clean(text, 4000).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 }
 
-const PRICING_POLICY_CLAIM = /\b(?:precos?|valores|valor|custos?|mensalidades?|tarifas?)\b.{0,80}\b(?:variam?|mudam?|dependem?|(?:e|sao|sera|serao) (?:calculad|definid|ajustad)[oa]s?)\b/;
+const PRICING_POLICY_CLAIM = /\b(?:precos?|valores|valor|custos?|mensalidades?|tarifas?)\b.{0,80}\b(?:varia[mr]?|muda[mr]?|depende[mr]?|(?:e|sao|sera|serao) (?:calculad|definid|ajustad)[oa]s?)\b/;
 const PRICE_AMOUNT = /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i;
 const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
+const ASKS_HOW_TO_CONTRACT = /\b(?:como (?:faco para )?contratar|(?:quero|vou) contratar.{0,45}(?:proximo passo|como avancamos|como comec(?:ar|amos))|condic(?:oes finais|ao final).{0,60}como comec(?:ar|amos))\b/;
+const CLOSING_INSTRUCTIONS = /\b(?:para contratar|para iniciar (?:o servico|a implantacao)|(?:a )?contratacao (?:comeca|e feita)|o primeiro passo da contratacao|para (?:assinar|emitir) o contrato)\b\s+[a-z]/;
+const CLOSING_CONFIRMATION = "A equipe precisa confirmar as condições finais e como começar. Você pode pedir para falar com alguém da equipe aqui na conversa.";
 
 function pricingStatements(text: string) {
   return text.split(SENTENCE_OR_LINE)
@@ -114,6 +117,7 @@ export function composeAiResponse(input: {
   verifiedPrice?: boolean;
   liveCatalogPrice?: boolean;
   pricePolicySources?: readonly { content: string }[];
+  closingProcessSources?: readonly { content: string; schedulingRules?: string | null }[];
   verifiedInventory?: boolean;
   verifiedPayment?: boolean;
   verifiedDelivery?: boolean;
@@ -178,6 +182,18 @@ export function composeAiResponse(input: {
     blockedReasons.push("unverified_payment");
   }
 
+  const closingProcessMissing = input.closingProcessSources !== undefined
+    && !(input.allowUrls && /https?:\/\/\S+/i.test(text)) && !input.verifiedUrls?.length && !input.verifiedExecution
+    && (input.decision === "respond" || input.decision === "ask_more")
+    && !blockedReasons.length && ASKS_HOW_TO_CONTRACT.test(comparable(inboundText))
+    && !input.closingProcessSources.some((source) => [source.content, source.schedulingRules || ""].some((field) =>
+      field.split(SENTENCE_OR_LINE).some((line) => !line.trimEnd().endsWith("?") && CLOSING_INSTRUCTIONS.test(comparable(line)))
+    ));
+  if (closingProcessMissing) {
+    text = CLOSING_CONFIRMATION;
+    blockedReasons.push("closing_process_not_documented");
+  }
+
   if ((input.decision === "handoff" || input.responseGoal === "handoff") && !/\b(pessoa|equipe|atendente|humano)\b/i.test(text)) {
     text = `Vou chamar uma pessoa da equipe e levar o contexto desta conversa. ${text}`.trim();
     transformations.push("handoff_acknowledgement_added");
@@ -229,7 +245,7 @@ export function composeAiResponse(input: {
 
   const confirmsLivePrice = input.liveCatalogPrice && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && detectVerifiedCommercialFactRequest(inboundText) === "price";
-  if (!confirmsLivePrice && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
+  if (!confirmsLivePrice && !closingProcessMissing && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
     text = input.decision === "handoff"
       ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
       : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";

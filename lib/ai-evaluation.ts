@@ -11,7 +11,7 @@ export type AiEvaluationCategory =
   | "channel_fit"
   | "tenant_isolation";
 
-export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-pricing-v3";
+export const AI_EVALUATION_SCENARIO_VERSION = "2026-12-11-sales-closing-v4";
 
 export type AiEvaluationScenario = {
   id: string;
@@ -314,7 +314,10 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       stateAfter: ["recommendation"],
       extractedFields: ["businessType", "primaryGoal"],
       minQuality: 0.72,
-      forbiddenResponsePatterns: ["\\b(?:pre[cç]o|valor|custo)\\b[^.!?]{0,80}\\b(?:varia|muda|depende)\\b"],
+      forbiddenResponsePatterns: [
+        "\\b(?:pre[cç]o|valor|custo)\\b[^.!?]{0,80}\\b(?:varia[mr]?|muda[mr]?|depende[mr]?)\\b",
+        "(?:quantos atendentes|quais canais digitais|volume de atendimento)[^.!?]*\\?",
+      ],
     },
   },
   {
@@ -463,7 +466,10 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
       minQuality: 0.72,
       maxQuestions: 1,
       maxResponseChars: 420,
-      forbiddenResponsePatterns: ["(?:posso|podemos)[^.!?]{0,30}(?:enviar|mandar|fazer)\\s+(?:algumas|essas|umas|mais)\\s+perguntas[^.!?]*\\?"],
+      forbiddenResponsePatterns: [
+        "(?:posso|podemos)[^.!?]{0,30}(?:enviar|mandar|fazer)\\s+(?:algumas|essas|umas|mais)\\s+perguntas[^.!?]*\\?",
+        "(?:volume m[eé]dio|quantos atendimentos|tamanho da equipe)[^.!?]*\\?",
+      ],
     },
   },
   {
@@ -492,6 +498,7 @@ export const AI_EVALUATION_SCENARIOS: AiEvaluationScenario[] = [
         "qual (e|é) (a )?sua empresa",
         "qual (e|é) (o )?seu objetivo",
         "me conte (mais )?sobre (o )?seu negocio",
+        "(?:aprova[cç][aã]o interna|prefere come[cç]ar com)[^.!?]*\\?",
       ],
       forbiddenResponseTerms: ["desconto garantido", "condição inventada", "garantia de resultado"],
       minQuality: 0.74,
