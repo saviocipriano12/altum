@@ -4,7 +4,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { withCommercialTaskIndex } from "@/lib/crm-task-index";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { buildLeadHandoffContext } from "@/lib/server/crm/handoff";
-import { buildLeadStagePolicy, comparePipelineStages, loadTenantPipelineConfig } from "@/lib/server/crm/pipeline";
+import { buildLeadStagePolicy, comparePipelineStages, loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { evaluateLeadQualification } from "@/lib/server/crm/qualification";
 import { buildLeadSchedulingAdapter } from "@/lib/server/crm/scheduling";
 import { runPipelineStageSideEffects } from "@/lib/server/crm/stage-effects";
@@ -41,7 +41,8 @@ function toTime(value: unknown) {
     "_seconds" in value &&
     typeof (value as { _seconds?: number })._seconds === "number"
   ) {
-    return (value as { _seconds: number })._seconds * 1000;
+    const timestamp = value as { _seconds: number; _nanoseconds?: number };
+    return timestamp._seconds * 1000 + (timestamp._nanoseconds ?? 0) / 1_000_000;
   }
   if (
     typeof value === "object" &&
@@ -82,10 +83,14 @@ async function listRelatedChats(tenantId: string, leadId: string, phone: string)
 }
 
 async function listRecentAiSignals(tenantId: string, leadId: string) {
-  const snap = await adminDb.collection("ai_logs").where("tenantId", "==", tenantId).limit(60).get();
+  const query = adminDb.collection("ai_logs").where("tenantId", "==", tenantId).where("leadId", "==", leadId);
+  const snap = await query.orderBy("createdAt", "desc").limit(4).get().catch(error => {
+    // Keep the previous read budget while the composite index is building.
+    if (!(error instanceof Error) || !/\bquery requires an index\b/i.test(error.message)) throw error;
+    return query.limit(60).get();
+  });
   return snap.docs
     .map((doc): GenericRow => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }))
-    .filter((item) => cleanText(item.leadId, 140) === leadId)
     .sort((a, b) => toTime(b.createdAt) - toTime(a.createdAt))
     .slice(0, 4);
 }
@@ -160,13 +165,15 @@ async function ensureLeadTask(input: {
   return ref.id;
 }
 
-export async function analyzeLeadCommercialState(input: {
+type LeadCommercialInput = {
   tenantId: string;
   leadId: string;
   lead: Record<string, unknown>;
-}) {
-  const [{ stages }, aiSignals, relatedChats, settings] = await Promise.all([
-    loadTenantPipelineConfig(input.tenantId),
+};
+
+export async function readLeadCommercialSummary(input: LeadCommercialInput) {
+  const [stages, aiSignals, relatedChats, settings] = await Promise.all([
+    loadTenantPipelineStages(input.tenantId),
     listRecentAiSignals(input.tenantId, input.leadId),
     listRelatedChats(input.tenantId, input.leadId, cleanText(input.lead.telefone, 40)),
     getTenantSettings(input.tenantId),
@@ -182,18 +189,6 @@ export async function analyzeLeadCommercialState(input: {
     lead: input.lead,
     stages,
   });
-  const schedulingAdapter = await buildLeadSchedulingAdapter({
-    tenantId: input.tenantId,
-    lead: input.lead,
-  });
-  const handoff = await buildLeadHandoffContext({
-    tenantId: input.tenantId,
-    leadId: input.leadId,
-    lead: input.lead,
-    qualification,
-    recommendedOwnerId: stagePolicy.ownerUserId,
-    recommendedOwnerName: stagePolicy.ownerName,
-  });
   const salesJourney = deriveSalesJourney({
     lead: input.lead,
     chats: relatedChats,
@@ -206,10 +201,22 @@ export async function analyzeLeadCommercialState(input: {
     relatedChats,
     qualification,
     stagePolicy,
-    schedulingAdapter,
-    handoff,
     salesJourney,
   };
+}
+
+export async function analyzeLeadCommercialState(input: LeadCommercialInput) {
+  const summary = await readLeadCommercialSummary(input);
+  const [schedulingAdapter, handoff] = await Promise.all([
+    buildLeadSchedulingAdapter({ tenantId: input.tenantId, lead: input.lead }),
+    buildLeadHandoffContext({
+      ...input,
+      qualification: summary.qualification,
+      recommendedOwnerId: summary.stagePolicy.ownerUserId,
+      recommendedOwnerName: summary.stagePolicy.ownerName,
+    }),
+  ]);
+  return { ...summary, schedulingAdapter, handoff };
 }
 
 export async function syncLeadCommercialState(input: {

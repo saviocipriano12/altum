@@ -161,6 +161,75 @@ test("the compact client lookup respects the tenant and assignment and omits unn
   assert.equal(Object.hasOwn(await denied.json(), "lead"), false);
 });
 
+test("the CRM profile reads only its four latest AI signals and skips the unused handoff transcript", async t => {
+  const batch = adminDb.batch();
+  function seed(collection: string, id: string, data: FirebaseFirestore.DocumentData) {
+    const ref = adminDb.collection(collection).doc(id);
+    refs.push(ref);
+    batch.set(ref, { tenantId, ...data });
+  }
+  const chatId = `${ownLead}_profile_chat`;
+  seed("chats", chatId, { leadId: ownLead, lastMessage: "Pedido de demonstração", lastMessageTime: new Date() });
+  seed("messages", `${chatId}_in`, { chatId, leadId: ownLead, sender: "client", text: "Posso ver uma demonstração?", createdAt: new Date() });
+  const now = Date.now();
+  for (let i = 0; i < 65; i++) {
+    seed("ai_logs", `${tenantId}_00_unrelated_${i}`, { leadId: secondLead, decision: "skip", createdAt: new Date(now + i) });
+  }
+  for (let i = 0; i < 6; i++) {
+    seed("ai_logs", `${tenantId}_99_target_${i}`, {
+      leadId: ownLead, decision: "respond", nextAction: i === 5 ? "confirmar_demonstracao" : "avaliar_proposta",
+      createdAt: new Date(now - 60_000 + i),
+    });
+  }
+  seed("ai_logs", `${tenantId}_foreign_signal`, { tenantId: `${tenantId}_different`, leadId: ownLead, decision: "handoff", createdAt: new Date(now + 60_000) });
+  await batch.commit();
+
+  const primarySignals = adminDb.collection("ai_logs").where("tenantId", "==", tenantId).where("leadId", "==", ownLead)
+    .orderBy("createdAt", "desc").limit(4);
+  const prototype = Object.getPrototypeOf(primarySignals) as { get(this: FirebaseFirestore.Query): Promise<FirebaseFirestore.QuerySnapshot> };
+  const originalGet = prototype.get;
+  const counts: Record<string, number> = {};
+  let missingIndex = false;
+  t.mock.method(prototype, "get", async function (this: FirebaseFirestore.Query) {
+    if (missingIndex && this.isEqual(primarySignals)) throw new Error("The query requires an index.");
+    const snapshot = await originalGet.call(this);
+    const collection = snapshot.docs[0]?.ref.parent.id;
+    if (collection) counts[collection] = (counts[collection] || 0) + snapshot.size;
+    return snapshot;
+  });
+
+  const lookup = (id: string, view?: string) => getLead(request(view ? { view } : {}), { params: Promise.resolve({ tenantId, leadId: id }) });
+  const response = await lookup(ownLead, "profile");
+  assert.equal(response.status, 200);
+  const profile = await response.json();
+  assert.equal(profile.qualification.aiSignal.nextAction, "confirmar_demonstracao");
+  assert.equal(profile.relatedChats[0].id, chatId);
+  assert.equal(profile.tasks[0].id, taskId(ownLead));
+  assert.equal(profile.appointments[0].id, appointmentId(ownLead));
+  assert.equal(profile.handoff, undefined);
+  assert.equal(profile.schedulingAdapter, undefined);
+  assert.equal(counts.ai_logs, 4);
+  assert.equal(counts.messages, undefined);
+  assert.equal((await lookup(peerLead, "profile")).status, 403);
+  assert.equal((await lookup(foreignLead, "profile")).status, 403);
+
+  const complete = await lookup(ownLead);
+  assert.equal(complete.status, 200);
+  const legacy = await complete.json();
+  // The score is recomputed at the time of each request, including its timestamp.
+  assert.deepEqual({ ...legacy.qualification, updatedAt: profile.qualification.updatedAt }, profile.qualification);
+  assert.equal(legacy.handoff.transcript[0].text, "Posso ver uma demonstração?");
+  assert.equal(legacy.schedulingAdapter.provider, "google_calendar");
+  assert.equal(counts.messages, 1);
+
+  missingIndex = true;
+  counts.ai_logs = 0;
+  const contingency = await lookup(ownLead, "profile");
+  assert.equal(contingency.status, 200);
+  assert.equal((await contingency.json()).qualification.aiSignal.nextAction, "confirmar_demonstracao");
+  assert.equal(counts.ai_logs, 6);
+});
+
 test("proposal and finance links load only the selected records in the current seller scope", async () => {
   const proposal = await getBudget(request(), { params: Promise.resolve({ tenantId, budgetId: budgetId(ownLead) }) });
   assert.equal(proposal.status, 200);

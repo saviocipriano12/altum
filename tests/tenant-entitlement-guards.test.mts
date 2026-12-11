@@ -157,7 +157,7 @@ test("an admin offer takes precedence over trial access in the client panel", ()
 
 test("opening the client panel is read-only for the commercial offer", () => {
   const clientMe = readFileSync(resolve(process.cwd(), "app/api/client-portal/me/route.ts"), "utf8");
-  assert.match(clientMe, /requirePortalRequestUser\(/);
+  assert.match(clientMe, /requirePortalRequestContext\(req,/);
   assert.match(clientMe, /entitlements: portalUser\.entitlements/);
   assert.doesNotMatch(clientMe, /ensureActiveTrialFullAccess|applyPlatformPlanEntitlements/);
 });
@@ -166,7 +166,7 @@ test("Altum administrators can open a specific customer tenant without an indivi
   const portalAuth = readFileSync(resolve(process.cwd(), "app/lib/server/portal-auth.ts"), "utf8");
   const dashboard = readFileSync(resolve(process.cwd(), "app/api/client-portal/dashboard/route.ts"), "utf8");
   const overview = readFileSync(resolve(process.cwd(), "app/cliente/painel/page.tsx"), "utf8");
-  assert.equal(portalAuth.includes("assertTenantAccess(decoded.uid, requestedTenantId)"), true);
+  assert.match(portalAuth, /assertTenantAccess\(decoded\.uid, requestedTenantId, readTenant\)/);
   assert.equal(portalAuth.includes("administradores globais da agência"), true);
   assert.equal(dashboard.includes('requirePortalRequestUser(req, { tenantId: requestedTenantId })'), true);
   assert.equal(overview.includes('const tenantId = tenant?.tenantId;'), true);

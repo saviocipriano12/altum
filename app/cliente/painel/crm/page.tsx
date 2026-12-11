@@ -1106,7 +1106,7 @@ function CrmWorkspaceContent() {
       detailRequests.current.cancelScope(scope);
     }, 15_000);
     try {
-      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/leads/${encodeURIComponent(leadId)}`, {
+      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/leads/${encodeURIComponent(leadId)}?view=profile`, {
         signal: ticket.controller.signal, cache: "no-store",
       });
       if (!isCurrent()) return;

@@ -8,7 +8,7 @@ import { normalizePipelineStageId } from "@/lib/pipeline";
 import { processManualStageTransition } from "@/lib/server/crm/manual-stage-transition";
 import { InvalidPipelineStageError, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 import { trackLeadStageOutcome } from "@/lib/server/ai/learning-outcomes";
-import { analyzeLeadCommercialState, syncLeadCommercialState } from "@/lib/server/crm/operations";
+import { analyzeLeadCommercialState, readLeadCommercialSummary, syncLeadCommercialState } from "@/lib/server/crm/operations";
 import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
 import { mapPipelineStageToConversionStep, recordLeadConversionStep } from "@/lib/server/conversion-trail";
 import { deleteTenantLead, recordDeletionAudit, TenantDeletionConflict } from "@/lib/server/tenant-data-deletion";
@@ -377,6 +377,7 @@ export async function GET(
       } });
     }
     const assigneeId = resolveCommercialAssigneeId(lead);
+    const readCommercial = view === "profile" ? readLeadCommercialSummary : analyzeLeadCommercialState;
     const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields, memberNames, postSaleFinance] = await Promise.all([
       listNotes(tenantId, leadId),
       listTasks(tenantId, leadId),
@@ -386,7 +387,7 @@ export async function GET(
       listAppointments(tenantId, leadId),
       listEcommerceOrders(tenantId, leadId, lead, generation),
       listEcommerceActions(tenantId, leadId),
-      analyzeLeadCommercialState({
+      readCommercial({
         tenantId,
         leadId,
         lead,
@@ -432,8 +433,8 @@ export async function GET(
       conversationSummary: buildConversationSummary(relatedChats),
       qualification: commercial.qualification,
       stagePolicy: commercial.stagePolicy,
-      handoff: commercial.handoff,
-      schedulingAdapter: commercial.schedulingAdapter,
+      ...("handoff" in commercial ? { handoff: commercial.handoff } : {}),
+      ...("schedulingAdapter" in commercial ? { schedulingAdapter: commercial.schedulingAdapter } : {}),
       salesJourney: commercial.salesJourney,
     });
   } catch (error) {
