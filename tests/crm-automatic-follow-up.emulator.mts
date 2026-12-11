@@ -43,7 +43,9 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
       adminDb.collection("tenant_users").doc(tenantId + "_" + uid).set({ tenantId, userId: uid, role: "client_owner", status: "active" }),
       adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, inbox: true, ai: true, whatsapp: true } }),
       adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, ai: { enabled: true } }),
-      adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{id: "proposta", label: "Proposta"}, {id: "concluido", label: "Concluído", isTerminal: true}] }),
+      adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [
+        {id: "captado", label: "Entrada"}, {id: "proposta", label: "Proposta"}, {id: "concluido", label: "Concluído", isTerminal: true},
+      ] }),
       adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", provider: "meta_whatsapp",
         status: "active", connectionStatus: "ready", channelScope: "shared", phoneNumberId: "qa-auto-return-phone",
         wabaId: "qa-auto-return-waba", accessToken: "synthetic-only" }),

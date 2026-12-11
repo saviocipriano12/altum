@@ -10,7 +10,7 @@ import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { proactiveTime } from "@/lib/server/ai/proactive-activity";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { observationSnapshotVersion } from "./observation-receipt-identity";
-import { loadTenantPipelineInTransaction } from "./pipeline";
+import { loadTenantPipelineInTransaction, TenantPipelineConfigurationError } from "./pipeline";
 
 export const automaticFollowUpCandidateType = "commercial_automatic_follow_up_candidate";
 export const automaticFollowUpPolicyRef = (tenantId: string) => adminDb.collection("automatic_follow_up_policies").doc(tenantId);
@@ -115,7 +115,12 @@ export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
     throw new AutomaticFollowUpUnavailable();
   }
   await assertTenantModule(tenantId, "ai");
-  const { stages } = await loadTenantPipelineInTransaction(tx, tenantId);
+  const { stages } = await loadTenantPipelineInTransaction(tx, tenantId).catch(error => {
+    if (error instanceof TenantPipelineConfigurationError) {
+      throw new AutomaticFollowUpUnavailable("O funil da empresa precisa de revisão para retomar automaticamente.");
+    }
+    throw error;
+  });
   if (!stages.some(stage => stage.id === policy.stageId && !stage.isTerminal)) {
     throw new AutomaticFollowUpUnavailable("A etapa escolhida para a retomada automática mudou.");
   }

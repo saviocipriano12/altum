@@ -11,7 +11,7 @@ import { ScheduledFollowUpError, scheduleCommercialFollowUp } from "./scheduled-
 
 export async function runAutomaticFollowUpCandidatePass(limit = 3) {
   const candidates = await adminDb.collection("jobs").where("type", "==", automaticFollowUpCandidateType)
-    .where("status", "in", ["ready"]).where("executeAfter", "<=", new Date()).orderBy("executeAfter").limit(limit).get();
+    .where("status", "==", "ready").where("executeAfter", "<=", new Date()).orderBy("executeAfter").limit(limit).get();
   const counts = { scheduled: 0, skipped: 0, pending: 0 };
   for (const doc of candidates.docs) {
     const row = doc.data();

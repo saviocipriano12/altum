@@ -10,7 +10,7 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { automaticFollowUpPolicyRef } from "@/lib/server/crm/automatic-follow-up-policy";
 import { listAutomaticFollowUpTemplates, ScheduledFollowUpError } from "@/lib/server/crm/scheduled-follow-up";
-import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
+import { loadTenantPipelineInTransaction, loadTenantPipelineStages, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 
 type Scope = { params: Promise<{ tenantId: string }> };
 
@@ -31,6 +31,7 @@ function respond(body: Record<string, unknown>, status = 200) {
 function failure(error: unknown) {
   if (error instanceof RouteAuthError || error instanceof ScheduledFollowUpError) return respond({ error: error.message }, error.status);
   if (error instanceof TenantAccessError) return respond({ error: error.message }, 403);
+  if (error instanceof TenantPipelineConfigurationError) return respond({ error: "Revise o funil antes de ativar a retomada." }, 409);
   console.error("Automatic follow-up settings failed", error instanceof Error ? error.name : "unknown_error");
   return respond({ error: "Não foi possível atualizar a retomada automática. Tente novamente." }, 502);
 }
@@ -85,10 +86,6 @@ export async function POST(req: Request, scope: Scope) {
           (!siteText && !channelId) || Boolean(channelId) !== Boolean(templateId)) {
         throw new ScheduledFollowUpError("Escolha a etapa, o prazo e pelo menos uma mensagem para enviar.", 400);
       }
-      const stages = await loadTenantPipelineStages(tenantId);
-      if (!stages.some(stage => stage.id === stageId && !stage.isTerminal)) {
-        throw new ScheduledFollowUpError("Escolha uma etapa ativa do funil.", 400);
-      }
       if (channelId && !(await listAutomaticFollowUpTemplates(tenantId, channelId)).some(item => item.id === templateId)) {
         throw new ScheduledFollowUpError("Escolha um modelo aprovado para esse WhatsApp.", 400);
       }
@@ -100,6 +97,12 @@ export async function POST(req: Request, scope: Scope) {
       const current = (await tx.get(ref)).data();
       if (body.expectedRevision !== (current?.revision ?? null)) {
         throw new ScheduledFollowUpError("A regra mudou. Atualize antes de salvar.");
+      }
+      if (body.enabled) {
+        const { stages } = await loadTenantPipelineInTransaction(tx, tenantId);
+        if (!stages.some(stage => stage.id === stageId && !stage.isTerminal)) {
+          throw new ScheduledFollowUpError("Escolha uma etapa ativa do funil.", 400);
+        }
       }
       if (current?.actorId === actorId && current.enabled === body.enabled &&
           (!body.enabled || (current.stageId === stageId && current.hours === body.hours && current.siteText === siteText &&
