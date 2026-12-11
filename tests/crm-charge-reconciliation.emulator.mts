@@ -25,6 +25,8 @@ const emitted: string[] = [];
 const ledgers: string[] = [];
 let providerMode = "lost-response";
 let qrAvailable = true;
+let pauseCustomerLookup: (() => Promise<void>) | undefined;
+let pausePaymentReceipt: (() => Promise<void>) | undefined;
 let token: string;
 let managerToken: string;
 
@@ -32,7 +34,12 @@ globalThis.fetch = (url, init) => {
   const target = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
   if (target.hostname === "127.0.0.1") return originalFetch(url, init);
   assert.equal(target.hostname, "asaas-fixture.invalid", "Only the simulated provider may receive a commercial request");
-  if (target.pathname === "/v3/customers") return Promise.resolve(Response.json({ data: [{ id: "customer_test" }] }));
+  if (target.pathname === "/v3/customers") {
+    const wait = pauseCustomerLookup?.();
+    pauseCustomerLookup = undefined;
+    const result = Response.json({ data: [{ id: "customer_test" }] });
+    return wait ? wait.then(() => result) : Promise.resolve(result);
+  }
   if (target.pathname.endsWith("/pixQrCode")) {
     if (!qrAvailable) return Promise.reject(new Error("Simulated QR timeout"));
     return Promise.resolve(Response.json({ payload: "PIX-ficticio" }));
@@ -45,7 +52,11 @@ globalThis.fetch = (url, init) => {
     const receipt = { id: "pay_" + externalReference.slice("altum:".length), externalReference,
       invoiceUrl: "https://example.test/pay", billingType };
     payments.set(externalReference, receipt);
-    if (providerMode === "confirmed") return Promise.resolve(Response.json(receipt));
+    if (providerMode === "confirmed") {
+      const wait = pausePaymentReceipt?.();
+      pausePaymentReceipt = undefined;
+      return wait ? wait.then(() => Response.json(receipt)) : Promise.resolve(Response.json(receipt));
+    }
     return Promise.reject(new Error("Simulated provider response lost"));
   }
   if (providerMode === "lookup-failed") return Promise.resolve(Response.json({}, { status: 503 }));
@@ -134,7 +145,20 @@ test("the provider lookup must be available before issuing an approved payment",
   providerMode = "lookup-failed";
   const response = await issueCharge(request({ ...input, approvalActionId: ref.id }), context);
   assert.equal(response.status, 502);
+  assert.equal((await response.json()).code, "charge_preparation_unavailable");
+  const preserved = await ref.get();
+  assert.equal(preserved.get("status"), "approved");
+  assert.equal(preserved.get("executionPhase"), "interrupted_before_send");
   assert.equal(emitted.length, calls);
+
+  providerMode = "confirmed";
+  const checkOnly = await issueCharge(request({ ...input, approvalActionId: ref.id, reconcileOnly: true }), context);
+  assert.equal(checkOnly.status, 409);
+  assert.equal(emitted.length, calls);
+  const resumed = await issueCharge(request({ ...input, approvalActionId: ref.id }), context);
+  assert.equal(resumed.status, 200);
+  assert.equal(emitted.length, calls + 1);
+  assert.equal(emitted.at(-1), preserved.get("externalReference"));
 });
 
 for (const hasExistingRevenue of [true, false]) {
@@ -292,4 +316,78 @@ test("a provider QR failure preserves the issued Pix and the same receipt can re
   assert.equal(replay.financeId, receipt.financeId);
   assert.equal(replay.pix.payload, "PIX-ficticio");
   assert.equal(emitted.length, count + 1);
+});
+
+test("an expired preparation can resume while its old request can no longer send the payment", async () => {
+  const ref = await preparedAction("qa-interrupted-before-send");
+  const customerRequested = Promise.withResolvers<void>();
+  const releaseOld = Promise.withResolvers<void>();
+  pauseCustomerLookup = () => {
+    customerRequested.resolve();
+    return releaseOld.promise;
+  };
+  providerMode = "confirmed";
+  const calls = emitted.length;
+  const issue = (reconcileOnly = false) => issueCharge(request({ ...input, approvalActionId: ref.id, reconcileOnly }), context);
+  const old = issue();
+  try {
+    await Promise.race([customerRequested.promise, old.then(result => assert.fail("Preparation stopped before the customer lookup. HTTP " + result.status))]);
+    const started = await ref.get();
+    assert.equal(started.get("executionPhase"), "preparing");
+    assert.equal(emitted.length, calls);
+    await ref.update({ executionStartedAt: new Date(Date.now() - 360_000) });
+    assert.equal((await issue(true)).status, 409);
+    assert.equal(emitted.length, calls);
+    const resumed = await issue();
+    assert.equal(resumed.status, 200, await resumed.clone().text());
+    assert.equal(emitted.length, calls + 1);
+    assert.notEqual((await ref.get()).get("executionAttemptId"), started.get("executionAttemptId"));
+  } finally {
+    releaseOld.resolve();
+  }
+  assert.equal((await old).status, 409);
+  assert.equal(emitted.length, calls + 1);
+  assert.equal((await ref.get()).get("executionPhase"), "confirmed");
+});
+
+test("a receipt for an expired dispatch is recovered once and a delayed response cannot overwrite it", async () => {
+  const ref = await preparedAction("qa-provider-receipt-delayed");
+  const paymentRequested = Promise.withResolvers<void>();
+  const releaseReceipt = Promise.withResolvers<void>();
+  pausePaymentReceipt = () => {
+    paymentRequested.resolve();
+    return releaseReceipt.promise;
+  };
+  providerMode = "confirmed";
+  const calls = emitted.length;
+  const issue = (reconcileOnly = false) => issueCharge(request({ ...input, approvalActionId: ref.id, reconcileOnly }), context);
+  const first = issue();
+  try {
+    await Promise.race([paymentRequested.promise, first.then(result => assert.fail("Dispatch stopped before reaching the provider. HTTP " + result.status))]);
+    const sent = await ref.get();
+    assert.equal(sent.get("executionPhase"), "dispatching");
+    assert.equal(emitted.length, calls + 1);
+    assert.equal((await issue(true)).status, 409);
+    await ref.update({ executionStartedAt: new Date(Date.now() - 360_000) });
+
+    const pending = await issue(true);
+    assert.equal(pending.status, 502);
+    assert.equal((await pending.json()).code, "charge_reconciliation_pending");
+    assert.equal(emitted.length, calls + 1);
+
+    providerMode = "receipt-visible";
+    const verified = await issue(true);
+    assert.equal(verified.status, 200, await verified.clone().text());
+    const { financeId } = await verified.json();
+    await adminDb.collection("financeiro").doc(financeId).update({ status: "pago", payoutStatus: "liquidado" });
+  } finally {
+    releaseReceipt.resolve();
+  }
+  assert.equal((await first).status, 409);
+  const finished = await ref.get();
+  const ledger = await adminDb.collection("financeiro").doc(finished.get("financeId")).get();
+  assert.equal(finished.get("status"), "executed");
+  assert.equal(ledger.get("status"), "pago");
+  assert.equal(ledger.get("payoutStatus"), "liquidado");
+  assert.equal(emitted.length, calls + 1);
 });

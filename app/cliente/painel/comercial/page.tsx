@@ -132,6 +132,8 @@ type CommercialChargeAction = {
   amount?: number | null;
   currency?: string | null;
   executionStartedAt?: unknown;
+  executionPhase?: string;
+  updatedAt?: unknown;
   payload?: {
     billingType?: string | null;
     dueDate?: string | null;
@@ -252,8 +254,12 @@ function paymentLink(value?: string) {
 }
 
 function canReconcileCharge(action: CommercialChargeAction) {
-  const started = toCrmDate(action.executionStartedAt)?.getTime();
-  return action.status === "execution_failed" || (action.status === "executing" && Boolean(started && Date.now() - started >= 300_000));
+  return action.status === "execution_failed" || (chargeExecutionStalled(action) && action.executionPhase !== "preparing");
+}
+
+function chargeExecutionStalled(action: CommercialChargeAction) {
+  const started = toCrmDate(action.executionStartedAt ?? action.updatedAt)?.getTime();
+  return action.status === "executing" && (started === undefined || Date.now() - started >= 300_000);
 }
 
 function canChargeProposal(budget: BudgetItem) {
@@ -876,7 +882,7 @@ function CommercialWorkspace() {
     }
   }
 
-  async function executeApprovedCharge(action: CommercialChargeAction) {
+  async function executeApprovedCharge(action: CommercialChargeAction, reconcileOnly = false) {
     if (!tenant?.tenantId || !canOperate || operation.current) return;
     operation.current = true;
     setBusyId(action.id);
@@ -890,6 +896,7 @@ function CommercialWorkspace() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           approvalActionId: action.id,
+          reconcileOnly,
           leadId: action.leadId,
           budgetId: action.payload?.budgetId || null,
           description: action.payload?.description || action.title,
@@ -1104,21 +1111,22 @@ function CommercialWorkspace() {
   }
 
   function renderChargeReview(action: CommercialChargeAction, pendingLinks = false) {
+    const canReviewEmission = action.status === "approved" || (chargeExecutionStalled(action) && action.executionPhase === "preparing");
     return <div key={action.id} className={styles.queueItem}>
       <div>
         <p className="text-sm font-semibold">{action.title || "Cobrança comercial"}</p>
         <p className={styles.muted}>{formatCrmMoney(action.amount)} · {formatBillingLabel(action.payload?.billingType)} · {formatIsoDayPt(action.payload?.dueDate || undefined)}</p>
-        <p className={styles.muted}>{action.status === "pending_approval" ? "Aguardando aprovação" : action.status === "approved" ? "Aprovada para emissão" : "Emissão em verificação"}</p>
+        <p className={styles.muted}>{action.status === "pending_approval" ? "Aguardando aprovação" : canReviewEmission ? "Aprovada para emissão" : "Emissão em verificação"}</p>
       </div>
       {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || pendingLinks}
         onClick={() => {
           if (action.status === "pending_approval") void approveChargeDraft(action);
-          else if (action.status === "approved") setReview({ kind: "charge", item: action });
-          else if (canReconcileCharge(action)) void executeApprovedCharge(action);
+          else if (canReviewEmission) setReview({ kind: "charge", item: action });
+          else if (canReconcileCharge(action)) void executeApprovedCharge(action, true);
           else void load();
         }}>
         {busyId === action.id ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
-        {action.status === "pending_approval" ? "Aprovar cobrança" : action.status === "approved" ? "Revisar emissão" : canReconcileCharge(action) ? "Conferir emissão" : "Atualizar situação"}
+        {action.status === "pending_approval" ? "Aprovar cobrança" : canReviewEmission ? "Revisar emissão" : canReconcileCharge(action) ? "Conferir emissão" : "Atualizar situação"}
       </CrmButton> : null}
     </div>;
   }

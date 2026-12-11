@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
@@ -23,6 +24,7 @@ const ASAAS_API_KEY = process.env.ASAAS_API_KEY;
 
 type Body = {
   approvalActionId?: string;
+  reconcileOnly?: boolean;
   amount?: number;
   dueDate?: string;
   billingType?: "PIX" | "BOLETO" | "CREDIT_CARD" | string;
@@ -42,10 +44,10 @@ function clean(value: unknown, max = 240) {
   return value.trim().slice(0, max);
 }
 
-async function findAsaasChargeByExternalReference(externalReference: string) {
+async function findAsaasChargeByExternalReference(externalReference: string, signal: AbortSignal) {
   const response = await fetch(
     `${ASAAS_API_URL}/payments?externalReference=${encodeURIComponent(externalReference)}&limit=2`,
-    { headers: { access_token: ASAAS_API_KEY as string } }
+    { headers: { access_token: ASAAS_API_KEY as string }, signal }
   );
   if (!response.ok) throw new Error("charge_reference_lookup_unavailable");
   const payload = await response.json() as { data?: Array<Record<string, unknown>> };
@@ -76,8 +78,12 @@ async function readOptionalAsaasPix(chargeId: string) {
 }
 
 function chargeExecutionExpired(action: FirebaseFirestore.DocumentData | undefined) {
-  const started = action?.executionStartedAt?.toMillis?.();
-  return action?.status === "executing" && typeof started === "number" && Date.now() - started >= 300_000;
+  const started = action?.executionStartedAt?.toMillis?.() ?? action?.updatedAt?.toMillis?.();
+  return action?.status === "executing" && (!Number.isFinite(started) || Date.now() - started >= 300_000);
+}
+
+function ownsChargeExecution(current: FirebaseFirestore.DocumentSnapshot, attemptId: string, financeId: string) {
+  return current.get("status") === "executing" && current.get("executionAttemptId") === attemptId && current.get("financeId") === financeId;
 }
 
 function assertChargeableBudget(budget: FirebaseFirestore.DocumentData | undefined,
@@ -93,19 +99,25 @@ async function ensureAsaasCustomer(input: {
   email: string;
   cpfCnpj?: string;
   phone?: string;
-}) {
+}, signal: AbortSignal) {
   const searchRes = await fetch(`${ASAAS_API_URL}/customers?email=${encodeURIComponent(input.email)}`, {
     headers: { access_token: ASAAS_API_KEY as string },
+    signal,
   });
+  if (!searchRes.ok) throw new Error("charge_customer_lookup_unavailable");
   const searchData = await searchRes.json();
+  if (!Array.isArray(searchData?.data)) throw new Error("charge_customer_lookup_unavailable");
 
-  if (searchData.data && searchData.data.length > 0) {
-    return String(searchData.data[0].id || "");
+  if (searchData.data.length > 0) {
+    const customerId = clean(searchData.data[0]?.id, 180);
+    if (!customerId) throw new Error("charge_customer_lookup_unavailable");
+    return customerId;
   }
 
   const createRes = await fetch(`${ASAAS_API_URL}/customers`, {
     method: "POST",
     headers: { "Content-Type": "application/json", access_token: ASAAS_API_KEY as string },
+    signal,
     body: JSON.stringify({
       name: input.name,
       email: input.email,
@@ -114,10 +126,11 @@ async function ensureAsaasCustomer(input: {
     }),
   });
   const createData = await createRes.json();
-  if (createData.errors) {
-    throw new Error(createData.errors[0]?.description || "Falha ao criar cliente no Asaas.");
+  const customerId = clean(createData?.id, 180);
+  if (!createRes.ok || !customerId) {
+    throw new Error("charge_customer_unavailable");
   }
-  return String(createData.id || "");
+  return customerId;
 }
 
 export async function POST(
@@ -244,6 +257,8 @@ export async function POST(
     });
 
     const externalReference = `altum:${approvalActionId}`;
+    const attemptId = randomUUID();
+    const budgetRef = budgetId ? adminDb.collection("orcamentos").doc(budgetId) : null;
     const reservation = await adminDb.runTransaction(async (transaction) => {
       const authority = await assertTransactionalTenantAuthority(transaction, { tenantId, userId: user.uid, capability: "manage_commercial", module: "crm" });
       const [freshSnap, freshLead] = await transaction.getAll(actionRef, leadSnap.ref);
@@ -254,9 +269,9 @@ export async function POST(
       const freshAction = freshSnap.data(), freshStatus = clean(freshAction?.status, 40);
       const expiredExecution = chargeExecutionExpired(freshAction);
       if (!["approved", "execution_failed"].includes(freshStatus) && !expiredExecution) {
-        throw new TenantAccessError("charge_action_not_ready", "Esta cobranca ja foi processada ou nao esta aprovada.");
+        throw new RouteAuthError(409, "charge_action_not_ready", "A situação da cobrança mudou. Atualize a fila para conferir a emissão.");
       }
-      if (freshAction?.tenantId !== tenantId || freshAction.leadId !== leadId ||
+      if (freshAction?.tenantId !== tenantId || freshAction.leadId !== leadId || !chargeSourceMatches(freshSnap, actionSnap.createTime) ||
           freshAction.type !== "review_charge" || !sameChargeAmount(freshAction.amount, amount) ||
           !chargeSourceMatches(freshLead, freshAction.sourceLeadGeneration) ||
           clean(freshAction.payload?.budgetId, 140) !== budgetId ||
@@ -264,10 +279,14 @@ export async function POST(
           resolveChargeDueDate(freshAction.payload?.dueDate) !== dueDate) {
         throw new RouteAuthError(409, "charge_approval_outdated", "A aprovação mudou. Confira os dados da cobrança.");
       }
+      const stoppedBeforeDispatch = expiredExecution && freshAction.executionPhase === "preparing" && Boolean(freshAction.executionAttemptId);
+      const reconcileOnly = freshStatus === "execution_failed" || (expiredExecution && !stoppedBeforeDispatch);
+      if (body.reconcileOnly === true && !reconcileOnly) {
+        throw new RouteAuthError(409, "charge_review_required", "Revise os dados da cobrança para confirmar a emissão.");
+      }
       let financeRef = legacyFinanceRef;
-      let useCanonicalFinance = false;
-      if (budgetId) {
-        const freshBudget = await transaction.get(adminDb.collection("orcamentos").doc(budgetId));
+      if (budgetRef) {
+        const freshBudget = await transaction.get(budgetRef);
         const proposal = freshBudget.data();
         if (!chargeSourceMatches(freshBudget, freshAction.sourceBudgetGeneration)) {
           throw new RouteAuthError(409, "charge_budget_not_current", "A proposta vinculada mudou. Confira os dados antes de emitir.");
@@ -286,7 +305,6 @@ export async function POST(
         }
         const binding = { commercialAgentActionId: approvalActionId, externalReference, updatedAt: FieldValue.serverTimestamp() };
         financeRef = entry?.ref || adminDb.collection("financeiro").doc(canonicalProposalRevenueId(tenantId, budgetId));
-        useCanonicalFinance = true;
         if (entry) {
           transaction.update(financeRef, binding);
         } else {
@@ -302,19 +320,37 @@ export async function POST(
       }
       transaction.set(actionRef, {
         status: "executing",
+        executionAttemptId: attemptId,
+        executionPhase: reconcileOnly ? "reconciling" : "preparing",
         executionStartedAt: FieldValue.serverTimestamp(),
         executionStartedBy: user.uid,
         externalReference,
         financeId: financeRef.id,
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
-      return { financeRef, useCanonicalFinance, reconcileOnly: freshStatus === "execution_failed" || expiredExecution };
+      return { financeRef, reconcileOnly };
     });
-    const { financeRef, useCanonicalFinance, reconcileOnly } = reservation;
+    const { financeRef, reconcileOnly } = reservation;
+
+    async function recordAttemptFailure(providerRejected = false) {
+      return adminDb.runTransaction(async tx => {
+        const current = await tx.get(actionRef);
+        if (!ownsChargeExecution(current, attemptId, financeRef.id)) return "changed";
+        const canRetry = providerRejected || current.get("executionPhase") === "preparing";
+        tx.update(actionRef, {
+          status: canRetry ? "approved" : "execution_failed",
+          executionPhase: canRetry ? (providerRejected ? "provider_rejected" : "interrupted_before_send") : "awaiting_confirmation",
+          lastExecutionError: canRetry ? (providerRejected ? "charge_rejected_by_provider" : "charge_preparation_unavailable") : "charge_reconciliation_pending",
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return canRetry ? "can_retry" : "unconfirmed";
+      });
+    }
 
     let chargeData: Record<string, unknown> | null = null;
     try {
-      chargeData = await findAsaasChargeByExternalReference(externalReference);
+      const providerSignal = AbortSignal.timeout(15_000);
+      chargeData = await findAsaasChargeByExternalReference(externalReference, providerSignal);
       if (!chargeData) {
         if (reconcileOnly) throw new Error("charge_waiting_for_provider_reconciliation");
         const customerId = await ensureAsaasCustomer({
@@ -322,10 +358,39 @@ export async function POST(
           email: customerEmail,
           cpfCnpj: customerCpfCnpj || undefined,
           phone: customerPhone || undefined,
+        }, providerSignal);
+        providerSignal.throwIfAborted();
+        await adminDb.runTransaction(async tx => {
+          const authority = await assertTransactionalTenantAuthority(tx, { tenantId, userId: user.uid, capability: "manage_commercial", module: "crm" });
+          const [current, customer, linked] = await tx.getAll(actionRef, leadSnap.ref, financeRef);
+          if (!ownsChargeExecution(current, attemptId, financeRef.id) || current.get("executionPhase") !== "preparing") {
+            throw new RouteAuthError(409, "charge_action_not_ready", "A situação da cobrança mudou. Atualize a fila.");
+          }
+          if (customer.get("tenantId") !== tenantId || !chargeSourceMatches(customer, leadSnap.createTime)) {
+            throw new RouteAuthError(409, "charge_customer_outdated", "O vínculo do cliente mudou. Confira os dados da cobrança.");
+          }
+          assertAssignedCommercialRecordAccess(authority, user.uid, customer.data()!);
+          if (budgetRef) {
+            const currentBudget = await tx.get(budgetRef);
+            if (!chargeSourceMatches(currentBudget, current.get("sourceBudgetGeneration"))) {
+              throw new RouteAuthError(409, "charge_budget_not_current", "A proposta vinculada mudou. Confira os dados antes de emitir.");
+            }
+            assertChargeableBudget(currentBudget.data(), { tenantId, leadId, amount });
+            if (linked.get("commercialAgentActionId") !== approvalActionId || linked.get("externalReference") !== externalReference ||
+              linked.get("tenantId") !== tenantId || linked.get("orcamentoId") !== budgetId || linked.get("status") !== "pendente" ||
+              !sameChargeAmount(linked.get("valor"), amount) || linked.get("asaasChargeId")) {
+              throw new RouteAuthError(409, "charge_finance_outdated", "O lançamento da proposta mudou. Confira a cobrança antes de emitir.");
+            }
+          } else if (linked.exists) {
+            throw new RouteAuthError(409, "charge_finance_outdated", "Confira o lançamento vinculado antes de emitir a cobrança.");
+          }
+          providerSignal.throwIfAborted();
+          tx.update(actionRef, { executionPhase: "dispatching", updatedAt: FieldValue.serverTimestamp() });
         });
         const chargeRes = await fetch(`${ASAAS_API_URL}/payments`, {
           method: "POST",
           headers: { "Content-Type": "application/json", access_token: ASAAS_API_KEY },
+          signal: providerSignal,
           body: JSON.stringify({
             customer: customerId,
             billingType: method,
@@ -335,100 +400,117 @@ export async function POST(
             externalReference,
           }),
         });
-        chargeData = await chargeRes.json() as Record<string, unknown>;
-        const errors = Array.isArray(chargeData.errors) ? chargeData.errors as Array<{ description?: string }> : [];
-        if (!chargeRes.ok && (chargeRes.status >= 500 ||
-            [408, 409, 429].includes(chargeRes.status) || !errors.length)) {
-          throw new Error("charge_waiting_for_provider_reconciliation");
+        const receipt = await chargeRes.json() as Record<string, unknown> | null;
+        const errors = Array.isArray(receipt?.errors) ? receipt.errors as Array<{ description?: string }> : [];
+        if ([400, 422].includes(chargeRes.status) && errors.length && !receipt?.id) {
+          await recordAttemptFailure(true);
+          return NextResponse.json({ error: clean(errors[0]?.description, 300) || "O Asaas recusou a emissão. Confira os dados da cobrança." }, { status: 400 });
         }
-        if (errors.length) {
-          await adminDb.runTransaction(async transaction => {
-            const current = await transaction.get(actionRef);
-            if (current.get("status") !== "executing" || current.get("financeId") !== financeRef.id) return;
-            const finance = useCanonicalFinance ? await transaction.get(financeRef) : null;
-            if (finance?.get("asaasChargeId")) return;
-            if (finance?.get("commercialAgentActionId") === approvalActionId) {
-              transaction.update(financeRef, { commercialAgentActionId: FieldValue.delete(),
-                externalReference: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
-            }
-            transaction.update(actionRef, { status: "approved", lastExecutionError: errors[0]?.description || "Falha no Asaas.",
-              updatedAt: FieldValue.serverTimestamp() });
-          });
-          return NextResponse.json({ error: errors[0]?.description || "Falha ao gerar cobranca." }, { status: 400 });
-        }
+        if (!chargeRes.ok || errors.length || !clean(receipt?.id, 180) ||
+          (receipt?.externalReference && receipt.externalReference !== externalReference)) throw new Error("charge_waiting_for_provider_reconciliation");
+        chargeData = receipt;
       }
     } catch (error) {
-      chargeData = await findAsaasChargeByExternalReference(externalReference).catch(() => null);
+      if (error instanceof RouteAuthError || error instanceof TenantAccessError) {
+        await recordAttemptFailure();
+        throw error;
+      }
+      chargeData = await findAsaasChargeByExternalReference(externalReference, AbortSignal.timeout(4_000)).catch(() => null);
       if (!chargeData) {
-        await actionRef.set({ status: "execution_failed", lastExecutionError: error instanceof Error ? error.message : "Retorno inconclusivo do Asaas.", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        const failure = await recordAttemptFailure();
+        if (failure === "can_retry") {
+          return NextResponse.json({ error: "A cobrança continua aprovada. O envio ao Asaas ainda não começou. Revise a emissão para tentar novamente.", code: "charge_preparation_unavailable" }, { status: 502 });
+        }
+        if (failure === "changed") throw new RouteAuthError(409, "charge_action_not_ready", "A situação da cobrança mudou. Atualize a fila.");
         return NextResponse.json({ error: "O Asaas ainda não confirmou a cobrança. Confira esta mesma emissão antes de preparar outra.", code: "charge_reconciliation_pending" }, { status: 502 });
       }
     }
 
-    const settings = await getTenantSettings(tenantId);
-    if (!chargeData?.id) {
-      await actionRef.set({ status: "execution_failed", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      return NextResponse.json({ error: "Não foi possível confirmar a cobrança pelo recibo do Asaas." }, { status: 502 });
+    const receipt = chargeData;
+    if (!receipt) {
+      throw new RouteAuthError(502, "charge_reconciliation_pending", "Confira esta mesma emissão antes de preparar outra cobrança.");
     }
-    const projection = adminDb.batch();
-    projection.set(financeRef, {
-      tenantId,
-      clientId: tenantId,
-      clientName: clean(settings?.name, 180) || "Cliente",
-      leadId,
-      leadName: clean(lead.nome, 180) || customerName,
-      ownerId: clean(lead.ownerId, 140) || user.uid,
-      owner: clean(lead.owner, 180) || user.name,
-      descricao: description,
-      valor: amount,
-      tipo: "Receita",
-      ...(!useCanonicalFinance ? { categoria: "Cobranca Asaas", status: "pendente",
-        dataPagamento: null, createdBy: user.uid, createdByName: user.name,
-        createdAt: FieldValue.serverTimestamp() } : {}),
-      payoutStatus: "pendente",
-      vencimento: dueDate,
-      meioPagamento: billingType,
-      orcamentoId: budgetId || null,
-      referencia: budgetId ? `budget:${budgetId}` : "Asaas Checkout",
-      asaasChargeId: String(chargeData.id || ""),
-      commercialAgentActionId: approvalActionId,
-      externalReference,
-      billingType,
-      invoiceUrl: chargeData.invoiceUrl || null,
-      bankSlipUrl: chargeData.bankSlipUrl || null,
-      clientEmail: customerEmail,
-      clientPhone: customerPhone || null,
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
+    const settings = await getTenantSettings(tenantId);
+    const providerChargeId = clean(receipt.id, 180);
+    const links = await adminDb.runTransaction(async projection => {
+      const [current, linked, customer] = await projection.getAll(actionRef, financeRef, leadSnap.ref);
+      if (!ownsChargeExecution(current, attemptId, financeRef.id)) {
+        throw new RouteAuthError(409, "charge_action_not_ready", "A situação da cobrança mudou. Atualize a fila para conferir a emissão.");
+      }
+      const finance = linked.data();
+      if ((budgetId && (finance?.commercialAgentActionId !== approvalActionId || finance?.externalReference !== externalReference)) ||
+        (finance && (finance.tenantId !== tenantId ||
+        (finance.leadId && finance.leadId !== leadId) || (finance.orcamentoId || "") !== budgetId || !sameChargeAmount(finance.valor, amount) ||
+        (finance.commercialAgentActionId && finance.commercialAgentActionId !== approvalActionId) ||
+        (finance.asaasChargeId && finance.asaasChargeId !== providerChargeId)))) {
+        throw new RouteAuthError(409, "charge_finance_outdated", "Confira o lançamento vinculado à cobrança confirmada.");
+      }
+      const sameCustomer = customer.get("tenantId") === tenantId && chargeSourceMatches(customer, leadSnap.createTime);
+      const invoiceUrl = clean(receipt.invoiceUrl, 600) || clean(finance?.invoiceUrl, 600) || null;
+      const bankSlipUrl = clean(receipt.bankSlipUrl, 600) || clean(finance?.bankSlipUrl, 600) || null;
+      projection.set(financeRef, {
+        tenantId,
+        clientId: tenantId,
+        clientName: clean(settings?.name, 180) || "Cliente",
+        leadId,
+        leadName: clean(lead.nome, 180) || customerName,
+        ownerId: clean(lead.ownerId, 140) || user.uid,
+        owner: clean(lead.owner, 180) || user.name,
+        descricao: description,
+        valor: amount,
+        tipo: "Receita",
+        ...(!finance ? { categoria: "Cobranca Asaas", status: "pendente",
+          dataPagamento: null, createdBy: user.uid, createdByName: user.name,
+          createdAt: FieldValue.serverTimestamp() } : {}),
+        ...(!finance?.payoutStatus ? { payoutStatus: "pendente" } : {}),
+        vencimento: dueDate,
+        meioPagamento: billingType,
+        orcamentoId: budgetId || null,
+        referencia: budgetId ? `budget:${budgetId}` : "Asaas Checkout",
+        asaasChargeId: providerChargeId,
+        commercialAgentActionId: approvalActionId,
+        externalReference,
+        billingType,
+        invoiceUrl,
+        bankSlipUrl,
+        clientEmail: customerEmail,
+        clientPhone: customerPhone || null,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
 
-    projection.update(leadSnap.ref, {
-      asaasChargeId: String(chargeData.id || ""),
-      lastChargeAmount: amount,
-      lastBillingType: billingType,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    projection.set(leadSnap.ref.collection("events").doc(`charge_${approvalActionId}`), {
-        type: "finance_charge_created",
-        title: "Cobranca criada",
-        detail: `${description} gerada via Asaas.`,
-        financeId: financeRef.id,
-        asaasChargeId: String(chargeData.id || ""),
-        actorId: user.uid,
-        actorName: user.name,
-        createdAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
-    projection.update(actionRef, {
+      if (sameCustomer) {
+        projection.update(leadSnap.ref, {
+          asaasChargeId: providerChargeId,
+          lastChargeAmount: amount,
+          lastBillingType: billingType,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        projection.set(leadSnap.ref.collection("events").doc(`charge_${approvalActionId}`), {
+          type: "finance_charge_created",
+          title: "Cobrança criada",
+          detail: `${description} gerada via Asaas.`,
+          financeId: financeRef.id,
+          asaasChargeId: providerChargeId,
+          actorId: user.uid,
+          actorName: user.name,
+          createdAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      }
+      projection.update(actionRef, {
         status: "executed",
+        executionPhase: "confirmed",
+        lastExecutionError: FieldValue.delete(),
         executedAt: FieldValue.serverTimestamp(),
         executedBy: user.uid,
         executionResult: {
           financeId: financeRef.id,
-          asaasChargeId: String(chargeData.id || ""),
-          invoiceUrl: chargeData.invoiceUrl || null,
+          asaasChargeId: providerChargeId,
+          invoiceUrl,
         },
         updatedAt: FieldValue.serverTimestamp(),
+      });
+      return { invoiceUrl, bankSlipUrl };
     });
-    await projection.commit();
 
     const responseData: {
       ok: boolean;
@@ -443,15 +525,15 @@ export async function POST(
       ok: true,
       tenantId,
       financeId: financeRef.id,
-      chargeId: String(chargeData.id || ""),
-      invoiceUrl: clean(chargeData.invoiceUrl, 600) || undefined,
-      billingType: clean(chargeData.billingType, 40) || billingType,
+      chargeId: providerChargeId,
+      invoiceUrl: links.invoiceUrl || undefined,
+      billingType: clean(receipt.billingType, 40) || billingType,
     };
 
     if (billingType === "PIX") responseData.pix = await readOptionalAsaasPix(responseData.chargeId);
 
     if (billingType === "BOLETO") {
-      responseData.bankSlipUrl = clean(chargeData.bankSlipUrl, 600) || undefined;
+      responseData.bankSlipUrl = links.bankSlipUrl || undefined;
     }
 
     return NextResponse.json(responseData);
