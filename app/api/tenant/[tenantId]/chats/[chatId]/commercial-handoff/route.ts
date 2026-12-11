@@ -22,7 +22,7 @@ export async function GET(req: Request,
     assertTenantRole(membership, "client_viewer");
     if (!validId(chatId)) throw new RouteAuthError(404, "chat_not_found", "Conversa não encontrada.");
     const canReadCrm = hasTenantModule(entitlements, "crm");
-    const { state: commercialCase, handoff, chatLeadId } = await readActiveCommercialHandoff({
+    const { state: commercialCase, handoff, chatLeadId, inboxHandoff } = await readActiveCommercialHandoff({
       tenantId, chatId, membership, userId: user.uid, canReadCrm,
     });
     const caseView = commercialCase ? { caseId: commercialCase.caseId, version: commercialCase.version,
@@ -37,7 +37,7 @@ export async function GET(req: Request,
     ]);
     const handoffView = handoff ? { ...handoff, noticeStatus,
       ...(handoff.appointmentRequest ? { appointmentRequest: { kind: handoff.appointmentRequest.kind, appointment } } : {}) } : null;
-    return NextResponse.json({ ok: true, handoff: handoffView, commercialCase: caseView },
+    return NextResponse.json({ ok: true, handoff: handoffView, inboxHandoff, commercialCase: caseView },
       { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof RouteAuthError) {

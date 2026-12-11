@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { FieldValue } from "firebase-admin/firestore";
 
 Object.assign(process.env, {
   FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
@@ -10,6 +11,7 @@ Object.assign(process.env, {
 
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin");
 const { GET, POST } = await import("../app/api/tenant/[tenantId]/handoffs/route");
+const { GET: readHandoff } = await import("../app/api/tenant/[tenantId]/chats/[chatId]/commercial-handoff/route");
 const { getChatState } = await import("../lib/server/ai/agent");
 const { getChatStateDocId } = await import("../lib/server/chat-state-identity");
 const { commitHumanChatControl, HandoffClaimConflict } = await import("../lib/server/chat-state-store");
@@ -118,6 +120,30 @@ test("team queue survives expiration and admits exactly one scoped claimant", as
     assert.equal((await urgent.state.get()).get("handoffQueueActive"), false);
     const afterReturn = await GET(request(winner.token), context);
     assert.equal((await afterReturn.json()).items.some((row: { chatId: string }) => row.chatId === urgent.id), false);
+
+    const leadHandoff = await seed("pedido-de-vendas", 0, "high");
+    const source = scoped("messages", leadHandoff.id + "_request");
+    const sourceData = { tenantId, chatId: leadHandoff.id, sender: "client", type: "text",
+      text: "Tenho R$ 2 mil por mês e quero falar com vendas antes de contratar.", createdAt: FieldValue.serverTimestamp() };
+    await source.create(sourceData);
+    await leadHandoff.state.update({ handoffQueueActive: true, handoffRequestedAt: FieldValue.serverTimestamp(),
+      handoffSourceMessageId: source.id, handoffAckAuthorization: { sourceMessageId: source.id } });
+    const leadContext = { params: Promise.resolve({ tenantId, chatId: leadHandoff.id }) };
+    const requestTime = (await leadHandoff.state.get()).get("handoffRequestedAt");
+    const pending = await readHandoff(request(manager.token), leadContext);
+    assert.equal(pending.status, 200);
+    assert.deepEqual((await pending.json()).inboxHandoff, { text: sourceData.text });
+    const queue = await GET(request(first.token), context);
+    const queueItem = (await queue.json()).items.find((item: { chatId: string }) => item.chatId === leadHandoff.id);
+    assert.equal((await POST(request(first.token, { chatId: leadHandoff.id, version: queueItem.version }), context)).status, 200);
+    assert.equal(requestTime.toMillis(), (await leadHandoff.state.get()).get("handoffRequestedAt").toMillis());
+    assert.deepEqual((await (await readHandoff(request(first.token), leadContext)).json()).inboxHandoff, { text: sourceData.text });
+    assert.equal((await readHandoff(request(second.token), leadContext)).status, 403);
+    await source.update({ deleted: true });
+    assert.equal((await (await readHandoff(request(first.token), leadContext)).json()).inboxHandoff, null);
+    await source.delete();
+    await source.create(sourceData);
+    assert.equal((await (await readHandoff(request(first.token), leadContext)).json()).inboxHandoff, null);
   } finally {
     await Promise.allSettled(users.map(uid => adminAuth.deleteUser(uid)));
     for (const collection of collections) {

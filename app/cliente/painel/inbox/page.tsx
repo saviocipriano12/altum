@@ -2,6 +2,8 @@
 
 import { MessageImagePreview } from "./message-image-preview";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
+import { currentCommercialField } from "@/lib/crm-current-facts";
+import { crmQualificationFields } from "@/lib/crm-qualification-fields";
 import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
 import { ReferencedConversationMessage } from "@/components/client/referenced-conversation-message";
 import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
@@ -2359,6 +2361,7 @@ export default function ClienteInboxPage() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [detail, setDetail] = useState<ChatDetailPayload | null>(null);
   const [commercialHandoff, setCommercialHandoff] = useState<CommercialHandoffView | null>(null);
+  const [inboxHandoff, setInboxHandoff] = useState<{ tenantId: string; chatId: string; text: string | null } | null>(null);
   const [commercialCase, setCommercialCase] = useState<CommercialCaseView | null>(null);
   const [commercialHandoffError, setCommercialHandoffError] = useState(false);
   const { text: messageText, postSaleProof, attempt: textAttempt, setText: setMessageText, beginAttempt: beginTextAttempt, readAttempt: readTextAttempt,
@@ -3235,17 +3238,19 @@ export default function ClienteInboxPage() {
         commercialContextRequest.current = commercialRequest;
         const canApplyCommercialContext = () =>
           !commercialRequest.signal.aborted && selectedChatContextRef.current === activeContext;
-        void fetchInboxJson<{ handoff?: CommercialHandoffView | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
+        void fetchInboxJson<{ handoff?: CommercialHandoffView | null; inboxHandoff?: { text: string | null } | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
           endpoint + "/commercial-handoff",
           { signal: AbortSignal.any([signal, commercialRequest.signal]) },
         )).then(({ response, payload }) => {
           if (!canApplyCommercialContext()) return;
           setCommercialHandoff(response.ok ? payload.handoff || null : null);
+          setInboxHandoff(response.ok && payload.inboxHandoff ? { tenantId, chatId, text: payload.inboxHandoff.text } : null);
           setCommercialCase(response.ok ? payload.commercialCase || null : null);
           setCommercialHandoffError(!response.ok && response.status !== 404);
         }).catch(() => {
           if (!canApplyCommercialContext()) return;
           setCommercialHandoff(null);
+          setInboxHandoff(null);
           setCommercialCase(null);
           setCommercialHandoffError(true);
         }).finally(() => {
@@ -3404,6 +3409,7 @@ export default function ClienteInboxPage() {
     setDetailLoadError(null);
     setMessagesLoadError(null);
     setCommercialHandoff(null);
+    setInboxHandoff(null);
     setCommercialCase(null);
     setCommercialHandoffError(false);
     const controller = new AbortController();
@@ -5660,6 +5666,12 @@ export default function ClienteInboxPage() {
   const isCommerceTenant = hasModule("commerce");
   const activeStageId = normalizePipelineStageId(activeLead?.pipelineStage || activeLead?.stage || leadStage || "captado");
   const aiBriefText = activeLead?.aiLeadSummary || commercialDossier?.sellerBrief || "";
+  const currentInboxHandoff = inboxHandoff?.tenantId === tenant?.tenantId && inboxHandoff?.chatId === selectedChatId ? inboxHandoff : null;
+  const inboxHandoffFacts = currentInboxHandoff && activeLead && !loadingDetail && hasModule("crm")
+    ? crmQualificationFields.flatMap(({ fact, label }) => {
+        const field = currentCommercialField(activeLead, fact);
+        return field.authoritative && field.value ? [{ label, value: field.value }] : [];
+      }) : [];
 
   const contextPanelContent = shouldRenderContextPanel ? <div className={styles.context}>
     <section className={styles.contextCard}>
@@ -5713,6 +5725,17 @@ export default function ClienteInboxPage() {
             <li key={`${message.messageId}-${index}`}><strong>{message.kind === "customer_message" ? "Cliente" : message.kind === "human_message" ? "Equipe" : "Cyprian"}:</strong> {message.text}</li>)}</ul></div> : null}
         </details> : null}
       {commercialHandoff.contextTruncated ? <p className={`${styles.hint} mt-2`}>Há mais histórico nesta conversa. Confira as mensagens antes de responder.</p> : null}
+    </section> : currentInboxHandoff ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
+      <h2>Passagem da Cyprian para a equipe</h2>
+      {currentInboxHandoff.text ? <div className="mt-3">
+        <p className={styles.hint}>Mensagem que motivou a passagem</p>
+        <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-medium">{currentInboxHandoff.text}</p>
+      </div> : <p className={`${styles.hint} mt-2`}>Confira o pedido original no histórico da conversa.</p>}
+      {inboxHandoffFacts.length ? <details className="mt-3">
+        <summary className="cursor-pointer font-medium">Na ficha do CRM</summary>
+        <dl className="mt-2 space-y-1 [overflow-wrap:anywhere]">{inboxHandoffFacts.map(({ label, value }) =>
+          <div key={label}><dt className="inline font-medium">{label}</dt>{" · "}<dd className="inline">{value}</dd></div>)}</dl>
+      </details> : null}
     </section> : commercialHandoffError ? <section className={styles.contextCard} role="status">
       <h2>Passagem indisponível</h2><p className="mt-2 text-[var(--cliente-card-text-soft)]">Não foi possível carregar o contexto da transferência. Atualize a conversa antes de responder.</p>
     </section> : null}
