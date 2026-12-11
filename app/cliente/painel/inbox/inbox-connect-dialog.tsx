@@ -6,7 +6,7 @@ import { ArrowLeft, CheckCircle2, Instagram, Loader2, MessageCircle, QrCode, X }
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { canManageInboxQrChannel, canPairInboxChannel, inboxChannelSettingsHref, isInboxChannelConnected, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn } from "@/lib/channel-provider-return";
-import { whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
+import { WHATSAPP_QR_DISPLAY_MS, whatsappSessionFeedback } from "@/lib/whatsapp-session-feedback";
 import styles from "./conversations.module.css";
 
 type Props = {
@@ -29,7 +29,6 @@ type Polling = "auto" | "manual" | "stopped";
 const NEW_CHANNEL = "new";
 const RECOVER_CHANNEL = "recover";
 const CHECK_INTERVAL = 5000;
-const QR_WAIT_LIMIT = 90_000;
 
 function getPendingSetup(key: string) {
   try { return sessionStorage.getItem(key) || ""; }
@@ -66,6 +65,7 @@ export function InboxConnectDialog({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [connected, setConnected] = useState(false);
+  const [resumeLink, setResumeLink] = useState<{ path: string; href: string; copied: boolean } | null>(null);
 
   const canConnectQr = whatsAppAllowed && (canManageChannels || canManagePersonalChannel);
   const permission = { userId, canManageChannels, canManagePersonalChannel };
@@ -75,9 +75,11 @@ export function InboxConnectDialog({
   const addingChannel = selectedTarget === NEW_CHANNEL && !sessionChannelId;
   const hasQrChoices = qrChannels.length > 0 || managedQrAvailable || !!pendingSetup || !!sessionChannelId;
   const availableTarget = Boolean(sessionChannelId || existingTarget || recoverySelected || (addingChannel && managedQrAvailable && !pendingSetup));
-  const settingsHref = inboxChannelSettingsHref(
-    tenantId, chatId, { personal: !canManageChannels, channelId: sessionChannelId || existingTarget?.id }
-  );
+  const pairingChannelId = sessionChannelId || existingTarget?.id;
+  const channelSettings = { personal: !canManageChannels, channelId: pairingChannelId };
+  const settingsHref = inboxChannelSettingsHref(tenantId, chatId, channelSettings);
+  const pairingHref = inboxChannelSettingsHref(tenantId, null, channelSettings);
+  const pairingLinkResult = resumeLink?.path === pairingHref ? resumeLink : null;
 
   const confirmConnection = useCallback(() => {
     if (sessionSetup.current) {
@@ -166,7 +168,18 @@ export function InboxConnectDialog({
     setQr("");
     setError("");
     setNotice("");
+    setResumeLink(null);
     setRecoveryMissing(false);
+  }
+
+  async function copyPairingLink() {
+    const href = new URL(pairingHref, window.location.origin).href;
+    try {
+      await navigator.clipboard.writeText(href);
+      setResumeLink({ path: pairingHref, href, copied: true });
+    } catch {
+      setResumeLink({ path: pairingHref, href, copied: false });
+    }
   }
 
   async function generateQr(event: FormEvent) {
@@ -253,7 +266,7 @@ export function InboxConnectDialog({
         throw new Error(feedback.message || "O QR Code ainda não está disponível. Tente gerar novamente.");
       }
       setQr(feedback.qr.value);
-      setQrDeadline(Date.now() + QR_WAIT_LIMIT);
+      setQrDeadline(Date.now() + WHATSAPP_QR_DISPLAY_MS);
       setPolling("auto");
     } catch (caught) {
       if (lifetime.aborted) return;
@@ -347,35 +360,53 @@ export function InboxConnectDialog({
               <p>A conexão por QR Code precisa estar disponível para sua empresa.</p>
               <Link href={settingsHref}>Abrir configurações do WhatsApp</Link>
             </div>
-          ) : <form onSubmit={generateQr} className={styles.connectForm}>
-            <label>Qual WhatsApp você quer conectar?
-              <select value={selectedTarget} disabled={busy || !!sessionChannelId} onChange={(event) => {
-                resetQr(); setSelectedTarget(event.target.value);
-              }}>
-                <option value="">Selecione uma opção</option>
-                {qrChannels.map((channel) => <option value={channel.id} key={channel.id}>
-                  {channel.displayName || "WhatsApp"}{channel.phoneNumber ? " · " + channel.phoneNumber : ""}
-                </option>)}
-                {pendingSetup && <option value={RECOVER_CHANNEL}>Retomar cadastro iniciado neste navegador</option>}
-                {(managedQrAvailable && !pendingSetup || selectedTarget === NEW_CHANNEL && sessionChannelId) &&
-                  <option value={NEW_CHANNEL}>Adicionar um número</option>}
-              </select>
-            </label>
-            {addingChannel && !pendingSetup && <>
-              <label>Nome do canal<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={120} disabled={busy} /></label>
-              <label>Número com DDD<input type="tel" autoComplete="tel" value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} placeholder="+55 11 99999-9999" required maxLength={80} disabled={busy} /></label>
-              <p className={styles.hint}>{canManageChannels ? "A equipe com acesso poderá atender por este número." : "Este número ficará vinculado ao seu usuário."}</p>
-            </>}
-            <button type="submit" className={styles.primaryButton} disabled={busy || polling === "manual" || !availableTarget}>
-              {busy ? <Loader2 size={18} className="animate-spin" /> : <QrCode size={18} />}
-              {busy ? "Preparando conexão…" : recoverySelected && !sessionChannelId ? "Localizar cadastro" : qr ? "Gerar outro QR Code" : "Gerar QR Code"}
-            </button>
-          </form>}
+          ) : <>
+            <p className={styles.connectIntro}>Use o celular do número escolhido para escanear o QR Code. Se você está usando esse mesmo celular, abra a Cyprian em um computador ou outro aparelho e mostre o código por lá.</p>
+            <form onSubmit={generateQr} className={styles.connectForm}>
+              <label>Qual WhatsApp você quer conectar?
+                <select value={selectedTarget} disabled={busy || !!sessionChannelId} onChange={(event) => {
+                  resetQr(); setSelectedTarget(event.target.value);
+                }}>
+                  <option value="">Selecione uma opção</option>
+                  {qrChannels.map((channel) => <option value={channel.id} key={channel.id}>
+                    {channel.displayName || "WhatsApp"}{channel.phoneNumber ? " · " + channel.phoneNumber : ""}
+                  </option>)}
+                  {pendingSetup && <option value={RECOVER_CHANNEL}>Retomar cadastro iniciado neste navegador</option>}
+                  {(managedQrAvailable && !pendingSetup || selectedTarget === NEW_CHANNEL && sessionChannelId) &&
+                    <option value={NEW_CHANNEL}>Adicionar um número</option>}
+                </select>
+              </label>
+              {addingChannel && !pendingSetup && <>
+                <label>Nome do canal<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={120} disabled={busy} /></label>
+                <label>Número com DDD<input type="tel" autoComplete="tel" value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} placeholder="+55 11 99999-9999" required maxLength={80} disabled={busy} /></label>
+                <p className={styles.hint}>{canManageChannels ? "A equipe com acesso poderá atender por este número." : "Este número ficará vinculado ao seu usuário."}</p>
+              </>}
+              <button type="submit" className={styles.primaryButton} disabled={busy || polling === "manual" || !availableTarget}>
+                {busy ? <Loader2 size={18} className="animate-spin" /> : <QrCode size={18} />}
+                {busy ? "Preparando conexão…" : recoverySelected && !sessionChannelId ? "Localizar cadastro" : qr ? "Gerar outro QR Code" : "Gerar QR Code"}
+              </button>
+            </form>
+            {pairingChannelId && (
+              <div className={styles.contextActions}>
+                <button type="button" className={styles.secondaryButton} disabled={busy}
+                  onClick={() => void copyPairingLink()}>Copiar link para outro aparelho</button>
+                {pairingLinkResult?.copied && <span role="status" className={styles.hint}>Link copiado. Abra no outro aparelho e entre na sua conta.</span>}
+                {pairingLinkResult && !pairingLinkResult.copied && <label className={styles.connectForm}>
+                  Link para abrir no outro aparelho
+                  <input readOnly value={pairingLinkResult.href} onFocus={event => event.currentTarget.select()} />
+                </label>}
+              </div>
+            )}
+          </>}
           {qr && <div className={styles.qrPanel}>
             {/* The provider returns a short-lived QR image URL. */}
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={qr} alt="QR Code para conectar o WhatsApp" width={256} height={256} />
-            <p>No WhatsApp, abra <strong>Aparelhos conectados</strong>, toque em <strong>Conectar aparelho</strong> e leia o código. Se estiver neste celular, abra a Cyprian em outro aparelho para mostrar o QR Code.</p>
+            <img src={qr} alt="QR Code para conectar o WhatsApp" width={256} height={256} onError={() => {
+              if (!qr) return;
+              resetQr();
+              setError("A imagem do QR Code não carregou. Gere outro código ou abra a configuração em outro aparelho.");
+            }} />
+            <p>No WhatsApp, abra <strong>Aparelhos conectados</strong>, toque em <strong>Conectar aparelho</strong> e leia o código.</p>
           </div>}
           {polling !== "stopped" && <p role="status" className={styles.hint}>
             {polling === "manual" ? "Verificando conexão…" : "Aguardando confirmação no WhatsApp…"}
