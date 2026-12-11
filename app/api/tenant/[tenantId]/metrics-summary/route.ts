@@ -15,6 +15,7 @@ import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "
 import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { inboxResponseState } from "@/lib/inbox-response-state";
+import { campaignOperatorRange } from "@/lib/client-campaign-coverage";
 
 type GenericRow = { id: string } & Record<string, unknown>;
 
@@ -62,7 +63,7 @@ function minutesBetween(start: Date, end: Date) {
 
 function startOfDay(date: Date) {
   const next = new Date(date);
-  next.setHours(0, 0, 0, 0);
+  next.setUTCHours(0, 0, 0, 0);
   return next;
 }
 
@@ -71,7 +72,7 @@ function dateKey(date: Date) {
 }
 
 function formatPtDate(date: Date) {
-  return date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+  return date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", timeZone: "UTC" });
 }
 
 function safePct(current: number, previous: number) {
@@ -160,9 +161,9 @@ function stageLabel(stageId: string) {
   return stage;
 }
 
-function buildDailySeries(rangeDays: number, snapshots: GenericRow[], leads: GenericRow[]) {
+function buildDailySeries(rangeDays: number, currentStart: Date, snapshots: GenericRow[], leads: GenericRow[]) {
   const days = Array.from({ length: rangeDays }, (_, index) => {
-    const date = startOfDay(new Date(Date.now() - (rangeDays - index - 1) * 86400000));
+    const date = new Date(currentStart.getTime() + index * 86400000);
     return {
       key: dateKey(date),
       label: formatPtDate(date),
@@ -467,11 +468,10 @@ export async function GET(
     assertTenantRole(membership, "client_viewer");
 
     const { searchParams } = new URL(req.url);
-    const rangeDaysRaw = Number(searchParams.get("rangeDays") || 30);
-    const rangeDays = [7, 30, 90].includes(rangeDaysRaw) ? rangeDaysRaw : 30;
+    const rangeDays = campaignOperatorRange(searchParams.get("rangeDays"));
 
     const periodEnd = new Date();
-    const currentStart = startOfDay(new Date(Date.now() - (rangeDays - 1) * 86400000));
+    const currentStart = startOfDay(new Date(periodEnd.getTime() - (rangeDays - 1) * 86400000));
     const previousEnd = new Date(currentStart.getTime() - 1);
     const previousStart = startOfDay(new Date(currentStart.getTime() - rangeDays * 86400000));
 
@@ -657,7 +657,7 @@ export async function GET(
       .sort((a, b) => b.total - a.total)
       .slice(0, 8);
 
-    const trafficSeries = buildDailySeries(rangeDays, currentSnapshots, currentLeads).map((item) => ({
+    const trafficSeries = buildDailySeries(rangeDays, currentStart, currentSnapshots, currentLeads).map((item) => ({
       ...item,
       spend: Number(item.spend.toFixed(2)),
     }));

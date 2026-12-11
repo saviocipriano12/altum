@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Activity, Copy, DollarSign, Globe2, Loader2, RefreshCw, ShieldCheck, Users } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClientActionButton, MetricCard, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { CAMPAIGN_RANGES, campaignOperatorRange, type CampaignRange } from "@/lib/client-campaign-coverage";
 import {
   trackingDomains, trackingInstallationState, trackingInstallCode, trackingInstructions, type TrackingConfiguration,
 } from "@/lib/client-tracking-setup";
@@ -17,6 +19,7 @@ type TrackingEvent = {
 type TrackingPayload = { config: TrackingConfiguration; events: TrackingEvent[] };
 type TrackingDraft = { domains: string; enabled: boolean; consentMode: TrackingConfiguration["consentMode"] };
 type RevenueGraph = {
+  rangeDays: number;
   scope: "team" | "own";
   incomplete?: boolean;
   totals: { visitors: number; pageViews: number; leads: number; qualified: number; won: number; customers: number; revenue: number; potentialValue: number; spend: number; roas: number };
@@ -24,7 +27,6 @@ type RevenueGraph = {
   campaigns: Array<{ key: string; source: string; campaign: string; leads: number; qualified: number; won: number; revenue: number; spend: number; roas: number }>;
   coverage: { leadsInCohort: number; trackedEvents: number; linkedTrackedEvents: number };
 };
-type Range = 7 | 30 | 90;
 
 const labels: Record<string, string> = {
   page_view: "Página visitada", cta_clicked: "Botão clicado", whatsapp_clicked: "Clique no WhatsApp",
@@ -57,14 +59,15 @@ export default function RastreamentoPage() {
 }
 
 function TrackingSetup({ tenantId, canManage }: { tenantId: string; canManage: boolean }) {
+  const params = useSearchParams();
+  const range = campaignOperatorRange(params.get("dias"));
   const base = "/api/tenant/" + encodeURIComponent(tenantId) + "/growth";
   const [tracking, setTracking] = useState<TrackingPayload | null>(null);
   const [trackingLoading, setTrackingLoading] = useState(true);
   const [trackingError, setTrackingError] = useState<string | null>(null);
-  const [graph, setGraph] = useState<{ days: Range; data: RevenueGraph } | null>(null);
+  const [graph, setGraph] = useState<{ days: CampaignRange; data: RevenueGraph } | null>(null);
   const [graphError, setGraphError] = useState<string | null>(null);
   const [graphLoading, setGraphLoading] = useState(true);
-  const [range, setRange] = useState<Range>(30);
   const [edited, setEdited] = useState<TrackingDraft | null>(null);
   const [changing, setChanging] = useState<"save" | "rotate" | null>(null);
   const [confirmRotation, setConfirmRotation] = useState(false);
@@ -120,7 +123,7 @@ function TrackingSetup({ tenantId, canManage }: { tenantId: string; canManage: b
     try {
       const data = await readResource<RevenueGraph>(base + "/revenue-graph?rangeDays=" + range, controller, "Falha ao consultar a atribuição.");
       if (controller.signal.aborted) return;
-      if (!data.totals || !data.coverage || !Array.isArray(data.stages) || !Array.isArray(data.campaigns)) {
+      if (data.rangeDays !== range || !data.totals || !data.coverage || !Array.isArray(data.stages) || !Array.isArray(data.campaigns)) {
         throw new Error("O relatório de atribuição ficou incompleto.");
       }
       setGraph({ days: range, data });
@@ -233,7 +236,7 @@ function TrackingSetup({ tenantId, canManage }: { tenantId: string; canManage: b
   }
 
   return <div className="client-daily-page min-w-0 space-y-4">
-    <AdsOperatorNav active="tracking" tenantId={tenantId} days={range === 7 ? 7 : 30} />
+    <AdsOperatorNav active="tracking" tenantId={tenantId} days={range} />
     <div>
       <h1 className="text-2xl font-semibold">Rastreamento e atribuição</h1>
       <nav aria-label="Etapas do rastreamento" className="mt-2 flex flex-wrap gap-3">
@@ -338,8 +341,12 @@ function TrackingSetup({ tenantId, canManage }: { tenantId: string; canManage: b
         <h2 className="text-lg font-semibold">Acompanhar atribuição</h2>
         <div className="flex flex-wrap items-end gap-2">
           <label className="text-sm font-medium">Período <select aria-label="Período da atribuição" className="client-input min-h-11 rounded-lg border px-2"
-            value={range} onChange={event => setRange(event.target.value === "7" ? 7 : event.target.value === "90" ? 90 : 30)}>
-            <option value={7}>Últimos 7 dias</option><option value={30}>Últimos 30 dias</option><option value={90}>Últimos 90 dias</option>
+            value={range} onChange={event => {
+              const url = new URL(window.location.href);
+              url.searchParams.set("dias", String(campaignOperatorRange(event.target.value)));
+              window.history.replaceState(null, "", url);
+            }}>
+            {CAMPAIGN_RANGES.map(days => <option key={days} value={days}>Últimos {days} dias</option>)}
           </select></label>
           <ClientActionButton type="button" onClick={() => void loadGraph()} disabled={graphLoading}>Atualizar atribuição</ClientActionButton>
         </div>
@@ -363,7 +370,7 @@ function TrackingSetup({ tenantId, canManage }: { tenantId: string; canManage: b
   </div>;
 }
 
-function RevenueSummary({ graph, range }: { graph: RevenueGraph; range: Range }) {
+function RevenueSummary({ graph, range }: { graph: RevenueGraph; range: CampaignRange }) {
   const largest = Math.max(0, ...graph.stages.map(stage => stage.value));
   const totals = graph.totals;
   return <>

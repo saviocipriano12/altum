@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { ClientActionButton, PanelCard } from "@/app/cliente/painel/components/ui";
-import { acquisitionProvider, campaignCoverage, campaignOperatorHref, campaignProviders, campaignRangeDates,
+import { acquisitionProvider, CAMPAIGN_RANGES, campaignAreaHref, campaignCoverage, campaignOperatorRange, campaignProviders, campaignRangeDates,
   type CampaignAccountReport, type CampaignProvider, type CampaignRange } from "@/lib/client-campaign-coverage";
 import { fetchInboxJson } from "@/lib/inbox-request";
 
@@ -82,7 +82,9 @@ export function AcquisitionReport({ tenantId, canRead, canManage, days, onDays, 
         <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">Compare o investimento informado por conta com os contatos e vendas atribuídos no CRM.</p>
       </div>
       <label className="text-sm font-medium">Período <select aria-label="Período da aquisição" className="client-input min-h-11 rounded-lg border px-2 text-sm" value={days}
-        onChange={event => onDays(event.target.value === "7" ? 7 : 30)}><option value={7}>Últimos 7 dias</option><option value={30}>Últimos 30 dias</option></select></label>
+        onChange={event => onDays(campaignOperatorRange(event.target.value))}>
+        {CAMPAIGN_RANGES.map(range => <option key={range} value={range}>Últimos {range} dias</option>)}
+      </select></label>
     </div>
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
       {incomplete ? <p role="status" className="text-sm">Alguns canais ou contas têm dados incompletos neste período.</p> : pending ? <p role="status" className="text-sm">Consultando as fontes…</p> : null}
@@ -103,7 +105,7 @@ export function AcquisitionReport({ tenantId, canRead, canManage, days, onDays, 
             aria-label={coverage?.accountCount ? `Revisar conexão de ${label}` : `Conectar conta de ${label}`}
             className="inline-flex min-h-11 items-center text-sm font-semibold underline">{coverage?.accountCount ? "Revisar conexão" : "Conectar conta"}</Link>
             : needsConnection ? <p className="text-xs text-[var(--cliente-card-text-muted)]">Peça a um administrador para configurar a conta.</p>
-              : <Link href={campaignOperatorHref(id, days, tenantId)} className="inline-flex min-h-11 items-center text-sm font-semibold underline">Abrir {label}</Link>}
+              : <Link href={campaignAreaHref(id, days, tenantId)} className="inline-flex min-h-11 items-center text-sm font-semibold underline">Abrir {label}</Link>}
         </article>;
       })}
       {trackedOtherSources.length ? <details className="rounded-xl border border-[var(--cliente-border)] p-3">

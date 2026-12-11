@@ -14,7 +14,7 @@ import {
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { AcquisitionReport } from "./components/acquisition-report";
-import { campaignOperatorHref, campaignProviders, type CampaignRange } from "@/lib/client-campaign-coverage";
+import { campaignAreaHref, campaignOperatorRange, campaignProviders, type CampaignRange } from "@/lib/client-campaign-coverage";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import {
   ClientActionButton,
@@ -93,8 +93,7 @@ function CampaignWorkspace() {
   const canSyncCampaigns = hasCapability("manage_channels") || hasCapability("manage_automations");
   const canDraftAds = hasCapability("manage_channels") && hasCapability("manage_settings");
   const canReadMetrics = hasCapability("view_metrics");
-  const currentDays = params.get("dias") === "7" ? 7 : 30;
-  const [days, setDays] = useState<CampaignRange>(currentDays);
+  const days = campaignOperatorRange(params.get("dias"));
   const [refreshCode, setRefreshCode] = useState(0);
 
   const [loading, setLoading] = useState(true);
@@ -110,10 +109,7 @@ function CampaignWorkspace() {
   const loadRequest = useRef<AbortController | null>(null);
   const syncRequest = useRef<AbortController | null>(null);
 
-  useEffect(() => { setDays(currentDays); }, [currentDays]);
-
   function selectDays(next: CampaignRange) {
-    setDays(next);
     const url = new URL(window.location.href);
     url.searchParams.set("dias", String(next));
     window.history.replaceState(null, "", url);
@@ -219,7 +215,7 @@ function CampaignWorkspace() {
               <summary data-v4-solid="" className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-xl bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-white [&::-webkit-details-marker]:hidden"><Plus aria-hidden="true" className="h-4 w-4" /> Criar campanha</summary>
               <div className="absolute left-0 z-20 mt-2 grid w-52 gap-1 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] p-2 shadow-md sm:left-auto sm:right-0">
                 {canManage ? <Link href="/cliente/painel/disparos" className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">WhatsApp</Link> : null}
-                {canDraftAds ? campaignProviders.map(provider => <Link key={provider.id} href={campaignOperatorHref(provider.id, days, tenantId)} className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">{provider.label}</Link>) : null}
+                {canDraftAds ? campaignProviders.map(provider => <Link key={provider.id} href={campaignAreaHref(provider.id, days, tenantId)} className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm hover:bg-[var(--cliente-surface-muted)]">{provider.label}</Link>) : null}
               </div>
             </details> : null}
             {canSyncCampaigns ? (
@@ -262,7 +258,7 @@ function CampaignWorkspace() {
         { label: "Formulários ativos", value: formsPayload ? String(activeForms) : "—", detail: formsPayload ? `${formSubmissions} entradas registradas` : undefined },
       ]} />
 
-      <Link href={`/cliente/painel/campanhas/rastreamento${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ""}`}
+      <Link href={campaignAreaHref("rastreamento", days, tenantId)}
         className="flex min-h-11 flex-wrap items-center gap-2 text-sm font-semibold text-[var(--cliente-card-text)]">
         Rastreamento de conversões
         <StateBadge label={pixelReady ? "Conectado" : conversionHealth ? "Configuração pendente" : "A confirmar"} tone={pixelReady ? "success" : "neutral"} />

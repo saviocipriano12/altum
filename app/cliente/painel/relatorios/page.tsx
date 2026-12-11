@@ -26,6 +26,7 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 import { dailyReportHistoryHref } from "@/lib/client-daily-report";
 import { hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
 import { commercialReportRange, commercialReportSummary, reportNumber, reportPercent, type CommercialReportRange } from "@/lib/client-report-summary";
+import { campaignAreaHref } from "@/lib/client-campaign-coverage";
 import styles from "./commercial-reports.module.css";
 
 type ReportSection = "overview" | "sellers" | "ads" | "conversations" | "leads" | "funnel";
@@ -257,7 +258,7 @@ function CommercialReports() {
   const periodName = period || `Últimos ${range} dias`;
   const leads = portfolio?.items;
   const { paidRevenue, totalLeads, wonLeads, qualifiedLeads, conversion, activeChats, awaitingReply, overdueChats, unassignedChats } = commercialReportSummary(metrics);
-  const campaignHref = `/cliente/painel/campanhas?${new URLSearchParams({ dias: range === 7 ? "7" : "30", ...(tenantId ? { tenantId } : {}) })}`;
+  const campaignHref = campaignAreaHref("overview", range, tenantId);
   const portfolioNote = portfolioError ? "A carteira está indisponível." : !portfolio ? "Consultando a carteira…" : portfolio.hasMore
     ? `Dados parciais da carteira. ${count(portfolio.items.length)} de ${count(portfolio.total)} contatos consultados.` : null;
 
@@ -451,7 +452,7 @@ function CommercialReports() {
           <PanelCard className={styles.section}>
             <div className={styles.sectionTitle}>
               <h2>Campanhas no período</h2>
-              {canOpenCampaigns ? <Link href={campaignHref} className={styles.actionLink}>{range === 90 ? "Ver aquisição em 30 dias" : "Ver aquisição"}</Link> : null}
+              {canOpenCampaigns ? <Link href={campaignHref} className={styles.actionLink}>Ver aquisição</Link> : null}
             </div>
             {campaignData.length ? <ul className={styles.resultList}>
               {campaignData.map(campaign => <li key={campaign.key}>

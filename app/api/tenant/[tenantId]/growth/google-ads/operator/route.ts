@@ -7,6 +7,7 @@ import { decryptSecret } from "@/app/lib/server/secret-crypto";
 import { adportGoogleCredentials, fetchAdportGoogleOperatorReport, hasAdportGoogleCredentials } from "@/lib/server/growth/adport-connectors";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { campaignOperatorRange, campaignRangeDates } from "@/lib/client-campaign-coverage";
 
 type ChannelRow = Record<string, unknown> & { id: string };
 
@@ -71,7 +72,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     assertTenantCapability(membership, "manage_channels");
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const channelId = clean(body.channelId, 120);
-    const rangeDays = [7, 14, 30].includes(Number(body.rangeDays)) ? Number(body.rangeDays) : 30;
+    const rangeDays = campaignOperatorRange(body.rangeDays);
     if (!channelId) return NextResponse.json({ error: "Selecione uma conta Google Ads." }, { status: 400 });
     const channelSnap = await adminDb.collection("tenant_channels").doc(channelId).get();
     const channel = channelSnap.exists ? ({ id: channelSnap.id, ...channelSnap.data() } as ChannelRow) : null;
@@ -82,10 +83,10 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       return NextResponse.json({ error: "Conexao incompleta. Ative o canal e configure a credencial Google Ads antes da leitura ao vivo." }, { status: 409 });
     }
     const metadata = channel.metadata && typeof channel.metadata === "object" && !Array.isArray(channel.metadata) ? channel.metadata as Record<string, unknown> : {};
-    const to = new Date(); const from = new Date(to.getTime() - (rangeDays - 1) * 86400_000);
+    const { from, to } = campaignRangeDates(rangeDays);
     const report = await fetchAdportGoogleOperatorReport({
       platform: "google_ads", accountId, channelId,
-      from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10),
+      from, to,
       currency: clean(metadata.currency, 3) || "BRL",
       ...adportGoogleCredentials({ refreshToken, loginCustomerId: clean(metadata.loginCustomerId) || clean(channel.pageId) }),
     });

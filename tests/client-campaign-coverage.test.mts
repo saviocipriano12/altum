@@ -1,14 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { acquisitionProvider, campaignCoverage, campaignOperatorHref, campaignOperatorRange, campaignRangeDates } from "../lib/client-campaign-coverage.ts";
+import { acquisitionProvider, campaignAreaHref, campaignCoverage, campaignOperatorRange, campaignRangeDates } from "../lib/client-campaign-coverage.ts";
 
 const dates = campaignRangeDates(7, new Date("2026-12-04T10:30:00Z"));
 
 test("the paid period links to the correct provider and keeps the workspace", () => {
   assert.deepEqual(dates, { from: "2026-11-28", to: "2026-12-04" });
-  assert.equal(campaignOperatorHref("google-ads", 7, "tenant-a"), "/cliente/painel/campanhas/google-ads?dias=7&tenantId=tenant-a");
+  assert.equal(campaignAreaHref("google-ads", 7, "tenant-a"), "/cliente/painel/campanhas/google-ads?dias=7&tenantId=tenant-a");
+  assert.equal(campaignAreaHref("overview", 90, "tenant-a"), "/cliente/painel/campanhas?dias=90&tenantId=tenant-a");
+  assert.equal(campaignAreaHref("rastreamento", 90, "tenant-a"), "/cliente/painel/campanhas/rastreamento?dias=90&tenantId=tenant-a");
+  assert.equal(campaignAreaHref("meta-ads", 14, "tenant-a"), "/cliente/painel/campanhas/meta-ads?dias=14&tenantId=tenant-a");
   assert.equal(campaignOperatorRange("14"), 14);
+  assert.equal(campaignOperatorRange("90"), 90);
+  assert.equal(campaignOperatorRange(90), 90);
   assert.equal(campaignOperatorRange("91"), 30);
+  assert.equal(campaignOperatorRange([90]), 30);
+  assert.deepEqual(campaignRangeDates(90, new Date("2026-12-04T10:30:00Z")), { from: "2026-09-06", to: "2026-12-04" });
   assert.equal(acquisitionProvider("Meta Ads"), "meta-ads");
   assert.equal(acquisitionProvider("WhatsApp"), null);
 });

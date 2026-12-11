@@ -1,5 +1,7 @@
-export type CampaignRange = 7 | 30;
+export const CAMPAIGN_RANGES = [7, 14, 30, 90] as const;
+export type CampaignRange = typeof CAMPAIGN_RANGES[number];
 export type CampaignProvider = "meta-ads" | "google-ads";
+type CampaignArea = CampaignProvider | "rastreamento" | "overview";
 
 export const campaignProviders = [
   { id: "meta-ads", label: "Meta Ads" },
@@ -13,7 +15,7 @@ export type CampaignAccountReport = {
   } | null }>;
 };
 
-export function campaignRangeDates(range: CampaignRange | 14, now = new Date()) {
+export function campaignRangeDates(range: number, now = new Date()) {
   return { from: new Date(now.getTime() - (range - 1) * 86_400_000).toISOString().slice(0, 10), to: now.toISOString().slice(0, 10) };
 }
 
@@ -57,13 +59,15 @@ export function acquisitionProvider(text: string): CampaignProvider | null {
   return null;
 }
 
-export function campaignOperatorHref(provider: CampaignProvider, days: CampaignRange, tenantId?: string) {
-  const params = new URLSearchParams({ dias: String(days) });
+export function campaignAreaHref(area: CampaignArea, days?: CampaignRange, tenantId?: string) {
+  const path = area === "overview" ? "/cliente/painel/campanhas" : `/cliente/painel/campanhas/${area}`;
+  const params = new URLSearchParams();
+  if (days) params.set("dias", String(days));
   if (tenantId) params.set("tenantId", tenantId);
-  return `/cliente/painel/campanhas/${provider}?${params}`;
+  return params.size ? `${path}?${params}` : path;
 }
 
-export function campaignOperatorRange(value: string | null): CampaignRange | 14 {
-  const days = Number(value);
-  return days === 7 || days === 14 ? days : 30;
+export function campaignOperatorRange(value: unknown): CampaignRange {
+  const days = typeof value === "string" ? Number(value) : value;
+  return CAMPAIGN_RANGES.find(range => range === days) ?? 30;
 }

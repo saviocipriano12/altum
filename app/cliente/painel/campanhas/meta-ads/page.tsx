@@ -11,7 +11,7 @@ import { AdsOperatorNav } from "../components/ads-operator-nav";
 import { CampaignAiBox } from "../components/campaign-ai-box";
 import { MetaActionBuilder } from "../components/meta-action-builder";
 import { AdsActionReview } from "../components/ads-action-review";
-import { campaignOperatorRange, campaignRangeDates } from "@/lib/client-campaign-coverage";
+import { CAMPAIGN_RANGES, campaignOperatorRange, campaignRangeDates } from "@/lib/client-campaign-coverage";
 import { metaAccountMatches, metaReviewDetails, type MetaReviewDetails } from "@/lib/client-meta-review";
 import { fetchInboxJson } from "@/lib/inbox-request";
 
@@ -263,7 +263,7 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
                   setNotice(null);
                   updateMetaLocation({ dias: String(days) });
                 }}>
-                <option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option>
+                {CAMPAIGN_RANGES.map(days => <option key={days} value={days}>{days} dias</option>)}
               </select>
             </label>
             {canSync && channel?.ready ? <ClientActionButton tone="primary" disabled={busy} onClick={() => void sync()}>

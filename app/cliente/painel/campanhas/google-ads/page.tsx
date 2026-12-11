@@ -11,7 +11,7 @@ import { AdsOperatorNav } from "../components/ads-operator-nav";
 import { AdsActionReview } from "../components/ads-action-review";
 import { CampaignAiBox } from "../components/campaign-ai-box";
 import { GoogleReportExplorer, type GoogleReportLevel } from "../components/google-report-explorer";
-import { campaignOperatorRange, campaignRangeDates, sameCampaignAccount } from "@/lib/client-campaign-coverage";
+import { CAMPAIGN_RANGES, campaignOperatorRange, campaignRangeDates, sameCampaignAccount } from "@/lib/client-campaign-coverage";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { googleActionDetails } from "@/lib/client-google-review";
 import type { GoogleAdsOperatorReport as Report, GoogleAdsRecommendation as Recommendation } from "@/lib/server/growth/google-ads-operator";
@@ -311,7 +311,7 @@ function GoogleAdsOperator({ tenantId, canRead, canSync, canDraft }: {
               setNotice(null);
               updateGoogleLocation({ dias: String(next) });
             }} className="client-input mt-1 block min-h-11 w-full rounded-lg border px-2 text-sm">
-              <option value={7}>7 dias</option><option value={14}>14 dias</option><option value={30}>30 dias</option>
+              {CAMPAIGN_RANGES.map(days => <option key={days} value={days}>{days} dias</option>)}
             </select>
           </label>
           {canSync && selectedChannel?.ready ? <ClientActionButton type="button" tone="primary" onClick={() => void sync()} disabled={syncing || Boolean(draftingId)}>
