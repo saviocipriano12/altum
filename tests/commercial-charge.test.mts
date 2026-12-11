@@ -1,12 +1,25 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  chargeExecutionAction,
   normalizeChargeAmount,
   normalizeChargeBillingType,
   resolveChargeDescription,
   resolveChargeDueDate,
   resolveChargeMethodForAsaas,
 } from '../lib/server/commercial-charge.ts';
+
+test('the current server time and the dispatch record determine the available charge action', () => {
+  const preparing = { status: 'executing', executionPhase: 'preparing', executionAttemptId: 'attempt', executionStartedAt: { toMillis: () => 1_000 } };
+  assert.equal(chargeExecutionAction(preparing, 300_999), 'wait');
+  assert.equal(chargeExecutionAction(preparing, 301_000), 'issue');
+  assert.equal(chargeExecutionAction({ ...preparing, executionPhase: 'dispatching' }, 301_000), 'reconcile');
+  assert.equal(chargeExecutionAction({ ...preparing, executionAttemptId: undefined }, 301_000), 'reconcile');
+  assert.equal(chargeExecutionAction({ status: 'execution_failed' }), 'reconcile');
+  assert.equal(chargeExecutionAction({ status: 'executing' }), 'reconcile');
+  assert.equal(chargeExecutionAction({ status: 'approved' }), 'issue');
+  assert.equal(chargeExecutionAction({ status: 'executed' }), null);
+});
 
 test('commercial charge helpers normalize billing inputs safely', () => {
   assert.equal(normalizeChargeAmount('123.456'), 123.46);

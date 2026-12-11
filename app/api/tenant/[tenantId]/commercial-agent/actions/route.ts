@@ -14,7 +14,7 @@ import {
   canAccessAssignedCommercialRecord,
 } from "@/lib/server/commercial-access";
 import { recordCommercialAgentAction } from "@/lib/server/commercial-agent-actions";
-import { normalizeChargeAmount, normalizeChargeBillingType, resolveChargeDueDate, chargeSourceMatches } from "@/lib/server/commercial-charge";
+import { chargeExecutionAction, normalizeChargeAmount, normalizeChargeBillingType, resolveChargeDueDate, chargeSourceMatches } from "@/lib/server/commercial-charge";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { parseAgendaDate } from "@/lib/agenda-calendar";
 import { prepareProposalChargeReview, proposalChargeReviewQuery } from "@/lib/server/proposal-charge-review";
@@ -61,6 +61,7 @@ function serializeAction(item: ListedAction) {
   const sla = actionSla(item);
   return {
     ...item,
+    ...(item.type === "review_charge" ? { executionAction: chargeExecutionAction(item) } : {}),
     dueAt: timestampIso(item.dueAt),
     expiresAt: timestampIso(item.expiresAt),
     slaState: sla?.state || "inactive",

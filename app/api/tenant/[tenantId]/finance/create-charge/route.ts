@@ -6,6 +6,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError, getTenantSettings } from "@/lib/server/tenant";
 import {
   canonicalProposalRevenueId,
+  chargeExecutionAction,
   chargeSourceMatches,
   isChargeableProposal,
   normalizeChargeAmount,
@@ -75,11 +76,6 @@ async function readOptionalAsaasPix(chargeId: string) {
     // The provider has already confirmed the payment link at this point.
     return undefined;
   }
-}
-
-function chargeExecutionExpired(action: FirebaseFirestore.DocumentData | undefined) {
-  const started = action?.executionStartedAt?.toMillis?.() ?? action?.updatedAt?.toMillis?.();
-  return action?.status === "executing" && (!Number.isFinite(started) || Date.now() - started >= 300_000);
 }
 
 function ownsChargeExecution(current: FirebaseFirestore.DocumentSnapshot, attemptId: string, financeId: string) {
@@ -224,7 +220,8 @@ export async function POST(
         reused: true,
       });
     }
-    if (!["approved", "execution_failed"].includes(actionStatus) && !chargeExecutionExpired(action)) {
+    const execution = chargeExecutionAction(action);
+    if (execution !== "issue" && execution !== "reconcile") {
       return NextResponse.json({ error: actionStatus === "executing" ? "A cobranca ja esta sendo processada." : "A cobranca ainda nao foi aprovada." }, { status: 409 });
     }
 
@@ -266,9 +263,9 @@ export async function POST(
         throw new RouteAuthError(409, "charge_customer_outdated", "O vínculo do cliente mudou. Confira a cobrança antes de emitir.");
       }
       assertAssignedCommercialRecordAccess(authority, user.uid, freshLead.data()!);
-      const freshAction = freshSnap.data(), freshStatus = clean(freshAction?.status, 40);
-      const expiredExecution = chargeExecutionExpired(freshAction);
-      if (!["approved", "execution_failed"].includes(freshStatus) && !expiredExecution) {
+      const freshAction = freshSnap.data();
+      const nextAction = chargeExecutionAction(freshAction);
+      if (nextAction !== "issue" && nextAction !== "reconcile") {
         throw new RouteAuthError(409, "charge_action_not_ready", "A situação da cobrança mudou. Atualize a fila para conferir a emissão.");
       }
       if (freshAction?.tenantId !== tenantId || freshAction.leadId !== leadId || !chargeSourceMatches(freshSnap, actionSnap.createTime) ||
@@ -279,8 +276,7 @@ export async function POST(
           resolveChargeDueDate(freshAction.payload?.dueDate) !== dueDate) {
         throw new RouteAuthError(409, "charge_approval_outdated", "A aprovação mudou. Confira os dados da cobrança.");
       }
-      const stoppedBeforeDispatch = expiredExecution && freshAction.executionPhase === "preparing" && Boolean(freshAction.executionAttemptId);
-      const reconcileOnly = freshStatus === "execution_failed" || (expiredExecution && !stoppedBeforeDispatch);
+      const reconcileOnly = nextAction === "reconcile";
       if (body.reconcileOnly === true && !reconcileOnly) {
         throw new RouteAuthError(409, "charge_review_required", "Revise os dados da cobrança para confirmar a emissão.");
       }

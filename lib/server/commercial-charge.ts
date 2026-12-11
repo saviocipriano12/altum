@@ -25,6 +25,15 @@ export function sameChargeAmount(left: unknown, right: unknown) {
   return Math.round(Number(left) * 100) === Math.round(Number(right) * 100);
 }
 
+export function chargeExecutionAction(row: FirebaseFirestore.DocumentData | undefined, now = Date.now()) {
+  if (row?.status === "approved") return "issue";
+  if (row?.status === "execution_failed") return "reconcile";
+  if (row?.status !== "executing") return null;
+  const started = row.executionStartedAt?.toMillis?.() ?? row.updatedAt?.toMillis?.();
+  if (Number.isFinite(started) && now - started < 300_000) return "wait";
+  return row.executionPhase === "preparing" && row.executionAttemptId ? "issue" : "reconcile";
+}
+
 export function isChargeableProposal(budget: FirebaseFirestore.DocumentData | undefined,
   input: { tenantId: string; leadId: string; amount: number }) {
   return Boolean(budget && budget.tenantId === input.tenantId && budget.leadId === input.leadId &&
