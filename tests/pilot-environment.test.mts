@@ -158,3 +158,23 @@ test("Next applies noindex across a pilot and refuses misconfigured pilot builds
   assert.equal(unconfiguredBranch.status, 1);
   assert.match(unconfiguredBranch.stderr, /CYPRIAN_PILOT_ORIGIN/);
 });
+
+test("pilot metadata does not publish a site URL list or advertise a sitemap", () => {
+  const program = `const { default: robots } = require("./app/robots.ts");
+    const { default: sitemap } = require("./app/sitemap.ts");
+    sitemap().then(entries => console.log(JSON.stringify({ robots: robots(), entries })));`;
+  const readMetadata = (env: NodeJS.ProcessEnv) => {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "-e", program], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  const preview = readMetadata(staging);
+  assert.equal(preview.robots.sitemap, undefined);
+  assert.equal(preview.robots.host, undefined);
+  assert.deepEqual(preview.entries, []);
+
+  const live = readMetadata({ VERCEL_ENV: "production", NEXT_PUBLIC_SITE_URL: "https://cyprian.company" });
+  assert.equal(live.robots.sitemap, "https://cyprian.company/sitemap.xml");
+  assert.ok(live.entries.some(({ url }: { url: string }) => url === "https://cyprian.company/plataforma"));
+});

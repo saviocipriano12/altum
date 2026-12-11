@@ -2,12 +2,15 @@ import type { MetadataRoute } from "next";
 import { segmentPages } from "@/data/segment-pages";
 import { getAllBlogPosts } from "@/lib/blog";
 import { publicSolutions } from "@/lib/public-solutions";
+import { isPilotEnvironment } from "@/scripts/pilot-environment.mjs";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://cyprian.company")
   .trim()
   .replace(/\/+$/, "");
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  if (isPilotEnvironment(process.env)) return [];
+
   const configuredDate = process.env.NEXT_PUBLIC_SITE_UPDATED_AT;
   const siteUpdatedAt =
     configuredDate && Number.isFinite(Date.parse(configuredDate))
