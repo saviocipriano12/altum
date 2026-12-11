@@ -45,6 +45,7 @@ import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-ca
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { supportChargeHelpHref } from "@/lib/client-support";
 import { canEditProposalDraft, ProposalDraftEditor } from "./proposal-draft-editor";
+import { expiredProposal, localDay, proposalStatus, proposalStatusLabel, supersededProposal } from "@/lib/commercial-proposal-status";
 import styles from "./sales-workspace.module.css";
 
 type LeadItem = {
@@ -201,26 +202,6 @@ function financeTone(status?: string) {
   if (status === "cancelado") return "red" as const;
   if (status === "estornado") return "neutral" as const;
   return "orange" as const;
-}
-
-function localDay(date = new Date()) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-function expiredProposal(budget: BudgetItem) {
-  return (budget.status === "Enviado" || budget.status === "Rascunho") && Boolean(budget.validade && budget.validade < localDay());
-}
-
-function supersededProposal(budget: BudgetItem) {
-  return budget.commercialNegotiation?.status === "counterproposal_sent" || Boolean(budget.commercialNegotiation?.supersededByProposalId);
-}
-
-function proposalStatus(budget: BudgetItem) {
-  return supersededProposal(budget) ? "Substituída" : expiredProposal(budget) ? "Vencida" : budget.status || "Rascunho";
-}
-
-function proposalStatusLabel(status: string) {
-  return status === "Aprovado" ? "Aprovada" : status === "Enviado" ? "Enviada" : status === "Perdido" ? "Perdida" : status;
 }
 
 function proposalBadgeTone(budget: BudgetItem) {
@@ -389,7 +370,10 @@ function CommercialWorkspace() {
       },
       {
         label: "propostas",
-        load: () => loadCommercialItems<BudgetItem>(`${base}/budgets`, "Falha ao carregar propostas.")
+        load: () => loadCommercialItems<BudgetItem>(
+          leadFromQuery ? `${base}/budgets?${new URLSearchParams({ leadId: leadFromQuery })}` : `${base}/budgets`,
+          "Falha ao carregar propostas."
+        )
           .then(items => { if (isCurrent()) setBudgets(items.sort(
             (a, b) => (toCrmDate(b.updatedAt)?.getTime() || 0) - (toCrmDate(a.updatedAt)?.getTime() || 0)
           )); }),
@@ -1424,7 +1408,12 @@ function CommercialWorkspace() {
       {tenantId && canOperate && draftToEdit && selectedBudget?.id === draftToEdit.id ? (
         <ProposalDraftEditor key={draftToEdit.id} tenantId={tenantId} item={draftToEdit}
           onClose={refresh => { setDraftToEdit(null); if (refresh) void load(); }}
-          onSaved={() => { setDraftToEdit(null); setNotice("Rascunho salvo."); void load(); }} />
+          onSaved={() => {
+            setDraftToEdit(null);
+            setNotice("Rascunho salvo.");
+            setSelectionRefresh(value => value + 1);
+            void load();
+          }} />
       ) : null}
       <dialog ref={reviewDialog} className={styles.review} aria-labelledby="sales-review-title" onClose={() => setReview(null)} onKeyDown={event => event.stopPropagation()}>
         {review ? <>

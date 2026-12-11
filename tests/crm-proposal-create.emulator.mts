@@ -50,6 +50,41 @@ function request(leadId: string, status = "Enviado", authenticated = true, reque
     body: JSON.stringify({ leadId, titulo: "Compra ficticia", status, valorTotal: 100, ...extra }) });
 }
 const context = () => ({ params: Promise.resolve({ tenantId }) });
+test("the opportunity proposal list is scoped to the current seller and exact lead", async () => {
+  const owned = await fixture("list-owned");
+  const empty = await fixture("list-empty");
+  const third = await fixture("list-other-owned");
+  const restricted = await fixture("list-restricted");
+  await restricted.ref.update({ ownerId: tenantId + "_another_agent" });
+  const proposal = adminDb.collection("orcamentos");
+  const now = Date.now();
+  await Promise.all([
+    proposal.doc(owned.leadId + "_draft").set({ tenantId, leadId: owned.leadId, status: "Rascunho", updatedAt: new Date(now) }),
+    proposal.doc(owned.leadId + "_sent").set({ tenantId, leadId: owned.leadId, status: "Enviado", createdAt: new Date(now - 10_000) }),
+    proposal.doc(third.leadId + "_draft").set({ tenantId, leadId: third.leadId, status: "Rascunho" }),
+    proposal.doc(restricted.leadId + "_hidden").set({ tenantId, leadId: restricted.leadId, status: "Rascunho" }),
+  ]);
+  const read = (query: string) => list(new Request("http://127.0.0.1/qa-proposal?" + query, {
+    headers: { authorization: `Bearer ${token}` },
+  }), context());
+  const scoped = await read("leadId=" + owned.leadId);
+  assert.equal(scoped.status, 200);
+  const scopedBody = await scoped.json();
+  assert.equal(scopedBody.leadId, owned.leadId);
+  assert.deepEqual(scopedBody.items.map((item: { id: string }) => item.id), [owned.leadId + "_draft", owned.leadId + "_sent"]);
+  const noProposals = await read("leadId=" + empty.leadId);
+  assert.equal(noProposals.status, 200);
+  assert.deepEqual((await noProposals.json()).items, []);
+  assert.equal((await read("leadId=" + restricted.leadId)).status, 403);
+  assert.equal((await read("leadId=" + tenantId + "_missing")).status, 404);
+  assert.equal((await read("leadId=" + owned.leadId + "&leadId=" + third.leadId)).status, 400);
+  const ordinary = await read("");
+  assert.equal(ordinary.status, 200);
+  const ids = (await ordinary.json()).items.map((item: { id: string }) => item.id);
+  assert.ok(ids.includes(owned.leadId + "_draft") && ids.includes(third.leadId + "_draft"));
+  assert.ok(!ids.includes(restricted.leadId + "_hidden"));
+});
+
 test("creating a sent proposal preserves a manually owned CRM stage", async () => {
   const input = await fixture("manual", true, true), result = await create(request(input.leadId), context());
   assert.equal(result.status, 200); assert.equal((await input.ref.get()).data()?.pipelineStage, "reserva");

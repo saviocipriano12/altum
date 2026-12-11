@@ -15,6 +15,7 @@ import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord
 import { isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
 import { createHash } from "node:crypto";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
 
 type Body = {
   leadId?: string;
@@ -79,28 +80,37 @@ export async function GET(
     assertTenantRole(membership, "client_viewer");
     assertTenantCapability(membership, "manage_commercial");
 
-    const snap = await adminDb
-      .collection("orcamentos")
-      .where("tenantId", "==", tenantId)
-      .limit(200)
-      .get();
+    const leadIds = new URL(req.url).searchParams.getAll("leadId");
+    const leadId = commercialRecordId(leadIds[0]);
+    if (leadIds.length > 1 || (leadIds.length === 1 && !leadId)) {
+      return NextResponse.json({ error: "A oportunidade selecionada é inválida." }, { status: 400 });
+    }
+    if (leadId) {
+      const lead = (await adminDb.collection("leads").doc(leadId).get()).data();
+      if (!lead || lead.tenantId !== tenantId || lead.deletedAt) {
+        return NextResponse.json({ error: "Oportunidade indisponível." }, { status: 404 });
+      }
+      assertAssignedCommercialRecordAccess(membership, user.uid, lead);
+    }
+    const proposals = adminDb.collection("orcamentos").where("tenantId", "==", tenantId);
+    const snap = await (leadId ? proposals.where("leadId", "==", leadId) : proposals).limit(200).get();
 
     const allItems: BudgetItem[] = snap.docs
       .map((doc): BudgetItem => ({
-        id: doc.id,
         ...(doc.data() as Record<string, unknown>),
+        id: doc.id,
         deliveryRevision: doc.updateTime
           ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` : null,
       }))
       .sort((a, b) => toTime(b.updatedAt || b.createdAt) - toTime(a.updatedAt || a.createdAt));
     let items = allItems;
-    if (!hasTeamWideCommercialAccess(membership)) {
+    if (!leadId && !hasTeamWideCommercialAccess(membership)) {
       const leadsSnap = await adminDb.collection("leads").where("tenantId", "==", tenantId).limit(1000).get();
       const visibleLeadIds = new Set(leadsSnap.docs.filter((doc) => canAccessAssignedCommercialRecord(membership, user.uid, doc.data() as Record<string, unknown>)).map((doc) => doc.id));
       items = allItems.filter((item) => visibleLeadIds.has(clean(item.leadId, 160)));
     }
 
-    return NextResponse.json({ ok: true, tenantId, items });
+    return NextResponse.json({ ok: true, tenantId, ...(leadId ? { leadId } : {}), items }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

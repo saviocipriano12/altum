@@ -9,6 +9,7 @@ import { CommercialReadNotice } from "@/components/client/commercial-read-notice
 import { ReferencedConversationMessage } from "@/components/client/referenced-conversation-message";
 import { CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
 import { CommercialQualificationReview } from "@/components/client/commercial-qualification-review";
+import { OpportunityProposals } from "@/app/cliente/painel/components/opportunity-proposals";
 import { InboxAudioRecorderControls, VoiceMessagePlayer } from "./voice-message-player";
 import { InstagramStoryPreview } from "./instagram-story-preview";
 import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount, formatChannelLabel } from "./conversation-channel-badge";
@@ -6030,6 +6031,9 @@ export default function ClienteInboxPage() {
                 }} />
             </details>
           ) : null}
+          {tenant?.tenantId && hasModule("crm") && canManageProposals ? <OpportunityProposals
+            key={JSON.stringify([arrivalScope, activeLead.id])} tenantId={tenant.tenantId} leadId={activeLead.id}
+            returnTo={conversationOrigin} onNavigate={rememberQueue} className="mt-3 border-t border-[var(--cliente-border)]" /> : null}
           <div className={styles.contextActions}>
             {isCommerceTenant ? (
               <Link className={styles.secondaryButton} href="/cliente/painel/produtos-servicos">Catálogo <ArrowRight size={13} /></Link>

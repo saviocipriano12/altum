@@ -15,6 +15,7 @@ import { commercialValueCoverage, isHotCommercialOpportunity, type CommercialRec
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
 import { CommercialQualificationReview } from "@/components/client/commercial-qualification-review";
+import { OpportunityProposals } from "@/app/cliente/painel/components/opportunity-proposals";
 import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
 import { CommercialReadReview } from "@/components/client/commercial-read-review";
 import { CrmDetailRequests, crmDetailScope, reconcileCrmStageDraft } from "@/lib/crm-detail-refresh";
@@ -2131,6 +2132,9 @@ function CrmWorkspaceContent() {
             {canManageProposals ? "Criar proposta" : "Ver propostas"}
           </CrmLinkButton>
         </div>
+        {tenant?.tenantId && canManageProposals ? <OpportunityProposals key={detailScope}
+          tenantId={tenant.tenantId} leadId={selectedLead.id} returnTo={walletReturnHref(selectedLead.id)}
+          className={styles.profileDisclosure} /> : null}
         {tenant?.tenantId && (canOperate || selectedAiEvidence.length > 0) ? (
           <CommercialQualificationReview key={`${detailScope}:${canOperate}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
             onSaved={() => loadDetail(selectedLead.id)} onEditingChange={setReviewingQualification}
