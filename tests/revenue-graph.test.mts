@@ -45,6 +45,22 @@ test("Revenue Graph uses paid Shopify orders and avoids duplicating the Finance 
   assert.equal(report.totals.revenue, 399);
 });
 
+test("Revenue Graph counts a shipped order only after its financial status confirms payment", () => {
+  const orderedAt = "2026-09-10T10:00:00.000Z";
+  const order = { id: "order-shop", leadId: "lead-shop", journeyState: "shipped", orderedAt, totalPrice: 399 };
+  const base = {
+    from: "2026-09-01T00:00:00.000Z", to: "2026-10-01T00:00:00.000Z", events: [],
+    leads: [{ id: "lead-shop", createdAt: orderedAt, pipelineStage: "proposta" }],
+    chats: [], appointments: [], proposals: [], finance: [], snapshots: [],
+  };
+  const awaitingPayment = buildRevenueGraph({ ...base, ecommerceOrders: [{ ...order, paymentStatus: "pending" }] });
+  assert.equal(awaitingPayment.totals.revenue, 0);
+  assert.equal(awaitingPayment.totals.customers, 0);
+  const paid = buildRevenueGraph({ ...base, ecommerceOrders: [{ ...order, paymentStatus: "paid" }] });
+  assert.equal(paid.totals.revenue, 399);
+  assert.equal(paid.totals.customers, 1);
+});
+
 test("Revenue Graph keeps unlinked traffic visible and excludes leads outside the cohort", () => {
   const report = buildRevenueGraph({
     from: "2026-09-01T00:00:00.000Z", to: "2026-10-01T00:00:00.000Z",

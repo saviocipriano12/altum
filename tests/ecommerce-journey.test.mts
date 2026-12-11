@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { deriveEcommerceOrderJourney, isPaidEcommerceJourneyState } from "../lib/ecommerce-journey.ts";
+import { deriveEcommerceOrderJourney, wasEcommerceOrderPaid } from "../lib/ecommerce-journey.ts";
 
 const ecommerceServerSource = readFileSync(new URL("../lib/server/ecommerce.ts", import.meta.url), "utf8");
 
 test("paid awaiting fulfillment remains previously paid on repeated updates", () => {
   const next = deriveEcommerceOrderJourney({ paymentStatus: "paid", fulfillmentStatus: "unfulfilled" });
   assert.equal(next.state, "fulfillment_pending");
-  assert.equal(isPaidEcommerceJourneyState(next.state), true);
-  const previouslyPaid = isPaidEcommerceJourneyState(next.state);
+  const previouslyPaid = wasEcommerceOrderPaid({ journeyState: next.state, paymentStatus: "paid" });
+  assert.equal(previouslyPaid, true);
   const purchaseDelta = next.paid && !previouslyPaid ? 1 : next.terminal && previouslyPaid ? -1 : 0;
   assert.equal(purchaseDelta, 0);
-  assert.equal(isPaidEcommerceJourneyState("order_created"), false);
-  assert.equal(isPaidEcommerceJourneyState("refunded"), false);
-  assert.match(ecommerceServerSource, /const previouslyPaid = isPaidEcommerceJourneyState\(input\.previousJourneyState\)/);
+  assert.equal(wasEcommerceOrderPaid({ journeyState: "order_created" }), false);
+  assert.equal(wasEcommerceOrderPaid({ journeyState: "refunded" }), false);
+  assert.match(ecommerceServerSource, /const previouslyPaid = wasEcommerceOrderPaid\(existingOrder\)/);
 });
 
 test("pedido pendente acompanha pagamento sem confirmar compra", () => {
@@ -38,6 +38,26 @@ test("rastreio identifica pedido enviado", () => {
   assert.equal(journey.state, "shipped");
   assert.equal(journey.shouldSendTracking, true);
   assert.equal(journey.shouldWaitForTracking, false);
+});
+
+test("expedição e entrega não promovem um pedido com pagamento pendente, parcial ou autorizado", () => {
+  for (const paymentStatus of ["pending", "partially_paid", "authorized", ""]) {
+    for (const fulfillmentStatus of ["fulfilled", "delivered"]) {
+      const journey = deriveEcommerceOrderJourney({ status: "created", paymentStatus, fulfillmentStatus, trackingCode: "BR123" });
+      assert.equal(journey.state, fulfillmentStatus === "delivered" ? "delivered" : "shipped");
+      assert.equal(journey.paid, false);
+      assert.equal(journey.pipelineStage, "proposta");
+      assert.equal(journey.shouldConfirmPurchase, false);
+      assert.equal(journey.shouldFollowUpPayment, true);
+      assert.equal(wasEcommerceOrderPaid({ journeyState: journey.state, status: "created", paymentStatus }), false);
+    }
+  }
+});
+
+test("a remessa antiga sem situação financeira mantém o tratamento contábil anterior", () => {
+  assert.equal(wasEcommerceOrderPaid({ journeyState: "shipped" }), true);
+  assert.equal(wasEcommerceOrderPaid({ journeyState: "delivered", paymentStatus: "pending" }), false);
+  assert.equal(wasEcommerceOrderPaid({ journeyState: "delivered", paymentStatus: "paid" }), true);
 });
 
 test("pos-venda comercial so e liberado depois da entrega", () => {
@@ -84,5 +104,5 @@ test("pedidos constroem perfil de recompra por transicao de pagamento, sem dupli
   assert.match(ecommerceServerSource, /Revenue changes only on a commercial state transition/);
   assert.match(ecommerceServerSource, /const purchaseDelta = journey\.paid && !previouslyPaid \? 1/);
   assert.match(ecommerceServerSource, /ecommerceCustomerLifetimeValue/);
-  assert.match(ecommerceServerSource, /previousJourneyState: committed\.previousJourneyState/);
+  assert.match(ecommerceServerSource, /previouslyPaid: committed\.previouslyPaid/);
 });

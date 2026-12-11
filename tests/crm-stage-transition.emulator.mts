@@ -74,7 +74,7 @@ async function orderFixture(name: string, manual = false, paymentStatus = "pendi
     normalized: { order: { externalOrderId: orderId, status: "created", paymentStatus, fulfillmentStatus: "", trackingCode } } });
   await adminDb.collection("automations").doc(`${input.leadId}_auto`).set({ tenantId, name: "Pendencia do pedido", enabled: true, status: "active",
     trigger: "lead_stage_changed", conditions: { sourceIn: [name] }, actions: [{ type: "create_task", title: "Revisar pedido ficticio" }] });
-  return { ...input, nextStage: paymentStatus === "paid" || trackingCode ? "ganho" : "proposta", orderSource: { id: eventId, connectionId, orderId } };
+  return { ...input, nextStage: paymentStatus === "paid" ? "ganho" : "proposta", orderSource: { id: eventId, connectionId, orderId } };
 }
 
 test("Shopify order stage-change automation must enqueue before any provider attempt", async () => {
@@ -711,9 +711,13 @@ test("paid Shopify evidence is retained without overwriting manual CRM stage or 
 
 test("shipping without confirmed payment cannot silently mark the opportunity won", async () => {
   const input = await orderFixture("unpaid-shipped", false, "pending", "QA-TRACKING");
+  await assert.rejects(setLeadPipelineStageWithEffects({ ...input, nextStage: "ganho" }), /CRM_STAGE_DESTINATION_INVALID/);
+  assert.equal((await tasks(input.leadId)).size, 0);
   const result = await setLeadPipelineStageWithEffects(input); assert.ok("id" in result);
-  assert.equal((await adminDb.collection("jobs").doc(String(result.id)).get()).data()?.outcome, "blocked_unconfirmed_purchase");
-  assert.equal((await adminDb.collection("leads").doc(input.leadId).get()).data()?.wonAt, undefined); assert.equal((await tasks(input.leadId)).size, 0);
+  assert.equal((await adminDb.collection("jobs").doc(String(result.id)).get()).data()?.nextStage, "proposta");
+  const lead = (await adminDb.collection("leads").doc(input.leadId).get()).data();
+  assert.equal(lead?.pipelineStage, "proposta");
+  assert.equal(lead?.wonAt, undefined);
 });
 
 test("order pipeline admission preserves storage failure instead of committing a false missing-funnel decision", async () => {

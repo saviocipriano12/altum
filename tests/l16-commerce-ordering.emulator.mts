@@ -30,6 +30,55 @@ test('Commerce P10 old product cannot replace newer catalog and knowledge state'
 test('Commerce current newer product update changes both catalog and knowledge',()=>evidence('positive-current-product',async d=>{const f=await commerceFixture('current_product'),first=await sendCommerce(f,'products/create',product(f.orderId,'Initial',40,10)),before=await commerceState(f),response=await sendCommerce(f,'products/update',product(f.orderId,'Current',250,40)),after=await commerceState(f);Object.assign(d,{f,first,before,response,after});assert.equal(response.status,200);assert.equal(after.ecommerce_products[0].priceFrom,250);assert.equal(after.kb_docs[0].priceFrom,250);}));
 test('Commerce O06 old paid order cannot undo newer full refund',()=>evidence('O06-refund-paid',async d=>{const f=await commerceFixture('refund_paid'),paid=await sendCommerce(f,'orders/paid',order(f,{updated_at:time(20)})),refunded=await sendCommerce(f,'orders/updated',order(f,{financial_status:'refunded',status:'refunded',updated_at:time(40)})),before=await commerceState(f),response=await sendCommerce(f,'orders/paid',order(f,{updated_at:time(30)})),after=await commerceState(f);Object.assign(d,{f,paid,refunded,before,response,after});assert.equal(response.status,200);assert.equal(before.ecommerce_customers[0].totalOrders,0);assert.equal(after.ecommerce_orders[0].journeyState,'refunded');assert.equal(after.ecommerce_customers[0].totalOrders,0);assert.equal(after.ecommerce_customers[0].lifetimeValue,0);assert.equal(after.leads[0].commercialState.ecommerceCustomerOrders,0);}));
 test('Commerce current full refund preserves financial projection zero',()=>evidence('positive-current-refund',async d=>{const f=await commerceFixture('current_refund'),paid=await sendCommerce(f,'orders/paid',order(f,{updated_at:time(20)})),before=await commerceState(f),response=await sendCommerce(f,'orders/updated',order(f,{financial_status:'refunded',status:'refunded',updated_at:time(40)})),after=await commerceState(f);Object.assign(d,{f,paid,before,response,after});assert.equal(response.status,200);assert.equal(after.ecommerce_customers[0].totalOrders,0);assert.equal(after.ecommerce_customers[0].lifetimeValue,0);assert.equal(after.leads[0].commercialState.ecommerceCustomerOrders,0);}));
+
+test("Shopify purchase is counted once only after a shipped order is paid", () => evidence("shipped-before-payment", async (detail) => {
+  const fixture = await commerceFixture("shipped_before_payment");
+  const orderedAt = time(5);
+  const shippedOrder = order(fixture, {
+    created_at: orderedAt,
+    updated_at: time(20),
+    financial_status: "pending",
+    fulfillment_status: "fulfilled",
+    fulfillments: [{ tracking_number: "QA-TRACK-001" }],
+  });
+  const shipped = await sendCommerce(fixture, "orders/updated", shippedOrder);
+  const awaitingPayment = await commerceState(fixture);
+  Object.assign(detail, { fixture, shipped, awaitingPayment });
+  assert.equal(shipped.status, 200);
+  assert.equal(awaitingPayment.ecommerce_orders[0].journeyState, "shipped");
+  assert.equal(awaitingPayment.leads[0].pipelineStage, "proposta");
+  assert.equal(awaitingPayment.ecommerce_customers[0].totalOrders, 0);
+  assert.equal(awaitingPayment.ecommerce_customers[0].lifetimeValue, 0);
+  assert.equal(awaitingPayment.ecommerce_commercial_actions.some((action: { type: string }) => action.type === "purchase_confirmation"), false);
+  assert.ok(awaitingPayment.lead_tasks.some((task: { source: string; status: string }) =>
+    task.source === "ecommerce_payment_pending" && task.status === "pending"));
+
+  const paidOrder = { ...shippedOrder, updated_at: time(40), financial_status: "paid" };
+  const paid = await sendCommerce(fixture, "orders/paid", paidOrder);
+  const replay = await sendCommerce(fixture, "orders/paid", paidOrder, paid.delivery);
+  const stale = await sendCommerce(fixture, "orders/updated", { ...shippedOrder, updated_at: time(30) });
+  const confirmed = await commerceState(fixture);
+  Object.assign(detail, { paid, replay, stale, confirmed });
+  for (const result of [paid, replay, stale]) assert.equal(result.status, 200);
+  assert.equal(replay.body.replayed, true);
+  assert.equal(confirmed.ecommerce_orders.length, 1);
+  assert.equal(confirmed.ecommerce_orders[0].paymentStatus, "paid");
+  assert.equal(confirmed.ecommerce_orders[0].leadId, awaitingPayment.leads[0].id);
+  assert.equal(confirmed.leads[0].pipelineStage, "ganho");
+  assert.equal(confirmed.ecommerce_customers[0].totalOrders, 1);
+  assert.equal(confirmed.ecommerce_customers[0].lifetimeValue, 100);
+  const purchases = confirmed.growth_events.filter((event: { name: string }) => event.name === "purchase_completed");
+  const confirmations = confirmed.ecommerce_commercial_actions.filter((action: { type: string }) => action.type === "purchase_confirmation");
+  assert.equal(purchases.length, 1);
+  assert.equal(confirmations.length, 1);
+  assert.ok(confirmed.lead_tasks.some((task: { source: string; status: string }) =>
+    task.source === "ecommerce_payment_pending" && task.status === "done"));
+  const history = await adminDb.collection("leads").doc(awaitingPayment.leads[0].id).collection("events").get();
+  const paymentEvents = history.docs.map((entry) => entry.data()).filter((entry) => entry.type === "ecommerce_order" && entry.title === "Pagamento confirmado");
+  assert.equal(paymentEvents.length, 1);
+  assert.equal(paymentEvents[0].metadata.paymentStatus, "paid");
+  assert.equal(confirmed.chat_outbound_jobs.length, 0);
+}));
 test('Commerce O11 old abandoned snapshot cannot reopen recovered cart',()=>evidence('O11-cart-order',async d=>{const f=await commerceFixture('cart_order'),first=await sendCommerce(f,'checkouts/create',cart(f,20)),recovered=await sendCommerce(f,'checkouts/update',cart(f,40,true)),before=await commerceState(f),response=await sendCommerce(f,'checkouts/create',cart(f,30)),after=await commerceState(f);Object.assign(d,{f,first,recovered,before,response,after});assert.equal(recovered.status,200);assert.equal(response.status,200);assert.equal(before.ecommerce_abandoned_carts[0].status,'recovered');assert.equal(after.ecommerce_abandoned_carts[0].status,'recovered');assert.equal(after.chat_outbound_jobs.length,0);assert(!after.ecommerce_commercial_actions.some((row:{type:string;status:string})=>row.type==='abandoned_cart_recovery'&&row.status==='pending'));}));
 async function sendWoo(f:CommerceFixture,payload:Record<string,unknown>,id:string){const raw=JSON.stringify(payload),r=await commercePost(new Request('http://127.0.0.1/api/webhooks/ecommerce/woocommerce?tenantId='+f.tenantId+'&connectionId='+f.connectionId,{method:'POST',body:raw,headers:{'content-type':'application/json','x-wc-webhook-topic':'product.updated','x-wc-webhook-id':id,'x-wc-webhook-signature':createHmac('sha256','FICTITIOUS_L15_CONNECTION_ONLY').update(raw).digest('base64')}}),{params:Promise.resolve({provider:'woocommerce'})});return {status:r.status,body:await r.json()};}
 test('WooCommerce W05 old delivery replay cannot replace newer product',()=>evidence('W05-woo-replay',async d=>{const f=await commerceFixture('woo_replay');await adminDb.collection('ecommerce_connections').doc(f.connectionId).update({provider:'woocommerce',storeUrl:'https://fictitious-woo.invalid'});const older={id:f.orderId,name:'Old Woo product',price:'40.00',status:'publish',date_modified_gmt:'2026-11-01T12:00:10'},newer={...older,name:'Current Woo product',price:'250.00',date_modified_gmt:'2026-11-01T12:00:40'},oldId='woo_old_'+run,first=await sendWoo(f,older,oldId),second=await sendWoo(f,newer,'woo_new_'+run),before=await commerceState(f),response=await sendWoo(f,older,oldId),after=await commerceState(f);Object.assign(d,{f,older,newer,first,second,before,response,after});assert.equal(response.status,200);assert.equal(after.ecommerce_products.length,1);assert.equal(after.ecommerce_products[0].name,'Current Woo product');assert.equal(after.ecommerce_products[0].priceFrom,250);assert.equal(after.kb_docs[0].priceFrom,250);}));
@@ -99,7 +148,7 @@ test('L16 turn held order replay and later snapshot do not remove reconciliation
 test('L16 turn serializes downstream completion and recovers a busy refund through the original ready consumer',()=>evidence('turn-downstream-busy-recovery',async d=>{
  const f=await commerceFixture('turn_downstream');await fictitiousShopifyCallback(f,'orders/paid');const ctx=new AsyncLocalStorage<string>(),original=adminDb.runTransaction.bind(adminDb);let paused=false,expired=false,release!:()=>void,arrived!:()=>void;
  const gate=new Promise<void>(r=>{release=r;}),ready=new Promise<void>(r=>{arrived=r;}),timer=setTimeout(()=>{expired=true;release();},15000);
- adminDb.runTransaction=(async(callback,options)=>{const result=await original(callback,options);if(ctx.getStore()==='older'&&!paused&&result&&typeof result==='object'&&'previousJourneyState'in result){paused=true;arrived();await gate;}return result;})as typeof adminDb.runTransaction;
+ adminDb.runTransaction=(async(callback,options)=>{const result=await original(callback,options);if(ctx.getStore()==='older'&&!paused&&result&&typeof result==='object'&&'previouslyPaid'in result){paused=true;arrived();await gate;}return result;})as typeof adminDb.runTransaction;
  try{const pending=ctx.run('older',()=>sendCommerce(f,'orders/paid',order(f,{created_at:time(1),updated_at:time(20)})));await Promise.race([ready,new Promise((_,reject)=>setTimeout(()=>reject(new Error('LAB committed order barrier not reached')),5000))]);
   const beforeBusy=await commerceState(f),refund=order(f,{created_at:time(1),updated_at:time(40),financial_status:'refunded',status:'refunded'}),delivery='busy_refund_'+run+'_'+ ++seq,newer=await sendCommerce(f,'orders/updated',refund,delivery),afterBusy=await commerceState(f);
   assert(!expired);assert.equal(newer.status,503);assert.equal(newer.body.retryable,true);assert.equal(newer.body.processingState,'ready');assert.equal(newer.body.completed,false);assert.deepEqual(business(afterBusy),business(beforeBusy));
@@ -119,13 +168,13 @@ test('L16 turn delayed older claim cannot execute CRM after a newer completed re
 }));
 test('L16 turn failed first atomic accounting write releases exclusion without replaying an uncertain source',()=>evidence('turn-pristine-financial-failure',async d=>{
  const f=await commerceFixture('turn_pristine');await fictitiousShopifyCallback(f,'orders/paid');const payload=order(f,{created_at:time(1),updated_at:time(20)}),original=adminDb.runTransaction.bind(adminDb);let injected=false;
- adminDb.runTransaction=(async(callback,options)=>original(async tx=>{const result=await callback(tx);if(!injected&&result&&typeof result==='object'&&'previousJourneyState'in result){injected=true;throw new Error('FICTITIOUS_BEFORE_ORDER_CUSTOMER_COMMIT');}return result;},options))as typeof adminDb.runTransaction;
+ adminDb.runTransaction=(async(callback,options)=>original(async tx=>{const result=await callback(tx);if(!injected&&result&&typeof result==='object'&&'previouslyPaid'in result){injected=true;throw new Error('FICTITIOUS_BEFORE_ORDER_CUSTOMER_COMMIT');}return result;},options))as typeof adminDb.runTransaction;
  let first:Awaited<ReturnType<typeof sendCommerce>>;try{first=await sendCommerce(f,'orders/paid',payload);}finally{adminDb.runTransaction=original;}
  const failed=await commerceState(f),second=await sendCommerce(f,'orders/updated',payload),after=await commerceState(f);Object.assign(d,{f,first,failed,second,after,injected});assert(injected);assert.equal(first.status,500);assert.equal(failed.ecommerce_orders.length,0);assert.equal(failed.ecommerce_customers.length,0);assert.equal(failed.commerce_resource_state_internal.length,0);assert.equal(second.body.completed,true);assert.equal(after.ecommerce_customers[0].totalOrders,1);assert.equal(after.leads[0].commercialState.ecommerceCustomerOrders,1);
 }));
 test('L16 turn lost accounting acknowledgement holds partial effects instead of running a newer event',()=>evidence('turn-lost-financial-ack',async d=>{
  const f=await commerceFixture('turn_lost_ack');await fictitiousShopifyCallback(f,'orders/paid');const original=adminDb.runTransaction.bind(adminDb);let injected=false;
- adminDb.runTransaction=(async(callback,options)=>{const result=await original(callback,options);if(!injected&&result&&typeof result==='object'&&'previousJourneyState'in result){injected=true;throw new Error('FICTITIOUS_ORDER_CUSTOMER_ACK_LOST');}return result;})as typeof adminDb.runTransaction;
+ adminDb.runTransaction=(async(callback,options)=>{const result=await original(callback,options);if(!injected&&result&&typeof result==='object'&&'previouslyPaid'in result){injected=true;throw new Error('FICTITIOUS_ORDER_CUSTOMER_ACK_LOST');}return result;})as typeof adminDb.runTransaction;
  let first:Awaited<ReturnType<typeof sendCommerce>>;try{first=await sendCommerce(f,'orders/paid',order(f,{created_at:time(1),updated_at:time(20)}));}finally{adminDb.runTransaction=original;}
  const partial=await commerceState(f),newer=await sendCommerce(f,'orders/updated',order(f,{created_at:time(1),updated_at:time(40),financial_status:'refunded',status:'refunded'})),after=await commerceState(f);
  Object.assign(d,{f,first,partial,newer,after,injected,limit:'Finance/customer commit proved by durable nonce receipt; CRM did not start. Explicit reconciliation required; no automatic recovery claimed.'});assert(injected);assert.equal(first.status,500);assert.equal(partial.ecommerce_orders.length,1);assert.equal(partial.leads.length,0);assert.equal(cursor(partial).status,'reconciliation_required');assert.equal(newer.body.requiresReconciliation,true);assert.deepEqual(business(after),business(partial));

@@ -1,4 +1,5 @@
 import { extractLeadAttributionSummary, isMeetingStatusCountable, isQualifiedLeadStage, isWonLeadStage, resolveLeadPotentialValue } from "@/lib/server/attribution";
+import { wasEcommerceOrderPaid } from "@/lib/ecommerce-journey";
 
 export type RevenueGraphRow = { id: string } & Record<string, unknown>;
 export type RevenueGraphInput = {
@@ -105,11 +106,9 @@ export function buildRevenueGraph(input: RevenueGraphInput) {
   const ecommerceLeadIds = new Set<string>();
   for (const order of input.ecommerceOrders || []) {
     const leadId = clean(order.leadId, 180);
-    const journey = clean(order.journeyState, 80);
-    const paidOrder = ["payment_confirmed", "fulfillment_pending", "shipped", "delivered", "partially_refunded"].includes(journey);
     const occurredAt = order.orderedAt || order.updatedAt || order.createdAt;
     const group = leadGroup.get(leadId);
-    if (!group || !paidOrder || !inRange(occurredAt, from, to)) continue;
+    if (!group || !wasEcommerceOrderPaid(order) || !inRange(occurredAt, from, to)) continue;
     ecommerceLeadIds.add(leadId);
     group.customers.add(leadId);
     group.revenue += number(order.totalPrice);

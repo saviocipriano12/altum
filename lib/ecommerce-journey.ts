@@ -20,9 +20,16 @@ export type EcommerceOrderJourney = {
   shouldCreatePostPurchaseUpsell: boolean;
 };
 
-export function isPaidEcommerceJourneyState(value: unknown) {
+function isLegacyPaidJourneyState(value: unknown) {
   const state = typeof value === "string" ? value.trim().toLowerCase() : "";
   return ["payment_confirmed", "fulfillment_pending", "shipped", "delivered", "partially_refunded"].includes(state);
+}
+
+export function wasEcommerceOrderPaid(order: Record<string, unknown> | null | undefined) {
+  if (!order) return false;
+  // Older rows without a financial snapshot retain their previous accounting treatment.
+  if (typeof order.paymentStatus !== "string") return isLegacyPaidJourneyState(order.journeyState);
+  return deriveEcommerceOrderJourney(order).paid;
 }
 
 function tokens(...values: unknown[]) {
@@ -92,7 +99,7 @@ export function deriveEcommerceOrderJourney(input: {
     state,
     paid,
     terminal,
-    pipelineStage: terminal ? "perdido" : paid || state === "shipped" || state === "delivered" ? "ganho" : "proposta",
+    pipelineStage: terminal ? "perdido" : paid ? "ganho" : "proposta",
     shouldConfirmPurchase: paid && !terminal && !partiallyRefunded,
     shouldFollowUpPayment: !paid && !terminal,
     shouldSendTracking: !terminal && hasTracking,

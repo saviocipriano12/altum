@@ -18,7 +18,7 @@ import { fetchShopifyProductSnapshot, fetchShopifyChildOrderSnapshot } from "@/l
 import { equivalentShopifyOrderIds, readBusinessShopifyOrder, isShopifyChildOrderTopic, shopifyChildOrderReference } from "@/lib/shopify-order-identity";
 import { resolveShopifyOrderTarget } from "@/lib/server/commerce/shopify-order-target";
 import { CommerceReadDeferred } from "@/lib/commerce-resource-deferred";
-import { deriveEcommerceOrderJourney, isPaidEcommerceJourneyState } from "@/lib/ecommerce-journey";
+import { deriveEcommerceOrderJourney, wasEcommerceOrderPaid } from "@/lib/ecommerce-journey";
 import { normalizeEcommerceAgentRollout, type EcommerceAgentRollout } from "@/lib/ecommerce-agent-policy";
 import { recommendEcommerceRelatedOffer, type EcommerceOfferRecommendation } from "@/lib/ecommerce-recommendation";
 import { recordNativeGrowthEvent } from "@/lib/server/growth/record-event";
@@ -499,9 +499,8 @@ async function commitEcommerceOrderAndCustomer(input: {
     const snapshot = ref ? await tx.get(ref) : null;
     const current = snapshot?.data() || {};
     if (snapshot?.exists && (current.tenantId !== input.tenantId || current.connectionId !== input.connectionId || current.provider !== input.provider || current.customerKey !== customerKey)) throw new Error("ecommerce_customer_identity_changed");
-    const previousJourneyState = clean(existingOrder?.journeyState, 60);
     const journey = deriveEcommerceOrderJourney(input.order);
-    const previouslyPaid = isPaidEcommerceJourneyState(previousJourneyState);
+    const previouslyPaid = wasEcommerceOrderPaid(existingOrder);
     // Read the order state inside the same transaction that applies its delta.
     // Replays and competing lifecycle events cannot both claim one transition.
     const purchaseDelta = journey.paid && !previouslyPaid ? 1 : journey.terminal && previouslyPaid ? -1 : 0;
@@ -553,7 +552,7 @@ async function commitEcommerceOrderAndCustomer(input: {
       createdAt: orderSnapshot.exists ? existingOrder?.createdAt || FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
     }, { merge: true });
     if (!orderSnapshot.exists) tx.update(connectionRef, { orderCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
-    return { previousJourneyState, customerProfile: ref ? summary : null };
+    return { previouslyPaid, customerProfile: ref ? summary : null };
   });
 }
 
@@ -755,12 +754,12 @@ async function syncOrderToCommercial(input: {
   order: NormalizedOrder;
   eventId: string;
   sourceEventId: string;
-  previousJourneyState?: string;
+  previouslyPaid: boolean;
   customerProfile: Awaited<ReturnType<typeof commitEcommerceOrderAndCustomer>>["customerProfile"];
 }) {
   const order = input.order;
   const journey = deriveEcommerceOrderJourney(order);
-  const previouslyPaid = isPaidEcommerceJourneyState(input.previousJourneyState);
+  const paymentJustConfirmed = journey.paid && !input.previouslyPaid && journey.state !== "partially_refunded";
   const productText = order.purchasedProductNames.length ? order.purchasedProductNames.join(", ") : "produtos do pedido";
   const lead = await recordInboundLead({
     tenantId: input.tenantId,
@@ -833,7 +832,7 @@ async function syncOrderToCommercial(input: {
       attribution: order.attribution,
     });
   }
-  if (journey.terminal && previouslyPaid) {
+  if (journey.terminal && input.previouslyPaid) {
     await recordNativeGrowthEvent({
       tenantId: input.tenantId,
       eventId: `ecommerce_refund:${input.connectionId}:${order.externalOrderId}`,
@@ -923,7 +922,7 @@ async function syncOrderToCommercial(input: {
       },
       eventData: {
       type: "ecommerce_order",
-      title: journey.state === "payment_confirmed" ? "Pagamento confirmado" : journey.state === "delivered" ? "Pedido entregue" : journey.state === "shipped" ? "Pedido enviado" : journey.terminal ? "Pedido encerrado" : "Pedido recebido",
+      title: paymentJustConfirmed || journey.state === "payment_confirmed" ? "Pagamento confirmado" : journey.state === "delivered" ? "Pedido entregue" : journey.state === "shipped" ? "Pedido enviado" : journey.terminal ? "Pedido encerrado" : "Pedido recebido",
       detail: `Pedido ${order.orderNumber || order.externalOrderId} em ${providerLabel(input.provider)}. Itens: ${productText}.`,
       metadata: {
         connectionId: input.connectionId,
@@ -931,6 +930,7 @@ async function syncOrderToCommercial(input: {
         orderId: order.externalOrderId,
         orderNumber: order.orderNumber,
         totalPrice: order.totalPrice,
+        paymentStatus: order.paymentStatus,
         trackingCode: order.trackingCode,
         journeyState: journey.state,
         eventId: input.eventId,
@@ -1809,7 +1809,7 @@ export async function processEcommerceWebhook(input: {
       order: businessOrder,
       eventId: normalized.externalEventId,
       sourceEventId: eventRef.id,
-      previousJourneyState: committed.previousJourneyState,
+      previouslyPaid: committed.previouslyPaid,
       customerProfile: committed.customerProfile,
     });
     await adminDb.runTransaction(async tx => {
