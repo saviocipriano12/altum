@@ -114,6 +114,48 @@ test("the proposal only links to the approved message in an accessible current c
   }
 });
 
+test("proposal versions must link back to the same opportunity and separate a draft from a replacement", async () => {
+  const original = await fixture("version-root");
+  const draftId = original.budgetId + "_counter";
+  const draft = adminDb.collection("orcamentos").doc(draftId);
+  const commercialCaseId = original.leadId + "_case", negotiationReviewId = original.leadId + "_review";
+  const originalFields = { source: "commercial_os", status: "Enviado", commercialCaseId };
+  await original.budget.update({ ...originalFields,
+    commercialNegotiation: { status: "draft_created", draftProposalId: draftId, negotiationReviewId } });
+  await draft.set({ tenantId, leadId: original.leadId, source: "commercial_os", commercialCaseId,
+    titulo: "Contraproposta QA", status: "Rascunho", valorTotal: 90,
+    commercialRevision: { kind: "counterproposal", baseProposalId: original.budgetId, negotiationReviewId } });
+  const links = async (budgetId: string) => {
+    const response = await readProposal(new Request("http://127.0.0.1/qa-proposal-update", {
+      headers: { authorization: `Bearer ${token}` },
+    }), { params: Promise.resolve({ tenantId, budgetId }) });
+    assert.equal(response.status, 200);
+    return (await response.json()).item.versionLinks;
+  };
+  assert.deepEqual(await links(original.budgetId), [{
+    id: draftId, relation: "draft", titulo: "Contraproposta QA", valorTotal: 90, status: "Rascunho", commercialNegotiation: {},
+  }]);
+  assert.equal((await links(draftId))[0]?.id, original.budgetId);
+  assert.equal((await links(draftId))[0]?.relation, "previous");
+  await draft.update({ status: "Enviado" });
+  await original.budget.update({
+    "commercialNegotiation.status": "counterproposal_sent",
+    "commercialNegotiation.supersededByProposalId": draftId,
+  });
+  assert.equal((await links(original.budgetId))[0]?.relation, "replacement");
+  assert.equal((await links(draftId))[0]?.commercialNegotiation?.status, "counterproposal_sent");
+  await draft.update({ "commercialRevision.negotiationReviewId": "stale-review" });
+  assert.deepEqual(await links(original.budgetId), []);
+  await draft.update({ "commercialRevision.negotiationReviewId": negotiationReviewId, commercialCaseId: "another-case" });
+  assert.deepEqual(await links(original.budgetId), []);
+  await draft.update({ commercialCaseId, leadId: tenantId + "_other-lead" });
+  assert.deepEqual(await links(original.budgetId), []);
+  await draft.update({ leadId: original.leadId, "commercialRevision.baseProposalId": "wrong-base" });
+  assert.deepEqual(await links(original.budgetId), []);
+  await original.budget.update({ "commercialNegotiation.supersededByProposalId": original.budgetId });
+  assert.deepEqual(await links(original.budgetId), []);
+});
+
 test("draft edits and acceptance require the version the user reviewed", async () => {
   const input = await fixture("draft-version");
   const readCurrent = () => readProposal(new Request("http://127.0.0.1/qa-proposal-update", {

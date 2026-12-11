@@ -4,6 +4,13 @@ type ProposalStatusSource = {
   commercialNegotiation?: { status?: string; supersededByProposalId?: string };
 };
 
+export type ProposalVersionLink = ProposalStatusSource & {
+  id: string;
+  relation: "previous" | "draft" | "replacement";
+  titulo?: string;
+  valorTotal?: number;
+};
+
 export function localDay(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }

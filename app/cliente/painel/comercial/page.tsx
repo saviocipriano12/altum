@@ -45,7 +45,7 @@ import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-ca
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { supportChargeHelpHref } from "@/lib/client-support";
 import { canEditProposalDraft, ProposalDraftEditor } from "./proposal-draft-editor";
-import { expiredProposal, localDay, proposalStatus, proposalStatusLabel, supersededProposal } from "@/lib/commercial-proposal-status";
+import { expiredProposal, localDay, proposalStatus, proposalStatusLabel, supersededProposal, type ProposalVersionLink } from "@/lib/commercial-proposal-status";
 import { proposalDeliveryConversationHref } from "@/lib/conversation-source-link";
 import styles from "./sales-workspace.module.css";
 
@@ -90,6 +90,7 @@ type BudgetItem = {
     providerReference?: string;
   };
   deliveryMessage?: { chatId: string; messageId: string; generation: string; state: "sent" | "delivered" };
+  versionLinks?: ProposalVersionLink[] | null;
   commercialRevision?: {
     kind?: "counterproposal";
     baseProposalId?: string;
@@ -97,6 +98,7 @@ type BudgetItem = {
   commercialNegotiation?: {
     status?: string;
     supersededByProposalId?: string;
+    draftProposalId?: string;
   };
   updatedAt?: unknown;
 };
@@ -264,7 +266,7 @@ function CommercialWorkspace() {
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [finance, setFinance] = useState<FinanceItem[]>([]);
   const activeTab = shouldOpenProposal ? "proposals" : commercialSalesTabFrom(searchParams);
-  const selectionKey = recordFromQuery && !shouldOpenProposal ? JSON.stringify([activeTab, recordFromQuery]) : null;
+  const selectionKey = recordFromQuery && !shouldOpenProposal ? JSON.stringify([tenantId, leadFromQuery, activeTab, recordFromQuery]) : null;
   const [proposalLookup, setProposalLookup] = useState<SaleLookup<BudgetItem> | null>(null);
   const [financeLookup, setFinanceLookup] = useState<SaleLookup<FinanceItem> | null>(null);
   const [chargeReviewLookup, setChargeReviewLookup] = useState<SaleLookup<CommercialChargeAction> | null>(null);
@@ -1040,9 +1042,9 @@ function CommercialWorkspace() {
   const linkedProposalId = commercialRecordId(selectedFinance?.orcamentoId);
   const linkedProposal = selectedFinance?.orcamentoId && selectedFinance.leadId
     ? budgets.find(item => item.id === selectedFinance.orcamentoId && item.leadId === selectedFinance.leadId) : null;
-  const previousId = selectedBudget?.commercialRevision?.baseProposalId;
-  const replacementId = selectedBudget?.commercialNegotiation?.supersededByProposalId;
-  const versions = selectedBudget ? budgets.filter(item => item.leadId === selectedBudget.leadId && (item.id === previousId || item.id === replacementId)) : [];
+  const versions = selectedBudget?.versionLinks;
+  const showsVersionHistory = Boolean(selectedBudget?.commercialRevision?.baseProposalId ||
+    selectedBudget?.commercialNegotiation?.draftProposalId || (selectedBudget && supersededProposal(selectedBudget)));
   const financeSummary = useMemo(() => filteredFinance.reduce((totals, row) => {
     if (row.tipo === "Despesa" || typeof row.valor !== "number") return totals;
     const status = commercialFinanceStatus(row);
@@ -1208,15 +1210,23 @@ function CommercialWorkspace() {
               ) : null}
             </section>
           ) : null}
-          {versions.length ? <section className={styles.detailGroup}>
+          {showsVersionHistory ? <section className={styles.detailGroup} aria-label="Versões vinculadas">
             <h3>Versões vinculadas</h3>
-            <ul>{versions.map(item => <li key={item.id}>
+            {versions?.length ? <ul>{versions.map(item => <li key={item.id}>
               <CrmButton type="button" onClick={() => selectRecord("proposals", item.id)}>
-                {item.id === replacementId ? "Ver a nova versão" : "Ver versão anterior"} <ChevronRight size={14} aria-hidden="true" />
+                {item.relation === "replacement" ? "Ver a nova versão" : item.relation === "draft"
+                  ? "Abrir rascunho da contraproposta" : "Ver versão anterior"} <ChevronRight size={14} aria-hidden="true" />
               </CrmButton>
-              <p className={styles.muted}>{item.titulo || "Proposta"} · {formatCrmMoney(item.valorTotal)}</p>
-            </li>)}</ul>
-          </section> : supersededProposal(selectedBudget) ? <p className={styles.muted}>A versão atual não está entre as propostas disponíveis nesta consulta.</p> : null}
+              <p className={styles.muted}>{item.titulo || "Proposta"} · {proposalStatusLabel(proposalStatus(item))}
+                {typeof item.valorTotal === "number" ? ` · ${formatCrmMoney(item.valorTotal)}` : ""}
+              </p>
+            </li>)}</ul> : versions === null ? <>
+              <p className={styles.muted} role="status">Não foi possível consultar as versões vinculadas.</p>
+              <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>Tentar novamente</CrmButton>
+            </> : <p className={styles.muted} role="status">
+              {versions ? "Nenhuma versão vinculada disponível para consulta." : "Conferindo as versões vinculadas…"}
+            </p>}
+          </section> : null}
           {selectedBudget.resumo ? <section className={styles.detailGroup}>
             <div className={styles.headingLine}>
               <h3>Escopo e condições</h3>

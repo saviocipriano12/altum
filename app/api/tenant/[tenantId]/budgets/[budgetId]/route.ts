@@ -10,6 +10,48 @@ import { proposalDeliveryDigest } from "@/lib/server/commercial-os/proposal-deli
 import { isVisibleCommercialMessage } from "@/lib/server/commercial-os/handoff-evidence";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { conversationMessageReference } from "@/lib/server/crm/observation-receipt-identity";
+import type { ProposalVersionLink } from "@/lib/commercial-proposal-status";
+
+async function readProposalVersions(budgetId: string, budget: FirebaseFirestore.DocumentData): Promise<ProposalVersionLink[]> {
+  const revision = budget.commercialRevision;
+  const negotiation = budget.commercialNegotiation;
+  const previousId = revision?.kind === "counterproposal" ? commercialRecordId(revision.baseProposalId) : null;
+  const replacementId = commercialRecordId(negotiation?.supersededByProposalId);
+  const draftId = !replacementId && negotiation?.status === "draft_created"
+    ? commercialRecordId(negotiation.draftProposalId) : null;
+  const nextId = replacementId || draftId;
+  if (previousId && previousId === nextId) return [];
+  const candidates = [
+    ...(previousId && previousId !== budgetId ? [{ id: previousId, relation: "previous" as const }] : []),
+    ...(nextId && nextId !== budgetId ? [{ id: nextId, relation: replacementId ? "replacement" as const : "draft" as const }] : []),
+  ];
+  if (!candidates.length) return [];
+  const snapshots = await adminDb.getAll(...candidates.map(item => adminDb.collection("orcamentos").doc(item.id)));
+  return snapshots.flatMap((snapshot, index) => {
+    const item = snapshot.data(), { relation } = candidates[index];
+    if (!item || item.tenantId !== budget.tenantId || item.leadId !== budget.leadId || item.deletedAt ||
+      (item.commercialCaseId && budget.commercialCaseId && item.commercialCaseId !== budget.commercialCaseId)) return [];
+    const linked = relation === "previous"
+      ? item.commercialNegotiation?.supersededByProposalId === budgetId ||
+        (item.commercialNegotiation?.status === "draft_created" && item.commercialNegotiation?.draftProposalId === budgetId)
+      : item.commercialRevision?.kind === "counterproposal" && item.commercialRevision?.baseProposalId === budgetId;
+    if (!linked || (relation === "draft" && item.status !== "Rascunho")) return [];
+    const relatedReview = relation === "previous" ? item.commercialNegotiation?.negotiationReviewId : item.commercialRevision?.negotiationReviewId;
+    const selectedReview = relation === "previous" ? revision?.negotiationReviewId : negotiation?.negotiationReviewId;
+    if (relatedReview && selectedReview && relatedReview !== selectedReview) return [];
+    return [{
+      id: snapshot.id, relation,
+      titulo: typeof item.titulo === "string" ? item.titulo : undefined,
+      valorTotal: typeof item.valorTotal === "number" && Number.isFinite(item.valorTotal) ? item.valorTotal : undefined,
+      status: typeof item.status === "string" ? item.status : undefined,
+      validade: typeof item.validade === "string" ? item.validade : undefined,
+      commercialNegotiation: {
+        status: item.commercialNegotiation?.status === "counterproposal_sent" ? "counterproposal_sent" : undefined,
+        supersededByProposalId: commercialRecordId(item.commercialNegotiation?.supersededByProposalId) ?? undefined,
+      },
+    }];
+  });
+}
 
 async function readDeliveryMessage(budgetId: string, budget: FirebaseFirestore.DocumentData, scope: Pick<
   Parameters<typeof readChatCommercialAccess>[0], "membership" | "userId" | "tenantId"
@@ -65,7 +107,13 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       return NextResponse.json({ error: "Proposta indisponível." }, { status: 404 });
     }
     assertAssignedCommercialRecordAccess(membership, user.uid, lead);
-    const deliveryMessage = await readDeliveryMessage(budgetId, budget, { membership, userId: user.uid, tenantId });
+    const [deliveryMessage, versionLinks] = await Promise.all([
+      readDeliveryMessage(budgetId, budget, { membership, userId: user.uid, tenantId }),
+      readProposalVersions(budgetId, budget).catch(() => {
+        console.warn("Falha ao consultar as versões vinculadas da proposta.");
+        return null;
+      }),
+    ]);
     return NextResponse.json({ item: {
       id: snapshot.id,
       revision: Number(budget.revision || 0),
@@ -81,10 +129,12 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       updatedAt: budget.updatedAt,
       commercialDelivery: budget.commercialDelivery?.state ? { state: budget.commercialDelivery.state } : undefined,
       deliveryMessage,
+      versionLinks,
       commercialRevision: budget.commercialRevision ? { kind: budget.commercialRevision.kind, baseProposalId: budget.commercialRevision.baseProposalId } : undefined,
       commercialNegotiation: budget.commercialNegotiation ? {
         status: budget.commercialNegotiation.status,
         supersededByProposalId: budget.commercialNegotiation.supersededByProposalId,
+        draftProposalId: budget.commercialNegotiation.draftProposalId,
       } : undefined,
     } }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
