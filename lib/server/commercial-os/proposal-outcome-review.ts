@@ -1,12 +1,14 @@
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { RouteAuthError } from "@/app/lib/server/route-auth";
-import { hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
+import { assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { commitProposalMutation, processProposalMutation } from "@/lib/server/crm/proposal-mutation";
 import { assertTenantAccess, assertTenantCapability, type TenantMembership } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { proposalDeliveryDigest } from "./proposal-delivery-contract";
+import { isHandoffId, readHandoffChatAuthority } from "./handoff-evidence";
+import { readProposalOutcomeEvidence } from "./proposal-outcome-evidence";
 
 function id(value: unknown, field: string): string {
   const clean = typeof value === "string" ? value.trim() : "";
@@ -24,6 +26,45 @@ async function currentMembership(tenantId: string, actorId: string): Promise<Ten
   assertTenantCapability(membership, "manage_commercial");
   await assertTenantModule(tenantId, "crm");
   return membership;
+}
+
+export async function getProposalOutcomeContext(input: { tenantId: string; outcomeReviewId: string;
+  expectedRevision: string; actorId: string }, db: Firestore = adminDb) {
+  const { tenantId, outcomeReviewId, expectedRevision, actorId } = input;
+  if (!isHandoffId(outcomeReviewId) || !/^\d+:\d+$/.test(expectedRevision)) throw new Error("invalid_proposal_outcome_review");
+  return db.runTransaction(async tx => {
+    const outcomeSnap = await tx.get(db.collection("commercial_os_proposal_outcome_reviews_v1").doc(outcomeReviewId));
+    const outcome = outcomeSnap.data();
+    if (!outcome || outcome.tenantId !== tenantId || outcome.outcomeReviewId !== outcomeReviewId) throw new Error("proposal_outcome_not_found");
+    if (outcome.status !== "pending" || snapshotRevision(outcomeSnap) !== expectedRevision) throw new Error("stale_proposal_outcome_review");
+    const { caseId, proposalId, responseId } = outcome;
+    if (!isHandoffId(caseId) || !isHandoffId(proposalId) || !isHandoffId(responseId)) throw new Error("stale_proposal_outcome_source");
+    const membership = await assertTransactionalTenantAuthority(tx, { tenantId, userId: actorId,
+      capability: "manage_commercial", module: "crm" });
+    const assigned = outcome.assignedTo?.kind === "human" && outcome.assignedTo.id === actorId;
+    if (!assigned && !hasTeamWideCommercialAccess(membership)) throw new Error("proposal_outcome_reviewer_not_assigned");
+    const caseRef = db.collection("commercial_cases_v1").doc(proposalDeliveryDigest(tenantId, caseId));
+    const [caseSnap, budgetSnap, responseSnap] = await tx.getAll(caseRef, db.collection("orcamentos").doc(proposalId),
+      db.collection("commercial_os_proposal_responses_v1").doc(responseId));
+    const state = caseSnap.data(), budget = budgetSnap.data(), response = responseSnap.data();
+    const classification = outcome.outcome === "accepted" ? "accept" : outcome.outcome === "declined" ? "decline" : null;
+    if (!classification || state?.tenantId !== tenantId || state.caseId !== caseId || state.routeActive === false ||
+        !isHandoffId(state.primaryChatId) || state.activeProposal?.proposalId !== proposalId || state.activeProposal?.responseId !== responseId ||
+        budget?.tenantId !== tenantId || budget.commercialCaseId !== caseId || !isHandoffId(budget.leadId) || budget.status !== "Enviado" ||
+        budget.commercialNegotiation?.status === "counterproposal_sent" || Number(budget.revision || 0) !== outcome.proposalRevision ||
+        budget.commercialDelivery?.customerResponse?.responseId !== responseId || response?.tenantId !== tenantId || response.chatId !== state.primaryChatId ||
+        response.caseId !== caseId || response.proposalId !== proposalId || response.status !== "reviewed" ||
+        response.humanReview?.reviewId !== outcome.responseReviewId || response.humanReview?.classification !== classification ||
+        response.customerSourceId !== outcome.customerSourceId) throw new Error("stale_proposal_outcome_source");
+    const [chatSnap, leadSnap] = await tx.getAll(db.collection("chats").doc(state.primaryChatId), db.collection("leads").doc(budget.leadId));
+    const chat = chatSnap.data(), lead = leadSnap.data();
+    if (chat?.tenantId !== tenantId || lead?.tenantId !== tenantId || lead.deletedAt || lead.archivedAt) throw new Error("stale_proposal_outcome_source");
+    const authority = await readHandoffChatAuthority(tx, db, tenantId, chat);
+    if (!authority) throw new Error("stale_proposal_outcome_source");
+    assertAssignedCommercialRecordAccess(membership, actorId, authority);
+    assertAssignedCommercialRecordAccess(membership, actorId, lead);
+    return readProposalOutcomeEvidence(tx, db, caseRef, { tenantId, caseId, accepted: classification === "accept", state, budget, response });
+  }, { readOnly: true });
 }
 
 /** Applies only a previously frozen human decision through the canonical CRM mutation path. */

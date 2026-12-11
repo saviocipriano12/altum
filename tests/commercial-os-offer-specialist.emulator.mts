@@ -13,7 +13,7 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: projectId, NEXT_PUBLIC_FIREBAS
 const storageEmulated = process.env.FIREBASE_STORAGE_EMULATOR_HOST === "127.0.0.1:9199";
 if (storageEmulated) process.env.STORAGE_EMULATOR_HOST = "http://127.0.0.1:9199";
 const { adminDb, adminStorage, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
-const { POST: postCommercialOperation } = await import("../app/api/tenant/[tenantId]/commercial-operations/route.ts");
+const { GET: getCommercialOperation, POST: postCommercialOperation } = await import("../app/api/tenant/[tenantId]/commercial-operations/route.ts");
 const { seedCommercialOsExecutionCertificate } = await import("./helpers/commercial-os-certification.mts");
 const { recordRoutedCommercialEvent } = await import("../lib/server/commercial-os/case-routing.ts");
 const { transferCommercialCase, getCurrentCommercialHandoffPacket } = await import("../lib/server/commercial-os/case-store.ts");
@@ -48,7 +48,7 @@ const { routeActiveProposalResponse } =
   await import("../lib/server/commercial-os/proposal-response-specialist.ts");
 const { reviewProposalResponse } =
   await import("../lib/server/commercial-os/proposal-response-review.ts");
-const { decideProposalOutcome, runProposalOutcomePass } =
+const { decideProposalOutcome, getProposalOutcomeContext, runProposalOutcomePass } =
   await import("../lib/server/commercial-os/proposal-outcome-review.ts");
 const { decideProposalNegotiation } =
   await import("../lib/server/commercial-os/proposal-negotiation-review.ts");
@@ -1023,6 +1023,8 @@ test("products, services and properties use the same source-checked offer specia
   assert.ok(lateReview.outcomeReviewId);
   const lateOutcomeRef = adminDb.collection("commercial_os_proposal_outcome_reviews_v1").doc(lateReview.outcomeReviewId);
   const lateOutcomeSnap = await lateOutcomeRef.get();
+  await assert.rejects(() => getProposalOutcomeContext({ tenantId, outcomeReviewId: lateOutcomeRef.id,
+    expectedRevision: proposalDeliveryRevision(lateOutcomeSnap), actorId: sellerId }, adminDb), /aceite foi recebido depois da validade/);
   await assert.rejects(() => decideProposalOutcome({ tenantId, outcomeReviewId: lateOutcomeRef.id,
     expectedRevision: proposalDeliveryRevision(lateOutcomeSnap), decisionId: "late-confirm-" + suffix, decision: "confirm",
     reason: "Conferir o momento em que o cliente aceitou.", actorId: sellerId, actorName: "Vendedor teste",
@@ -1119,6 +1121,59 @@ test("products, services and properties use the same source-checked offer specia
     .doc(String(acceptanceReview.outcomeReviewId));
   const outcomeBeforeDecision = await outcomeRef.get();
   assert.equal(outcomeBeforeDecision.data()?.status, "pending");
+  const contextInput = { tenantId, outcomeReviewId: outcomeRef.id,
+    expectedRevision: proposalDeliveryRevision(outcomeBeforeDecision), actorId: sellerId };
+  const evidence = await getProposalOutcomeContext(contextInput, adminDb);
+  assert.equal(evidence.message, "Aceito a proposta como foi enviada.");
+  assert.equal(evidence.proposal.totalValue, 1_400);
+  const sourceLink = new URL(evidence.href!, "http://127.0.0.1");
+  assert.equal(sourceLink.searchParams.get("tenantId"), tenantId);
+  assert.equal(sourceLink.searchParams.get("messageId"), `message-proposal-accept-${suffix}`);
+  assert.match(sourceLink.searchParams.get("messageGeneration") || "", /^\d{12}:\d{9}$/);
+  await assert.rejects(getProposalOutcomeContext({ ...contextInput, actorId: "unrelated-operator" }, adminDb));
+  const reviewedBudget = adminDb.collection("orcamentos").doc(counterproposalId);
+  await reviewedBudget.update({ valorTotal: 1_350 });
+  await assert.rejects(getProposalOutcomeContext(contextInput, adminDb), /condições da proposta mudaram/);
+  await reviewedBudget.update({ valorTotal: 1_400 });
+  const acceptanceMessage = adminDb.collection("messages").doc(`message-proposal-accept-${suffix}`);
+  await acceptanceMessage.update({ deleted: true });
+  await assert.rejects(getProposalOutcomeContext(contextInput, adminDb), /mensagem usada na decisão/);
+  await acceptanceMessage.update({ deleted: false });
+  await t.test("authenticated final review includes evidence without approving or recording payment", {
+    skip: process.env.FIREBASE_AUTH_EMULATOR_HOST !== "127.0.0.1:9099",
+  }, async () => {
+    const email = `${sellerId}@qa.invalid`, password = randomUUID();
+    const entitlements = adminDb.collection("tenant_entitlements").doc(tenantId);
+    await adminAuth.createUser({ uid: sellerId, email, password });
+    await entitlements.set({ tenantId, mode: "custom", modules: { inbox: true, crm: true }, limits: {} });
+    try {
+      const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-only", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
+      });
+      assert.equal(login.status, 200);
+      const { idToken } = await login.json();
+      const url = new URL("http://127.0.0.1/commercial-operations");
+      url.searchParams.set("outcomeReviewId", outcomeRef.id);
+      url.searchParams.set("outcomeRevision", contextInput.expectedRevision);
+      const context = { params: Promise.resolve({ tenantId }) };
+      assert.equal((await getCommercialOperation(new Request(url), context)).status, 401);
+      const signedIn = () => getCommercialOperation(new Request(url, { headers: { Authorization: `Bearer ${idToken}` } }), context);
+      const result = await signedIn();
+      assert.equal(result.status, 200);
+      const payload = await result.json();
+      assert.equal(payload.outcomeContext?.message, evidence.message);
+      assert.deepEqual(payload.outcomeContext?.proposal, evidence.proposal);
+      assert.equal((await reviewedBudget.get()).get("status"), "Enviado");
+      assert.equal((await adminDb.collection("financeiro").where("tenantId", "==", tenantId)
+        .where("orcamentoId", "==", counterproposalId).get()).size, 0);
+      url.searchParams.set("outcomeRevision", "0:0");
+      const stale = await (await signedIn()).json();
+      assert.equal(stale.outcomeContext, undefined);
+      assert.match(stale.outcomeError, /decisão mudou/);
+    } finally {
+      await Promise.all([adminAuth.deleteUser(sellerId), entitlements.delete()]);
+    }
+  });
   const outcomeDecisionId = `outcome-decision-${suffix}`;
   await assert.rejects(() => decideProposalOutcome({ tenantId,
     outcomeReviewId: String(acceptanceReview.outcomeReviewId),

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { DocumentData, DocumentReference, DocumentSnapshot, Firestore, Transaction } from "firebase-admin/firestore";
+import type { DocumentData, DocumentReference, DocumentSnapshot, Firestore, Timestamp, Transaction } from "firebase-admin/firestore";
 import { currentChatAuthority } from "@/lib/server/current-chat-authority";
 import type { CommercialHandoffPacket } from "./handoff-packet";
 
@@ -19,7 +19,8 @@ export async function readHandoffChatAuthority(tx: Transaction, db: Firestore, t
 }
 
 const messageKinds = new Set(["customer_message", "human_message", "assistant_message", "automation_message"]);
-type LiveEvidence = { kind: string; referenceId: string; version: number; text?: string; crmCorrection?: boolean };
+type LiveEvidence = { kind: string; referenceId: string; version: number; text?: string; crmCorrection?: boolean;
+  messageCreatedAt?: Timestamp; messageUpdatedAt?: Timestamp };
 type MessageScope = { tenantId: string; chatId: string; caseId: string; caseVersion: number };
 
 function senderMatches(kind: string, message: FirebaseFirestore.DocumentData) {
@@ -55,13 +56,15 @@ export async function readCurrentHandoffSources(tx: Transaction, db: Firestore, 
   if (!events.length) return evidence;
   const idsForMessages = [...new Set(events.map(row => String(row.referenceId)))];
   const messages = await tx.getAll(...idsForMessages.map(id => db.collection("messages").doc(id)));
-  const byId = new Map(messages.map(snapshot => [snapshot.id, snapshot.data()]));
+  const byId = new Map(messages.map(snapshot => [snapshot.id, snapshot]));
   for (const row of events) {
-    const message = byId.get(row.referenceId);
+    const snapshot = byId.get(row.referenceId);
+    const message = snapshot?.data();
     if (!isVisibleCommercialMessage(message) || message.tenantId !== scope.tenantId || message.chatId !== scope.chatId ||
         !senderMatches(row.kind, message)) continue;
     evidence.set(row.sourceId, { kind: row.kind, referenceId: row.referenceId, version: row.version,
-      text: typeof message.text === "string" ? message.text : "" });
+      text: typeof message.text === "string" ? message.text : "", messageCreatedAt: snapshot?.createTime,
+      messageUpdatedAt: snapshot?.updateTime });
   }
   return evidence;
 }

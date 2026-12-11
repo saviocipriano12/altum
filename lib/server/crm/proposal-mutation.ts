@@ -15,9 +15,8 @@ import { assertProposalCrmProjection, assertStageCrmProjection } from "@/lib/ser
 import { newStageHookProgress, readStageHookProgress, canResumeStageHooks, canInitializeStageHooks } from "@/lib/server/crm/stage-hook-progress";
 import { createStageHookRunner, stageHookErrorNeedsReview } from "@/lib/server/crm/stage-hook-execution";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
-import { proposalDeliveryContentHash, proposalValidityState } from "@/lib/server/commercial-os/proposal-delivery-contract";
 import { proposalDeliveryRevision } from "@/lib/server/commercial-os/proposal-delivery-review";
-import { readCurrentHandoffSources } from "@/lib/server/commercial-os/handoff-evidence";
+import { readProposalOutcomeEvidence } from "@/lib/server/commercial-os/proposal-outcome-evidence";
 
 const jobType = "crm_proposal_mutation";
 const statuses = new Set(["Rascunho", "Enviado", "Aprovado", "Perdido"]);
@@ -116,43 +115,8 @@ export async function commitProposalMutation(input: {
           Object.keys(patch).some((field) => field !== "status")) {
         conflict("A conversa ou a proposta mudou após a decisão comercial.");
       }
-      const questionEventId = createHash("sha256").update(JSON.stringify([response.customerSourceId])).digest("hex");
-      const events = caseRef.collection("events");
-      const responseEventSnap = await tx.get(events.doc(questionEventId));
-      const responseEvent = responseEventSnap.data();
-      if (responseEvent?.tenantId !== input.tenantId || responseEvent.caseId !== budget.commercialCaseId ||
-          responseEvent.kind !== "customer_message" || responseEvent.referenceId !== response.customerMessageId ||
-          !Number.isSafeInteger(responseEvent.version)) {
-        conflict("A mensagem usada na decisão comercial precisa ser reconferida.");
-      }
-      const newer = await tx.get(events.where("version", ">", responseEvent.version).limit(40));
-      if (newer.size === 40 || newer.docs.some((event) => event.data().kind === "customer_message")) {
-        conflict("O cliente enviou nova mensagem após a resposta à proposta. Revise antes de concluir.");
-      }
-      if (!validId(state.primaryChatId) || !Number.isSafeInteger(state.version)) {
-        conflict("O vínculo com a conversa comercial precisa ser reconferido.");
-      }
-      const sources = await readCurrentHandoffSources(tx, adminDb, caseRef, { tenantId: input.tenantId,
-        caseId: budget.commercialCaseId, chatId: state.primaryChatId, caseVersion: state.version }, [response.customerSourceId]);
-      const source = sources.get(response.customerSourceId);
-      if (source?.kind !== "customer_message" || source.referenceId !== response.customerMessageId ||
-          source.text?.trim().slice(0, 6000) !== response.customerMessage) {
-        conflict("A mensagem usada na decisão comercial precisa ser reconferida.");
-      }
-      const validityDate = clean(budget.validade, 10) || null;
-      const contentHash = proposalDeliveryContentHash({ title: clean(budget.titulo), summary: clean(budget.resumo, 4000),
-        totalValue: Number(budget.valorTotal), validUntil: validityDate });
-      if (contentHash !== response.proposalContentHash || contentHash !== state.activeProposal?.contentHash ||
-          contentHash !== budget.commercialDelivery?.contentHash) {
-        conflict("As condições da proposta mudaram após o envio. Confira a versão recebida pelo cliente.");
-      }
-      if (classification === "accept" && validityDate) {
-        const settings = await tx.get(adminDb.collection("tenant_settings").doc(input.tenantId));
-        const validity = proposalValidityState(validityDate, settings.get("timezone"),
-          responseEventSnap.createTime?.toMillis() ?? Number.NaN);
-        if (validity === "expired") conflict("O aceite foi recebido depois da validade da proposta. Revise as condições antes de fechar.");
-        if (validity === "unknown") conflict("Confira a validade e o fuso da empresa antes de registrar o aceite.");
-      }
+      await readProposalOutcomeEvidence(tx, adminDb, caseRef, { tenantId: input.tenantId,
+        caseId: budget.commercialCaseId, accepted: classification === "accept", state, budget, response });
       patch.commercialOutcomeReviewId = reviewId;
     } else if (budget.source === "commercial_os" && Object.keys(patch).length &&
         (patch.status !== undefined || budget.status !== "Rascunho" ||

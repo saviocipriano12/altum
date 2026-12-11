@@ -6,7 +6,8 @@ import { ArrowLeft, ArrowUpRight, ChevronRight, ClipboardList, RefreshCw, X } fr
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import type { CommercialOperationInbox as InboxData, CommercialOperationItem as Item } from "@/lib/server/commercial-os/operation-inbox";
-import { CrmButton, CrmInput, CrmSelect, CrmTextarea } from "../components/crm-workspace";
+import type { getProposalOutcomeContext } from "@/lib/server/commercial-os/proposal-outcome-review";
+import { CrmButton, CrmInput, CrmSelect, CrmTextarea, formatCrmMoney } from "../components/crm-workspace";
 import styles from "./operation-inbox.module.css";
 
 type OperationBody = { operation: string } & Record<string, unknown>;
@@ -14,6 +15,7 @@ type ActionDecision = { decision?: "approved" | "rejected"; reviewerName?: strin
 type OperationResult = ActionDecision & { error?: string; code?: string; status?: string; available?: boolean };
 type Feedback = { message: string; error?: boolean; closed?: boolean };
 type Source = Pick<Item, "sourceMessageId" | "sourceText" | "href">;
+type OutcomeContext = Awaited<ReturnType<typeof getProposalOutcomeContext>>;
 type Classification = NonNullable<Item["proposalResponseClassification"]>;
 const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const classifications: Record<Classification, string> = {
@@ -37,10 +39,11 @@ function ItemMeta({ item }: { item: Item }) {
   );
 }
 
-function ReviewFields({ item, timeZone, busy, submit }: {
+function ReviewFields({ item, timeZone, busy, outcomeVerified, submit }: {
   item: Item;
   timeZone: string | null;
   busy: boolean;
+  outcomeVerified: boolean;
   submit: (body: OperationBody, message: string) => Promise<OperationResult | null>;
 }) {
   const [reason, setReason] = useState("");
@@ -104,8 +107,9 @@ function ReviewFields({ item, timeZone, busy, submit }: {
   } else if (outcome && item.outcomeReviewId) {
     const accepted = item.proposalOutcome === "accepted";
     const body = { ...note, operation: "review_proposal_outcome", outcomeReviewId: item.outcomeReviewId };
-    primary = { label: accepted ? "Confirmar aprovação" : "Confirmar perda", result: "Resultado comercial registrado.",
-      body: { ...body, decision: "confirm" } };
+    primary = { label: accepted ? "Registrar aceite" : "Registrar recusa",
+      result: accepted ? "Aceite registrado. Confira o valor a receber em Propostas e cobranças." : "Proposta marcada como perdida.",
+      body: { ...body, decision: "confirm" }, invalid: !outcomeVerified };
     secondary = { label: "Manter negociação", result: "Negociação mantida.", body: { ...body, decision: "dismiss" } };
   } else if (negotiation && item.negotiationReviewId) {
     const body = { ...note, operation: "review_proposal_negotiation", negotiationReviewId: item.negotiationReviewId };
@@ -164,14 +168,23 @@ function ReviewFields({ item, timeZone, busy, submit }: {
   );
 }
 
-function ReviewContext({ item, close }: { item: Item; close: () => void }) {
+function ReviewContext({ item, outcome, close }: { item: Item; outcome?: OutcomeContext; close: () => void }) {
+  const sourceText = outcome?.message || item.sourceText;
+  const sourceHref = outcome?.href || item.href;
   return (
     <div className={styles.evidence}>
+      {outcome ? <section className={styles.evidenceBlock} aria-label="Proposta enviada">
+        <h4>Proposta enviada</h4>
+        <p><strong>{outcome.proposal.title}</strong> · {formatCrmMoney(outcome.proposal.totalValue)}</p>
+        {outcome.proposal.validUntil ? <p className={styles.muted}>Válida até <time dateTime={outcome.proposal.validUntil}>
+          {outcome.proposal.validUntil.split("-").reverse().join("/")}</time></p> : null}
+        <details><summary>Ver escopo da proposta</summary><p>{outcome.proposal.summary}</p></details>
+      </section> : null}
       <section className={styles.evidenceBlock}>
-        <h4>{item.sourceText ? "Mensagem do cliente" : "Contexto disponível"}</h4>
-        {item.sourceText ? <blockquote>{item.sourceText}</blockquote> : <p>{item.detail}</p>}
-        {item.href ? <Link href={item.href} className={styles.sourceLink} onClick={close}>
-          {item.sourceMessageId ? "Abrir mensagem na conversa" : "Abrir conversa"} <ArrowUpRight size={14} aria-hidden="true" />
+        <h4>{sourceText ? "Mensagem do cliente" : "Contexto disponível"}</h4>
+        {sourceText ? <blockquote>{sourceText}</blockquote> : <p>{item.detail}</p>}
+        {sourceHref ? <Link href={sourceHref} className={styles.sourceLink} onClick={close}>
+          {outcome?.href || item.sourceMessageId ? "Abrir mensagem na conversa" : "Abrir conversa"} <ArrowUpRight size={14} aria-hidden="true" />
         </Link> : null}
       </section>
       <section className={styles.evidenceBlock}>
@@ -181,7 +194,9 @@ function ReviewContext({ item, close }: { item: Item; close: () => void }) {
           className={styles.sourceLink}>Conferir imagem em nova aba <ArrowUpRight size={14} aria-hidden="true" /></a> : null}
         {item.kind === "approval" && (item.requiresMediaPreview ? !item.suggestedMediaUrl : !item.proposedAnswer?.trim())
           ? <p>O conteúdo está indisponível para conferência. Abra a conversa para verificar antes de responder.</p>
-          : <p className={styles.muted}>{item.recommendedAction}</p>}
+          : <p className={styles.muted}>{outcome && item.proposalOutcome === "accepted"
+            ? "O aceite registra o valor a receber. A cobrança e o pagamento são acompanhados em Propostas e cobranças."
+            : item.recommendedAction}</p>}
       </section>
     </div>
   );
@@ -205,6 +220,7 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Item | null>(null);
   const [source, setSource] = useState<{ item: Item; value: Source } | null>(null);
+  const [outcome, setOutcome] = useState<{ item: Item; value?: OutcomeContext; error?: string } | null>(null);
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
 
   const load = useCallback(async () => {
@@ -217,9 +233,15 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
       query.set("reviewCaseId", target.caseId);
       query.set("reviewActionId", target.actionId);
     }
+    if (target?.kind === "proposal_outcome" && target.outcomeReviewId && target.reviewRevision) {
+      query.set("outcomeReviewId", target.outcomeReviewId);
+      query.set("outcomeRevision", target.reviewRevision);
+    }
     setLoading(true);
     try {
-      const { response, payload } = await fetchInboxJson<InboxData & OperationResult & { reviewedAction?: ActionDecision; actionSource?: Source }>(signal =>
+      const { response, payload } = await fetchInboxJson<InboxData & OperationResult & {
+        reviewedAction?: ActionDecision; actionSource?: Source; outcomeContext?: OutcomeContext; outcomeError?: string;
+      }>(signal =>
         authedFetch(`${endpoint}?${query}`, { cache: "no-store", signal: AbortSignal.any([signal, read.signal]) }));
       if (!response.ok || !Array.isArray(payload.items)) throw new Error(payload.error || "Não foi possível carregar as pendências.");
       if (read.signal.aborted) return;
@@ -227,13 +249,17 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
       setError("");
       if (target && target === selectedItem.current) {
         if (payload.actionSource) setSource({ item: target, value: payload.actionSource });
+        if (target.kind === "proposal_outcome") setOutcome({ item: target, value: payload.outcomeContext, error: payload.outcomeError });
         if (payload.reviewedAction?.decision) {
           const result = decisionFeedback(payload.reviewedAction);
           setFeedback(previous => ({ ...previous, [target.itemId]: result }));
         }
       }
     } catch (cause) {
-      if (!read.signal.aborted) setError(cause instanceof Error ? cause.message : "Não foi possível carregar as pendências.");
+      if (!read.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : "Não foi possível carregar as pendências.");
+        if (target === selectedItem.current && target?.kind === "proposal_outcome") setOutcome(null);
+      }
     } finally {
       if (!read.signal.aborted) setLoading(false);
     }
@@ -259,6 +285,7 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
   }, [load, open]);
 
   const message = selected ? feedback[selected.itemId] : undefined;
+  const currentOutcome = outcome?.item === selected ? outcome : null;
   const latest = data?.items.find(item => item.itemId === selected?.itemId);
   const changed = Boolean(latest && selected && latest.reviewRevision !== selected.reviewRevision);
   const disappeared = !error && Boolean(selected && data?.coverageComplete && !latest);
@@ -275,7 +302,8 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
     selectedItem.current = item;
     setSelected(item);
     setSource(null);
-    if (item?.kind === "approval") void load();
+    setOutcome(null);
+    if (item?.kind === "approval" || item?.kind === "proposal_outcome" && item.reviewRevision) void load();
     requestAnimationFrame(() => {
       if (item) report.current?.focus();
       else title.current?.focus();
@@ -376,9 +404,12 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
                 <h3 ref={report} tabIndex={-1}>{selected.title}</h3>
                 <ItemMeta item={selected} />
               </div>
-              <ReviewContext item={source?.item === selected ? { ...selected, ...source.value } : selected}
+              <ReviewContext item={source?.item === selected ? { ...selected, ...source.value } : selected} outcome={currentOutcome?.value}
                 close={() => dialog.current?.close()} />
               {error ? <p role="alert" className={styles.feedback} data-tone="error">{error}</p> : null}
+              {!message?.closed && currentOutcome?.error ? <p role="alert" className={styles.feedback} data-tone="error">{currentOutcome.error}</p> : null}
+              {loading && selected.kind === "proposal_outcome" && !currentOutcome?.value && !message?.closed && selected.reviewRevision
+                ? <p role="status" className={styles.muted}>Conferindo a proposta e a resposta do cliente…</p> : null}
               {message?.message ? <p role={message.error ? "alert" : "status"} className={styles.feedback}
                 data-tone={message.error ? "error" : undefined}>{message.message}</p> : null}
               {!message?.closed && (disappeared || changed) ? <div className={styles.feedback} role="status">
@@ -389,7 +420,8 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
               </div> : null}
               {!message?.closed && !disappeared && !changed ? (
                 <ReviewFields key={`${selected.itemId}:${selected.reviewRevision}`} item={selected} timeZone={data?.appointmentTimeZone ?? null}
-                  busy={saving} submit={(body, result) => submit(selected, body, result)} />
+                  busy={saving} outcomeVerified={Boolean(currentOutcome?.value && !loading && !error)}
+                  submit={(body, result) => submit(selected, body, result)} />
               ) : null}
             </> : <p className={styles.muted}>Selecione uma pendência para ver os detalhes.</p>}
           </section>

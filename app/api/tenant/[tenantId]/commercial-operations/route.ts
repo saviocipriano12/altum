@@ -8,7 +8,7 @@ import { checkOfferFulfillmentAppointment, offerFulfillmentNoticeJobId, reviewOf
   from "@/lib/server/commercial-os/offer-fulfillment-review";
 import { runOfferFulfillmentNoticeJob } from "@/lib/server/commercial-os/offer-fulfillment-notice-job";
 import { reviewProposalResponse } from "@/lib/server/commercial-os/proposal-response-review";
-import { decideProposalOutcome } from "@/lib/server/commercial-os/proposal-outcome-review";
+import { decideProposalOutcome, getProposalOutcomeContext } from "@/lib/server/commercial-os/proposal-outcome-review";
 import { decideProposalNegotiation } from "@/lib/server/commercial-os/proposal-negotiation-review";
 import { decideProposalQuestion } from "@/lib/server/commercial-os/proposal-question-job";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
@@ -56,6 +56,7 @@ function responseError(error: unknown) {
       proposal_response_review_reason_required: { status: 400, message: "Informe o motivo da revisão." },
       proposal_outcome_not_found: { status: 404, message: "A decisão comercial não foi encontrada." },
       stale_proposal_outcome_review: { status: 409, message: "Esta decisão mudou. Atualize a fila." },
+      invalid_proposal_outcome_review: { status: 400, message: "Decisão da proposta inválida." },
       stale_proposal_outcome_source: { status: 409, message: "A proposta ou a resposta mudou. Confira antes de decidir." },
       proposal_outcome_already_decided: { status: 409, message: "Esta decisão comercial já foi registrada." },
       proposal_outcome_not_reviewable: { status: 409, message: "Esta decisão não está disponível para revisão." },
@@ -95,7 +96,13 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     await assertTenantModule(tenantId, "inbox");
     assertTenantCapability(membership, "respond_inbox");
     const url = new URL(req.url), parsedLimit = Number(url.searchParams.get("limit") || 80);
-    const inbox = await getCommercialOperationInbox({ tenantId, limit: parsedLimit, viewer: membership });
+    const outcomeReviewId = url.searchParams.get("outcomeReviewId");
+    const [inbox, outcome] = await Promise.all([
+      getCommercialOperationInbox({ tenantId, limit: parsedLimit, viewer: membership }),
+      outcomeReviewId ? getProposalOutcomeContext({ tenantId, outcomeReviewId,
+        expectedRevision: url.searchParams.get("outcomeRevision") || "", actorId: actor.uid })
+        .then(outcomeContext => ({ outcomeContext }), async error => ({ outcomeError: (await responseError(error).json()).error })) : null,
+    ]);
     const reviewCaseId = url.searchParams.get("reviewCaseId");
     const reviewActionId = url.searchParams.get("reviewActionId");
     let reviewedAction: { decision: "approved" | "rejected"; reviewerName?: string } | undefined;
@@ -111,7 +118,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
         }
       }
     }
-    return NextResponse.json({ ok: true, ...inbox, reviewedAction, actionSource }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ ok: true, ...inbox, reviewedAction, actionSource, ...outcome }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return responseError(error); }
 }
 
