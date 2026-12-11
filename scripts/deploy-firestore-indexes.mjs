@@ -1,120 +1,127 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import nextEnv from "@next/env";
 import { GoogleAuth } from "google-auth-library";
-import { readFile } from "node:fs/promises";
 
-nextEnv.loadEnvConfig(process.cwd());
-const rawCredential = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
-if (!rawCredential) {
-  throw new Error("FIREBASE_SERVICE_ACCOUNT_KEY nao encontrada em .env.local.");
+function indexFields(fields) {
+  const fieldsWithName = fields.slice();
+  if (!fields.some(field => field.fieldPath === "__name__")) {
+    const last = fields.at(-1);
+    const nameField = { fieldPath: "__name__", order: last?.order ?? "ASCENDING" };
+    fieldsWithName.splice(last?.vectorConfig ? fields.length - 1 : fields.length, 0, nameField);
+  }
+  return fieldsWithName.map(({ fieldPath, order, arrayConfig, vectorConfig }) => ({ fieldPath, order, arrayConfig, vectorConfig }));
 }
 
-const serviceAccount = JSON.parse(rawCredential);
-const projectId = String(serviceAccount.project_id || "").trim();
-if (!/^[a-z0-9-]+$/.test(projectId)) {
-  throw new Error("project_id Firebase invalido.");
-}
-
-const indexesConfig = JSON.parse(await readFile(new URL("../firestore.indexes.json", import.meta.url), "utf8"));
-const configuredIndexes = Array.isArray(indexesConfig.indexes) ? indexesConfig.indexes : [];
-if (configuredIndexes.length === 0) {
-  throw new Error("Nenhum indice composto foi declarado em firestore.indexes.json.");
-}
-
-const auth = new GoogleAuth({
-  credentials: serviceAccount,
-  scopes: ["https://www.googleapis.com/auth/datastore"],
-});
-const client = await auth.getClient();
-
-async function request(url, init = {}) {
-  const token = await client.getAccessToken();
-  if (!token.token) throw new Error("Nao foi possivel obter token OAuth do Firestore.");
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token.token}`,
-      "Content-Type": "application/json",
-      ...(init.headers || {}),
-    },
+function inspectIndexes(indexes, live, base) {
+  return indexes.map(config => {
+    const groupPath = `${base}/${encodeURIComponent(config.collectionGroup)}/indexes`;
+    const fields = indexFields(config.fields);
+    const matches = live.filter(index => {
+      const name = index.name?.split("/");
+      return name?.at(-3) === config.collectionGroup && index.queryScope === config.queryScope &&
+        Array.isArray(index.fields) && isDeepStrictEqual(indexFields(index.fields), fields);
+    });
+    const state = matches.find(index => index.state === "READY")?.state ?? matches[0]?.state ?? "MISSING";
+    return { config, groupPath, state };
   });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(`Firestore API ${response.status}: ${JSON.stringify(payload)}`);
-  }
-  return payload;
 }
 
-function matchesExpectedIndex(index, expectedFields) {
-  const fields = Array.isArray(index.fields) ? index.fields : [];
-  // A API do Firestore inclui o campo interno __name__ no final de alguns
-  // indices. Ele nao faz parte do arquivo firestore.indexes.json.
-  return fields.length >= expectedFields.length && expectedFields.every(
-    (expected, position) =>
-      fields[position]?.fieldPath === expected.fieldPath && fields[position]?.order === expected.order
-  );
+async function listIndexes(request, base) {
+  const indexes = [];
+  let pageToken;
+  do {
+    const url = new URL(`${base}/-/indexes`);
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    const page = await request(url.toString());
+    indexes.push(...(page.indexes ?? []));
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return indexes;
 }
 
-function getEndpoint(collectionGroup) {
-  const parent = `projects/${projectId}/databases/(default)/collectionGroups/${collectionGroup}`;
-  return `https://firestore.googleapis.com/v1/${parent}/indexes`;
-}
-
-async function findIndex(endpoint, expectedFields) {
-  const payload = await request(endpoint);
-  return (payload.indexes || []).find((index) => matchesExpectedIndex(index, expectedFields)) || null;
-}
-
-async function ensureIndex(config, waitForReady = true) {
-  const collectionGroup = String(config.collectionGroup || "").trim();
-  const expectedFields = Array.isArray(config.fields) ? config.fields : [];
-  if (!collectionGroup || expectedFields.length === 0) {
-    throw new Error("Indice do Firestore invalido no arquivo de configuracao.");
+export async function deployFirestoreIndexes(configuredIndexes, { projectId, request, dryRun = false, log = console.log }) {
+  if (!/^[a-z0-9-]+$/.test(projectId)) throw new Error("project_id Firebase invalido.");
+  if (!Array.isArray(configuredIndexes) || !configuredIndexes.length || configuredIndexes.some(index =>
+    !index.collectionGroup || !["COLLECTION", "COLLECTION_GROUP", "COLLECTION_RECURSIVE"].includes(index.queryScope) ||
+    !Array.isArray(index.fields) || index.fields.length < 2)) {
+    throw new Error("Nenhum conjunto valido de indices compostos foi declarado em firestore.indexes.json.");
   }
 
-  const endpoint = getEndpoint(collectionGroup);
-  let index = await findIndex(endpoint, expectedFields);
-  if (!index) {
-    try {
-      await request(endpoint, {
-        method: "POST",
-        body: JSON.stringify({ queryScope: "COLLECTION", fields: expectedFields }),
-      });
-      console.log(`INDEX_CREATED collection=${collectionGroup} state=BUILDING`);
-    } catch (error) {
-      // A API pode demorar alguns segundos para listar um indice que acabou
-      // de receber. Nesse intervalo ela responde ALREADY_EXISTS ao POST.
-      if (!String(error).includes("Firestore API 409")) throw error;
-      console.log(`INDEX_EXISTS collection=${collectionGroup} state=BUILDING`);
+  const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/collectionGroups`;
+  const current = await listIndexes(request, base);
+  let statuses = inspectIndexes(configuredIndexes, current, base);
+  if (dryRun) {
+    const missing = statuses.filter(index => index.state === "MISSING").map(index => index.config);
+    const ready = statuses.filter(index => index.state === "READY").length;
+    return { projectId, required: statuses.length, existing: current.length, ready, missing, otherStates: statuses.length - ready - missing.length };
+  }
+
+  // Adding an index leaves existing indexes and single-field overrides intact.
+  for (const { config, groupPath, state } of statuses) {
+    const label = `collection=${config.collectionGroup} scope=${config.queryScope}`;
+    if (state !== "MISSING") {
+      log(`INDEX_FOUND ${label} state=${state}`);
+      continue;
     }
-  } else {
-    console.log(`INDEX_FOUND collection=${collectionGroup} state=${index.state || "UNKNOWN"}`);
+    try {
+      await request(groupPath, { method: "POST", body: JSON.stringify({ queryScope: config.queryScope, fields: config.fields }) });
+      log(`INDEX_CREATED ${label} state=BUILDING`);
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      log(`INDEX_EXISTS ${label} state=BUILDING`);
+    }
   }
-
-  if (!waitForReady) return;
 
   const deadline = Date.now() + 15 * 60_000;
   while (Date.now() < deadline) {
-    index = await findIndex(endpoint, expectedFields);
-    if (index?.state === "READY") {
-      console.log(`INDEX_READY collection=${collectionGroup}`);
+    statuses = inspectIndexes(configuredIndexes, await listIndexes(request, base), base);
+    const failed = statuses.find(index => index.state === "NEEDS_REPAIR");
+    if (failed) throw new Error(`O indice ${failed.config.collectionGroup} (${failed.config.queryScope}) entrou em NEEDS_REPAIR.`);
+    const pending = statuses.filter(index => index.state !== "READY");
+    if (!pending.length) {
+      log(`INDEXES_READY total=${statuses.length}`);
       return;
     }
-    if (index?.state === "NEEDS_REPAIR") {
-      throw new Error(`O indice ${collectionGroup} entrou em NEEDS_REPAIR.`);
-    }
-    console.log(`INDEX_WAIT collection=${collectionGroup} state=${index?.state || "BUILDING"}`);
-    await new Promise((resolve) => setTimeout(resolve, 15_000));
+    log(`INDEXES_WAIT pending=${pending.length}`);
+    await delay(15_000);
   }
-
-  throw new Error(`Tempo limite aguardando o indice ${collectionGroup}.`);
+  throw new Error("Tempo limite aguardando os indices do Firestore.");
 }
 
-// Primeiro solicita todos os indices. Assim um indice lento nao impede que os
-// demais recursos do release comecem a construir em paralelo.
-for (const index of configuredIndexes) {
-  await ensureIndex(index, false);
+async function main() {
+  const flags = process.argv.slice(2);
+  if (flags.some(flag => flag !== "--dry-run")) throw new Error("Opcao desconhecida. Use --dry-run para conferir os indices.");
+  const dryRun = flags.includes("--dry-run");
+  nextEnv.loadEnvConfig(process.cwd());
+  const rawCredential = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+  if (!rawCredential) throw new Error("FIREBASE_SERVICE_ACCOUNT_KEY nao encontrada em .env.local.");
+  const serviceAccount = JSON.parse(rawCredential);
+  const projectId = String(serviceAccount.project_id || "").trim();
+  const config = JSON.parse(await readFile(new URL("../firestore.indexes.json", import.meta.url), "utf8"));
+  const auth = new GoogleAuth({ credentials: serviceAccount, scopes: ["https://www.googleapis.com/auth/datastore"] });
+  const client = await auth.getClient();
+
+  const plan = await deployFirestoreIndexes(config.indexes, {
+    projectId,
+    dryRun,
+    async request(url, init) {
+      const { token } = await client.getAccessToken();
+      if (!token) throw new Error("Nao foi possivel obter token OAuth do Firestore.");
+      const response = await fetch(url, {
+        ...init,
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(30_000),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw Object.assign(new Error(`Firestore API ${response.status}: ${payload.error?.status ?? "erro inesperado"}`), { status: response.status });
+      return payload;
+    },
+  });
+  if (dryRun) console.log(JSON.stringify(plan, null, 2));
 }
 
-for (const index of configuredIndexes) {
-  await ensureIndex(index, true);
-}
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
