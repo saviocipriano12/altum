@@ -7,6 +7,7 @@ const {getUnambiguousConversationLead:target,matchesConversationCommercialFence:
 const {loadInboundEnrichmentSource:load,commitInboundMessageEnrichment:commit}=await import("../lib/server/ai/inbound-enrichment-write.ts");
 const {enrichInboundMessageForAgent:enrich}=await import("../lib/server/ai/multimodal.ts");
 const {handleIncomingMessage}=await import("../lib/server/ai/agent.ts");
+const { resumeHandlerEffects } = await import("../lib/server/ai/handler-continuation.ts");
 const tenantId=`qa_agent_memory_${Date.now()}`,foreign=`${tenantId}_foreign`;let sequence=0,externalAttempts=0;
 const originalFetch=globalThis.fetch;
 globalThis.fetch=(input,init)=>{const url=new URL(typeof input==="string"?input:input instanceof URL?input.href:input.url);if(!["127.0.0.1","localhost"].includes(url.hostname)){externalAttempts++;assert.fail("No external model/media/channel calls allowed in memory QA");}return originalFetch(input,init);};
@@ -72,8 +73,27 @@ test("the real paused agent still records valid text and media memory with its c
   for(const type of ["text","video"]){const f=await fixture(type);await pausedChannel(f);const result=await handleIncomingMessage(f.input);assert.equal(result.reason,"tenant_ai_response_paused");const row=(await f.memory.get()).data()!;assert.ok(row);assert.ok(row.leadGeneration.isEqual(f.fence.leadGeneration));assert.equal(row.relationshipUpdate.sourceMessageId,f.message.id);}
 });
 
-test("the real paused agent cannot persist a result after a new purchase appears during context retrieval",async()=>{
-  const f=await fixture();await pausedChannel(f);const {DocumentReference}=await import("firebase-admin/firestore"),original=DocumentReference.prototype.get;let injected=false;
-  const hook=mock.method(DocumentReference.prototype,"get",async function(this:FirebaseFirestore.DocumentReference,...args:Parameters<typeof original>){const snap=await original.apply(this,args);if(!injected&&this.path===f.memory.path){injected=true;await f.addPurchase();}return snap;});
-  try{const result=await handleIncomingMessage(f.input);assert.equal(injected,true);assert.equal(result.reason,"tenant_ai_response_paused");assert.equal((await f.memory.get()).exists,false);}finally{hook.mock.restore();}
+test("a new purchase during context retrieval stops the agent before it starts recording the old turn", async () => {
+  const f = await fixture();
+  await pausedChannel(f);
+  const { DocumentReference } = await import("firebase-admin/firestore");
+  const original = DocumentReference.prototype.get;
+  let injected = false;
+  const hook = mock.method(DocumentReference.prototype, "get", async function (this: FirebaseFirestore.DocumentReference) {
+    const snapshot = await original.call(this);
+    if (!injected && this.path === f.memory.path) {
+      injected = true;
+      await f.addPurchase();
+    }
+    return snapshot;
+  });
+  try {
+    const result = await handleIncomingMessage(f.input);
+    assert.equal(injected, true);
+    assert.deepEqual(result, { decision: "skip", reason: "conversation_commercial_context_changed" });
+    assert.equal((await f.memory.get()).exists, false);
+    assert.equal(await resumeHandlerEffects(f.input), null);
+  } finally {
+    hook.mock.restore();
+  }
 });

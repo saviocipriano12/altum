@@ -5340,6 +5340,13 @@ export async function handleIncomingMessage(
     getTenantLearningHints(tenantId),
     loadTenantPipelineStages(tenantId),
   ]);
+  const retrievedContext = conversationFence;
+  if (retrievedContext && !await adminDb.runTransaction(
+    tx => matchesConversationCommercialFence(tx, retrievedContext),
+    { readOnly: true },
+  )) {
+    return { decision: "skip", reason: "conversation_commercial_context_changed" };
+  }
   let visualCatalogDecision = decideCommercialVisualMatches([], []);
   if (messageType.toLowerCase() === "image" && kbDocs.some((doc) => doc.type === "catalog")) {
     try {
