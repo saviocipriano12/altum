@@ -23,13 +23,13 @@ export function assertAssignedCommercialRecordAccess(
   }
 }
 
-export async function assertChatCommercialAccess(input: {
+export async function readChatCommercialAccess(input: {
   membership: TenantMembership;
   userId: string;
   tenantId: string;
   chatId: string;
   transaction?: FirebaseFirestore.Transaction;
-}): Promise<Record<string, unknown>> {
+}) {
   const ref = adminDb.collection("chats").doc(clean(input.chatId, 180));
   const snap = input.transaction ? await input.transaction.get(ref) : await ref.get();
   if (!snap.exists) {
@@ -44,7 +44,11 @@ export async function assertChatCommercialAccess(input: {
   const [current] = await resolveCurrentChatRecords(input.tenantId, [chat], input.transaction);
   if (!current) throw new TenantAccessError("chat_channel_tenant_mismatch", "O canal desta conversa não pertence a esta empresa.");
   assertAssignedCommercialRecordAccess(input.membership, input.userId, current);
-  return current;
+  return { chat: current, snapshot: snap };
+}
+
+export async function assertChatCommercialAccess(input: Parameters<typeof readChatCommercialAccess>[0]) {
+  return (await readChatCommercialAccess(input)).chat;
 }
 
 export async function assertLeadCommercialAccess(input: {

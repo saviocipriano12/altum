@@ -48,6 +48,7 @@ type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAler
 type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "readinessItem">;
 type SupportChannelOption = { id: string; label: string };
 type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
+type SupportReopenConfirmation = { turnId: string; conversationId: string; revision: string };
 
 const channelNames = { whatsapp: "WhatsApp", instagram: "Instagram", messenger: "Messenger" } as const;
 const connectionGuidance: Record<SupportConnectionState, string> = {
@@ -153,6 +154,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const profile = useClientePersonalProfile();
   const { hasCapability } = useClienteTenant();
   const canManageImplementation = hasCapability("manage_settings");
+  const canRespond = hasCapability("respond_inbox");
   const search = useSearchParams();
   const returnTo = workspaceReturnHref(search.get("voltar"), tenantId);
   const conversationId = supportConversationFromReturnHref(returnTo, tenantId);
@@ -165,11 +167,12 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [channelCheck, setChannelCheck] = useState<SupportChannelCheck | null>(null);
+  const [reopenConfirmation, setReopenConfirmation] = useState<SupportReopenConfirmation | null>(null);
   const [requestsRevision, setRequestsRevision] = useState(0);
   const request = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
-  const browserAlertResult = useRef<HTMLParagraphElement>(null);
-  const focusBrowserAlertResult = useRef(false);
+  const supportReplyResult = useRef<HTMLParagraphElement>(null);
+  const focusSupportReplyResult = useRef(false);
 
   useEffect(() => {
     setTurns(readConversation(storageKey));
@@ -183,9 +186,9 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       sessionStorage.setItem(storageKey, JSON.stringify(turns.map((turn) => ({ ...turn, text: redactSupportText(turn.text) }))));
     } catch { /* The current conversation still works when storage is unavailable. */ }
     if (turns.length) end.current?.scrollIntoView({ block: "nearest" });
-    if (focusBrowserAlertResult.current && browserAlertResult.current) {
-      focusBrowserAlertResult.current = false;
-      browserAlertResult.current.focus({ preventScroll: true });
+    if (focusSupportReplyResult.current && supportReplyResult.current) {
+      focusSupportReplyResult.current = false;
+      supportReplyResult.current.focus({ preventScroll: true });
     }
   }, [restored, storageKey, turns]);
 
@@ -248,14 +251,14 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       }
     }
     if (!signal.aborted && auth.currentUser?.uid === userId) {
-      focusBrowserAlertResult.current = true;
+      focusSupportReplyResult.current = true;
       append("assistant", result.text, { ...browserAlertContext, offerHandoff }, result.browserAlertAction);
     }
   }
 
   function confirmBrowserAlertTest(received: boolean) {
     if (request.current || auth.currentUser?.uid !== userId) return;
-    focusBrowserAlertResult.current = true;
+    focusSupportReplyResult.current = true;
     append("user", received ? "O aviso de teste apareceu neste navegador." : "O aviso de teste não apareceu neste navegador.");
     append("assistant", received
       ? "O teste confirmou que este navegador consegue mostrar avisos da Cyprian."
@@ -295,7 +298,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       }
     }
     if (!signal.aborted && auth.currentUser?.uid === userId) {
-      focusBrowserAlertResult.current = activating;
+      focusSupportReplyResult.current = activating;
       if (activating && result.browserAlertAction === "test") updateBrowserAlertSettings(true);
       setTurns((current) => current.map((item) => item.id === turn.id ? {
         ...item, text: result.text, browserAlertAction: result.browserAlertAction,
@@ -373,6 +376,48 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
     }
   }
 
+  async function reopenConversation(confirmation: SupportReopenConfirmation) {
+    if (request.current || !canRespond || confirmation.conversationId !== conversationId || auth.currentUser?.uid !== userId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
+    setError("");
+    setPending("Reabrindo o atendimento…");
+    try {
+      const { response, payload } = await fetchInboxJson<{ tenantId?: string; conversationId?: string;
+        result?: "reopened" | "already_active" }>(deadline =>
+        authedFetch(`/api/client-portal/support/conversation?tenantId=${encodeURIComponent(tenantId)}`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversationId, revision: confirmation.revision }), signal: AbortSignal.any([signal, deadline]),
+        }), 15_000);
+      if (signal.aborted || auth.currentUser?.uid !== userId) return;
+      if ([401, 403, 404, 409].includes(response.status)) {
+        setReopenConfirmation(null);
+        focusSupportReplyResult.current = true;
+        append("assistant", response.status === 409
+          ? "A conversa mudou desde a consulta. Confira novamente antes de reabrir."
+          : "Esta conversa deixou de estar disponível para seu atendimento.",
+          response.status === 409 ? { topic: "conversations", conversationId, destination: "conversations" } : { topic: "conversations" });
+        return;
+      }
+      if (!response.ok || payload.tenantId !== tenantId || payload.conversationId !== conversationId ||
+          (payload.result !== "reopened" && payload.result !== "already_active")) throw new Error("Reabertura sem confirmação.");
+      setReopenConfirmation(null);
+      focusSupportReplyResult.current = true;
+      append("assistant", payload.result === "reopened"
+        ? "Atendimento reaberto. Ele voltou para a fila como pendente."
+        : "Este atendimento já está ativo. Você pode voltar à conversa.",
+        { topic: "conversations", destination: "conversations", conversationId });
+    } catch {
+      if (!signal.aborted && auth.currentUser?.uid === userId) {
+        setError("Não consegui confirmar a reabertura. Você pode tentar novamente ou voltar à conversa para conferir.");
+      }
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (!signal.aborted) setPending("");
+    }
+  }
+
   async function renameProfile(name: string, signal: AbortSignal) {
     const current = profile.profile;
     if (!current) {
@@ -418,10 +463,18 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         return;
       }
       setChannelCheck(null);
+      setReopenConfirmation(null);
       append("user", redactSupportText(text));
       setQuestion("");
       if (!payload.action) {
         append("assistant", payload.text, payload);
+        return;
+      }
+      if (payload.action.kind === "reopen_conversation") {
+        const turnId = append("assistant", payload.text, payload);
+        if (conversationId && payload.conversationId === conversationId) {
+          setReopenConfirmation({ turnId, conversationId, revision: payload.action.revision });
+        }
         return;
       }
       setPending(payload.text);
@@ -515,10 +568,12 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
                   : DESTINATIONS[turn.destination]
               : null;
             const currentCheck = turn.id === channelCheck?.turnId && isLatest ? channelCheck : null;
+            const reopen = canRespond && isLatest && reopenConfirmation?.turnId === turn.id &&
+              reopenConfirmation.conversationId === conversationId ? reopenConfirmation : null;
             return <div key={turn.id} className={`w-fit max-w-[90%] break-words rounded-xl px-3 py-2.5 text-sm ${turn.role === "user"
               ? "justify-self-end bg-[var(--cliente-primary-soft)]" : "bg-[var(--cliente-ai-soft)]"}`}>
               <span className="sr-only">{turn.role === "user" ? "Você: " : "Cyprian: "}</span>
-              <p ref={isBrowserAlert && isLatest ? browserAlertResult : undefined} tabIndex={isBrowserAlert && isLatest ? -1 : undefined}
+              <p ref={turn.role === "assistant" && isLatest ? supportReplyResult : undefined} tabIndex={turn.role === "assistant" && isLatest ? -1 : undefined}
                 className="whitespace-pre-wrap">{turn.text}</p>
               {currentCheck ? (
                 <div className="mt-2 grid gap-1.5">
@@ -544,7 +599,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
                   </div>
                 </div>
               ) : null}
-              {(destination || (isBrowserAlert && isLatest && turn.browserAlertAction)) && <div className="mt-1 flex flex-wrap items-center gap-x-3">
+              {(destination || reopen || (isBrowserAlert && isLatest && turn.browserAlertAction)) && <div className="mt-1 flex flex-wrap items-center gap-x-3">
+                {reopen && <button type="button" disabled={Boolean(pending)} onClick={() => void reopenConversation(reopen)}
+                  className="min-h-11 rounded-lg bg-[var(--cliente-ai)] px-3 text-left font-semibold text-white disabled:opacity-60">
+                  Reabrir atendimento
+                </button>}
                 {isBrowserAlert && isLatest && turn.browserAlertAction &&
                   (turn.browserAlertAction === "verify" ? <div className="my-1 flex flex-wrap gap-2">
                     <button type="button" disabled={Boolean(pending)} onClick={() => confirmBrowserAlertTest(true)}

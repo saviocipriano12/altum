@@ -23,7 +23,8 @@ export type SupportReply = {
   offerHandoff?: boolean;
   action?: { kind: "rename_profile"; name: string } |
     { kind: "check_channels"; personal: boolean; channel?: SupportChannel } |
-    { kind: "check_notifications" };
+    { kind: "check_notifications" } |
+    { kind: "reopen_conversation"; revision: string };
 };
 export type SupportHandoffReceipt = { reference: string; message: string };
 export type SupportDeliveryState = "pending" | "sent" | "review";
@@ -87,7 +88,8 @@ export function detectSupportTopic(message: string): SupportTopic {
     || /\b(?:o|a|um|uma) (?:cliente|comprador\w*|lead) (?:ja |ainda |nao )*(?:pagou|fez o pix|pediu o boleto)\b/.test(text);
   if (mentionsCharge && mentionsSale) return "commercial_billing";
   if (/\b(faturamento|assinatura|cartao|faturas?|cobranc\w*|pagamento|meu plano|plano atual)\b/.test(text)) return "billing";
-  if (/\bnao (?:consigo|consegui|da para|posso) (?:responder|enviar (?:a |uma )?mensagens?)\b/.test(text) ||
+  if (/\b(?:reabrir|reabra|reabro) (?:(?:a|o|esta|essa|este|esse|uma|um|minha|meu) )?(?:conversa|atendimento)\b/.test(text) ||
+      /\bnao (?:consigo|consegui|da para|posso) (?:responder|enviar (?:a |uma )?mensagens?)\b/.test(text) ||
       /\b(?:como|onde) (?:posso )?(?:respondo|responder)\b/.test(text) ||
       /\b(?:a |esta |minha )?mensagem nao (?:foi enviada|sai|envia)\b/.test(text)) return "conversations";
   if (/\b(?:implantacao|prepar(?:ar|acao) (?:a |minha )?empresa|primeiro atendimento|comecar a atender|(?:liberar|verificar) (?:a |minha )?operacao)\b/.test(text)) return "implementation";

@@ -8,6 +8,7 @@ assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
 
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { POST } = await import("../app/api/client-portal/support/route.ts");
+const { POST: reopen } = await import("../app/api/client-portal/support/conversation/route.ts");
 
 test("support diagnoses the selected conversation without exposing unassigned or foreign records", async t => {
   const suffix = randomUUID().replaceAll("-", "");
@@ -18,10 +19,14 @@ test("support diagnoses the selected conversation without exposing unassigned or
   const chat = adminDb.collection("chats").doc(`${tenant.id}_chat`);
   const foreignChat = adminDb.collection("chats").doc(`${foreign.id}_chat`);
   const legacy = adminDb.collection("chats").doc(`${tenant.id}_legacy`);
-  const docs = [tenant, foreign, channel, foreignChannel, chat, foreignChat, legacy];
+  const lead = adminDb.collection("leads").doc(`${tenant.id}_lead`);
+  const docs = [tenant, foreign, channel, foreignChannel, chat, foreignChat, legacy, lead];
   const users: string[] = [];
   t.after(async () => {
-    await Promise.allSettled([...docs.map(ref => ref.delete()), ...users.map(uid => adminAuth.deleteUser(uid))]);
+    const messages = await adminDb.collection("messages").where("tenantId", "==", tenant.id).get();
+    const events = await lead.collection("events").get();
+    await Promise.allSettled([...docs.map(ref => ref.delete()), ...[...messages.docs, ...events.docs].map(doc => doc.ref.delete()),
+      ...users.map(uid => adminAuth.deleteUser(uid))]);
     await adminDb.terminate();
   });
 
@@ -122,4 +127,55 @@ test("support diagnoses the selected conversation without exposing unassigned or
   assert.equal((await ask({ token: agent.idToken })).conversationId, chat.id);
   assert.equal((await channel.get()).get("connectionStatus"), "ready");
   assert.ok((await chat.get()).exists);
+
+  await channel.update({ channelScope: "shared" });
+  const closedAt = new Date(Date.now() - 60_000);
+  await lead.set({ tenantId: tenant.id, nome: "Contato de teste" });
+  await chat.update({ status: "resolved", lastServiceClosedAt: closedAt, lastClientMessageAt: oldInbound,
+    assignedTo: agent.uid, leadId: lead.id, priority: "high", aiMode: "human" });
+
+  async function confirm(revision: string, options: { token?: string; id?: string } = {}) {
+    const result = await reopen(new Request(`http://127.0.0.1/api/client-portal/support/conversation?tenantId=${tenant.id}`, {
+      method: "POST", headers: { Authorization: `Bearer ${options.token || owner.idToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: options.id || chat.id, revision }),
+    }));
+    assert.match(result.headers.get("cache-control") || "", /no-store/);
+    return { status: result.status, ...(await result.json()) };
+  }
+
+  const suggested = await ask({ question: "Reabra este atendimento" });
+  assert.match(suggested.text, /resolvido/);
+  assert.match(suggested.text, /modelo aprovado/);
+  assert.equal(suggested.action.kind, "reopen_conversation");
+  assert.equal((await chat.get()).get("status"), "resolved");
+  assert.equal((await confirm(suggested.action.revision, { token: viewer.idToken })).status, 403);
+  assert.equal((await confirm(suggested.action.revision, { id: foreignChat.id })).status, 403);
+  assert.equal((await confirm("invalid")).status, 400);
+
+  await chat.update({ priority: "medium" });
+  assert.equal((await confirm(suggested.action.revision)).status, 409);
+  const refreshed = await ask({ token: agent.idToken });
+  assert.equal(refreshed.action.kind, "reopen_conversation");
+  const responses = await Promise.all([confirm(refreshed.action.revision), confirm(refreshed.action.revision, { token: agent.idToken })]);
+  assert.deepEqual(responses.map(result => result.status), [200, 200]);
+  assert.deepEqual(responses.map(result => result.result).sort(), ["already_active", "reopened"]);
+  const reopened = await chat.get();
+  assert.equal(reopened.get("status"), "pending");
+  assert.ok(reopened.get("queueStatus"));
+  assert.equal(reopened.get("assignedTo"), agent.uid);
+  assert.equal(reopened.get("aiMode"), "human");
+  assert.equal(reopened.get("priority"), "medium");
+  assert.equal(reopened.get("lastServiceClosedAt").toMillis(), closedAt.getTime());
+  const messages = await adminDb.collection("messages").where("tenantId", "==", tenant.id).get();
+  assert.equal(messages.size, 1);
+  assert.equal(messages.docs[0].get("sender"), "system");
+  assert.equal((await lead.collection("events").get()).size, 1);
+
+  await chat.update({ status: "archived" });
+  const archived = await ask({ token: agent.idToken });
+  assert.match(archived.text, /arquivado/);
+  assert.equal((await confirm(refreshed.action.revision)).status, 409);
+  await channel.update({ channelScope: "personal", ownerUserId: viewer.uid });
+  assert.equal((await confirm(archived.action.revision, { token: agent.idToken })).status, 403);
+  assert.equal((await chat.get()).get("status"), "archived");
 });
