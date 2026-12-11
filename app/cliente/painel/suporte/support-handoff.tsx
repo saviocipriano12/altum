@@ -1,11 +1,12 @@
 "use client";
 
 import { ArrowUpRight, Copy, Mail, MessageCircle } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import {
-  clientSupportContactLinks, redactSupportText, SUPPORT_HANDOFF_LIMIT, type SupportDeliveryState,
+  clientSupportContactLinks, redactSupportText, supportRequestHref, SUPPORT_HANDOFF_LIMIT, type SupportDeliveryState,
   type ClientSupportCase, type SupportCaseActivity, type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestPage,
   type SupportRequestUpdate, type SupportTeamReply,
   type SupportChargeReference,
@@ -73,10 +74,12 @@ function readDraft(key: string, origin: string): HandoffDraft {
   return { summary: origin, receipt: null };
 }
 
-export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, charge }: {
-  tenantId: string; userId: string; initialSummary: string; onRequested: () => void; charge?: SupportChargeReference;
+export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, charge, fixedSummary = false }: {
+  tenantId: string; userId: string; initialSummary: string; onRequested?: () => void; charge?: SupportChargeReference;
+  fixedSummary?: boolean;
 }) {
-  const key = JSON.stringify(["cyprian-support-handoff", tenantId, userId, ...(charge ? [charge.kind, charge.id] : [])]);
+  const key = JSON.stringify(["cyprian-support-handoff", tenantId, userId,
+    ...(charge ? [charge.kind, charge.id] : []), ...(fixedSummary ? [initialSummary] : [])]);
   const [draft, setDraft] = useState<HandoffDraft>({ summary: initialSummary, receipt: null });
   const [restored, setRestored] = useState(false);
   const [action, setAction] = useState<"send" | "prepare" | null>(null);
@@ -102,7 +105,7 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
     } catch { /* The handoff is available when local storage is disabled. */ }
   }, [draft, initialSummary, key, restored]);
 
-  const summary = redactSupportText(draft.summary.trim());
+  const summary = fixedSummary ? initialSummary : redactSupportText(draft.summary.trim());
   const ready = draft.receipt;
   const delivery = ready?.delivery;
   const outbound = ready?.message || summary;
@@ -125,14 +128,14 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
       setDraft({ summary, receipt: payload });
       if (send) {
         if (payload.delivery === "review") setContactsOpen(true);
-        onRequested();
+        onRequested?.();
       }
       else setMessage(`Protocolo ${payload.reference} preparado. Escolha por onde enviar a mensagem.`);
     } catch (issue) {
       if (!controller.signal.aborted) {
         if (send) {
           setContactsOpen(true);
-          onRequested();
+          onRequested?.();
         }
         setError(issue instanceof Error && issue.name === "Error" ? issue.message
           : "A resposta demorou. Seu resumo continua disponível para tentar novamente.");
@@ -165,15 +168,17 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
   return <section className="grid gap-3">
     <div>
       <h3>Falar com uma pessoa</h3>
-      <p>Revise o resumo antes de enviar. A equipe pode responder pelo e-mail da sua conta.</p>
+      <p>{fixedSummary ? "A equipe vai orientar a troca pelo protocolo. Mantenha os dados do cartão fora das mensagens."
+        : "Revise o resumo antes de enviar. A equipe pode responder pelo e-mail da sua conta."}</p>
       {charge && !ready && <p>O pedido inclui a referência da cobrança consultada.</p>}
     </div>
     <form onSubmit={submit} className="grid gap-2">
       <label className="grid gap-1 text-sm font-semibold">
-        {ready ? "Mensagem para o suporte" : "Resumo para o suporte"}
-        <textarea ref={textArea} value={ready?.message ?? draft.summary} readOnly={Boolean(ready)} disabled={busy}
+        {ready ? "Mensagem para o suporte" : fixedSummary ? "Pedido de troca de cartão" : "Resumo para o suporte"}
+        <textarea ref={textArea} value={ready?.message ?? (fixedSummary ? initialSummary : draft.summary)}
+          readOnly={fixedSummary || Boolean(ready)} disabled={busy}
           onChange={(event) => { setDraft({ summary: event.target.value, receipt: null }); setError(""); }}
-          rows={6} maxLength={ready ? undefined : SUPPORT_HANDOFF_LIMIT} placeholder="Conte o que aconteceu"
+          rows={fixedSummary && !ready ? 3 : 6} maxLength={ready ? undefined : SUPPORT_HANDOFF_LIMIT} placeholder="Conte o que aconteceu"
           className="w-full resize-y rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-2 text-base font-normal" />
       </label>
       <div className="flex flex-wrap items-center gap-2">
@@ -182,13 +187,13 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
             {action === "send" ? "Enviando…" : delivery === "pending" ? "Verificar ou tentar novamente" : "Enviar pedido"}
           </button>
         )}
-        {ready && !delivery ? <button type="button" disabled={busy} className={secondary}
+        {ready && !delivery && !fixedSummary ? <button type="button" disabled={busy} className={secondary}
           onClick={() => {
             setDraft({ summary: draft.summary, receipt: null });
             setMessage("");
             textArea.current?.focus();
           }}>Editar resumo</button> : null}
-        {delivery === "sent" || delivery === "review" ? <button type="button" className={secondary} onClick={() => {
+        {!fixedSummary && (delivery === "sent" || delivery === "review") ? <button type="button" className={secondary} onClick={() => {
           setDraft({ summary: "", receipt: null });
           setMessage("");
           setError("");
@@ -200,6 +205,8 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
         {message || (delivery && ready ? `${deliveryLabel[delivery]}. Protocolo ${ready.reference}.` : "")}
       </p>
     </form>
+    {fixedSummary && ready && delivery === "sent" ? <Link href={supportRequestHref(tenantId, ready.reference)}
+      className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold underline">Acompanhar protocolo</Link> : null}
     {delivery === "sent" ? null : <details open={contactsOpen} onToggle={event => setContactsOpen(event.currentTarget.open)}>
       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Outras formas de contato</summary>
       <div className="flex flex-wrap gap-2">

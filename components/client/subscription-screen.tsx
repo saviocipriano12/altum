@@ -24,6 +24,7 @@ import type { PlatformPlan, PlatformPlanId } from "@/lib/platform-plans";
 import { isPlanUpgrade } from "@/lib/platform-subscription-policy";
 import { billingCheckoutResult, billingDashboardHref, billingTaskHref, subscriptionHref } from "@/lib/client-billing-redirect";
 import { clientSettingsHref, CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
+import { supportSubscriptionCardHref } from "@/lib/client-support";
 import { readActiveWorkspace, workspaceChooserHref } from "@/lib/client-workspaces";
 import type { RestrictedBillingAccess } from "@/lib/tenant-billing-access";
 import styles from "./subscription.module.css";
@@ -508,6 +509,9 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
     billing?.accessDenial?.code !== "tenant_billing_blocked");
   const trial = billing?.status === "trial" && !hasSubscription;
   const planName = activePlan?.name || billing?.planId || "Plano não informado";
+  const cancelled = Boolean(billing?.cancelAtPeriodEnd || billing?.status === "cancelled" || billing?.status === "cancel_scheduled");
+  const asaasCardHelp = billing?.provider === "asaas" && billing.canManage && billing.billingType === "CREDIT_CARD" &&
+    billing.tenantId && hasSubscription && !blocked && !cancelled ? supportSubscriptionCardHref(billing.tenantId) : null;
   const statusInline = status?.tone === "success" && !checkoutPending;
   const canReturn = signedIn && (billing || suppliedTenantId) && !blocked;
   const checkoutAccessReady = Boolean(checkout === "success" && canReturn && statusInline);
@@ -620,10 +624,11 @@ function SubscriptionWorkspace({ tenantId, suppliedTenantId }: { tenantId?: stri
 
         {billing ? <SubscriptionOverview planName={planName} value={billing.value} nextDueDate={billing.nextDueDate}
           trial={trial} trialEndsAt={billing.trialEndsAt} accessEndsAt={billing.accessEndsAt}
-          cancelled={billing.cancelAtPeriodEnd || billing.status === "cancelled" || billing.status === "cancel_scheduled"}
+          cancelled={cancelled}
           providerAvailable={billing.providerAvailable} operationPending={billing.operationPending}
           fiscalStatus={billing.fiscalStatus} billingType={billing.billingType} cardLastFour={billing.cardLastFour} provider={billing.provider}
-          cardAction={billing.provider === "stripe" && billing.canManage && billing.tenantId &&
+          cardAction={asaasCardHelp ? <Link href={asaasCardHelp} className={styles.button}>Pedir troca de cartão</Link>
+            : billing.provider === "stripe" && billing.canManage && billing.tenantId &&
             (billing.canUpdateStripeCard || billing.cardUpdatePending || stripeCardReturn) ? (
               <StripeCardAction key={billing.tenantId} tenantId={billing.tenantId} pending={billing.cardUpdatePending === true}
                 returned={stripeCardReturn} onUpdated={loadBilling} />

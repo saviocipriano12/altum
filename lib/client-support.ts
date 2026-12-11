@@ -9,6 +9,7 @@ export const SUPPORT_TEAM_PATH = "/equipe/suporte";
 export const SUPPORT_TEAM_REPLY_LIMIT = 2_400;
 export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
 export const SUPPORT_HANDOFF_LIMIT = 1_200;
+export const SUPPORT_SUBSCRIPTION_CARD_SUMMARY = "Preciso de orientação para trocar o cartão vinculado à minha assinatura da Cyprian no Asaas.";
 export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
 export const CLIENT_SUPPORT_EMAIL = "suporte.altum@gmail.com";
 export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels", "conversations", "agenda", "campaigns", "billing", "commercial_billing", "notifications", "unknown"] as const;
@@ -67,6 +68,10 @@ export function supportRequestHref(tenantId: string, reference: string, replyId?
   const params = new URLSearchParams({ tenantId, protocolo: reference });
   if (replyId) params.set("resposta", replyId);
   return CLIENT_SUPPORT_PATH + "?" + params;
+}
+
+export function supportSubscriptionCardHref(tenantId: string) {
+  return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, pedido: "cartao" });
 }
 
 export function isSupportTopic(value: unknown): value is SupportTopic {

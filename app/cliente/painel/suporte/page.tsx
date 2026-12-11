@@ -21,8 +21,9 @@ import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
 import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportCampaignFromReturnHref, supportChannelFromReturnHref, supportChannelHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportChannelCheckResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import { isSupportReference, isSupportTeamReplyId, readSupportChargeReference, supportChargeFromReturnHref,
-  supportChargeHref, type SupportChargeReference } from "@/lib/client-support";
+  supportChargeHref, SUPPORT_SUBSCRIPTION_CARD_SUMMARY, type SupportChargeReference } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
+import { canManageClientBilling } from "@/lib/tenant-billing-access";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
   profile: { path: "/cliente/painel/conta?secao=perfil", label: "Abrir perfil" },
@@ -819,11 +820,11 @@ function SupportConversation({ tenantId, userId, charge, companyChannelId }: {
 export default function ClientSupportPage() {
   const { tenant } = useClienteTenant();
   return tenant ? <Suspense fallback={null}>
-    <ScopedSupportConversation tenantId={tenant.tenantId} userId={tenant.userId} />
+    <ScopedSupportConversation tenantId={tenant.tenantId} userId={tenant.userId} canManageBilling={canManageClientBilling(tenant.tenantRole)} />
   </Suspense> : null;
 }
 
-function ScopedSupportConversation({ tenantId, userId }: { tenantId: string; userId: string }) {
+function ScopedSupportConversation({ tenantId, userId, canManageBilling }: { tenantId: string; userId: string; canManageBilling: boolean }) {
   const search = useSearchParams();
   const reference = search.get("protocolo");
   const focusedReply = search.get("resposta");
@@ -847,6 +848,18 @@ function ScopedSupportConversation({ tenantId, userId }: { tenantId: string; use
         <ArrowLeft size={16} aria-hidden="true" /> Assistente de suporte
       </Link>} />
       <SupportRequestHistory key={JSON.stringify([tenantId, userId])} tenantId={tenantId} userId={userId} revision={0} initiallyOpen />
+    </div>;
+  }
+  if (search.get("pedido") === "cartao" && canManageBilling) {
+    const billing = DESTINATIONS.billing.path + "?" + new URLSearchParams({ tenantId });
+    return <div className="mx-auto grid w-full max-w-3xl min-w-0 gap-4">
+      <PageHeader title="Troca de cartão" actions={<Link className="inline-flex min-h-11 items-center gap-2 text-sm font-medium" href={billing}>
+        <ArrowLeft size={16} aria-hidden="true" /> Plano e faturamento
+      </Link>} />
+      <PanelCard className="min-w-0 px-4 py-4 text-sm sm:px-5">
+        <SupportHandoff key={JSON.stringify([tenantId, userId])} tenantId={tenantId} userId={userId}
+          initialSummary={SUPPORT_SUBSCRIPTION_CARD_SUMMARY} fixedSummary />
+      </PanelCard>
     </div>;
   }
   const charge = supportChargeFromReturnHref(search.get("voltar"), tenantId);
