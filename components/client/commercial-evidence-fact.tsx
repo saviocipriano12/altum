@@ -1,9 +1,12 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { conversationSourceHref, scopeConversationSourceHref } from "@/lib/conversation-source-link";
 import type { CommercialEvidenceFact as Fact } from "@/lib/crm-field-evidence";
 
-export function CommercialEvidenceFact({ fact, tenantId }: { fact: Fact; tenantId?: string }) {
-  const href = scopeConversationSourceHref(fact.conversationHref, tenantId);
+export function CommercialEvidenceFact({ fact, tenantId, sourceHref, actionSlot }: {
+  fact: Fact; tenantId?: string; sourceHref?: string | null; actionSlot?: ReactNode;
+}) {
+  const href = sourceHref === undefined ? scopeConversationSourceHref(fact.conversationHref, tenantId) : sourceHref;
   const hasMessage = href && new URLSearchParams(href.split("?", 2)[1]).has("messageId");
   const action = hasMessage ? fact.sourceLabel === "Extraído de áudio" ? "Ver áudio" : "Ver mensagem" : "Abrir conversa";
 
@@ -12,17 +15,24 @@ export function CommercialEvidenceFact({ fact, tenantId }: { fact: Fact; tenantI
       <p className="text-xs text-[var(--cliente-card-text-soft)]">{fact.label}</p>
       <p className="mt-0.5 break-words text-sm font-semibold text-[var(--cliente-card-text)]">{fact.value}</p>
     </div>
-    {href ? <Link href={href} prefetch={false}
-      aria-label={`${action} · ${fact.label}`}
-      className="inline-flex min-h-11 items-center rounded-lg px-2 text-right text-xs font-semibold text-[var(--cliente-primary)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
-      {action}
-    </Link> : null}
-    {fact.excerpt ? <details className="col-span-full min-w-0 text-xs text-[var(--cliente-card-text-soft)]">
+    {href || actionSlot ? <div className="flex min-w-0 flex-wrap items-center justify-end">
+      {href ? <Link href={href} prefetch={false}
+        aria-label={`${action} · ${fact.label}`}
+        className="inline-flex min-h-11 items-center rounded-lg px-2 text-right text-xs font-semibold text-[var(--cliente-primary)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
+        {action}
+      </Link> : null}
+      {actionSlot}
+    </div> : null}
+    <CommercialEvidenceOrigin fact={fact} />
+  </li>;
+}
+
+export function CommercialEvidenceOrigin({ fact }: { fact: Fact }) {
+  return fact.excerpt ? <details className="col-span-full min-w-0 text-xs text-[var(--cliente-card-text-soft)]">
       <summary className="min-h-8 w-fit cursor-pointer py-2">{fact.sourceLabel || "Ver origem"}</summary>
       <blockquote className="mb-1 whitespace-pre-wrap break-words border-l-2 border-[var(--cliente-border)] pl-2">{fact.excerpt}</blockquote>
     </details> : fact.sourceLabel ?
-      <p className="col-span-full mt-1 text-xs text-[var(--cliente-card-text-soft)]">{fact.sourceLabel}</p> : null}
-  </li>;
+      <p className="col-span-full mt-1 text-xs text-[var(--cliente-card-text-soft)]">{fact.sourceLabel}</p> : null;
 }
 
 export function CommercialMediaInsight({ insight, tenantId }: { insight?: unknown; tenantId?: string }) {

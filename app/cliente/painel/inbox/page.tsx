@@ -4833,7 +4833,8 @@ export default function ClienteInboxPage() {
   const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
   const incomingCommercialLink = commercialReturn(searchParams, tenant?.tenantId, activeLead?.id || activeChat?.leadId);
   const returnLink = incomingCommercialLink?.page === "capture"
-    || (incomingCommercialLink?.page === "agenda" && searchParams.get("chatId") === activeChat?.id)
+    || ((incomingCommercialLink?.page === "agenda" || incomingCommercialLink?.page === "crm") &&
+      searchParams.get("chatId") === activeChat?.id)
     ? incomingCommercialLink : null;
   const canManageProposals = hasCapability("manage_commercial");
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");

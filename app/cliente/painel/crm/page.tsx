@@ -18,7 +18,7 @@ import { CommercialQualificationReview } from "@/components/client/commercial-qu
 import { CommercialReadNotice } from "@/components/client/commercial-read-notice";
 import { CommercialReadReview } from "@/components/client/commercial-read-review";
 import { CrmDetailRequests, crmDetailScope, reconcileCrmStageDraft } from "@/lib/crm-detail-refresh";
-import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
+import { CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
 import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CrmContactImportIssue, CrmContactImportResult } from "@/lib/crm-contact-import";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -2103,13 +2103,8 @@ function CrmWorkspaceContent() {
         </div>
         {tenant?.tenantId && (canOperate || selectedAiEvidence.length > 0) ? (
           <CommercialQualificationReview key={`${detailScope}:${canOperate}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
-            onSaved={() => loadDetail(selectedLead.id)} onEditingChange={setReviewingQualification}>
-            {selectedAiEvidence.length ? <ul className="divide-y divide-[var(--cliente-border)]">
-              {selectedAiEvidence.map(item => (
-                <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant.tenantId} />
-              ))}
-            </ul> : null}
-          </CommercialQualificationReview>
+            onSaved={() => loadDetail(selectedLead.id)} onEditingChange={setReviewingQualification}
+            evidence={selectedAiEvidence} returnTo={includeConversationSignals ? walletReturnHref(selectedLead.id) : undefined} />
         ) : null}
         {selectedJourney ? (
           <details className={styles.profileDisclosure}>

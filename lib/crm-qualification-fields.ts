@@ -9,3 +9,5 @@ export const crmQualificationFields = [
   { key: "objecao_principal", fact: "dominantObjection", label: "Objeção" },
   { key: "email_para_minuta", fact: "contractEmail", label: "E-mail para minuta" },
 ] as const;
+
+export type CrmQualificationFieldKey = (typeof crmQualificationFields)[number]["key"];

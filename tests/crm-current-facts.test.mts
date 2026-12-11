@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { commercialFieldDefinitions, currentCommercialField, type CommercialField } from "../lib/crm-current-facts.ts";
-import { commercialEvidenceFacts } from "../lib/crm-field-evidence.ts";
+import { commercialEvidenceFacts, crmQualificationSourceHref } from "../lib/crm-field-evidence.ts";
+import { commercialHref, commercialReturn } from "../lib/client-commercial-navigation.ts";
 
 test("every current field overrides all memory fallbacks, including deliberate empty and null", () => {
   for (const field of Object.keys(commercialFieldDefinitions) as CommercialField[]) {
@@ -61,4 +62,32 @@ test("a confirmed need, deadline and manual objection appear without promoting d
   assert.match(facts[0].conversationHref!, /messageId=msg-demo/);
   assert.equal(facts[1].conversationHref, undefined);
   assert.equal(facts[2].sourceLabel, "Registrado pela equipe");
+});
+
+test("the qualification link opens the exact evidence and can return to the same opportunity", () => {
+  const [fact] = commercialEvidenceFacts({
+    customFields: { orcamento: "R$ 3.000" },
+    aiFieldEvidence: {
+      "custom.orcamento": { value: "R$ 3.000", source: "customer_message", chatId: "conversa", messageId: "mensagem #42",
+        sourceOrder: "001234567890:000000001", sourceRevision: "1234567890:1" },
+    },
+  });
+  assert.equal(fact.key, "orcamento");
+  const context = { tenantId: "empresa", leadId: "cliente", returnTo: commercialHref("crm", {
+    tenantId: "empresa", leadId: "cliente", view: "pipeline", crmChannel: "site_chat",
+  }) };
+  const href = crmQualificationSourceHref(fact, context)!;
+  const params = new URL(href, "https://cyprian.invalid").searchParams;
+  assert.equal(params.get("chatId"), "conversa");
+  assert.equal(params.get("messageId"), "mensagem #42");
+  assert.equal(params.get("messageGeneration"), "001234567890:000000001");
+  assert.equal(params.get("messageRevision"), "1234567890:1");
+  const back = commercialReturn(params, "empresa", "cliente");
+  assert.equal(back?.page, "crm");
+  assert.equal(new URL(back!.href, "https://cyprian.invalid").searchParams.get("view"), "pipeline");
+  assert.equal(new URL(back!.href, "https://cyprian.invalid").searchParams.get("channel"), "site_chat");
+  assert.equal(commercialReturn(params, "empresa", "outra-oportunidade"), null);
+  assert.equal(crmQualificationSourceHref({ ...fact, conversationHref: undefined }, context), null);
+  const invalidReturn = crmQualificationSourceHref(fact, { ...context, returnTo: "https://cyprian.invalid/cliente/painel/crm" })!;
+  assert.equal(new URL(invalidReturn, "https://cyprian.invalid").searchParams.has("returnTo"), false);
 });

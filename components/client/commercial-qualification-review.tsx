@@ -1,19 +1,22 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
-import { crmQualificationFields } from "@/lib/crm-qualification-fields";
+import { crmQualificationFields, type CrmQualificationFieldKey } from "@/lib/crm-qualification-fields";
+import { crmQualificationSourceHref, type CommercialEvidenceFact as Evidence } from "@/lib/crm-field-evidence";
+import { CommercialEvidenceFact, CommercialEvidenceOrigin } from "./commercial-evidence-fact";
 
 type Review = { revision: string; fields: Record<string, string>; manualFields: string[] };
 const buttonClass = "inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold disabled:opacity-50";
 const secondaryButton = `${buttonClass} border border-[var(--cliente-border)] text-[var(--cliente-card-text)]`;
 
-export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange, children }: {
+export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange, evidence, returnTo }: {
   tenantId: string; leadId: string; canEdit: boolean; onSaved: () => Promise<void>;
-  onEditingChange: (editing: boolean) => void; children?: ReactNode;
+  onEditingChange: (editing: boolean) => void; evidence: Evidence[]; returnTo?: string;
 }) {
   const titleId = useId();
   const [opened, setOpened] = useState(false);
+  const [focusField, setFocusField] = useState<CrmQualificationFieldKey | null>(null);
   const [busy, setBusy] = useState<"read" | "save" | null>(null);
   const [snapshot, setSnapshot] = useState<Review | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -24,18 +27,44 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
   const [notice, setNotice] = useState("");
   const request = useRef<AbortController | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const fieldInput = useRef<HTMLInputElement>(null);
+  const focusNextField = useRef(false);
+  const restoreFocus = useRef(false);
   const editingCallback = useRef(onEditingChange);
   editingCallback.current = onEditingChange;
   useEffect(() => () => {
     request.current?.abort();
     editingCallback.current(false);
   }, []);
+  useLayoutEffect(() => {
+    if (opened && !busy && snapshot && focusNextField.current) {
+      fieldInput.current?.focus();
+      focusNextField.current = false;
+    }
+    if (!opened && restoreFocus.current) {
+      (opener.current?.isConnected ? opener.current : toggle.current)?.focus({ preventScroll: true });
+      restoreFocus.current = false;
+    }
+  }, [opened, busy, snapshot, focusField]);
 
   const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/leads/${encodeURIComponent(leadId)}/qualification`;
   const changed = snapshot ? Object.fromEntries(Object.entries(fields)
     .filter(([key, value]) => value.trim() !== snapshot.fields[key])
     .map(([key, value]) => [key, value.trim()])) : {};
   const hasChanges = Object.keys(changed).length > 0 || releaseFields.length > 0;
+  const shownFields = focusField ? crmQualificationFields.filter(field => field.key === focusField) : crmQualificationFields;
+  const currentFact = focusField && snapshot
+    ? evidence.find(item => item.key === focusField && item.value === snapshot.fields[focusField] &&
+      (!snapshot.manualFields.includes(focusField) || item.sourceLabel === "Registrado pela equipe"))
+    : undefined;
+
+  function openReview(event: MouseEvent<HTMLButtonElement>, key: CrmQualificationFieldKey | null = null) {
+    opener.current = event.currentTarget;
+    focusNextField.current = true;
+    setFocusField(key);
+    void readReview();
+  }
 
   async function readReview(isRefresh = false) {
     if (request.current) return;
@@ -82,6 +111,8 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
   function closeReview() {
     request.current?.abort();
     request.current = null;
+    restoreFocus.current = true;
+    focusNextField.current = false;
     setOpened(false);
     setBusy(null);
     setSnapshot(null);
@@ -92,7 +123,6 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
     setError("");
     setNotice("");
     editingCallback.current(false);
-    toggle.current?.focus({ preventScroll: true });
   }
 
   async function saveReview(event: FormEvent) {
@@ -150,7 +180,7 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
       <h3 id={titleId} className="text-[.95rem] font-semibold text-[var(--cliente-card-text)]">Qualificação</h3>
       {canEdit ? <button ref={toggle} type="button" disabled={busy === "save"} aria-expanded={opened}
         className={`${buttonClass} text-[var(--cliente-primary)]`}
-        onClick={() => opened ? closeReview() : void readReview()}>{opened ? "Cancelar" : "Editar"}</button> : null}
+        onClick={event => opened ? closeReview() : openReview(event)}>{opened ? "Cancelar" : "Editar"}</button> : null}
     </div>
     {notice ? <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-soft)]">{notice}</p> : null}
     {opened ? <form onSubmit={saveReview} className="space-y-3 pb-2" aria-busy={Boolean(busy)}>
@@ -160,12 +190,16 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
         {refreshNeeded ? "Conferir dados atuais" : "Tentar carregar novamente"}
       </button> : null}
       {snapshot ? <>
-        <p className="text-sm text-[var(--cliente-card-text-soft)]">A IA preserva as correções da equipe. Para retirar uma informação incorreta, deixe o campo vazio.</p>
-        <fieldset disabled={Boolean(busy) || refreshNeeded} className="grid min-w-0 gap-3 sm:grid-cols-2">
-          {crmQualificationFields.map(field => <div key={field.key} className="min-w-0 text-sm text-[var(--cliente-card-text)]">
+        {focusField ? <div className="rounded-lg bg-[var(--cliente-panel-soft)] p-2.5 text-sm text-[var(--cliente-card-text)]">
+          <p className="break-words"><span className="font-semibold">Valor atual</span> · {snapshot.fields[focusField] || "Em branco"}</p>
+          {currentFact ? <CommercialEvidenceOrigin fact={currentFact} /> : null}
+        </div> : null}
+        <p className="text-sm text-[var(--cliente-card-text-soft)]">A IA preserva as correções da equipe. Deixe o campo vazio para retirar o valor.</p>
+        <fieldset disabled={Boolean(busy) || refreshNeeded} className={`grid min-w-0 gap-3 ${focusField ? "" : "sm:grid-cols-2"}`}>
+          {shownFields.map((field, index) => <div key={field.key} className="min-w-0 text-sm text-[var(--cliente-card-text)]">
             <label className="block">
               {field.label}
-              <input value={fields[field.key] || ""} maxLength={320}
+              <input ref={index === 0 ? fieldInput : undefined} value={fields[field.key] || ""} maxLength={320}
                 inputMode={field.key === "email_para_minuta" ? "email" : undefined}
                 onChange={event => changeField(field.key, event.target.value)}
                 className="mt-1 min-h-11 w-full min-w-0 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2" />
@@ -187,10 +221,27 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
             </label> : null}
           </div>)}
         </fieldset>
-        {snapshot.manualFields.length ? <p className="text-xs text-[var(--cliente-card-text-soft)]">Ao permitir atualização, o valor atual permanece até uma nova mensagem trazer informação confirmada.</p> : null}
-        <button type="submit" disabled={Boolean(busy) || !hasChanges || refreshNeeded || conflicts.length > 0}
-          className={`${buttonClass} bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)]`}>{busy === "save" ? "Salvando…" : "Salvar qualificação"}</button>
+        {shownFields.some(field => snapshot.manualFields.includes(field.key)) ? <p className="text-xs text-[var(--cliente-card-text-soft)]">Ao permitir atualização, o valor atual permanece até uma nova mensagem trazer informação confirmada.</p> : null}
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={Boolean(busy) || !hasChanges || refreshNeeded || conflicts.length > 0}
+            className={`${buttonClass} bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)]`}>{busy === "save" ? "Salvando…" : focusField ? "Salvar correção" : "Salvar qualificação"}</button>
+          {focusField ? <button type="button" disabled={Boolean(busy)} onClick={() => {
+            focusNextField.current = true;
+            setFocusField(null);
+          }} className={secondaryButton}>Editar todos os campos</button> : null}
+        </div>
       </> : null}
-    </form> : children || <p className="pb-2 text-sm text-[var(--cliente-card-text-soft)]">Nenhum dado de qualificação registrado.</p>}
+    </form> : null}
+    <div hidden={opened}>
+      {evidence.length ? <ul className="divide-y divide-[var(--cliente-border)]">
+        {evidence.map(fact => <CommercialEvidenceFact key={fact.key} fact={fact}
+          sourceHref={returnTo ? crmQualificationSourceHref(fact, { tenantId, leadId, returnTo }) : null}
+          actionSlot={canEdit ? <button type="button" aria-label={`Corrigir ${fact.label}`}
+            onClick={event => openReview(event, fact.key)}
+            className="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-semibold text-[var(--cliente-card-text)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
+            Corrigir
+          </button> : null} />)}
+      </ul> : <p className="pb-2 text-sm text-[var(--cliente-card-text-soft)]">Nenhum dado de qualificação registrado.</p>}
+    </div>
   </section>;
 }
