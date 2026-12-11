@@ -13,9 +13,14 @@ const clock = "(?:[01]?\\d|2[0-3])(?:\\s*h(?:[0-5]\\d)?|:[0-5]\\d)";
 const shortPreference = new RegExp(`^(?:(?:pode ser|prefiro|consigo) )?(?:(?:para|pra|na|no) )?(?:(?:${day})(?:,? (?:as ${clock}|de manha|a tarde|a noite))?|(?:as )?${clock})$`, "u");
 
 export const appointmentRequestReply = "Registrei seu pedido de reunião. A equipe ainda precisa conferir a disponibilidade antes de confirmar.";
+export const appointmentRequestTimeQuestion = "Registrei seu pedido de reunião. Qual dia e horário funcionam melhor para você?";
 export const appointmentConflictReply = "Esse horário estava ocupado na nossa agenda quando consultei. Seu pedido ficou registrado. Qual outro dia ou horário funciona para você?";
 export const appointmentPreferenceReply = "Atualizei a preferência no seu pedido. A equipe vai conferir a disponibilidade antes de confirmar a reunião.";
 export const appointmentPreferenceQuestion = "A reunião ainda está em revisão. " + preferenceQuestion;
+
+export function isAppointmentBookingPrompt(text: unknown) {
+  return text === appointmentRequestTimeQuestion || text === appointmentPreferenceQuestion || text === appointmentConflictReply;
+}
 export type PendingAppointmentChange = "cancel" | "preference" | "ask_preference";
 
 export type AppointmentCustomerReview = {
@@ -36,7 +41,8 @@ export function requestsNewAppointment(value: string, deliveredMeetingQuestion?:
 
   if (meeting.test(text) && booking.test(text)) return true;
   const previous = deliveredMeetingQuestion ? normalize(deliveredMeetingQuestion) : "";
-  if (!meeting.test(previous) || !/\b(?:qual (?:o |seria o )?(?:melhor )?(?:dia|horario)|que (?:dia|horario)|quando (?:voce|podemos))\b/u.test(previous)) return false;
+  if (/\bou\b/u.test(text) || !meeting.test(previous) ||
+      !/\b(?:qual (?:o |seria o )?(?:melhor )?(?:dia|horario)|que (?:dia|horario)|quando (?:voce|podemos))\b/u.test(previous)) return false;
   if (timePreference.test(text) &&
     /^(?:posso|pode|podemos|da pra|da para|tem como)\s+(?:agendar|marcar|reservar)\s+(?:(?:para|pra|na|no|as)\s+)?(?:hoje|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo|\d)/u.test(text)) return true;
   const preference = text.replace(timeAcceptance, "").replace(/[.!?]+$/u, "").trimEnd();
@@ -58,7 +64,7 @@ export function readPendingAppointmentChange(value: string, previousReply?: stri
   if (withdrawal.test(text)) return "cancel";
   const timing = preferenceChange.exec(text);
   if (timing) return timing[1] && shortPreference.test(timing[1]) && requestsNewAppointment(timing[1], preferenceQuestion) ? "preference" : "ask_preference";
-  const acknowledged = [appointmentRequestReply, appointmentPreferenceReply, appointmentPreferenceQuestion, appointmentConflictReply]
+  const acknowledged = [appointmentRequestReply, appointmentPreferenceReply, appointmentRequestTimeQuestion, appointmentPreferenceQuestion, appointmentConflictReply]
     .some(reply => previousReply && normalize(reply) === normalize(previousReply));
   if (!acknowledged) return null;
   if (/^(?:pode )?(?:cancelar|desmarcar)(?: entao| o pedido)?$/u.test(text) ||

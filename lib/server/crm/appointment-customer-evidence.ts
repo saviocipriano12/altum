@@ -25,7 +25,7 @@ export async function readAppointmentCustomerEvidence(tx: Transaction, appointme
 
   const updates = await tx.get(adminDb.collection("messages").where("tenantId", "==", input.tenantId)
     .where("chatId", "==", chatId).where("sender", "==", "client").where("createdAt", ">=", originalTime).orderBy("createdAt", "desc")
-    .select("leadId", "type", "text", "message", "body", "content", "caption", "deletedAt", "recoveredForHistory"));
+    .select("leadId", "createdAt", "type", "text", "message", "body", "content", "caption", "deletedAt", "recoveredForHistory"));
   const newer = updates.docs.filter(row => row.id !== messageId && row.get("recoveredForHistory") !== true &&
     (!row.get("leadId") || row.get("leadId") === input.leadId));
   const evidence = createHash("sha256").update(JSON.stringify([chatId, messageId, generation, sourceRevision,

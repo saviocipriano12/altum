@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { qualificationEvidenceAllowsMemoryUpdate } from "@/lib/crm-qualification-policy";
 import { extractObservedBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
@@ -100,7 +101,8 @@ import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/li
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
 import {confirmCustomerAppointmentWithAi} from "@/lib/server/crm/ai-appointment-confirmation";
 import {changePendingCustomerAppointment, createConversationCommercialDraft, prepareCustomerAppointmentRequest, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
-import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
+import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
+  isAppointmentBookingPrompt, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
 import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
 import { prepareConversationProjectionEffects } from "@/lib/server/crm/conversation-projection-effects";
@@ -1066,10 +1068,9 @@ function prepareOutboundTextForVoiceUnavailable(text: string, inboundText: strin
   }`;
 }
 
-function safeLogDocId(tenantId: string, chatId: string, messageId: string) {
+function legacyAiLogDocId(tenantId: string, chatId: string, messageId: string) {
   const raw = `${tenantId}_${chatId}_${messageId}`;
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return cleaned.slice(0, 220) || `ai_${Date.now()}`;
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 220);
 }
 
 function normalizeMessageType(value: unknown) {
@@ -5009,11 +5010,13 @@ export async function handleIncomingMessage(
 
   const resumed = await resumeHandlerEffects({ tenantId, chatId, messageId });
   if (resumed) return resumed;
-  const logDocId = safeLogDocId(tenantId, chatId, messageId);
-  const existingLog = await adminDb.collection("ai_logs").doc(logDocId).get();
-  if (existingLog.exists) {
-    const recorded = existingLog.data();
-    if (recorded?.tenantId !== tenantId || recorded.chatId !== chatId || recorded.messageId !== messageId || recorded.handlerCompletionVersion !== 1) throw new HandlerContinuationReviewError();
+  const logDocId = `ai_log_v2_${createHash("sha256").update(JSON.stringify([tenantId, chatId, messageId])).digest("hex")}`;
+  const logs = adminDb.collection("ai_logs");
+  const [current, legacy] = await adminDb.getAll(logs.doc(logDocId), logs.doc(legacyAiLogDocId(tenantId, chatId, messageId)));
+  const matches = (data?: FirebaseFirestore.DocumentData) => data?.tenantId === tenantId && data?.chatId === chatId && data?.messageId === messageId;
+  const recorded = current.exists ? current.data() : matches(legacy.data()) ? legacy.data() : undefined;
+  if (current.exists || recorded) {
+    if (!matches(recorded) || recorded?.handlerCompletionVersion !== 1) throw new HandlerContinuationReviewError();
     return { decision: "skip", reason: "already_processed" };
   }
 
@@ -6678,28 +6681,35 @@ const handlerEffects: HandlerEffect[] = [];
   let appointmentConfirmation: Awaited<ReturnType<typeof confirmCustomerAppointmentWithAi>> = null;
   if (canPrepareAppointment && conversationFence) {
     try {
+      const canConfirmByText = chatChannel === "site_chat" ||
+        (shouldUseWhatsApp && whatsappChannel && leadPhone && isOfficialWhatsAppProvider(whatsappChannel.provider) &&
+          !isWhatsAppServiceWindowClosed(chatData.lastClientMessageAt));
       if (appointmentChange && pendingAppointmentId) {
         if (!await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId })) return { decision: "skip", reason: "appointment_request_superseded" };
-        const preference = await changePendingCustomerAppointment(conversationFence, pendingAppointmentId, appointmentChange, inboundText);
+        const updated = await changePendingCustomerAppointment(conversationFence, pendingAppointmentId, appointmentChange, inboundText,
+          canConfirmByText && isAppointmentBookingPrompt(previousDeliveredReply) ? previousTurn?.id : undefined);
+        appointmentConfirmation = updated.confirmation;
+        if (!appointmentConfirmation && canConfirmByText && updated.canAutoConfirm && updated.preference) {
+          appointmentConfirmation = await confirmCustomerAppointmentWithAi({
+            fence: conversationFence, initialChat: chatSnap, appointmentId: pendingAppointmentId, preference: updated.preference,
+          });
+        }
         if (appointmentChange === "cancel") appointmentReply = "Retirei seu pedido de reunião. Se quiser retomar depois, é só me avisar.";
         else if (appointmentChange === "ask_preference") appointmentReply = appointmentPreferenceQuestion;
-        else appointmentReply = preference?.conflict ? appointmentConflictReply : appointmentPreferenceReply;
+        else appointmentReply = appointmentConfirmation?.text || (updated.preference?.conflict ? appointmentConflictReply : appointmentPreferenceReply);
       } else {
         const prepared = await prepareCustomerAppointmentRequest({
           tenantId, leadId: conversationFence.leadId, conversationFence,
           title: "Pedido de reunião", summary: inboundText,
         });
-        const canConfirmByText = chatChannel === "site_chat" ||
-          (shouldUseWhatsApp && whatsappChannel && leadPhone && isOfficialWhatsAppProvider(whatsappChannel.provider) &&
-            !isWhatsAppServiceWindowClosed(chatData.lastClientMessageAt));
         appointmentConfirmation = prepared.confirmation;
         if (!appointmentConfirmation && canConfirmByText && requestsNewAppointment(inboundText) && prepared.customerAppointmentPreference) {
           appointmentConfirmation = await confirmCustomerAppointmentWithAi({
             fence: conversationFence, initialChat: chatSnap, appointmentId: prepared.id, preference: prepared.customerAppointmentPreference,
           });
         }
-        appointmentReply = appointmentConfirmation?.text ||
-          (prepared.customerAppointmentPreference?.conflict ? appointmentConflictReply : appointmentRequestReply);
+        appointmentReply = appointmentConfirmation?.text || (prepared.customerAppointmentPreference?.conflict ? appointmentConflictReply :
+          canConfirmByText && !prepared.customerAppointmentPreference ? appointmentRequestTimeQuestion : appointmentRequestReply);
       }
     } catch (error) {
       if (error instanceof AgentCommercialContextChanged) return { decision: "skip", reason: "appointment_request_context_changed" };

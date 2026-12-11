@@ -1,6 +1,8 @@
 import test, {after, mock} from "node:test";
 import assert from "node:assert/strict";
-Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
+const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+assert.match(firestoreHost, /^127\.0\.0\.1:\d{1,5}$/);
+Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: firestoreHost, FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
 const {adminDb} = await import("../app/lib/server/firebase-admin.ts");
 const {createConversationCommercialDraft: create, prepareCustomerAppointmentRequest, findPendingCustomerAppointment, changePendingCustomerAppointment} = await import("../lib/server/crm/agent-commercial-draft.ts");
 const {recordCommercialAgentAction: review} = await import("../lib/server/commercial-agent-actions.ts");
@@ -232,7 +234,7 @@ test("checks the requested slot against the assigned seller and keeps it out of 
 
   const second = "Prefiro dia " + free.day + " às 12h";
   const changed = await reply(second, now);
-  const confirmedPreference = await changePendingCustomerAppointment(changed, result.id, "preference", second);
+  const {preference: confirmedPreference} = await changePendingCustomerAppointment(changed, result.id, "preference", second);
   assert.equal(confirmedPreference?.conflict, false);
   const updated = await draft.get();
   assert.equal(updated.get("customerAppointmentPreference.startAt"), free.at);
@@ -240,6 +242,6 @@ test("checks the requested slot against the assigned seller and keeps it out of 
   assert.equal(updated.get("startAt"), null);
   const third = "Pode remarcar a reunião?";
   const ask = await reply(third, now + 2000);
-  assert.equal(await changePendingCustomerAppointment(ask, result.id, "ask_preference", third), null);
+  assert.equal((await changePendingCustomerAppointment(ask, result.id, "ask_preference", third)).preference, null);
   assert.equal((await draft.get()).get("customerAppointmentPreference"), undefined);
 });

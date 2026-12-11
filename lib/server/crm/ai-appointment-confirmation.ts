@@ -1,21 +1,25 @@
 import "server-only";
 import {createHash} from "node:crypto";
-import {FieldValue, type DocumentSnapshot, type Transaction} from "firebase-admin/firestore";
+import {FieldValue, Timestamp, type DocumentSnapshot, type Transaction} from "firebase-admin/firestore";
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {matchesAiAppointmentHours} from "@/lib/ai-appointment-hours";
 import {type CustomerAppointmentPreference} from "@/lib/appointment-preference";
+import {isAppointmentBookingPrompt} from "@/lib/appointment-request";
 import {normalizeAppointmentNoticeProof, type AppointmentNoticeProof} from "@/lib/appointment-notice-proof";
 import {resolveCommercialAssigneeId} from "@/lib/commercial-record-access";
+import {isConversationMessageId} from "@/lib/conversation-source-link";
 import {assertAssignedCommercialRecordAccess} from "@/lib/server/commercial-access";
 import {TenantAccessError} from "@/lib/server/tenant";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
 import {normalizeTenantAiOperatingProfile} from "@/lib/server/ai/operating-layer";
+import {aiConversationTextIdentity} from "@/lib/server/ai/text-delivery";
 import {getChatStateDocId} from "@/lib/server/chat-state-identity";
 import {readAppointmentCustomerEvidence} from "./appointment-customer-evidence";
 import {AppointmentChangeError, prepareAppointmentReservation} from "./appointment-mutation";
 import {prepareAutomaticGoogleCalendarUpdate} from "./google-calendar-appointment";
 import {GoogleCalendarError, googleCalendarConnectionRef, queryGoogleCalendarAvailability, withGoogleCalendarAccess} from "./google-calendar";
 import {matchesConversationCommercialFence, type ConversationCommercialFence} from "./conversation-commercial-context";
+import {observationSnapshotVersion} from "./observation-receipt-identity";
 
 type AiBookingReceipt = {
   text: string; proof: AppointmentNoticeProof; sourceMessageId: string; version: number; evidence: string; startAt: string; endAt: string; destination: string;
@@ -62,6 +66,35 @@ function confirmationText(slot: Slot) {
   return "Sua reunião ficou confirmada para " + date + ", às " + time + ". Se precisar ajustar o horário, me avise por aqui.";
 }
 
+async function readAiBookingEvidence(tx: Transaction, appointment: DocumentSnapshot, input: {tenantId: string; leadId: string; sourceMessageId: string}) {
+  const evidence = await readAppointmentCustomerEvidence(tx, appointment, input);
+  if (!evidence || evidence.source.get("type") !== "text") return null;
+  const update = appointment.get("customerRequestUpdate");
+  if (!update) return evidence.source.id === input.sourceMessageId && !evidence.newer.length ? evidence : null;
+
+  const latest = evidence.newer[0];
+  const replyTime = latest?.get("createdAt");
+  const sourceMessageId = appointment.get("aiBookingPromptSourceMessageId");
+  if (update.kind !== "preference" || update.messageId !== input.sourceMessageId || latest?.id !== update.messageId ||
+      latest.get("type") !== "text" || latest.get("deletedAt") || !(replyTime instanceof Timestamp) ||
+      evidence.newer.slice(1).some(row => row.get("createdAt")?.toMillis?.() >= replyTime.toMillis()) ||
+      update.messageRevision !== observationSnapshotVersion(latest.updateTime) ||
+      !isConversationMessageId(sourceMessageId)) return null;
+
+  const chatId = evidence.chat.id;
+  const identity = aiConversationTextIdentity({tenantId: input.tenantId, chatId, sourceMessageId, slot: "primary"});
+  const [prompt, job] = await tx.getAll(adminDb.collection("messages").doc(identity.messageId),
+    adminDb.collection("chat_outbound_jobs").doc(identity.jobId));
+  const completedAt = job.get("completedAt");
+  if (job.get("tenantId") !== input.tenantId || job.get("chatId") !== chatId || job.get("origin") !== "ai" ||
+      job.get("aiSourceMessageId") !== sourceMessageId || job.get("status") !== "completed" || job.get("messageId") !== identity.messageId ||
+      !(completedAt instanceof Timestamp) || completedAt.toMillis() > replyTime.toMillis() ||
+      prompt.get("tenantId") !== input.tenantId || prompt.get("chatId") !== chatId || prompt.get("senderId") !== "altum_ai" ||
+      prompt.get("aiGenerated") !== true || prompt.get("deletedAt") || !["sent", "delivered", "read"].includes(prompt.get("deliveryStatus")) ||
+      !isAppointmentBookingPrompt(prompt.get("text")) || job.get("text") !== prompt.get("text")) return null;
+  return evidence;
+}
+
 export async function confirmCustomerAppointmentWithAi(input: {
   fence: ConversationCommercialFence; initialChat: DocumentSnapshot; appointmentId: string; preference: CustomerAppointmentPreference;
 }) {
@@ -82,10 +115,10 @@ export async function confirmCustomerAppointmentWithAi(input: {
       );
       const data = appointment.data(), hours = settings.data();
       if (!data || data.tenantId !== fence.tenantId || data.leadId !== fence.leadId || data.sourceChatId !== fence.chatId ||
-          data.sourceMessageId !== fence.messageId || data.requestedByCustomer !== true || data.source !== "altum_agent_v2") return null;
+          data.requestedByCustomer !== true || data.source !== "altum_agent_v2") return null;
       const previous = readAiBookingReceipt(appointment, fence.messageId);
       if (previous) return previous;
-      if (data.status !== "draft" || data.startAt || data.endAt || data.customerRequestUpdate ||
+      if (data.status !== "draft" || data.startAt || data.endAt ||
           data.customerAppointmentPreference?.sourceMessageId !== fence.messageId ||
           data.customerAppointmentPreference?.startAt !== preference.startAt || data.customerAppointmentPreference?.endAt !== preference.endAt ||
           data.customerAppointmentPreference?.timeZone !== preference.timeZone || !hours || !matchesAiAppointmentHours(preference, hours) ||
@@ -103,14 +136,14 @@ export async function confirmCustomerAppointmentWithAi(input: {
         tenantId: fence.tenantId, userId: owner, capability: "edit_leads", module: "crm",
       });
       assertAssignedCommercialRecordAccess(operator, owner, lead.data()!);
-      const evidence = await readAppointmentCustomerEvidence(tx, appointment, {tenantId: fence.tenantId, leadId: fence.leadId});
-      if (!evidence || evidence.newer.length || evidence.source.get("type") !== "text" || bookingDestination(evidence.chat) !== destination) return null;
+      const evidence = await readAiBookingEvidence(tx, appointment, {tenantId: fence.tenantId, leadId: fence.leadId, sourceMessageId: fence.messageId});
+      if (!evidence || bookingDestination(evidence.chat) !== destination) return null;
 
       const reviewId = data.reviewActionId;
       if (typeof reviewId !== "string" || !/^agent_review_[a-f0-9]{64}$/.test(reviewId)) return null;
       const review = await tx.get(adminDb.collection("commercial_agent_actions").doc(reviewId));
       if (review.get("tenantId") !== fence.tenantId || review.get("leadId") !== fence.leadId || review.get("referenceId") !== appointmentId ||
-          review.get("sourceMessageId") !== fence.messageId || review.get("status") !== "pending_approval") return null;
+          review.get("sourceMessageId") !== (data.reviewOriginMessageId || data.sourceMessageId) || review.get("status") !== "pending_approval") return null;
 
       const appointments = await tx.get(adminDb.collection("appointments").where("tenantId", "==", fence.tenantId).where("leadId", "==", fence.leadId));
       if (appointments.docs.some(row => row.id !== appointmentId && ["scheduled", "confirmed"].includes(row.get("status") || "scheduled") &&
@@ -151,10 +184,10 @@ export async function isCurrentAiBookingConfirmation(tx: Transaction, input: {
 }) {
   const appointment = await tx.get(adminDb.collection("appointments").doc(input.proof.appointmentId));
   const data = appointment.data(), leadId = data?.leadId;
-  if (!data || data.tenantId !== input.tenantId || data.sourceChatId !== input.chatId || data.sourceMessageId !== input.sourceMessageId ||
+  if (!data || data.tenantId !== input.tenantId || data.sourceChatId !== input.chatId ||
       data.approvedBy !== "ai_sales_agent" || typeof leadId !== "string" || Date.parse(data.startAt || "") <= Date.now()) return false;
   const receipt = readAiBookingReceipt(appointment, input.sourceMessageId);
   if (!receipt || receipt.proof.revision !== input.proof.revision || receipt.text !== input.text) return false;
-  const evidence = await readAppointmentCustomerEvidence(tx, appointment, {tenantId: input.tenantId, leadId});
-  return evidence?.evidence === receipt.evidence && evidence.newer.length === 0 && bookingDestination(evidence.chat) === receipt.destination;
+  const evidence = await readAiBookingEvidence(tx, appointment, {tenantId: input.tenantId, leadId, sourceMessageId: input.sourceMessageId});
+  return evidence?.evidence === receipt.evidence && bookingDestination(evidence.chat) === receipt.destination;
 }

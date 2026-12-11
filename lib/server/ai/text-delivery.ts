@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import type { AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 import type { HandoffAckAuthorization } from "./handoff-delivery";
+import { createChatOutboundIdentity } from "@/lib/server/chat-outbound-idempotency";
 
 /** A source turn and message slot refer to one durable delivery, not one LLM attempt. */
 export type AiConversationTextInput = {
@@ -10,17 +11,22 @@ export type AiConversationTextInput = {
   handoffAckAuthorization?: HandoffAckAuthorization;
   appointmentNoticeProof?: AppointmentNoticeProof;
 };
+export function aiConversationTextIdentity(input: Pick<AiConversationTextInput, "tenantId" | "chatId" | "sourceMessageId" | "slot">) {
+  const key = createHash("sha256").update(JSON.stringify(["ai-text-v1", input.sourceMessageId, input.slot])).digest("hex");
+  return createChatOutboundIdentity({tenantId: input.tenantId, chatId: input.chatId, clientRequestId: `ai-text-${key}`});
+}
+
 export async function queueAiConversationText(input: AiConversationTextInput) {
   if (input.handoffAckAuthorization && input.slot !== "handoff_ack") throw new Error("Autorizacao restrita a confirmacao do encaminhamento.");
   if (input.appointmentNoticeProof && input.slot !== "primary") throw new Error("Confirmação restrita à resposta principal.");
   if (!input.sourceMessageId.trim()) throw new Error("Resposta da IA sem mensagem de origem.");
-  const key = createHash("sha256").update(JSON.stringify(["ai-text-v1", input.sourceMessageId, input.slot])).digest("hex");
+  const {clientRequestId} = aiConversationTextIdentity(input);
   // Dynamic import avoids a static agent -> outbox -> agent initialization cycle.
   const outbound = await import("@/lib/server/chat-outbound");
   return outbound.queueTenantChatText({ tenantId: input.tenantId, chatId: input.chatId,
     text: input.text, origin: "ai", aiSourceMessageId: input.sourceMessageId,
     aiDeliveryExpiresAt: input.freshUntil, handoffAckAuthorization: input.handoffAckAuthorization, appointmentNoticeProof: input.appointmentNoticeProof,
-    actor: { id: "altum_ai", name: input.agentName }, clientRequestId: `ai-text-${key}` });
+    actor: { id: "altum_ai", name: input.agentName }, clientRequestId });
 }
 export async function deliverAiConversationText(input: AiConversationTextInput) {
   const accepted = await queueAiConversationText(input);

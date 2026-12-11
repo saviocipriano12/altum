@@ -75,6 +75,7 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
           (data.aiConfirmation as {version?: number} | undefined)?.version === data.version;
         delete data.aiConfirmation;
         delete data.aiBookingCalendarKey;
+        delete data.aiBookingPromptSourceMessageId;
         delete data.googleCalendarEventId;
         return {id: doc.id, ...data, ...(confirmedByAi ? {confirmedByAi} : {}),
           expectedRevision: doc.updateTime ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` : undefined};

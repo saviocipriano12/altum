@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import test from "node:test";
 
 test("AI booking reviews unsafe requests and sends one confirmation for a reserved slot", async () => {
-  assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d{1,5}$/);
   assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
   const project = "demo-altum-qa-lab";
   Object.assign(process.env, {FIREBASE_PROJECT_ID: project, NEXT_PUBLIC_FIREBASE_PROJECT_ID: project, GCLOUD_PROJECT: project,
@@ -14,6 +14,9 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
   const {adminDb, adminAuth} = await import("../app/lib/server/firebase-admin");
   const {encryptSecret} = await import("../app/lib/server/secret-crypto");
   const {enqueueIncomingMessageJob, processAiJobNow} = await import("../lib/server/ai/queue");
+  const {aiConversationTextIdentity} = await import("../lib/server/ai/text-delivery");
+  const {applyCommercialAgentSla} = await import("../lib/server/commercial-agent-sla");
+  const {resolveCommercialAgentDeadlines} = await import("../lib/commercial-agent-action");
   const {getChatStateDocId} = await import("../lib/server/chat-state-identity");
   const {assertAppointmentNoticeAuthority, AppointmentNoticeChanged} = await import("../lib/server/crm/appointment-notice");
   const {GET: listAppointments} = await import("../app/api/tenant/[tenantId]/appointments/route");
@@ -57,7 +60,7 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
     const booked = record.docs[0];
     if (booked.get("status") === "confirmed") {
       const outbox = await adminDb.collection("chat_outbound_jobs").where("tenantId", "==", tenantId)
-        .where("chatId", "==", booked.get("sourceChatId")).get();
+        .where("chatId", "==", booked.get("sourceChatId")).where("aiSourceMessageId", "==", booked.get("aiConfirmation.sourceMessageId")).get();
       assert.equal(outbox.size, 1);
       const queued = outbox.docs[0].data();
       assert.ok(queued.providerAttemptStartedAt);
@@ -166,32 +169,91 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
     const review = await adminDb.collection("commercial_agent_actions").doc(confirmed.get("reviewActionId")).get();
     assert.equal(review.get("status"), "approved");
 
+    async function continueConversation(name: string, time: number, copiedPrompt = false, channel = "site_chat") {
+      const chat = adminDb.collection("chats").doc(tenantId + "_site_chat_" + name);
+      const lead = adminDb.collection("leads").doc(tenantId + "_site_lead_" + name);
+      const whatsapp = channel === "whatsapp";
+      const phone = "5511000000109";
+      if (whatsapp) phones.set(phone, lead.id);
+      await Promise.all([
+        lead.set({tenantId, nome: "Comprador do site", ownerId: uid, pipelineStage: "captado"}),
+        chat.set({tenantId, channel, leadId: lead.id, contactName: "Comprador", status: "open", ...(whatsapp ? {channelId, contactPhone: phone} : {})}),
+      ]);
+      async function turn(suffix: string, text: string, createdAt: Date) {
+        const message = adminDb.collection("messages").doc(chat.id + "_" + suffix);
+        await Promise.all([
+          chat.update({lastClientMessageAt: whatsapp ? new Date() : createdAt}),
+          message.set({tenantId, leadId: lead.id, chatId: chat.id, sender: "client", type: "text", channel, text, createdAt}),
+        ]);
+        const job = await enqueueIncomingMessageJob({tenantId, chatId: chat.id, messageId: message.id, dedupeKey: message.id, debounceMs: 0});
+        await processAiJobNow(job.jobId);
+        const identity = aiConversationTextIdentity({tenantId, chatId: chat.id, sourceMessageId: message.id, slot: "primary"});
+        const reply = await adminDb.collection("messages").doc(identity.messageId).get();
+        const result = (await adminDb.collection("jobs").doc(job.jobId).get()).data();
+        const outbox = (await adminDb.collection("chat_outbound_jobs").doc(identity.jobId).get()).data();
+        assert.equal(reply.get("deliveryStatus"), "sent", JSON.stringify({name, suffix, status: result?.status,
+          reason: result?.lastReasonCode, error: result?.lastError, outbound: outbox?.errorCode}));
+        return {message, job, reply, outboxId: identity.jobId};
+      }
+      const agedAt = Date.now() - 49 * 3600_000;
+      const beforeChecks = calendarChecks, beforeWhatsApp = delivered.length;
+      const first = await turn("request", "Quero agendar uma reunião.", new Date(agedAt));
+      assert.match(first.reply.get("text"), /Qual dia e horário funcionam melhor/);
+      assert.equal(calendarChecks, beforeChecks);
+      const request = appointments.where("tenantId", "==", tenantId).where("leadId", "==", lead.id);
+      const draft = (await request.get()).docs[0];
+      assert.equal(draft.get("status"), "draft");
+      const originalReview = adminDb.collection("commercial_agent_actions").doc(draft.get("reviewActionId"));
+      const priorReplyAt = new Date(agedAt + 10_000);
+      await Promise.all([
+        first.reply.ref.update({createdAt: priorReplyAt}),
+        adminDb.collection("chat_outbound_jobs").doc(first.outboxId).update({completedAt: priorReplyAt}),
+      ]);
+      const legacyLog = whatsapp ? adminDb.collection("ai_logs").doc(
+        `${tenantId}_${chat.id}_${first.message.id}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 220)) : null;
+      if (legacyLog) await legacyLog.set({tenantId, chatId: chat.id, messageId: first.message.id, handlerCompletionVersion: 1});
+      if (!copiedPrompt) {
+        await originalReview.update({createdAt: new Date(agedAt), ...resolveCommercialAgentDeadlines("review_appointment", new Date(agedAt))});
+        assert.equal((await applyCommercialAgentSla(await originalReview.get(), Date.now()))?.state, "expired");
+        assert.equal((await draft.ref.get()).get("cancelReason"), "ai_suggestion_expired");
+      }
+      if (copiedPrompt) await adminDb.collection("messages").doc(chat.id + "_human_copy").set({tenantId, chatId: chat.id,
+        leadId: lead.id, type: "text", sender: "agent", senderId: uid, text: first.reply.get("text"),
+        deliveryStatus: "sent", createdAt: new Date(agedAt + 20_000)});
+      const second = await turn("preference", `Pode ser dia ${spoken} às ${time}h.`, new Date());
+      if (legacyLog) {
+        assert.equal(legacyLog.id, `${tenantId}_${chat.id}_${second.message.id}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 220));
+        assert.equal((await legacyLog.get()).get("messageId"), first.message.id);
+      }
+      const rows = await request.get();
+      assert.equal(rows.size, 1);
+      assert.equal(rows.docs[0].id, draft.id);
+      assert.equal(rows.docs[0].get("sourceMessageId"), first.message.id);
+      assert.equal(rows.docs[0].get("customerAppointmentPreference.sourceMessageId"), second.message.id);
+      assert.equal(calendarChecks, beforeChecks + (copiedPrompt ? 0 : 1));
+      assert.equal(delivered.length, beforeWhatsApp + (whatsapp ? 2 : 0));
+      if (copiedPrompt) {
+        assert.equal(rows.docs[0].get("status"), "draft");
+        assert.match(second.reply.get("text"), /A equipe vai conferir/);
+      } else {
+        assert.equal(rows.docs[0].get("status"), "confirmed");
+        assert.equal(rows.docs[0].get("startAt"), range.start);
+        const renewedReview = adminDb.collection("commercial_agent_actions").doc(rows.docs[0].get("reviewActionId"));
+        assert.notEqual(renewedReview.id, originalReview.id);
+        assert.equal((await renewedReview.get()).get("status"), "approved");
+        assert.match(second.reply.get("text"), new RegExp("ficou confirmada.*" + time + ":00"));
+      }
+      await processAiJobNow(second.job.jobId);
+      const messages = await adminDb.collection("messages").where("tenantId", "==", tenantId)
+        .where("chatId", "==", chat.id).where("sender", "==", "agent").get();
+      assert.equal(messages.size, copiedPrompt ? 3 : 2);
+      console.log(name + ": " + rows.docs[0].get("status"));
+    }
     range = {start: endAt, end: siteEndAt};
-    const siteChat = adminDb.collection("chats").doc(tenantId + "_site_chat");
-    const siteLead = adminDb.collection("leads").doc(tenantId + "_site_lead");
-    const siteMessage = adminDb.collection("messages").doc(siteChat.id + "_request");
-    const createdAt = new Date();
-    await Promise.all([
-      siteLead.set({tenantId, nome: "Comprador do site", ownerId: uid, pipelineStage: "captado"}),
-      siteChat.set({tenantId, channel: "site_chat", leadId: siteLead.id, contactName: "Comprador", lastClientMessageAt: createdAt, status: "open"}),
-      siteMessage.set({tenantId, leadId: siteLead.id, chatId: siteChat.id, sender: "client", type: "text", channel: "site_chat",
-        text: `Quero agendar uma reunião dia ${spoken} às 13h.`, createdAt}),
-    ]);
-    const siteJob = await enqueueIncomingMessageJob({tenantId, chatId: siteChat.id, messageId: siteMessage.id, dedupeKey: siteMessage.id, debounceMs: 0});
-    const checkCount = calendarChecks, deliveryCount = delivered.length;
-    await processAiJobNow(siteJob.jobId);
-    const siteMeeting = await appointments.where("tenantId", "==", tenantId).where("leadId", "==", siteLead.id).get();
-    assert.equal(calendarChecks, checkCount + 1);
-    assert.equal(delivered.length, deliveryCount);
-    assert.equal(siteMeeting.size, 1);
-    assert.equal(siteMeeting.docs[0].get("status"), "confirmed");
-    assert.equal(siteMeeting.docs[0].get("startAt"), endAt);
-    await processAiJobNow(siteJob.jobId);
-    const siteReplies = await adminDb.collection("messages").where("tenantId", "==", tenantId)
-      .where("chatId", "==", siteChat.id).where("sender", "==", "agent").get();
-    assert.equal(siteReplies.size, 1);
-    assert.match(siteReplies.docs[0].get("text"), /ficou confirmada.*13:00/);
-    console.log("site_chat: confirmed");
+    await continueConversation("site_resumed_after_49_hours", 13);
+    await continueConversation("copied_human_prompt", 14, true);
+    range = {start: siteEndAt, end: day + "T18:00:00.000Z"};
+    await continueConversation("whatsapp_resumed_after_49_hours", 14, false, "whatsapp");
   } finally {
     globalThis.fetch = originalFetch;
     for (const collection of await adminDb.listCollections()) {

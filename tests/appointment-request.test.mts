@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readExplicitAppointmentPreference } from "../lib/appointment-preference.ts";
-import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "../lib/appointment-request.ts";
+import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
+  readPendingAppointmentChange, requestsNewAppointment } from "../lib/appointment-request.ts";
 
 test("recognizes a customer asking for a new meeting with or without a preference", () => {
   for (const text of [
@@ -55,6 +56,9 @@ test("a pending meeting accepts a short correction only in the conversation that
   assert.equal(readPendingAppointmentChange("Pode remarcar a reunião?"), "ask_preference");
   assert.equal(readPendingAppointmentChange("Pode mudar o horário da reunião para terça às 15h?"), "preference");
   assert.equal(readPendingAppointmentChange("Segunda às 9h", appointmentPreferenceQuestion), "preference");
+  assert.equal(readPendingAppointmentChange("Pode ser terça às 15h.", appointmentRequestTimeQuestion), "preference");
+  assert.equal(readPendingAppointmentChange("Terça às 15h ou às 16h", appointmentRequestTimeQuestion), null);
+  assert.equal(requestsNewAppointment("Terça às 15h ou às 16h", appointmentRequestTimeQuestion), false);
   assert.equal(readPendingAppointmentChange("Dia 31/02 às 15h", appointmentPreferenceReply), null);
 });
 
