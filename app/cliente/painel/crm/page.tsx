@@ -298,6 +298,7 @@ type LeadItem = Partial<CommercialRecordIdentity> & {
 
 type LeadDetailPayload = {
   lead: LeadItem;
+  assignment?: { assigned: boolean; name?: string | null };
   editRevision?: string;
   commercialCaseFields?: CommercialCrmFieldGroup[];
   notes?: LeadNote[];
@@ -1831,9 +1832,12 @@ function CrmWorkspaceContent() {
   const selectedDocuments = detail?.documents || [];
   const selectedEcommerceActions = detail?.ecommerceActions || [];
   const selectedWon = Boolean(selectedLead && isPostSaleWon(normalizeStage(selectedLead)));
+  const profileOwner = detail?.assignment
+    ? detail.assignment.name || (detail.assignment.assigned ? "Responsável atribuído" : "Sem responsável")
+    : selectedLead?.owner || (selectedLead?.ownerId ? "Responsável atribuído" : "Sem responsável");
   const postSaleCard = selectedLead && tenant?.tenantId ? <CrmPostSaleCard key={`post-sale:${detailScope}`}
     tenantId={tenant.tenantId} leadId={selectedLead.id} won={selectedWon}
-    owner={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsável"}
+    owner={profileOwner}
     canOperate={canOperate} ready={Boolean(detail && detailSync?.scope === detailScope && !detailSync.failed)} checkedAt={detailSync?.checkedAt || 0}
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
@@ -2038,7 +2042,6 @@ function CrmWorkspaceContent() {
       ))}
     </nav>
   );
-  const profileOwner = selectedLead?.owner || detail?.stagePolicy?.ownerName || "Sem responsável";
   const profileSubtitle = selectedLead?.empresa || selectedLead?.opportunityTitle;
   const canReturnToOrigin = commercialBack && (commercialBack.page !== "inbox" || hasModule("inbox"));
   const profileBack = canReturnToOrigin && selectedLeadId === leadFromQuery ? commercialBack : null;
@@ -3177,7 +3180,7 @@ function CrmWorkspaceContent() {
         meta={
           selectedLead ? (
             <div className="grid grid-cols-2 gap-2">
-              <SalesFact label="Responsavel" value={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsavel"} />
+              <SalesFact label="Responsável" value={profileOwner} />
               <SalesFact label="Valor" value={formatCrmMoney(selectedLead.potentialValue)} />
               <SalesFact label="Temperatura" value={selectedLead.heat || "sem leitura"} />
               <SalesFact label="Origem" value={selectedOrigin} />

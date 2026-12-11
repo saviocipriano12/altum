@@ -17,6 +17,8 @@ import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
+import { loadCurrentTenantMemberNames } from "@/lib/server/current-tenant-member-names";
 import { isCrmFieldManuallyOwned, ownedCrmFields } from "@/lib/server/crm/field-ownership";
 import { commitManualLeadPatch, ManualLeadUpdateConflict } from "@/lib/server/crm/manual-update";
 import { commercialCrmGeneration, readCommercialCrmFields } from "@/lib/server/commercial-os/crm-fields";
@@ -373,7 +375,8 @@ export async function GET(
         potentialValue: commercialPotentialValue(lead), notes: lead.notes,
       } });
     }
-    const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields] = await Promise.all([
+    const assigneeId = resolveCommercialAssigneeId(lead);
+    const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields, memberNames] = await Promise.all([
       listNotes(tenantId, leadId),
       listTasks(tenantId, leadId),
       listTimeline(leadId),
@@ -388,6 +391,7 @@ export async function GET(
         lead,
       }),
       readCommercialCrmFields(tenantId, leadId, generation),
+      loadCurrentTenantMemberNames(tenantId, [assigneeId]),
     ]);
 
     return NextResponse.json({
@@ -412,6 +416,10 @@ export async function GET(
       notes,
       tasks,
       appointments,
+      assignment: {
+        assigned: Boolean(assigneeId),
+        name: memberNames.get(assigneeId) || (!assigneeId && !Object.hasOwn(lead, "assignedTo") ? cleanString(lead.owner, 180) : null),
+      },
       orders,
       ecommerceActions,
       timeline,
