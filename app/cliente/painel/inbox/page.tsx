@@ -2263,6 +2263,7 @@ export default function ClienteInboxPage() {
   const attachmentDialogRef = useRef<HTMLDialogElement | null>(null);
   const emojiDialogRef = useRef<HTMLDialogElement | null>(null);
   const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const templateReplyRef = useRef<HTMLDivElement>(null);
   const emojiCaret = useRef<{ input: HTMLTextAreaElement; offset: number } | null>(null);
   const compositionEndedAt = useRef(-Infinity);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -2296,6 +2297,7 @@ export default function ClienteInboxPage() {
   const [recordingNotice, setRecordingNotice] = useState<string | null>(null);
   const [attachmentNotices, setAttachmentNotices] = useState<string[]>([]);
   const [updatingAi, setUpdatingAi] = useState(false);
+  const [takeoverReviewScope, setTakeoverReviewScope] = useState<string | null>(null);
   const commercialReturnAttempt = useRef<{ key: string; transferId: string } | null>(null);
   const [retryingAi, setRetryingAi] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
@@ -2367,6 +2369,7 @@ export default function ClienteInboxPage() {
   const postSaleTaskId = selectedChatId && searchParams.get("chatId") === selectedChatId
     ? searchParams.get("postSaleTaskId") : null;
   const arrivalScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId]);
+  const takeoverNeedsReview = takeoverReviewScope === arrivalScope;
   const [noticeReviewTarget, setNoticeReviewTarget] = useState<{scope: string; id: string} | null>(null);
   const [preparedConversationScope, setPreparedConversationScope] = useState("");
   const preparingConversation = preparedConversationScope !== arrivalScope;
@@ -2613,6 +2616,26 @@ export default function ClienteInboxPage() {
     const opener = contextHandoffOpenerScope.current === arrivalScope ? handoffSummaryButton : conversationContextButton;
     contextHandoffOpenerScope.current = null;
     requestAnimationFrame(() => (opener.current ?? conversationContextButton.current)?.focus({ preventScroll: true }));
+  }
+
+  function writeHandoffReply() {
+    const selection = selectedChatContextRef.current;
+    const revealReply = () => {
+      if (selectedChatContextRef.current !== selection || selection.controller?.signal.aborted) return;
+      const field = whatsappWindowClosed ? templateReplyRef.current : messageInputRef.current;
+      field?.focus({ preventScroll: true });
+      field?.scrollIntoView({ block: "nearest" });
+    };
+    if (contextMode === "modal") {
+      contextHandoffOpenerScope.current = null;
+      conversationContextRef.current?.close();
+      setShowDetailsDrawer(false);
+    }
+    if (composerMode === "message") revealReply();
+    else {
+      setComposerMode("message");
+      requestAnimationFrame(revealReply);
+    }
   }
 
   function openCurrentSourceMessage(source: { messageId: string; generation: string | null; revision: string | null }, purpose?: "callback" | "qualification") {
@@ -4438,31 +4461,63 @@ export default function ClienteInboxPage() {
   }
 
   async function handleTakeover() {
-    if (!tenant?.tenantId || !selectedChatId || !canOperate) return;
     const selection = selectedChatContextRef.current;
+    const tenantId = tenant?.tenantId, chatId = selectedChatId, userId = tenant?.userId;
+    const scope = selection.controller?.signal;
+    if (!tenantId || !chatId || !userId || !scope || scope.aborted || !canOperate || updatingAi ||
+      selection.tenantId !== tenantId || selection.chatId !== chatId) return;
+    const isCurrent = () => selectedChatContextRef.current === selection && !scope.aborted;
+    const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/chats/${encodeURIComponent(chatId)}/ai-state`;
+    type State = NonNullable<ChatAiState> & { tenantId: string; chatId: string };
+    const isConversationState = (state?: State): state is State =>
+      state?.tenantId === tenantId && state.chatId === chatId;
+    const request = (method: "GET" | "POST") => fetchInboxJson<{ state?: State; error?: string }>(signal =>
+      authedFetch(endpoint, {
+        method, signal: AbortSignal.any([scope, signal]),
+        ...(method === "POST" ? { headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "takeover", pausedMinutes: 240 }) } : {}),
+      }));
 
     setUpdatingAi(true);
     setError(null);
     try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/ai-state`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "takeover",
-          pausedMinutes: 240,
-        }),
-      });
-      const payload = (await res.json()) as { error?: string };
-      if (selectedChatContextRef.current !== selection) return;
-      if (!res.ok) {
-        setError(payload.error || "Não foi possível assumir a conversa. Tente novamente.");
-        if (res.status === 409) await refreshSelected(true);
-        return;
+      if (!takeoverNeedsReview) {
+        const result = await request("POST").catch(() => null);
+        if (!isCurrent()) return;
+        if (result && !result.response.ok && result.response.status < 500) {
+          setError(result.payload.error || "Não foi possível assumir a conversa.");
+          if ([403, 404, 409].includes(result.response.status)) await refreshSelected(true);
+          return;
+        }
+        if (result?.response.ok && isConversationState(result.payload.state) &&
+          result.payload.state.humanOwnerUserId === userId && result.payload.state.pauseReason === "human_takeover") {
+          await refreshSelected(true);
+          return;
+        }
       }
 
+      setTakeoverReviewScope(arrivalScope);
+      const checked = await request("GET");
+      if (!isCurrent()) return;
+      if ([403, 404].includes(checked.response.status)) {
+        setTakeoverReviewScope(null);
+        await refreshSelected(true);
+        return;
+      }
+      if (!checked.response.ok || !isConversationState(checked.payload.state)) throw new Error("Confirmação indisponível.");
+      setTakeoverReviewScope(null);
       await refreshSelected(true);
+      if (!isCurrent()) return;
+      if (!checked.payload.state.humanOwnerUserId || checked.payload.state.pauseReason === "handoff_requested") {
+        setError("A conversa ainda aguarda atendimento. Você pode tentar assumir de novo.");
+      } else if (checked.payload.state.humanOwnerUserId !== userId) {
+        setError("Outra pessoa da equipe consta como responsável.");
+      }
     } catch {
-      if (selectedChatContextRef.current === selection) setError("Atualize a conversa para conferir se o atendimento foi assumido.");
+      if (isCurrent()) {
+        setTakeoverReviewScope(arrivalScope);
+        setError("Ainda não foi possível confirmar o atendimento. Confira a situação antes de tentar assumir novamente.");
+      }
     } finally {
       setUpdatingAi(false);
     }
@@ -5828,6 +5883,8 @@ export default function ClienteInboxPage() {
     !["resolved", "archived"].includes(activeChat?.status || "") && Boolean(pendingHandoff || commercialHandoff || currentInboxHandoff);
   const handoffRequest = commercialHandoff?.latestCustomerRequest?.text || currentInboxHandoff?.text;
   const handoffSource = commercialHandoff?.customerMessage || currentInboxHandoff?.source;
+  const handoffOwnedByViewer = handoffVisible && !awaitingHuman && Boolean(viewerId &&
+    (humanOwnerId === viewerId || (commercialCase?.owner?.kind === "human" && commercialCase.owner.id === viewerId)));
   const handoffAction = nextInboxHandoffAction({ meetingChange: commercialHandoff?.appointmentRequest?.kind,
     awaitingHuman, canTakeover: canTakeoverThread, hasCommitments: Boolean(commercialHandoff?.openCommitments.length) });
   useEffect(() => {
@@ -5893,7 +5950,14 @@ export default function ClienteInboxPage() {
         <p className="mt-1">{handoffAction}</p>
         {awaitingHuman && canTakeoverThread ? <button type="button" className={`${styles.primaryButton} mt-2 min-h-11`}
           disabled={!selectedChat || updatingAi} onClick={() => void handleTakeover()}>
-          {updatingAi ? "Assumindo…" : "Assumir atendimento"}
+          {updatingAi ? (takeoverNeedsReview ? "Conferindo…" : "Assumindo…") : takeoverNeedsReview ? "Conferir atendimento" : "Assumir atendimento"}
+        </button> : null}
+        {takeoverNeedsReview && awaitingHuman ? <p role="status" className={`${styles.hint} mt-2`}>
+          {updatingAi ? "Conferindo quem assumiu esta conversa…" : "Confira quem assumiu antes de tentar novamente."}
+        </p> : null}
+        {handoffOwnedByViewer && canOperate && !requiresSignIn ? <button type="button" className={`${styles.primaryButton} mt-2 min-h-11`}
+          disabled={sending || sendingMedia || recordingBusy} onClick={writeHandoffReply}>
+          {whatsappWindowClosed ? "Ir para modelos do WhatsApp" : channelSendBlocked ? "Abrir rascunho" : "Escrever resposta"}
         </button> : null}
       </div>
       {commercialHandoff ? <>
@@ -6839,11 +6903,11 @@ export default function ClienteInboxPage() {
                     disabled={!selectedChat || updatingAi}
                     data-v4-solid
                     className="inbox-thread-takeover inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] bg-[var(--cliente-whatsapp)] px-3 text-xs font-semibold text-white hover:brightness-95 disabled:opacity-55 max-sm:min-h-11 max-[359px]:px-2"
-                    aria-label="Assumir esta conversa"
-                    title="Assumir esta conversa e pausar respostas automaticas aqui"
+                    aria-label={takeoverNeedsReview ? "Conferir atendimento" : "Assumir esta conversa"}
+                    title={takeoverNeedsReview ? "Conferir quem assumiu esta conversa" : "Assumir esta conversa e pausar as respostas automáticas"}
                   >
                     {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserRound className="h-3.5 w-3.5" />}
-                    <span className="text-xs">Assumir</span>
+                    <span className="text-xs">{takeoverNeedsReview ? "Conferir" : "Assumir"}</span>
                   </button>
                 ) : canOperate && !commercialExecution && !activeChat?.isGroup ? (
                   <button
@@ -7111,7 +7175,8 @@ export default function ClienteInboxPage() {
             </div>
           ) : null}
           {composerMode === "note" ? <form onSubmit={event => void handleCreateInternalNote(event)} className={styles.noteComposer}><p className={`${styles.hint} mb-2`}>Visível apenas para sua equipe. Não será enviada ao cliente.</p><textarea aria-label="Nota interna" value={internalNoteText} onChange={event => setInternalNoteText(event.target.value)} placeholder="Registrar contexto para a equipe…" disabled={!canOperate || savingNote} /><button type="submit" className={`${styles.primaryButton} mt-2`} disabled={!canOperate || savingNote || !internalNoteText.trim()}>{savingNote ? "Salvando…" : "Salvar nota interna"}</button></form> : whatsappWindowClosed && tenant?.tenantId && tenant.userId && selectedChatId ? (
-            <div className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-3 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4">
+            <div ref={templateReplyRef} tabIndex={-1} role="region" aria-label="Modelos de mensagem do WhatsApp"
+              className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-3 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4">
               <InboxTemplateComposer key={arrivalScope + (activeChat?.channelId || "")} tenantId={tenant.tenantId} userId={tenant.userId} chatId={selectedChatId}
                 channelId={activeChat?.channelId} contact={activeChat?.contactName || activeLead?.nome || "este contato"}
                 disabled={!canOperate || channelSendBlocked} offline={isOffline} settingsHref={channelsSettingsHref}
