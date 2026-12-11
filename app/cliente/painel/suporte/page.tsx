@@ -8,6 +8,7 @@ import { auth } from "@/firebaseConfig";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClienteHelp } from "@/app/cliente/components/cliente-help";
+import { GoogleCalendarMeetingDialog } from "@/app/cliente/painel/components/google-calendar-meeting-dialog";
 import { PageHeader, PanelCard } from "@/app/cliente/painel/components/ui";
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
 import { SupportHandoff, SupportRequestHistory } from "./support-handoff";
@@ -17,7 +18,7 @@ import { workspaceReturnHref } from "@/lib/client-workspaces";
 import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
-import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -29,6 +30,8 @@ const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> 
   billing: { path: "/cliente/painel/configuracoes/faturamento", label: "Abrir plano e faturamento" },
   commercial_billing: { path: "/cliente/painel/comercial?tab=finance", label: "Abrir cobranças de clientes" },
   conversations: { path: "/cliente/painel/inbox", label: "Abrir Conversas" },
+  agenda: { path: "/cliente/painel/agenda", label: "Abrir Agenda" },
+  calendar_integration: { path: "/cliente/painel/configuracoes/integracoes/agenda", label: "Configurar Google Calendar" },
   notifications: { path: "/cliente/painel/conta?secao=preferencias", label: "Abrir preferências" },
 };
 
@@ -38,6 +41,7 @@ type Turn = {
   text: string;
   destination?: SupportDestination;
   conversationId?: string;
+  appointmentId?: string;
   readinessItem?: string;
   topic?: SupportTopic;
   offerHandoff?: boolean;
@@ -45,7 +49,7 @@ type Turn = {
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
-type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "readinessItem">;
+type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "appointmentId" | "readinessItem">;
 type SupportChannelOption = { id: string; label: string };
 type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
 type SupportReopenConfirmation = { turnId: string; conversationId: string; revision: string };
@@ -155,9 +159,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const { hasCapability } = useClienteTenant();
   const canManageImplementation = hasCapability("manage_settings");
   const canRespond = hasCapability("respond_inbox");
+  const canEditAgenda = hasCapability("edit_leads");
   const search = useSearchParams();
   const returnTo = workspaceReturnHref(search.get("voltar"), tenantId);
   const conversationId = supportConversationFromReturnHref(returnTo, tenantId);
+  const appointmentId = supportAppointmentFromReturnHref(returnTo, tenantId);
   const home = workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel";
   const back = returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH) ? returnTo : home;
   const storageKey = JSON.stringify(["cyprian-support", tenantId, userId]);
@@ -168,6 +174,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const [error, setError] = useState("");
   const [channelCheck, setChannelCheck] = useState<SupportChannelCheck | null>(null);
   const [reopenConfirmation, setReopenConfirmation] = useState<SupportReopenConfirmation | null>(null);
+  const [calendarReview, setCalendarReview] = useState<{turnId: string; appointmentId: string; open: boolean} | null>(null);
   const [requestsRevision, setRequestsRevision] = useState(0);
   const request = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -195,7 +202,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   function append(role: Turn["role"], text: string, reply?: SupportTurnContext, browserAlertAction?: Turn["browserAlertAction"]) {
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
-      id, role, text, destination: reply?.destination, conversationId: reply?.conversationId,
+      id, role, text, destination: reply?.destination, conversationId: reply?.conversationId, appointmentId: reply?.appointmentId,
       readinessItem: reply?.readinessItem, topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
     return id;
@@ -454,7 +461,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       const { response, payload } = await fetchInboxJson<SupportReply & { error?: string }>((deadline) =>
         authedFetch(`/api/client-portal/support?tenantId=${encodeURIComponent(tenantId)}`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: text, previousTopic, conversationId }), signal: AbortSignal.any([signal, deadline]),
+          body: JSON.stringify({ question: text, previousTopic, conversationId, appointmentId }), signal: AbortSignal.any([signal, deadline]),
         }), 25_000);
       if (signal.aborted || auth.currentUser?.uid !== userId) return;
       if (!response.ok || !payload.text) {
@@ -464,6 +471,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       }
       setChannelCheck(null);
       setReopenConfirmation(null);
+      setCalendarReview(null);
       append("user", redactSupportText(text));
       setQuestion("");
       if (!payload.action) {
@@ -474,6 +482,13 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         const turnId = append("assistant", payload.text, payload);
         if (conversationId && payload.conversationId === conversationId) {
           setReopenConfirmation({ turnId, conversationId, revision: payload.action.revision });
+        }
+        return;
+      }
+      if (payload.action.kind === "review_calendar_sync") {
+        const turnId = append("assistant", payload.text, payload);
+        if (appointmentId && payload.appointmentId === appointmentId && canEditAgenda) {
+          setCalendarReview({ turnId, appointmentId, open: false });
         }
         return;
       }
@@ -529,11 +544,24 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const handoffSummary = buildSupportHandoffSummary(turns);
   const currentConversationLinkTurn = [...turns].reverse().find(turn =>
     turn.destination === "conversations" && turn.conversationId === conversationId)?.id;
+  const currentAgendaLinkTurn = [...turns].reverse().find(turn =>
+    turn.destination === "agenda" && turn.appointmentId === appointmentId)?.id;
   const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary}
     onRequested={() => setRequestsRevision(current => current + 1)} />;
 
   return (
     <div className="mx-auto grid max-w-3xl gap-4">
+      {calendarReview?.open && calendarReview.appointmentId === appointmentId && canEditAgenda && (
+        <GoogleCalendarMeetingDialog key={calendarReview.appointmentId} tenantId={tenantId} appointmentId={calendarReview.appointmentId}
+          onDismiss={() => setCalendarReview({ ...calendarReview, open: false })}
+          onApplied={(status) => {
+            if (auth.currentUser?.uid !== userId || !appointmentId) return;
+            focusSupportReplyResult.current = true;
+            append("assistant", status === "removed" ? "O Google Calendar confirmou a remoção do evento."
+              : "O Google Calendar confirmou a sincronização da reunião.", { topic: "agenda", destination: "agenda", appointmentId });
+            setCalendarReview(null);
+          }} />
+      )}
       <Link href={back}
         className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg text-sm font-medium text-[var(--cliente-primary)]">
         <ArrowLeft size={16} aria-hidden="true" /> {back === home ? "Voltar ao Início" : "Voltar à tela anterior"}
@@ -547,7 +575,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]"><Sparkles size={16} aria-hidden="true" /></span>
             <p className="min-w-0 rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm">Como posso ajudar com a Cyprian?</p>
           </div>
-          {!turns.length && !pending && !conversationId && <div className="flex flex-wrap gap-2">
+          {!turns.length && !pending && !conversationId && !appointmentId && <div className="flex flex-wrap gap-2">
             {[
               ...(canManageImplementation ? ["O que falta para começar a atender?"] : []),
               "Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações",
@@ -562,12 +590,19 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             const isBrowserAlert = turn.role === "assistant" && turn.topic === "notifications";
             const supersededConversationLink = turn.destination === "conversations" && turn.conversationId === conversationId &&
               turn.id !== currentConversationLinkTurn;
-            const showDestination = !supersededConversationLink && (!isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify"));
+            const supersededAgendaLink = turn.destination === "agenda" && turn.appointmentId === appointmentId &&
+              turn.id !== currentAgendaLinkTurn;
+            const showDestination = !supersededConversationLink && !supersededAgendaLink &&
+              (!isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify"));
             const showImplementation = turn.destination === "implementation" && canManageImplementation;
+            const reviewCalendar = isLatest && canEditAgenda && calendarReview?.turnId === turn.id &&
+              calendarReview.appointmentId === appointmentId ? calendarReview : null;
             const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination)
               ? turn.destination === "conversations" && turn.conversationId
                 ? { path: supportConversationHref(tenantId, turn.conversationId), label: "Voltar à conversa" }
-                : turn.destination === "implementation"
+                : turn.destination === "agenda" && turn.appointmentId
+                  ? { path: supportAppointmentHref(tenantId, turn.appointmentId), label: "Abrir reunião na Agenda" }
+                  : turn.destination === "implementation"
                   ? showImplementation ? { ...DESTINATIONS.implementation, path: supportImplementationHref(tenantId, turn.readinessItem, returnTo) } : null
                   : DESTINATIONS[turn.destination]
               : null;
@@ -603,7 +638,14 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
                   </div>
                 </div>
               ) : null}
-              {(destination || reopen || (isBrowserAlert && isLatest && turn.browserAlertAction)) && <div className="mt-1 flex flex-wrap items-center gap-x-3">
+              {(destination || reopen || reviewCalendar || (isBrowserAlert && isLatest && turn.browserAlertAction)) &&
+                <div className="mt-1 flex flex-wrap items-center gap-x-3">
+                {reviewCalendar && (
+                  <button type="button" disabled={Boolean(pending)} onClick={() => setCalendarReview({ ...reviewCalendar, open: true })}
+                    className="min-h-11 rounded-lg bg-[var(--cliente-ai)] px-3 text-left font-semibold text-white disabled:opacity-60">
+                    Revisar sincronização
+                  </button>
+                )}
                 {reopen && <button type="button" disabled={Boolean(pending)} onClick={() => void reopenConversation(reopen)}
                   className="min-h-11 rounded-lg bg-[var(--cliente-ai)] px-3 text-left font-semibold text-white disabled:opacity-60">
                   Reabrir atendimento
@@ -645,6 +687,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             onClick={() => void send("Não consigo responder nesta conversa")}
             className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
             {turns.at(-1)?.conversationId === conversationId ? "Conferir a conversa novamente" : "Conferir esta conversa"}
+          </button>}
+          {appointmentId && <button type="button" disabled={Boolean(pending)}
+            onClick={() => void send("Conferir sincronização desta reunião")}
+            className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
+            {turns.at(-1)?.appointmentId === appointmentId ? "Conferir a reunião novamente" : "Conferir esta reunião"}
           </button>}
           <div className="flex items-end gap-2">
             <label className="min-w-0 flex-1">

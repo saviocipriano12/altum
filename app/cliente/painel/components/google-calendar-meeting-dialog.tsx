@@ -6,6 +6,7 @@ import {useClienteTenant} from "@/app/cliente/ClientePanelGuard";
 import {authedFetch} from "@/app/lib/authed-fetch";
 import {formatLocalCalendarRange} from "@/lib/local-calendar-time";
 import {resolveCompanyTimeZone} from "@/lib/company-time-zone";
+import {supportAppointmentHelpHref} from "@/lib/client-support";
 import {CrmButton} from "./crm-workspace";
 import {CustomerProfileDrawer} from "./customer-profile-drawer";
 
@@ -40,7 +41,9 @@ const automaticReasons: Record<string, string> = {
 };
 const unavailableMessage = "Um administrador precisa autorizar a publicação e escolher um calendário que a empresa possa editar.";
 
-export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}: {tenantId: string; appointmentId: string; onDismiss: () => void}) {
+export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss, onApplied}: {
+  tenantId: string; appointmentId: string; onDismiss: () => void; onApplied?: (status: "synced" | "removed") => void;
+}) {
   const {tenant, hasCapability} = useClienteTenant();
   const endpoint = "/api/tenant/" + encodeURIComponent(tenantId) + "/appointments/" + encodeURIComponent(appointmentId) + "/google-calendar";
   const settings = "/cliente/painel/configuracoes/integracoes/agenda?from=agenda&tenantId=" + encodeURIComponent(tenantId);
@@ -91,8 +94,10 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
     setBusy(kind);
     setError("");
     try {
-      setMeeting(await fetchMeeting(endpoint, kind === "sync" ? {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({proof: meeting?.proof}), signal: AbortSignal.timeout(48_000)} : {signal: AbortSignal.timeout(12_000)}));
+      const result = await fetchMeeting(endpoint, kind === "sync" ? {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({proof: meeting?.proof}), signal: AbortSignal.timeout(48_000)} : {signal: AbortSignal.timeout(12_000)});
+      setMeeting(result);
+      if (kind === "sync" && (result.status === "synced" || result.status === "removed")) onApplied?.(result.status);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Não foi possível acessar o Google Calendar.");
       if (kind === "sync") {
@@ -128,6 +133,9 @@ export function GoogleCalendarMeetingDialog({tenantId, appointmentId, onDismiss}
         {(!meeting || error || meeting.status === "working" || Boolean(action && blocked)) && busy !== "read" && <CrmButton disabled={Boolean(busy)} onClick={() => void run("read")}>Conferir novamente</CrmButton>}
         {meeting && action && !meeting.ready && hasCapability("manage_channels") &&
           <Link href={settings} target="_blank" rel="noopener noreferrer" className="font-semibold underline">Configurar Google Calendar (nova aba)</Link>}
+        {!onApplied && busy !== "sync" && (error || meeting?.automatic?.state === "attention" || meeting && action && !meeting.ready) &&
+          <Link href={supportAppointmentHelpHref(tenantId, appointmentId)}
+            className="inline-flex min-h-11 items-center font-semibold underline">Pedir ajuda sobre esta reunião</Link>}
       </div>
     </div>
   </CustomerProfileDrawer>;

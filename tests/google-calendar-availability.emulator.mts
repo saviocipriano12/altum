@@ -19,6 +19,7 @@ const {PATCH: saveAppointment} = await import("../app/api/tenant/[tenantId]/appo
 const {runAutomaticGoogleCalendarPass} = await import("../lib/server/crm/google-calendar-appointment.ts");
 const {GET: callback} = await import("../app/api/integrations/google-calendar/callback/route.ts");
 const {buildLeadSchedulingAdapter} = await import("../lib/server/crm/scheduling.ts");
+const {POST: askSupport} = await import("../app/api/client-portal/support/route.ts");
 
 const tenantId = "qa_google_calendar_" + Date.now();
 const owner = tenantId + "_owner", agent = tenantId + "_agent", outsider = tenantId + "_outsider";
@@ -259,9 +260,28 @@ test("publishing, retrying, moving and removing a Cyprian meeting use one event 
     return response.json();
   };
   const sync = (proof: string) => publishMeeting(request(owner, "POST", {proof}), appt);
+  async function diagnose(uid: string, appointmentId = record.id) {
+    const response = await askSupport(new Request(app + "/api/client-portal/support?tenantId=" + tenantId, {
+      method: "POST", headers: {"Authorization": "Bearer " + tokens[uid], "Content-Type": "application/json"},
+      body: JSON.stringify({question: "Minha reunião não apareceu no Google Calendar", appointmentId}),
+    }));
+    assert.match(response.headers.get("cache-control") || "", /no-store/);
+    const reply = await response.json();
+    assert.doesNotMatch(JSON.stringify(reply), /Private CRM notes|buyer@qa|calendar-refresh-test-only|"proof":/);
+    return {status: response.status, ...reply};
+  }
   try {
     assert.equal((await readMeeting(request(outsider, "GET"), appt)).status, 403);
     assert.equal((await readMeeting(request(agent, "GET"), appt)).status, 403);
+    const beforeSupport = providerCalls;
+    const support = await diagnose(owner);
+    assert.equal(support.appointmentId, record.id);
+    assert.equal(support.action?.kind, "review_calendar_sync");
+    assert.match(support.text, /ainda pode ser publicada/);
+    assert.equal((await diagnose(agent)).appointmentId, undefined);
+    assert.equal((await diagnose(owner, "not-this-meeting")).action, undefined);
+    assert.equal((await diagnose(outsider)).status, 403);
+    assert.equal(providerCalls, beforeSupport, "Consulting support cannot contact or write to the provider");
     const earlier = await read();
     let enter!: () => void, release!: () => void;
     const waiting = new Promise<void>(resolve => {enter = resolve;});
@@ -285,6 +305,9 @@ test("publishing, retrying, moving and removing a Cyprian meeting use one event 
     assert.equal((await read()).status, "publish");
     assert.equal((await (await sync(initial.proof)).json()).status, "synced");
     assert.equal(remoteWrites.filter(write => write === "POST").length, 1);
+    const synchronized = await diagnose(owner);
+    assert.match(synchronized.text, /última sincronização consta como concluída/);
+    assert.equal(synchronized.action, undefined);
 
     await record.update({startAt: "2027-02-16T15:00:00.000Z", endAt: "2027-02-16T16:00:00.000Z"});
     const moved = await read();

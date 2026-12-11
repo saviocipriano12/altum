@@ -7,9 +7,9 @@ export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
 export const SUPPORT_HANDOFF_LIMIT = 1_200;
 export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
 export const CLIENT_SUPPORT_EMAIL = "suporte.altum@gmail.com";
-export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels", "conversations", "billing", "commercial_billing", "notifications", "unknown"] as const;
+export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels", "conversations", "agenda", "billing", "commercial_billing", "notifications", "unknown"] as const;
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
-export type SupportDestination = "profile" | "access" | "implementation" | "channels" | "personal_channel" | "conversations" | "billing" | "commercial_billing" | "notifications";
+export type SupportDestination = "profile" | "access" | "implementation" | "channels" | "personal_channel" | "conversations" | "agenda" | "calendar_integration" | "billing" | "commercial_billing" | "notifications";
 export type SupportChannel = "whatsapp" | "instagram" | "messenger";
 export type SupportConnectionState = "credential_ok" | "paused" | "reconnect" | "use_channel_settings" |
   "unavailable" | "receiving" | "webhook_missing" | "status_outdated" | "repaired" | "repair_unconfirmed" | "changed";
@@ -19,12 +19,14 @@ export type SupportReply = {
   topic: SupportTopic;
   destination?: SupportDestination;
   conversationId?: string;
+  appointmentId?: string;
   readinessItem?: string;
   offerHandoff?: boolean;
   action?: { kind: "rename_profile"; name: string } |
     { kind: "check_channels"; personal: boolean; channel?: SupportChannel } |
     { kind: "check_notifications" } |
-    { kind: "reopen_conversation"; revision: string };
+    { kind: "reopen_conversation"; revision: string } |
+    { kind: "review_calendar_sync" };
 };
 export type SupportHandoffReceipt = { reference: string; message: string };
 export type SupportDeliveryState = "pending" | "sent" | "review";
@@ -46,6 +48,23 @@ export function supportConversationFromReturnHref(href: string | null, tenantId:
 
 export function supportConversationHref(tenantId: string, conversationId?: string) {
   return commercialHref("inbox", { tenantId, chatId: conversationId });
+}
+
+export function supportAppointmentFromReturnHref(href: string | null, tenantId: string) {
+  if (!href || !/^\/cliente\/painel\/agenda\?/.test(href)) return null;
+  const { searchParams } = new URL(href, "https://cyprian.invalid");
+  const ids = searchParams.getAll("appointmentId");
+  const tenants = searchParams.getAll("tenantId");
+  return ids.length === 1 && tenants.length === 1 && tenants[0] === tenantId && !searchParams.has("taskId")
+    ? commercialRecordId(ids[0]) : null;
+}
+
+export function supportAppointmentHref(tenantId: string, appointmentId?: string) {
+  return commercialHref("agenda", { tenantId, appointmentId, view: "appointments", calendar: "list" });
+}
+
+export function supportAppointmentHelpHref(tenantId: string, appointmentId: string) {
+  return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: supportAppointmentHref(tenantId, appointmentId) });
 }
 
 export function supportImplementationHref(tenantId: string, readinessItem?: string, returnTo?: string | null) {
@@ -93,6 +112,7 @@ export function detectSupportTopic(message: string): SupportTopic {
       /\b(?:como|onde) (?:posso )?(?:respondo|responder)\b/.test(text) ||
       /\b(?:a |esta |minha )?mensagem nao (?:foi enviada|sai|envia)\b/.test(text)) return "conversations";
   if (/\b(?:implantacao|prepar(?:ar|acao) (?:a |minha )?empresa|primeiro atendimento|comecar a atender|(?:liberar|verificar) (?:a |minha )?operacao)\b/.test(text)) return "implementation";
+  if (/\b(google calendar|agenda|calendario|reuniao|reunioes|agendamentos?)\b/.test(text)) return "agenda";
   if (/\b(whatsapp|instagram|messenger|canais|canal|parear|conectar|reconectar|qr code)\b/.test(text)) return "channels";
   if (/\b(senha|login|email|e-mail|acesso|confirmar email)\b/.test(text)) return "access";
   if (/\b(nome|foto de perfil|avatar|perfil pessoal)\b/.test(text)) return "profile";
@@ -101,6 +121,10 @@ export function detectSupportTopic(message: string): SupportTopic {
 
 export function continuesSupportImplementation(message: string) {
   return /^(?:e\s+)?(?:agora\b|qual (?:e )?o proximo passo\b|o que (?:ainda )?falta\b|(?:eu )?ja (?:conectei|pareei|autorizei|validei|configurei|resolvi)\b|(?:ja )?posso atender\b)/.test(normalText(message).trim());
+}
+
+export function continuesSupportAgenda(message: string) {
+  return /^(?:e\s+)?(?:agora\b|(?:ainda )?nao (?:apareceu|sincronizou)\b|(?:ja )?(?:conectei|reconectei)\b|(?:confira|confere|conferir|veja|tente) de novo\b|(?:confira|confere|conferir|tente) novamente\b)/.test(normalText(message).trim());
 }
 
 export function requestsSubscriptionStatus(message: string) {

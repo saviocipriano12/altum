@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildSupportHandoffSummary, clientSupportContactLinks, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref } from "../lib/client-support";
+import { buildSupportHandoffSummary, clientSupportContactLinks, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportAppointmentFromReturnHref, supportAppointmentHelpHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref } from "../lib/client-support";
 
 test("support only renames an operator after a direct request with one valid display name", () => {
   assert.equal(requestedSupportName("Por favor, mude meu nome para Ana D’Ávila."), "Ana D’Ávila");
@@ -102,4 +102,15 @@ test("the human handoff retains the customer's report after a sequence of diagno
   assert.match(summary, /Meu relato: O Instagram da empresa não recebe mensagens\./);
   assert.match(summary, /O vínculo foi confirmado após o reparo\./);
   assert.doesNotMatch(summary, /Escolha o canal/);
+});
+test("Google Calendar questions use the appointment from the current workspace", () => {
+  assert.equal(detectSupportTopic("Minha reunião não apareceu no Google Calendar"), "agenda");
+  assert.equal(detectSupportTopic("Preciso conectar o Google Calendar"), "agenda");
+  assert.equal(detectSupportTopic("Não consigo responder nesta conversa do WhatsApp sobre a reunião"), "conversations");
+  const help = new URL(supportAppointmentHelpHref("company-one", "meeting-one"), "https://cyprian.invalid");
+  const origin = help.searchParams.get("voltar");
+  assert.equal(supportAppointmentFromReturnHref(origin, "company-one"), "meeting-one");
+  assert.equal(supportAppointmentFromReturnHref(origin, "company-two"), null);
+  assert.equal(supportAppointmentFromReturnHref(origin + "&appointmentId=meeting-two", "company-one"), null);
+  assert.equal(supportAppointmentFromReturnHref(origin + "&taskId=customer-return", "company-one"), null);
 });

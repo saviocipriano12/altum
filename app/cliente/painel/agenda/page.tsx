@@ -1576,9 +1576,10 @@ function AgendaBucketSection({
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="break-words text-[13.5px] font-semibold text-[var(--cliente-text)]">
+                      <Link href={commercialHref("agenda", { tenantId, appointmentId: apt.id, leadId: apt.leadId, view: "appointments", calendar: "list" })}
+                        className="break-words text-[13.5px] font-semibold text-[var(--cliente-text)] hover:underline focus-visible:underline">
                         {apt.title || "Reunião comercial"}
-                      </p>
+                      </Link>
                       <StateBadge label={badge.label} tone={badge.tone} />
                       {apt.location ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-[var(--cliente-text-soft)]">
