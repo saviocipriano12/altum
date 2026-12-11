@@ -382,3 +382,31 @@ test("a verified buyer budget passes the composer without authorizing an offer p
   }
   assert.ok(composeAiResponse({ ...context, inboundText: "Qual o preço do plano?", draftText }).receipt.blockedReasons.includes("unverified_price"));
 });
+
+test("an unverified quote is replaced by an acknowledgement of the budget actually declared by the buyer", () => {
+  const draftText = "Fechamos então por R$ 8 mil.";
+  const first = composeAiResponse({ inboundText: "Quero organizar esses retornos. Meu orçamento é de R$ 8 mil.", draftText });
+  assert.equal(first.text, "Entendi. Vou considerar o orçamento de R$ 8 mil que você informou.");
+  assert.ok(first.receipt.transformations.includes("acknowledged_declared_buyer_budget"));
+  const corrected = composeAiResponse({ inboundText: "Corrigindo. Meu orçamento era 8 mil, agora é 5 mil.", draftText,
+    previousOutboundText: first.text });
+  assert.equal(corrected.text, "Entendi. Vou considerar o orçamento de R$ 5 mil que você informou.");
+  for (const inboundText of ["Meu orçamento é R$ 5 mil. Qual o preço de vocês?", "Então ficou fechado por R$ 5 mil?", "Se eu disser que meu orçamento é de R$ 5 mil."]) {
+    assert.ok(composeAiResponse({ inboundText, draftText }).receipt.blockedReasons.includes("unverified_price"), inboundText);
+  }
+});
+
+test("uncertain implementation impact is deferred without claiming a disruption-free deployment", () => {
+  const inboundText = "Só que minha equipe é pequena. A implantação vai parar o atendimento?";
+  const draftText = "Normalmente fazemos tudo rápido e sem interrupção no atendimento.";
+  const unsupported = composeAiResponse({ inboundText, draftText, closingProcessSources: [
+    { type: "policy", content: "O horário do atendimento comercial é de segunda a sexta." },
+  ] });
+  assert.equal(unsupported.text, "A equipe precisa confirmar se haverá algum impacto no seu atendimento durante a implantação.");
+  assert.ok(unsupported.receipt.blockedReasons.includes("unverified_implementation_impact"));
+  const policy = { type: "policy", content: "A implantação deste pacote ocorre com uma interrupção no atendimento." };
+  assert.equal(composeAiResponse({ inboundText, draftText: policy.content, closingProcessSources: [policy] }).text, policy.content);
+  const unrelated = "O que eu preciso preparar para a implantação do atendimento?";
+  assert.equal(composeAiResponse({ inboundText: unrelated, draftText: "O primeiro passo é identificar quem atende hoje." }).text,
+    "O primeiro passo é identificar quem atende hoje.");
+});

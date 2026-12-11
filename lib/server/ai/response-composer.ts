@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
 import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
 import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
+import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
@@ -78,6 +79,10 @@ const QUOTE_INPUTS = [
 const REQUESTS_DATA_FOR_QUOTE = /\bpara (?:te |lhe )?(?:passar|calcular|estimar|confirmar|informar) (?:um |o )?(?:preco|valor|orcamento)\b/;
 const UNCONFIRMED_QUOTE_REPLY = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
 const PRICE_AMOUNT = /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i;
+const IMPLEMENTATION = /\b(?:implantacao|implementacao|instalacao|migracao)\b/;
+const SERVICE_INTERRUPTION = /\b(?:parar|interromp\w*|interrup\w*|indisponib\w*|vai (?:cair|paralisar)|fica fora do ar)\b|\b(?:atendimento|operacao|whatsapp|canal) para(?: durante\b|$)/;
+const CUSTOMER_OPERATION = /\b(?:atendimento|operacao|whatsapp|canal)\b/;
+const UNCONFIRMED_IMPLEMENTATION_IMPACT_REPLY = "A equipe precisa confirmar se haverá algum impacto no seu atendimento durante a implantação.";
 const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
 const ASKS_HOW_TO_CONTRACT = /\b(?:como (?:eu )?(?:(?:faco para|posso) )?(?:contratar|assinar)|(?:quero|vou) contratar.{0,45}(?:proximo passo|como avancamos|como comec(?:ar|amos))|condic(?:oes finais|ao final).{0,60}como comec(?:ar|amos))\b/;
 const CLOSING_INSTRUCTIONS = /\b(?:para contratar|para iniciar (?:o servico|a implantacao)|(?:a )?contratacao (?:comeca|e feita)|o primeiro passo da contratacao|para (?:assinar|emitir) o contrato)\b\s+[a-z]/;
@@ -236,16 +241,40 @@ export function composeAiResponse(input: {
     if (removed) transformations.push("unauthorized_url_removed");
   }
   const buyerBudgetReply = asksForOwnBudgetRecall(inboundText) ? clean(input.verifiedBuyerBudgetReply) : "";
+  const requestedFact = detectVerifiedCommercialFactRequest(inboundText);
+  const declaredBudget = !isHandoff && !requestedFact && countConversationQuestions(inboundText) === 0
+    ? extractObservedBuyerBudget(inboundText) : undefined;
   if (hasUnverifiedPricingPolicy(text, input.pricePolicySources || [])) {
     text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("unverified_pricing_policy");
-  } else if (detectVerifiedCommercialFactRequest(inboundText) === "price"
+  } else if (requestedFact === "price"
     && asksForUndocumentedQuoteInputs(text, input.pricePolicySources || [])) {
     text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("undocumented_quote_inputs");
   } else if (!input.verifiedPrice && text !== buyerBudgetReply && PRICE_AMOUNT.test(text)) {
-    text = "Para confirmar o valor correto, preciso consultar a oferta exata. Qual produto ou serviço você quer verificar?";
-    blockedReasons.push("unverified_price");
+    if (declaredBudget) {
+      const amount = declaredBudget.replace(/ reais?$/, "").replace(/\s*k$/, " mil");
+      text = `Entendi. Vou considerar o orçamento de R$ ${amount} que você informou.`;
+      transformations.push("acknowledged_declared_buyer_budget");
+    } else {
+      text = "Para confirmar o valor correto, preciso consultar a oferta exata. Qual produto ou serviço você quer verificar?";
+      blockedReasons.push("unverified_price");
+    }
+  }
+  const implementationQuestion = !requestedFact && countConversationQuestions(inboundText) === 1 && splitConversationSentences(inboundText).some(sentence => {
+    const normalized = comparable(sentence);
+    return sentence.endsWith("?") && IMPLEMENTATION.test(normalized) && CUSTOMER_OPERATION.test(normalized) &&
+      SERVICE_INTERRUPTION.test(normalized);
+  });
+  if (!isHandoff && !input.verifiedExecution && !blockedReasons.length && implementationQuestion &&
+    !input.closingProcessSources?.some(source => source.type === "policy" &&
+      splitConversationSentences(source.content).some(sentence => {
+        const normalized = comparable(sentence);
+        return !sentence.endsWith("?") && IMPLEMENTATION.test(normalized) && CUSTOMER_OPERATION.test(normalized) &&
+          SERVICE_INTERRUPTION.test(normalized);
+      }))) {
+    text = UNCONFIRMED_IMPLEMENTATION_IMPACT_REPLY;
+    blockedReasons.push("unverified_implementation_impact");
   }
   if (!input.verifiedInventory && /\b(temos\s+em\s+estoque|estoque\s+garantido|disponibilidade\s+garantida)\b/i.test(text)) {
     text = "Vou confirmar a disponibilidade correta antes de orientar você. Qual produto você quer verificar?";
@@ -273,7 +302,6 @@ export function composeAiResponse(input: {
       (confirmedContractIntent && !countConversationQuestions(inboundText)));
   let preserveClosingGuidance = false;
   if (needsClosingGuidance && input.closingProcessSources) {
-    const requestedFact = detectVerifiedCommercialFactRequest(inboundText);
     const emailStep = findPublishedContractEmailStep(inboundText, input.closingProcessSources);
     const process = !requestedDraft && !requestedFact
       ? findPublishedContractProcess(inboundText, input.closingProcessSources) : null;
@@ -302,7 +330,7 @@ export function composeAiResponse(input: {
     const withoutRequest = withoutUnrequestedDraftEmail(text);
     if (withoutRequest !== null) {
       const continuing = splitConversationSentences(inboundText).some(sentence => REQUESTS_CONTINUATION.test(comparable(sentence)));
-      const guidance = continuing && !detectVerifiedCommercialFactRequest(inboundText) && !countConversationQuestions(withoutRequest)
+      const guidance = continuing && !requestedFact && !countConversationQuestions(withoutRequest)
         ? adviceForConfirmedGoal(input.relationshipState) : null;
       text = [withoutRequest, guidance].filter(Boolean).join(" ") ||
         "Quer ver como essa opção funcionaria na sua operação?";
@@ -375,7 +403,7 @@ export function composeAiResponse(input: {
   if (!input.preserveLineBreaks || relationship.removedFactKeys.length || !sameContent(relationship.text, text)) text = relationship.text;
 
   const confirmsPrice = (input.liveCatalogPrice || input.publishedPriceReply) && input.verifiedPrice && PRICE_AMOUNT.test(text)
-    && detectVerifiedCommercialFactRequest(inboundText) === "price";
+    && requestedFact === "price";
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
   if (!isHandoff && !waitingForDecision && !respectsCallback && !confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance &&
     input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
