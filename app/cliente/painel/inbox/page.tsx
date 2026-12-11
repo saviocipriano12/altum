@@ -5975,7 +5975,7 @@ export default function ClienteInboxPage() {
       <div className="mt-3">
         <h3 className="text-xs font-semibold">Próximo passo</h3>
         <p className="mt-1">{handoffAction}</p>
-        {handoffOwnerName ? <p className={`${styles.hint} mt-1`}>Responsável · {handoffOwnerName}</p> : null}
+        {handoffOwnerName ? <p className="mt-1 text-[var(--cliente-card-text-soft)]">Responsável · {handoffOwnerName}</p> : null}
         {awaitingHuman && canTakeoverThread ? <button type="button" className={`${styles.primaryButton} mt-2 min-h-11`}
           disabled={!selectedChat || updatingAi} onClick={() => void handleTakeover()}>
           {updatingAi ? (takeoverNeedsReview ? "Conferindo…" : "Assumindo…") : takeoverNeedsReview ? "Conferir atendimento" : "Assumir atendimento"}
