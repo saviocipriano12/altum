@@ -97,15 +97,25 @@ async function currentReview(tx: FirebaseFirestore.Transaction, scope: Scope, ta
   const timeZone = appointmentTimeZone(settings?.timezone);
   const request = readTiming(message);
   const timing = request.kind === "customer_callback" ? customerCallbackTiming(request.text) : null;
-  const dueAt = timing && timeZone ? readExplicitAppointmentPreference(timing, millis(row.createdAt ?? row.receivedAt ?? row.timestamp), timeZone)?.startAt : null;
+  const receivedAt = millis(row.createdAt ?? row.receivedAt ?? row.timestamp);
+  const dueAt = timing && timeZone ? readExplicitAppointmentPreference(timing, receivedAt, timeZone)?.startAt : null;
   if (!timeZone || !dueAt || dueAt !== candidate.get("dueAt") || Date.parse(dueAt) <= Date.now()) return null;
+  const lastSourceTime = message.createTime;
+  const changedBy = (doc: FirebaseFirestore.DocumentSnapshot) => {
+    const incoming = doc.data();
+    return doc.id !== messageId && incoming?.tenantId === scope.tenantId && incoming.chatId === scope.chatId && incoming.sender === "client" &&
+      doc.createTime && doc.createTime.valueOf() > lastSourceTime.valueOf() && messageInCommercialTarget(doc, target) &&
+      interruptsCallback(readTiming(doc));
+  };
+  // Check the replies since this request. A later acknowledgement does not revive an earlier cancellation.
+  const later = await tx.get(adminDb.collection("messages").where("tenantId", "==", scope.tenantId)
+    .where("chatId", "==", scope.chatId).where("sender", "==", "client").where("createdAt", ">=", Timestamp.fromMillis(receivedAt))
+    .orderBy("createdAt", "desc").limit(40));
+  if (later.size === 40 || later.docs.some(changedBy)) return null;
   const latestId = turn.get("latestMessageId");
-  if (safeId(latestId) && latestId !== messageId) {
+  if (safeId(latestId) && latestId !== messageId && !later.docs.some(doc => doc.id === latestId)) {
     const latest = await tx.get(adminDb.collection("messages").doc(latestId));
-    const incoming = latest.data();
-    if (incoming?.tenantId === scope.tenantId && incoming.chatId === scope.chatId && incoming.sender === "client" &&
-        messageInCommercialTarget(latest, target) && latest.createTime && latest.createTime.toMillis() >= message.createTime.toMillis() &&
-        interruptsCallback(readTiming(latest))) return null;
+    if (changedBy(latest)) return null;
   }
   const pending = await tx.get(pendingConversationTaskQuery(scope.tenantId, target.leadId));
   const task = matchingCustomerCallbackTask(pending.docs, fence);

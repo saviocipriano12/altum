@@ -114,6 +114,10 @@ test("a seller reviews a dated callback from the inbox and explicitly accepts a 
     await turn.update({ latestMessageId: cancelled });
     assert.equal(await read(), null);
     assert.equal((await submit(fourth.id, "confirm", fourth.existingTask.revision)).status, 409);
+    const finalAcknowledgement = chatId + "_obrigado_apos_cancelamento";
+    await messages.doc(finalAcknowledgement).set({ tenantId, chatId, leadId, sender: "client", text: "Obrigado.", type: "text", createdAt: new Date() });
+    await turn.update({ latestMessageId: finalAcknowledgement });
+    assert.equal(await read(), null, "A newer acknowledgement cannot revive a cancelled request");
   } finally {
     await adminAuth.deleteUser(uid);
     await adminDb.terminate();
