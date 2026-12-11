@@ -12,7 +12,7 @@ const DraftSession = createContext<{
   text: InboxDraftStore;
 } | null>(null);
 const readEmptyDraft = () => emptyInboxMediaDraft;
-const noFiles = () => false;
+const noUnsavedDrafts = () => false;
 
 /** The panel keeps media in memory across routes and releases it when the account scope ends. */
 export function InboxDraftSessionProvider({ children }: { children: ReactNode }) {
@@ -24,14 +24,15 @@ export function InboxDraftSessionProvider({ children }: { children: ReactNode })
       removeItem: (key) => window.localStorage.removeItem(key),
     }),
   }));
-  const hasFiles = useSyncExternalStore(session.media.subscribe, session.media.hasFiles, noFiles);
+  const hasFiles = useSyncExternalStore(session.media.subscribe, session.media.hasFiles, noUnsavedDrafts);
+  const hasUnpersistedText = useSyncExternalStore(session.text.subscribe, session.text.hasUnpersistedDrafts, noUnsavedDrafts);
   useEffect(() => () => session.media.clear(), [session]);
   useEffect(() => {
-    if (!hasFiles) return;
+    if (!hasFiles && !hasUnpersistedText) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [hasFiles]);
+  }, [hasFiles, hasUnpersistedText]);
   return createElement(DraftSession.Provider, { value: session }, children);
 }
 

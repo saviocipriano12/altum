@@ -116,6 +116,7 @@ const EmojiPicker = dynamic(() => import("emoji-picker-react").then(({ default: 
   function NativeEmojiPicker(props: ComponentProps<typeof Picker>) {
     return <Picker {...props} emojiStyle={EmojiStyle.NATIVE} />;
   }), { ssr: false });
+const DRAFT_STORAGE_NOTICE = "Rascunho disponível só nesta aba. Copie o texto antes de fechar ou recarregar.";
 const CommercialOperationInbox = dynamic(() => import("./commercial-operation-inbox").then((module) => module.CommercialOperationInbox));
 const HistoryLinkControl = dynamic(() => import("./history-link-control").then((module) => module.HistoryLinkControl));
 const PostSaleDraft = dynamic(() => import("./post-sale-draft").then((module) => module.PostSaleDraft));
@@ -6365,6 +6366,7 @@ export default function ClienteInboxPage() {
                           ))}
                         </select>
                       </label>
+                      {draftPersistenceFailed ? <p role="status" className="text-xs text-[var(--cliente-warning)]">{DRAFT_STORAGE_NOTICE}</p> : null}
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <input
                           value={messageText}
@@ -6755,7 +6757,7 @@ export default function ClienteInboxPage() {
             onSubmit={handleComposerSubmit}
             className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-2.5 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4"
           >
-            {draftPersistenceFailed ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">O rascunho está disponível enquanto esta página estiver aberta.</p> : null}
+            {draftPersistenceFailed ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">{DRAFT_STORAGE_NOTICE}</p> : null}
             {!sending && textAttempt ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">
               {textAttempt.text === messageText.trim() ? "Envio sem confirmação. Você pode tentar de novo com o mesmo texto."
                 : "Envio anterior sem confirmação. Confira o histórico antes de enviar o texto editado."}

@@ -152,6 +152,35 @@ test("blocked browser storage retains in-memory drafts and signals persistence f
   assert.equal(attempt.persisted, false);
   assert.equal(store.beginAttempt(key, "Nao perder", null, () => "two").attempt.id, "one");
 });
+test("restoring a conversation retains its unsaved status until its draft is saved or cleared", () => {
+  const { storage } = fixture();
+  const secondKey = inboxDraftKey("tenant", "user", "chat:2");
+  const thirdKey = inboxDraftKey("tenant", "user", "chat:3");
+  let blocked = true;
+  const store = new InboxDraftStore({
+    ...storage,
+    setItem: (name, value) => {
+      if (blocked && name !== thirdKey) throw new Error("Storage denied");
+      storage.setItem(name, value);
+    },
+  });
+
+  store.setText(key, "Primeiro rascunho");
+  store.setText(secondKey, "Segundo rascunho");
+  store.setText(thirdKey, "Texto já salvo");
+  assert.equal(store.readSnapshot(thirdKey).persisted, true);
+  assert.equal(store.hasUnpersistedDrafts(), true);
+  assert.equal(store.readSnapshot(key).persisted, false);
+  assert.equal(store.readSnapshot(key).draft.text, "Primeiro rascunho");
+
+  blocked = false;
+  store.setText(key, "Primeiro rascunho revisado");
+  assert.equal(store.readSnapshot(key).persisted, true);
+  assert.equal(store.hasUnpersistedDrafts(), true);
+  store.setText(secondKey, "");
+  assert.equal(store.hasUnpersistedDrafts(), false);
+  assert.equal(new InboxDraftStore(storage).read(key).text, "Primeiro rascunho revisado");
+});
 test("expired and malformed drafts are not restored", () => {
   const { storage, values } = fixture();
   let now = 100;

@@ -15,8 +15,9 @@ export function useInboxDraft(tenantId?: string, userId?: string, conversationId
 
   useEffect(() => {
     activeKeyRef.current = key;
-    const draft = key ? store.read(key) : null;
-    setView({ key, text: draft?.text ?? "", postSaleProof: draft?.postSaleProof, attempt: draft?.attempt, persisted: true });
+    const snapshot = key ? store.readSnapshot(key) : null;
+    setView({ key, text: snapshot?.draft.text ?? "", postSaleProof: snapshot?.draft.postSaleProof,
+      attempt: snapshot?.draft.attempt, persisted: snapshot?.persisted ?? true });
     const unsubscribe = store.subscribe((scope, change, persisted) => {
       if (scope === key) setView({ key, text: change.text, postSaleProof: change.postSaleProof, attempt: change.attempt, persisted });
     });
@@ -49,13 +50,11 @@ export function useInboxDraft(tenantId?: string, userId?: string, conversationId
   const isActive = useCallback((draftKey: string) => activeKeyRef.current === draftKey, []);
   const completeLeadStart = useCallback((draftKey: string, attemptId: string, chatId: string, sent: boolean) => {
     if (!tenantId || !userId) return { applied: false, moved: false, persisted: true };
-    const result = store.completeLeadStart(draftKey, inboxDraftKey(tenantId, userId, `chat:${chatId}`), attemptId, sent);
-    if (activeKeyRef.current === draftKey) setView({ key: draftKey, text: store.read(draftKey).text, persisted: result.persisted });
-    return result;
+    return store.completeLeadStart(draftKey, inboxDraftKey(tenantId, userId, `chat:${chatId}`), attemptId, sent);
   }, [store, tenantId, userId]);
 
   return { text: view.key === key ? view.text : "", postSaleProof: view.key === key ? view.postSaleProof : undefined,
     attempt: view.key === key ? view.attempt : undefined,
     setText, beginAttempt, readAttempt, acknowledge, completeLeadStart, isActive,
-    persistenceFailed: view.key === key && !view.persisted };
+    persistenceFailed: view.key === key && !view.persisted && Boolean(view.text || view.attempt) };
 }

@@ -9,6 +9,7 @@ export type InboxDraft = {
   postSaleProof?: PostSaleDraftProof;
   attempt?: { id: string; text: string; replyToId: string | null; channelId?: string | null; postSaleProof?: PostSaleDraftProof };
 };
+type DraftSnapshot = { draft: InboxDraft; persisted: boolean };
 export const INBOX_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function inboxDraftKey(tenantId: string, userId: string, conversationId: string) {
@@ -17,18 +18,30 @@ export function inboxDraftKey(tenantId: string, userId: string, conversationId: 
 
 /** Local drafts never enqueue or resend a message automatically. */
 export class InboxDraftStore {
-  private memory = new Map<string, InboxDraft>();
+  private memory = new Map<string, DraftSnapshot>();
   private listeners = new Set<(key: string, draft: InboxDraft, persisted: boolean) => void>();
 
-  subscribe(listener: (key: string, draft: InboxDraft, persisted: boolean) => void) {
+  subscribe = (listener: (key: string, draft: InboxDraft, persisted: boolean) => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
-  }
+  };
   constructor(private storage: DraftStorage, private now = () => Date.now()) {}
 
   read(key: string): InboxDraft {
+    return this.readSnapshot(key).draft;
+  }
+
+  hasUnpersistedDrafts = () => {
+    const cutoff = this.now() - INBOX_DRAFT_TTL_MS;
+    for (const { draft, persisted } of this.memory.values()) {
+      if (!persisted && draft.updatedAt > cutoff && (draft.text || draft.attempt)) return true;
+    }
+    return false;
+  };
+
+  readSnapshot(key: string): DraftSnapshot {
     const cached = this.memory.get(key);
-    if (cached && this.now() - cached.updatedAt < INBOX_DRAFT_TTL_MS) return cached;
+    if (cached && this.now() - cached.draft.updatedAt < INBOX_DRAFT_TTL_MS) return cached;
     this.memory.delete(key);
     try {
       const data = JSON.parse(this.storage.getItem(key) || "null") as InboxDraft | null;
@@ -39,21 +52,22 @@ export class InboxDraftStore {
           && (data.attempt.postSaleProof === undefined || normalizePostSaleDraftProof(data.attempt.postSaleProof))
           && (data.attempt.replyToId === null || typeof data.attempt.replyToId === "string")
           && (data.attempt.channelId === undefined || data.attempt.channelId === null || typeof data.attempt.channelId === "string")))) {
-        this.memory.set(key, data);
-        return data;
+        const snapshot = { draft: data, persisted: true };
+        this.memory.set(key, snapshot);
+        return snapshot;
       }
       this.storage.removeItem(key);
     } catch { /* Restricted storage must not prevent composing a message. */ }
-    return { version: 1, text: "", updatedAt: this.now() };
+    return { draft: { version: 1, text: "", updatedAt: this.now() }, persisted: true };
   }
 
   private save(key: string, draft: InboxDraft) {
-    this.memory.set(key, draft);
     let persisted = true;
     try {
       if (!draft.text && !draft.attempt) this.storage.removeItem(key);
       else this.storage.setItem(key, JSON.stringify(draft));
     } catch { persisted = false; }
+    this.memory.set(key, { draft, persisted });
     this.listeners.forEach((listener) => listener(key, draft, persisted));
     return persisted;
   }
