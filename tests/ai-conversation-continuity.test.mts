@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { selectConversationContext } from "../lib/server/ai/conversation-context.ts";
 import { buildConversationAgentPrompt, buildOpenAiConversationMessages, type ConversationAgentInput } from "../lib/server/ai/router.ts";
-import { classifyConversationTurn, enforceConversationTurnPolicy } from "../lib/server/ai/conversation-policy.ts";
+import { classifyConversationTurn, enforceConversationTurnPolicy, requestsHumanHandoff } from "../lib/server/ai/conversation-policy.ts";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
 
 const base: ConversationAgentInput = { tenantId: "qa-continuity", chatId: "qa-chat", inboundText: "Branco", inboundMessageId: "current", channel: "whatsapp",
@@ -89,4 +89,19 @@ test("runtime passes the actual source ID so the current turn is not replayed tw
   const source = readFileSync("lib/server/ai/agent.ts", "utf8");
   const call = source.slice(source.indexOf("llmRun = await runConversationAgent("), source.indexOf("llmRun = await runConversationAgent(") + 450);
   assert.match(call, /inboundMessageId: messageId/);
+});
+
+test("staffing and questions about the service do not request human takeover", () => {
+  for (const text of [
+    "Hoje são duas pessoas de manhã e duas à tarde. Quero reunir o atendimento em um só lugar.",
+    "Quatro atendentes conseguem usar a mesma caixa?",
+    "Vocês usam atendimento humano no plano?",
+    "Não quero falar com um atendente.",
+  ]) assert.equal(requestsHumanHandoff(text), false, text);
+  for (const text of [
+    "Oi, quero falar com um atendente.",
+    "Se você não consegue confirmar, pode chamar alguém da equipe?",
+    "Pode me encaminhar para o comercial? Quero falar com uma pessoa.",
+    "Humano, por favor.",
+  ]) assert.equal(requestsHumanHandoff(text), true, text);
 });

@@ -1,5 +1,7 @@
 import { countConversationQuestions, splitConversationSentences } from "./conversation-policy";
-import { isStandaloneBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { extractObservedBuyerBudget, isStandaloneBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { asksForOwnBudgetRecall } from "./conversation-policy";
+import { selectConversationContext } from "./conversation-context";
 
 const PRICE_QUESTION = /\b(?:quanto (?:custa|fica)|qual (?:e )?(?:o |a )?(?:preco|valor|mensalidade)|(?:saber|informar) (?:o |a )?(?:preco|valor|mensalidade))\s+(?:(?:do|da|o|a|de)\s+)?((?:plano|pacote|servico) .+)$/;
 const FIXED_PRICE = /^(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s+custa\s+R\$\s*(\d+(?:\.\d{3})*(?:,\d{2})?)(\s+(?:(?:por|ao)\s+(?:m[êe]s|ano)|mensais|anuais|[àa] vista))?\.?$/iu;
@@ -52,6 +54,39 @@ export function findPublishedNamedPrice(inbound: string, sources: readonly { typ
   const [offer] = quotes.values();
   if (offer.amounts.size !== 1) return { kind: "conflict" as const };
   return { kind: "quote" as const, text: [...offer.amounts.values()][0] };
+}
+
+export function findReferencedPublishedPrice(inbound: string, sources: readonly { type: string; content: string }[],
+  conversation: readonly ContractMessage[], messageId: string) {
+  const sentences = splitConversationSentences(inbound).map(comparable).filter(text => text && !/^(?:oi|ola|voltei|obrigad[oa])$/.test(text));
+  if (sentences.length !== 1 ||
+    !/^(?:e )?(?:quanto (?:custa|fica)(?: por mes)?|qual (?:e )?(?:o |a )?(?:preco|valor|mensalidade))\s+(?:aquele|aquela|daquele|daquela|esse|essa|desse|dessa)\s+(?:plano|pacote|servico)(?: (?:que (?:concentra|reune|unifica) o whatsapp|de que falamos|que voce mencionou))?$/.test(sentences[0])) return null;
+  const offers = new Map<string, string>();
+  for (const source of sources) {
+    if (source.type !== "policy") continue;
+    for (const sentence of splitConversationSentences(source.content)) {
+      const name = sentence.match(FIXED_PRICE)?.[1];
+      if (name) offers.set(comparable(name), name);
+    }
+  }
+  const turns = selectConversationContext([...conversation], messageId).turns.filter(turn => turn.sender !== "system").slice(-12);
+  const mentions = [...offers].filter(([key]) => turns.some(turn => ` ${comparable(turn.text)} `.includes(` ${key} `)));
+  if (mentions.length !== 1 || (sentences[0].endsWith("o whatsapp") && !turns.some(turn => comparable(turn.text).includes("whatsapp")))) return null;
+  const price = findPublishedNamedPrice(`Quanto custa o ${mentions[0][1]}`, sources);
+  return price?.kind === "quote" ? { kind: "price" as const, text: price.text } : null;
+}
+
+export function findBuyerBudgetRecall(inbound: string, conversation: readonly ContractMessage[], messageId: string) {
+  if (!asksForOwnBudgetRecall(inbound)) return null;
+  for (const message of [...conversation].reverse()) {
+    if (message.sender !== "client" || message.id === messageId) continue;
+    const budget = extractObservedBuyerBudget(message.text);
+    if (budget === undefined) continue;
+    if (!budget) return { kind: "buyer_budget" as const, text: "Seu último retorno deixou o orçamento em aberto." };
+    const amount = budget.replace(/ reais?$/, "");
+    return { kind: "buyer_budget" as const, text: `O último orçamento que você informou foi de R$ ${amount}.` };
+  }
+  return null;
 }
 
 function findTeamContractStep(offerName: string, sources: readonly { type?: string; content: string }[]) {

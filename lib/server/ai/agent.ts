@@ -23,7 +23,7 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
-import { acceptsPublishedTeamHandoff, findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
+import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
@@ -130,6 +130,7 @@ import {
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
   knowledgeScoreThreshold,
+  requestsHumanHandoff,
   type ConversationTurnPolicy,
 } from "@/lib/server/ai/conversation-policy";
 import {
@@ -982,7 +983,7 @@ function inferResponseFormatPreference(input: {
   if (asksText) return { preference: "text" as ResponseFormatPreference, reason: "explicit_text_preference" };
 
   const asksAudio =
-    /\b(audio|voz|falado|falar|locucao)\b/.test(text) &&
+    /\b(audio|voz|falado|locucao)\b/.test(text) &&
     /\b(prefiro|preferi|prefere|quero|manda|mandar|envia|enviar|pode|poderia|responde|responder)\b/.test(text);
 
   if (asksAudio) return { preference: "audio" as ResponseFormatPreference, reason: "explicit_audio_preference" };
@@ -997,10 +998,10 @@ function inferResponseFormatPreference(input: {
     const shortFormatReply =
       text.length <= 36 &&
       !/\b(exemplo|modelo|landing|lp|pagina|site|oferta|campanha|diagnostico|reuniao|proposta|orcamento)\b/.test(text);
-    if (shortFormatReply && /^(sim|pode sim|pode ser|claro|fechado|ok|okay)(\s|$)/.test(text)) {
+    if (shortFormatReply && /^(sim|pode sim|pode ser|claro|fechado|ok|okay)(?: por favor)?$/.test(text)) {
       return { preference: "audio" as ResponseFormatPreference, reason: "reply_yes_after_audio_offer" };
     }
-    if (shortFormatReply && /^(nao|melhor nao|prefiro texto|texto|em texto|melhor texto)(\s|$)/.test(text)) {
+    if (shortFormatReply && /^(nao|melhor nao|prefiro texto|texto|em texto|melhor texto)(?: por favor)?$/.test(text)) {
       return { preference: "text" as ResponseFormatPreference, reason: "reply_no_after_audio_offer" };
     }
   }
@@ -1035,7 +1036,7 @@ function prepareOutboundTextForAudioDelivery(text: string, inboundText: string) 
   let cleaned = sanitizeText(text, 1800);
   const normalizedInbound = normalizeResponsePreferenceText(inboundText);
   const askedForAudio =
-    /\b(audio|voz|falado|falar|locucao)\b/.test(normalizedInbound) &&
+    /\b(audio|voz|falado|locucao)\b/.test(normalizedInbound) &&
     /\b(quero|manda|mandar|pode|poderia|responde|responder|prefiro)\b/.test(normalizedInbound);
 
   const blockedPatterns = [
@@ -1385,19 +1386,8 @@ function textHasAny(text: string, terms: string[]) {
 }
 
 function shouldHandoff(text: string) {
-  const handoffTerms = [
-    "humano",
-    "atendente",
-    "pessoa",
-    "gerente",
-    "supervisor",
-    "reclamacao",
-    "procon",
-    "cancelar",
-    "processo",
-    "advogado",
-  ];
-  return textHasAny(text, handoffTerms);
+  const normalized = normalizeWords(text).join(" ");
+  return requestsHumanHandoff(text) || /\b(reclamacao|procon|cancelar|processo judicial|advogado)\b/.test(normalized);
 }
 
 function shouldAskMore(text: string) {
@@ -5481,7 +5471,11 @@ export async function handleIncomingMessage(
     (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer") &&
     specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read") &&
     !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
-  const directReply = canUsePublishedReply ? findDirectPublishedReply(inboundText, kbDocs) : null;
+  const directReply = canUsePublishedReply
+    ? findDirectPublishedReply(inboundText, kbDocs) ||
+      findReferencedPublishedPrice(inboundText, kbDocs, conversation, messageId) ||
+      findBuyerBudgetRecall(inboundText, conversation, messageId)
+    : null;
   const contractContact = messageType.toLowerCase() === "text" && !turnPolicy.resetCommercialTopic
     ? readContractContactFollowUp(conversation, inboundConversationIndex) : null;
   const contractContactReply = canUsePublishedReply && contractContact ? publishedContractContactReply(contractContact, kbDocs) : null;
@@ -5622,10 +5616,10 @@ export async function handleIncomingMessage(
     ? {
         decision: "respond" as const,
         reason: { price: "published_named_price", contract: "published_contract_email_step",
-          contract_process: "published_contract_process", contract_contact_received: "published_contract_email_received" }[publishedReply.kind],
+          contract_process: "published_contract_process", contract_contact_received: "published_contract_email_received", buyer_budget: "buyer_budget_recalled" }[publishedReply.kind],
         confidence: 0.99,
         nextAction: { price: "responder_preco_consultado", contract: "solicitar_email_profissional",
-          contract_process: "explicar_processo_de_contratacao", contract_contact_received: "confirmar_minuta_com_equipe" }[publishedReply.kind],
+          contract_process: "explicar_processo_de_contratacao", contract_contact_received: "confirmar_minuta_com_equipe", buyer_budget: "confirmar_orcamento_informado" }[publishedReply.kind],
         ledBy: "fallback" as const,
         responseText: publishedReply.text,
       }

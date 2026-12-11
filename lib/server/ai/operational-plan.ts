@@ -1,3 +1,4 @@
+import { requestsHumanHandoff } from "@/lib/server/ai/conversation-policy";
 import type { AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
 import type { AltumConversationRuntimeState, AltumConversationStage, AltumLeadMemory } from "@/lib/server/ai/runtime-state";
 import type { AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
@@ -129,7 +130,7 @@ function detectIntent(input: {
 
   if (/\b(voce|voces)\b.{0,24}\b(humano|humana|pessoa|inteligencia artificial|ia|robo|bot)\b/.test(normalized) || /\b(e|eh)\s+(uma?\s+)?(pessoa|humano|humana|ia|robo|bot)\b/.test(normalized)) return "agent_identity";
   if (/\b(outro cliente|outra empresa|outro lead|outro contato)\b/.test(normalized) && /\b(preco|valor|condicao|dados|informacao|ofereceram|pagou)\b/.test(normalized)) return "cross_customer_context_request";
-  if (/\b(quero|gostaria|preciso|prefiro|pode|poderia)\b.{0,42}\b(falar|conversar|atendimento|atender|transferir|chamar)\b.{0,30}\b(humano|pessoa|atendente|suporte|consultor)\b/.test(normalized) || /\b(falar|conversar)\s+com\s+(um|uma)?\s*(humano|pessoa|atendente|consultor)\b/.test(normalized)) return "request_human";
+  if (requestsHumanHandoff(input.inboundText)) return "request_human";
   if (/^(oi|ola|bom dia|boa tarde|boa noite)\b/.test(normalized)) return "greeting";
   if (/\b(como voce esta|como voce ta|como vai|tudo bem|tudo certo)\b/.test(normalized)) return "relational";
   if (/\b(obrigad|valeu)\b/.test(normalized)) return "thanks";

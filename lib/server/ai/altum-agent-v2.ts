@@ -4,6 +4,7 @@
   AltumLeadMemory,
 } from "@/lib/server/ai/runtime-state";
 import type { AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
+import { requestsHumanHandoff } from "@/lib/server/ai/conversation-policy";
 
 type ConversationMessage = {
   id: string;
@@ -145,6 +146,7 @@ function mergeKnownFields(memory: AltumLeadMemory | null, extracted?: Record<str
 }
 
 function detectIntent(text: string) {
+  if (requestsHumanHandoff(text)) return "request_human";
   const raw = sanitizeText(text, 260).toLowerCase();
   if (/^(oi|ola|olá|bom dia|boa tarde|boa noite)\b/.test(raw)) return "greeting";
   if (/\b(quanto custa|custa quanto|qual o preco|qual o preço|qual valor)\b/.test(raw)) return "ask_price";
@@ -153,7 +155,6 @@ function detectIntent(text: string) {
   if (textHasAny(text, ["[audio recebido]", "[audio enviado]", "[voz recebida]"])) return "send_audio";
   if (textHasAny(text, ["[imagem recebida]", "[foto recebida]", "[print recebido]"])) return "send_image";
   if (textHasAny(text, ["[arquivo recebido]", "[documento recebido]", "[pdf recebido]"])) return "send_document";
-  if (textHasAny(text, ["humano", "atendente", "pessoa", "alguem"])) return "request_human";
   if (textHasAny(text, ["agendar", "agenda", "reuniao", "diagnostico", "call"])) return "scheduling_interest";
   if (textHasAny(text, ["proposta", "orcamento formal", "manda proposta"])) return "proposal_interest";
   if (textHasAny(text, ["sem orcamento", "sem orçamento", "nao tenho orcamento", "nao tenho orçamento"])) {

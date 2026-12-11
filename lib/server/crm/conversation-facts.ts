@@ -11,7 +11,7 @@ const amountInWords = `(?:(?:${under1000} )?mil(?: e ${under1000})?|${under1000}
 const budgetNumber = String.raw`(?:\d+(?:[.,]\d+)*(?:\s*(?:mil(?:\s+reais?)?|reais?|k))?|${amountInWords})`;
 const budgetAmount = String.raw`(?:r\$\s*)?(${budgetNumber})\b(?![.,]\d|\s*%|\s*(?:x\b|×)|\s+(?:parcelas?|vezes|meses|dias|pessoas?|unidades?)\b)`;
 const buyerBudgetPatterns = [
-  new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
+  new RegExp(String.raw`\b(?:meu|nosso)\s+(?:orcamento|teto(?: de (?:orcamento|investimento|gasto))?)\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:posso|podemos|consigo|conseguimos)\s+(?:investir|pagar|gastar)\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s+era\s+(?:r\$\s*)?${budgetNumber}\s*[,;.]?\s*(?:mas\s+)?agora\s+(?:e|sao|fica em|ficou em)\s*(?:ate\s*)?${budgetAmount}`, "g"),
   /\b(?:nao\s+(?:defini|definimos)\s+(?:(?:o|meu|nosso)\s+)?orcamento|nao\s+(?:tenho|temos)\s+(?:(?:um|o)\s+)?orcamento\s+definido|(?:meu|nosso)\s+orcamento\s+(?:esta|ficou)\s+(?:indefinido|a definir))\b/g,

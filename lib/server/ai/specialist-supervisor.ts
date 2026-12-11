@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { requestsHumanHandoff } from "@/lib/server/ai/conversation-policy";
 import {
   normalizeAltumAssistantRole,
   type AltumAssistantRole,
@@ -183,8 +184,7 @@ export function superviseAiSpecialist(input: {
     });
   };
 
-  if (input.confirmedHandoffOffer ||
-    /\b(humano|pessoa da equipe|atendente humano|falar com (uma )?pessoa|falar com alguem|especialista humano)\b/.test(text)) {
+  if (input.confirmedHandoffOffer || requestsHumanHandoff(input.inboundText)) {
     return decide(null, "explicit_human_request", 0.99, "human_handoff");
   }
 

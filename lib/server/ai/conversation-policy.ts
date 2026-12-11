@@ -35,9 +35,28 @@ function normalize(value: string) {
     .trim();
 }
 
+const handoffTarget = String.raw`(?:(?:um|uma|o|a)\s+)?(?:human[oa]|atendente|pessoa|alguem|consultora?|vendedora?|gerente|supervisora?|equipe(?:\s+comercial)?|atendimento humano|suporte humano)`;
+const explicitHandoff = new RegExp(String.raw`(?:\b(?:falar|conversar|tratar)\s+com\s+|\b(?:chame|chamar|acione|acionar|me passe para|me transfira para|me encaminhe para|me passar para|me transferir para|me encaminhar para)\s+|\b(?:ser atendid[oa]|ser transferid[oa])\s+por\s+)${handoffTarget}\b`);
+const shortHandoff = new RegExp(String.raw`^(?:por favor\s+)?(?:(?:quero|preciso de|gostaria de)\s+)?${handoffTarget}(?:\s+por favor)?\??$`);
+
+export function requestsHumanHandoff(value: string) {
+  return value.split(/[.!?;,]|\bmas\b/iu).map(normalize).some(text => {
+    if (/\bnao\s+(?:quero|preciso|prefiro|pode|chame|chamar|acione|acionar|me (?:chame|passe|transfira|encaminhe))\b/.test(text)) return false;
+    return shortHandoff.test(text) || explicitHandoff.test(text);
+  });
+}
+
+export function asksForOwnBudgetRecall(value: string) {
+  const text = normalize(value);
+  return countConversationQuestions(value) === 1 && !/\b(?:plano|pacote|servico|custa|preco|mensalidade)\b/.test(text) &&
+    /\b(?:meu|minha|nosso|nossa)\s+(?:teto|orcamento)\b/.test(text) &&
+    /\b(?:quanto|qual)\b/.test(text) &&
+    /\b(?:deixei|deixamos|informei|informamos|te falei|te passamos|passei|passamos|combinamos)\b/.test(text);
+}
+
 export function detectVerifiedCommercialFactRequest(value: string): VerifiedCommercialFactKind | null {
   const text = normalize(value).slice(0, 1200);
-  if (!text) return null;
+  if (!text || asksForOwnBudgetRecall(value)) return null;
 
   if (/\b(preco|precos|valor|valores|quanto custa|quanto fica|mensalidade|investimento)\b/.test(text)) {
     return "price";

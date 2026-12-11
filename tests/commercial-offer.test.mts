@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptsPublishedTeamHandoff, findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "../lib/server/ai/published-offer";
+import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "../lib/server/ai/published-offer";
 import {
   commercialOfferReadiness,
   commercialOfferSellability,
@@ -336,4 +336,26 @@ test("a contratação conserva o plano escolhido e só cita condições publicad
     assert.equal(readContractContactFollowUp([context[0], { ...context[1], deliveryStatus },
       { id: "answer", sender: "client", text: "ana@horizonte.example" }], 2), null);
   }
+});
+
+test("an explicit referring phrase quotes the previously discussed published plan only when unambiguous", () => {
+  const prices = [{ type: "policy", content: "O Plano Atendimento custa R$ 3.800 por mês. O Plano Pro custa R$ 6.000 por mês." }];
+  const inbound = "Voltei. Quanto fica por mês aquele plano que concentra o WhatsApp?";
+  const history = [{ id: "1", sender: "agent" as const, text: "O Plano Atendimento reúne o WhatsApp.", deliveryStatus: "sent" }];
+  assert.equal(findReferencedPublishedPrice(inbound, prices, history, "current")?.text, "Plano Atendimento custa R$ 3.800 por mês.");
+  assert.equal(findReferencedPublishedPrice("Quanto custa aquele Plano Pro?", prices, history, "current"), null);
+  assert.equal(findReferencedPublishedPrice(inbound, prices, [...history, { ...history[0], id: "2", text: "Também temos o Plano Pro." }], "current"), null);
+  assert.equal(findReferencedPublishedPrice(inbound, prices, [{ ...history[0], deliveryStatus: "failed" }], "current"), null);
+});
+
+test("asking for the buyer's own budget recalls the latest declaration in this conversation only", () => {
+  const inbound = "E o nosso teto, qual foi o valor atualizado que deixei com você?";
+  const history = [
+    { id: "1", sender: "client" as const, text: "Meu orçamento era de R$ 8 mil." },
+    { id: "2", sender: "client" as const, text: "Corrigindo uma coisa. Meu orçamento era de 8 mil, agora meu teto é R$ 5 mil." },
+    { id: "3", sender: "agent" as const, text: "O plano custa R$ 3.800 por mês." },
+  ];
+  assert.equal(findBuyerBudgetRecall(inbound, history, "current")?.text, "O último orçamento que você informou foi de R$ 5 mil.");
+  assert.equal(findBuyerBudgetRecall(inbound, [history[2]], "current"), null);
+  assert.equal(findBuyerBudgetRecall(inbound + " Quanto custa o plano?", history, "current"), null);
 });
