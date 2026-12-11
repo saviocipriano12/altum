@@ -124,7 +124,7 @@ export default function ScheduledFollowUp({tenantId, chatId, channelsHref, sched
   return <>
     <button type="button" className={styles.scheduledFollowUpTrigger} aria-haspopup="dialog" aria-controls={panelId}
       onClick={() => { dialog.current?.showModal(); void read(); }}>
-      <Clock3 size={14} aria-hidden="true" /> {triggerLabel}
+      <Clock3 size={14} aria-hidden="true" /> <span className="text-xs">{triggerLabel}</span>
     </button>
     <dialog ref={dialog} className={styles.connectDialog} id={panelId} aria-labelledby={panelId + "-title"}>
       <header className="mb-3 flex items-center justify-between gap-2">

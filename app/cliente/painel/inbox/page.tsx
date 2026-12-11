@@ -6702,6 +6702,30 @@ export default function ClienteInboxPage() {
                     </Link>
                   ) : null}
                 </div>
+                <button
+                  ref={conversationContextButton}
+                  type="button"
+                  onClick={() => {
+                    contextHandoffOpenerScope.current = null;
+                    if (isWideContextViewport) {
+                      const next = !showDesktopContextPanel;
+                      setPinConversationContext(next);
+                      setShowDetailsDrawer(false);
+                      if (contextPreferenceKey) writeClientPreference(contextPreferenceKey, next ? "open" : "closed");
+                    } else {
+                      setShowDetailsDrawer(true);
+                    }
+                  }}
+                  disabled={!showContextPanel}
+                  className="inbox-thread-details-button inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50"
+                  aria-label={showDesktopContextPanel ? "Ocultar ficha do cliente" : "Abrir ficha do cliente"}
+                  aria-expanded={shouldRenderContextPanel}
+                  aria-controls="inbox-customer-context"
+                  aria-haspopup={isWideContextViewport ? undefined : "dialog"}
+                >
+                  <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Ficha</span>
+                </button>
               </div>
 
               <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 max-sm:ml-auto sm:flex-wrap sm:gap-2`}>
@@ -6749,30 +6773,7 @@ export default function ClienteInboxPage() {
                     <span className="hidden sm:inline">Ligar</span>
                   </button>
                 ) : null}
-                <button
-                  ref={conversationContextButton}
-                  type="button"
-                  onClick={() => {
-                    contextHandoffOpenerScope.current = null;
-                    if (isWideContextViewport) {
-                      const next = !showDesktopContextPanel;
-                      setPinConversationContext(next);
-                      setShowDetailsDrawer(false);
-                      if (contextPreferenceKey) writeClientPreference(contextPreferenceKey, next ? "open" : "closed");
-                    } else {
-                      setShowDetailsDrawer(true);
-                    }
-                  }}
-                  disabled={!showContextPanel}
-                  className="inbox-thread-details-button inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-semibold text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50"
-                  aria-label={showDesktopContextPanel ? "Ocultar ficha do cliente" : "Abrir ficha do cliente"}
-                  aria-expanded={shouldRenderContextPanel}
-                  aria-controls="inbox-customer-context"
-                  aria-haspopup={isWideContextViewport ? undefined : "dialog"}
-                >
-                  <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">Ficha</span>
-                </button>
+
 
               </div>
             </div>
