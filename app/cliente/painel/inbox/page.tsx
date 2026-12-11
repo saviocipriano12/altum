@@ -6077,13 +6077,14 @@ export default function ClienteInboxPage() {
                 <button
                   type="button"
                   onClick={() => setShowAdvancedFilters((current) => !current)}
-                  className={styles.iconButton}
+                  className={`relative ${styles.iconButton}`}
                   aria-label={showAdvancedFilters ? "Ocultar filtros" : "Mostrar filtros"}
                   aria-expanded={showAdvancedFilters}
+                  aria-description={activeFilterCount ? `${activeFilterCount} ${activeFilterCount === 1 ? "filtro ativo" : "filtros ativos"}` : undefined}
                 >
                   <SlidersHorizontal className="h-4 w-4" />
                   {activeFilterCount ? (
-                    <span className="absolute -right-1 -top-1 inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cliente-primary)] px-1 text-[10px] font-black text-white">
+                    <span aria-hidden="true" className="absolute -right-1 -top-1 inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cliente-selection)] px-1 text-[10px] font-black text-[var(--cliente-selection-ink)]">
                       {activeFilterCount}
                     </span>
                   ) : null}
