@@ -700,7 +700,7 @@ async function resolveWhatsAppBusinessAccountId(channel: WhatsAppChannelConfig) 
   return wabaId;
 }
 
-async function listMetaMessageTemplates(channel: WhatsAppChannelConfig, wabaId: string) {
+async function listMetaMessageTemplates(channel: WhatsAppChannelConfig, wabaId: string, signal?: AbortSignal) {
   type MetaTemplate = {
     id?: string;
     name?: string;
@@ -730,6 +730,7 @@ async function listMetaMessageTemplates(channel: WhatsAppChannelConfig, wabaId: 
       {
         method: "GET",
         headers: { Authorization: `Bearer ${channel.accessToken}` },
+        signal,
       }
     );
     const payload = (await response.json().catch(() => ({}))) as MetaTemplatesPayload;
@@ -751,9 +752,9 @@ async function listMetaMessageTemplates(channel: WhatsAppChannelConfig, wabaId: 
   })) satisfies WhatsAppMessageTemplate[];
 }
 
-export async function listWhatsAppMessageTemplates(channel: WhatsAppChannelConfig) {
+export async function listWhatsAppMessageTemplates(channel: WhatsAppChannelConfig, signal?: AbortSignal) {
   const wabaId = await resolveWhatsAppBusinessAccountId(channel);
-  const templates = await listMetaMessageTemplates(channel, wabaId);
+  const templates = await listMetaMessageTemplates(channel, wabaId, signal);
   return { wabaId, templates };
 }
 

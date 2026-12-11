@@ -740,7 +740,8 @@ export async function sendTenantChatTemplate(input: {
   pauseAi?: boolean;
   pauseMinutes?: number;
   messageId?: string | null;
-  onDeliveryAttempt?: () => void | Promise<void>;
+  onDeliveryAttempt?: (destination?: WhatsAppDestination) => void | Promise<void>;
+  scheduledFollowUp?: boolean;
 }) {
   const tenantId = String(input.tenantId || "").trim();
   const chatId = String(input.chatId || "").trim();
@@ -797,9 +798,9 @@ export async function sendTenantChatTemplate(input: {
     throw new Error("Chat sem telefone valido.");
   }
 
-  await beforeCustomerDelivery(input);
+  await beforeCustomerDelivery(input, {channelId: channel.id, phone, phoneNumberId: channel.phoneNumberId});
   const messageRef = input.messageId ? adminDb.collection("messages").doc(input.messageId) : adminDb.collection("messages").doc();
-  if (!input.aiGenerated) await beginHumanCommercialReply({ tenantId, chatId,
+  if (!input.aiGenerated && !input.scheduledFollowUp) await beginHumanCommercialReply({ tenantId, chatId,
     messageId: messageRef.id, actorId: input.actor.id });
   const payload = await getWhatsAppMessagingProvider(channel).sendTemplate({
     to: phone,
@@ -820,6 +821,7 @@ export async function sendTenantChatTemplate(input: {
       senderName: input.actor.name,
       type: "template",
       ...(input.aiGenerated ? { aiGenerated: true } : {}),
+      ...(input.scheduledFollowUp ? {automationGenerated: true} : {}),
       status: "sent",
       deliveryStatus: "sent",
       channel: normalizedChannel,
@@ -836,7 +838,7 @@ export async function sendTenantChatTemplate(input: {
       pausePatch: deliveryPausePatch({ ...input, tenantId, chatId }) });
 
   await observePersistedOutboundMessage({ tenantId, chatId, messageId: messageRef.id,
-    kind: input.aiGenerated ? "assistant_message" : "human_message" }).catch((error) => {
+    kind: input.scheduledFollowUp ? "automation_message" : input.aiGenerated ? "assistant_message" : "human_message" }).catch((error) => {
     console.error("[commercial-os-shadow] template observation failed", { tenantId, chatId, messageId: messageRef.id, error });
   });
 

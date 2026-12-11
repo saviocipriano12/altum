@@ -38,6 +38,7 @@ import { assertSocialReplyAllowed, sendSocialReply, persistSocialReplyResult } f
 import { assertEcommerceActionDeliveryAllowed, EcommerceActionAuthorizationError, type EcommerceDeliveryAuthority } from "./commerce/shopify-action-authority";
 import { commerceSnapshotDigest } from "./commerce/event-identity";
 import { assertAutomaticContactConsent, ContactOptOutError } from "./contact-delivery-consent";
+import {assertScheduledFollowUpDelivery, ScheduledFollowUpError, verifyScheduledFollowUpTemplate} from "./crm/scheduled-follow-up";
 import { assertHumanChatActor, assertHumanOutboundAuthority, HumanOutboundAuthorityError } from "./human-outbound-authority";
 import { assertAutomationOperationalAuthority, AutomationOperationalAuthorityError } from "./automation-operational-authority";
 import { assertLegacyAutomationDeliveryAllowed, LegacyAutomationDeliveryError } from "./legacy-automation-delivery";
@@ -602,6 +603,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
       // Preparation (especially TTS) may take long enough for the human, source
       // turn or verified catalog deadline to change while this worker is busy.
       await assertAiOutboundDeliveryAllowed(claimed);
+      await verifyScheduledFollowUpTemplate(claimed);
       await adminDb.runTransaction(async (transaction) => {
         const [job, lock] = await Promise.all([transaction.get(doc.ref), transaction.get(lockRef)]);
         if (!job.exists || job.data()?.status !== "processing" || job.data()?.leaseToken !== leaseToken ||
@@ -634,6 +636,8 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         if (!sameAppointmentNoticeProof(normalizeAppointmentNoticeProof(job.get("appointmentNoticeProof")),
           normalizeAppointmentNoticeProof(claimed.appointmentNoticeProof))) throw new AppointmentNoticeChanged();
         await assertAppointmentNoticeAuthority(job.data() || {}, transaction);
+        if (job.get("scheduledFollowUpId") !== claimed.scheduledFollowUpId) throw new ScheduledFollowUpError("A identificação do retorno mudou.");
+        await assertScheduledFollowUpDelivery(job.data() || {}, transaction, target);
         transaction.set(doc.ref, { providerAttemptStartedAt: FieldValue.serverTimestamp(), providerAttemptId: leaseToken,
           providerAttemptCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       });
@@ -791,7 +795,8 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           ...(claimed.origin === "ai" ? [clean(claimed.aiSourceMessageId, 240)] : []),
           ...(claimed.handoffAckAuthorization ? [normalizeHandoffAckAuthorization(claimed.handoffAckAuthorization)] : []),
           ...(claimed.mcpApproval ? [normalizeMcpMessageApproval(claimed.mcpApproval)] : []),
-          ...(postSaleProof ? [postSaleProof] : []), ...(appointmentNoticeProof ? [appointmentNoticeProof] : [])]);
+          ...(postSaleProof ? [postSaleProof] : []), ...(appointmentNoticeProof ? [appointmentNoticeProof] : []),
+          ...(claimed.scheduledFollowUpId ? [claimed.scheduledFollowUpId] : [])]);
         if (claimed.requestFingerprint && claimed.requestFingerprint !== expectedFingerprint) {
           throw new Error("Falha de integridade: texto pendente alterado apos o aceite.");
         }
@@ -801,13 +806,13 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           text,
           replyToId,
           actor: { id: clean(claimed.actorId, 180) || "chat_outbound_worker", name: clean(claimed.actorName, 180) || "Altum" },
-          pauseAi: claimed.origin !== "ai" && claimed.origin !== "automation",
+          pauseAi: claimed.origin !== "ai" && claimed.origin !== "automation" && !claimed.scheduledFollowUpId,
           aiGenerated: claimed.origin === "ai",
-          automationGenerated: claimed.origin === "automation",
+          automationGenerated: claimed.origin === "automation" || Boolean(claimed.scheduledFollowUpId),
           pauseMinutes: 30,
           ...(postSaleProof ? { whatsappOnly: true } : {}),
           ...(postSaleProof || appointmentNoticeProof ? { allowTemplateFallback: false } : {}),
-          ...(appointmentNoticeProof ? {onSiteDeliveryAttempt: beginDeliveryAttempt} : {}),
+          ...(appointmentNoticeProof || claimed.scheduledFollowUpId ? {onSiteDeliveryAttempt: beginDeliveryAttempt} : {}),
           messageId,
           onDeliveryAttempt: beginDeliveryAttempt,
         });
@@ -825,9 +830,11 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           ...(claimed.origin === "ai" ? [clean(claimed.aiSourceMessageId, 240)] : []),
           ...(claimed.mcpApproval ? [normalizeMcpMessageApproval(claimed.mcpApproval)] : []),
           ...(claimed.ecommerceAuthority ? [commerceSnapshotDigest(claimed.ecommerceAuthority)] : []),
-          ...(claimed.displayText ? [normalizeOutboundText(claimed.displayText)] : [])])) throw new Error("Falha de integridade: template alterado apos aceite.");
+          ...(claimed.displayText ? [normalizeOutboundText(claimed.displayText)] : []),
+          ...(claimed.scheduledFollowUpId ? [claimed.scheduledFollowUpId] : [])])) throw new Error("Falha de integridade: template alterado apos aceite.");
         const dispatched = await sendTenantChatTemplate({ tenantId: clean(claimed.tenantId, 180), chatId: clean(claimed.chatId, 180), ...template,
-          actor: { id: clean(claimed.actorId, 180), name: clean(claimed.actorName, 180) }, pauseAi: claimed.origin !== "ai" && !ecommerceAutomatic, aiGenerated: claimed.origin === "ai" || ecommerceAutomatic,
+          actor: { id: clean(claimed.actorId, 180), name: clean(claimed.actorName, 180) }, pauseAi: claimed.origin !== "ai" && !ecommerceAutomatic && !claimed.scheduledFollowUpId,
+          aiGenerated: claimed.origin === "ai" || ecommerceAutomatic, scheduledFollowUp: Boolean(claimed.scheduledFollowUpId),
           ...(claimed.displayText ? { displayText: normalizeOutboundText(claimed.displayText) } : {}),
           messageId, onDeliveryAttempt: beginDeliveryAttempt });
         if (!dispatched.metaMessageId) throw new Error("Confirmacao do template sem identificador. Reconciliacao necessaria.");
@@ -929,8 +936,10 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
       const humanBlocked = error instanceof HumanOutboundAuthorityError && !deliveryAttempted;
       const postSaleBlocked = error instanceof PostSaleOutboundAuthorityError && !deliveryAttempted;
       const appointmentNoticeBlocked = error instanceof AppointmentNoticeChanged && !deliveryAttempted;
+      const scheduledFollowUpBlocked = error instanceof ScheduledFollowUpError && !deliveryAttempted;
       const automationBlocked = (error instanceof AutomationOperationalAuthorityError || error instanceof LegacyAutomationDeliveryError) && !deliveryAttempted;
       const classification = automationBlocked ? { status: "dead_letter" as const, errorCode: "AUTOMATION_AUTHORITY_REVOKED", retryAt: null }
+        : scheduledFollowUpBlocked ? { status: "dead_letter" as const, errorCode: "FOLLOW_UP_CONTEXT_CHANGED", retryAt: null }
         : humanBlocked ? { status: "dead_letter" as const, errorCode: "HUMAN_AUTHORITY_REVOKED", retryAt: null }
         : postSaleBlocked || appointmentNoticeBlocked ? { status: "dead_letter" as const, errorCode: error.code, retryAt: null }
         : consentBlocked ? { status: "dead_letter" as const, errorCode: "CONTACT_OPT_OUT", retryAt: null }

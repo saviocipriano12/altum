@@ -26,6 +26,7 @@ export async function commitChatOutboundEnqueue(input: {
   actor: { id: string; name: string }; replyToId: string | null;
   preview: string; stateId: string; pauseAi?: boolean;
   internalOnly?: boolean;
+  preserveChatActivity?: boolean;
   beforeCommit?: (batch: FirebaseFirestore.WriteBatch, chat: Row) => Promise<void>;
   build: (chat: Row) => { message: Row; job: Row };
 }) {
@@ -99,9 +100,9 @@ export async function commitChatOutboundEnqueue(input: {
     });
     if (input.internalOnly) batch.update(chatRef, { tenantId }, { lastUpdateTime: chat.updateTime });
     else batch.update(chatRef, {
-      lastMessage: input.preview, lastMessageTime: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       outboundSequence: currentSequence + 1, outboundTailJobId: identity.jobId,
-      ...buildOutgoingChatOperationalPatch({ status: "open", assignedTo: clean(chatData.assignedTo || chatData.ownerId) || (input.pauseAi === false ? null : input.actor.id) }),
+      ...(!input.preserveChatActivity ? {lastMessage: input.preview, lastMessageTime: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+        ...buildOutgoingChatOperationalPatch({ status: "open", assignedTo: clean(chatData.assignedTo || chatData.ownerId) || (input.pauseAi === false ? null : input.actor.id) })} : {}),
     }, { lastUpdateTime: chat.updateTime });
     if (replyRef && reply?.updateTime) {
       // Logical no-op with a version precondition: deletion/reassignment of the

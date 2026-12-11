@@ -314,3 +314,6 @@
   .reactionTrigger { display: contents; }
   .reactionPalette { right: 0; display: grid; grid-template-columns: repeat(3, 2rem); }
 }
+:is(.primaryButton, .secondaryButton).scheduledFollowUpControl {
+  min-height: 44px;
+}

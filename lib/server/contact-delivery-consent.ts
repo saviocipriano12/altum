@@ -14,7 +14,7 @@ export class ContactOptOutError extends Error {
  * Already accepted external requests cannot be recalled by a local transaction. */
 export async function assertAutomaticContactConsent(job: Row, transaction?: Transaction, acceptedAt?: unknown) {
   const ecommerce = job.ecommerceAuthority as { automatic?: boolean } | undefined;
-  const automatic = job.origin === "ai" || job.origin === "automation" || job.kind === "campaign_delivery" || ecommerce?.automatic === true;
+  const automatic = job.origin === "ai" || job.origin === "automation" || job.kind === "campaign_delivery" || ecommerce?.automatic === true || job.scheduledFollowUpId !== undefined;
   if (!automatic || job.kind === "handoff_alert" || job.kind === "social_reply") return;
   const tenantId = clean(job.tenantId), chatId = clean(job.chatId);
   if (!tenantId || !chatId) throw new Error("Falha de integridade: envio automatico sem empresa/conversa.");
