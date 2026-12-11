@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+
+test("a configured assistant resumes a quiet opportunity once and rechecks authorization before delivery", async t => {
+  assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
+  assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
+  Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
+    FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_PRIVATE_KEY: "", FIREBASE_CLIENT_EMAIL: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
+  const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin");
+  const { GET, POST } = await import("../app/api/tenant/[tenantId]/automatic-follow-up/route");
+  const { deliverAiConversationText } = await import("../lib/server/ai/text-delivery");
+  const { getConversationTurnDocId } = await import("../lib/server/ai/turn-coordinator");
+  const { getChatStateDocId } = await import("../lib/server/chat-state-identity");
+  const { runAutomaticFollowUpCandidatePass } = await import("../lib/server/crm/automatic-follow-up-worker");
+  const { runScheduledCommercialFollowUpPass } = await import("../lib/server/crm/scheduled-follow-up");
+  const tenantId = "qa_auto_return_" + randomUUID().replaceAll("-", "");
+  const uid = tenantId + "_owner", channelId = tenantId + "_wa";
+  const email = uid + "@qa.invalid", password = randomUUID() + "Aa!1";
+  const phone = "5511000000181", templateId = "qa-auto-return-template";
+  const siteText = "Ainda posso ajudar com a proposta?";
+  const originalFetch = globalThis.fetch;
+  const requests: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (url.origin === "http://127.0.0.1:9099") return originalFetch(input, init);
+    assert.equal(url.origin, "https://graph.facebook.com");
+    if (url.pathname.endsWith("/qa-auto-return-waba/message_templates")) {
+      return Response.json({ data: [{ id: templateId, name: "retomar_proposta", language: "pt_BR", status: "APPROVED",
+        category: "UTILITY", components: [{ type: "BODY", text: "Podemos retomar a proposta que você pediu?" }] }] });
+    }
+    assert.ok(url.pathname.endsWith("/qa-auto-return-phone/messages"));
+    const payload = JSON.parse(String(init?.body));
+    assert.equal(payload.to, phone);
+    requests.push(payload);
+    return Response.json({ messages: [{ id: "wamid.qa-auto-return-" + requests.length }] });
+  };
+  try {
+    await adminAuth.createUser({ uid, email, password, emailVerified: true, displayName: "Responsável de demonstração" });
+    await Promise.all([
+      adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", billingStatus: "active" }),
+      adminDb.collection("users").doc(uid).set({ tenantId, uid, role: "client_owner", status: "active" }),
+      adminDb.collection("tenant_users").doc(tenantId + "_" + uid).set({ tenantId, userId: uid, role: "client_owner", status: "active" }),
+      adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, inbox: true, ai: true, whatsapp: true } }),
+      adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, ai: { enabled: true } }),
+      adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{id: "proposta", label: "Proposta"}, {id: "concluido", label: "Concluído", isTerminal: true}] }),
+      adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", provider: "meta_whatsapp",
+        status: "active", connectionStatus: "ready", channelScope: "shared", phoneNumberId: "qa-auto-return-phone",
+        wabaId: "qa-auto-return-waba", accessToken: "synthetic-only" }),
+    ]);
+    const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local", {
+      method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({ email, password, returnSecureToken: true }),
+    });
+    assert.equal(login.status, 200);
+    const { idToken } = await login.json();
+    const headers = { authorization: "Bearer " + idToken, "content-type": "application/json" };
+    const scope = { params: Promise.resolve({ tenantId }) };
+    const policyUrl = "http://localhost/automatic-follow-up";
+    assert.equal((await GET(new Request(policyUrl), scope)).status, 401);
+    let revision: string | null = null;
+    async function save(enabled: boolean, hours = 24) {
+      const response = await POST(new Request(policyUrl, { method: "POST", headers,
+        body: JSON.stringify({ expectedRevision: revision, enabled, hours, stageId: "proposta", siteText, channelId, templateId }) }), scope);
+      assert.equal(response.status, 200, await response.clone().text());
+      revision = (await response.json()).policy.revision;
+    }
+    assert.equal((await (await GET(new Request(policyUrl, { headers }), scope)).json()).policy.enabled, false);
+    assert.equal((await (await GET(new Request(policyUrl + "?channelId=" + channelId, { headers }), scope)).json()).templates[0].id, templateId);
+
+    const jobs = adminDb.collection("jobs");
+    const candidates = () => jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_automatic_follow_up_candidate").get();
+    async function deliver(name: string, whatsapp = false) {
+      const chat = adminDb.collection("chats").doc(tenantId + "_" + name);
+      const lead = adminDb.collection("leads").doc(chat.id + "_lead");
+      const inbound = adminDb.collection("messages").doc(chat.id + "_inbound");
+      const turn = adminDb.collection("ai_conversation_turns_v2").doc(getConversationTurnDocId(tenantId, chat.id));
+      const state = adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chat.id));
+      const channel = whatsapp ? "whatsapp" : "site_chat", lastClientMessageAt = new Date(Date.now() - 5_000);
+      await Promise.all([
+        lead.set({ tenantId, nome: "Contato de teste", pipelineStage: "proposta", ...(whatsapp ? { telefone: phone,
+          whatsappCampaignConsent: { allowed: true, phone } } : {}) }),
+        chat.set({ tenantId, leadId: lead.id, channel, status: "open", lastClientMessageAt,
+          ...(whatsapp ? { channelId, contactPhone: phone, channelPhoneNumberId: "qa-auto-return-phone" } : {}) }),
+        inbound.set({ tenantId, chatId: chat.id, leadId: lead.id, sender: "client", channel, type: "text", text: "Eu gostaria da proposta.", createdAt: lastClientMessageAt }),
+        turn.set({ tenantId, chatId: chat.id, latestMessageId: inbound.id }),
+        state.set({ tenantId, chatId: chat.id, aiEnabled: true }),
+      ]);
+      const output = await deliverAiConversationText({ tenantId, chatId: chat.id, sourceMessageId: inbound.id,
+        slot: "primary", text: "Segue a proposta conversada.", agentName: "Assistente QA" });
+      assert.ok(output.messageId);
+      return { chat, lead, turn, state };
+    }
+    await deliver("sem_configuracao");
+    assert.equal((await candidates()).size, 0);
+    await save(true);
+    const site = await deliver("retorno_site"), wa = await deliver("retorno_whatsapp", true);
+    const answered = await deliver("respondeu_antes_do_prazo");
+    const paused = await deliver("passou_para_equipe");
+    assert.equal((await candidates()).size, 4);
+    const results = await Promise.all([runAutomaticFollowUpCandidatePass(5), runAutomaticFollowUpCandidatePass(5)]);
+    assert.equal(results.reduce((sum, row) => sum + row.scheduled, 0), 4);
+    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 0);
+    const scheduled = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up").get()).docs;
+    assert.equal(scheduled.length, 4);
+    for (const job of scheduled) {
+      assert.equal(job.get("status"), "scheduled");
+      assert.equal(job.get("requestedFor").toMillis(), job.get("sourceAt") + 24 * 3_600_000);
+    }
+    const unchanged = revision;
+    await save(true);
+    assert.equal(revision, unchanged, "Saving the same policy must preserve active returns");
+    assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 0);
+    await answered.turn.update({ latestMessageId: "customer-answered-during-wait" });
+    await answered.chat.update({ lastClientMessageAt: new Date() });
+    await paused.state.update({ aiEnabled: false, humanOwnerUserId: uid });
+
+    t.mock.timers.enable({ apis: ["Date"], now: Math.max(...scheduled.map(row => row.get("executeAfter").toMillis())) + 1000 });
+    try {
+      const processed = await runScheduledCommercialFollowUpPass(5);
+      assert.equal(processed.sent, 2);
+      assert.equal(processed.cancelled, 2);
+      assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 0);
+    } finally {
+      t.mock.timers.reset();
+    }
+    assert.equal((await scheduled.find(job => job.get("chatId") === site.chat.id)!.ref.get()).get("status"), "sent");
+    assert.equal((await scheduled.find(job => job.get("chatId") === wa.chat.id)!.ref.get()).get("status"), "sent");
+    assert.equal(requests.filter(body => body.type === "template").length, 1);
+    assert.equal((requests.find(body => body.type === "template")?.template as { name?: string })?.name, "retomar_proposta");
+
+    await save(true, 48);
+    const later = await deliver("retorno_confirmado_apos_dois_dias");
+    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 1);
+    const [laterJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("chatId", "==", later.chat.id).get()).docs;
+    t.mock.timers.enable({ apis: ["Date"], now: laterJob.get("sourceAt") + 24 * 3_600_000 + 1000 });
+    try {
+      assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 0);
+      t.mock.timers.setTime(laterJob.get("executeAfter").toMillis() + 1000);
+      assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 1);
+    } finally {
+      t.mock.timers.reset();
+    }
+    const disabled = await deliver("desativado_antes_da_entrega");
+    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 1);
+    const [longer] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("chatId", "==", disabled.chat.id).get()).docs;
+    assert.equal(longer.get("requestedFor").toMillis(), longer.get("sourceAt") + 48 * 3_600_000);
+    await save(false);
+    t.mock.timers.enable({ apis: ["Date"], now: longer.get("executeAfter").toMillis() + 1000 });
+    try {
+      assert.equal((await runScheduledCommercialFollowUpPass(5)).cancelled, 1);
+    } finally {
+      t.mock.timers.reset();
+    }
+    assert.equal((await longer.ref.get()).get("status"), "cancelled");
+    assert.equal(requests.filter(body => body.type === "template").length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const collection of await adminDb.listCollections()) {
+      for (const row of (await collection.where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
+    }
+    await adminAuth.deleteUser(uid).catch(() => null);
+    await adminDb.terminate();
+  }
+});

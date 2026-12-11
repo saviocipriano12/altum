@@ -36,7 +36,7 @@ export function ScheduledFollowUpWorkspace({ tenantId, timeZone, available }: {
     <Link href={commercialHref("agenda", { tenantId, view: "returns" })} className={linkStyle}>
       <ArrowLeft size={16} aria-hidden="true" /> Voltar à Agenda
     </Link>
-    <PageHeader title="Mensagens programadas" subtitle="Acompanhe as mensagens de retorno que a equipe programou em Conversas." />
+    <PageHeader title="Mensagens programadas" subtitle="Acompanhe os retornos programados em Conversas e pelo Assistente Cyprian." />
     {available ? <>
       <div className="w-fit">
         <ClientTabs className="max-sm:[&_button]:min-h-11" items={views} value={view}
@@ -115,7 +115,7 @@ function ScheduledFollowUpList({ tenantId, timeZone, view }: { tenantId: string;
               <StateBadge {...statuses[item.status]} />
             </div>
             <p className="mt-1 text-xs leading-5 text-[var(--cliente-card-text-soft)]">
-              {item.channel === "whatsapp" ? "WhatsApp" : "Chat do site"} · Prevista para{" "}
+              {item.channel === "whatsapp" ? "WhatsApp" : "Chat do site"}{item.automatic ? " · Retomada automática" : ""} · Prevista para{" "}
               <time dateTime={item.dueAt}>{formatLocalCalendarTime(item.dueAt, "Horário indisponível", timeZone)}</time>
             </p>
             {item.reason && <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{item.reason}</p>}

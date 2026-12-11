@@ -36,6 +36,7 @@ import {
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import { CommercialAgentActionQueue } from "@/app/cliente/painel/components/commercial-agent-action-queue";
+import AutomaticFollowUpSettings from "./automatic-follow-up-settings";
 import { getBusinessProfile, type BusinessProfileId } from "@/lib/business-profiles";
 import { DEFAULT_AI_PROVIDERS } from "@/lib/server/ai/operating-layer";
 import {
@@ -831,6 +832,9 @@ function AssistantWorkspace() {
         ]}
         /></div>
       </details>
+
+      {canManage && hasCapability("respond_inbox") && hasModule("crm") && tenant?.tenantId
+        ? <AutomaticFollowUpSettings tenantId={tenant.tenantId} /> : null}
 
       {error ? (
         <div role="alert" className="rounded-[10px] border border-[color:color-mix(in_srgb,var(--cliente-danger)_28%,var(--cliente-border))] bg-[var(--cliente-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cliente-card-text)]">

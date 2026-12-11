@@ -11,6 +11,7 @@ import { runCommercialHandoffNoticePass } from "@/lib/server/commercial-os/hando
 import { runAutomaticGoogleCalendarPass } from "@/lib/server/crm/google-calendar-appointment";
 import { runShopifyPostSalePass } from "@/lib/server/commercial-os/shopify-post-sale";
 import { runScheduledCommercialFollowUpPass } from "@/lib/server/crm/scheduled-follow-up";
+import { runAutomaticFollowUpCandidatePass } from "@/lib/server/crm/automatic-follow-up-worker";
 
 export const maxDuration = 300;
 
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
     const raw = new URL(req.url).searchParams.get("limit");
     const limit = raw === null ? 3 : Number(raw);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5) throw new Error("invalid_case_work_pass_limit");
-    const [humanObservations, googleCalendar, scheduledFollowUps] = await Promise.all([
+    const [humanObservations, googleCalendar, scheduledFollowUps, automaticFollowUps] = await Promise.all([
       runCommercialObservationRepairPass({ limit: 10 }).catch((error) => {
         console.error("[commercial-os] observation repair pass failed", error);
         return { status: "failed" as const };
@@ -41,6 +42,10 @@ export async function GET(req: Request) {
       }),
       runScheduledCommercialFollowUpPass(limit).catch((error) => {
         console.error("[commercial-os] scheduled follow-up pass failed", error instanceof Error ? error.name : "unknown_error");
+        return {status: "failed" as const};
+      }),
+      runAutomaticFollowUpCandidatePass(limit).catch((error) => {
+        console.error("[commercial-os] automatic follow-up preparation failed", error instanceof Error ? error.name : "unknown_error");
         return {status: "failed" as const};
       }),
     ]);
@@ -65,7 +70,7 @@ export async function GET(req: Request) {
       }),
     ]);
     return NextResponse.json({ ok: true, ...caseWork, fulfillmentNotices, proposalDeliveries, proposalOutcomes,
-      proposalQuestions, humanObservations, repairs, handoffNotices, shopifyPostSale, googleCalendar, scheduledFollowUps });
+      proposalQuestions, humanObservations, repairs, handoffNotices, shopifyPostSale, googleCalendar, scheduledFollowUps, automaticFollowUps });
   } catch (error) {
     console.error("[commercial-os] case work pass failed", error);
     return NextResponse.json({ error: "Case work pass failed." }, { status: 500 });

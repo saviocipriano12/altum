@@ -43,7 +43,7 @@ export async function listScheduledFollowUps(input: {
     .where("status", "in", view === "open" ? openStatuses : historyStatuses)
     .orderBy("requestedFor", direction).orderBy(FieldPath.documentId(), direction).limit(pageSize + 1)
     .select("requestedFor", "status", "chatId", "leadId", "chatGeneration", "leadGeneration", "outboundJobId", "outboundMessageId",
-      "endReason", "scheduleRevision", "createdAt", "channelGeneration", "destination.channelId");
+      "endReason", "scheduleRevision", "createdAt", "channelGeneration", "destination.channelId", "automatic.revision");
 
   return adminDb.runTransaction(async transaction => {
     let pageQuery = query;
@@ -117,6 +117,7 @@ export async function listScheduledFollowUps(input: {
         status,
         reason,
         canCancel: hasTenantCapability(membership, "respond_inbox") && canCancelBeforeDelivery,
+        ...(data.automatic?.revision ? { automatic: true } : {}),
       });
     }
     return { items, nextCursor: page.size > pageSize ? rows[rows.length - 1].id : null };

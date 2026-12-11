@@ -1,0 +1,123 @@
+import "server-only";
+import { createHash } from "node:crypto";
+import { FieldValue, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
+import { adminDb } from "@/app/lib/server/firebase-admin";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { normalizePipelineStageId } from "@/lib/pipeline";
+import { aiConversationTextIdentity } from "@/lib/server/ai/text-delivery";
+import { getConversationTurnDocId } from "@/lib/server/ai/turn-coordinator";
+import { getChatStateDocId } from "@/lib/server/chat-state-identity";
+import { proactiveTime } from "@/lib/server/ai/proactive-activity";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { observationSnapshotVersion } from "./observation-receipt-identity";
+import { loadTenantPipelineInTransaction } from "./pipeline";
+
+export const automaticFollowUpCandidateType = "commercial_automatic_follow_up_candidate";
+export const automaticFollowUpPolicyRef = (tenantId: string) => adminDb.collection("automatic_follow_up_policies").doc(tenantId);
+
+export type AutomaticFollowUpProof = {
+  revision: string;
+  sourceMessageId: string;
+  inboundMessageId: string;
+  chatGeneration: string;
+  leadId: string;
+  leadGeneration: string;
+};
+
+export class AutomaticFollowUpUnavailable extends Error {
+  constructor(message = "A autorização da retomada automática mudou.") { super(message); }
+}
+
+export function readAutomaticFollowUpPolicy(snapshot: DocumentSnapshot, tenantId: string) {
+  const row = snapshot.data();
+  const actorId = commercialRecordId(row?.actorId);
+  const revision = commercialRecordId(row?.revision);
+  const stageId = normalizePipelineStageId(row?.stageId, "");
+  if (row?.tenantId !== tenantId || row.enabled !== true || !actorId || !revision || !stageId ||
+      (row.hours !== 24 && row.hours !== 48) || !proactiveTime(row.activatedAt)) return null;
+  const siteText = typeof row.siteText === "string" && row.siteText.trim() && row.siteText.length <= 1024 ? row.siteText.trim() : "";
+  const channelId = commercialRecordId(row.whatsapp?.channelId);
+  const templateId = commercialRecordId(row.whatsapp?.templateId);
+  const whatsapp = channelId && templateId ? { channelId, templateId } : null;
+  if (!siteText && !whatsapp) return null;
+  return { actorId, revision, stageId, siteText, whatsapp, hours: row.hours as 24 | 48, activatedAt: proactiveTime(row.activatedAt) };
+}
+
+function allowsChat(policy: NonNullable<ReturnType<typeof readAutomaticFollowUpPolicy>>, chat: FirebaseFirestore.DocumentData) {
+  return chat.channelScope !== "personal" && (chat.channel === "site_chat"
+    ? Boolean(policy.siteText)
+    : chat.channel === "whatsapp" && Boolean(policy.whatsapp && policy.whatsapp.channelId === chat.channelId));
+}
+
+/** Persist alongside the accepted primary reply. A restart can resume the
+ * scheduling request without replaying the outbound provider call. */
+export async function readAutomaticFollowUpCandidate(tx: Transaction, input: {
+  chat: DocumentSnapshot;
+  message: DocumentSnapshot;
+  patch: Record<string, unknown>;
+}) {
+  const { chat, message, patch } = input;
+  const tenantId = commercialRecordId(patch.tenantId);
+  const jobId = commercialRecordId(message.get("outboundJobId"));
+  const chatRow = chat.data();
+  const leadId = commercialRecordId(chatRow?.leadId);
+  if (!tenantId || !jobId || !chatRow || chatRow.tenantId !== tenantId || patch.aiGenerated !== true ||
+      patch.automationGenerated === true || patch.type !== "text" ||
+      !["sent", "delivered", "read"].includes(String(patch.deliveryStatus)) ||
+      !leadId || !["site_chat", "whatsapp"].includes(chatRow.channel)) return null;
+  const policy = readAutomaticFollowUpPolicy(await tx.get(automaticFollowUpPolicyRef(tenantId)), tenantId);
+  if (!policy || !allowsChat(policy, chatRow)) return null;
+  const [outgoing, lead] = await Promise.all([
+    tx.get(adminDb.collection("chat_outbound_jobs").doc(jobId)),
+    tx.get(adminDb.collection("leads").doc(leadId)),
+  ]);
+  const inboundMessageId = commercialRecordId(outgoing.get("aiSourceMessageId"));
+  if (!inboundMessageId || lead.get("tenantId") !== tenantId || lead.get("deletedAt") ||
+      outgoing.get("origin") !== "ai" || outgoing.get("kind") !== "text" ||
+      outgoing.get("handoffAckAuthorization") || outgoing.get("appointmentNoticeProof") ||
+      outgoing.get("tenantId") !== tenantId || outgoing.get("chatId") !== chat.id || outgoing.get("messageId") !== message.id ||
+      proactiveTime(outgoing.createTime) < policy.activatedAt ||
+      aiConversationTextIdentity({ tenantId, chatId: chat.id, sourceMessageId: inboundMessageId, slot: "primary" }).jobId !== jobId) return null;
+  const chatGeneration = observationSnapshotVersion(chat.createTime);
+  const proof = { revision: policy.revision, sourceMessageId: message.id, inboundMessageId, chatGeneration, leadId,
+    leadGeneration: observationSnapshotVersion(lead.createTime) };
+  const id = createHash("sha256").update(JSON.stringify([automaticFollowUpCandidateType, tenantId, chat.id, chatGeneration, message.id])).digest("hex");
+  const ref = adminDb.collection("jobs").doc(id);
+  if ((await tx.get(ref)).exists) return null;
+  return { ref, row: { type: automaticFollowUpCandidateType, tenantId, chatId: chat.id, proof, status: "ready",
+    executeAfter: FieldValue.serverTimestamp(), createdAt: FieldValue.serverTimestamp(), attempts: 0 } };
+}
+
+export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
+  tenantId: string; userId: string; chat: DocumentSnapshot; lead: DocumentSnapshot; proof: AutomaticFollowUpProof;
+}) {
+  const { tenantId, userId, chat, lead, proof } = input;
+  const chatRow = chat.data();
+  const [policySnapshot, settings, state, turn] = await Promise.all([
+    tx.get(automaticFollowUpPolicyRef(tenantId)),
+    tx.get(adminDb.collection("tenant_settings").doc(tenantId)),
+    tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chat.id))),
+    tx.get(adminDb.collection("ai_conversation_turns_v2").doc(getConversationTurnDocId(tenantId, chat.id))),
+  ]);
+  const policy = readAutomaticFollowUpPolicy(policySnapshot, tenantId);
+  const ai = settings.get("ai") || {};
+  if (!policy || policy.actorId !== userId || policy.revision !== proof.revision || !chatRow || !allowsChat(policy, chatRow) ||
+      chatRow.tenantId !== tenantId || chatRow.lastAgentMessageId !== proof.sourceMessageId ||
+      observationSnapshotVersion(chat.createTime) !== proof.chatGeneration || lead.get("tenantId") !== tenantId ||
+      lead.id !== proof.leadId || observationSnapshotVersion(lead.createTime) !== proof.leadGeneration ||
+      normalizePipelineStageId(lead.get("pipelineStage") || lead.get("stage"), "") !== policy.stageId ||
+      turn.get("tenantId") !== tenantId || turn.get("chatId") !== chat.id || turn.get("latestMessageId") !== proof.inboundMessageId ||
+      (state.exists && (state.get("tenantId") !== tenantId || state.get("chatId") !== chat.id || state.get("aiEnabled") === false ||
+        state.get("handoffQueueActive") === true || state.get("humanOwnerUserId") || proactiveTime(state.get("pausedUntil")) > Date.now())) ||
+      settings.get("aiEnabled") === false || ai.enabled === false || ai.responsePaused === true ||
+      ai.operatingProfile?.rolloutMode === "shadow" || ai.rolloutMode === "shadow" ||
+      ai.testOnly === true || ai.operatingProfile?.testOnly === true) {
+    throw new AutomaticFollowUpUnavailable();
+  }
+  await assertTenantModule(tenantId, "ai");
+  const { stages } = await loadTenantPipelineInTransaction(tx, tenantId);
+  if (!stages.some(stage => stage.id === policy.stageId && !stage.isTerminal)) {
+    throw new AutomaticFollowUpUnavailable("A etapa escolhida para a retomada automática mudou.");
+  }
+  return policy;
+}

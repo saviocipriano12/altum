@@ -6,6 +6,7 @@ import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { metaOutgoingMessageId } from "@/lib/server/meta-outgoing-message";
 import { confirmedWhatsAppOutboundId, whatsappOutboundCompletion } from "@/lib/server/chat-outbound-receipt";
 import { assertWhatsAppDeliveryStateScope, readWhatsAppDeliveryHistory, shouldApplyWhatsAppDelivery, whatsAppEventFromState, whatsappDeliveryPatch, whatsappDeliveryStateRef } from "@/lib/server/whatsapp-delivery-status";
+import { readAutomaticFollowUpCandidate } from "@/lib/server/crm/automatic-follow-up-policy";
 
 /** A provider acceptance is weaker than a delivery receipt already persisted. */
 export async function persistChatMessageAcknowledgement(
@@ -112,6 +113,9 @@ export async function persistChatMessageAcknowledgement(
     // of which message last changed lastAgentMessageAt.
     const recordsAgentReply = data.sender === "agent" && options.chatPatch?.lastAgentMessageAt !== undefined;
     if (recordsAgentReply) patch.agentAcknowledgedAt = FieldValue.serverTimestamp();
+    const followUp = recordsAgentReply && !options.reconcile
+      ? await readAutomaticFollowUpCandidate(transaction, { chat, message: snapshot, patch })
+      : null;
     const jobId = existing.outboundJobId;
     if (stateRef && !commercial && (options.reconcile || existing.deliveryStatus === "confirmation_pending") &&
       typeof jobId === "string" && jobId && !jobId.includes("/")) {
@@ -140,6 +144,7 @@ export async function persistChatMessageAcknowledgement(
       transaction.set(chat.ref, { lastOutboundMetaMessageId: externalId, lastOutboundDeliveryStatus: patch.deliveryStatus || patch.status,
         lastOutboundDeliveryAt: patch.deliveryAt || FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     }
+    if (followUp) transaction.create(followUp.ref, followUp.row);
     return "live" as const;
   };
   return transaction ? apply(transaction) : adminDb.runTransaction(apply);

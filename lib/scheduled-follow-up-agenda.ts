@@ -11,6 +11,7 @@ export type ScheduledFollowUpAgendaItem = {
   status: ScheduledFollowUpStatus;
   reason: string | null;
   canCancel: boolean;
+  automatic?: boolean;
 };
 
 export type ScheduledFollowUpAgendaPage = {

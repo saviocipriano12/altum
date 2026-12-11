@@ -7,7 +7,7 @@ import {scheduledFollowUpAgendaHref} from "@/lib/scheduled-follow-up-agenda";
 import styles from "./conversations.module.css";
 
 type Template = {id: string; templateName: string; languageCode: string; displayText: string};
-type Schedule = {id: string; revision: string | null; status: "scheduled" | "queued" | "sent" | "cancelled" | "attention"; dueAt: string; reason: string | null; canCancelBeforeDelivery?: boolean;
+type Schedule = {id: string; revision: string | null; status: "scheduled" | "queued" | "sent" | "cancelled" | "attention"; dueAt: string; reason: string | null; canCancelBeforeDelivery?: boolean; automatic?: boolean;
   content?: {kind: "text"; text: string} | {kind: "template"; displayText: string}};
 type Response = {schedule: Schedule | null; channel: "whatsapp" | "site_chat" | null; templates: Template[]; reason: string | null; connectionRequired?: boolean};
 const statusLabels: Record<Schedule["status"], string> = {
@@ -64,6 +64,7 @@ export default function ScheduledFollowUp({tenantId, chatId, channelsHref}: {ten
       {error && !data && <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request()}>Tentar novamente</button>}
       {schedule && <div className="space-y-1">
         <p role="status" className="font-semibold">{statusLabels[schedule.status]}</p>
+        {schedule.automatic && <p>Programado pelo Assistente Cyprian.</p>}
         {pending && <p>Previsto para {new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "short"}).format(new Date(schedule.dueAt))}.</p>}
         {pending && scheduledText && <details><summary>Ver mensagem</summary>
           <p className="whitespace-pre-wrap break-words">{scheduledText}</p>
