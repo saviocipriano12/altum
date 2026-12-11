@@ -2331,8 +2331,8 @@ export default function ClienteInboxPage() {
   }, [composerPreferenceKey]);
   const [outboundChannelId, setOutboundChannelId] = useState("");
   const selectedChatId = commercialRecordId(searchParams.get("chatId"));
-  const setSelectedChatId = useCallback((chatId: string | null) => {
-    const href = selectInboxConversation(new URL(window.location.href), chatId);
+  const setSelectedChatId = useCallback((chatId: string | null, resumeQueue = false) => {
+    const href = selectInboxConversation(new URL(window.location.href), chatId, resumeQueue);
     if (href) window.history.replaceState(null, "", href);
   }, []);
   const dismissedLeadLink = useRef<string | null>(null);
@@ -2385,6 +2385,7 @@ export default function ClienteInboxPage() {
   const [waitingCustomerOnly, setWaitingCustomerOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [restoredQueueScope, setRestoredQueueScope] = useState("");
+  const queueRestoreAnchor = useRef<string | null>(null);
   const queueResumeChat = searchParams.get("resumeQueue") === "1" ? searchParams.get("chatId") : null;
   const queueResumeScope = JSON.stringify([tenant?.tenantId, tenant?.userId, queueResumeChat]);
   const queueReady = !queueResumeChat || restoredQueueScope === queueResumeScope;
@@ -2396,18 +2397,27 @@ export default function ClienteInboxPage() {
       setListSearch(saved.search.trim());
       setUnreadOnly(saved.unreadOnly);
       setWaitingCustomerOnly(saved.waitingCustomerOnly);
+      queueRestoreAnchor.current = queueResumeChat;
     }
     setRestoredQueueScope(queueResumeScope);
   }, [queueReady, queueResumeChat, queueResumeScope, tenant?.tenantId, tenant?.userId]);
+  function storeQueue(chatId: string) {
+    if (!tenant?.tenantId || !tenant.userId) return false;
+    const saved = rememberInboxQueue(tenant.tenantId, tenant.userId, chatId, { search, unreadOnly, waitingCustomerOnly });
+    if (saved) setRestoredQueueScope(JSON.stringify([tenant.tenantId, tenant.userId, chatId]));
+    return saved;
+  }
   function rememberQueue() {
-    if (tenant?.tenantId && tenant.userId && selectedChatId) {
-      rememberInboxQueue(tenant.tenantId, tenant.userId, selectedChatId, { search, unreadOnly, waitingCustomerOnly });
-      const url = new URL(window.location.href);
-      if (url.searchParams.get("chatId") !== selectedChatId || url.searchParams.get("resumeQueue") === "1") return;
-      url.searchParams.set("resumeQueue", "1");
-      setRestoredQueueScope(JSON.stringify([tenant.tenantId, tenant.userId, selectedChatId]));
-      window.history.replaceState(null, "", url);
-    }
+    if (!selectedChatId || !storeQueue(selectedChatId)) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("chatId") !== selectedChatId || url.searchParams.get("resumeQueue") === "1") return;
+    url.searchParams.set("resumeQueue", "1");
+    window.history.replaceState(null, "", url);
+  }
+  function openQueueConversation(chatId: string) {
+    if (chatId === selectedChatId) return;
+    queueRestoreAnchor.current = null;
+    setSelectedChatId(chatId, storeQueue(chatId));
   }
   const [aiFilter, setAiFilter] = useState<AiFilter>("all");
   const [conversationTypeFilter, setConversationTypeFilter] = useState("all");
@@ -2467,6 +2477,7 @@ export default function ClienteInboxPage() {
   const channelAccountFromQuery = searchParams.get("channelAccount");
   const assignedUserFromQuery = searchParams.get("assignedUser");
   const temperatureFromQuery = searchParams.get("temperature");
+  const conversationTypeFromQuery = searchParams.get("conversationType");
   const canOperate = hasCapability("respond_inbox");
   const canManageAi = hasCapability("manage_ai");
   const canViewTeamRecords = hasCapability("view_team_records") || hasCapability("manage_users") || hasCapability("manage_settings");
@@ -2475,6 +2486,7 @@ export default function ClienteInboxPage() {
   const showContextPanel = Boolean(selectedChatId);
   const showDesktopContextPanel = Boolean(selectedChatId) && pinConversationContext;
   const returnFocusChatId = useRef<string | null>(null);
+  const [queueReturnNotice, setQueueReturnNotice] = useState<{ id: string; scope: string } | null>(null);
 
   const clearConversationFilters = useCallback(() => {
     setStatusFilter("all");
@@ -2518,36 +2530,43 @@ export default function ClienteInboxPage() {
   useEffect(() => {
     if (!tenant?.tenantId) return;
     setFiltersHydrated(false);
-    if (!useSavedFilters) {
-      clearConversationFilters();
-      const requestedQueue = new URLSearchParams(window.location.search).get("queue") as QueueFilter;
-      if (QUEUE_FILTERS.includes(requestedQueue)) setQueueFilter(requestedQueue);
-      setFiltersHydrated(true);
-      return;
-    }
+    const query = new URLSearchParams(window.location.search);
+    const usePreferences = useSavedFilters && query.get("resumeQueue") !== "1";
+    let saved: Record<string, unknown> = {};
     try {
-      const raw = window.localStorage.getItem(`altum:inbox-filters:${tenant.tenantId}`);
-      const saved = raw ? JSON.parse(raw) as Record<string, unknown> : {};
-      if (STATUS_FILTERS.includes(saved.status as StatusFilter)) setStatusFilter(saved.status as StatusFilter);
-      if (PRIORITY_FILTERS.includes(saved.priority as PriorityFilter)) setPriorityFilter(saved.priority as PriorityFilter);
-      if (QUEUE_FILTERS.includes(saved.queue as QueueFilter)) setQueueFilter(saved.queue as QueueFilter);
-      if (AI_FILTERS.includes(saved.ai as AiFilter)) setAiFilter(saved.ai as AiFilter);
-      if (typeof saved.conversationType === "string") setConversationTypeFilter(saved.conversationType);
-      if (typeof saved.channel === "string") setChannelFilter(saved.channel);
-      if (typeof saved.channelInstance === "string") setChannelInstanceFilter(saved.channelInstance);
-      if (typeof saved.assignedUser === "string") setAssignedUserFilter(saved.assignedUser);
-      if (["all", "hot", "warm", "cold"].includes(String(saved.temperature))) setTemperatureFilter(String(saved.temperature));
-      setShowAdvancedFilters(false);
-    } catch {
-      window.localStorage.removeItem(`altum:inbox-filters:${tenant.tenantId}`);
-    } finally {
-      setFiltersHydrated(true);
+      const raw = usePreferences ? readClientPreference(`altum:inbox-filters:${tenant.tenantId}`) : null;
+      if (raw) saved = JSON.parse(raw) || {};
+    } catch { /* The tab can still restore its URL filters. */ }
+    function filterValue(name: string, preference = name) {
+      const value = query.get(name) ?? saved[preference];
+      return typeof value === "string" && value ? value : "all";
     }
-  }, [allowAdvanced, clearConversationFilters, tenant?.tenantId, useSavedFilters]);
+    const status = filterValue("status") as StatusFilter;
+    const priority = filterValue("priority") as PriorityFilter;
+    const queue = filterValue("queue") as QueueFilter;
+    const ai = filterValue("ai") as AiFilter;
+    const type = filterValue("conversationType");
+    const temperature = filterValue("temperature").toLowerCase();
+    setStatusFilter(STATUS_FILTERS.includes(status) ? status : "all");
+    setPriorityFilter(PRIORITY_FILTERS.includes(priority) ? priority : "all");
+    setQueueFilter(QUEUE_FILTERS.includes(queue) ? queue : "all");
+    setAiFilter(AI_FILTERS.includes(ai) ? ai : "all");
+    setConversationTypeFilter(type === "contacts" || type === "groups" ? type : "all");
+    setChannelFilter(filterValue("channel"));
+    setChannelInstanceFilter(filterValue("channelAccount", "channelInstance"));
+    setAssignedUserFilter(query.get("assignedUser") ?? query.get("assignee") ?? filterValue("assignedUser"));
+    setTemperatureFilter(["hot", "warm", "cold"].includes(temperature) ? temperature : "all");
+    if (!useSavedFilters && query.get("resumeQueue") !== "1") {
+      setWaitingCustomerOnly(false);
+      setUnreadOnly(false);
+    }
+    setShowAdvancedFilters(false);
+    setFiltersHydrated(true);
+  }, [tenant?.tenantId, tenant?.userId, useSavedFilters]);
 
   useEffect(() => {
     if (!tenant?.tenantId || !filtersHydrated || !useSavedFilters) return;
-    window.localStorage.setItem(`altum:inbox-filters:${tenant.tenantId}`, JSON.stringify({
+    writeClientPreference(`altum:inbox-filters:${tenant.tenantId}`, JSON.stringify({
       status: statusFilter,
       priority: priorityFilter,
       queue: queueFilter,
@@ -2654,6 +2673,7 @@ export default function ClienteInboxPage() {
     const scopeSignal = scope.controller.signal;
     const silent = options?.silent ?? false;
     const append = options?.append ?? false;
+    const restoreAnchor = silent || append ? null : queueRestoreAnchor.current;
 
     if (!silent) {
       if (append) setLoadingMoreChats(true);
@@ -2720,8 +2740,10 @@ export default function ClienteInboxPage() {
       const findingLinkedConversation = Boolean(leadIdFromQuery && !listSearch);
       const maxExtraPages = findingLinkedConversation ? 50 : 3;
       const scanSignal = findingLinkedConversation ? scopeSignal : AbortSignal.timeout(8_000);
-      while (!options?.preserveExisting && !append && filteredRequest && payload.hasMore && payload.nextCursor &&
-        nextChats.length < 50 && scanPages < maxExtraPages && !scanSignal.aborted) {
+      while (!options?.preserveExisting && !append && payload.hasMore && payload.nextCursor &&
+        ((filteredRequest && nextChats.length < 50) ||
+          (restoreAnchor && !nextChats.some(chat => chat.id === restoreAnchor))) &&
+        scanPages < maxExtraPages && !scanSignal.aborted) {
         const cursor = payload.nextCursor;
         try {
           params.set("cursor", cursor);
@@ -2750,6 +2772,7 @@ export default function ClienteInboxPage() {
         }
       }
       if (scopeSignal.aborted) return [];
+      if (restoreAnchor && queueRestoreAnchor.current === restoreAnchor) queueRestoreAnchor.current = null;
       setChatListResult(current => {
         const sameList = current?.key === chatListKey;
         return {
@@ -3232,19 +3255,24 @@ export default function ClienteInboxPage() {
     if (assignedUserFromQuery) {
       setAssignedUserFilter(assignedUserFromQuery);
     }
+    if (conversationTypeFromQuery === "contacts" || conversationTypeFromQuery === "groups") {
+      setConversationTypeFilter(conversationTypeFromQuery);
+    }
     if (["hot", "warm", "cold"].includes(String(temperatureFromQuery || "").toLowerCase())) {
       setTemperatureFilter(String(temperatureFromQuery).toLowerCase());
     }
-  }, [aiFromQuery, assignedUserFromQuery, channelAccountFromQuery, channelFromQuery, priorityFromQuery, queueFromQuery, statusFromQuery, temperatureFromQuery]);
+  }, [aiFromQuery, assignedUserFromQuery, channelAccountFromQuery, channelFromQuery, conversationTypeFromQuery, priorityFromQuery, queueFromQuery, statusFromQuery, temperatureFromQuery]);
 
   useEffect(() => {
     if (!filtersHydrated) return;
     const next = new URLSearchParams(window.location.search);
+    next.delete("assignee");
     const filters = {
       status: statusFilter,
       priority: priorityFilter,
       queue: queueFilter,
       ai: aiFilter,
+      conversationType: conversationTypeFilter,
       channel: channelFilter,
       channelAccount: channelInstanceFilter,
       assignedUser: assignedUserFilter,
@@ -3263,6 +3291,7 @@ export default function ClienteInboxPage() {
     assignedUserFilter,
     channelFilter,
     channelInstanceFilter,
+    conversationTypeFilter,
     filtersHydrated,
     priorityFilter,
     queueFilter,
@@ -3568,17 +3597,25 @@ export default function ClienteInboxPage() {
 
   useEffect(() => {
     const id = returnFocusChatId.current;
-    if (selectedChatId || loadingChats || !id) return;
+    if (selectedChatId || waitingForChatList || !id) return;
     const frame = requestAnimationFrame(() => {
       const workspace = conversationWorkspaceRef.current;
       const row = workspace?.querySelector<HTMLButtonElement>(`[data-inbox-chat="${CSS.escape(id)}"]`);
       const target = row || workspace?.querySelector<HTMLElement>("h1");
       target?.focus({ preventScroll: true });
       if (row && document.activeElement === row) row.scrollIntoView({ block: "nearest" });
+      setQueueReturnNotice(!row && hasCurrentChatList ? { id, scope: selectionScope } : null);
       returnFocusChatId.current = null;
     });
     return () => cancelAnimationFrame(frame);
-  }, [filteredChats, loadingChats, selectedChatId]);
+  }, [filteredChats, hasCurrentChatList, selectedChatId, selectionScope, waitingForChatList]);
+
+  function returnToQueue() {
+    returnFocusChatId.current = selectedChatId;
+    dismissedLeadLink.current = leadLinkScope;
+    setQueueReturnNotice(null);
+    setSelectedChatId(null);
+  }
 
   const availableChannelInstances = useMemo(() => {
     const usedIds = new Set(chats.map((chat) => String(chat.channelId || "")).filter(Boolean));
@@ -4649,6 +4686,7 @@ export default function ClienteInboxPage() {
     && !chatListError && !queueIsFiltered && !leadIdFromQuery;
 
   function clearConversationSearch() {
+    queueRestoreAnchor.current = null;
     setSearch("");
     setListSearch("");
     searchInput.current?.focus();
@@ -6057,7 +6095,7 @@ export default function ClienteInboxPage() {
                 <input
                   ref={searchInput}
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => { queueRestoreAnchor.current = null; setSearch(event.target.value); }}
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing) return;
                     if (event.key === "Enter") {
@@ -6069,6 +6107,7 @@ export default function ClienteInboxPage() {
                     }
                   }}
                   enterKeyHint="search"
+                  maxLength={120}
                   placeholder="Buscar conversa"
                   aria-label="Buscar conversa"
                   className="min-h-10 w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
@@ -6216,6 +6255,13 @@ export default function ClienteInboxPage() {
             </div>
           </div>
           <div className={`${styles.conversationList} flex-1 overflow-x-hidden overflow-y-auto max-xl:pb-24`}>
+            {!selectedChatId && !waitingForChatList && queueReturnNotice?.scope === selectionScope &&
+              !filteredChats.some(chat => chat.id === queueReturnNotice.id) ? (
+              <p role="status" className="m-2 rounded-lg bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs text-[var(--cliente-card-text-muted)]">
+                {chatHasMore ? "A conversa que você abriu ainda não apareceu nesta lista. Você pode buscar em mais conversas."
+                  : "A conversa que você abriu está fora desta lista. Ajuste os filtros para encontrá-la novamente."}
+              </p>
+            ) : null}
             {chatListError && !waitingForChatList ? (
               <div role="alert" className="m-2 flex flex-wrap items-center gap-2 rounded-lg bg-[var(--cliente-danger-soft)] px-3 py-2 text-sm text-[var(--cliente-card-text)]">
                 <span>{chatListError.message}</span>
@@ -6303,7 +6349,7 @@ export default function ClienteInboxPage() {
                       chat={chat}
                       showAccount={distinguishChannels}
                       active={chat.id === selectedChatId}
-                      onSelect={() => selectionMode ? toggleChatSelection(chat.id) : setSelectedChatId(chat.id)}
+                      onSelect={() => selectionMode ? toggleChatSelection(chat.id) : openQueueConversation(chat.id)}
                     />
                   </div>
                 </div>
@@ -6361,12 +6407,8 @@ export default function ClienteInboxPage() {
               <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:flex-1 sm:basis-56 sm:gap-3">
                 <button
                   type="button"
-                  onClick={() => {
-                    returnFocusChatId.current = selectedChatId;
-                    dismissedLeadLink.current = leadLinkScope;
-                    setSelectedChatId(null);
-                  }}
-                  className="inbox-thread-back-button inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)] xl:hidden"
+                  onClick={returnToQueue}
+                  className="inbox-thread-back-button inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--cliente-card-text-muted)] hover:bg-[var(--cliente-surface-muted)]"
                   aria-label="Voltar para conversas"
                 >
                   <ArrowLeft className="h-5 w-5" />

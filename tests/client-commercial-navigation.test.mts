@@ -25,6 +25,7 @@ const query = (href: string) => new URL(href, "https://cyprian.invalid").searchP
 test("opening another conversation preserves the company and queue without carrying over a previous message", () => {
   const current = new URL("/cliente/painel/inbox?tenantId=workspace-1&chatId=a&messageId=m&messageGeneration=1&messageRevision=2&postSaleTaskId=t&resumeQueue=1&queue=assigned#thread", "https://cyprian.invalid");
   assert.equal(selectInboxConversation(current, "b"), "/cliente/painel/inbox?tenantId=workspace-1&chatId=b&queue=assigned#thread");
+  assert.equal(selectInboxConversation(current, "b", true), "/cliente/painel/inbox?tenantId=workspace-1&chatId=b&queue=assigned&resumeQueue=1#thread");
   assert.equal(selectInboxConversation(current, null), "/cliente/painel/inbox?tenantId=workspace-1&queue=assigned#thread");
   assert.equal(selectInboxConversation(current, "a"), null);
   assert.equal(selectInboxConversation(current, "other/path"), null);
@@ -219,12 +220,16 @@ test("queue context is kept in the tab and scoped to the actor and exact convers
   const data = new Map<string, string>();
   const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
   const state = { search: "cliente de teste", unreadOnly: true, waitingCustomerOnly: false };
-  rememberInboxQueue(tenantId, "user-a", "chat-a", state, storage);
+  assert.equal(rememberInboxQueue(tenantId, "user-a", "chat-a", state, storage), true);
   assert.deepEqual(readInboxQueue(tenantId, "user-a", "chat-a", storage), state);
   assert.equal(readInboxQueue(tenantId, "user-a", "chat-b", storage), null);
   assert.equal(readInboxQueue(tenantId, "user-b", "chat-a", storage), null);
   assert.equal(readInboxQueue("other", "user-a", "chat-a", storage), null);
   assert.equal(query(commercialConversationOrigin(new URLSearchParams(), tenantId, "chat-a")!).get("resumeQueue"), "1");
+  assert.equal(query(commercialConversationOrigin(new URLSearchParams("conversationType=contacts"), tenantId, "chat-a")!).get("conversationType"), "contacts");
+  assert.equal(rememberInboxQueue(tenantId, "user-a", "chat-a", state, {
+    ...storage, setItem: () => { throw new Error("storage unavailable"); },
+  }), false);
 });
 
 test("closing the referenced message preserves the Inbox destination and its filters", () => {
