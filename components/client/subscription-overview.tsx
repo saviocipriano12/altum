@@ -13,7 +13,21 @@ export type SubscriptionPayment = {
   pixPayload?: string | null; pixQrCode?: string | null;
 };
 export type SubscriptionInvoice = { id: string; status: string; number: string | null; value: number; effectiveDate: string; pdfUrl: string | null; xmlUrl: string | null };
-export type SubscriptionActivity = { id: string; action: string; createdAt: string | null; protocol: string | null; pending: boolean };
+export type SubscriptionActivity = {
+  id: string;
+  action: string;
+  createdAt: string | null;
+  protocol: string | null;
+  pending: boolean;
+  receiptEmail?: "sent" | "pending" | "review" | "unavailable" | null;
+};
+
+const receiptEmailLabels = {
+  sent: "Comprovante encaminhado por e-mail",
+  pending: "Comprovante por e-mail em processamento",
+  review: "Envio por e-mail em conferência",
+  unavailable: "Envio por e-mail indisponível",
+};
 
 const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeZone: "America/Sao_Paulo" });
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
@@ -169,7 +183,10 @@ export function SubscriptionOverview({
     {activity.length ? <section className={styles.panel} aria-labelledby="subscription-activity-title">
       <h2 id="subscription-activity-title">Solicitações da assinatura</h2>
       <ul className={styles.historyList}>{activity.map(item => <li key={item.id} className={styles.historyRow}>
-        <span>{item.pending ? "Cancelamento em conferência" : "Cancelamento registrado"}{item.protocol ? ` · Protocolo ${item.protocol}` : ""}</span>
+        <div className={styles.historyText}>
+          <p>{item.pending ? "Cancelamento em conferência" : "Cancelamento registrado"}{item.protocol ? ` · Protocolo ${item.protocol}` : ""}</p>
+          {!item.pending && item.receiptEmail ? <p className={styles.muted}>{receiptEmailLabels[item.receiptEmail]}</p> : null}
+        </div>
         <span className={styles.muted}>{billingDate(item.createdAt)}</span>
       </li>)}</ul>
     </section> : null}

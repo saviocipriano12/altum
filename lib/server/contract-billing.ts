@@ -2,6 +2,7 @@ import { FieldValue, FieldPath } from "firebase-admin/firestore";
 import { createHash } from "node:crypto";
 import { isVerifiedAsaasBillingProof } from "@/lib/server/crm/asaas-commercial-proof";
 import { Resend } from "resend";
+import { getAuthEmailSender } from "@/lib/auth-email-sender.mjs";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { AGENCY_TENANT_ID, getWhatsAppChannelForTenant } from "@/app/lib/server/whatsapp-channel";
@@ -572,7 +573,9 @@ async function sendBillingReminderEmail(input: {
   pixPayload?: string | null;
 }) {
   if (!input.client.email) return { sent: 0, failed: 0, status: "skipped_no_email" };
-  if (!process.env.RESEND_API_KEY) return { sent: 0, failed: 0, status: "skipped_email_not_configured" };
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const sender = getAuthEmailSender(process.env.AUTH_EMAIL_FROM);
+  if (!apiKey || !sender) return { sent: 0, failed: 0, status: "skipped_email_not_configured" };
   const paymentTarget = input.invoiceUrl || input.paymentLink;
   const text = [
     "Cyprian - Cobrança disponível",
@@ -583,15 +586,15 @@ async function sendBillingReminderEmail(input: {
     paymentTarget ? `Pague com segurança pelo Asaas: ${paymentTarget}` : "Entre em contato com o financeiro para receber sua cobrança.",
   ].filter(Boolean).join("\n\n");
   try {
-    const resend = new Resend(process.env.RESEND_API_KEY);
+    const resend = new Resend(apiKey);
     const result = await resend.emails.send({
-      from: process.env.AUTH_EMAIL_FROM || "Cyprian <conta@altumia.com.br>",
+      from: sender.from,
       to: input.client.email,
       replyTo: "suporte.altum@gmail.com",
       subject: "Sua cobrança da Cyprian está disponível",
       text,
     });
-    if (result.error) throw new Error("email_provider_failure");
+    if (result.error || !result.data?.id) throw new Error("email_provider_failure");
     return { sent: 1, failed: 0, status: "sent" };
   } catch {
     return { sent: 0, failed: 1, status: "failed" };

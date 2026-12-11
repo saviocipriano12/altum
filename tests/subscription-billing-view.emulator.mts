@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BILLING_TERMS_VERSION } from "../lib/subscription-lifecycle.ts";
 
-assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
-assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
+const firestoreEmulator = process.env.FIRESTORE_EMULATOR_HOST || "";
+const authEmulator = process.env.FIREBASE_AUTH_EMULATOR_HOST || "";
+assert.match(firestoreEmulator, /^127\.0\.0\.1:\d+$/);
+assert.match(authEmulator, /^127\.0\.0\.1:\d+$/);
 assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
 
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts");
@@ -29,6 +31,11 @@ test("the billing view retains tenant scope, reconciles presentation and paginat
   const billingFinance = adminDb.collection("financeiro").doc(`platform_charge_${suffix}`);
   const historicalBilling = adminDb.collection("financeiro").doc(`asaas_subscription_${suffix}`);
   const customerFinance = adminDb.collection("financeiro").doc(`customer_charge_${suffix}`);
+  const operationLedger = ["pending", "retrying", "sent", "needs_review", "no_email"].map(status => ({
+    ref: adminDb.collection("billing_operations").doc(`${status}_${suffix}`), status,
+  }));
+  const previousMail = { RESEND_API_KEY: process.env.RESEND_API_KEY, AUTH_EMAIL_FROM: process.env.AUTH_EMAIL_FROM };
+  Object.assign(process.env, { RESEND_API_KEY: "qa-sender-only", AUTH_EMAIL_FROM: "Cyprian <billing@qa.invalid>" });
   const providerPaths: string[] = [];
   const realFetch = globalThis.fetch;
   let available = true;
@@ -68,8 +75,10 @@ test("the billing view retains tenant scope, reconciles presentation and paginat
       billingFinance.set({ tenantId, assignedTo: uid, asaasSubscriptionId: "sub_fixture", vencimento: due, valor: 329, paymentLink: pix.invoiceUrl }),
       historicalBilling.set({ tenantId, assignedTo: uid, contractAutoBilling: true, asaasSubscriptionId: "sub_previous", vencimento: due, valor: 200 }),
       customerFinance.set({ tenantId, assignedTo: uid, asaasSubscriptionId: "sub_commercial", vencimento: due, valor: 85 }),
+      ...operationLedger.map(({ ref, status }) => ref.set({ tenantId, actorId: uid, status: "completed", emailStatus: status,
+        emailProviderId: "private-provider-receipt-fixture", result: { protocol: "QA-" + status } })),
     ]);
-    const authResponse = await realFetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only", {
+    const authResponse = await realFetch(`http://${authEmulator}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password, returnSecureToken: true }),
     });
@@ -86,6 +95,16 @@ test("the billing view retains tenant scope, reconciles presentation and paginat
     assert.equal(view.payments[0].pixPayload, "qa-pix-code");
     assert.equal(view.payments[1].receiptUrl, paid.transactionReceiptUrl);
     assert.doesNotMatch(JSON.stringify(view), /test-secret-token/);
+    const emailStatuses = (data: { activity: Array<{ protocol: string; receiptEmail: string }> }) =>
+      Object.fromEntries(data.activity.map(item => [item.protocol, item.receiptEmail]));
+    assert.deepEqual(emailStatuses(view), { "QA-pending": "pending", "QA-retrying": "pending", "QA-sent": "sent",
+      "QA-needs_review": "review", "QA-no_email": "unavailable" });
+    assert.doesNotMatch(JSON.stringify(view.activity), /private-provider-receipt-fixture/);
+    delete process.env.AUTH_EMAIL_FROM;
+    const unavailable = emailStatuses(await (await read()).json());
+    assert.equal(unavailable["QA-pending"], "unavailable");
+    assert.equal(unavailable["QA-sent"], "sent");
+    process.env.AUTH_EMAIL_FROM = "Cyprian <billing@qa.invalid>";
     assert.equal(view.nextPaymentOffset, 2);
     const page = await (await read("&paymentOffset=2")).json();
     assert.deepEqual(page.payments.map((payment: { id: string }) => payment.id), ["pay_older"]);
@@ -162,8 +181,12 @@ test("the billing view retains tenant scope, reconciles presentation and paginat
     assert.equal(providerPaths.length, beforeCheckout);
   } finally {
     globalThis.fetch = realFetch;
+    for (const [key, value] of Object.entries(previousMail)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await Promise.allSettled([adminAuth.deleteUser(uid), tenantRef.delete(), globalUser.delete(), membership.delete(), checkoutRef.delete(),
-      billingFinance.delete(), historicalBilling.delete(), customerFinance.delete()]);
+      billingFinance.delete(), historicalBilling.delete(), customerFinance.delete(), ...operationLedger.map(({ ref }) => ref.delete())]);
     await adminDb.terminate();
   }
 });

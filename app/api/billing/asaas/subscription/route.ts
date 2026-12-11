@@ -17,7 +17,7 @@ import {
 } from "@/lib/server/self-service-auth";
 import { getTenantCommercialUsage } from "@/lib/server/tenant-usage";
 import { cancelPlatformSubscription } from "@/lib/server/subscription-cancellation";
-import { deliverSubscriptionReceipts } from "@/lib/server/subscription-notifications";
+import { deliverSubscriptionReceipts, hasSubscriptionReceiptEmailConfiguration } from "@/lib/server/subscription-notifications";
 import { billingLink, canPaySubscriptionCharge, paidAccessEnd, subscriptionCardLastFour } from "@/lib/subscription-lifecycle";
 import { canManageClientBilling, getTenantBillingAccessDenial, type RestrictedBillingAccess } from "@/lib/tenant-billing-access";
 import { ASAAS_CHECKOUT_TTL_MINUTES } from "@/lib/asaas-checkout";
@@ -134,9 +134,17 @@ export async function GET(req: Request) {
     const invoices = invoicesPayload?.data || [];
     const invoicesAvailable = Boolean(invoicesPayload);
     const providerAvailable = subscriptionResult?.status === "fulfilled" || paymentsResult?.status === "fulfilled" || tenant.asaasSubscriptionStatus === "DELETED";
-    const activity = operations.docs.map((doc) => ({ id: doc.id, action: "cancel",
-      createdAt: toIso(doc.data().createdAt), protocol: clean(doc.data().result?.protocol, 80) || null,
-      pending: doc.data().status !== "completed" })).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const receiptEmailConfigured = hasSubscriptionReceiptEmailConfiguration();
+    const waitingEmail = receiptEmailConfigured ? "pending" : "unavailable";
+    const emailStates = { sent: "sent", pending: waitingEmail, retrying: waitingEmail,
+      needs_review: "review", no_email: "unavailable" } as const;
+    const activity = operations.docs.map((doc) => {
+      const operation = doc.data();
+      const emailStatus = operation.emailStatus;
+      const receiptEmail = Object.hasOwn(emailStates, emailStatus) ? emailStates[emailStatus as keyof typeof emailStates] : null;
+      return { id: doc.id, action: "cancel", createdAt: toIso(operation.createdAt),
+        protocol: clean(operation.result?.protocol, 80) || null, pending: operation.status !== "completed", receiptEmail };
+    }).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     const paidEnd = paidAccessEnd(payments);
     const checkoutRecord = checkout?.data();
     const checkoutStatus = !stripe && checkoutRecord?.tenantId === membership.tenantId ? clean(checkoutRecord.status, 40) : null;

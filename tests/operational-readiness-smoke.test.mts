@@ -65,6 +65,15 @@ test("Vercel recovers due campaigns and outbound messages every minute without r
   assert.ok(crons.some(({ path, schedule }) => path === "/api/internal/jobs/outbound-campaigns/process?limit=100" && schedule === "30 11 * * *"));
 });
 
+test("Vercel retries subscription receipts apart from daily financial reconciliation", () => {
+  const { crons } = readJson<{ crons: Array<{ path: string; schedule: string }> }>("vercel.json");
+  const daily = crons.find(({ path }) => path === "/api/internal/jobs/finance/subscriptions");
+  const receipts = crons.find(({ path }) => path === "/api/internal/jobs/finance/receipts");
+  assert.equal(daily?.schedule, "30 8 * * *");
+  assert.equal(receipts?.schedule, "*/15 * * * *");
+  assert.ok(existsSync(routePathToFile(receipts.path)));
+});
+
 test("commercial queues have a frequent VPS worker while Vercel remains the daily backstop", () => {
   const commerceTimer = readFileSync(join(process.cwd(), "infra/jobs/altum-job-commerce-actions.timer"), "utf8");
   const commercialTimer = readFileSync(join(process.cwd(), "infra/jobs/altum-job-commercial-agent.timer"), "utf8");
