@@ -67,7 +67,10 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
         ? "Dados atuais carregados. Confira também as opções de atualização pela IA."
         : "Dados atuais carregados. Sua edição foi mantida.");
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Não foi possível carregar a qualificação.");
+      if (controller.signal.aborted) return;
+      setError(failure instanceof Error && failure.name === "TimeoutError"
+        ? "A qualificação demorou para carregar. Tente novamente."
+        : failure instanceof Error && !(failure instanceof TypeError) ? failure.message : "Não foi possível carregar a qualificação.");
     } finally {
       if (!controller.signal.aborted) {
         request.current = null;
@@ -120,7 +123,10 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
       closeReview();
       setNotice("Qualificação atualizada.");
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Não foi possível salvar a qualificação.");
+      if (controller.signal.aborted) return;
+      setError(failure instanceof Error && (failure.name === "TimeoutError" || failure instanceof TypeError)
+        ? "Não foi possível confirmar o salvamento. Sua edição foi mantida."
+        : failure instanceof Error ? failure.message : "Não foi possível salvar a qualificação.");
     } finally {
       if (!controller.signal.aborted) {
         request.current = null;
