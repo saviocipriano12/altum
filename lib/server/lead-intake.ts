@@ -678,9 +678,11 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
   const storedPhone = clean(existingData.telefone, 40);
   const normalizeStoredPhone = existingData.phoneIncludesCountryCode === true ? normalizePhone : normalizeIntakePhone;
   const importedConsent = input.campaignConsentImport;
-  const currentPhone = storedPhone || telefone;
+  const currentPhone = storedPhone
+    ? (existingData.phoneIncludesCountryCode === true ? normalizePhone(storedPhone) : normalizePhoneBR(storedPhone))
+    : telefone;
   const consentMatchesPhone = /^[1-9]\d{9,14}$/.test(telefone)
-    && !/@g\.us$/i.test(clean(input.telefone, 40)) && normalizePhoneBR(currentPhone) === telefone;
+    && !/@g\.us$/i.test(clean(input.telefone, 40)) && !/@g\.us$/i.test(storedPhone) && currentPhone === telefone;
   const applyCampaignConsent = sourceType === "crm_import" && importedConsent && consentMatchesPhone
     && (!importedConsent.allowed || (!hasWhatsAppOptOut(existingData)
       && !await hasCampaignPhoneOptOut(tenantId, currentPhone, tx)));
@@ -756,7 +758,7 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
       } } : {}),
       ...(applyCampaignConsent && importedConsent ? { whatsappCampaignConsent: {
         allowed: importedConsent.allowed,
-        phone: normalizePhone(currentPhone),
+        phone: currentPhone,
         source: "crm_import",
         recordedBy: importedConsent.actorId,
         importBatchId: importedConsent.batchId,

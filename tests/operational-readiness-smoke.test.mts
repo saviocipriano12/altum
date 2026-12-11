@@ -213,12 +213,16 @@ test("new WhatsApp conversations preserve CRM linkage and Meta template rules", 
 test("commercial CRM supports manual creation and sends CSV imports in the API contract", () => {
   const page = readFileSync(join(process.cwd(), "app/cliente/painel/crm/page.tsx"), "utf8");
   const route = readFileSync(join(process.cwd(), "app/api/tenant/[tenantId]/leads/route.ts"), "utf8");
+  const importRoute = readFileSync(join(process.cwd(), "app/api/tenant/[tenantId]/leads/import/route.ts"), "utf8");
 
   assert.match(page, /Novo cliente/);
   assert.match(page, /method:\s*"POST"/);
   assert.match(page, /JSON\.stringify\(\{ csvContent \}\)/);
+  assert.match(page, /Resultado da importação/);
+  assert.match(importRoute, /skipLeadCreatedWorkflows: true/);
   assert.match(route, /export async function POST/);
-  assert.match(route, /trigger:\s*"lead_created"/);
+  assert.match(route, /commitManualLeadCreationOccurrence\(transaction,/);
+  assert.match(route, /processIntakeCreation\(/);
 });
 
 test("Customer 360 links identities and exposes commerce inside the CRM profile", () => {
@@ -234,7 +238,8 @@ test("Customer 360 links identities and exposes commerce inside the CRM profile"
   assert.equal(contactProfile.includes("leadIds"), true);
   assert.equal(intake.includes("upsertContactProfile"), true);
   assert.equal(leadDetail.includes("listEcommerceOrders"), true);
-  assert.equal(crm.includes("Compras e receita"), true);
+  assert.match(crm, /Compras e ações de pós-venda/);
+  assert.match(crm, /Valor das compras pagas/);
 });
 
 test("Customer 360 queries appointments and orders by customer instead of scanning tenant history", () => {
@@ -327,19 +332,23 @@ test("inbox listing is bounded and does not block normal refreshes on external s
   const page = readFileSync(join(process.cwd(), "app/cliente/painel/inbox/page.tsx"), "utf8");
   assert.match(route, /Math\.max\(20, Math\.min\(100/);
   assert.match(route, /url\.searchParams\.get\("sync"\) === "recent"/);
-  assert.match(route, /const \[snap, channelsSnap\] = await Promise\.all/);
+  assert.match(route, /if \(syncExternal\) \{\s*await Promise\.all/);
+  assert.match(route, /listRecentChats\(tenantId, scanLimit, cursor\)/);
+  assert.match(route, /loadCurrentChatChannels\(tenantId, scannedDocs/);
   assert.match(route, /getChatEnrichmentForPage\(tenantId, scannedDocs\)/);
   assert.match(page, /async \(withMessages = false, syncExternal = false\)/);
   assert.match(page, /loadChats\(\{ silent: true, syncExternal, preserveExisting: true \}\)/);
   assert.match(page, /refreshSelected\(true, true\)/);
 });
 
-test("lead distribution scales beyond one Firestore write batch", () => {
+test("lead distribution enforces a bounded request and commits its changes atomically", () => {
   const route = readFileSync(
     join(process.cwd(), "app/api/tenant/[tenantId]/leads/distribute/route.ts"),
     "utf8"
   );
-  assert.match(route, /adminDb\.bulkWriter\(\)/);
-  assert.match(route, /await writer\.close\(\)/);
-  assert.doesNotMatch(route, /await batch\.commit\(\)/);
+  const mutation = readFileSync(join(process.cwd(), "lib/server/crm/assignment-mutation.ts"), "utf8");
+  assert.match(route, /leadIds\.length > MAX_LEAD_ASSIGNMENT_BATCH/);
+  assert.match(route, /await distributeCommercialLeads\(/);
+  assert.match(mutation, /function distributeCommercialLeads[\s\S]*?return adminDb\.runTransaction\(/);
+  assert.doesNotMatch(mutation, /adminDb\.bulkWriter\(\)/);
 });

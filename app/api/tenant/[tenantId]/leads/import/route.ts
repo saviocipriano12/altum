@@ -3,11 +3,12 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { recordInboundLead } from "@/lib/server/lead-intake";
-import { normalizePhoneBR } from "@/app/lib/server/phone";
+import { normalizePhone, normalizePhoneBR } from "@/app/lib/server/phone";
 import { assertTenantLimitAvailable, assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { eligibleLeadSellers } from "@/lib/lead-assignment";
 import { appendCampaignPhoneOptOut } from "@/lib/server/whatsapp-campaign-opt-out";
+import type { CrmContactImportIssue } from "@/lib/crm-contact-import";
 
 const MAX_CSV_CHARS = 1_200_000;
 const MAX_IMPORT_ROWS = 1200;
@@ -50,12 +51,13 @@ type ParsedImportRow = {
   customFields: Record<string, string | number | boolean | null>;
 };
 
-type RowResult = {
+type RowResult = CrmContactImportIssue | {
   row: number;
-  status: "created" | "updated" | "skipped" | "error";
-  leadId?: string;
-  message?: string;
+  status: "created" | "updated";
+  leadId: string;
 };
+
+class UnclosedCsvQuote extends Error {}
 
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";
@@ -144,10 +146,12 @@ function detectDelimiter(input: string) {
 }
 
 function parseCsvMatrix(input: string, delimiter: string) {
-  const rows: string[][] = [];
+  const rows: Array<{ line: number; cells: string[] }> = [];
   let row: string[] = [];
   let cell = "";
   let inQuotes = false;
+  let line = 1;
+  let rowLine = 1;
 
   for (let index = 0; index < input.length; index += 1) {
     const current = input[index];
@@ -169,23 +173,28 @@ function parseCsvMatrix(input: string, delimiter: string) {
       continue;
     }
 
-    if (!inQuotes && (current === "\n" || current === "\r")) {
-      if (current === "\r" && next === "\n") {
-        index += 1;
+    if (current === "\n" || current === "\r") {
+      if (current === "\r" && next === "\n") index += 1;
+      line += 1;
+      if (inQuotes) {
+        cell += "\n";
+      } else {
+        row.push(cell.trim());
+        rows.push({ line: rowLine, cells: row });
+        row = [];
+        cell = "";
+        rowLine = line;
       }
-      row.push(cell.trim());
-      rows.push(row);
-      row = [];
-      cell = "";
       continue;
     }
 
     cell += current;
   }
 
+  if (inQuotes) throw new UnclosedCsvQuote(`Confira as aspas na linha ${rowLine} do CSV.`);
   if (cell.length > 0 || row.length > 0) {
     row.push(cell.trim());
-    rows.push(row);
+    rows.push({ line: rowLine, cells: row });
   }
 
   return rows;
@@ -201,30 +210,25 @@ function normalizeHeaders(rawHeaders: string[]) {
   });
 }
 
-function isRowEmpty(values: Record<string, string>) {
-  return Object.values(values).every((value) => !String(value || "").trim());
-}
-
 function parseCsvRows(input: string, explicitDelimiter: string | null) {
-  const delimiter = explicitDelimiter || detectDelimiter(input);
+  const delimiter = explicitDelimiter || detectDelimiter(input.trimStart());
   const matrix = parseCsvMatrix(input, delimiter);
-
-  if (matrix.length === 0) {
+  const headerIndex = matrix.findIndex(row => row.cells.some(Boolean));
+  if (headerIndex === -1) {
     return { delimiter, headers: [] as string[], rows: [] as ParsedRow[] };
   }
 
-  const headers = normalizeHeaders(matrix[0] || []);
+  const headers = normalizeHeaders(matrix[headerIndex].cells);
   const rows: ParsedRow[] = [];
 
-  for (let rowIndex = 1; rowIndex < matrix.length; rowIndex += 1) {
-    const current = matrix[rowIndex] || [];
+  for (const { line, cells } of matrix.slice(headerIndex + 1)) {
     const values = headers.reduce<Record<string, string>>((acc, header, cellIndex) => {
-      acc[header] = clean(current[cellIndex], 5000);
+      acc[header] = clean(cells[cellIndex], 5000);
       return acc;
     }, {});
 
-    if (isRowEmpty(values)) continue;
-    rows.push({ row: rowIndex + 1, values });
+    if (!cells.some(Boolean)) continue;
+    rows.push({ row: line, values });
   }
 
   return { delimiter, headers, rows };
@@ -393,9 +397,9 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     await assertTenantModule(tenantId, "crm");
     assertTenantCapability(membership, "edit_leads");
 
-    const body = (await req.json()) as ImportBody;
-    const csvContent = typeof body.csvContent === "string" ? body.csvContent.trim() : "";
-    if (!csvContent) {
+    const body = (await req.json().catch(() => null)) as ImportBody | null;
+    const csvContent = typeof body?.csvContent === "string" ? body.csvContent.replace(/^\uFEFF/, "") : "";
+    if (!body || !csvContent.trim()) {
       return NextResponse.json({ error: "CSV vazio. Envie o conteudo para importacao." }, { status: 400 });
     }
     if (csvContent.length > MAX_CSV_CHARS) {
@@ -464,7 +468,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     currentLeadsSnap.docs.forEach((doc) => {
       const data = doc.data() as Record<string, unknown>;
       const email = clean(data.email, 180).toLowerCase();
-      const phone = normalizePhoneBR(clean(data.telefone, 60));
+      const phone = data.phoneIncludesCountryCode === true ? normalizePhone(clean(data.telefone, 60)) : normalizePhoneBR(clean(data.telefone, 60));
       const externalId = clean(data.externalProfileId, 180);
       const sourceId = clean(data.sourceId, 180);
       if (email) knownEmails.add(email);
@@ -477,6 +481,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     for (const row of parsedRows) {
       const email = row.email.toLowerCase();
       const phone = normalizePhoneBR(row.telefone);
+      if (!row.nome && !email && !phone && !row.externalProfileId) continue;
       const isKnown = Boolean(
         (row.sourceId && knownSourceIds.has(row.sourceId)) ||
         (row.externalProfileId && knownExternalIds.has(row.externalProfileId)) ||
@@ -517,13 +522,13 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     let errors = 0;
 
     for (const row of parsedRows) {
-      const hasIdentifier = Boolean(row.nome || row.email || row.telefone || row.externalProfileId);
+      const hasIdentifier = Boolean(row.nome || row.email || normalizePhoneBR(row.telefone) || row.externalProfileId);
       if (!hasIdentifier) {
         skipped += 1;
         results.push({
           row: row.row,
           status: "skipped",
-          message: "Linha sem identificadores minimos (nome, email, telefone ou id externo).",
+          message: "Informe um nome, e-mail, telefone ou identificador externo.",
         });
         continue;
       }
@@ -572,7 +577,9 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
         }
       } catch (error) {
         errors += 1;
-        const message = error instanceof Error ? error.message : "Erro ao importar linha.";
+        console.warn("Linha do CSV sem confirmação", { tenantId, row: row.row,
+          reason: error instanceof TenantAccessError ? error.code : "intake_failed" });
+        const message = "A Cyprian não confirmou esta linha. Confira a ficha antes de reenviar.";
         const registeredOptOut = row.consentWhatsApp === false && !/@g\.us$/i.test(row.telefone)
           && registeredOptOuts.has(normalizePhoneBR(row.telefone));
         results.push({ row: row.row, status: "error", message: registeredOptOut ? `${message} A recusa foi registrada para o número.` : message });
@@ -593,14 +600,17 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       sourceLabel: defaults.sourceLabel,
     };
 
+    const issues = results.filter((row): row is CrmContactImportIssue => row.status === "error" || row.status === "skipped");
     return NextResponse.json({
       ok: true,
       tenantId,
       summary,
       rows: results.slice(0, MAX_RESULT_ROWS),
       rowsTruncated: results.length > MAX_RESULT_ROWS,
+      issues,
     });
   } catch (error) {
+    if (error instanceof UnclosedCsvQuote) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

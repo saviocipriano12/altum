@@ -20,6 +20,7 @@ import { CommercialReadReview } from "@/components/client/commercial-read-review
 import { CrmDetailRequests, crmDetailScope, reconcileCrmStageDraft } from "@/lib/crm-detail-refresh";
 import { CommercialEvidenceFact, CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
 import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { CrmContactImportIssue, CrmContactImportResult } from "@/lib/crm-contact-import";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ChevronDown,
@@ -357,17 +358,6 @@ type LeadDetailPayload = {
     slaBreached?: boolean;
   };
   salesJourney?: SalesJourneyRecommendation | null;
-  error?: string;
-};
-
-type LeadImportPayload = {
-  ok?: boolean;
-  summary?: {
-    created?: number;
-    updated?: number;
-    skipped?: number;
-    errors?: number;
-  };
   error?: string;
 };
 
@@ -840,6 +830,10 @@ function CrmWorkspaceContent() {
   const [lastAssignmentAuditId, setLastAssignmentAuditId] = useState<string | null>(null);
   const assignmentRequest = useRef<{signature: string; key: string} | null>(null);
   const [importFile, setImportFile] = useState<File | null>(null);
+  const importRequest = useRef(false);
+  const [importResult, setImportResult] = useState<CrmContactImportResult | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [showAllImportIssues, setShowAllImportIssues] = useState(false);
   const [nextStage, setNextStage] = useState("captado");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
@@ -1733,10 +1727,13 @@ function CrmWorkspaceContent() {
 
   async function importLeadBase(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !importFile || !canOperate) return;
+    if (!tenant?.tenantId || !importFile || !canOperate || importRequest.current) return;
+    const form = event.currentTarget as HTMLFormElement;
+    importRequest.current = true;
     setImporting(true);
-    setError(null);
-    setNotice(null);
+    setImportError(null);
+    setImportResult(null);
+    setShowAllImportIssues(false);
     try {
       const csvContent = await importFile.text();
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/import`, {
@@ -1744,19 +1741,40 @@ function CrmWorkspaceContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ csvContent }),
       });
-      const payload = (await res.json().catch(() => ({}))) as LeadImportPayload;
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao importar base.");
-      const created = payload.summary?.created ?? 0;
-      const updated = payload.summary?.updated ?? 0;
-      setNotice(`Importacao concluida: ${created} criados e ${updated} atualizados.`);
+      const payload = (await res.json().catch(() => ({}))) as Partial<CrmContactImportResult> & { error?: string };
+      if (!res.ok || !payload.summary || !Array.isArray(payload.issues)) {
+        throw new Error(payload.error || "A importação ficou sem confirmação. Confira a carteira antes de reenviar o arquivo.");
+      }
+      setImportResult({ summary: payload.summary, issues: payload.issues });
       setImportFile(null);
-      await load();
+      form.reset();
+      if (payload.summary.created || payload.summary.updated) await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao importar base.");
+      setImportError(err instanceof Error && err.name !== "TypeError"
+        ? err.message : "A importação ficou sem confirmação. Confira a carteira antes de reenviar o arquivo.");
     } finally {
+      importRequest.current = false;
       setImporting(false);
     }
   }
+
+  function importIssueList(issues: CrmContactImportIssue[]) {
+    return <ul className="divide-y divide-[var(--cliente-border)] text-sm">
+      {issues.map(issue => <li key={issue.row} className="break-words py-2">
+        <strong>Linha {issue.row}</strong> <span className="text-[var(--cliente-card-text-soft)]">{issue.message}</span>
+      </li>)}
+    </ul>;
+  }
+
+  const importSummary = importResult?.summary;
+  const importChanges = [
+    importSummary?.created ? `${importSummary.created} ${importSummary.created === 1 ? "contato criado" : "contatos criados"}` : "",
+    importSummary?.updated ? `${importSummary.updated} ${importSummary.updated === 1 ? "contato atualizado" : "contatos atualizados"}` : "",
+  ].filter(Boolean).join(" e ");
+  const importProblems = [
+    importSummary?.skipped ? `${importSummary.skipped} ${importSummary.skipped === 1 ? "linha ignorada" : "linhas ignoradas"}` : "",
+    importSummary?.errors ? `${importSummary.errors} ${importSummary.errors === 1 ? "linha" : "linhas"} sem confirmação` : "",
+  ].filter(Boolean).join(" e ");
 
   function toggleLeadSelection(leadId: string) {
     setSelectedLeadIds((current) =>
@@ -3094,13 +3112,33 @@ function CrmWorkspaceContent() {
           {canOperate ? (
             <details id="crm-importar" className={styles.profileDisclosure} open={searchParams.get("acao") === "importar" || undefined}>
               <summary>Importar contatos</summary>
-            <form onSubmit={importLeadBase} className="mt-4 space-y-3">
-              <input type="file" accept=".csv,text/csv" disabled={!canOperate} onChange={(event) => setImportFile(event.target.files?.[0] || null)} className="block w-full rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm text-[var(--cliente-card-text)]" />
-              <CrmButton type="submit" tone="primary" disabled={!canOperate || importing || !importFile} className="w-full">
-                {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                Importar base
-              </CrmButton>
-            </form>
+              <form onSubmit={importLeadBase} className="mt-4 space-y-3">
+                <label htmlFor="crm-import-file" className="block text-sm font-semibold">Arquivo CSV</label>
+                <p id="crm-import-hint" className="text-sm text-[var(--cliente-card-text-soft)]">Inclua ao menos um nome, e-mail ou telefone por contato.</p>
+                <input id="crm-import-file" aria-describedby="crm-import-hint" type="file" accept=".csv,text/csv" disabled={importing}
+                  onChange={(event) => {
+                    setImportFile(event.target.files?.[0] || null);
+                    setImportError(null);
+                    setImportResult(null);
+                  }}
+                  className="block w-full min-w-0 rounded-[14px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 py-3 text-sm text-[var(--cliente-card-text)]" />
+                <CrmButton type="submit" tone="primary" disabled={importing || !importFile} className="w-full">
+                  {importing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Upload className="h-4 w-4" aria-hidden="true" />}
+                  {importing ? "Importando…" : "Importar contatos"}
+                </CrmButton>
+                {importError && <p role="alert" className="break-words text-sm">{importError}</p>}
+                {importResult && <section aria-label="Resultado da importação" className="rounded-[14px] border border-[var(--cliente-border)] px-3 py-3">
+                  <p role="status" className="text-sm font-semibold">{importChanges ? `${importChanges}.` : "Nenhum contato importado."}</p>
+                  {importResult.issues.length > 0 && <>
+                    <p className="mt-1 text-sm text-[var(--cliente-card-text-soft)]">{importProblems}.</p>
+                    {importIssueList(importResult.issues.slice(0, 4))}
+                    {importResult.issues.length > 4 && <details onToggle={event => setShowAllImportIssues(event.currentTarget.open)}>
+                      <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold">Ver outras {importResult.issues.length - 4} linhas</summary>
+                      {showAllImportIssues && importIssueList(importResult.issues.slice(4))}
+                    </details>}
+                  </>}
+                </section>}
+              </form>
             </details>
           ) : null}
           <nav className={`${styles.rowActions} mt-2`} aria-label="Atalhos da carteira">
