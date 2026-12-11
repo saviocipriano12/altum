@@ -1,0 +1,65 @@
+import {appointmentWallTimeToIso, appointmentTimeZone} from "./appointment-clock";
+import {companyDateKeyFormatter} from "./company-time-zone";
+
+export type CustomerAppointmentPreference = {
+  startAt: string;
+  endAt: string;
+  timeZone: string;
+  sourceMessageId: string;
+  checkedAt: string;
+  conflict: boolean;
+};
+
+const dayMs = 86_400_000;
+const weekdays = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
+const datePattern = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{4})?|hoje|amanha|domingo|segunda(?:-feira)?|terca(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|sabado)\b/gu;
+const clockPattern = /\b(?:as\s+(\d{1,2})(?:\s*h\s*(\d{2})?|:(\d{2}))?|(\d{1,2})(?:\s*h\s*(\d{2})?|:(\d{2})))\b(?![:\d]|\s*h\b)/gu;
+
+function civilDate(mark: string, today: Date) {
+  if (mark === "hoje") return today.toISOString().slice(0, 10);
+  if (mark === "amanha") return new Date(today.getTime() + dayMs).toISOString().slice(0, 10);
+  const weekday = weekdays.indexOf(mark.replace(/-feira$/, ""));
+  if (weekday >= 0) {
+    const days = (weekday - today.getUTCDay() + 7) % 7;
+    return days ? new Date(today.getTime() + days * dayMs).toISOString().slice(0, 10) : null;
+  }
+  if (mark.includes("-")) return mark;
+  const [day, month, year] = mark.split("/");
+  const make = (chosenYear: string | number) => String(chosenYear) + "-" + month.padStart(2, "0") + "-" + day.padStart(2, "0");
+  const date = make(year || today.getUTCFullYear());
+  return !year && date < today.toISOString().slice(0, 10) ? make(today.getUTCFullYear() + 1) : date;
+}
+
+/** Resolves one explicit date and time from a customer message, anchored to when it was received. */
+export function readExplicitAppointmentPreference(message: string, receivedAt: number, configuredTimeZone: unknown) {
+  if (!Number.isFinite(receivedAt) || !message || message.length > 800) return null;
+  const timeZone = appointmentTimeZone(configuredTimeZone);
+  if (!timeZone) return null;
+  const input = message.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/gu, " ").trim()
+    .replace(/^.{0,52}\bnao (?:vou conseguir|consigo|posso)(?: (?:mais|ir))?\s*[.!;,]\s*/u, "");
+  if (/\b(?:ou|entre|proxim[oa]|que vem|qualquer|aproximadamente|por volta|depois das?|antes das?|a partir das?|ate as|nao|exceto|talvez|sem ser|fuso|utc|gmt|horario de|horario local|minha hora|hora daqui)\b/u.test(input)) return null;
+  const date = [...input.matchAll(datePattern)];
+  const time = [...input.matchAll(clockPattern)];
+  if (date.length !== 1 || time.length !== 1 || time[0].index < date[0].index) return null;
+  const separator = input.slice(date[0].index + date[0][0].length, time[0].index);
+  if (!/^\s*[,\-]?\s*(?:as\s+)?$/u.test(separator)) return null;
+
+  const hour = Number(time[0][1] ?? time[0][4]);
+  const minute = Number(time[0][2] ?? time[0][3] ?? time[0][5] ?? time[0][6] ?? 0);
+  if (hour >= 24 || minute >= 60) return null;
+  const today = new Date(companyDateKeyFormatter(timeZone)(new Date(receivedAt)) + "T12:00:00Z");
+  const selected = civilDate(date[0][0], today);
+  if (!selected) return null;
+  try {
+    const startAt = appointmentWallTimeToIso(selected + "T" + String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0"), timeZone);
+    const start = Date.parse(startAt);
+    if (start <= receivedAt || start - receivedAt > 90 * dayMs) return null;
+    return {startAt, endAt: new Date(start + 3600_000).toISOString(), timeZone};
+  } catch {
+    return null;
+  }
+}
+
+export function canApplyCustomerAppointmentPreference(preference: CustomerAppointmentPreference | null | undefined, now = Date.now()) {
+  return Boolean(preference && Date.parse(preference.startAt) > now && Date.parse(preference.endAt) > Date.parse(preference.startAt));
+}

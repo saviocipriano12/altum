@@ -2,7 +2,7 @@ import test, {after, mock} from "node:test";
 import assert from "node:assert/strict";
 Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
 const {adminDb} = await import("../app/lib/server/firebase-admin.ts");
-const {createConversationCommercialDraft: create, findPendingCustomerAppointment, changePendingCustomerAppointment} = await import("../lib/server/crm/agent-commercial-draft.ts");
+const {createConversationCommercialDraft: create, prepareCustomerAppointmentRequest, findPendingCustomerAppointment, changePendingCustomerAppointment} = await import("../lib/server/crm/agent-commercial-draft.ts");
 const {recordCommercialAgentAction: review} = await import("../lib/server/commercial-agent-actions.ts");
 const {getUnambiguousConversationLead: target} = await import("../lib/server/crm/conversation-commercial-context.ts");
 const {AgentCommercialContextChanged} = await import("../lib/server/crm/agent-commercial-task.ts");
@@ -196,4 +196,50 @@ test("a new preference reopens a timed-out draft with a fresh review and preserv
   assert.equal(withdrawn.get("canceledByCustomer"), true);
   assert.equal((await current.ref.get()).get("status"), "expired");
   assert.equal((await f.rows("commercial_agent_actions")).size, 2);
+});
+
+test("checks the requested slot against the assigned seller and keeps it out of reserved dates", async () => {
+  const f = await fixture("appointment");
+  const now = Date.now();
+  const toDate = (days: number) => {
+    const date = new Date(now + days * 86_400_000);
+    date.setUTCHours(15, 0, 0, 0);
+    return {day: date.toISOString().slice(0, 10), at: date.toISOString()};
+  };
+  const busy = toDate(2), free = toDate(3);
+  await adminDb.collection("tenant_settings").doc(tenantId).set({tenantId, timezone: "America/Sao_Paulo", ai: {enabled: true}});
+  await adminDb.collection("appointments").add({tenantId, ownerUserId: "seller_a", status: "confirmed", startAt: busy.at});
+  await adminDb.collection("appointments").add({tenantId, ownerUserId: "different_seller", status: "confirmed", startAt: free.at});
+  const first = "Quero agendar uma reunião no dia " + busy.day + " às 12h";
+  await f.message.update({sender: "client", type: "text", text: first, createdAt: new Date(now - 60000)});
+  const fence = {...f.input.conversationFence, messageVersion: (await f.message.get()).updateTime!};
+  const input = {tenantId, leadId: f.lead.id, conversationFence: fence, title: "Pedido de reunião", summary: first};
+  const result = await prepareCustomerAppointmentRequest(input);
+  assert.deepEqual(result.customerAppointmentPreference, {
+    startAt: busy.at, endAt: busy.day + "T16:00:00.000Z", timeZone: "America/Sao_Paulo", sourceMessageId: f.message.id,
+    conflict: true, checkedAt: result.customerAppointmentPreference!.checkedAt,
+  });
+  assert.deepEqual(await prepareCustomerAppointmentRequest(input), result);
+  const draft = adminDb.collection("appointments").doc(result.id);
+  assert.equal((await draft.get()).get("startAt"), null);
+  assert.equal((await draft.get()).get("status"), "draft");
+
+  async function reply(text: string, occurredAt: number) {
+    const message = await adminDb.collection("messages").add({tenantId, leadId: f.lead.id, chatId: f.chat.id, sender: "client", type: "text",
+      text, createdAt: new Date(occurredAt)});
+    return {...fence, messageId: message.id, messageVersion: (await message.get()).updateTime!};
+  }
+
+  const second = "Prefiro dia " + free.day + " às 12h";
+  const changed = await reply(second, now);
+  const confirmedPreference = await changePendingCustomerAppointment(changed, result.id, "preference", second);
+  assert.equal(confirmedPreference?.conflict, false);
+  const updated = await draft.get();
+  assert.equal(updated.get("customerAppointmentPreference.startAt"), free.at);
+  assert.equal(updated.get("customerAppointmentPreference.sourceMessageId"), changed.messageId);
+  assert.equal(updated.get("startAt"), null);
+  const third = "Pode remarcar a reunião?";
+  const ask = await reply(third, now + 2000);
+  assert.equal(await changePendingCustomerAppointment(ask, result.id, "ask_preference", third), null);
+  assert.equal((await draft.get()).get("customerAppointmentPreference"), undefined);
 });

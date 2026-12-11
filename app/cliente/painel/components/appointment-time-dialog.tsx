@@ -6,6 +6,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { appointmentRevision, readCurrentAppointment, type EditableAppointment } from "@/lib/appointment-update";
+import { canApplyCustomerAppointmentPreference } from "@/lib/appointment-preference";
 import { appointmentDateTimeInput, parseAppointmentDateTime } from "@/lib/appointment-clock";
 import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
 import { differentCompanyTimeZone, formatLocalCalendarRange, formatLocalCalendarTime } from "@/lib/local-calendar-time";
@@ -58,6 +59,10 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
   const mustReviewCustomer = customerReview !== null && customerReview.revision !== reviewedCustomerRevision;
 
   const original = appointmentRange(baseline);
+  const reviewedPreference = baseline.customerAppointmentPreference;
+  const canShowPreference = confirmingDraft && !needsReview && reviewedPreference &&
+    (!customerReview || customerReview.messages[0]?.id === reviewedPreference.sourceMessageId) &&
+    canApplyCustomerAppointmentPreference(reviewedPreference);
   const startDate = confirmingReservedTime ? baseline.startAt && new Date(baseline.startAt) : parseAppointmentDateTime(start, companyTimeZone);
   const endDate = confirmingReservedTime ? baseline.endAt && new Date(baseline.endAt) : parseAppointmentDateTime(end, companyTimeZone);
   const validRange = startDate instanceof Date && endDate instanceof Date && endDate > startDate;
@@ -222,6 +227,20 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
             }} />
             Conferi as mensagens do cliente
           </label>
+        </section>}
+        {canShowPreference && <section className="space-y-2 rounded-xl border border-[var(--cliente-border)] p-3 text-sm" aria-label="Horário pedido pelo cliente">
+          <h3 className="font-semibold">Horário pedido pelo cliente</h3>
+          <p>{formatLocalCalendarTime(reviewedPreference.startAt, "Sem data", companyTimeZone)}</p>
+          <p className="text-[var(--cliente-card-text-muted)]">
+            {reviewedPreference.conflict ? "Esse horário estava ocupado na agenda interna quando o cliente pediu." : "Confira a disponibilidade antes de agendar."}
+          </p>
+          <CrmButton type="button" disabled={!!busy || mustReviewCustomer}
+            onClick={() => {
+              setStart(appointmentDateTimeInput(new Date(reviewedPreference.startAt), companyTimeZone));
+              setEnd(appointmentDateTimeInput(new Date(reviewedPreference.endAt), companyTimeZone));
+              setEndEdited(false);
+              setError(null);
+            }}>Usar horário pedido</CrmButton>
         </section>}
         {!needsReview && !confirmingReservedTime && <fieldset disabled={!!busy} className="min-w-0 space-y-3">
           <legend className="mb-2 text-sm font-semibold text-[var(--cliente-card-text)]">Horário no fuso da empresa</legend>

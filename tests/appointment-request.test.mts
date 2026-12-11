@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "../lib/appointment-request.ts";
+import { readExplicitAppointmentPreference } from "../lib/appointment-preference.ts";
+import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "../lib/appointment-request.ts";
 
 test("recognizes a customer asking for a new meeting with or without a preference", () => {
   for (const text of [
@@ -64,4 +65,28 @@ test("a request to cancel a different purchase or a hypothetical question never 
   for (const text of ["Não quero cancelar a reunião", "E se eu cancelar a reunião?", "Quero cancelar meu pedido de camiseta", "Sexta eu pago", "Na quinta às 10h eu busco o pedido"] ) {
     assert.equal(readPendingAppointmentChange(text, appointmentRequestReply), null, text);
   }
+});
+
+test("resolves an exact preference in the company timezone relative to the source message", () => {
+  const received = Date.parse("2026-12-07T15:00:00Z");
+  const reads = (text: string) => readExplicitAppointmentPreference(text, received, "America/Sao_Paulo");
+  assert.deepEqual(reads("Quero agendar uma reunião sexta às 10h"), {
+    startAt: "2026-12-11T13:00:00.000Z", endAt: "2026-12-11T14:00:00.000Z", timeZone: "America/Sao_Paulo",
+  });
+  assert.equal(reads("Amanhã às 9")?.startAt, "2026-12-08T12:00:00.000Z");
+  assert.equal(reads("Quero agendar dia 10/12, às 14:30")?.startAt, "2026-12-10T17:30:00.000Z");
+  assert.equal(reads("Não vou conseguir. Pode ser sexta às 11h?")?.startAt, "2026-12-11T14:00:00.000Z");
+  const yearEnd = Date.parse("2026-12-31T23:30:00Z");
+  assert.equal(readExplicitAppointmentPreference("Dia 2/1 às 10h", yearEnd, "America/Sao_Paulo")?.startAt,
+    "2027-01-02T13:00:00.000Z");
+});
+
+test("leaves broad, competing, elapsed, invalid and ambiguous preferences for the team", () => {
+  const received = Date.parse("2026-12-07T15:00:00Z");
+  for (const text of ["sexta à tarde", "sexta às 10h ou 11h", "hoje às 8h", "segunda às 15h", "sexta depois das 10h",
+    "segunda que vem às 15h", "dia 30/2 às 15h", "Amanhã às 10:6", "Sexta às 10h no fuso de Lisboa", "às 10h"]) {
+    assert.equal(readExplicitAppointmentPreference(text, received, "America/Sao_Paulo"), null, text);
+  }
+  assert.equal(readExplicitAppointmentPreference("Dia 14/3 às 2:30", Date.parse("2027-03-13T16:00:00Z"), "America/New_York"), null);
+  assert.equal(readPendingAppointmentChange("Prefiro terça às 14h", appointmentConflictReply), "preference");
 });

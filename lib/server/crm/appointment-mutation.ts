@@ -4,6 +4,7 @@ import {adminDb} from "@/app/lib/server/firebase-admin";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
 import {assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess} from "@/lib/server/commercial-access";
 import {evaluateCommercialAgentSla} from "@/lib/commercial-agent-action";
+import {hasAppointmentConflict} from "./appointment-availability";
 import {appointmentDateIso} from "@/lib/appointment-clock";
 import {prepareAutomaticGoogleCalendarUpdate, prepareGoogleCalendarPublicationOnCreate} from "./google-calendar-appointment";
 import {recordCommercialAppointmentChange} from "@/lib/server/commercial-os/appointment-lifecycle";
@@ -40,14 +41,7 @@ export async function prepareAppointmentReservation(tx: FirebaseFirestore.Transa
   if (gate.exists && gate.data()?.tenantId && gate.data()?.tenantId !== input.tenantId) throw new AppointmentChangeError(409, "calendar_identity_conflict", "A configuração da agenda precisa de revisão.");
   if (["scheduled", "confirmed"].includes(input.status)) {
     if (!input.startAt || !input.endAt) throw new AppointmentChangeError(400, "appointment_date_required", "Defina início e fim do compromisso.");
-    const start = Date.parse(input.startAt), end = Date.parse(input.endAt);
-    const appointments = await tx.get(db.collection("appointments").where("tenantId", "==", input.tenantId));
-    const conflict = appointments.docs.some(row => {
-      if (row.id === input.appointmentId) return false;
-      const other = row.data(); if (!["scheduled", "confirmed"].includes(String(other.status || "scheduled"))) return false;
-      const otherStart = Date.parse(String(other.startAt || "")), otherEnd = other.endAt ? Date.parse(String(other.endAt)) : otherStart + 3600000;
-      return otherStart < end && start < otherEnd && (Boolean(input.leadId && other.leadId === input.leadId) || Boolean(input.ownerUserId && other.ownerUserId === input.ownerUserId));
-    });
+    const conflict = await hasAppointmentConflict(tx, db, {...input, startAt: input.startAt, endAt: input.endAt});
     if (conflict) throw new AppointmentChangeError(409, "appointment_conflict", "Esse horário já está ocupado para o responsável ou cliente.");
   }
   return () => tx.set(gateRef, {tenantId: input.tenantId, crmCalendarMutationVersion: FieldValue.increment(1)}, {merge: true});

@@ -98,8 +98,8 @@ import { getUnambiguousConversationLead, matchesConversationCommercialFence, typ
 import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/lib/server/crm/agent-commercial-task";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
-import {changePendingCustomerAppointment, createConversationCommercialDraft, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
-import { appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
+import {changePendingCustomerAppointment, createConversationCommercialDraft, prepareCustomerAppointmentRequest, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
+import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
 import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
 import { prepareConversationProjectionEffects } from "@/lib/server/crm/conversation-projection-effects";
@@ -6678,15 +6678,16 @@ const handlerEffects: HandlerEffect[] = [];
     try {
       if (appointmentChange && pendingAppointmentId) {
         if (!await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId })) return { decision: "skip", reason: "appointment_request_superseded" };
-        await changePendingCustomerAppointment(conversationFence, pendingAppointmentId, appointmentChange, inboundText);
-        appointmentReply = appointmentChange === "cancel" ? "Retirei seu pedido de reunião. Se quiser retomar depois, é só me avisar."
-          : appointmentChange === "preference" ? appointmentPreferenceReply : appointmentPreferenceQuestion;
+        const preference = await changePendingCustomerAppointment(conversationFence, pendingAppointmentId, appointmentChange, inboundText);
+        if (appointmentChange === "cancel") appointmentReply = "Retirei seu pedido de reunião. Se quiser retomar depois, é só me avisar.";
+        else if (appointmentChange === "ask_preference") appointmentReply = appointmentPreferenceQuestion;
+        else appointmentReply = preference?.conflict ? appointmentConflictReply : appointmentPreferenceReply;
       } else {
-        await createConversationCommercialDraft({
-          tenantId, leadId: conversationFence.leadId, conversationFence, kind: "appointment",
-          title: "Pedido de reunião", summary: inboundText, requestedByCustomer: true,
+        const {customerAppointmentPreference} = await prepareCustomerAppointmentRequest({
+          tenantId, leadId: conversationFence.leadId, conversationFence,
+          title: "Pedido de reunião", summary: inboundText,
         });
-        appointmentReply = appointmentRequestReply;
+        appointmentReply = customerAppointmentPreference?.conflict ? appointmentConflictReply : appointmentRequestReply;
       }
     } catch (error) {
       if (error instanceof AgentCommercialContextChanged) return { decision: "skip", reason: "appointment_request_context_changed" };
