@@ -7,7 +7,9 @@ assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
 const { adminDb } = await import("../app/lib/server/firebase-admin");
 const ai = await import("../app/api/internal/jobs/ai/process/route");
+const aiRecovery = await import("../app/api/internal/jobs/ai/recover/route");
 const automations = await import("../app/api/internal/jobs/automations/process/route");
+const { enqueueIncomingMessageJob } = await import("../lib/server/ai/queue");
 
 const cases = [
   { name: "ai-scoped", route: ai, cron: "shared", ai: "ai-specific", sent: "ai-specific", status: 200 },
@@ -74,6 +76,48 @@ test("Rejected automation call leaves overdue Inbox untouched and authorized cal
   assert.equal(afterAllowed?.slaState, "breached");
   assert.ok(afterAllowed?.slaBreachedAt);
   assert.equal(allowedBody.result?.inboxWatchdog.breached, 1);
+});
+
+test("Vercel recovery processes a due AI turn with its own token and keeps manual credentials scoped", async () => {
+  const suffix = randomUUID();
+  const tenantId = "qa_ai_recovery_" + suffix;
+  const chatId = "chat_" + suffix;
+  const past = await enqueueIncomingMessageJob({ tenantId, chatId, messageId: "past_" + suffix, source: "emulator_test", debounceMs: 0 });
+  const replacement = await enqueueIncomingMessageJob({ tenantId, chatId, messageId: "new_" + suffix, source: "emulator_test", debounceMs: 60_000 });
+  const job = adminDb.collection("jobs").doc(past.jobId);
+  const nextJob = adminDb.collection("jobs").doc(replacement.jobId);
+  const invoke = (token?: string, extra?: HeadersInit) => {
+    const headers = new Headers(extra);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    return aiRecovery.GET(new Request("http://127.0.0.1/api/internal/jobs/ai/recover?limit=100&drain=1&health=1", { headers }));
+  };
+  try {
+    process.env.AI_JOBS_PROCESS_TOKEN = "fixture-direct-ai";
+    delete process.env.CRON_SECRET;
+    assert.equal((await invoke("fixture-direct-ai")).status, 503);
+    process.env.CRON_SECRET = "fixture-vercel-cron";
+    assert.equal((await invoke()).status, 401);
+    assert.equal((await invoke("fixture-direct-ai")).status, 401);
+    assert.equal((await invoke(undefined, { "x-cron-secret": "fixture-vercel-cron" })).status, 401);
+    assert.equal((await job.get()).get("status"), "pending");
+
+    const accepted = await invoke("fixture-vercel-cron");
+    assert.equal(accepted.status, 200);
+    const body = await accepted.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.result.requested, 10);
+    assert.equal(body.result.batches, 1);
+    assert.ok(body.crmObservations);
+
+    const completed = await job.get();
+    assert.equal(completed.get("status"), "done");
+    assert.equal(completed.get("lastReasonCode"), "superseded_by_newer_inbound");
+    const untouched = await nextJob.get();
+    assert.equal(untouched.get("status"), "pending");
+    assert.equal(untouched.get("attempts"), 0);
+  } finally {
+    await Promise.all([job.delete(), nextJob.delete()]);
+  }
 });
 
 after(async () => { await adminDb.terminate(); });

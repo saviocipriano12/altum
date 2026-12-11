@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { AI_QUEUE_JOB_TYPE, processAiQueue } from "@/lib/server/ai/queue";
+import { AI_QUEUE_JOB_TYPE } from "@/lib/server/ai/queue";
+import { runAiWorkerPass } from "@/lib/server/ai/worker-pass";
 import {
   readAiWorkerHealth,
   resolveAiOperationalAlert,
@@ -7,10 +8,7 @@ import {
   upsertAiOperationalAlert,
 } from "@/lib/server/ai/observability";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import {
-  getConversationCommercialObservationHealth,
-  processConversationCommercialObservationJobs,
-} from "@/lib/server/crm/conversation-observation-queue";
+import { getConversationCommercialObservationHealth } from "@/lib/server/crm/conversation-observation-queue";
 
 function readToken(req: Request) {
   const bearer = req.headers.get("authorization") || req.headers.get("Authorization") || "";
@@ -131,9 +129,7 @@ async function handle(req: Request) {
     return NextResponse.json(await buildHealthPayload());
   }
 
-  const result = await processAiQueue({ limit: getLimit(req), drain: shouldDrain(req) });
-  const crmObservations = await processConversationCommercialObservationJobs({ limit: getLimit(req) });
-  return NextResponse.json({ ok: true, result, crmObservations });
+  return NextResponse.json(await runAiWorkerPass({ limit: getLimit(req), drain: shouldDrain(req) }));
 }
 
 export async function GET(req: Request) {

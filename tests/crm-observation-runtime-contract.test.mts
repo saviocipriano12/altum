@@ -36,7 +36,11 @@ test("entrada, resposta humana e resposta da IA usam a fila comercial duravel", 
 
 test("worker principal drena observacoes e publica saude operacional", async () => {
   const worker = await source("app/api/internal/jobs/ai/process/route.ts");
-  assert.match(worker, /processConversationCommercialObservationJobs/);
+  const workerPass = await source("lib/server/ai/worker-pass.ts");
+  const recovery = await source("app/api/internal/jobs/ai/recover/route.ts");
+  assert.match(worker, /runAiWorkerPass/);
+  assert.match(recovery, /runAiWorkerPass/);
+  assert.match(workerPass, /processConversationCommercialObservationJobs/);
   assert.match(worker, /getConversationCommercialObservationHealth/);
   assert.match(worker, /crmObservations/);
 });

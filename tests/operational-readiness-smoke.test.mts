@@ -50,6 +50,13 @@ test("operational schedulers point to real internal route handlers", () => {
   assert.match(vpsScheduler, /commercial-agent\) path='\/api\/internal\/jobs\/commercial-agent\/actions/);
 });
 
+test("Vercel schedules AI recovery every five minutes through its dedicated route", () => {
+  const { crons } = readJson<{ crons: Array<{ path: string; schedule: string }> }>("vercel.json");
+  const aiCrons = crons.filter(({ path }) => path.startsWith("/api/internal/jobs/ai/"));
+  assert.deepEqual(aiCrons, [{ path: "/api/internal/jobs/ai/recover", schedule: "*/5 * * * *" }]);
+  assert.ok(existsSync(routePathToFile(aiCrons[0].path)));
+});
+
 test("commercial queues have a frequent VPS worker while Vercel remains the daily backstop", () => {
   const commerceTimer = readFileSync(join(process.cwd(), "infra/jobs/altum-job-commerce-actions.timer"), "utf8");
   const commercialTimer = readFileSync(join(process.cwd(), "infra/jobs/altum-job-commercial-agent.timer"), "utf8");
@@ -68,7 +75,7 @@ test("production checklist includes the commercial workers and their Firestore i
   assert.match(checklist, /firestore:indexes:deploy/);
 });
 
-test("AI queue recovery runs every minute instead of waiting for the daily backstop", () => {
+test("VPS AI queue recovery keeps its one-minute timer", () => {
   const timer = readFileSync(join(process.cwd(), "infra/jobs/altum-job-ai.timer"), "utf8");
   const jobsReadme = readFileSync(join(process.cwd(), "infra/jobs/README.md"), "utf8");
 

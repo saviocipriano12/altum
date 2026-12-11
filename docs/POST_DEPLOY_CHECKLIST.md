@@ -44,6 +44,7 @@ Arquivo do script: `scripts/post-deploy-verify.mjs`
 - Enviar imagem, video, audio e documento: a mensagem deve aparecer imediatamente como enviando, concluir como enviada e permanecer acessivel apos recarregar a pagina.
 - Simular indisponibilidade do provider: a mensagem deve permanecer no historico com erro; o processador `GET /api/internal/jobs/chat-outbound/process` deve recuperar itens pendentes quando o provider voltar.
 - Confirmar na VPS que `altum-job-chat.timer` esta ativo (`systemctl status altum-job-chat.timer`) e que usa o mesmo `CRON_SECRET` configurado na aplicacao.
+- Conferir na Vercel a primeira execução de `/api/internal/jobs/ai/recover`, agendada a cada cinco minutos. A chamada agendada usa `CRON_SECRET`. O acionamento direto de `/api/internal/jobs/ai/process` continua usando o token dedicado da IA quando configurado.
 - Reinstalar os timers com `sudo ./install.sh` em `infra/jobs` e confirmar `altum-job-commerce-actions.timer` e `altum-job-commercial-agent.timer`. Ambos devem executar a cada cinco minutos.
 - Publicar os índices do Firestore antes de ativar a fila comercial: `npm run firestore:indexes:deploy`.
 - Conferir uma ação de ecommerce com falha: ela deve voltar de `processing` para `pending` após o prazo de recuperação e respeitar `nextAttemptAt`.

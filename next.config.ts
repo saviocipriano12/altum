@@ -39,6 +39,7 @@ const nextConfig = {
   },
   outputFileTracingIncludes: {
     "/api/internal/jobs/ai/process": ["./node_modules/ffmpeg-static/ffmpeg*"],
+    "/api/internal/jobs/ai/recover": ["./node_modules/ffmpeg-static/ffmpeg*"],
     "/api/internal/jobs/chat-outbound/process": ["./node_modules/ffmpeg-static/ffmpeg*"],
     "/api/webhooks/meta": ["./node_modules/ffmpeg-static/ffmpeg*"],
     "/api/webhooks/whatsapp": ["./node_modules/ffmpeg-static/ffmpeg*"],

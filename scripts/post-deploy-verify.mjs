@@ -87,6 +87,9 @@ async function run() {
   const internalJob = await requestJson("/api/internal/jobs/ai/process?health=1");
   assertStatus(internalJob, [401], "internal job endpoint rejects anonymous request");
 
+  const aiRecovery = await requestJson("/api/internal/jobs/ai/recover");
+  assertStatus(aiRecovery, [401], "scheduled AI recovery rejects anonymous request");
+
   const adminEndpoint = await requestJson("/api/admin/integrations/status");
   assertStatus(adminEndpoint, [401], "admin endpoint rejects anonymous request");
 
