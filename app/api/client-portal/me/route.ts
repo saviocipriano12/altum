@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { adminDb } from "@/app/lib/server/firebase-admin";
-import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
+import { PortalAuthError, requirePortalRequestContext } from "@/app/lib/server/portal-auth";
 import { canManageClientBilling } from "@/lib/tenant-billing-access";
 
 function cleanDocId(value: unknown, max = 180) {
@@ -22,12 +21,10 @@ export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const tenantId = String(searchParams.get("tenantId") || "").trim();
-    const portalUser = await requirePortalRequestUser(req, {
+    const { portalUser, tenantData } = await requirePortalRequestContext(req, {
       tenantId: tenantId || undefined,
     });
 
-    const tenantSnap = await adminDb.collection("tenants").doc(portalUser.tenantId).get();
-    const tenantData = tenantSnap.data() || {};
     const canManageBilling = canManageClientBilling(portalUser.tenantRole);
 
     return NextResponse.json({

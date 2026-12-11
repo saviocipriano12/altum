@@ -270,18 +270,22 @@ function isAgencyTenantRole(role: unknown) {
   return role === "agency_owner" || role === "agency_admin" || role === "agency_agent";
 }
 
-export async function isTenantBillingBlocked(tenantId: string) {
+export function readTenantSnapshot(tenantId: string): Promise<FirebaseFirestore.DocumentSnapshot> {
+  return adminDb.collection("tenants").doc(tenantId).get();
+}
+
+export async function isTenantBillingBlocked(tenantId: string, readTenant = readTenantSnapshot) {
   const normalizedTenantId = tenantId.trim();
   if (!normalizedTenantId) return false;
-  const snap = await adminDb.collection("tenants").doc(normalizedTenantId).get();
+  const snap = await readTenant(normalizedTenantId);
   if (!snap.exists) return false;
   const data = snap.data() as Record<string, unknown>;
   return Boolean(getTenantBillingAccessDenial(data));
 }
 
-async function assertTenantNotBillingBlocked(membership: TenantMembership) {
+async function assertTenantNotBillingBlocked(membership: TenantMembership, readTenant: typeof readTenantSnapshot) {
   if (isAgencyTenantRole(membership.role)) return;
-  if (await isTenantBillingBlocked(membership.tenantId)) {
+  if (await isTenantBillingBlocked(membership.tenantId, readTenant)) {
     throw new TenantAccessError(
       "tenant_billing_blocked",
       "Acesso ao tenant pausado por pendencia financeira."
@@ -330,7 +334,7 @@ export async function getTenantForCurrentUser(userId: string): Promise<string | 
   return membership?.tenantId || null;
 }
 
-export async function assertTenantAccess(userId: string, tenantId: string): Promise<TenantMembership> {
+export async function assertTenantAccess(userId: string, tenantId: string, readTenant = readTenantSnapshot): Promise<TenantMembership> {
   const normalizedUserId = userId.trim();
   const normalizedTenantId = tenantId.trim();
 
@@ -354,7 +358,7 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
         if (parsed.status !== "active") {
           throw new TenantAccessError("tenant_access_denied", "Usuario sem acesso a este tenant.");
         }
-        await assertTenantNotBillingBlocked(parsed);
+        await assertTenantNotBillingBlocked(parsed, readTenant);
         return parsed;
       }
     }
@@ -369,7 +373,7 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
       const legacyTenantId = String(legacy.tenantId || legacy.clientId || "").trim();
       const legacyStatus = legacy.status === "blocked" ? "blocked" : "active";
       if (legacyTenantId === normalizedTenantId && legacyStatus === "active") {
-        if (await isTenantBillingBlocked(normalizedTenantId)) {
+        if (await isTenantBillingBlocked(normalizedTenantId, readTenant)) {
           throw new TenantAccessError(
             "tenant_billing_blocked",
             "Acesso ao tenant pausado por pendencia financeira."
@@ -389,7 +393,7 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
 
     const [userSnap, tenantSnap] = await Promise.all([
       adminDb.collection("users").doc(normalizedUserId).get(),
-      adminDb.collection("tenants").doc(normalizedTenantId).get(),
+      readTenant(normalizedTenantId),
     ]);
 
     if (tenantSnap.exists && userSnap.exists) {
@@ -420,7 +424,7 @@ export async function assertTenantAccess(userId: string, tenantId: string): Prom
     throw new TenantAccessError("tenant_access_denied", "Usuario sem acesso a este tenant.");
   }
 
-  await assertTenantNotBillingBlocked(membership);
+  await assertTenantNotBillingBlocked(membership, readTenant);
 
   return membership;
 }

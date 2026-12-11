@@ -93,6 +93,44 @@ test("company selection follows membership, recovers billing, and scopes push to
       assert.equal((await unrelatedCompany.json()).tenantId, undefined);
     });
 
+    await t.test("reads the company once per session check and picks up billing changes on the next request", async t => {
+      const owner = companies.doc(activeId);
+      const agent = companies.doc(agentId);
+      const reads: string[] = [];
+      const documentReference = Object.getPrototypeOf(owner) as FirebaseFirestore.DocumentReference;
+      const originalGet = documentReference.get;
+      t.mock.method(documentReference, "get", function (this: FirebaseFirestore.DocumentReference) {
+        if (this.parent.id === "tenants") reads.push(this.id);
+        return originalGet.call(this);
+      });
+
+      await Promise.all([owner.update({ billingProvider: "asaas", platformPlan: "essencial" }),
+        agent.update({ billingProvider: "asaas", platformPlan: "essencial" })]);
+      try {
+        const [ownerResponse, agentResponse] = await Promise.all([
+          getPortalUser(request(`me?tenantId=${activeId}`)), getPortalUser(request(`me?tenantId=${agentId}`)),
+        ]);
+        assert.equal(ownerResponse.status, 200);
+        assert.equal(agentResponse.status, 200);
+        assert.deepEqual(reads.splice(0).sort(), [activeId, agentId].sort());
+        assert.equal((await ownerResponse.json()).billing.provider, "asaas");
+        assert.equal((await agentResponse.json()).billing.provider, undefined);
+
+        const defaultResponse = await getPortalUser(request("me"));
+        assert.equal(defaultResponse.status, 200);
+        assert.equal((await defaultResponse.json()).portalUser.tenantId, activeId);
+        assert.deepEqual(reads.splice(0), [activeId]);
+
+        await owner.update({ billingStatus: "past_due", billingBlockAt: new Date(Date.now() - 86_400_000) });
+        const overdue = await getPortalUser(request(`me?tenantId=${activeId}`));
+        assert.equal(overdue.status, 402);
+        assert.equal((await overdue.json()).code, "billing_grace_expired");
+        assert.deepEqual(reads.splice(0), [activeId]);
+      } finally {
+        await owner.update({ billingStatus: "active" });
+      }
+    });
+
     await t.test("reads and removes an endpoint independently for each company", async () => {
       const ids = await Promise.all([activeId, agentId].map(tenantId => upsertPortalPushSubscription({
         tenantId, uid, subscription: { endpoint, expirationTime: null, keys: { auth: "test", p256dh: "test" } },

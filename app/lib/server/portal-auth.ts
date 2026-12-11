@@ -9,6 +9,7 @@ import {
   getTenantCapabilities,
   getTenantSettings,
   isTenantBillingBlocked,
+  readTenantSnapshot,
   type TenantCapability,
 } from "@/lib/server/tenant";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
@@ -129,7 +130,8 @@ export function isPortalRole(value: unknown): value is PortalTenantRole {
 async function buildPortalUserFromMembershipUnchecked(
   decoded: DecodedIdToken,
   membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>,
-  personalName?: string,
+  personalName: string | undefined,
+  readTenant: typeof readTenantSnapshot,
 ) {
   if (!membership) return null;
   if (membership.status !== "active") {
@@ -140,7 +142,7 @@ async function buildPortalUserFromMembershipUnchecked(
     throw new PortalAuthError(403, "forbidden_portal_role", "Perfil sem acesso ao painel do cliente.");
   }
 
-  const tenantSnap = await adminDb.collection("tenants").doc(membership.tenantId).get().catch((error) => {
+  const tenantSnap = await readTenant(membership.tenantId).catch((error) => {
     if (isResourceExhausted(error)) throw quotaExceededError();
     throw error;
   });
@@ -150,11 +152,13 @@ async function buildPortalUserFromMembershipUnchecked(
   }
   const billingDenial = getTenantBillingAccessDenial(tenantData);
   if (billingDenial) throw new PortalAuthError(billingDenial.status, billingDenial.code, billingDenial.message);
-  const settings = await getTenantSettings(membership.tenantId).catch((error) => {
-    console.warn("Falha ao carregar configuracoes do tenant no portal:", membership.tenantId, error);
-    return null;
-  });
-  const entitlements = await getTenantEntitlements(membership.tenantId);
+  const [settings, entitlements] = await Promise.all([
+    getTenantSettings(membership.tenantId).catch((error) => {
+      console.warn("Falha ao carregar configuracoes do tenant no portal:", membership.tenantId, error);
+      return null;
+    }),
+    getTenantEntitlements(membership.tenantId),
+  ]);
 
   const tenantName =
     (typeof settings?.name === "string" ? settings.name : "") ||
@@ -181,9 +185,10 @@ async function buildPortalUserFromMembershipUnchecked(
 async function buildPortalUserFromMembership(
   decoded: DecodedIdToken,
   membership: Awaited<ReturnType<typeof getDefaultTenantMembershipForUser>>,
-  personalName?: string,
+  personalName: string | undefined,
+  readTenant: typeof readTenantSnapshot,
 ) {
-  try { return await buildPortalUserFromMembershipUnchecked(decoded, membership, personalName); }
+  try { return await buildPortalUserFromMembershipUnchecked(decoded, membership, personalName, readTenant); }
   catch (error) {
     if (error instanceof PortalAuthError) error.tenantId = membership?.tenantId;
     throw error;
@@ -241,9 +246,32 @@ export async function requirePortalIdentity(req: Request) {
   return { decoded, personalName };
 }
 
-export async function requirePortalRequestUser(
+function createPortalTenantReader(): typeof readTenantSnapshot {
+  const snapshots = new Map<string, ReturnType<typeof readTenantSnapshot>>();
+  return tenantId => {
+    const snapshot = snapshots.get(tenantId) ?? readTenantSnapshot(tenantId);
+    snapshots.set(tenantId, snapshot);
+    return snapshot;
+  };
+}
+
+type PortalRequestOptions = { tenantId?: string };
+
+export function requirePortalRequestUser(req: Request, options?: PortalRequestOptions): Promise<PortalRequestUser> {
+  return resolvePortalRequestUser(req, options, createPortalTenantReader());
+}
+
+export async function requirePortalRequestContext(req: Request, options?: PortalRequestOptions) {
+  const readTenant = createPortalTenantReader();
+  const portalUser = await resolvePortalRequestUser(req, options, readTenant);
+  const tenantData = (await readTenant(portalUser.tenantId)).data() ?? {};
+  return { portalUser, tenantData };
+}
+
+async function resolvePortalRequestUser(
   req: Request,
-  options?: { tenantId?: string }
+  options: PortalRequestOptions | undefined,
+  readTenant: typeof readTenantSnapshot,
 ): Promise<PortalRequestUser> {
   const { decoded, personalName } = await requirePortalIdentity(req);
   const requestedTenantId = String(options?.tenantId || "").trim();
@@ -255,8 +283,8 @@ export async function requirePortalRequestUser(
       // A abertura "como Altum" usa um tenant específico. assertTenantAccess
       // inclui administradores globais da agência, sem exigir que o admin tenha
       // um vínculo individual gravado para cada cliente.
-      const requestedMembership = await assertTenantAccess(decoded.uid, requestedTenantId);
-      const requestedPortalUser = await buildPortalUserFromMembership(decoded, requestedMembership, personalName);
+      const requestedMembership = await assertTenantAccess(decoded.uid, requestedTenantId, readTenant);
+      const requestedPortalUser = await buildPortalUserFromMembership(decoded, requestedMembership, personalName, readTenant);
       if (requestedPortalUser) {
         return requestedPortalUser;
       }
@@ -264,7 +292,7 @@ export async function requirePortalRequestUser(
       if (isResourceExhausted(error)) throw quotaExceededError();
       if (error instanceof TenantAccessError && error.code === "tenant_billing_blocked") {
         // The access check already established the relationship with this tenant.
-        const tenant = (await adminDb.collection("tenants").doc(requestedTenantId).get()).data() ?? {};
+        const tenant = (await readTenant(requestedTenantId)).data() ?? {};
         if (tenant.signupSource === "self_service" && !decoded.email_verified) {
           throw new PortalAuthError(403, "email_not_verified", "Confirme seu e-mail antes de acessar a plataforma.");
         }
@@ -289,7 +317,7 @@ export async function requirePortalRequestUser(
     throw error;
   });
   if (membership) {
-    const portalUser = await buildPortalUserFromMembership(decoded, membership, personalName);
+    const portalUser = await buildPortalUserFromMembership(decoded, membership, personalName, readTenant);
     if (portalUser) return portalUser;
   }
 
@@ -322,7 +350,7 @@ export async function requirePortalRequestUser(
     }
   }
 
-  const billingBlocked = await isTenantBillingBlocked(tenantId).catch((error) => {
+  const billingBlocked = await isTenantBillingBlocked(tenantId, readTenant).catch((error) => {
     if (isResourceExhausted(error)) throw quotaExceededError();
     throw error;
   });
