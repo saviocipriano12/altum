@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readExplicitAppointmentPreference } from "../lib/appointment-preference.ts";
-import { appointmentConditionReply, appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
+import { combineAppointmentDayAndHour, readAppointmentDayOnly, readExplicitAppointmentPreference } from "../lib/appointment-preference.ts";
+import { appointmentConditionReply, appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestHourQuestion, appointmentRequestReply, appointmentRequestTimeQuestion,
   readPendingAppointmentChange, requestsNewAppointment } from "../lib/appointment-request.ts";
 
 test("recognizes a customer asking for a new meeting with or without a preference", () => {
@@ -98,4 +98,22 @@ test("leaves broad, competing, elapsed, invalid and ambiguous preferences for th
   }
   assert.equal(readExplicitAppointmentPreference("Dia 14/3 às 2:30", Date.parse("2027-03-13T16:00:00Z"), "America/New_York"), null);
   assert.equal(readPendingAppointmentChange("Prefiro terça às 14h", appointmentConflictReply), "preference");
+});
+
+test("anchors a day-only meeting answer to its original message and accepts one exact hour", () => {
+  const timeZone = "America/Sao_Paulo";
+  const monday = Date.parse("2026-12-07T15:00:00Z");
+  const tuesdayMorning = Date.parse("2026-12-08T12:00:00Z");
+  const day = readAppointmentDayOnly("Amanhã.", monday, timeZone);
+  assert.deepEqual(day, {date: "2026-12-08", timeZone});
+  assert.equal(readAppointmentDayOnly("Quero agendar uma reunião sexta-feira", monday, timeZone)?.date, "2026-12-11");
+  assert.equal(readAppointmentDayOnly("Quero agendar uma reunião sexta à tarde", monday, timeZone), null);
+  assert.equal(readAppointmentDayOnly("Dia 31/2", monday, timeZone), null);
+  assert.equal(readPendingAppointmentChange("Pode confirmar às 15h?", appointmentRequestHourQuestion), "preference");
+  assert.equal(readPendingAppointmentChange("Pode confirmar às 15h?", "Qual o horário de entrega?"), null);
+  assert.equal(combineAppointmentDayAndHour(day!.date, "Pode confirmar às 15h?", tuesdayMorning, timeZone)?.startAt, "2026-12-08T18:00:00.000Z");
+  for (const hour of ["às 25h", "às 15h ou às 16h", "às 15h se meu sócio puder", "às 15h no horário de Lisboa"]) {
+    assert.equal(combineAppointmentDayAndHour(day!.date, hour, tuesdayMorning, timeZone), null);
+  }
+  assert.equal(combineAppointmentDayAndHour(day!.date, "às 15h", tuesdayMorning + 86_400_000, timeZone), null);
 });

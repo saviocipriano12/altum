@@ -4,7 +4,7 @@ import {FieldValue, Timestamp, type DocumentSnapshot, type Transaction} from "fi
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {matchesAiAppointmentHours} from "@/lib/ai-appointment-hours";
 import {type CustomerAppointmentPreference} from "@/lib/appointment-preference";
-import {isAppointmentBookingPrompt} from "@/lib/appointment-request";
+import {appointmentRequestHourQuestion, isAppointmentBookingPrompt} from "@/lib/appointment-request";
 import {normalizeAppointmentNoticeProof, type AppointmentNoticeProof} from "@/lib/appointment-notice-proof";
 import {resolveCommercialAssigneeId} from "@/lib/commercial-record-access";
 import {isConversationMessageId} from "@/lib/conversation-source-link";
@@ -96,6 +96,12 @@ async function readAiBookingEvidence(tx: Transaction, appointment: DocumentSnaps
       prompt.get("tenantId") !== input.tenantId || prompt.get("chatId") !== chatId || prompt.get("senderId") !== "altum_ai" ||
       prompt.get("aiGenerated") !== true || prompt.get("deletedAt") || !["sent", "delivered", "read"].includes(prompt.get("deliveryStatus")) ||
       !isAppointmentBookingPrompt(prompt.get("text")) || job.get("text") !== prompt.get("text")) return null;
+  if (update.daySourceMessageId) {
+    const dateSource = evidence.newer[1] ?? evidence.source;
+    if (prompt.get("text") !== appointmentRequestHourQuestion || dateSource.id !== sourceMessageId ||
+        dateSource.id !== update.daySourceMessageId || dateSource.get("deletedAt") ||
+        update.daySourceRevision !== observationSnapshotVersion(dateSource.updateTime)) return null;
+  }
   return evidence;
 }
 

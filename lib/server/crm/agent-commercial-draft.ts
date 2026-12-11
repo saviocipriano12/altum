@@ -12,7 +12,8 @@ import {assertChatStateScope} from "@/lib/chat-state-scope";
 import {hasTenantModule, normalizeTenantEntitlements} from "@/lib/tenant-entitlements";
 import {observationSnapshotVersion} from "./observation-receipt-identity";
 import type {PendingAppointmentChange} from "@/lib/appointment-request";
-import {readExplicitAppointmentPreference, type CustomerAppointmentPreference} from "@/lib/appointment-preference";
+import {combineAppointmentDayAndHour, readAppointmentDayOnly, readAppointmentHourOnly, readExplicitAppointmentPreference, type CustomerAppointmentPreference} from "@/lib/appointment-preference";
+import {appointmentTimeZone} from "@/lib/appointment-clock";
 import {readAiBookingReceipt} from "./ai-appointment-confirmation";
 import {hasAppointmentConflict} from "./appointment-availability";
 import {isConversationMessageId} from "@/lib/conversation-source-link";
@@ -49,9 +50,7 @@ async function readCustomerAppointmentMessage(tx: FirebaseFirestore.Transaction,
 }
 
 async function checkedCustomerPreference(tx: FirebaseFirestore.Transaction, fence: ConversationCommercialFence,
-  appointmentId: string, owner: unknown, summary: string | null, occurredAt: unknown, timeZone: unknown): Promise<CustomerAppointmentPreference | null> {
-  if (!summary || !(occurredAt instanceof Timestamp)) return null;
-  const slot = readExplicitAppointmentPreference(summary, occurredAt.toMillis(), timeZone);
+  appointmentId: string, owner: unknown, slot: ReturnType<typeof readExplicitAppointmentPreference>): Promise<CustomerAppointmentPreference | null> {
   const checkedAt = new Date().toISOString();
   if (!slot || slot.startAt <= checkedAt) return null;
   const conflict = await hasAppointmentConflict(tx, adminDb, {
@@ -100,13 +99,16 @@ export async function findPendingCustomerAppointment(fence: ConversationCommerci
 
 /** A customer's newer preference changes the draft and its review, without reserving a slot. */
 export async function changePendingCustomerAppointment(fence: ConversationCommercialFence, appointmentId: string,
-  kind: PendingAppointmentChange, summary: string, previousPromptId?: string) {
+  kind: PendingAppointmentChange, summary: string, previousPrompt?: {id: string; askedForHour: boolean}) {
   return adminDb.runTransaction(async tx => {
     if (!await matchesConversationCommercialFence(tx, fence)) throw new AgentCommercialContextChanged();
     const {message, timeZone, sourceMessageGeneration, sourceMessageRevision} = await readCustomerAppointmentMessage(tx, fence, summary);
     const receiptRef = appointmentChangeReceipt(fence);
     const appointmentRef = adminDb.collection("appointments").doc(appointmentId);
     const [receipt, appointment] = await tx.getAll(receiptRef, appointmentRef);
+    const occurred = message.get("createdAt");
+    if (!(occurred instanceof Timestamp)) throw new AgentCommercialContextChanged();
+    const requestedDay = kind === "preference" ? readAppointmentDayOnly(summary, occurred.toMillis(), timeZone) : null;
     if (receipt.exists) {
       if (receipt.get("tenantId") !== fence.tenantId || receipt.get("referenceId") !== appointmentId ||
         receipt.get("sourceMessageRevision") !== sourceMessageRevision || receipt.get("changeKind") !== kind ||
@@ -114,11 +116,10 @@ export async function changePendingCustomerAppointment(fence: ConversationCommer
       const confirmation = kind === "preference" ? readAiBookingReceipt(appointment, fence.messageId) : null;
       if (!confirmation && appointment.get("status") !== (kind === "cancel" ? "canceled" : "draft")) throw new AgentCommercialContextChanged();
       return {confirmation, preference: (appointment.get("customerAppointmentPreference") as CustomerAppointmentPreference | undefined) ?? null,
-        canAutoConfirm: Boolean(appointment.get("aiBookingPromptSourceMessageId"))};
+        canAutoConfirm: Boolean(appointment.get("aiBookingPromptSourceMessageId")), requestedDay};
     }
     const originalId = appointment.get("sourceMessageId"), reviewId = appointment.get("reviewActionId");
-    const occurred = message.get("createdAt");
-    if (!(occurred instanceof Timestamp) || !isConversationMessageId(originalId) ||
+    if (!isConversationMessageId(originalId) ||
       typeof reviewId !== "string" || !/^agent_review_[a-f0-9]{64}$/.test(reviewId)) throw new AgentCommercialContextChanged();
     const [original, review] = await tx.getAll(adminDb.collection("messages").doc(originalId), adminDb.collection("commercial_agent_actions").doc(reviewId));
     const [drafts, newer] = await Promise.all([tx.get(conversationAppointments(fence)),
@@ -134,11 +135,25 @@ export async function changePendingCustomerAppointment(fence: ConversationCommer
       review.get("tenantId") !== fence.tenantId || review.get("leadId") !== fence.leadId || review.get("type") !== "review_appointment" ||
       review.get("referenceCollection") !== "appointments" || review.get("referenceId") !== appointmentId ||
       review.get("sourceMessageId") !== (appointment.get("reviewOriginMessageId") || originalId)) throw new AgentCommercialContextChanged();
-    const customerAppointmentPreference = kind === "preference" ? await checkedCustomerPreference(tx,
-      fence, appointmentId, appointment.get("ownerUserId"), summary, occurred, timeZone) : null;
     const previousRequest = appointment.get("customerRequestUpdate.messageId") || originalId;
-    const canAutoConfirm = Boolean(customerAppointmentPreference && previousPromptId && isConversationMessageId(previousRequest) &&
-      aiConversationTextIdentity({tenantId: fence.tenantId, chatId: fence.chatId, sourceMessageId: previousRequest, slot: "primary"}).messageId === previousPromptId);
+    const followsAppointmentPrompt = isConversationMessageId(previousRequest) && previousPrompt &&
+      aiConversationTextIdentity({tenantId: fence.tenantId, chatId: fence.chatId, sourceMessageId: previousRequest, slot: "primary"}).messageId === previousPrompt.id;
+    let slot = kind === "preference" ? readExplicitAppointmentPreference(summary, occurred.toMillis(), timeZone) : null;
+    let dayEvidence: {daySourceMessageId: string; daySourceRevision: string} | undefined;
+    if (!slot && kind === "preference" && followsAppointmentPrompt && previousPrompt.askedForHour && readAppointmentHourOnly(summary)) {
+      const prior = previousRequest === originalId ? original : await tx.get(adminDb.collection("messages").doc(previousRequest));
+      const priorRevision = observationSnapshotVersion(prior.updateTime);
+      const expectedRevision = prior.id === originalId ? appointment.get("sourceMessageRevision") : appointment.get("customerRequestUpdate.messageRevision");
+      const day = appointment.get("customerAppointmentDay");
+      if (prior.get("tenantId") === fence.tenantId && prior.get("chatId") === fence.chatId && prior.get("sender") === "client" &&
+          prior.get("type") === "text" && !prior.get("deletedAt") && prior.get("createdAt")?.isEqual?.(previousTime) &&
+          priorRevision && priorRevision === expectedRevision && typeof day?.date === "string" && day.timeZone === appointmentTimeZone(timeZone)) {
+        slot = combineAppointmentDayAndHour(day.date, summary, occurred.toMillis(), timeZone);
+        if (slot) dayEvidence = {daySourceMessageId: prior.id, daySourceRevision: priorRevision};
+      }
+    }
+    const customerAppointmentPreference = await checkedCustomerPreference(tx, fence, appointmentId, appointment.get("ownerUserId"), slot);
+    const canAutoConfirm = Boolean(customerAppointmentPreference && followsAppointmentPrompt);
     const now = FieldValue.serverTimestamp();
     const cancel = kind === "cancel";
     const renewed = expired && !cancel ? await prepareConversationCommercialAction(tx, {
@@ -147,8 +162,9 @@ export async function changePendingCustomerAppointment(fence: ConversationCommer
       referenceCollection: "appointments", referenceId: appointmentId, dedupeKey: `appointment:${appointmentId}:renewal`,
       payload: {requiresCustomerConfirmation: true},
     }) : null;
-    tx.update(appointmentRef, {customerAppointmentPreference: customerAppointmentPreference ?? FieldValue.delete(), customerRequestUpdate: {kind, text: summary, messageId: fence.messageId,
-      messageGeneration: sourceMessageGeneration, messageRevision: sourceMessageRevision, occurredAt: occurred},
+    tx.update(appointmentRef, {customerAppointmentPreference: customerAppointmentPreference ?? FieldValue.delete(),
+      customerAppointmentDay: requestedDay ?? FieldValue.delete(), customerRequestUpdate: {kind, text: summary, messageId: fence.messageId,
+      messageGeneration: sourceMessageGeneration, messageRevision: sourceMessageRevision, occurredAt: occurred, ...dayEvidence},
       aiBookingPromptSourceMessageId: canAutoConfirm ? previousRequest : FieldValue.delete(),
       ...(cancel ? {status: "canceled", canceledByCustomer: true, cancelReason: "customer_request_withdrawn"} : {}),
       ...(renewed ? {status: "draft", cancelReason: FieldValue.delete(), reviewActionId: renewed.result.id, reviewOriginMessageId: fence.messageId} : {}),
@@ -161,7 +177,7 @@ export async function changePendingCustomerAppointment(fence: ConversationCommer
       title: cancel ? "Cliente retirou o pedido de reunião" : "Cliente alterou o pedido de reunião", changeKind: kind,
       referenceId: appointmentId, referenceCollection: "appointments", evidenceMessageId: fence.messageId, sourceMessageRevision,
       sourceChatId: fence.chatId, actorId: "ai_sales_agent", actorName: "AI Sales Agent", createdAt: now});
-    return {confirmation: null, preference: customerAppointmentPreference, canAutoConfirm};
+    return {confirmation: null, preference: customerAppointmentPreference, canAutoConfirm, requestedDay};
   });
 }
 
@@ -190,12 +206,15 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
       if (input.kind !== "appointment" || input.slot) throw new Error("CRM_CUSTOMER_REQUEST_DRAFT_INVALID");
       requestSource = await readCustomerAppointmentMessage(tx, fence, input.summary);
     }
+    const occurred = requestSource?.message.get("createdAt");
+    const requestedDay = input.summary && occurred instanceof Timestamp
+      ? readAppointmentDayOnly(input.summary, occurred.toMillis(), requestSource?.timeZone) : null;
     const saved = await tx.get(ref), lead = (await tx.get(leadRef)).data()!, receipt = await tx.get(eventRef);
     if (saved.exists) {
       if (saved.data()?.tenantId !== input.tenantId || saved.data()?.leadId !== input.leadId || saved.data()?.sourceMessageId !== fence.messageId || !saved.data()?.sourceLeadGeneration?.isEqual(fence.leadGeneration)) throw new Error("CRM_AGENT_DRAFT_IDENTITY_CONFLICT");
       if (requestSource) {
         const confirmation = readAiBookingReceipt(saved, fence.messageId);
-        if (confirmation && saved.get("sourceMessageRevision") === requestSource.sourceMessageRevision) return {id, confirmation, customerAppointmentPreference: null};
+        if (confirmation && saved.get("sourceMessageRevision") === requestSource.sourceMessageRevision) return {id, confirmation, customerAppointmentPreference: null, requestedDay};
         const acceptedReviewId = saved.get("reviewActionId");
         if (saved.get("requestedByCustomer") !== true || saved.get("status") !== "draft" ||
           saved.get("sourceMessageRevision") !== requestSource.sourceMessageRevision ||
@@ -204,7 +223,7 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
         if (review.get("status") !== "pending_approval" || review.get("tenantId") !== input.tenantId ||
           review.get("referenceId") !== id || review.get("sourceMessageId") !== fence.messageId) throw new AgentCommercialContextChanged();
       }
-      return {id, confirmation: null, customerAppointmentPreference: (saved.get("customerAppointmentPreference") as CustomerAppointmentPreference | undefined) ?? null};
+      return {id, confirmation: null, customerAppointmentPreference: (saved.get("customerAppointmentPreference") as CustomerAppointmentPreference | undefined) ?? null, requestedDay};
     }
     if (receipt.exists) {
       if (receipt.data()?.tenantId !== input.tenantId || receipt.data()?.referenceId !== id || receipt.data()?.referenceCollection !== collection) throw new Error("CRM_AGENT_DRAFT_RECEIPT_CONFLICT");
@@ -213,8 +232,9 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
     }
     const ownerId = lead.assignedTo || lead.ownerId || lead.ownerUserId || null, ownerName = lead.ownerName || lead.owner || null;
     const leadName = lead.nome || lead.name || null, leadCompany = lead.empresa || lead.company || null;
-    const customerAppointmentPreference = requestSource ? await checkedCustomerPreference(tx, fence, id, ownerId,
-      input.summary, requestSource.message.get("createdAt"), requestSource.timeZone) : null;
+    const slot = input.summary && occurred instanceof Timestamp
+      ? readExplicitAppointmentPreference(input.summary, occurred.toMillis(), requestSource?.timeZone) : null;
+    const customerAppointmentPreference = await checkedCustomerPreference(tx, fence, id, ownerId, slot);
     const action = await prepareConversationCommercialAction(tx, {
       tenantId: input.tenantId, leadId: input.leadId, chatId: fence.chatId, conversationFence: fence,
       type: input.kind === "proposal" ? "review_proposal" : "review_appointment",
@@ -236,6 +256,7 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
       location: null, meetingUrl: null, notes: input.summary, ownerUserId: ownerId, ownerName,
       ...(requestSource ? {requestedByCustomer: true, sourceMessageGeneration: requestSource.sourceMessageGeneration,
         sourceMessageRevision: requestSource.sourceMessageRevision} : {}),
+      ...(requestedDay ? {customerAppointmentDay: requestedDay} : {}),
       ...(customerAppointmentPreference ? {customerAppointmentPreference} : {})});
     action.write(); writeOutcome();
     tx.create(eventRef, {
@@ -244,6 +265,6 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
       referenceId: id, referenceCollection: collection, evidenceMessageId: fence.messageId, sourceChatId: fence.chatId,
       actorId: "ai_sales_agent", actorName: "AI Sales Agent", createdAt: FieldValue.serverTimestamp(),
     });
-    return {id, confirmation: null, customerAppointmentPreference};
+    return {id, confirmation: null, customerAppointmentPreference, requestedDay};
   });
 }

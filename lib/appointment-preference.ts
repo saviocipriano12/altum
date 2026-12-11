@@ -14,6 +14,8 @@ const dayMs = 86_400_000;
 const weekdays = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
 const datePattern = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{4})?|hoje|amanha|domingo|segunda(?:-feira)?|terca(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|sabado)\b/gu;
 const clockPattern = /\b(?:as\s+(\d{1,2})(?:\s*h\s*(\d{2})?|:(\d{2}))?|(\d{1,2})(?:\s*h\s*(\d{2})?|:(\d{2})))\b(?![:\d]|\s*h\b)/gu;
+const dayOnlyPattern = /^(?:(?:pode ser|pode confirmar|prefiro|consigo|quero (?:agendar|marcar) (?:uma |a )?(?:reuniao|demonstracao|visita|consulta|call)) )?(?:(?:para|pra|na|no) )?(?:dia )?(\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{4})?|hoje|amanha|domingo|segunda(?:-feira)?|terca(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|sabado)[.!?]*$/u;
+const hourOnlyPattern = /^(?:(?:pode ser|pode confirmar|prefiro|consigo) )?((?:as )\d{1,2}(?:\s*h\s*\d{0,2}|:\d{2})?|\d{1,2}(?:\s*h\s*\d{0,2}|:\d{2}))[.!?]*$/u;
 
 function unresolvedCondition(input: string, time: RegExpMatchArray) {
   const afterTime = input.slice((time.index ?? 0) + time[0].length);
@@ -46,6 +48,31 @@ function civilDate(mark: string, today: Date) {
   const make = (chosenYear: string | number) => String(chosenYear) + "-" + month.padStart(2, "0") + "-" + day.padStart(2, "0");
   const date = make(year || today.getUTCFullYear());
   return !year && date < today.toISOString().slice(0, 10) ? make(today.getUTCFullYear() + 1) : date;
+}
+
+/** A date-only answer is anchored to the message in which the customer gave the day. */
+export function readAppointmentDayOnly(message: string, receivedAt: number, configuredTimeZone: unknown) {
+  if (!message || message.length > 160 || !Number.isFinite(receivedAt)) return null;
+  const day = dayOnlyPattern.exec(normalizePreference(message))?.[1];
+  const timeZone = appointmentTimeZone(configuredTimeZone);
+  if (!day || !timeZone) return null;
+  const localDate = companyDateKeyFormatter(timeZone)(new Date(receivedAt));
+  const today = new Date(localDate + "T12:00:00Z");
+  const selected = civilDate(day, today);
+  if (!selected) return null;
+  const parsed = new Date(selected + "T12:00:00Z");
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === selected &&
+    parsed >= today && parsed.getTime() - today.getTime() <= 90 * dayMs ? {date: selected, timeZone} : null;
+}
+
+export function readAppointmentHourOnly(message: string) {
+  if (!message || message.length > 120) return null;
+  return hourOnlyPattern.exec(normalizePreference(message))?.[1] ?? null;
+}
+
+export function combineAppointmentDayAndHour(day: string, hourMessage: string, receivedAt: number, timeZone: unknown) {
+  const hour = readAppointmentHourOnly(hourMessage);
+  return hour ? readExplicitAppointmentPreference(day + " " + hour, receivedAt, timeZone) : null;
 }
 
 /** Resolves one explicit date and time from a customer message, anchored to when it was received. */

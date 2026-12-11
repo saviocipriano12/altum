@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import test from "node:test";
-import {appointmentConditionReply, appointmentConflictReply} from "../lib/appointment-request";
+import {appointmentConditionReply, appointmentConflictReply, appointmentRequestHourQuestion} from "../lib/appointment-request";
 
 test("AI booking reviews unsafe requests and sends one confirmation for a reserved slot", async () => {
   assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d{1,5}$/);
@@ -181,7 +181,7 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
     assert.equal(review.get("status"), "approved");
 
     async function continueConversation(name: string, time: number, copiedPrompt = false, channel = "site_chat",
-      afterOccupiedSlot?: { initialHour: number; nextStart: string; nextEnd: string }) {
+      afterOccupiedSlot?: { initialHour: number; nextStart: string; nextEnd: string }, splitDay?: "valid" | "edited") {
       const chat = adminDb.collection("chats").doc(tenantId + "_site_chat_" + name);
       const lead = adminDb.collection("leads").doc(tenantId + "_site_lead_" + name);
       const whatsapp = channel === "whatsapp";
@@ -254,7 +254,21 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
         });
         await batch.commit();
       }
-      const second = await turn("preference", afterOccupiedSlot
+      const dateTurn = splitDay ? await turn("date_only", `Pode ser dia ${spoken}.`, new Date(agedAt + 90_000)) : null;
+      if (dateTurn) {
+        assert.equal(dateTurn.reply.get("text"), appointmentRequestHourQuestion);
+        const partial = await draft.ref.get();
+        assert.equal(partial.get("status"), "draft");
+        assert.equal(partial.get("customerAppointmentDay.date"), day);
+        assert.equal(partial.get("startAt"), null);
+        assert.equal(calendarChecks, beforeChecks);
+        await Promise.all([
+          dateTurn.reply.ref.update({createdAt: new Date(agedAt + 100_000)}),
+          adminDb.collection("chat_outbound_jobs").doc(dateTurn.outboxId).update({completedAt: new Date(agedAt + 100_000)}),
+        ]);
+        if (splitDay === "edited") await dateTurn.message.update({text: "Vou precisar de outro dia."});
+      }
+      const second = await turn("preference", splitDay ? `Pode confirmar às ${time}h?` : afterOccupiedSlot
         ? `Quero marcar uma reunião dia ${spoken} às ${time}h.`
         : `Pode ser dia ${spoken} às ${time}h.`, new Date());
       if (legacyLog) {
@@ -265,15 +279,19 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       assert.equal(rows.size, 1);
       assert.equal(rows.docs[0].id, draft.id);
       assert.equal(rows.docs[0].get("sourceMessageId"), first.message.id);
-      assert.equal(rows.docs[0].get("customerAppointmentPreference.sourceMessageId"), second.message.id);
-      assert.equal(calendarChecks, beforeChecks + Number(Boolean(afterOccupiedSlot)) + (copiedPrompt ? 0 : 1));
+      assert.equal(rows.docs[0].get("customerAppointmentPreference.sourceMessageId"), splitDay === "edited" ? undefined : second.message.id);
+      assert.equal(calendarChecks, beforeChecks + Number(Boolean(afterOccupiedSlot)) + (copiedPrompt || splitDay === "edited" ? 0 : 1));
       assert.equal(delivered.length, beforeWhatsApp + (whatsapp ? 2 : 0));
-      if (copiedPrompt) {
+      if (splitDay === "edited") {
+        assert.equal(rows.docs[0].get("status"), "draft");
+        assert.match(second.reply.get("text"), /Qual dia ou horário funciona melhor/);
+      } else if (copiedPrompt) {
         assert.equal(rows.docs[0].get("status"), "draft");
         assert.match(second.reply.get("text"), /A equipe vai conferir/);
       } else {
         assert.equal(rows.docs[0].get("status"), "confirmed");
         assert.equal(rows.docs[0].get("startAt"), range.start);
+        if (dateTurn) assert.equal(rows.docs[0].get("customerRequestUpdate.daySourceMessageId"), dateTurn.message.id);
         const renewedReview = adminDb.collection("commercial_agent_actions").doc(rows.docs[0].get("reviewActionId"));
         assert.notEqual(renewedReview.id, originalReview.id);
         assert.equal((await renewedReview.get()).get("status"), "approved");
@@ -282,7 +300,7 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       await processAiJobNow(second.job.jobId);
       const messages = await adminDb.collection("messages").where("tenantId", "==", tenantId)
         .where("chatId", "==", chat.id).where("sender", "==", "agent").get();
-      assert.equal(messages.size, copiedPrompt || whatsapp ? 3 : 2);
+      assert.equal(messages.size, copiedPrompt || whatsapp || splitDay ? 3 : 2);
       console.log(name + ": " + rows.docs[0].get("status"));
     }
     range = {start: endAt, end: siteEndAt};
@@ -294,6 +312,9 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
     provider = "busy";
     await continueConversation("alt_after_google_busy_and_49_hours", 15, false, "site_chat",
       {initialHour: 11, nextStart: day + "T18:00:00.000Z", nextEnd: day + "T19:00:00.000Z"});
+    range = {start: day + "T19:00:00.000Z", end: day + "T20:00:00.000Z"};
+    await continueConversation("split_preference_after_49_hours", 16, false, "site_chat", undefined, "valid");
+    await continueConversation("split_preference_with_edited_date", 17, false, "site_chat", undefined, "edited");
   } finally {
     globalThis.fetch = originalFetch;
     for (const collection of await adminDb.listCollections()) {

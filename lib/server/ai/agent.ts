@@ -106,7 +106,7 @@ import { activityDateIso } from "@/lib/crm-activity";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
 import {confirmCustomerAppointmentWithAi, type AiBookingReceipt} from "@/lib/server/crm/ai-appointment-confirmation";
 import {changePendingCustomerAppointment, createConversationCommercialDraft, prepareCustomerAppointmentRequest, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
-import { appointmentConditionReply, appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
+import { appointmentConditionReply, appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestHourQuestion, appointmentRequestTimeQuestion,
   isAppointmentBookingPrompt, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
 import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
@@ -6730,7 +6730,8 @@ const handlerEffects: HandlerEffect[] = [];
       if (appointmentChange && pendingAppointmentId) {
         if (!await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId })) return { decision: "skip", reason: "appointment_request_superseded" };
         const updated = await changePendingCustomerAppointment(conversationFence, pendingAppointmentId, appointmentChange, inboundText,
-          canConfirmByText && isAppointmentBookingPrompt(previousDeliveredReply) ? previousTurn?.id : undefined);
+          previousTurn && isAppointmentBookingPrompt(previousDeliveredReply)
+            ? {id: previousTurn.id, askedForHour: previousDeliveredReply === appointmentRequestHourQuestion} : undefined);
         appointmentConfirmation = updated.confirmation;
         let slotOccupied = updated.preference?.conflict === true;
         if (!appointmentConfirmation && canConfirmByText && updated.canAutoConfirm && updated.preference) {
@@ -6742,7 +6743,8 @@ const handlerEffects: HandlerEffect[] = [];
         }
         if (appointmentChange === "cancel") appointmentReply = "Retirei seu pedido de reunião. Se quiser retomar depois, é só me avisar.";
         else appointmentReply = appointmentConfirmation?.text || (slotOccupied ? appointmentConflictReply :
-          conditionReply || (updated.preference ? appointmentPreferenceReply : appointmentPreferenceQuestion));
+          conditionReply || (updated.requestedDay ? appointmentRequestHourQuestion :
+            updated.preference ? appointmentPreferenceReply : appointmentPreferenceQuestion));
       } else {
         const prepared = await prepareCustomerAppointmentRequest({
           tenantId, leadId: conversationFence.leadId, conversationFence,
@@ -6758,7 +6760,8 @@ const handlerEffects: HandlerEffect[] = [];
           slotOccupied ||= attempt.slotOccupied;
         }
         appointmentReply = appointmentConfirmation?.text || (slotOccupied ? appointmentConflictReply :
-          conditionReply || (canConfirmByText && !prepared.customerAppointmentPreference ? appointmentRequestTimeQuestion : appointmentRequestReply));
+          conditionReply || (prepared.requestedDay ? appointmentRequestHourQuestion :
+            canConfirmByText && !prepared.customerAppointmentPreference ? appointmentRequestTimeQuestion : appointmentRequestReply));
       }
     } catch (error) {
       if (error instanceof AgentCommercialContextChanged) return { decision: "skip", reason: "appointment_request_context_changed" };
