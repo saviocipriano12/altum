@@ -148,7 +148,7 @@ test("an admin offer takes precedence over trial access in the client panel", ()
     "utf8"
   );
 
-  assert.equal(trial.includes("isAdminManagedAccess(input.currentEntitlements)"), true);
+  assert.match(trial, /if \(input\.source !== "admin" && isAdminManagedAccess\(current\)\) \{\s*return current;/);
   assert.equal(adminEntitlements.includes('entitlementSource: "admin_custom"'), true);
   assert.equal(clientMe.includes("entitlements: portalUser.entitlements"), true);
   assert.equal(clientMe.includes("ensureActiveTrialFullAccess"), false);
@@ -156,12 +156,10 @@ test("an admin offer takes precedence over trial access in the client panel", ()
 });
 
 test("opening the client panel is read-only for the commercial offer", () => {
-  const trial = readFileSync(
-    resolve(process.cwd(), "lib/server/platform-plan-entitlements.ts"),
-    "utf8"
-  );
-  assert.equal(trial.includes("!input.currentEntitlements.isLegacyFallback"), true);
-  assert.equal(trial.includes("Uma leitura de sessão nunca deve reabrir módulos"), true);
+  const clientMe = readFileSync(resolve(process.cwd(), "app/api/client-portal/me/route.ts"), "utf8");
+  assert.match(clientMe, /requirePortalRequestUser\(/);
+  assert.match(clientMe, /entitlements: portalUser\.entitlements/);
+  assert.doesNotMatch(clientMe, /ensureActiveTrialFullAccess|applyPlatformPlanEntitlements/);
 });
 
 test("Altum administrators can open a specific customer tenant without an individual membership", () => {

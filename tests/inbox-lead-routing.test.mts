@@ -27,7 +27,7 @@ test("inbox filter values persist per tenant and the disclosure stays collapsibl
   assert.match(page, /aria-label=\{showAdvancedFilters \? "Ocultar filtros" : "Mostrar filtros"\}/);
   assert.match(page, /aria-expanded=\{showAdvancedFilters\}/);
   assert.match(page, /altum:inbox-filters:\$\{tenant\.tenantId\}/);
-  assert.match(page, /window\.localStorage\.setItem\(`altum:inbox-filters:\$\{tenant\.tenantId\}`/);
-  assert.match(page, /window\.localStorage\.getItem\(`altum:inbox-filters:\$\{tenant\.tenantId\}`\)/);
+  assert.match(page, /writeClientPreference\(`altum:inbox-filters:\$\{tenant\.tenantId\}`/);
+  assert.match(page, /readClientPreference\(`altum:inbox-filters:\$\{tenant\.tenantId\}`\)/);
   assert.match(page, /expanded: showAdvancedFilters/);
 });

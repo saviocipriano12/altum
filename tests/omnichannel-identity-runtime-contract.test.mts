@@ -21,8 +21,9 @@ test("sincronizacao historica do Messenger usa o mesmo contrato canonico", async
 
 test("WhatsApp consulta o contato canonico antes de criar outro lead", async () => {
   const webhook = await source("app/api/webhooks/whatsapp/route.ts");
-  assert.match(webhook, /findContactProfile\(\{ tenantId, phone \}\)/);
-  assert.match(webhook, /contactId/);
+  assert.match(webhook, /findContactProfile\(\{ tenantId, phone, phoneIncludesCountryCode \}\)/);
+  assert.match(webhook, /await resolveLeadOwner\(from, tenantId(?:, true)?\);\s*let resolvedLeadId = ownerFromLead\.leadId;[\s\S]+?&& !resolvedLeadId\)\s*\{[\s\S]+?await recordInboundLead/);
+  assert.match(webhook, /updateExistingInboundOpportunity\(opportunityScope, resolvedLeadId, \{ contactId,/);
 });
 
 test("Inbox esconde apenas aliases depois que as mensagens foram migradas", async () => {

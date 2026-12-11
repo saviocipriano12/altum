@@ -10,7 +10,10 @@ test("analytics exige consentimento e bloqueia superfícies autenticadas e incor
   const tracking = await source("components/analytics/TrackingScripts.tsx");
 
   assert.match(tracking, /consent === "granted"/);
-  assert.match(tracking, /TRACKING_BLOCKED_PREFIXES = \["\/admin", "\/cliente", "\/api", "\/embed", "\/widget"\]/);
+  const blockedPrefixes = tracking.match(/TRACKING_BLOCKED_PREFIXES = (\[[^\]]+\])/);
+  assert.ok(blockedPrefixes);
+  const prefixes: string[] = JSON.parse(blockedPrefixes[1]);
+  for (const path of ["/admin", "/cliente", "/api", "/equipe", "/embed", "/widget"]) assert.ok(prefixes.includes(path));
   assert.match(tracking, /TRACKING_BLOCKED_PATHS = new Set\(\["\/login", "\/cadastro"\]\)/);
   assert.match(tracking, /page_location: `\$\{window\.location\.origin\}\$\{pathname\}`/);
   assert.doesNotMatch(tracking, /searchParams|window\.location\.href/);
@@ -28,7 +31,7 @@ test("URLs publicas removem espacos do ambiente e usam o dominio canonico", asyn
   ]);
 
   for (const content of [schema, sitemap, robots, layout]) {
-    assert.match(content, /altumia\.com\.br/);
+    assert.match(content, /cyprian\.company/);
     assert.match(content, /\.trim\(\)/);
   }
 });

@@ -5,16 +5,16 @@ import test from "node:test";
 
 test("eventos do runtime preservam o dono ao entregar atualização no Comando", () => {
   const source = readFileSync(join(process.cwd(), "app", "api", "internal", "agent-runtime", "events", "route.ts"), "utf8");
-  assert.match(source, /ownerId: typeof mission\.get\("createdBy"\)/);
-  assert.match(source, /if \(conversationId && ownerId && \(message \|\|/);
+  assert.match(source, /const ownerId =\s*typeof mission\.get\("createdBy"\)/);
+  assert.match(source, /if \(\s*conversationId &&\s*ownerId &&\s*\(message \|\|/);
   assert.match(source, /transaction\.set\(messageRef,/);
   assert.match(source, /activeDispatchId !== event\.dispatchId/);
   assert.match(source, /runtime_dispatch_superseded/);
   assert.match(source, /terminalDispatchStatuses\.includes/);
-  assert.match(source, /"completed", "failed", "cancelled", "reconciled"/);
+  assert.match(source, /"completed",\s*"failed",\s*"cancelled",\s*"reconciled"/);
   assert.match(source, /agent_command_messages/);
   assert.match(source, /event\.artifacts\?\.length/);
-  assert.match(source, /transaction\.set\(adminDb\.collection\("audit_logs"\)/);
+  assert.match(source, /transaction\.set\(\s*adminDb\.collection\("audit_logs"\)/);
   assert.doesNotMatch(source, /await adminDb\.collection\("audit_logs"\)\.add/);
 });
 

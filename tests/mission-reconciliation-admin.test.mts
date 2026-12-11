@@ -16,12 +16,12 @@ test("reconciliation endpoint requires agency admin and validates ownership", ()
 });
 
 test("reconciliation decisions are transactional, audited, and not executable commands", () => {
-  assert.match(route, /"confirmed_completed", "confirmed_not_executed", "requires_investigation"/);
-  assert.match(route, /reason\.length < 20 \|\| reason\.length > 2000/);
+  assert.match(route, /"confirmed_completed",\s*"confirmed_not_executed",\s*"requires_investigation"/);
+  assert.match(route, /reason\.length < 20\s*\|\|\s*reason\.length > 2000/);
   assert.match(route, /reconciliation_closed/);
   assert.match(route, /reconciliation_unchanged/);
-  assert.match(route, /transaction\.set\(dispatchRef/);
-  assert.match(route, /transaction\.set\(auditRef/);
+  assert.match(route, /transaction\.set\(\s*dispatchRef/);
+  assert.match(route, /transaction\.set\(\s*auditRef/);
   const postBody = route.split("export async function POST")[1].split("function errorResponse")[0];
   assert.doesNotMatch(postBody, /dispatchMissionToOpenClaw\(/);
 });

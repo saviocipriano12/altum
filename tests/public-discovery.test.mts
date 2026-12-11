@@ -63,7 +63,7 @@ test("team articles identify the editorial organization and include their actual
   const article = buildArticleSchema({
     headline: "Guia",
     description: "Texto",
-    url: "https://altumia.com.br/blog/guia",
+    url: "https://cyprian.company/blog/guia",
     datePublished: "2026-10-16",
     authorName: "Time ALTUM",
     imageUrl: "/covers/cover-operacao-comercial.svg",
@@ -74,6 +74,6 @@ test("team articles identify the editorial organization and include their actual
   );
   assert.equal(
     article.image,
-    "https://altumia.com.br/covers/cover-operacao-comercial.svg",
+    "https://cyprian.company/covers/cover-operacao-comercial.svg",
   );
 });
