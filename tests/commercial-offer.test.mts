@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findDirectPublishedReply, findPublishedNamedPrice } from "../lib/server/ai/published-offer";
+import { findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "../lib/server/ai/published-offer";
 import {
   commercialOfferReadiness,
   commercialOfferSellability,
@@ -271,4 +271,34 @@ test("a direct published reply leaves mixed or unresolved customer requests for 
   assert.equal(findDirectPublishedReply(question, [...sources,
     { type: "policy", content: "O Plano Atendimento custa R$ 9.000 por mês." },
   ]), null);
+});
+
+test("a contratação conserva o plano escolhido e só cita condições publicadas para ele", () => {
+  const step = "Para contratar o Plano Atendimento, informe o e-mail profissional para a equipe preparar a minuta.";
+  const context = [
+    { id: "chosen", sender: "client" as const, text: "Gostei, quero contratar o Plano Atendimento. Qual é o próximo passo?" },
+    { id: "step", sender: "agent" as const, text: step, deliveryStatus: "sent" },
+  ];
+  const read = (text: string) => readContractContactFollowUp([...context, { id: "answer", sender: "client", text }], 2);
+  const contact = read("Meu e-mail profissional é Ana.Compras@horizonte.example. Podem mandar a minuta hoje? Consigo pagar com cartão?");
+  assert.ok(contact);
+  assert.equal(contact.email, "ana.compras@horizonte.example");
+  assert.deepEqual(contact.contextMessageIds, ["chosen", "step"]);
+  assert.equal(read("contato@horizonte.example")?.email, "contato@horizonte.example");
+  const policy = { type: "policy", content: step };
+  const other = { type: "catalog", productName: "Plano Avançado", paymentConditions: "cartão em até 12 vezes", content: "" };
+  const catalog = { type: "catalog", productName: "Plano Atendimento", paymentConditions: "Pix ou cartão à vista", content: "" };
+  assert.equal(publishedContractContactReply(contact, [catalog]), null);
+  assert.match(publishedContractContactReply(contact, [policy, other])!.text, /minuta do Plano Atendimento.*confirmar quando.*quais formas de pagamento/);
+  assert.match(publishedContractContactReply(contact, [policy, other, catalog])!.text, /Pix ou cartão à vista/);
+  assert.doesNotMatch(publishedContractContactReply(contact, [policy, catalog, { ...catalog, paymentConditions: "boleto" }])!.text, /boleto|à vista/);
+  for (const message of [
+    "O e-mail da contadora é contadora@horizonte.example.",
+    "Meu e-mail é ana@horizonte.example?",
+    "ana@horizonte.example. Quero mudar para o Plano Avançado.",
+    "ana@horizonte.example. Posso pagar com cartão no Plano Avançado?",
+    "ana@horizonte.example. Quero falar com uma pessoa.",
+  ]) assert.equal(read(message), null, message);
+  assert.equal(readContractContactFollowUp([context[0], { ...context[1], deliveryStatus: "failed" },
+    { id: "answer", sender: "client", text: "ana@horizonte.example" }], 2), null);
 });

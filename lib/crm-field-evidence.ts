@@ -13,6 +13,7 @@ export function commercialEvidenceFacts(lead?: { customFields?: unknown; aiField
     { label: "Urgência", custom: "urgencia", field: "urgency", keys: ["urgency"] },
     { label: "Orçamento", custom: "orcamento", field: "budgetBand", keys: ["budgetBand"] },
     { label: "Decisor", custom: "decisor", field: "decisionMaker", keys: ["decisionMaker"] },
+    { label: "E-mail para minuta", custom: "email_para_minuta", field: "contractEmail", keys: [] },
   ];
   return fields.flatMap(field => {
     // The saved CRM value wins over an older model annotation, including manual corrections.

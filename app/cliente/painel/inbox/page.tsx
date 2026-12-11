@@ -5683,7 +5683,7 @@ export default function ClienteInboxPage() {
   const inboxHandoffFacts = currentInboxHandoff && activeLead && !loadingDetail && hasModule("crm")
     ? crmQualificationFields.flatMap(({ fact, label }) => {
         const field = currentCommercialField(activeLead, fact);
-        return field.authoritative && field.value ? [{ label, value: field.value }] : [];
+        return field.authoritative && field.value ? [{ fact, label, value: field.value }] : [];
       }) : [];
 
   const contextPanelContent = shouldRenderContextPanel ? <div className={styles.context}>
@@ -5746,8 +5746,10 @@ export default function ClienteInboxPage() {
       </div> : <p className={`${styles.hint} mt-2`}>Confira o pedido original no histórico da conversa.</p>}
       {inboxHandoffFacts.length ? <details className="mt-3">
         <summary className="cursor-pointer font-medium">Na ficha do CRM</summary>
-        <dl className={styles.handoffFacts}>{inboxHandoffFacts.map(({ label, value }) =>
-          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        <dl className={styles.handoffFacts}>{inboxHandoffFacts.map(({ fact, label, value }) =>
+          <div key={fact} className={fact === "contractEmail" ? styles.handoffEmail : undefined}>
+            <dt>{label}</dt><dd>{value}</dd>
+          </div>)}</dl>
       </details> : null}
     </section> : commercialHandoffError ? <section className={styles.contextCard} aria-label="Passagem para atendimento humano">
       <h2>Passagem indisponível</h2>

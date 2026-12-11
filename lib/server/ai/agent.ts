@@ -23,7 +23,7 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
-import { findDirectPublishedReply, findPublishedNamedPrice } from "@/lib/server/ai/published-offer";
+import { findDirectPublishedReply, findPublishedNamedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
@@ -1698,7 +1698,7 @@ function makeLeadFacingReply(input: {
       ? "Consigo te passar isso, sim. Antes, me conta rapidinho seu momento para eu nao te falar algo fora do seu caso."
       : `Me ajuda com mais um ponto so: ${nextMandatoryQuestion}`;
     if (shouldAskNameLater && !base.includes("?")) {
-      return `${base} Posso te chamar de como?`;
+      return `${base} Como posso te chamar?`;
     }
     return base;
   }
@@ -1708,7 +1708,7 @@ function makeLeadFacingReply(input: {
   if (primaryKbSnippet && (turn.isDirectQuestion || inboundHasPriceSignal)) {
     const base = `Entendi. ${primaryKbSnippet}`;
     if (shouldAskNameLater && !base.includes("?")) {
-      return `${base} Posso te chamar de como?`;
+      return `${base} Como posso te chamar?`;
     }
     return base;
   }
@@ -1716,16 +1716,12 @@ function makeLeadFacingReply(input: {
   if (inboundHasPriceSignal) {
     const base = "Ainda não encontrei um valor confirmado para te passar com segurança. Posso pedir essa confirmação à equipe.";
     if (shouldAskNameLater && !base.includes("?")) {
-      return `${base} Posso te chamar de como?`;
+      return `${base} Como posso te chamar?`;
     }
     return base;
   }
 
-  const defaultReply = "Entendi. Me conta um pouco mais sobre o que você precisa?";
-  if (shouldAskNameLater && !defaultReply.includes("?")) {
-    return `${defaultReply} Posso te chamar de como?`;
-  }
-  return defaultReply;
+  return "Entendi. Me conta um pouco mais sobre o que você precisa?";
 }
 
 function buildOutboundCampaignContinuation(input: {
@@ -5476,7 +5472,10 @@ export async function handleIncomingMessage(
     specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read") &&
     !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
   const directReply = canUsePublishedReply ? findDirectPublishedReply(inboundText, kbDocs) : null;
-  const directPublishedReply = directReply?.kind === "contract" && buyerEmailPreviouslyShared ? null : directReply;
+  const contractContact = messageType.toLowerCase() === "text" && !turnPolicy.resetCommercialTopic
+    ? readContractContactFollowUp(conversation, conversation.findIndex(message => message.id === messageId)) : null;
+  const contractContactReply = canUsePublishedReply && contractContact ? publishedContractContactReply(contractContact, kbDocs) : null;
+  const directPublishedReply = contractContactReply || (directReply?.kind === "contract" && buyerEmailPreviouslyShared ? null : directReply);
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
@@ -5609,9 +5608,9 @@ export async function handleIncomingMessage(
   } : publishedReply
     ? {
         decision: "respond" as const,
-        reason: publishedReply.kind === "price" ? "published_named_price" : "published_contract_email_step",
+        reason: { price: "published_named_price", contract: "published_contract_email_step", contract_contact_received: "published_contract_email_received" }[publishedReply.kind],
         confidence: 0.99,
-        nextAction: publishedReply.kind === "price" ? "responder_preco_consultado" : "solicitar_email_profissional",
+        nextAction: { price: "responder_preco_consultado", contract: "solicitar_email_profissional", contract_contact_received: "confirmar_minuta_com_equipe" }[publishedReply.kind],
         ledBy: "fallback" as const,
         responseText: publishedReply.text,
       }
@@ -5644,6 +5643,12 @@ export async function handleIncomingMessage(
       }
     : conversationalChoice);
   const extractedFields = mergeExtractedFieldsForCrm(heuristicExtractedFields, liveCatalogTurn ? undefined : llmResult?.extractedFields) || null;
+  // The passive CRM observer records the draft recipient under its own purpose.
+  if (contractContact && extractedFields) {
+    delete extractedFields.email;
+    delete extractedFields.contactEmail;
+    delete extractedFields.mail;
+  }
   const plannerDecision = deriveOperationalPlan({
     inboundText,
     messageType: sanitizeText(incomingMessage.type, 40) || null,
@@ -5681,7 +5686,7 @@ export async function handleIncomingMessage(
     ? null
     : commercialOfferBundle.primaryOffer;
   const checkoutAction = resolveCommercialCheckoutAction({
-    offer: liveCatalogTurn ? null : commercialOfferBundle.primaryOfferData,
+    offer: liveCatalogTurn || contractContactReply ? null : commercialOfferBundle.primaryOfferData,
     inboundText,
   });
   const actionPlan = compileAiActionPlan({
@@ -5696,7 +5701,7 @@ export async function handleIncomingMessage(
     shadowMode: rolloutDecision.reason === "shadow_only",
     extractedFieldKeys: Object.keys(extractedFields || {}),
     confirmedFactKeys: relationshipTrace?.confirmedFactKeys || [],
-    verifiedOffer: Boolean(commercialOfferBundle.primaryOfferData),
+    verifiedOffer: !contractContactReply && Boolean(commercialOfferBundle.primaryOfferData),
     explicitPurchaseIntent:
       plannerDecision.intent === "purchase_interest" ||
       /\b(quero\s+(comprar|fechar|contratar)|pode\s+(fechar|gerar|mandar)|vou\s+fechar|finalizar\s+(a\s+)?compra)\b/i.test(inboundText),
@@ -5714,7 +5719,7 @@ export async function handleIncomingMessage(
       ? `provider_fallback_contingency:${sanitizeText(choice.reason, 140)}`
       : choice.reason;
   const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText :
-    choice.reason === "published_named_price" || choice.reason === "published_contract_email_step" || choice.reason.startsWith("offer_selection_required_")
+    choice.reason.startsWith("published_") || choice.reason.startsWith("offer_selection_required_")
     ? choice.responseText || ""
     : "";
   const providerFallbackToolCalls = [

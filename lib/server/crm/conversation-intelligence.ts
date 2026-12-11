@@ -6,6 +6,7 @@ import { crmObservationIdentity } from "@/lib/crm-observation-identity";
 import { commercialObservationReceiptIdentity, observationSnapshotVersion } from "@/lib/server/crm/observation-receipt-identity";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { extractObservedCommercialFacts } from "@/lib/server/crm/conversation-facts";
+import { readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { syncLeadCommercialState } from "@/lib/server/crm/operations";
 import { getUnambiguousConversationLead, matchesConversationCommercialFence, messageInCommercialTarget, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { observedMessageContent, hasCurrentInboundEnrichment } from "@/lib/server/ai/inbound-enrichment-source";
@@ -24,6 +25,7 @@ type ChatMessage = {
   storedAt?: FirebaseFirestore.Timestamp;
   kind: string;
   enrichmentToken: string;
+  deliveryStatus: string;
 };
 
 function clean(value: unknown, max = 800) {
@@ -55,6 +57,7 @@ function normalizeMessages(rows: FirebaseFirestore.DocumentSnapshot[]) {
         text: clean(content.text, 4000),
         kind: content.kind,
         enrichmentToken: content.enrichmentToken,
+        deliveryStatus: clean(data.deliveryStatus || data.status, 40).toLowerCase(),
         createdAt: data.createdAt || data.receivedAt || null,
         storedAt: doc.createTime,
       };
@@ -158,6 +161,7 @@ function buildFieldPatch(input: {
     ["necessidade", "need"],
     ["prazo", "deadline"],
     ["objecao_principal", "dominantObjection"],
+    ["email_para_minuta", "contractEmail"],
   ];
 
   let changed = false;
@@ -274,8 +278,16 @@ export async function observeConversationCommercialState(input: {
   const sourceText = clean(sourceContent.text, 4000);
   const extracted: Record<string, string> = {};
   const evidence: Record<string, { messageId: string; excerpt: string; occurredAtMs: number; kind: string; enrichmentToken: string; sourceOrder?: string; sourceRevision?: string }> = {};
-  for (const item of conversation.filter((item) => item.sender === "client")) {
-    for (const [field, value] of Object.entries(extractObservedCommercialFacts(item.text))) {
+  let contractContextMessageIds: string[] = [];
+  for (const [index, item] of conversation.entries()) {
+    if (item.sender !== "client") continue;
+    const fields = extractObservedCommercialFacts(item.text);
+    const contractContact = item.kind === "text" ? readContractContactFollowUp(conversation, index) : null;
+    if (contractContact) {
+      fields.contractEmail = contractContact.email;
+      contractContextMessageIds = contractContact.contextMessageIds;
+    }
+    for (const [field, value] of Object.entries(fields)) {
       extracted[field] = value;
       evidence[field] = { messageId: item.id, excerpt: item.text, occurredAtMs: timestamp(item.createdAt), kind: item.kind, enrichmentToken: item.enrichmentToken };
     }
@@ -367,7 +379,7 @@ export async function observeConversationCommercialState(input: {
         }
       }
     }
-    const evidenceIds = new Set(Object.values(evidence).map(item => item.messageId));
+    const evidenceIds = new Set([...Object.values(evidence).map(item => item.messageId), ...contractContextMessageIds]);
     const evidenceSources = eligibleSources.filter(doc => evidenceIds.has(doc.id));
     if (evidenceSources.length) {
       const currentSources = await transaction.getAll(...evidenceSources.map(doc => doc.ref));

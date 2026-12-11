@@ -5,6 +5,11 @@ const PRICE_QUESTION = /\b(?:quanto (?:custa|fica)|qual (?:e )?(?:o |a )?(?:prec
 const FIXED_PRICE = /^(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s+custa\s+R\$\s*(\d+(?:\.\d{3})*(?:,\d{2})?)(\s+(?:(?:por|ao)\s+(?:m[êe]s|ano)|mensais|anuais|[àa] vista))?\.?$/iu;
 const CONTRACT_QUESTION = /\b(?:quero|vou|gostaria de|como(?: faco para)?)\s+(?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servico) .+)$/;
 const CONTRACT_CONTACT = /^para (?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s*,\s*informe\s+(?:o\s+|seu\s+)?e-?mail profissional para a equipe preparar a minuta\.?$/iu;
+const SHARED_EMAIL = /^(?:(?:meu|nosso)\s+e-?mail(?:\s+profissional)?\s*(?:[ée]|:)?\s*)?([\w%+-]+(?:\.[\w%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?![\w@-])/i;
+const ASKS_DRAFT_TIMING = /^(?:e )?(?:(?:pode|podem|consegue|conseguem|da para) (?:me )?(?:enviar|mandar|preparar) (?:a )?minuta(?: (?:ainda )?hoje)?|quando (?:a minuta fica pronta|(?:recebo|enviam|mandam) (?:a )?minuta)|qual (?:e )?o prazo (?:da|para a) minuta)$/;
+const ASKS_PAYMENT_METHOD = /^(?:e )?(?:(?:posso|consigo|da para) pagar (?:com|no|via|por) (?:cartao(?: de (?:credito|debito))?|pix|boleto)|(?:aceita|aceitam) (?:cartao(?: de (?:credito|debito))?|pix|boleto)|quais (?:sao )?as formas de pagamento)$/;
+
+type ContractMessage = { id: string; sender: "client" | "agent" | "system"; text: string; deliveryStatus?: string | null };
 
 function comparable(text: string) {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -54,6 +59,46 @@ export function findPublishedContractEmailStep(inbound: string, sources: readonl
     }
   }
   return null;
+}
+
+/** Bind the address to the buyer's choice and the email request immediately before it. */
+export function readContractContactFollowUp(conversation: readonly ContractMessage[], index: number) {
+  const buyer = conversation[index];
+  const prompt = conversation[index - 1];
+  const selection = conversation[index - 2];
+  if (buyer?.sender !== "client" || prompt?.sender !== "agent" || selection?.sender !== "client" ||
+    ["queued", "pending", "sending", "failed", "cancelled"].includes(prompt.deliveryStatus || "")) return null;
+  const offer = prompt.text.trim().match(CONTRACT_CONTACT)?.[1];
+  const names = requestedOfferNames(selection.text, CONTRACT_QUESTION);
+  if (!offer || names.size !== 1 || !names.has(comparable(offer))) return null;
+
+  const email = buyer.text.trim().match(SHARED_EMAIL);
+  if (!email || email[1].length > 254) return null;
+  const remainder = buyer.text.trim().slice(email[0].length);
+  if (remainder && !/^(?:[.!](?:\s|$)|\r?\n)/.test(remainder)) return null;
+  const questions = splitConversationSentences(remainder).map(comparable).filter(Boolean);
+  if (questions.some(question => !ASKS_DRAFT_TIMING.test(question) && !ASKS_PAYMENT_METHOD.test(question) &&
+    !/^(?:obrigad[oa]|valeu)$/.test(question))) return null;
+  return { offer, email: email[1].toLowerCase(), requestedStep: prompt.text, selectionText: selection.text,
+    contextMessageIds: [selection.id, prompt.id], asksTiming: questions.some(question => ASKS_DRAFT_TIMING.test(question)),
+    asksPayment: questions.some(question => ASKS_PAYMENT_METHOD.test(question)) };
+}
+
+export function publishedContractContactReply(contact: NonNullable<ReturnType<typeof readContractContactFollowUp>>,
+  sources: readonly { type: string; content: string; productName?: string | null; paymentConditions?: string | null }[]) {
+  const currentStep = findPublishedContractEmailStep(contact.selectionText, sources);
+  if (!currentStep || comparable(currentStep) !== comparable(contact.requestedStep)) return null;
+  const conditions = new Set(sources.filter(source => source.type === "catalog" && comparable(source.productName || "") === comparable(contact.offer))
+    .map(source => source.paymentConditions?.trim()).filter(Boolean));
+  const paymentConditions = conditions.size === 1 ? [...conditions][0] : undefined;
+  const unanswered = [contact.asksTiming ? "quando a minuta fica pronta" : "",
+    contact.asksPayment && !paymentConditions ? "quais formas de pagamento estão disponíveis" : ""].filter(Boolean);
+  const nextStep = unanswered.length ? `A equipe pode confirmar ${unanswered.join(" e ")}.` : "A equipe prepara a minuta.";
+  const payment = contact.asksPayment && paymentConditions
+    ? `As condições de pagamento publicadas para esse plano são ${paymentConditions.replace(/[.!]+$/, "")}.` : "";
+  return { kind: "contract_contact_received" as const, text: [
+    `Recebi seu e-mail para a minuta do ${contact.offer}.`, nextStep, payment, "Quer que eu chame alguém para seguir por aqui?",
+  ].filter(Boolean).join(" ") };
 }
 
 /** Skip generation only when every part of the turn has a verified, direct answer. */

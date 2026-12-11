@@ -7,4 +7,5 @@ export const crmQualificationFields = [
   { key: "prazo", fact: "deadline", label: "Prazo" },
   { key: "decisor", fact: "decisionMaker", label: "Decisor" },
   { key: "objecao_principal", fact: "dominantObjection", label: "Objeção" },
+  { key: "email_para_minuta", fact: "contractEmail", label: "E-mail para minuta" },
 ] as const;

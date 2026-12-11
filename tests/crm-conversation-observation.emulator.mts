@@ -269,3 +269,47 @@ test("a correção e a retirada do orçamento permanecem no CRM mesmo com um job
   assert.ok(final.qualification.missingFields.includes("orcamento"));
   assert.notEqual(final.pipelineStage, "ganho");
 });
+
+test("o e-mail da minuta mantém a origem e preserva o e-mail principal e a revisão humana", async () => {
+  const buyerLead = `lead_contract_email_${suffix}`;
+  const buyerChat = `chat_contract_email_${suffix}`;
+  const ref = adminDb.collection("leads").doc(buyerLead);
+  await Promise.all([
+    ref.set({ tenantId, nome: "Comprador fictício", email: "principal@qa.invalid", pipelineStage: "captado" }),
+    adminDb.collection("chats").doc(buyerChat).set({ tenantId, leadId: buyerLead, channel: "whatsapp" }),
+  ]);
+  const startedAt = Date.now() - 60_000;
+  const step = "Para contratar o Plano Atendimento, informe o e-mail profissional para a equipe preparar a minuta.";
+  async function store(key: string, sender: "agent" | "client", text: string, offset: number, deliveryStatus?: string) {
+    const messageId = `message_contract_${key}_${suffix}`;
+    await seedMessage(messageId, sender, text, { chatId: buyerChat, leadId: buyerLead,
+      type: "text", createdAt: new Date(startedAt + offset), ...(deliveryStatus ? { deliveryStatus } : {}) });
+    return messageId;
+  }
+  async function process(messageId: string) {
+    const { jobId } = await enqueueConversationCommercialObservation({ tenantId, chatId: buyerChat, messageId, source: "inbound_message" });
+    assert.equal((await processConversationCommercialObservationJobs({ jobId })).results[0]?.status, "completed");
+  }
+  await store("choice_first", "client", "Quero contratar o Plano Atendimento.", 1000);
+  await store("prompt_failed", "agent", step, 2000, "failed");
+  await process(await store("unbound", "client", "nao-registrar@qa.invalid", 3000));
+  assert.equal((await ref.get()).get("customFields.email_para_minuta"), undefined);
+
+  await store("choice", "client", "Quero contratar o Plano Atendimento.", 4000);
+  await store("prompt", "agent", step, 5000, "sent");
+  const messageId = await store("email", "client", "Meu e-mail profissional é compras@qa.invalid. Consigo pagar com cartão?", 6000);
+  await process(messageId);
+  const recorded = (await ref.get()).data()!;
+  assert.equal(recorded.email, "principal@qa.invalid");
+  assert.equal(recorded.customFields.email_para_minuta, "compras@qa.invalid");
+  assert.equal(recorded.aiFieldEvidence["custom.email_para_minuta"].messageId, messageId);
+  assert.equal(recorded.aiFieldEvidence["custom.email_para_minuta"].source, "customer_message");
+  assert.equal(recorded.pipelineStage, "captado");
+
+  await ref.update({ "customFields.email_para_minuta": "revisado@qa.invalid",
+    aiFieldEvidence: { ...recorded.aiFieldEvidence, "custom.email_para_minuta": { value: "revisado@qa.invalid", source: "manual" } } });
+  await store("choice_again", "client", "Quero contratar o Plano Atendimento.", 7000);
+  await store("prompt_again", "agent", step, 8000, "sent");
+  await process(await store("new", "client", "outro@qa.invalid", 9000));
+  assert.equal((await ref.get()).get("customFields.email_para_minuta"), "revisado@qa.invalid");
+});

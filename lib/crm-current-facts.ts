@@ -15,6 +15,7 @@ export const commercialFieldDefinitions = {
   need: { custom: "necessidade", aliases: [] },
   deadline: { custom: "prazo", aliases: [] },
   dominantObjection: { custom: "objecao_principal", aliases: ["aiDominantObjection"] },
+  contractEmail: { custom: "email_para_minuta", aliases: [] },
 } as const;
 export type CommercialField = keyof typeof commercialFieldDefinitions;
 type CommercialRecord = { customFields?: unknown; aiFieldEvidence?: unknown; aiMemory?: unknown };
