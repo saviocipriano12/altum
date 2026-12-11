@@ -153,6 +153,15 @@ const messagingProviders = [
   { type: "messenger", name: "Messenger", module: "inbox", icon: MessageCircle },
 ] as const;
 
+type ChannelTask = {
+  name: string;
+  icon: typeof MessageCircle;
+  ready: boolean;
+  href: string;
+  status: string;
+  action: string;
+};
+
 export function availableSetupChannels(snapshot: SetupConnections) {
   return snapshot.channels.filter(channel =>
     messagingProviders.some(provider => provider.type === channel.type && snapshot.modules[provider.module]));
@@ -167,7 +176,7 @@ export function setupChannelUrl(channels: SetupMessagingChannel[], provider?: st
 export function ChannelTasks({ snapshot, canConnect, visit }: { snapshot: SetupConnections; canConnect: boolean; visit: (href: string) => void }) {
   if (!canConnect) return <p className={styles.muted}>Quem gerencia os canais da empresa pode fazer a conexão em Configurações.</p>;
   const providers = messagingProviders.filter(provider => snapshot.modules[provider.module]);
-  const options = providers.map(({ type, name, icon }) => {
+  const options = providers.map<ChannelTask>(({ type, name, icon }) => {
     const channels = snapshot.channels.filter(channel => channel.type === type);
     const ready = channels.some(channel => channel.readyForMessaging);
     return {
