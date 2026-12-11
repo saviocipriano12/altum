@@ -111,6 +111,9 @@
     "typescript": "^5"
   },
   "overrides": {
+    "@tailwindcss/oxide": {
+      "tar": "8.0.2"
+    },
     "@humanfs/node": "^0.16.8",
     "fast-xml-parser": "^5.7.0",
     "node-forge": "^1.4.0",
