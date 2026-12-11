@@ -75,8 +75,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [loading, setLoading] = useState(true);
   const router = useRouter();
   const pathname = usePathname();
-  const usesClientPortalAuth = pathname === "/cadastro" ||
-    pathname === "/cliente" || pathname?.startsWith("/cliente/");
+  const isPublicAuthPath =
+    pathname === "/cadastro" ||
+    pathname === "/cliente/login" ||
+    pathname === "/cliente/esqueci-senha" ||
+    pathname === "/cliente/redefinir-senha" ||
+    pathname === "/cliente/acao-email" ||
+    pathname === "/cliente/verificar-email" ||
+    pathname === "/cliente/assinatura";
 
   async function ensureCanonicalProfile(firebaseUser: User) {
     const canonicalRef = doc(db, "users", firebaseUser.uid);
@@ -123,7 +129,6 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       return;
     }
 
-    let active = true;
     let authResolved = false;
     const watchdog = window.setTimeout(() => {
       if (authResolved) return;
@@ -136,7 +141,6 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }, 12000);
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!active) return;
       authResolved = true;
       window.clearTimeout(watchdog);
       setLoading(true);
@@ -150,9 +154,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
       setUser(firebaseUser);
 
-      // O cadastro e o portal confirmam acesso pelo servidor. Ler o perfil
-      // aqui cria uma corrida com o bootstrap seguro e com o guard do portal.
-      if (usesClientPortalAuth) {
+      // Cadastro e login controlam o proprio fluxo. Consultar/migrar o perfil
+      // aqui cria uma corrida com o bootstrap seguro que roda no servidor.
+      if (isPublicAuthPath) {
         setProfile(null);
         setLoading(false);
         return;
@@ -160,9 +164,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
       try {
         const profileSnap = await ensureCanonicalProfile(firebaseUser);
-        if (!active || auth.currentUser?.uid !== firebaseUser.uid) return;
 
         if (!profileSnap.exists()) {
+          if (pathname === "/cadastro" || pathname === "/cliente/login") {
+            setProfile(null);
+            setLoading(false);
+            return;
+          }
           console.warn("Usuario autenticado sem documento users/{uid}. Encerrando sessao.");
           await signOut(auth);
           setUser(null);
@@ -196,23 +204,21 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
         setProfile(normalizedProfile);
       } catch (error) {
-        if (!active || auth.currentUser?.uid !== firebaseUser.uid) return;
         console.error("Erro ao carregar perfil do usuario:", error);
         await signOut(auth);
         setUser(null);
         setProfile(null);
         router.push("/login");
       } finally {
-        if (active) setLoading(false);
+        setLoading(false);
       }
     });
 
     return () => {
-      active = false;
       window.clearTimeout(watchdog);
       unsubscribe();
     };
-  }, [usesClientPortalAuth, pathname, router]);
+  }, [isPublicAuthPath, pathname, router]);
 
   async function signOutUser() {
     await signOut(auth);
