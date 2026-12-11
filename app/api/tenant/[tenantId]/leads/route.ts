@@ -405,6 +405,7 @@ export async function POST(
       nome: nome || "Contato sem nome",
       email,
       telefone,
+      phoneIncludesCountryCode: Boolean(telefone),
       empresa: cleanString(body.empresa, 180),
       origem: cleanString(body.origem, 120) || "manual",
       channel: cleanString(body.channel, 80) || "manual",
@@ -446,6 +447,7 @@ export async function POST(
     await upsertContactProfile({
         tenantId,
         phone: telefone,
+        phoneIncludesCountryCode: true,
         email,
         leadId: leadRef.id,
         channel: payload.channel,

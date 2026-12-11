@@ -7,6 +7,8 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBL
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { recordInboundLead } = await import("../lib/server/lead-intake.ts");
+const { findContactProfile } = await import("../lib/server/contact-profile.ts");
+const { normalizePhoneBR } = await import("../app/lib/server/phone.ts");
 const tenantId = `qa_intake_${Date.now()}`, originalFetch = globalThis.fetch;
 globalThis.fetch = () => { throw new Error("No external calls in intake QA"); };
 after(async () => {
@@ -37,6 +39,34 @@ async function withPurchases(name: string, count = 1) {
   for(const ref of purchases) await ref.set({tenantId,recordKind:"opportunity",contactId:contact.id,opportunitySourceLeadId:input.leadId,email:input.email,pipelineStage:"reserva",customFields:{orcamento:"9000"},potentialValue:9000});
   return {...input,contact,purchases};
 }
+
+test("a WhatsApp country code identifies the intended CRM contact across repeat messages", async () => {
+  const international = "12025550181";
+  const local = "(12) 02555-0181";
+  const brazilian = "55" + international;
+  assert.equal(normalizePhoneBR("+1 (202) 555-0181"), international);
+  assert.equal(normalizePhoneBR(local), brazilian);
+  const base = { tenantId, sourceLabel: "WhatsApp", channel: "whatsapp", skipLeadCreatedWorkflows: true };
+  const localLead = await recordInboundLead({ ...base, sourceType: "crm_import", sourceId: "qa_local_intl",
+    nome: "Pessoa com cadastro brasileiro fictício", telefone: local });
+  const internationalInput = { ...base, sourceType: "whatsapp_inbound", sourceId: "whatsapp_" + international,
+    nome: "Pessoa com cadastro internacional fictício", telefone: international, phoneIncludesCountryCode: true };
+  const first = await recordInboundLead(internationalInput);
+  const repeat = await recordInboundLead(internationalInput);
+  assert.equal((await adminDb.collection("leads").doc(localLead.leadId).get()).get("telefone"), brazilian);
+  assert.notEqual(first.leadId, localLead.leadId);
+  assert.equal(repeat.leadId, first.leadId);
+  assert.equal(repeat.created, false);
+  const lead = await adminDb.collection("leads").doc(first.leadId).get();
+  assert.equal(lead.get("telefone"), international);
+  assert.equal(lead.get("phoneIncludesCountryCode"), true);
+  const contact = await findContactProfile({ tenantId, phone: international, phoneIncludesCountryCode: true });
+  assert.equal(contact?.primaryLeadId, first.leadId);
+  assert.equal(contact?.phone, international);
+  const brazilContact = await findContactProfile({ tenantId, phone: local });
+  assert.equal(brazilContact?.primaryLeadId, localLead.leadId);
+  assert.notEqual(contact?.id, brazilContact?.id);
+});
 
 test("inbound recognizes a person with several purchases without choosing or overwriting a negotiation",async()=>{
   const input=await withPurchases("multi-purchase",3),before=await Promise.all(input.purchases.map(ref=>ref.get()));

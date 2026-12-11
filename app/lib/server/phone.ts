@@ -6,7 +6,7 @@ export function normalizePhone(value?: string | null) {
 export function normalizePhoneBR(value?: string | null) {
   const digits = normalizePhone(value);
   if (!digits) return "";
-  if (digits.startsWith("55")) return digits;
+  if (value?.trimStart().startsWith("+") || digits.startsWith("55")) return digits;
   if (digits.length >= 10 && digits.length <= 11) return `55${digits}`;
   return digits;
 }

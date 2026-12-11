@@ -163,8 +163,8 @@ function extractWhatsappStatusEvents(valueObj: Record<string, unknown> | undefin
 }
 
 
-async function resolveLeadOwner(phone: string, tenantId: string) {
-  const contact = await findContactProfile({ tenantId, phone });
+async function resolveLeadOwner(phone: string, tenantId: string, phoneIncludesCountryCode = false) {
+  const contact = await findContactProfile({ tenantId, phone, phoneIncludesCountryCode });
   const contactLeadId = cleanString(contact?.primaryLeadId || contact?.leadId, 180);
   if (contactLeadId) {
     const contactLead = await adminDb.collection("leads").doc(contactLeadId).get();
@@ -974,7 +974,7 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
     const opportunityScope = { tenantId, channelId: channel.id, contact: from, channel: "whatsapp" as const,
       identityId: whatsappChatIdentityId({ tenantId, channelId: channel.id, phone: from }) };
     const unlinked = await isInboundOpportunityUnlinked(opportunityScope);
-    const ownerFromLead = unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId);
+    const ownerFromLead = unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId, true);
     let resolvedLeadId = ownerFromLead.leadId;
     const personalOwner = channel.channelScope === "personal" && channel.ownerUserId
       ? { userId: channel.ownerUserId, name: channel.ownerUserName || await resolveOwnerName(channel.ownerUserId) || "Vendedor" } : null;
@@ -997,6 +997,7 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
         } : undefined,
         nome: contactName,
         telefone: from,
+        phoneIncludesCountryCode: true,
         mensagem: text,
         tags: ["whatsapp", "inbound"],
         defaultOwnerId: inboundAssignee?.userId || null,
@@ -1092,6 +1093,7 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
     const contactId = await upsertContactProfile({
       tenantId,
       phone: from,
+      phoneIncludesCountryCode: true,
       leadId: resolvedLeadId,
       channel: "whatsapp",
       name: contactName,

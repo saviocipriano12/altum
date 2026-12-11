@@ -13,7 +13,7 @@ import { dispatchLeadConversionEvents } from "@/lib/server/pixels/conversions";
 import { mapPipelineStageToConversionStep, recordLeadConversionStep } from "@/lib/server/conversion-trail";
 import { deleteTenantLead, recordDeletionAudit, TenantDeletionConflict } from "@/lib/server/tenant-data-deletion";
 import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
-import { normalizePhoneBR } from "@/app/lib/server/phone";
+import { normalizePhone as phoneDigits, normalizePhoneBR } from "@/app/lib/server/phone";
 import { upsertContactProfile } from "@/lib/server/contact-profile";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
@@ -481,9 +481,13 @@ export async function PATCH(
       changes.push(`email atualizado`);
     }
 
-    const telefone = normalizePhoneBR(cleanString(body.telefone, 40));
-    if (body.telefone !== undefined && telefone !== cleanString(lead.telefone, 40)) {
+    const currentPhone = cleanString(lead.telefone, 40);
+    const phoneInput = cleanString(body.telefone, 40);
+    const hasCurrentPhoneDigits = lead.phoneIncludesCountryCode === true && phoneDigits(phoneInput) === phoneDigits(currentPhone);
+    const telefone = hasCurrentPhoneDigits ? currentPhone : normalizePhoneBR(phoneInput);
+    if (body.telefone !== undefined && telefone !== currentPhone) {
       patch.telefone = telefone;
+      patch.phoneIncludesCountryCode = Boolean(telefone);
       changes.push(`telefone atualizado`);
     }
 
@@ -572,7 +576,8 @@ export async function PATCH(
         const data = doc.data() as Record<string, unknown>;
         return Boolean(
           (email && cleanString(data.email, 180).toLowerCase() === email) ||
-          (telefone && normalizePhoneBR(cleanString(data.telefone, 40)) === telefone)
+          (telefone && (data.phoneIncludesCountryCode === true
+            ? phoneDigits(cleanString(data.telefone, 40)) : normalizePhoneBR(cleanString(data.telefone, 40))) === phoneDigits(telefone))
         );
       });
       if (duplicate) {
@@ -587,7 +592,8 @@ export async function PATCH(
       actorId: user.uid, actorName: user.name, detail: changes.join(" | ") });
     await upsertContactProfile({
         tenantId,
-        phone: body.telefone !== undefined ? telefone : cleanString(lead.telefone, 40),
+        phone: body.telefone !== undefined ? telefone : currentPhone,
+        phoneIncludesCountryCode: body.telefone !== undefined || lead.phoneIncludesCountryCode === true,
         email: body.email !== undefined ? email : cleanString(lead.email, 180),
         leadId,
         channel: body.channel !== undefined ? channel : cleanString(lead.channel, 80),

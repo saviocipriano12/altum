@@ -65,6 +65,7 @@ type RecordInboundLeadInput = {
   nome?: string;
   email?: string;
   telefone?: string;
+  phoneIncludesCountryCode?: boolean;
   empresa?: string;
   mensagem?: string;
   customFields?: Record<string, string | number | boolean | null>;
@@ -582,7 +583,8 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
   const tenantId = clean(input.tenantId, 140);
   const nome = clean(input.nome, 180);
   const email = clean(input.email, 180).toLowerCase();
-  const telefone = normalizePhoneBR(clean(input.telefone, 40));
+  const normalizeIntakePhone = input.phoneIncludesCountryCode ? normalizePhone : normalizePhoneBR;
+  const telefone = normalizeIntakePhone(clean(input.telefone, 40));
   const empresa = clean(input.empresa, 180);
   const mensagem = clean(input.mensagem, 4000);
   const sourceType = clean(input.sourceType, 80).toLowerCase();
@@ -673,8 +675,10 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
   if (!currentMatch && latest.exists) throw new Error("Identidade mudou durante criacao; revisar intake.");
   const created = !latest.exists;
   const existingData = latest.exists ? latest.data() as Record<string, unknown> : {};
+  const storedPhone = clean(existingData.telefone, 40);
+  const normalizeStoredPhone = existingData.phoneIncludesCountryCode === true ? normalizePhone : normalizeIntakePhone;
   const importedConsent = input.campaignConsentImport;
-  const currentPhone = clean(existingData.telefone, 40) || telefone;
+  const currentPhone = storedPhone || telefone;
   const consentMatchesPhone = /^[1-9]\d{9,14}$/.test(telefone)
     && !/@g\.us$/i.test(clean(input.telefone, 40)) && normalizePhoneBR(currentPhone) === telefone;
   const applyCampaignConsent = sourceType === "crm_import" && importedConsent && consentMatchesPhone
@@ -683,7 +687,7 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
   const acceptedBindings = bindings.filter((binding, index) => {
     const accepted = binding.field === "email"
       ? clean(existingData.email, 180).toLowerCase() || email
-      : normalizePhoneBR(clean(existingData.telefone, 40)) || telefone;
+      : normalizeStoredPhone(storedPhone) || telefone;
     if (bindingSnapshots[index].exists && accepted !== binding.value) throw new Error("Identidade vinculada mudou; revisar intake.");
     return accepted === binding.value;
   });
@@ -732,7 +736,7 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
       ...(created ? { intakeCreationEventId: eventId } : {}),
       ...(!clean(existingData.nome, 180) ? { nome: nome || "Lead sem nome" } : {}),
       ...(!clean(existingData.email, 180) ? { email } : {}),
-      ...(!clean(existingData.telefone, 40) ? { telefone } : {}),
+      ...(!storedPhone ? { telefone, phoneIncludesCountryCode: Boolean(telefone) } : {}),
       ...(!clean(existingData.empresa, 180) ? { empresa } : {}),
       channel: clean(input.channel, 60) || clean(existingData.channel, 60),
       sourceType,
@@ -833,6 +837,7 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
   await upsertContactProfile({
       tenantId,
       phone: clean(existingData.telefone, 40) || telefone,
+      phoneIncludesCountryCode: existingData.phoneIncludesCountryCode === true || !clean(existingData.telefone, 40) || input.phoneIncludesCountryCode,
       email: clean(existingData.email, 180) || email,
       externalProfileId: clean(existingData.externalProfileId, 180) || externalProfileId,
       leadId: leadRef.id,

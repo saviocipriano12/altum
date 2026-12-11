@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { FieldValue, type DocumentReference, type DocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { normalizePhoneBR } from "@/app/lib/server/phone";
+import { normalizePhone, normalizePhoneBR } from "@/app/lib/server/phone";
 
 type UpsertContactProfileInput = {
   tenantId: string;
   phone?: string | null;
+  phoneIncludesCountryCode?: boolean;
   externalProfileId?: string | null;
   leadId?: string | null;
   channel?: string | null;
@@ -42,7 +43,8 @@ function isPlaceholderName(value: string) {
 
 function aliasesFor(input: UpsertContactProfileInput) {
   const tenantId = clean(input.tenantId, 140);
-  const phone = normalizePhoneBR(clean(input.phone, 40));
+  const normalizeContactPhone = input.phoneIncludesCountryCode ? normalizePhone : normalizePhoneBR;
+  const phone = normalizeContactPhone(clean(input.phone, 40));
   const email = clean(input.email, 180).toLowerCase();
   const externalProfileId = clean(input.externalProfileId, 180);
   const channel = clean(input.channel, 60).toLowerCase();
@@ -92,6 +94,7 @@ async function followCanonicalContact(snapshot: DocumentSnapshot, tenantId: stri
 export async function findContactProfile(input: {
   tenantId: string;
   phone?: string | null;
+  phoneIncludesCountryCode?: boolean;
   email?: string | null;
   externalProfileId?: string | null;
   channel?: string | null;

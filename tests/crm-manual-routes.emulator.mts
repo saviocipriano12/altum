@@ -125,6 +125,22 @@ test("editing a previous profile revision preserves the newer edit without writi
   assert.equal(savedLead.notes, "Observação da outra edição");
 });
 
+test("editing another field preserves the international WhatsApp number in the customer profile", async () => {
+  const input = await fixture("international-phone", uid);
+  const ref = adminDb.collection("leads").doc(input.leadId);
+  const international = "12025550162";
+  const brazilian = "55" + international;
+  await ref.update({ telefone: international, phoneIncludesCountryCode: true, sourceType: "whatsapp_inbound" });
+  const existingBrazilian = await fixture("similar-brazilian-phone", uid);
+  await adminDb.collection("leads").doc(existingBrazilian.leadId).update({ telefone: brazilian, phoneIncludesCountryCode: true });
+  const response = await editLead(request({ nome: "Contato internacional revisado", telefone: international }, "PATCH"), input);
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await ref.get()).get("telefone"), international);
+  const contacts = await adminDb.collection("contacts").where("tenantId", "==", tenantId).where("leadIds", "array-contains", input.leadId).get();
+  assert.equal(contacts.size, 1);
+  assert.equal(contacts.docs[0].get("phone"), international);
+});
+
 test("authenticated own-lead stage and profile routes persist human ownership and ignore forged ownership metadata", async () => {
   const input = await fixture("allowed", uid), ref = adminDb.collection("leads").doc(input.leadId);
   const stage = await moveStage(request({ stage: "provador" }), input); assert.equal(stage.status, 200, await stage.clone().text());
