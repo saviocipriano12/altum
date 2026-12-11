@@ -3,7 +3,7 @@ import { FieldValue, type DocumentSnapshot, type Firestore, type Transaction } f
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { assertAssignedCommercialRecordAccess, hasTeamWideCommercialAccess } from "@/lib/server/commercial-access";
 import { appointmentDateIso, AppointmentChangeError, createCommercialAppointmentInTransaction,
-  prepareAppointmentReservation } from "@/lib/server/crm/appointment-mutation";
+  prepareAppointmentReservation, runAppointmentTransaction } from "@/lib/server/crm/appointment-mutation";
 import { appointmentTimeZone, appointmentWallTimeToIso } from "./appointment-wall-time";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { commercialWorkflowPatch } from "./case-workflow";
@@ -223,7 +223,7 @@ export async function reviewOfferFulfillment(input: {
   const reason = text(input.reason, 500), reviewerName = text(input.reviewerName, 180) || reviewerId;
   if (!reason || !/^\d+:\d+$/.test(input.expectedRevision) ||
       !["confirm", "reject"].includes(input.decision)) throw new Error("invalid_fulfillment_review");
-  return db.runTransaction(async (tx) => {
+  const applyReview = async (tx: Transaction) => {
     const records = await readFulfillmentReview(tx, db, { tenantId, caseId, taskId });
     const { reviewRef, caseRef, taskRef, reviewSnap, settingsSnap, review } = records;
     if (review.status === "applied" || review.status === "rejected") {
@@ -328,5 +328,8 @@ export async function reviewOfferFulfillment(input: {
       actorId: reviewerId, actorName: reviewerName, application,
       noticeJobId, completionMeaning: "internal_records_committed_customer_notice_pending", createdAt: now });
     return { status: "applied" as const, application };
-  });
+  };
+  return input.decision === "confirm" && input.confirmation?.kind === "appointment"
+    ? runAppointmentTransaction(applyReview, db)
+    : db.runTransaction(applyReview);
 }

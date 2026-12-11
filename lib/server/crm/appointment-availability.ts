@@ -14,7 +14,7 @@ export async function hasAppointmentConflict(tx: Transaction, db: Firestore, inp
     ...(input.aiBookingCalendarKey ? [appointments.where("aiBookingCalendarKey", "==", input.aiBookingCalendarKey)] : []),
   ];
   const start = Date.parse(input.startAt), end = Date.parse(input.endAt);
-  const snapshots = await Promise.all(scopes.map(query => tx.get(query)));
+  const snapshots = await Promise.all(scopes.map(query => tx.get(query.select("status", "startAt", "endAt"))));
   return snapshots.some(snapshot => snapshot.docs.some(row => {
     if (row.id === input.appointmentId) return false;
     const data = row.data();

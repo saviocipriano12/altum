@@ -497,12 +497,88 @@ function creation(f: Awaited<ReturnType<typeof fixture>>, day: string): Paramete
   return {tenantId, userId: uid, userName: "Gestor fictício", leadId: f.lead.id, requestId: `${f.appointment.id}_create`,
     data: {title: "Novo compromisso", type: "reuniao", status: "scheduled", startAt: `${day}T14:00:00.000Z`, endAt: `${day}T15:00:00.000Z`, location: null, meetingUrl: null, notes: null}};
 }
+
+const closedReservation = () => Object.assign(new Error("3 INVALID_ARGUMENT: Transaction is invalid or closed."), {code: 3});
+type AppointmentTransaction = (tx: FirebaseFirestore.Transaction) => Promise<unknown>;
+
+test("a closed booking attempt is retried with a fresh transaction and saves one appointment and receipt", async () => {
+  const f = await fixture(), input = creation(f, "2027-04-10");
+  const run = adminDb.runTransaction.bind(adminDb);
+  let attempts = 0;
+  const hook = mock.method(adminDb, "runTransaction", (write: AppointmentTransaction) => {
+    if (++attempts !== 1) return run(write);
+    return run(async tx => {
+      await write(tx);
+      throw closedReservation();
+    });
+  });
+  let booked;
+  try {
+    booked = await create(input);
+    assert.equal(attempts, 2);
+  } finally {hook.mock.restore();}
+  const saved = await adminDb.collection("appointments").doc(booked.appointmentId).get();
+  assert.equal(saved.get("status"), "scheduled");
+  assert.equal(saved.get("startAt"), input.data.startAt);
+  assert.equal((await f.lead.collection("events").get()).size, 1);
+  assert.deepEqual(await create(input), {...booked, deduped: true});
+});
+
+test("the retry returns the real conflict if another request takes the slot after a closed attempt", async () => {
+  const contender = await fixture(), winner = await fixture(), available = creation(winner, "2027-04-11");
+  const run = adminDb.runTransaction.bind(adminDb);
+  let attempts = 0;
+  const hook = mock.method(adminDb, "runTransaction", async (write: AppointmentTransaction) => {
+    if (++attempts !== 1) return run(write);
+    const closed = closedReservation();
+    await assert.rejects(run(async tx => {
+      await write(tx);
+      throw closed;
+    }), error => error === closed);
+    await create(available);
+    throw closed;
+  });
+  try {
+    const response = await patch(request({status: "scheduled", startAt: available.data.startAt, endAt: available.data.endAt}),
+      {params: Promise.resolve({tenantId, appointmentId: contender.appointment.id})});
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, "appointment_conflict");
+    assert.equal(attempts, 3);
+  } finally {hook.mock.restore();}
+  assert.equal((await contender.appointment.get()).get("status"), "draft");
+  assert.equal((await contender.review.get()).get("status"), "pending_approval");
+  assert.equal((await contender.lead.collection("events").get()).size, 0);
+  assert.equal((await winner.lead.collection("events").get()).size, 1);
+});
+
+test("a persistently closed transaction reports temporary unavailability without claiming a conflict", async () => {
+  const f = await fixture(), next = creation(f, "2027-04-12");
+  const context = {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})};
+  let attempts = 0;
+  const hook = mock.method(adminDb, "runTransaction", async () => {
+    attempts++;
+    throw closedReservation();
+  });
+  try {
+    const response = await patch(request({status: "scheduled", startAt: next.data.startAt, endAt: next.data.endAt}), context);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, "appointment_calendar_unavailable");
+    assert.equal(attempts, 2);
+  } finally {hook.mock.restore();}
+  assert.equal((await f.appointment.get()).get("status"), "draft");
+  assert.equal((await f.review.get()).get("status"), "pending_approval");
+});
+
 test("concurrent creation and confirmation share the same calendar reservation", async () => {
   const a = await fixture(), b = await fixture(), input = creation(a, "2026-12-01");
   const results = await Promise.allSettled([create(input), change({...b.input, patch: {status: "scheduled", startAt: input.data.startAt, endAt: input.data.endAt}})]);
   assert.equal(results.filter(row => row.status === "fulfilled").length, 1);
   const failure = results.find(row => row.status === "rejected");
   assert.equal(failure?.reason?.code, "appointment_conflict", failure?.reason?.message);
+  const reservations = await adminDb.collection("appointments").where("tenantId", "==", tenantId)
+    .where("ownerUserId", "==", uid).where("startAt", "==", input.data.startAt).get();
+  assert.equal(reservations.size, 1);
+  assert.equal(reservations.docs[0].get("status"), "scheduled");
 });
 test("two concurrent manual creates cannot book the same seller and range", async () => {
   const a = await fixture(), b = await fixture();

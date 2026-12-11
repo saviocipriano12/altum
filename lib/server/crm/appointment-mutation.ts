@@ -1,5 +1,6 @@
 import {FieldValue, type Firestore} from "firebase-admin/firestore";
 import {createHash} from "node:crypto";
+import {setTimeout as wait} from "node:timers/promises";
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
 import {assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTeamWideCommercialAccess} from "@/lib/server/commercial-access";
@@ -15,6 +16,31 @@ import {assertTenantModule} from "@/lib/server/tenant-entitlements";
 
 export class AppointmentChangeError extends Error {
   constructor(public status: number, public code: string, message: string, public customerReview?: AppointmentCustomerReview) {super(message);}
+}
+
+function isClosedAppointmentTransaction(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === 3 &&
+    /(?:^|:\s*)transaction is invalid or closed\.?$/i.test(error.message);
+}
+
+/** The SDK retries contention but can return this refusal for a closed transaction ID.
+ * Start one fresh transaction so the normal availability and revision checks run again. */
+export async function runAppointmentTransaction<T>(
+  write: (tx: FirebaseFirestore.Transaction) => Promise<T>, db: Firestore = adminDb,
+): Promise<T> {
+  try {
+    return await db.runTransaction(write);
+  } catch (error) {
+    if (!isClosedAppointmentTransaction(error)) throw error;
+  }
+  await wait(50 + Math.random() * 50);
+  try {
+    return await db.runTransaction(write);
+  } catch (error) {
+    if (!isClosedAppointmentTransaction(error)) throw error;
+    throw new AppointmentChangeError(503, "appointment_calendar_unavailable",
+      "A agenda está temporariamente indisponível. Atualize e tente novamente.");
+  }
 }
 
 async function checkAppointmentCustomerReview(tx: FirebaseFirestore.Transaction, appointment: FirebaseFirestore.DocumentSnapshot,
@@ -80,7 +106,7 @@ export type CommercialAppointmentProvenance =
 export async function createManualAppointment(input: CommercialAppointmentCreationInput) {
   const key = input.requestId ? createHash("sha256").update(JSON.stringify([input.tenantId, input.userId, input.requestId])).digest("hex") : null;
   const ref = key ? adminDb.collection("appointments").doc(`manual_${key}`) : adminDb.collection("appointments").doc();
-  return adminDb.runTransaction(tx => createCommercialAppointmentInTransaction(tx, input, ref));
+  return runAppointmentTransaction(tx => createCommercialAppointmentInTransaction(tx, input, ref));
 }
 
 /** Read current authority/ownership and reserve before committing the creation.
@@ -149,7 +175,7 @@ export async function commitAppointmentChange(input: {
   review?: {snapshot: FirebaseFirestore.DocumentSnapshot; decision: "approved" | "rejected"; note?: string};
 }) {
   const ref = adminDb.collection("appointments").doc(input.appointmentId);
-  return adminDb.runTransaction(async tx => {
+  return runAppointmentTransaction(async tx => {
     const membership = await assertTransactionalTenantAuthority(tx, {tenantId: input.tenantId, userId: input.userId, capability: "edit_leads", module: "crm"});
     const snapshot = await tx.get(ref), current = snapshot.data();
     if (!current || current.tenantId !== input.tenantId) throw new AppointmentChangeError(404, "appointment_not_found", "Compromisso não encontrado.");

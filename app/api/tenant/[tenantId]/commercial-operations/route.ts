@@ -3,6 +3,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { reviewCommercialAction } from "@/lib/server/commercial-os/action-approval";
 import { getCommercialAction } from "@/lib/server/commercial-os/action-store";
 import { assertChatCommercialAccess } from "@/lib/server/commercial-access";
+import { AppointmentChangeError } from "@/lib/server/crm/appointment-mutation";
 import { getApprovalSource, getCommercialOperationInbox } from "@/lib/server/commercial-os/operation-inbox";
 import { checkOfferFulfillmentAppointment, offerFulfillmentNoticeJobId, reviewOfferFulfillment }
   from "@/lib/server/commercial-os/offer-fulfillment-review";
@@ -15,7 +16,7 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
 function responseError(error: unknown) {
-  if (error instanceof RouteAuthError) {
+  if (error instanceof RouteAuthError || error instanceof AppointmentChangeError) {
     return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
   }
   if (error instanceof TenantAccessError) {

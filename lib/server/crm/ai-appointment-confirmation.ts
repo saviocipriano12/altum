@@ -15,7 +15,7 @@ import {normalizeTenantAiOperatingProfile} from "@/lib/server/ai/operating-layer
 import {aiConversationTextIdentity} from "@/lib/server/ai/text-delivery";
 import {getChatStateDocId} from "@/lib/server/chat-state-identity";
 import {readAppointmentCustomerEvidence} from "./appointment-customer-evidence";
-import {AppointmentChangeError, prepareAppointmentReservation} from "./appointment-mutation";
+import {AppointmentChangeError, prepareAppointmentReservation, runAppointmentTransaction} from "./appointment-mutation";
 import {prepareAutomaticGoogleCalendarUpdate} from "./google-calendar-appointment";
 import {GoogleCalendarError, googleCalendarConnectionRef, queryGoogleCalendarAvailability, withGoogleCalendarAccess} from "./google-calendar";
 import {matchesConversationCommercialFence, type ConversationCommercialFence} from "./conversation-commercial-context";
@@ -117,7 +117,7 @@ export async function confirmCustomerAppointmentWithAi(input: {
   if (!availability) return needsReview;
   const destination = bookingDestination(initialChat);
   try {
-    const result = await adminDb.runTransaction(async tx => {
+    const result = await runAppointmentTransaction(async tx => {
       if (!await matchesConversationCommercialFence(tx, fence)) return null;
       const [appointment, settings, connection, lead, state] = await tx.getAll(
         adminDb.collection("appointments").doc(appointmentId), settingsRef, googleCalendarConnectionRef(fence.tenantId),

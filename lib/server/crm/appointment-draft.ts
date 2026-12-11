@@ -4,7 +4,7 @@ import {adminDb} from "@/app/lib/server/firebase-admin";
 import {assertTransactionalTenantAuthority} from "@/lib/server/tenant-operation-authority";
 import {assertAssignedCommercialRecordAccess} from "@/lib/server/commercial-access";
 import {crmDraftFingerprint, CrmDraftMutationConflict} from "@/lib/server/crm/draft-mutation";
-import {appointmentDateIso, AppointmentChangeError, createCommercialAppointmentInTransaction} from "@/lib/server/crm/appointment-mutation";
+import {appointmentDateIso, AppointmentChangeError, createCommercialAppointmentInTransaction, runAppointmentTransaction} from "@/lib/server/crm/appointment-mutation";
 
 const clean = (value: unknown, max = 180) => typeof value === "string" ? value.trim().slice(0, max) : "";
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -22,7 +22,7 @@ export async function applyApprovedAppointmentDraft(input: {
   if (input.expectedDraft.ref.path !== draftRef.path) throw new CrmDraftMutationConflict("Referência do rascunho inválida.");
   const key = createHash("sha256").update(JSON.stringify([input.tenantId, input.draftId])).digest("hex");
   const appointmentRef = adminDb.collection("appointments").doc(`mcp_appointment_${key}`);
-  return adminDb.runTransaction(async tx => {
+  return runAppointmentTransaction(async tx => {
     const membership = await assertTransactionalTenantAuthority(tx, {tenantId: input.tenantId, userId: input.actorId, capability: "edit_leads", module: "crm"});
     const snapshot = await tx.get(draftRef), draft = snapshot.data();
     if (!draft || draft.tenantId !== input.tenantId || draft.type !== "create_appointment" || !snapshot.createTime?.isEqual(input.expectedDraft.createTime!)) throw new CrmDraftMutationConflict("O vínculo do rascunho mudou.");
