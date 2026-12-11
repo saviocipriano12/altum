@@ -4270,7 +4270,7 @@ export default function ClienteInboxPage() {
 
   async function handleToggleAi() {
     if (activeChat?.isGroup) { setError("Respostas automaticas da IA ficam desativadas em grupos."); return; }
-    if (!tenant?.tenantId || !selectedChatId || !canOperate) return;
+    if (!tenant?.tenantId || !selectedChatId || !canOperate || commercialExecution) return;
 
     setUpdatingAi(true);
     setError(null);
@@ -5955,7 +5955,7 @@ export default function ClienteInboxPage() {
             {savingMeta ? "Salvando…" : "Salvar responsável"}
           </button>
         ) : null}
-        {canOperate && !activeChat?.isGroup ? (
+        {canOperate && !commercialExecution && !activeChat?.isGroup ? (
           <button type="button" className={styles.secondaryButton} disabled={updatingAi} onClick={() => void handleToggleAi()}>
             {aiPaused ? "Reativar IA" : "Pausar IA"}
           </button>
@@ -6637,7 +6637,7 @@ export default function ClienteInboxPage() {
                     {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserRound className="h-3.5 w-3.5" />}
                     <span>Assumir</span>
                   </button>
-                ) : canOperate && !activeChat?.isGroup ? (
+                ) : canOperate && !commercialExecution && !activeChat?.isGroup ? (
                   <button
                     type="button"
                     onClick={() => void handleToggleAi()}
