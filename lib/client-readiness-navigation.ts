@@ -1,3 +1,5 @@
+import { getClientRouteAccessRule } from "./client-route-access";
+
 export const CLIENT_READINESS_PATH = "/cliente/painel/go-live";
 
 export function whatsappDeliveryTestHref(tenantId: string, channelId: string) {
@@ -25,4 +27,15 @@ export function clientReadinessTaskHref(href: string, tenantId: string, item?: s
   const id = criterionId(item);
   if (id) url.searchParams.set("readinessItem", id);
   return `${url.pathname}${url.search}${url.hash}`;
+}
+
+export function clientReadinessCriterionHref(
+  item: { href: string; id: string }, tenantId: string, hasCapability: (capability: string) => boolean, canUseAi: boolean,
+) {
+  const href = clientReadinessTaskHref(item.href, tenantId, item.id);
+  if (!href) return null;
+  const rule = getClientRouteAccessRule(href.split(/[?#]/, 1)[0]);
+  if (rule && !hasCapability(rule.capability)) return null;
+  if (["ai_enabled", "knowledge_minimum", "usage_cost_limits"].includes(item.id) && !canUseAi) return null;
+  return href;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportConversationFromReturnHref, supportConversationHref } from "../lib/client-support";
+import { buildSupportHandoffSummary, clientSupportContactLinks, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref } from "../lib/client-support";
 
 test("support only renames an operator after a direct request with one valid display name", () => {
   assert.equal(requestedSupportName("Por favor, mude meu nome para Ana D’Ávila."), "Ana D’Ávila");
@@ -46,6 +46,22 @@ test("the model's issue description has contact links and obvious credentials re
   const clean = redactSupportText("Contato: nome@demo.invalid. senha: Fake123! e código 123456. Veja https://example.invalid/caso");
   assert.doesNotMatch(clean, /nome@|Fake123|123456|example\.invalid/);
   assert.match(clean, /\[dado de acesso\]/);
+});
+
+test("support recognizes setup questions and keeps their origin and criterion", () => {
+  assert.equal(detectSupportTopic("O que falta para começar a atender?"), "implementation");
+  assert.equal(detectSupportTopic("Como retomo a Implantação?"), "implementation");
+  assert.equal(detectSupportTopic("Não consigo responder nesta conversa"), "conversations");
+  assert.equal(continuesSupportImplementation("Já conectei o WhatsApp, e agora?"), true);
+  assert.equal(continuesSupportImplementation("E agora?"), true);
+  assert.equal(continuesSupportImplementation("Como reconectar o WhatsApp?"), false);
+  const origin = "/cliente/painel/inbox?tenantId=empresa-qa&chatId=conversa-qa";
+  const href = new URL(supportImplementationHref("empresa-qa", "channel_connected", origin), "https://cyprian.invalid");
+  assert.equal(href.pathname, "/cliente/painel/go-live");
+  assert.equal(href.searchParams.get("tenantId"), "empresa-qa");
+  assert.equal(href.searchParams.get("item"), "channel_connected");
+  assert.equal(href.searchParams.get("voltar"), origin);
+  assert.equal(href.hash, "#implantacao-channel_connected");
 });
 
 test("contextual help recognizes reply problems and keeps only the selected conversation", () => {

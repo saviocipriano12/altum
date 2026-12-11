@@ -11,7 +11,8 @@ import {
   type TenantOperationalStatus,
 } from "@/lib/server/ai/observability";
 import { AI_QUEUE_JOB_TYPE } from "@/lib/server/ai/queue";
-import { getTenantSettings } from "@/lib/server/tenant";
+import { getTenantSettings, type TenantSettings } from "@/lib/server/tenant";
+import { productSetupStatus } from "@/lib/server/product-onboarding";
 import { isExternalMessagingChannel, isMessagingChannelOperational, projectTenantChannelReadiness } from "@/lib/server/integrations/channel-readiness";
 import { whatsappDeliveryCheckChannel, whatsappDeliveryCheckRef } from "@/lib/server/integrations/whatsapp-delivery-check";
 
@@ -415,17 +416,15 @@ function scoreConversionByWindow(leads: Array<Record<string, unknown>>, startMs:
   };
 }
 
-export async function getTenantReadinessSnapshot(tenantId: string): Promise<TenantReadinessSnapshot> {
-  const settings = await getTenantSettings(tenantId);
+export async function getTenantReadinessSnapshot(tenantId: string, currentSettings?: TenantSettings | null): Promise<TenantReadinessSnapshot> {
+  const settings = currentSettings === undefined ? await getTenantSettings(tenantId) : currentSettings;
   const inboxRules = parseInboxRules(settings?.rules);
   const aiSettings = settings?.ai && typeof settings.ai === "object" ? (settings.ai as Record<string, unknown>) : {};
   const onboardingSettings =
     settings?.onboarding && typeof settings.onboarding === "object"
       ? (settings.onboarding as Record<string, unknown>)
       : {};
-  const productSetup = onboardingSettings.product as { status?: string; hasPendingDraft?: boolean; state?: unknown } | undefined;
-  const setupStatus = productSetup?.status === "ready" && !productSetup.hasPendingDraft ? "ready"
-    : productSetup?.state && typeof productSetup.state === "object" ? "in_progress" : "not_started";
+  const setupStatus = productSetupStatus(onboardingSettings);
   const aiOperatingProfile = parseAiOperatingProfile(aiSettings.operatingProfile);
   const guardrails = parseGuardrails(aiSettings.guardrails);
   const storedValidation = parseGoLiveValidation(settings?.goLive);

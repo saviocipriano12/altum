@@ -18,6 +18,12 @@ function record(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+export function productSetupStatus(onboarding: unknown) {
+  const product = record(record(onboarding).product);
+  if (product.status === "ready" && !product.hasPendingDraft) return "ready";
+  return product.state && typeof product.state === "object" ? "in_progress" : "not_started";
+}
+
 function cleanLines(value: unknown, maxItems = 12, maxLength = 180) {
   const items = Array.isArray(value) ? value : typeof value === "string" ? value.split(/\n|;/) : [];
   return items.map((item) => clean(item, maxLength)).filter(Boolean).slice(0, maxItems);

@@ -8,8 +8,7 @@ import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { ClientActionButton, PageHeader, PanelCard, StateBadge } from "@/app/cliente/painel/components/ui";
 import { isTenantReadiness, tenantReadinessUrl, useTenantReadiness, type TenantReadinessPayload } from "@/app/cliente/painel/hooks/use-tenant-readiness";
 import { authedFetch } from "@/app/lib/authed-fetch";
-import { clientReadinessTaskHref, whatsappDeliveryTestHref } from "@/lib/client-readiness-navigation";
-import { getClientRouteAccessRule } from "@/lib/client-route-access";
+import { clientReadinessCriterionHref, clientReadinessTaskHref, whatsappDeliveryTestHref } from "@/lib/client-readiness-navigation";
 import { clientSettingsHref } from "@/lib/client-settings-index";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import type { TenantGoLiveCriterion, TenantGoLiveValidation, TenantOnboardingStep } from "@/lib/server/tenant-readiness";
@@ -76,12 +75,7 @@ export default function ClienteGoLivePage() {
   const manualSteps = readiness?.onboarding?.steps?.filter(step => step.mode === "manual") || [];
 
   function taskHref(item: { href: string; id: string }) {
-    const href = clientReadinessTaskHref(item.href, tenantId, item.id);
-    if (!href) return null;
-    const route = getClientRouteAccessRule(href.split(/[?#]/, 1)[0]);
-    if (route && !hasCapability(route.capability)) return null;
-    if (["ai_enabled", "knowledge_minimum", "usage_cost_limits"].includes(item.id) && !hasModule("ai")) return null;
-    return href;
+    return clientReadinessCriterionHref(item, tenantId, hasCapability, hasModule("ai"));
   }
 
   async function mutate(step?: TenantOnboardingStep) {

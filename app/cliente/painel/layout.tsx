@@ -18,6 +18,8 @@ import { ClienteTrialBanner } from "@/app/cliente/components/cliente-trial-banne
 import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/cliente-personal-profile";
 import { CLIENT_SETTINGS_INDEX, canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
 import { CLIENT_READINESS_PATH, clientReadinessHref } from "@/lib/client-readiness-navigation";
+import { CLIENT_SUPPORT_PATH } from "@/lib/client-support";
+import { workspaceReturnHref } from "@/lib/client-workspaces";
 import { inboxChannelReturnHref } from "@/lib/inbox-channel-setup";
 import { InboxDraftSessionProvider } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
 
@@ -56,6 +58,12 @@ function TaskReturnLink() {
     }
     href = `${CLIENT_SETTINGS_INDEX}/empresa?${query}`;
     label = "Voltar ao resumo diário";
+  } else if (pathname === CLIENT_READINESS_PATH && search.get("from") === "suporte" && search.get("tenantId") === tenant.tenantId) {
+    const query = new URLSearchParams({ tenantId: tenant.tenantId });
+    const returnTo = workspaceReturnHref(search.get("voltar"), tenant.tenantId);
+    if (returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH)) query.set("voltar", returnTo);
+    href = `${CLIENT_SUPPORT_PATH}?${query}`;
+    label = "Voltar ao suporte";
   } else if (pathname !== CLIENT_READINESS_PATH && search.get("from") === "implantacao" &&
     search.get("tenantId") === tenant.tenantId && hasCapability("manage_settings")) {
     href = clientReadinessHref(tenant.tenantId, search.get("readinessItem"));
