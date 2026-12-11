@@ -3142,7 +3142,9 @@ export default function ClienteInboxPage() {
 
       async function readDetail() {
         try {
-          const { response, payload } = await readConversation<ChatDetailPayload>();
+          const requestDetail = () => readConversation<ChatDetailPayload>();
+          const { response, payload } = await (silent
+            ? requestDetail() : retryInitialInboxRead(requestDetail, scopeSignal));
           if (!isCurrentRequest()) return false;
           if (!response.ok) {
             if (!closeUnavailableConversation(response, payload.error) && !silent) {
@@ -6811,6 +6813,10 @@ export default function ClienteInboxPage() {
               requiresTemplate={whatsappWindowClosed}
               disabled={!activeChat || preparingConversation || isOffline || sending || sendingMedia || recordingBusy ||
                 Boolean(replyTo || mediaFiles.length || messageText.trim())}
+              disabledHint={isOffline ? "Reconecte-se para consultar a confirmação." :
+                !activeChat || preparingConversation ? "Carregue a conversa para preparar a confirmação." :
+                replyTo || mediaFiles.length || messageText.trim()
+                  ? "Deixe o campo de mensagem vazio para inserir a confirmação." : undefined}
               onUse={(draft) => {
                 setMessageText(current => current.trim() ? current : draft);
                 messageInputRef.current?.focus({ preventScroll: true });

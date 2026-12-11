@@ -5,11 +5,12 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import styles from "./conversations.module.css";
 
-export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, disabled, requiresTemplate, onUse }: {
+export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, disabled, disabledHint, requiresTemplate, onUse }: {
   tenantId: string;
   appointmentId: string;
   chatId: string;
   disabled: boolean;
+  disabledHint?: string;
   requiresTemplate: boolean;
   onUse: (draft: string) => void;
 }) {
@@ -64,6 +65,7 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
         )}
       </div>
       {requiresTemplate ? <p>Use um modelo aprovado do WhatsApp para avisar o cliente.</p>
+        : disabled && disabledHint ? <span className={styles.hint}>{disabledHint}</span>
         : error ? <p role="status">{error}</p> : <span className={styles.hint}>Confira o horário antes de enviar.</span>}
     </aside>
   );
