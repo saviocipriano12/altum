@@ -3928,7 +3928,7 @@ async function addMessage(input: {
       chatId: input.chatId,
       messageId: messageRef.id,
       actorId: input.senderId || "altum_ai",
-      actorName: input.senderName || "Assistente Altum",
+      actorName: input.senderName || "Assistente Cyprian",
       source: "ai_outbound",
     });
     await crmQueue.processConversationCommercialObservationJobs({ jobId: queued.jobId, limit: 1 }).catch((error) => {

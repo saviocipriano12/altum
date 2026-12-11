@@ -47,7 +47,7 @@ export async function pauseForAiHandoff(input: { tenantId: string; chatId: strin
     const proof: HandoffAckAuthorization = { token: randomUUID(), sourceMessageId: input.sourceMessageId, pausedUntilMs: Date.now() + 30 * 60000,
       ownerId: String(chat.data()?.assignedTo || chat.data()?.ownerId || "") || null };
     transaction.set(stateRef, { tenantId: input.tenantId, chatId: input.chatId, aiEnabled: false, pausedUntil: new Date(proof.pausedUntilMs),
-      humanOwnerUserId: proof.ownerId, pauseReason: "handoff_requested", updatedBy: "altum_ai_handoff", updatedByName: "Assistente Altum",
+      humanOwnerUserId: proof.ownerId, pauseReason: "handoff_requested", updatedBy: "altum_ai_handoff", updatedByName: "Assistente Cyprian",
       handoffQueueActive: true, handoffRequestedAt: FieldValue.serverTimestamp(), handoffQueueVersion: null, handoffQueueReason: null,
       handoffPauseToken: proof.token, handoffSourceMessageId: input.sourceMessageId, handoffAckAuthorization: proof, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     return proof;

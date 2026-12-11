@@ -130,7 +130,7 @@ export async function queueTenantChatText(input: QueuedText) {
       if (!handoffPauseMatches(data, handoffAckAuthorization) && (data.aiEnabled === false || data.humanOwnerUserId || timestampMs(data.pausedUntil) > Date.now() ||
         data.handoffSourceMessageId === aiSourceMessageId)) throw new HandoffPauseConflictError();
       const patch = { tenantId, chatId, aiEnabled: false, pausedUntil: new Date(handoffAckAuthorization.pausedUntilMs), humanOwnerUserId: handoffAckAuthorization.ownerId,
-        pauseReason: "handoff_requested", updatedBy: "altum_ai_handoff", updatedByName: "Assistente Altum", handoffPauseToken: handoffAckAuthorization.token,
+        pauseReason: "handoff_requested", updatedBy: "altum_ai_handoff", updatedByName: input.actor.name, handoffPauseToken: handoffAckAuthorization.token,
         handoffSourceMessageId: aiSourceMessageId, handoffAckAuthorization,
         ...(handoffPauseMatches(data, handoffAckAuthorization) ? {} : {
           handoffQueueActive: true, handoffRequestedAt: FieldValue.serverTimestamp(), handoffQueueVersion: null,
@@ -187,7 +187,7 @@ export async function queueTenantHandoffAlert(input: {
   const recipientPhone = normalizePhone(input.recipientPhone), channelId = clean(input.channelId, 180), phoneNumberId = clean(input.phoneNumberId, 180), sourceMessageId = clean(input.sourceMessageId, 240);
   if (!tenantId || !chatId || !channelId || !sourceMessageId || !/^\d{10,15}$/.test(recipientPhone)) throw new Error("Dados do alerta de encaminhamento invalidos.");
   const identity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId) });
-  return commitChatOutboundEnqueue({ tenantId, chatId, identity, internalOnly: true, actor: { id: "altum_ai_handoff", name: "Assistente Altum" },
+  return commitChatOutboundEnqueue({ tenantId, chatId, identity, internalOnly: true, actor: { id: "altum_ai_handoff", name: "Assistente Cyprian" },
     replyToId: null, preview: "", stateId: getChatStateDocId(tenantId, chatId), pauseAi: false,
     fingerprint: createChatOutboundFingerprint(["handoff-alert-v1", tenantId, chatId, sourceMessageId, channelId, phoneNumberId, recipientPhone, text]),
     build: () => ({ message: {}, job: { kind: "handoff_alert", origin: "handoff_alert", sourceMessageId, channelId, phoneNumberId, recipientPhone, text } }) });
