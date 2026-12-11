@@ -6,8 +6,10 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { normalizeCommercialOffer, normalizeCommercialOfferRelationIds } from "@/lib/commercial-offer";
 import { normalizeCommercialKnowledgeFields } from "@/lib/commercial-knowledge-fields";
+import { publishKnowledgeText } from "@/lib/server/knowledge-publication";
 
 type Body = {
+  expectedRevision?: string;
   type?: "faq" | "catalog" | "policy";
   content?: string;
   tags?: string[] | string;
@@ -212,13 +214,19 @@ export async function PATCH(
     const membership = await assertTenantAccess(user.uid, tenantId);
     await assertTenantModule(tenantId, "ai");
     assertTenantCapability(membership, "manage_ai");
-    const ref = await getDocRef(tenantId, docId);
-
+    const knowledgeView = new URL(req.url).searchParams.get("view") === "knowledge";
     const body = (await req.json()) as Body;
-    const content = clean(body.content, 1600);
+    const content = clean(body.content, knowledgeView ? Infinity : 1600);
     if (!content) {
       return NextResponse.json({ error: "Campo obrigatorio: content." }, { status: 400 });
     }
+    if (knowledgeView) {
+      const publication = await publishKnowledgeText({ tenantId, userId: user.uid, userName: user.name,
+        docId, expectedRevision: body.expectedRevision, requestId: req.headers.get("Idempotency-Key"),
+        type: body.type, content, tags: parseTags(body.tags) });
+      return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed });
+    }
+    const ref = await getDocRef(tenantId, docId);
     const mediaItems = normalizeMediaItems(body.mediaItems);
     const commercial = normalizeCommercialOffer({ ...body, mediaItems });
     const relations = await normalizeOfferRelations(tenantId, body, docId);

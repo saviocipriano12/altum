@@ -6,6 +6,8 @@ import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAcc
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { commercialOfferReadiness, normalizeCommercialOffer, normalizeCommercialOfferRelationIds } from "@/lib/commercial-offer";
 import { normalizeCommercialKnowledgeFields } from "@/lib/commercial-knowledge-fields";
+import { hasTenantModule } from "@/lib/tenant-entitlements";
+import { knowledgeRevision, publishKnowledgeText } from "@/lib/server/knowledge-publication";
 
 type Body = {
   type?: "faq" | "catalog" | "policy";
@@ -197,7 +199,8 @@ export async function GET(
     const { tenantId } = await context.params;
 
     const membership = await assertTenantAccess(user.uid, tenantId);
-    await assertTenantModule(tenantId, "commerce");
+    const knowledgeView = new URL(req.url).searchParams.get("view") === "knowledge";
+    const entitlements = await assertTenantModule(tenantId, knowledgeView ? "ai" : "commerce");
     assertTenantRole(membership, "client_viewer");
 
     const snap = await adminDb
@@ -206,7 +209,8 @@ export async function GET(
       .limit(200)
       .get();
 
-    const items = snap.docs.map((doc) => {
+    const includeCatalog = hasTenantModule(entitlements, "commerce");
+    const items = snap.docs.filter(doc => includeCatalog || normalizeType(doc.get("type")) !== "catalog").map((doc) => {
       const data = doc.data() as Record<string, unknown>;
       const normalizedMediaItems = normalizeMediaItems(data.mediaItems);
       const commercial = normalizeCommercialOffer({ ...data, mediaItems: normalizedMediaItems });
@@ -215,7 +219,8 @@ export async function GET(
         id: doc.id,
         tenantId,
         type: normalizeType(data.type),
-        content: clean(data.content, 1200),
+        content: clean(data.content, knowledgeView ? 1600 : 1200),
+        ...(knowledgeView ? { editRevision: knowledgeRevision(doc.updateTime) } : {}),
         tags: parseTags(data.tags),
         mediaUrl: clean(data.mediaUrl, 1200) || null,
         mediaType: normalizeMediaType(data.mediaType) || null,
@@ -280,13 +285,19 @@ export async function POST(
     const { tenantId } = await context.params;
 
     const membership = await assertTenantAccess(user.uid, tenantId);
-    await assertTenantModule(tenantId, "commerce");
+    const knowledgeView = new URL(req.url).searchParams.get("view") === "knowledge";
+    await assertTenantModule(tenantId, knowledgeView ? "ai" : "commerce");
     assertTenantCapability(membership, "manage_ai");
 
     const body = (await req.json()) as Body;
-    const content = clean(body.content, 1600);
+    const content = clean(body.content, knowledgeView ? Infinity : 1600);
     if (!content) {
       return NextResponse.json({ error: "Campo obrigatorio: content." }, { status: 400 });
+    }
+    if (knowledgeView) {
+      const publication = await publishKnowledgeText({ tenantId, userId: user.uid, userName: user.name,
+        requestId: req.headers.get("Idempotency-Key"), type: body.type, content, tags: parseTags(body.tags) });
+      return NextResponse.json({ ok: true, tenantId, kbDocId: publication.docId, replayed: publication.replayed });
     }
     const mediaItems = normalizeMediaItems(body.mediaItems);
     const commercial = normalizeCommercialOffer({ ...body, mediaItems });

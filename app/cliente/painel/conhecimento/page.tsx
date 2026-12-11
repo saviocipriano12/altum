@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Building2,
@@ -16,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { fetchInboxJson } from "@/lib/inbox-request";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import {
   CardTitle,
@@ -35,6 +36,7 @@ type KbDoc = {
   tags: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
+  editRevision?: string | null;
 };
 
 type AiLog = {
@@ -51,6 +53,12 @@ type FormState = {
   title: string;
   content: string;
   tags: string;
+};
+
+type Publication = {
+  requestId: string;
+  docId: string | null;
+  body: { type: FormState["type"]; content: string; tags: string[]; expectedRevision?: string };
 };
 
 const EMPTY_FORM: FormState = {
@@ -120,7 +128,7 @@ function areaFromDoc(doc: KbDoc) {
 }
 
 function titleFromDoc(doc: KbDoc) {
-  const firstLine = clean(doc.content.split("\n")[0], 120);
+  const firstLine = clean(doc.content.split("\n")[0], 1600);
   if (firstLine.toLowerCase().startsWith("titulo:")) return firstLine.slice(7).trim() || "Conhecimento";
   if (doc.type === "catalog") return clean((doc as KbDoc & { productName?: string }).productName, 120) || "Produto ou servico";
   return firstLine || "Conhecimento";
@@ -133,8 +141,8 @@ function bodyFromDoc(doc: KbDoc) {
 }
 
 function typeLabel(type: KbDoc["type"]) {
-  if (type === "catalog") return "produto/servico";
-  if (type === "policy") return "politica";
+  if (type === "catalog") return "produto ou serviço";
+  if (type === "policy") return "política";
   return "pergunta";
 }
 
@@ -152,54 +160,87 @@ function tagsFromForm(form: FormState) {
   return unique([`area:${form.area}`, form.type === "policy" ? "politica" : "faq", ...parseTags(form.tags)]);
 }
 
+function areaLabel(area: string) {
+  return area === "Politicas" ? "Políticas" : area;
+}
+
 export default function ClienteConhecimentoPage() {
-  const { tenant, hasCapability } = useClienteTenant();
-  const [loading, setLoading] = useState(true);
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const canManage = hasCapability("manage_ai");
+  const hasCatalog = hasModule("commerce");
+  if (!tenant) return null;
+  return <KnowledgeWorkspace key={JSON.stringify([tenant.tenantId, tenant.userId, canManage, hasCatalog])}
+    tenantId={tenant.tenantId} canManage={canManage} hasCatalog={hasCatalog} />;
+}
+
+function KnowledgeWorkspace({ tenantId, canManage, hasCatalog }: { tenantId: string; canManage: boolean; hasCatalog: boolean }) {
+  const [refreshing, setRefreshing] = useState(true);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [pendingPublication, setPendingPublication] = useState<Publication | null>(null);
+  const [revisionConflict, setRevisionConflict] = useState(false);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [docs, setDocs] = useState<KbDoc[]>([]);
-  const [logs, setLogs] = useState<AiLog[]>([]);
+  const [logs, setLogs] = useState<AiLog[] | null>(null);
   const [search, setSearch] = useState("");
   const [areaFilter, setAreaFilter] = useState("Todos");
-  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; revision: string } | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const editorHeading = useRef<HTMLDivElement>(null);
+  const libraryRequest = useRef<AbortController | null>(null);
+  const writeRequest = useRef<AbortController | null>(null);
+  const api = `/api/tenant/${encodeURIComponent(tenantId)}`;
+  const catalogHref = `/cliente/painel/produtos-servicos?tenantId=${encodeURIComponent(tenantId)}`;
+  const editingDocId = editing?.id;
+  const publishedSource = docs.find((doc) => doc.id === editingDocId);
+  const hasConfirmedLibrary = !refreshing && !libraryError;
 
-  const canManage = hasCapability("manage_ai");
-
-  const loadData = useCallback(async () => {
-    if (!tenant?.tenantId) return;
-
+  const loadLibrary = useCallback(async () => {
+    libraryRequest.current?.abort();
+    const request = new AbortController();
+    libraryRequest.current = request;
+    setRefreshing(true);
     try {
-      setLoading(true);
-      setError(null);
-      const [docsRes, logsRes] = await Promise.all([
-        authedFetch(`/api/tenant/${tenant.tenantId}/kb-docs`),
-        canManage
-          ? authedFetch(`/api/tenant/${tenant.tenantId}/ai-logs`)
-          : Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 })),
-      ]);
-      const docsPayload = (await docsRes.json()) as { items?: KbDoc[]; error?: string };
-      const logsPayload = (await logsRes.json()) as { items?: AiLog[]; error?: string };
-      if (!docsRes.ok) throw new Error(docsPayload.error || "Falha ao carregar conhecimento.");
-      if (!logsRes.ok && canManage) throw new Error(logsPayload.error || "Falha ao carregar uso da IA.");
-      setDocs(docsPayload.items || []);
-      setLogs(logsPayload.items || []);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Falha ao carregar base de conhecimento.");
+      const { response, payload } = await fetchInboxJson<{ items?: KbDoc[] }>(signal =>
+        authedFetch(`${api}/kb-docs?view=knowledge`, { signal: AbortSignal.any([signal, request.signal]), cache: "no-store" }));
+      if (request.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) {
+        setDocs([]);
+        setLibraryError("Seu acesso à biblioteca está indisponível.");
+        return;
+      }
+      if (!response.ok || !Array.isArray(payload?.items)) throw new Error();
+      setDocs(payload.items);
+      setLibraryError(null);
+    } catch {
+      if (!request.signal.aborted) setLibraryError("A biblioteca não pôde ser atualizada.");
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setRefreshing(false);
     }
-  }, [canManage, tenant?.tenantId]);
+  }, [api]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void loadLibrary();
+    const activity = new AbortController();
+    if (canManage) {
+      void fetchInboxJson<{ items?: AiLog[] }>(signal =>
+        authedFetch(`${api}/ai-logs`, { signal: AbortSignal.any([signal, activity.signal]), cache: "no-store" }))
+        .then(({ response, payload }) => {
+          if (!activity.signal.aborted && response.ok && Array.isArray(payload?.items)) setLogs(payload.items);
+        }).catch(() => {});
+    }
+    return () => {
+      activity.abort();
+      libraryRequest.current?.abort();
+      writeRequest.current?.abort();
+    };
+  }, [api, canManage, loadLibrary]);
 
   const usageMap = useMemo(() => {
     const map = new Map<string, number>();
-    logs.forEach((log) => {
+    logs?.forEach((log) => {
       (log.matchedKbDocIds || []).forEach((docId) => map.set(docId, (map.get(docId) || 0) + 1));
     });
     return map;
@@ -233,7 +274,7 @@ export default function ClienteConhecimentoPage() {
   const topHandoff = useMemo(() => {
     const map = new Map<string, number>();
     logs
-      .filter((log) => log.decision === "handoff")
+      ?.filter((log) => log.decision === "handoff")
       .forEach((log) => {
         const reason = clean(log.reason, 120) || "Sem motivo";
         map.set(reason, (map.get(reason) || 0) + 1);
@@ -246,142 +287,188 @@ export default function ClienteConhecimentoPage() {
 
   async function submitDoc(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!tenant?.tenantId || !canManage) return;
-    if (!form.title.trim() || !form.content.trim()) {
-      setError("Preencha titulo e conteudo.");
+    if (!canManage || writeRequest.current || revisionConflict) return;
+    const content = buildContent(form);
+    if (!pendingPublication && (!form.title.trim() || !form.content.trim() || content.length > 1600)) {
+      setError(content.length > 1600 ? "Use até 1.600 caracteres no título e no conteúdo somados." : "Preencha título e conteúdo.");
       return;
     }
 
+    const publication: Publication = pendingPublication ?? {
+      requestId: crypto.randomUUID(),
+      docId: editing?.id ?? null,
+      body: { type: form.type, content, tags: tagsFromForm(form), expectedRevision: editing?.revision },
+    };
+    const request = new AbortController();
+    writeRequest.current = request;
+    setPendingPublication(publication);
+    setSaving(true);
+    setError(null);
+    setNotice(null);
     try {
-      setSaving(true);
-      setError(null);
-      setNotice(null);
-      const endpoint = editingDocId
-        ? `/api/tenant/${tenant.tenantId}/kb-docs/${editingDocId}`
-        : `/api/tenant/${tenant.tenantId}/kb-docs`;
-      const method = editingDocId ? "PATCH" : "POST";
-      const res = await authedFetch(endpoint, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: form.type,
-          content: buildContent(form),
-          tags: tagsFromForm(form),
-        }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) throw new Error(payload.error || "Falha ao salvar conhecimento.");
-
-      setForm(EMPTY_FORM);
-      setEditingDocId(null);
-      setNotice(editingDocId ? "Conhecimento atualizado." : "Conhecimento adicionado.");
-      await loadData();
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Falha ao salvar conhecimento.");
+      const path = publication.docId ? `/kb-docs/${encodeURIComponent(publication.docId)}` : "/kb-docs";
+      const { response, payload } = await fetchInboxJson<{ ok?: boolean; kbDocId?: string; code?: string }>(signal =>
+        authedFetch(`${api}${path}?view=knowledge`, {
+          method: publication.docId ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json", "Idempotency-Key": publication.requestId },
+          body: JSON.stringify(publication.body),
+          signal: AbortSignal.any([signal, request.signal]),
+        }));
+      if (request.signal.aborted) return;
+      if (response.status >= 500 || response.status === 408 || response.status === 429) throw new Error();
+      if (!response.ok) {
+        setPendingPublication(null);
+        if (response.status === 409 && payload?.code === "knowledge_revision_conflict" && publication.docId) {
+          setRevisionConflict(true);
+          setError("Esta fonte mudou enquanto você editava. Seu texto foi mantido. Confira a versão publicada antes de continuar.");
+          await loadLibrary();
+        } else if (response.status === 409) {
+          setError("A publicação não pôde ser confirmada. Confira a biblioteca antes de tentar novamente.");
+          await loadLibrary();
+        } else {
+          setError(response.status === 401 || response.status === 403
+            ? "Seu acesso à publicação está indisponível. O texto foi mantido."
+            : "A publicação foi recusada. Confira os campos e tente novamente.");
+        }
+        return;
+      }
+      if (payload?.ok !== true || typeof payload.kbDocId !== "string") throw new Error();
+      await loadLibrary();
+      if (request.signal.aborted) return;
+      resetForm();
+      setPendingPublication(null);
+      setNotice("Publicação confirmada.");
+    } catch {
+      if (!request.signal.aborted) setError("A confirmação da publicação ainda não chegou. Confira a mesma tentativa para evitar duplicações.");
     } finally {
-      setSaving(false);
+      if (!request.signal.aborted) setSaving(false);
+      if (writeRequest.current === request) writeRequest.current = null;
     }
   }
 
   async function removeDoc(docId: string) {
-    if (!tenant?.tenantId || !canManage) return;
+    if (!canManage || writeRequest.current || pendingPublication || revisionConflict) return;
+    const request = new AbortController();
+    writeRequest.current = request;
     try {
       setBusyDocId(docId);
       setError(null);
       setNotice(null);
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/kb-docs/${docId}`, { method: "DELETE" });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) throw new Error(payload.error || "Falha ao remover conhecimento.");
-      if (editingDocId === docId) {
-        setEditingDocId(null);
-        setForm(EMPTY_FORM);
-      }
-      setNotice("Conhecimento removido.");
-      await loadData();
-    } catch (removeError) {
-      setError(removeError instanceof Error ? removeError.message : "Falha ao remover conhecimento.");
+      const { response } = await fetchInboxJson(signal => authedFetch(`${api}/kb-docs/${encodeURIComponent(docId)}`, {
+        method: "DELETE",
+        signal: AbortSignal.any([signal, request.signal]),
+      }));
+      if (request.signal.aborted) return;
+      if (!response.ok) throw new Error();
+      if (editingDocId === docId) resetForm();
+      setNotice("Fonte removida.");
+      await loadLibrary();
+    } catch {
+      if (!request.signal.aborted) setError("Não foi possível confirmar a remoção. Atualize a biblioteca para conferir.");
     } finally {
-      setBusyDocId(null);
+      if (!request.signal.aborted) setBusyDocId(null);
+      if (writeRequest.current === request) writeRequest.current = null;
     }
   }
 
   function startEdit(doc: KbDoc) {
-    if (doc.type === "catalog") return;
-    setEditingDocId(doc.id);
+    if (doc.type === "catalog" || !doc.editRevision || writeRequest.current || pendingPublication || revisionConflict) return;
+    setEditing({ id: doc.id, revision: doc.editRevision });
     setForm({
       type: doc.type === "policy" ? "policy" : "faq",
       area: areaFromDoc(doc),
       title: titleFromDoc(doc),
-      content: bodyFromDoc(doc),
+      content: doc.content.split("\n").slice(1).join("\n").trim() || bodyFromDoc(doc),
       tags: (doc.tags || []).filter((tag) => !tag.startsWith("area:") && tag !== "faq" && tag !== "politica").join(", "),
     });
     setNotice(null);
     setError(null);
+    editorHeading.current?.focus();
   }
 
   function resetForm() {
-    setEditingDocId(null);
+    setEditing(null);
+    setRevisionConflict(false);
     setForm(EMPTY_FORM);
     setNotice(null);
     setError(null);
   }
 
   function applyTemplate(template: Partial<FormState>) {
-    setEditingDocId(null);
+    if (writeRequest.current || pendingPublication || revisionConflict) return;
+    setEditing(null);
     setForm((current) => ({ ...current, ...template }));
     setNotice(null);
     setError(null);
+    editorHeading.current?.focus();
   }
 
-  if (loading) {
-    return (
-      <div className="flex min-h-[45vh] items-center justify-center text-[var(--cliente-card-text-soft)]">
-        <Loader2 className="h-5 w-5 animate-spin text-[var(--cliente-accent)]" />
-      </div>
-    );
+  function continueEditing() {
+    if (!hasConfirmedLibrary || writeRequest.current) return;
+    setEditing(publishedSource?.editRevision ? { id: publishedSource.id, revision: publishedSource.editRevision } : null);
+    setRevisionConflict(false);
+    setError(null);
   }
 
   return (
     <div className="client-daily-page space-y-4">
       <SectionHeader
         title="Base do assistente"
-        subtitle="Organize respostas, politicas e processos para o atendimento vender com mais clareza."
-        action={
-          <Link
-            href="/cliente/painel/produtos-servicos"
-            className="inline-flex items-center gap-2 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)]"
-          >
-            Produtos & Servicos
-            <ArrowUpRight className="h-4 w-4" />
-          </Link>
-        }
+        subtitle="Gerencie as fontes que orientam o assistente no atendimento."
+        action={canManage || hasCatalog ? (
+          <div className="flex flex-wrap gap-2">
+            {hasCatalog ? (
+              <Link href={catalogHref} className="inline-flex items-center gap-2 rounded-[16px] border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-surface-hover)]">
+                Produtos e serviços
+                <ArrowUpRight className="h-4 w-4" />
+              </Link>
+            ) : null}
+            {canManage ? (
+              <ClientActionButton type="button" tone="primary" onClick={() => editorHeading.current?.focus()}>
+                {editingDocId || pendingPublication ? "Ir para o editor" : "Nova fonte"}
+              </ClientActionButton>
+            ) : null}
+          </div>
+        ) : undefined}
       />
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <MetricCard label="Conteudos" value={String(stats.total)} icon={FileText} trend={`${stats.used} usados pelo assistente`} tone="ai" />
-        <MetricCard label="Perguntas" value={String(stats.faq)} icon={HelpCircle} trend="duvidas e respostas" tone="success" />
-        <MetricCard label="Politicas" value={String(stats.policies)} icon={ShieldCheck} trend="regras da empresa" tone="warning" />
-        <MetricCard label="Produtos" value={String(stats.catalog)} icon={Building2} trend="geridos em Produtos & Servicos" tone="brand" />
-        <MetricCard label="Melhorar" value={String(stats.thin)} icon={CheckCircle2} trend="conteudos curtos demais" tone={stats.thin ? "warning" : "success"} />
-      </section>
+      {hasConfirmedLibrary || docs.length ? (
+        <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          <MetricCard label="Fontes" value={String(stats.total)} icon={FileText} trend={logs ? `${stats.used} usadas pelo assistente` : undefined} tone="ai" />
+          <MetricCard label="Perguntas" value={String(stats.faq)} icon={HelpCircle} tone="success" />
+          <MetricCard label="Políticas" value={String(stats.policies)} icon={ShieldCheck} tone="warning" />
+          {hasCatalog ? <MetricCard label="Produtos" value={String(stats.catalog)} icon={Building2} tone="brand" /> : null}
+          <MetricCard label="Fontes curtas" value={String(stats.thin)} icon={CheckCircle2} tone={stats.thin ? "warning" : "success"} />
+        </section>
+      ) : null}
 
-      <section className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(360px,0.75fr)]">
+      <section className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(360px,0.75fr)]">
         <PanelCard className="p-5 md:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <CardTitle title="Biblioteca" subtitle="Tudo que sustenta as respostas e decisoes comerciais do Assistente Cyprian." />
+            <CardTitle title="Biblioteca" />
             <ClientTabs
               value={areaFilter}
               onChange={setAreaFilter}
-              items={AREAS.map((area) => ({ value: area, label: area }))}
+              items={AREAS.map((area) => ({ value: area, label: areaLabel(area) }))}
             />
           </div>
+
+          {libraryError ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+              <p role="status">{libraryError} {docs.length ? "A lista mostra as versões da última consulta." : null}</p>
+              <ClientActionButton type="button" tone="secondary" disabled={refreshing || saving} onClick={() => void loadLibrary()}>
+                Atualizar biblioteca
+              </ClientActionButton>
+            </div>
+          ) : null}
 
           <label className="mt-4 flex items-center gap-2 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm text-[var(--cliente-card-text-muted)]">
             <Search className="h-4 w-4 text-[var(--cliente-primary)]" />
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Buscar por assunto, tag ou conteudo"
+              placeholder="Buscar por assunto, tag ou conteúdo"
+              aria-label="Buscar na biblioteca"
               className="w-full bg-transparent outline-none placeholder:text-[var(--cliente-card-text-soft)]"
             />
           </label>
@@ -396,13 +483,13 @@ export default function ClienteConhecimentoPage() {
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <StateBadge label={areaFromDoc(doc)} tone="neutral" />
+                          <StateBadge label={areaLabel(areaFromDoc(doc))} tone="neutral" />
                           <StateBadge label={typeLabel(doc.type)} tone={typeTone(doc.type)} />
-                          <StateBadge label={`${totalUsage} usos`} tone={totalUsage ? "success" : "neutral"} />
+                          {logs && totalUsage > 0 ? <StateBadge label={`${totalUsage} usos`} tone="success" /> : null}
                           <StateBadge label={`atualizado ${formatDate(doc.updatedAt || doc.createdAt)}`} tone="neutral" />
                         </div>
-                        <h3 className="mt-3 text-lg font-semibold tracking-normal text-[var(--cliente-card-text)]">{titleFromDoc(doc)}</h3>
-                        <p className="mt-2 line-clamp-4 text-sm leading-6 text-[var(--cliente-card-text-muted)]">{bodyFromDoc(doc)}</p>
+                        <h3 className="mt-3 break-words text-lg font-semibold tracking-normal text-[var(--cliente-card-text)]">{titleFromDoc(doc)}</h3>
+                        <p className="mt-2 line-clamp-4 break-words text-sm leading-6 text-[var(--cliente-card-text-muted)]">{bodyFromDoc(doc)}</p>
                         <div className="mt-3 flex flex-wrap gap-2">
                           {(doc.tags || []).filter((tag) => !tag.startsWith("area:")).slice(0, 8).map((tag) => (
                             <StateBadge key={`${doc.id}_${tag}`} label={tag} tone="neutral" />
@@ -413,7 +500,7 @@ export default function ClienteConhecimentoPage() {
                       <div className="flex shrink-0 flex-wrap gap-2">
                         {isCatalog ? (
                           <Link
-                            href="/cliente/painel/produtos-servicos"
+                            href={catalogHref}
                             className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)]"
                           >
                             Editar oferta
@@ -423,8 +510,9 @@ export default function ClienteConhecimentoPage() {
                         {canManage && !isCatalog ? (
                           <button
                             type="button"
+                            disabled={!doc.editRevision || Boolean(pendingPublication || revisionConflict || busyDocId)}
                             onClick={() => startEdit(doc)}
-                            className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)]"
+                            className="inline-flex items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] px-3 py-2 text-xs font-semibold text-[var(--cliente-card-text-muted)] transition hover:border-[var(--cliente-border-strong)] disabled:opacity-60"
                           >
                             <PencilLine className="h-4 w-4" />
                             Editar
@@ -433,7 +521,7 @@ export default function ClienteConhecimentoPage() {
                         {canManage && !isCatalog ? (
                           <button
                             type="button"
-                            disabled={busyDocId === doc.id}
+                            disabled={Boolean(pendingPublication || revisionConflict || busyDocId)}
                             onClick={() => void removeDoc(doc.id)}
                             className="inline-flex items-center gap-2 rounded-xl border border-rose-400/20 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-500/15 disabled:opacity-60 dark:text-rose-100"
                           >
@@ -446,75 +534,103 @@ export default function ClienteConhecimentoPage() {
                   </article>
                 );
               })
-            ) : (
-              <EmptyState title="Nenhum conteudo encontrado" description="Adicione respostas, politicas ou processos para melhorar a seguranca do atendimento." />
-            )}
+            ) : refreshing ? <p role="status" className="text-sm text-[var(--cliente-card-text-muted)]">Carregando biblioteca…</p>
+              : hasConfirmedLibrary || docs.length ? (
+                <EmptyState title={docs.length ? "Nenhuma fonte encontrada" : "A biblioteca ainda está vazia"}
+                  description={docs.length ? "Ajuste a busca ou os filtros." : "Publique uma pergunta frequente ou uma política da sua empresa."} />
+              ) : null}
           </div>
         </PanelCard>
 
         <div className="space-y-4">
           <PanelCard className="p-5 md:p-6">
-            <SectionHeader
-              title={editingDocId ? "Editar conhecimento" : "Adicionar conhecimento"}
-              subtitle="Escreva de forma clara, como a equipe explicaria para um cliente."
-            />
+            <div ref={editorHeading} tabIndex={-1} className="scroll-mt-4">
+              <SectionHeader title={editingDocId ? "Editar fonte" : "Nova fonte"} />
+            </div>
 
             {error ? (
-              <p className="mb-3 rounded-2xl border border-rose-400/20 bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-100">
+              <p role="alert" className="mb-3 rounded-2xl border border-rose-400/20 bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-100">
                 {error}
               </p>
             ) : null}
             {notice ? (
-              <p className="mb-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-100">
+              <p role="status" className="mb-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-100">
                 {notice}
               </p>
+            ) : null}
+            {saving && pendingPublication ? (
+              <p role="status" className="mb-3 text-sm text-[var(--cliente-card-text-muted)]">
+                Confirmando publicação. A biblioteca continua mostrando as últimas versões consultadas.
+              </p>
+            ) : null}
+            {editingDocId && publishedSource ? (
+              <details open={revisionConflict || undefined} className="mb-3 rounded-xl border border-[var(--cliente-border)] p-3 text-sm break-words">
+                <summary className="cursor-pointer font-semibold">
+                  {hasConfirmedLibrary ? "Versão publicada" : "Última versão consultada"}
+                </summary>
+                <p className="mt-2 font-semibold">{titleFromDoc(publishedSource)}</p>
+                <p className="mt-1 whitespace-pre-wrap">{bodyFromDoc(publishedSource)}</p>
+              </details>
+            ) : null}
+            {revisionConflict ? (
+              <div className="mb-3 flex flex-wrap gap-2">
+                {hasConfirmedLibrary && !publishedSource ? <p className="w-full text-sm">A fonte saiu da biblioteca.</p> : null}
+                <ClientActionButton type="button" tone="secondary" onClick={continueEditing} disabled={saving || !hasConfirmedLibrary}>
+                  {publishedSource ? "Manter meu texto" : "Continuar como nova fonte"}
+                </ClientActionButton>
+                <ClientActionButton type="button" tone="secondary" onClick={resetForm} disabled={saving}>
+                  Descartar edição
+                </ClientActionButton>
+              </div>
             ) : null}
 
             {canManage ? (
               <form onSubmit={submitDoc} className="space-y-3">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <FieldSelect
-                    label="Tipo"
-                    value={form.type}
-                    onChange={(value) => setForm((current) => ({ ...current, type: value as "faq" | "policy" }))}
-                    options={[
-                      { value: "faq", label: "Pergunta frequente" },
-                      { value: "policy", label: "Politica ou regra" },
-                    ]}
-                  />
-                  <FieldSelect
-                    label="Area"
-                    value={form.area}
-                    onChange={(value) => setForm((current) => ({ ...current, area: value }))}
-                    options={AREAS.filter((area) => area !== "Todos").map((area) => ({ value: area, label: area }))}
-                  />
-                </div>
-                <FieldInput label="Titulo" value={form.title} onChange={(value) => setForm((current) => ({ ...current, title: value }))} placeholder="Ex: Como explicamos prazo de entrega" />
-                <FieldTextArea label="Conteudo" value={form.content} onChange={(value) => setForm((current) => ({ ...current, content: value }))} placeholder="Resposta, politica, processo ou regra que o assistente deve seguir." />
-                <FieldInput label="Tags" value={form.tags} onChange={(value) => setForm((current) => ({ ...current, tags: value }))} placeholder="preco, garantia, prazo" />
+                <fieldset disabled={Boolean(pendingPublication || busyDocId)} className="min-w-0 space-y-3 disabled:opacity-70">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <FieldSelect
+                      label="Tipo"
+                      value={form.type}
+                      onChange={(value) => setForm((current) => ({ ...current, type: value as "faq" | "policy" }))}
+                      options={[
+                        { value: "faq", label: "Pergunta frequente" },
+                        { value: "policy", label: "Política ou regra" },
+                      ]}
+                    />
+                    <FieldSelect
+                      label="Área"
+                      value={form.area}
+                      onChange={(value) => setForm((current) => ({ ...current, area: value }))}
+                      options={unique([...AREAS.filter((area) => area !== "Todos"), form.area]).map((area) => ({ value: area, label: areaLabel(area) }))}
+                    />
+                  </div>
+                  <FieldInput label="Título" value={form.title} onChange={(value) => setForm((current) => ({ ...current, title: value }))} placeholder="Como explicamos o prazo de entrega" />
+                  <FieldTextArea label="Conteúdo" value={form.content} onChange={(value) => setForm((current) => ({ ...current, content: value }))} />
+                  <FieldInput label="Tags (opcional)" value={form.tags} onChange={(value) => setForm((current) => ({ ...current, tags: value }))} placeholder="preço, garantia, prazo" />
+                </fieldset>
 
                 <div className="flex flex-wrap justify-end gap-2">
-                  {editingDocId ? (
-                    <ClientActionButton type="button" tone="secondary" onClick={resetForm}>
+                  {editingDocId && !pendingPublication && !revisionConflict ? (
+                    <ClientActionButton type="button" tone="secondary" onClick={resetForm} disabled={Boolean(busyDocId)}>
                       Cancelar
                     </ClientActionButton>
                   ) : null}
-                  <ClientActionButton type="submit" tone="primary" disabled={saving}>
+                  <ClientActionButton type="submit" tone="primary" disabled={saving || revisionConflict || Boolean(busyDocId)}>
                     {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                    {editingDocId ? "Atualizar" : "Salvar"}
+                    {saving ? "Confirmando…" : pendingPublication ? "Conferir publicação" : editingDocId ? "Publicar atualização" : "Publicar fonte"}
                   </ClientActionButton>
                 </div>
               </form>
             ) : (
-              <EmptyState title="Somente leitura" description="Sua conta pode consultar a base, mas nao editar conhecimento." />
+              <EmptyState title="Somente leitura" description="Sua conta pode consultar as fontes publicadas." />
             )}
           </PanelCard>
 
-          <PanelCard tone="ai" className="p-5">
-            <CardTitle title="Modelos uteis" subtitle="Pontos de partida para tirar a base do improviso." />
-            <div className="mt-4 space-y-2">
+          {canManage ? <PanelCard tone="ai" className="p-5">
+            <CardTitle title="Modelos de fonte" />
+            <fieldset disabled={Boolean(pendingPublication || revisionConflict || busyDocId)} className="mt-4 min-w-0 space-y-2 disabled:opacity-60">
               <TemplateButton
-                title="Pergunta sobre preco"
+                title="Pergunta sobre preço"
                 onClick={() =>
                   applyTemplate({
                     type: "faq",
@@ -526,7 +642,7 @@ export default function ClienteConhecimentoPage() {
                 }
               />
               <TemplateButton
-                title="Politica de troca ou garantia"
+                title="Política de troca ou garantia"
                 onClick={() =>
                   applyTemplate({
                     type: "policy",
@@ -549,11 +665,11 @@ export default function ClienteConhecimentoPage() {
                   })
                 }
               />
-            </div>
-          </PanelCard>
+            </fieldset>
+          </PanelCard> : null}
 
-          <PanelCard className="p-5">
-            <CardTitle title="Escaladas que pedem conteudo" subtitle="Use estes sinais para criar respostas ou politicas novas." />
+          {canManage ? <PanelCard className="p-5">
+            <CardTitle title="Motivos para chamar a equipe" subtitle="Use os motivos mais frequentes para decidir quais fontes incluir." />
             <div className="mt-4 space-y-2">
               {topHandoff.length ? (
                 topHandoff.map((item) => (
@@ -563,10 +679,12 @@ export default function ClienteConhecimentoPage() {
                   </div>
                 ))
               ) : (
-                <p className="text-sm text-[var(--cliente-card-text-muted)]">Ainda nao ha escaladas suficientes para sugerir novos conteudos.</p>
+                <p className="text-sm text-[var(--cliente-card-text-muted)]">
+                  {logs ? "Ainda não há escaladas nesta consulta." : "Atividade indisponível."}
+                </p>
               )}
             </div>
-          </PanelCard>
+          </PanelCard> : null}
         </div>
       </section>
     </div>
