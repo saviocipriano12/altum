@@ -38,6 +38,8 @@ export default function ClienteLoginPage() {
   const next = billingEntryHref(searchParams.get("next"), tenantId || undefined) || access.next;
   const passwordReset = searchParams.get("passwordReset") === "1";
   const resumeRegistration = searchParams.get("retomarCadastro") === "1";
+  const resumeExpiredSession = searchParams.get("reason") === "session-expired";
+  const returnToConversation = resumeExpiredSession && next?.split(/[?#]/, 1)[0] === "/cliente/painel/inbox";
 
   const enter = useCallback(async (user: User, source?: "password" | "google", signal?: AbortSignal): Promise<AccessNotice | null> => {
     const isCurrent = () => !signal?.aborted && auth.currentUser?.uid === user.uid;
@@ -181,10 +183,16 @@ export default function ClienteLoginPage() {
   const resetQuery = clientAccessQuery(next, tenantId);
   if (email.trim()) resetQuery.set("email", email.trim());
   const resetHref = resetQuery.size ? `/cliente/esqueci-senha?${resetQuery}` : "/cliente/esqueci-senha";
+  const description = resumeExpiredSession
+    ? "Sua sessão expirou. Entre novamente para voltar ao seu trabalho."
+    : resumeRegistration ? "Entre para continuar o cadastro da sua empresa." : "Acesse o espaço de trabalho da sua empresa.";
 
   return (
-    <ClientAccessShell title="Entre na sua conta" description={resumeRegistration ? "Entre para continuar o cadastro da sua empresa." : "Acesse o espaço de trabalho da sua empresa."}
+    <ClientAccessShell title="Entre na sua conta" description={description}
       footer={!checking && !sessionReady ? <>Ainda não tem conta? <Link href="/cadastro" className={styles.link}>Criar conta</Link></> : undefined}>
+      {returnToConversation ? <p className={styles.description}>
+        Entre com a mesma conta para recuperar o rascunho salvo neste navegador. Se havia anexos ou gravações em edição, adicione-os novamente.
+      </p> : null}
       {checking ? <p className={styles.progress} role="status"><Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Abrindo sua conta…</p>
         : sessionReady && notice ? <div className={styles.stack}>
           <p role="alert" className={styles.feedback}>{notice.text}</p>

@@ -33,6 +33,15 @@ test("the journey preserves the selected company, conversation, and message", ()
   assert.equal(login.searchParams.get("tenantId"), "company-a");
 });
 
+test("session expiry preserves the authorised destination and puts recovery information only on login", () => {
+  const link = "/cliente/painel/inbox?chatId=conversation-1&resumeQueue=1#thread";
+  const login = new URL(clientLoginHref(link, "company-a", "session-expired"), origin);
+  assert.equal(login.searchParams.get("reason"), "session-expired");
+  assert.equal(login.searchParams.get("next"), "/cliente/painel/inbox?chatId=conversation-1&resumeQueue=1&tenantId=company-a#thread");
+  assert.equal(new URL(clientLoginHref("https://external.invalid", "company-a", "session-expired"), origin).searchParams.get("next"), null);
+  assert.equal(new URL(clientLoginHref(link, "company-a"), origin).searchParams.get("reason"), null);
+});
+
 test("the emailed continuation keeps the chosen company through setting a password", () => {
   const invitation = clientLoginHref("/cliente/painel", "company-b");
   assert.deepEqual(readClientEmailContinuation(origin + invitation), {

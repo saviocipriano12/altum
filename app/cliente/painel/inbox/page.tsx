@@ -11,6 +11,7 @@ import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount
 import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
+import { clientLoginHref } from "@/lib/client-access";
 import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachmentAccept, inboxAttachmentLimits,
@@ -2343,6 +2344,8 @@ export default function ClienteInboxPage() {
   }, []);
   const dismissedLeadLink = useRef<string | null>(null);
   const activeChannelsScope = tenant?.tenantId && tenant?.userId ? JSON.stringify([tenant.tenantId, tenant.userId]) : "";
+  const [expiredSessionScope, setExpiredSessionScope] = useState<string | null>(null);
+  const requiresSignIn = Boolean(activeChannelsScope && activeChannelsScope === expiredSessionScope);
   const queueOpened = Boolean(activeChannelsScope && firstQueueReadScope === activeChannelsScope);
   function openConnectDialog(channelId?: string) {
     if (activeChannelsScope) setConnectTarget({ scope: activeChannelsScope, channelId, chatId: selectedChatId });
@@ -3935,7 +3938,7 @@ export default function ClienteInboxPage() {
 
   async function handleSend(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current) return;
+    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current || requiresSignIn) return;
     if (navigator.onLine === false) {
       setIsOffline(true);
       return;
@@ -3969,6 +3972,10 @@ export default function ClienteInboxPage() {
       }));
       if (res.status >= 400 && res.status < 500) {
         if (!attempt.reused && ![408, 429].includes(res.status)) acknowledgeTextAttempt(attempt.draftKey, attempt.id, false);
+        if (res.status === 401 && isCurrent()) {
+          setExpiredSessionScope(activeChannelsScope);
+          return;
+        }
         if (isCurrent()) setError(payload.error || "Não foi possível enviar a mensagem.");
         return;
       }
@@ -4014,7 +4021,7 @@ export default function ClienteInboxPage() {
 
   async function handleStartLeadConversation(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !leadIdFromQuery || !messageText.trim() || !canOperate || sending) return;
+    if (!tenant?.tenantId || !leadIdFromQuery || !messageText.trim() || !canOperate || sending || requiresSignIn) return;
     if (!outboundChannelId) { setError("Selecione um WhatsApp ativo antes de iniciar a conversa."); return; }
     if (navigator.onLine === false) { setError("Sem conexao. Seu texto foi mantido; tente novamente quando a rede voltar."); return; }
 
@@ -4033,6 +4040,10 @@ export default function ClienteInboxPage() {
         body: JSON.stringify({ leadId: leadIdFromQuery, text: attempt.text, channelId: attempt.channelId || undefined, clientRequestId: attempt.id }),
       }));
       if (!res.ok || !payload.chatId) {
+        if (res.status === 401 && isActiveDraft(attempt.draftKey)) {
+          setExpiredSessionScope(activeChannelsScope);
+          return;
+        }
         if (isActiveDraft(attempt.draftKey)) setError(payload.error || "Falha ao iniciar a conversa. Confira se o WhatsApp esta conectado.");
         return;
       }
@@ -4128,7 +4139,7 @@ export default function ClienteInboxPage() {
 
   async function handleSendMedia(event: { preventDefault(): void }, includeCaption = true) {
     event.preventDefault();
-    if (!mediaFiles.length || !canOperate || !tenant?.tenantId || !selectedChatId) return;
+    if (!mediaFiles.length || !canOperate || !tenant?.tenantId || !selectedChatId || requiresSignIn) return;
     if (navigator.onLine === false) {
       setIsOffline(true);
       return;
@@ -4187,7 +4198,7 @@ export default function ClienteInboxPage() {
   }
 
   function handleComposerSubmit(event: FormEvent) {
-    if (recordingAudio || requestingMicrophone) {
+    if (recordingAudio || requestingMicrophone || requiresSignIn) {
       event.preventDefault();
       return;
     }
@@ -5889,6 +5900,14 @@ export default function ClienteInboxPage() {
     </details>
   </div> : null;
 
+  const signInNotice = requiresSignIn ? (
+    <div className="inbox-notice inbox-notice-danger flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+      <p role="alert">Sua sessão expirou. Entre novamente para continuar esta conversa.</p>
+      <Link className={styles.secondaryButton} prefetch={false}
+        href={clientLoginHref(`/cliente/painel/inbox?${searchParams}`, tenant?.tenantId, "session-expired")}>Entrar novamente</Link>
+    </div>
+  ) : null;
+
   return (
     <div className={`inbox-refined client-daily-page space-y-3 ${styles.surface}`}>
       {aiExecutionDialog?.scope === aiScope && canManageAi ? <AiSuspensionDialog key={aiExecutionDialog.id}
@@ -6357,6 +6376,7 @@ export default function ClienteInboxPage() {
                         : queueIsFiltered ? "Tente outro termo ou ajuste os filtros." : "As novas mensagens vão aparecer aqui."}
                   action={leadIdFromQuery && canOperate && !chatHasMore && !queueIsFiltered ? (
                     <form onSubmit={handleStartLeadConversation} className="mx-auto max-w-md space-y-2 text-left">
+                      {signInNotice}
                       <label className="block">
                         <span className="mb-1 block text-xs font-bold text-[var(--cliente-card-text-soft)]">Enviar usando</span>
                         <select value={outboundChannelId} onChange={(event) => setOutboundChannelId(event.target.value)} className="client-input w-full rounded-xl border px-3 py-2.5 text-sm font-semibold outline-none" disabled={sending || availableOutboundWhatsApps.length <= 1}>
@@ -6378,7 +6398,7 @@ export default function ClienteInboxPage() {
                         />
                         <button
                           type="submit"
-                          disabled={sending || !messageText.trim() || !outboundChannelId}
+                          disabled={sending || !messageText.trim() || !outboundChannelId || requiresSignIn}
                           className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-2.5 text-sm font-bold text-[#07130C] transition hover:brightness-95 disabled:opacity-55"
                         >
                           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -6447,6 +6467,7 @@ export default function ClienteInboxPage() {
           activeChat?.channel === "instagram" && channelStyles.instagramThread,
           selectedChatId ? "flex h-full" : "hidden"
         )}>
+          {selectedChatId ? signInNotice : null}
           {(error || conversationLoadError) && selectedChatId ? (
             <div role="alert" className="inbox-notice inbox-notice-danger flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs">
               <AlertCircle className="h-4 w-4 shrink-0" />
@@ -6924,7 +6945,7 @@ export default function ClienteInboxPage() {
                 disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone || !canOperate}
                 onKeyDown={(event) => {
                   // Some input methods dispatch the confirmation key just after compositionend.
-                  if (sendOnEnter && window.matchMedia("(min-width: 640px) and (pointer: fine) and (hover: hover)").matches && event.key === "Enter"
+                  if (!requiresSignIn && sendOnEnter && window.matchMedia("(min-width: 640px) and (pointer: fine) and (hover: hover)").matches && event.key === "Enter"
                     && !event.shiftKey && !event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
                     && performance.now() - compositionEndedAt.current > 40) {
                     event.preventDefault();
@@ -6947,7 +6968,7 @@ export default function ClienteInboxPage() {
               <button
                 type="submit"
                 disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone ||
-                  (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate}
+                  (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate || requiresSignIn}
                 className={cn(
                   "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
                   !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"

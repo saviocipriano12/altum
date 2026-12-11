@@ -242,7 +242,7 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
             router.replace(recoveryHref);
           } else if (response.status === 401) {
             discardSession();
-            router.replace(loginHrefRef.current);
+            router.replace(clientLoginHref(currentPath(), tenantHint, "session-expired"));
           } else {
             fail(response.status === 403 ? "blocked" : "connection");
           }

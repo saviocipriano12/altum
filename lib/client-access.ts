@@ -36,8 +36,9 @@ export function clientAccessQuery(next?: string | null, tenantId?: string | null
   return query;
 }
 
-export function clientLoginHref(next?: string | null, tenantId?: string | null) {
+export function clientLoginHref(next?: string | null, tenantId?: string | null, reason?: "session-expired") {
   const query = clientAccessQuery(next, tenantId);
+  if (reason) query.set("reason", reason);
   return query.size ? `/cliente/login?${query}` : "/cliente/login";
 }
 
