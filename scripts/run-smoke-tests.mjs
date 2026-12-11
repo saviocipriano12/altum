@@ -12,15 +12,28 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const child = spawn(process.execPath, ['--no-warnings', '--import', 'tsx', '--test', ...files], {
-  stdio: 'inherit',
-  shell: false,
-});
+const reactDomTest = join('tests', 'inbox-channel-delivery-status.test.mts');
+const serverTests = files.filter((file) => file !== reactDomTest);
+const groups = [
+  { conditions: ['--conditions=react-server'], tests: serverTests },
+  { conditions: [], tests: files.filter((file) => file === reactDomTest) },
+];
 
-child.on('exit', (code, signal) => {
-  if (signal) {
-    process.kill(process.pid, signal);
-    return;
-  }
-  process.exit(code ?? 1);
-});
+// The server tests load Next.js server-only modules. The delivery UI test
+// renders through react-dom/server, which requires React's default condition.
+for (const { conditions, tests } of groups) {
+  if (!tests.length) continue;
+  const code = await new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--no-warnings', ...conditions, '--import', 'tsx', '--test',
+      '--test-concurrency=4', ...tests], {
+      stdio: 'inherit',
+      shell: false,
+    });
+    child.on('error', (error) => {
+      console.error(error.message);
+      resolve(1);
+    });
+    child.on('exit', (status) => resolve(status ?? 1));
+  });
+  if (code !== 0) process.exitCode = code;
+}

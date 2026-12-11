@@ -15,11 +15,14 @@ test("chat state identity preserves legacy keys exactly, including whitespace an
 test("delivery and Shopify authorization do not import the conversation engine for an ID", async () => {
   const pure = await readFile(new URL("../lib/server/chat-state-identity.ts", import.meta.url), "utf8");
   assert.doesNotMatch(pure, /^\s*import\s/m, "Identity must not load Firebase, models or providers");
-  for (const path of ["chat-outbound.ts", "chat-dispatch.ts", "commerce/shopify-action-authority.ts", "automation-message-delivery.ts"]) {
+  for (const path of ["chat-outbound.ts", "commerce/shopify-action-authority.ts", "automation-message-delivery.ts"]) {
     const source = await readFile(new URL(`../lib/server/${path}`, import.meta.url), "utf8");
     assert.match(source, /import\s*\{\s*getChatStateDocId\s*\}\s*from\s*["']@\/lib\/server\/chat-state-identity["']/);
     assert.doesNotMatch(source, /import[^;]*from\s*["']@\/lib\/server\/ai\/agent["']/);
   }
+  const dispatch = await readFile(new URL("../lib/server/chat-dispatch.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(dispatch, /import[^;]*from\s*["']@\/lib\/server\/ai\/agent["']/);
+  assert.doesNotMatch(dispatch, /getChatStateDocId/);
   const agent = await readFile(new URL("../lib/server/ai/agent.ts", import.meta.url), "utf8");
   assert.match(agent, /export\s*\{\s*getChatStateDocId\s*\}/, "Old consumers retain their supported export");
 });

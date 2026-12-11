@@ -40,5 +40,7 @@ test("both runtime catalog passes receive trusted rollout; grants do not bypass 
   assert.match(catalog, /data.status === "active" && stores.includes/);
   assert.match(catalog, /assertTenantModule\(input.tenantId, "commerce"\)/);
   assert.match(catalog, /&& !exclusiveTest\s*&& !connections.every/);
-  assert.ok(agent.indexOf('reason: "exclusive_test_no_verified_response"') < agent.indexOf("fallbackWriterText: makeLeadFacingReply"));
+  const safetyHandoff = agent.indexOf('reason: "exclusive_test_no_verified_response"');
+  const fallbackWriter = agent.indexOf("const fallbackWriterText = makeLeadFacingReply(");
+  assert.ok(safetyHandoff >= 0 && fallbackWriter > safetyHandoff);
 });
