@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { getApps } from "firebase-admin/app";
+import { deleteApp, getApp } from "firebase-admin/app";
 
 const { values } = parseArgs({ options: {
   project: { type: "string" },
@@ -15,7 +15,7 @@ if (!project || !/^[A-Za-z0-9][A-Za-z0-9-]{2,79}$/.test(project) ||
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { backfillCrmContactLookupPage } = await import("../lib/server/crm/contact-lookup.ts");
 try {
-  if (getApps()[0]?.options.projectId !== project) throw new Error("O projeto do Firebase não corresponde a --project.");
+  if (getApp().options.projectId !== project) throw new Error("O projeto do Firebase não corresponde a --project.");
   if (!(await adminDb.collection("tenants").doc(tenant).get()).exists) throw new Error("A empresa não existe nesse projeto.");
   let cursor: string | undefined;
   let inspected = 0;
@@ -28,5 +28,5 @@ try {
   } while (cursor);
   console.log(JSON.stringify({ project, tenant, applied: apply, inspected, entriesNeedingUpdate: pending }));
 } finally {
-  await adminDb.terminate();
+  await deleteApp(getApp());
 }

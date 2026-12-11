@@ -351,7 +351,7 @@ test("a separate process reuses the persisted identity and preserves a later hum
   const input = await fixture("binding-restart"); await recordInboundLead(input.input);
   await input.ref.update({ notes: "Nota humana depois da primeira entrada", ownerId: "qa-reassigned-seller" });
   const output = await new Promise<string>((resolve, reject) => execFile(process.execPath,
-    ["--import", "tsx", fileURLToPath(new URL("./fixtures/lead-intake-identity-worker.mts", import.meta.url))], {
+    ["--conditions=react-server", "--import", "tsx", fileURLToPath(new URL("./fixtures/lead-intake-identity-worker.mts", import.meta.url))], {
       timeout: 25_000, maxBuffer: 8192, env: { ...process.env, QA_INTAKE_TENANT: tenantId, QA_INTAKE_EMAIL: input.email },
     }, (error, stdout) => error ? reject(error) : resolve(stdout)));
   const result = JSON.parse(output); assert.equal(result.leadId, input.leadId); assert.equal(result.created, false);
