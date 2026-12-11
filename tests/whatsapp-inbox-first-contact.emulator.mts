@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import test from "node:test";
 
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "",
-  FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", COMMERCIAL_OS_SHADOW_ENABLED: "1" });
+  FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", COMMERCIAL_OS_SHADOW_ENABLED: "1",
+  SECRET_ENCRYPTION_KEY: randomBytes(32).toString("hex") });
 
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
+const { getWhatsAppChannelById } = await import("../app/lib/server/whatsapp-channel.ts");
 const { GET } = await import("../app/api/tenant/[tenantId]/chats/route.ts");
 const { POST } = await import("../app/api/webhooks/whatsapp/route.ts");
+const { completeEvolutionWebhookBinding, prepareEvolutionWebhookBinding } =
+  await import("../lib/server/messaging/evolution-webhook-binding.ts");
 const { whatsappChatIdentityId } = await import("../lib/server/whatsapp-chat-identity.ts");
 const { tenantTrashSnapshotId } = await import("../lib/server/tenant-trash-identity.ts");
 const { commercialObservationJobRef, observeCommittedInboundMessage } = await import("../lib/server/commercial-os/observation-job.ts");
@@ -95,10 +100,16 @@ test("team-wide refresh restores a missed first contact exactly once and preserv
   assert.equal((await adminDb.collection("leads").where("tenantId", "==", tenantId).get()).size, 0);
   assert.equal((await adminDb.collection("ai_jobs").where("tenantId", "==", tenantId).get()).size, 0);
 
-  const late = await POST(new Request("http://127.0.0.1:3199/api/webhooks/whatsapp", { method: "POST",
-    headers: { "x-altum-whatsapp-channel-id": channelId, Authorization: "Bearer fictitious", "Content-Type": "application/json" },
+  const channel = await getWhatsAppChannelById(channelId);
+  assert.ok(channel);
+  const callbackUrl = "http://127.0.0.1:3199/api/webhooks/whatsapp";
+  const binding = await prepareEvolutionWebhookBinding(channel, callbackUrl);
+  await completeEvolutionWebhookBinding(binding);
+  const late = await POST(new Request(callbackUrl, { method: "POST",
+    headers: { "x-altum-whatsapp-channel-id": channelId, Authorization: `Bearer ${binding.token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ event: "messages.upsert", instance: channelId, data: first }),
   }));
+  assert.equal(late.status, 200);
   assert.equal((await late.json()).status, "ignored_duplicate_message");
   assert.equal((await authenticatedInbox("client_owner")).status, 200);
   assert.equal(queries, 1);
