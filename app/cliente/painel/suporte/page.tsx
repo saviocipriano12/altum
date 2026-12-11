@@ -15,6 +15,7 @@ import { fetchInboxJson } from "@/lib/inbox-request";
 import { inboxChannelStatus, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
+import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
 import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
@@ -34,7 +35,7 @@ type Turn = {
   destination?: SupportDestination;
   topic?: SupportTopic;
   offerHandoff?: boolean;
-  browserAlertAction?: "allow" | "check" | "test" | "verify";
+  browserAlertAction?: "allow" | "check" | "activate" | "test" | "verify";
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
@@ -58,19 +59,45 @@ const connectionGuidance: Record<SupportConnectionState, string> = {
 };
 
 const browserAlertContext = { topic: "notifications", destination: "notifications" } as const;
-const browserAlertActionLabels = { allow: "Permitir avisos", check: "Conferir novamente", test: "Enviar aviso de teste" } as const;
+const browserAlertActionLabels = {
+  allow: "Permitir avisos", check: "Conferir novamente", activate: "Ativar avisos neste navegador", test: "Enviar aviso de teste",
+} as const;
 
-async function currentBrowserSubscriptionId(tenantId: string) {
-  const registration = await navigator.serviceWorker.getRegistration();
-  const subscription = await registration?.pushManager?.getSubscription();
-  if (!subscription?.endpoint) return "";
-  // Use the same tenant-scoped identifier as the stored subscription.
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${tenantId}:${subscription.endpoint}`));
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+function supportsBrowserAlerts() {
+  return "Notification" in window && "PushManager" in window && "serviceWorker" in navigator;
+}
+
+function fetchBrowserAlertStatus(tenantId: string, signal: AbortSignal) {
+  return fetchInboxJson<{ enabled?: boolean; browserRegistered?: boolean; publicKey?: string | null }>(async (deadline) => {
+    const requestSignal = AbortSignal.any([signal, deadline]);
+    const params = new URLSearchParams({ tenantId, browserSubscriptionId: await currentBrowserPushSubscriptionId(tenantId) });
+    return authedFetch(`/api/client-portal/push/subscription?${params}`, { signal: requestSignal });
+  }, 12_000);
+}
+
+async function activateBrowserAlerts(tenantId: string, userId: string, signal: AbortSignal) {
+  if (!supportsBrowserAlerts() || Notification.permission !== "granted") return;
+  const { response, payload } = await fetchBrowserAlertStatus(tenantId, signal);
+  if (!response.ok || !payload.enabled || !payload.publicKey || payload.browserRegistered) return;
+  const { publicKey } = payload;
+
+  await fetchInboxJson(async deadline => {
+    const requestSignal = AbortSignal.any([signal, deadline]);
+    const registration = await navigator.serviceWorker.ready;
+    requestSignal.throwIfAborted();
+    if (Notification.permission !== "granted" || auth.currentUser?.uid !== userId) throw new Error("A sessão ou a permissão mudou.");
+    const subscription = await getOrCreateBrowserPushSubscription(registration, publicKey, requestSignal);
+    requestSignal.throwIfAborted();
+    if (!subscription?.endpoint || Notification.permission !== "granted" || auth.currentUser?.uid !== userId) {
+      throw new Error("A inscrição do navegador não está disponível.");
+    }
+    return authedFetch(`/api/client-portal/push/subscription?${new URLSearchParams({ tenantId })}`,
+      browserPushSubscriptionRequest(subscription, requestSignal));
+  }, 15_000);
 }
 
 async function checkBrowserAlerts(tenantId: string, signal: AbortSignal): Promise<BrowserAlertResult> {
-  if (!("Notification" in window) || !("PushManager" in window) || !("serviceWorker" in navigator)) {
+  if (!supportsBrowserAlerts()) {
     return { text: "Este navegador não oferece avisos fora do painel. Você pode acompanhar seus avisos pelo sino da Cyprian." };
   }
   if (Notification.permission === "denied") {
@@ -80,11 +107,7 @@ async function checkBrowserAlerts(tenantId: string, signal: AbortSignal): Promis
     };
   }
 
-  const { response, payload } = await fetchInboxJson<{ enabled?: boolean; browserRegistered?: boolean }>(async (deadline) => {
-    const requestSignal = AbortSignal.any([signal, deadline]);
-    const params = new URLSearchParams({ tenantId, browserSubscriptionId: await currentBrowserSubscriptionId(tenantId) });
-    return authedFetch(`/api/client-portal/push/subscription?${params}`, { signal: requestSignal });
-  }, 12_000);
+  const { response, payload } = await fetchBrowserAlertStatus(tenantId, signal);
   if (!response.ok) throw new Error("Falha ao conferir inscrição do navegador.");
   if (!payload.enabled) return {
     text: "Os avisos do navegador estão indisponíveis no momento. Os avisos no sino da Cyprian continuam disponíveis.",
@@ -99,8 +122,8 @@ async function checkBrowserAlerts(tenantId: string, signal: AbortSignal): Promis
     browserAlertAction: "test",
   };
   return {
-    text: "Este navegador permite avisos, mas a inscrição nesta empresa ainda não foi confirmada. Confira novamente em alguns segundos.",
-    browserAlertAction: "check",
+    text: "Este navegador permite avisos, mas ainda precisa ser inscrito na Cyprian para esta empresa. Você pode ativar os avisos aqui.",
+    browserAlertAction: "activate",
   };
 }
 
@@ -179,7 +202,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       const { response, payload } = await fetchInboxJson<{ retryAfterSeconds?: number; result?: { sent: number; pruned: number } }>(async (deadline) => {
         const requestSignal = AbortSignal.any([signal, deadline]);
         const browserSubscriptionId = window.Notification?.permission === "granted" && "serviceWorker" in navigator
-          ? await currentBrowserSubscriptionId(tenantId) : "";
+          ? await currentBrowserPushSubscriptionId(tenantId) : "";
         if (!browserSubscriptionId) return Response.json({}, { status: 404 });
         requestSignal.throwIfAborted();
         if (auth.currentUser?.uid !== userId) throw new Error("Conta alterada.");
@@ -236,7 +259,8 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
     const { signal } = controller;
     request.current = controller;
     setError("");
-    setPending("Conferindo os avisos neste navegador…");
+    const activating = turn.browserAlertAction === "activate";
+    setPending(activating ? "Ativando os avisos neste navegador…" : "Conferindo os avisos neste navegador…");
     let result = browserCheckUnavailable;
     try {
       if (turn.browserAlertAction === "allow" && window.Notification?.permission === "default") {
@@ -244,7 +268,14 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         if (signal.aborted || auth.currentUser?.uid !== userId) return;
         updateBrowserAlertSettings();
       }
+      if (activating) await activateBrowserAlerts(tenantId, userId, signal).catch(() => {
+        // Conferir o registro mesmo se a resposta do salvamento se perder.
+      });
+      if (signal.aborted || auth.currentUser?.uid !== userId) return;
       result = await checkBrowserAlerts(tenantId, signal);
+      if (activating && result.browserAlertAction === "activate") {
+        result = { text: "Ainda não consegui confirmar a ativação. Você pode tentar de novo ou acompanhar os avisos pelo sino da Cyprian.", browserAlertAction: "activate" };
+      }
     } catch {
       // Keep the diagnostic available so the customer can retry it.
     } finally {
@@ -254,7 +285,12 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       }
     }
     if (!signal.aborted && auth.currentUser?.uid === userId) {
-      setTurns((current) => current.map((item) => item.id === turn.id ? { ...item, ...result } : item));
+      focusBrowserAlertResult.current = activating;
+      if (activating && result.browserAlertAction === "test") updateBrowserAlertSettings(true);
+      setTurns((current) => current.map((item) => item.id === turn.id ? {
+        ...item, text: result.text, browserAlertAction: result.browserAlertAction,
+        offerHandoff: item.offerHandoff || (activating && result.browserAlertAction !== "test"),
+      } : item));
     }
   }
 

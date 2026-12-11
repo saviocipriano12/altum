@@ -31,6 +31,7 @@ export async function GET(req: Request) {
       const enabled = isWebPushEnabled();
       return NextResponse.json({
         enabled,
+        publicKey: enabled ? getWebPushPublicKey() : null,
         browserRegistered: enabled && Boolean(browserSubscriptionId) &&
           await hasPortalPushSubscriptionForTenantUser(portalUser.tenantId, portalUser.uid, browserSubscriptionId),
       }, { headers });

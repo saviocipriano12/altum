@@ -2,6 +2,7 @@
 
 import { readClientPreference, writeClientPreference, removeClientPreference } from "@/lib/client-storage";
 import { browserAlertSettingsEvent, isAlertPromptDismissed, updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
+import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
 import { workspaceNotificationTarget } from "@/lib/client-workspaces";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -9,6 +10,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-polling";
 import { commercialHref } from "@/lib/client-commercial-navigation";
+import { auth } from "@/firebaseConfig";
 
 type AutomationSummaryPayload = {
   summary?: {
@@ -39,7 +41,6 @@ type CriticalSnapshot = {
 };
 
 const SNAPSHOT_KEY_PREFIX = "altum-client-notify-snapshot";
-const TEST_SENT_KEY_PREFIX = "altum-client-push-test-sent";
 const ENDPOINT_KEY_PREFIX = "altum-client-push-endpoint";
 const MIN_NOTIFY_INTERVAL_MS = 10 * 60 * 1000;
 
@@ -51,23 +52,8 @@ function notifyCooldownKey(tenantId: string, tag: string) {
   return `${SNAPSHOT_KEY_PREFIX}:${tenantId}:cooldown:${tag}`;
 }
 
-function pushTestStorageKey(tenantId: string) {
-  return `${TEST_SENT_KEY_PREFIX}:${tenantId}`;
-}
-
 function endpointStorageKey(tenantId: string) {
   return `${ENDPOINT_KEY_PREFIX}:${tenantId}`;
-}
-
-function urlBase64ToUint8Array(base64String: string) {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
 }
 
 function readStoredSnapshot(tenantId: string): CriticalSnapshot | null {
@@ -161,17 +147,19 @@ function toSnapshot(payload: AutomationSummaryPayload): CriticalSnapshot {
 export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { showPermissionPrompt?: boolean }) {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const tenantId = tenant?.tenantId || "";
+  const userId = tenant?.userId || "";
+  const subscriptionScope = JSON.stringify([tenantId, userId]);
   const canReviewCharges = hasCapability("manage_commercial") && hasModule("crm");
   const pushPath = `/api/client-portal/push/subscription?tenantId=${encodeURIComponent(tenantId)}`;
-  const testPath = `/api/client-portal/push/test?tenantId=${encodeURIComponent(tenantId)}`;
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
   const [promptDismissed, setPromptDismissed] = useState(true);
   const [requesting, setRequesting] = useState(false);
-  const [pushEnabled, setPushEnabled] = useState(false);
-  const [pushPublicKey, setPushPublicKey] = useState<string | null>(null);
-  const [hasOwnServerSubscription, setHasOwnServerSubscription] = useState(false);
+  const [pushStatus, setPushStatus] = useState<{ scope: string; enabled: boolean; publicKey: string | null; registered: boolean } | null>(null);
+  const status = pushStatus?.scope === subscriptionScope ? pushStatus : null;
+  const pushEnabled = status?.enabled === true;
+  const pushPublicKey = status?.publicKey;
+  const hasOwnServerSubscription = status?.registered === true;
   const baselineRef = useRef<CriticalSnapshot | null>(null);
-  const endpointRef = useRef<string>("");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -205,38 +193,36 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
     baselineRef.current = readStoredSnapshot(tenantId);
   }, [tenantId]);
 
-  const loadPushStatus = useCallback(async () => {
-    if (!tenantId) {
-      setPushEnabled(false);
-      setPushPublicKey(null);
-      setHasOwnServerSubscription(false);
-      endpointRef.current = "";
-      return;
-    }
-
-    try {
-      const res = await authedFetch(pushPath);
-      const payload = (await res.json()) as {
-        enabled?: boolean;
-        publicKey?: string | null;
-        hasOwnSubscription?: boolean;
-      };
-      setPushEnabled(payload.enabled === true);
-      setPushPublicKey(typeof payload.publicKey === "string" ? payload.publicKey : null);
-      setHasOwnServerSubscription(payload.hasOwnSubscription === true);
-    } catch {
-      setPushEnabled(false);
-      setPushPublicKey(null);
-      setHasOwnServerSubscription(false);
-    }
-  }, [pushPath, tenantId]);
-
   useEffect(() => {
-    void loadPushStatus();
-  }, [loadPushStatus]);
+    if (!tenantId || !userId) return;
+    let controller: AbortController | undefined;
+    async function refresh() {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      try {
+        const browserId = window.Notification?.permission === "granted" ? await currentBrowserPushSubscriptionId(tenantId) : "";
+        if (signal.aborted || auth.currentUser?.uid !== userId) return;
+        const res = await authedFetch(`${pushPath}&browserSubscriptionId=${encodeURIComponent(browserId)}`, { signal });
+        const payload = (await res.json()) as { enabled?: boolean; publicKey?: string | null; browserRegistered?: boolean };
+        if (signal.aborted || auth.currentUser?.uid !== userId) return;
+        setPushStatus({ scope: subscriptionScope, enabled: res.ok && payload.enabled === true,
+          publicKey: res.ok && typeof payload.publicKey === "string" ? payload.publicKey : null,
+          registered: res.ok && payload.browserRegistered === true });
+      } catch {
+        if (!signal.aborted) setPushStatus(null);
+      }
+    }
+    void refresh();
+    window.addEventListener(browserAlertSettingsEvent, refresh);
+    return () => {
+      window.removeEventListener(browserAlertSettingsEvent, refresh);
+      controller?.abort();
+    };
+  }, [pushPath, subscriptionScope, tenantId, userId]);
 
-  const syncPushSubscription = useCallback(async () => {
-    if (!tenantId) return;
+  const syncPushSubscription = useCallback(async (signal: AbortSignal) => {
+    if (!tenantId || !userId) return;
     if (permission !== "granted") return;
     if (!pushEnabled || !pushPublicKey) return;
     if (typeof window === "undefined") return;
@@ -244,31 +230,16 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
 
     try {
       const registration = await navigator.serviceWorker.ready;
-      if (!registration.pushManager) return;
-
-      let subscription = await registration.pushManager.getSubscription();
-      if (!subscription) {
-        subscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(pushPublicKey),
-        });
-      }
-
-      const endpoint = String(subscription.endpoint || "");
-      if (!endpoint) return;
+      signal.throwIfAborted();
+      const subscription = await getOrCreateBrowserPushSubscription(registration, pushPublicKey, signal);
+      const endpoint = subscription?.endpoint;
+      if (!subscription || !endpoint || signal.aborted || auth.currentUser?.uid !== userId || Notification.permission !== "granted") return;
       const endpointKey = endpointStorageKey(tenantId);
       const previousEndpoint = readClientPreference(endpointKey) || "";
 
-      const shouldSync = endpointRef.current !== endpoint || !hasOwnServerSubscription;
-      if (shouldSync) {
-        const saveRes = await authedFetch(pushPath, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ subscription: subscription.toJSON() }),
-        });
-        if (!saveRes.ok) return;
-        endpointRef.current = endpoint;
-        setHasOwnServerSubscription(true);
+      if (!hasOwnServerSubscription) {
+        const saveRes = await authedFetch(pushPath, browserPushSubscriptionRequest(subscription, signal));
+        if (!saveRes.ok || signal.aborted || auth.currentUser?.uid !== userId) return;
       }
 
       if (previousEndpoint && previousEndpoint !== endpoint) {
@@ -276,25 +247,22 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ endpoint: previousEndpoint }),
+          signal,
         });
       }
 
+      if (signal.aborted || auth.currentUser?.uid !== userId) return;
       writeClientPreference(endpointKey, endpoint);
-
-      const testKey = pushTestStorageKey(tenantId);
-      if (readClientPreference(testKey) !== endpoint) {
-        const response = await authedFetch(testPath, {
-          method: "POST",
-        });
-        if (response.ok) writeClientPreference(testKey, endpoint);
+      if (!hasOwnServerSubscription) {
+        setPushStatus(current => current?.scope === subscriptionScope ? { ...current, registered: true } : current);
       }
     } catch (error) {
-      console.warn("Falha ao sincronizar push do portal cliente:", error);
+      if (!signal.aborted) console.warn("Falha ao sincronizar push do portal cliente:", error);
     }
-  }, [hasOwnServerSubscription, permission, pushEnabled, pushPublicKey, pushPath, tenantId, testPath]);
+  }, [hasOwnServerSubscription, permission, pushEnabled, pushPublicKey, pushPath, subscriptionScope, tenantId, userId]);
 
-  const clearPushSubscription = useCallback(async () => {
-    if (!tenantId) return;
+  const clearPushSubscription = useCallback(async (signal: AbortSignal) => {
+    if (!tenantId || !userId) return;
     if (typeof window === "undefined") return;
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
 
@@ -303,33 +271,39 @@ export function ClienteCriticalNotifications({ showPermissionPrompt = true }: { 
       if (!registration.pushManager) return;
 
       const subscription = await registration.pushManager.getSubscription();
+      if (signal.aborted || auth.currentUser?.uid !== userId || Notification.permission !== "denied") return;
       const endpoint = String(subscription?.endpoint || readClientPreference(endpointStorageKey(tenantId)) || "");
       if (subscription) await subscription.unsubscribe();
+      if (signal.aborted || auth.currentUser?.uid !== userId) return;
 
       if (endpoint) {
         const response = await authedFetch(pushPath, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ endpoint }),
+          signal,
         });
-        if (!response.ok) return;
+        if (!response.ok || signal.aborted) return;
       }
 
       removeClientPreference(endpointStorageKey(tenantId));
-      endpointRef.current = "";
-      setHasOwnServerSubscription(false);
+      setPushStatus(current => current?.scope === subscriptionScope ? { ...current, registered: false } : current);
     } catch (error) {
-      console.warn("Falha ao limpar subscription push do portal cliente:", error);
+      if (!signal.aborted) console.warn("Falha ao limpar subscription push do portal cliente:", error);
     }
-  }, [pushPath, tenantId]);
+  }, [pushPath, subscriptionScope, tenantId, userId]);
 
   useEffect(() => {
-    void syncPushSubscription();
+    const controller = new AbortController();
+    void syncPushSubscription(controller.signal);
+    return () => controller.abort();
   }, [syncPushSubscription]);
 
   useEffect(() => {
     if (permission !== "denied") return;
-    void clearPushSubscription();
+    const controller = new AbortController();
+    void clearPushSubscription(controller.signal);
+    return () => controller.abort();
   }, [clearPushSubscription, permission]);
 
   const useLocalFallback = permission === "granted" && (!pushEnabled || !hasOwnServerSubscription);

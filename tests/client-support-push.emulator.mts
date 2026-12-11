@@ -13,6 +13,7 @@ Object.assign(process.env, {
 
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { POST } = await import("../app/api/client-portal/push/test/route.ts");
+const { GET: getSubscriptionStatus, POST: saveSubscription } = await import("../app/api/client-portal/push/subscription/route.ts");
 const { upsertPortalPushSubscription } = await import("../app/lib/server/client-portal-push.ts");
 
 test("browser push tests select only the current member's subscription and preserve the account-wide test", async (t) => {
@@ -55,10 +56,25 @@ test("browser push tests select only the current member's subscription and prese
     });
     assert.equal(login.status, 200);
     const { idToken } = await login.json();
-    const [current, otherDevice, peer, foreign] = await Promise.all([
-      subscribe(tenantId, uid, endpoints.current), subscribe(tenantId, uid, endpoints.otherDevice),
+    const [otherDevice, peer, foreign] = await Promise.all([
+      subscribe(tenantId, uid, endpoints.otherDevice),
       subscribe(tenantId, otherUid, endpoints.peer), subscribe(otherTenantId, uid, endpoints.current),
     ]);
+    const subscriptionUrl = `http://localhost/api/client-portal/push/subscription?tenantId=${tenantId}`;
+    const headers = { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" };
+    const status = (browserSubscriptionId: string) => getSubscriptionStatus(new Request(
+      `${subscriptionUrl}&${new URLSearchParams({ browserSubscriptionId })}`, { headers },
+    ));
+    const before = await status("");
+    assert.equal(before.headers.get("Cache-Control"), "private, no-store");
+    assert.deepEqual(await before.json(), { enabled: true, publicKey: keys.publicKey, browserRegistered: false });
+    const saved = await saveSubscription(new Request(subscriptionUrl, { method: "POST", headers,
+      body: JSON.stringify({ subscription: { endpoint: endpoints.current, keys: { p256dh: "synthetic", auth: "synthetic" } } }) }));
+    assert.equal(saved.status, 200);
+    const current = { id: (await saved.json()).subscriptionId as string };
+    assert.equal((await (await status(current.id)).json()).browserRegistered, true);
+    assert.equal((await (await status(foreign.id)).json()).browserRegistered, false);
+    assert.deepEqual(delivered, []);
 
     const request = (tenant: string, ids: string[] = [], useToken = true) => POST(new Request(
       `http://localhost/api/client-portal/push/test?${new URLSearchParams([["tenantId", tenant], ...ids.map(value => ["browserSubscriptionId", value])])}`,
