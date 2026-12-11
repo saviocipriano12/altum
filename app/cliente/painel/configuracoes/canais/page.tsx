@@ -1656,11 +1656,11 @@ function TenantChannels() {
                   summary={selectedPlaybook.summary}
                   links={selectedPlaybook.links}
                 />
-                {tenant?.tenantId && canManage && hasCapability("respond_inbox") &&
+                {tenant?.tenantId && selectedChannel.id && canManage && hasCapability("respond_inbox") &&
                   selectedChannel.provider === "meta_whatsapp" && selectedChannel.channelScope !== "personal" &&
                   selectedChannel.inboundReady && selectedChannel.outboundReady && (
                     <WhatsAppDeliveryCheck key={selectedChannel.id} tenantId={tenant.tenantId} channelId={selectedChannel.id}
-                      initiallyOpen={openDeliveryTest} />
+                      initiallyOpen={openDeliveryTest && requestedChannelId === selectedChannel.id} />
                   )}
                 <details className={styles.advanced}>
                   <summary>Alterar método de conexão</summary>
