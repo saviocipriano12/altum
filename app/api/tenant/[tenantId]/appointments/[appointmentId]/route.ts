@@ -1,4 +1,5 @@
 import {commitAppointmentChange, AppointmentChangeError, appointmentDateIso as parseIso} from "@/lib/server/crm/appointment-mutation";
+import {appointmentCustomerNoticeKind} from "@/lib/appointment-customer-notice";
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -191,7 +192,7 @@ export async function PATCH(
     }
 
     if (changes.length === 0) {
-      return NextResponse.json({ ok: true, tenantId, appointmentId, unchanged: true });
+      return NextResponse.json({ ok: true, tenantId, appointmentId, unchanged: true, customerNoticeKind: appointmentCustomerNoticeKind(current) });
     }
 
     const nextStartAt = String(patch.startAt || current.startAt || "");
@@ -206,7 +207,7 @@ export async function PATCH(
       expected: snap, patch, expectedVersion: body.expectedVersion, expectedRevision: body.expectedRevision,
       reviewedCustomerRevision: body.reviewedCustomerRevision, detail: changes.join(" | "), queueEffects: true});
 
-    return NextResponse.json({ ok: true, tenantId, appointmentId, version: mutation.version,
+    return NextResponse.json({ ok: true, tenantId, appointmentId, version: mutation.version, customerNoticeKind: mutation.customerNoticeKind,
       ...(mutation.publicationQueued ? {googleCalendarPublicationQueued: true} : {}) });
   } catch (error) {
     if (error instanceof AppointmentChangeError) return NextResponse.json({error: error.message, code: error.code,

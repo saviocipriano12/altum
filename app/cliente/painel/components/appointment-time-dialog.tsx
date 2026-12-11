@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarClock, Loader2 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { readAppointmentCustomerNoticeKind, type AppointmentCustomerNoticeKind } from "@/lib/appointment-customer-notice";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { appointmentRevision, readCurrentAppointment, type EditableAppointment } from "@/lib/appointment-update";
@@ -35,7 +36,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
   appointment: EditableAppointment;
   confirmationReview?: AppointmentCustomerReview;
   onDismiss: (refresh?: boolean) => void;
-  onConfirm: (startAt: Date, wasDraft: boolean, publicationQueued?: boolean) => void;
+  onConfirm: (startAt: Date, wasDraft: boolean, publicationQueued?: boolean, noticeKind?: AppointmentCustomerNoticeKind | null) => void;
 }) {
   const { tenant } = useClienteTenant();
   const companyTimeZone = resolveCompanyTimeZone(tenant?.companyTimeZone);
@@ -172,7 +173,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
     setError(null);
     try {
       const { response, payload } = await fetchInboxJson<{
-        ok?: boolean; appointmentId?: string; code?: string; error?: string; customerReview?: AppointmentCustomerReview; googleCalendarPublicationQueued?: boolean;
+        ok?: boolean; appointmentId?: string; code?: string; error?: string; customerReview?: AppointmentCustomerReview; googleCalendarPublicationQueued?: boolean; customerNoticeKind?: AppointmentCustomerNoticeKind;
       }>((signal) => authedFetch(
         "/api/tenant/" + encodeURIComponent(tenantId) + "/appointments/" + encodeURIComponent(appointment.id),
         {
@@ -217,7 +218,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
       if (!response.ok || payload?.ok !== true || payload.appointmentId !== appointment.id) {
         throw new Error(payload?.error || "Não foi possível confirmar o horário. Tente novamente.");
       }
-      onConfirm(startDate, confirmingDraft, payload.googleCalendarPublicationQueued);
+      onConfirm(startDate, confirmingDraft, payload.googleCalendarPublicationQueued, readAppointmentCustomerNoticeKind(payload.customerNoticeKind));
     } catch (caught) {
       if (active.current) {
         setError(caught instanceof TypeError

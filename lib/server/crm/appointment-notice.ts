@@ -4,6 +4,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { isConversationMessageId } from "@/lib/conversation-source-link";
 import { validMeetingUrl } from "@/lib/assisted-meeting-context";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { appointmentCustomerNoticeKind } from "@/lib/appointment-customer-notice";
 import { normalizeAppointmentNoticeProof, sameAppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 import { assertAssignedCommercialRecordAccess, assertChatCommercialAccess } from "@/lib/server/commercial-access";
 import { appointmentTimeZone } from "@/lib/server/commercial-os/appointment-wall-time";
@@ -18,7 +19,7 @@ import { observationSnapshotVersion } from "./observation-receipt-identity";
 
 export class AppointmentNoticeChanged extends Error {
   readonly code = "APPOINTMENT_NOTICE_CHANGED";
-  constructor() { super("A reunião ou as mensagens mudaram. Confira a conversa e prepare a confirmação atualizada."); }
+  constructor() { super("A reunião ou as mensagens mudaram. Confira a conversa e prepare o aviso atualizado."); }
 }
 
 type NoticeInput = { tenantId: string; chatId: string; appointmentId: string; userId: string };
@@ -26,11 +27,11 @@ type NoticeInput = { tenantId: string; chatId: string; appointmentId: string; us
 async function readAppointmentNotice(tx: Transaction, input: NoticeInput) {
   const { tenantId, chatId, appointmentId, userId } = input;
   const membership = await assertTransactionalTenantAuthority(tx, {tenantId, userId, capability: "respond_inbox", module: "inbox"});
-  await assertTenantModule(tenantId, "crm");
+  await assertTenantModule(tenantId, "crm", tx);
   const appointment = await tx.get(adminDb.collection("appointments").doc(appointmentId));
   const data = appointment.data(), leadId = commercialRecordId(data?.leadId);
-  if (!data || data.tenantId !== tenantId || data.sourceChatId !== chatId || data.status !== "confirmed" ||
-    data.requestedByCustomer !== true || !leadId) return null;
+  const noticeKind = data && appointmentCustomerNoticeKind(data);
+  if (!data || data.tenantId !== tenantId || data.sourceChatId !== chatId || !noticeKind || !leadId) return null;
   assertAssignedCommercialRecordAccess(membership, userId, data);
 
   const [lead, settings, context] = await Promise.all([
@@ -45,30 +46,34 @@ async function readAppointmentNotice(tx: Transaction, input: NoticeInput) {
 
   const startAt = appointmentDateIso(data.startAt), endAt = appointmentDateIso(data.endAt);
   const timeZone = appointmentTimeZone(settings.get("timezone"));
-  if (!startAt || !endAt || !timeZone || startAt <= new Date().toISOString() || endAt <= startAt) return null;
+  if (!startAt || !endAt || !timeZone || endAt <= startAt ||
+    noticeKind !== "cancellation" && startAt <= new Date().toISOString()) return null;
 
   const start = new Date(startAt);
   const date = new Intl.DateTimeFormat("pt-BR", {timeZone, weekday: "long", day: "numeric", month: "long", year: "numeric"}).format(start);
   const time = new Intl.DateTimeFormat("pt-BR", {timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "shortOffset"}).format(start);
   const location = typeof data.location === "string" ? data.location.replace(/\s+/gu, " ").trim().slice(0, 180) : "";
   const link = typeof data.meetingUrl === "string" ? validMeetingUrl(data.meetingUrl) : null;
-  const draft = ["Olá! Sua reunião ficou confirmada para " + date + ", às " + time + ".",
-    location ? "Local: " + location : "", link ? "Link da reunião: " + link : "",
-    "Se precisar ajustar o horário, me avise por aqui."].filter(Boolean).join("\n");
+  const opening = noticeKind === "cancellation" ? `Olá! Sua reunião de ${date}, às ${time}, foi cancelada.`
+    : noticeKind === "reschedule" ? `Olá! Sua reunião foi remarcada para ${date}, às ${time}.`
+      : `Olá! Sua reunião ficou confirmada para ${date}, às ${time}.`;
+  const draft = noticeKind === "cancellation" ? opening + "\nSe quiser combinar outro horário, me avise por aqui."
+    : [opening, location ? "Local: " + location : "", link ? "Link da reunião: " + link : "",
+      "Se precisar ajustar o horário, me avise por aqui."].filter(Boolean).join("\n");
   const chatData = context.chat.data()!;
   const destination = [chatData.channel, chatData.channelId, chatData.channelPhoneNumberId, chatData.channelExternalAccountId,
     chatData.contactPhone, chatData.contactExternalId];
   const revision = createHash("sha256").update(JSON.stringify([tenantId, chatId, appointmentId, userId,
     observationSnapshotVersion(context.chat.createTime), observationSnapshotVersion(appointment.updateTime),
     startAt, endAt, destination, draft, context.evidence])).digest("hex");
-  return { draft, proof: {appointmentId, revision}, review: appointmentCustomerReview(appointment, input, context) };
+  return { draft, noticeKind, proof: {appointmentId, revision}, review: appointmentCustomerReview(appointment, input, context) };
 }
 
 export async function prepareAppointmentNotice(input: NoticeInput & { reviewedCustomerRevision: string | null }) {
   const current = await adminDb.runTransaction(tx => readAppointmentNotice(tx, input), {readOnly: true});
   if (!current) return null;
-  if (current.review && current.review.revision !== input.reviewedCustomerRevision) return {customerReview: current.review};
-  return { draft: current.draft, proof: current.proof };
+  if (current.review && current.review.revision !== input.reviewedCustomerRevision) return {customerReview: current.review, noticeKind: current.noticeKind};
+  return { draft: current.draft, proof: current.proof, noticeKind: current.noticeKind };
 }
 
 export async function assertAppointmentNoticeAuthority(job: Record<string, unknown>, tx?: Transaction) {

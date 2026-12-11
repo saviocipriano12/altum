@@ -7,6 +7,7 @@ import {assertAssignedCommercialRecordAccess, assertChatCommercialAccess, hasTea
 import {evaluateCommercialAgentSla} from "@/lib/commercial-agent-action";
 import {hasAppointmentConflict} from "./appointment-availability";
 import {appointmentDateIso} from "@/lib/appointment-clock";
+import {appointmentCustomerNoticeKind} from "@/lib/appointment-customer-notice";
 import {prepareAutomaticGoogleCalendarUpdate, prepareGoogleCalendarPublicationOnCreate} from "./google-calendar-appointment";
 import {recordCommercialAppointmentChange} from "@/lib/server/commercial-os/appointment-lifecycle";
 import {type AppointmentCustomerReview} from "@/lib/appointment-request";
@@ -213,7 +214,16 @@ export async function commitAppointmentChange(input: {
     }
     const start = appointmentDateIso(next.startAt), end = appointmentDateIso(next.endAt);
     if (scheduled && (!start || !end || Date.parse(end) <= Date.parse(start))) throw new AppointmentChangeError(400, "appointment_date_required", "Defina início e fim válidos na Agenda antes de confirmar o compromisso.");
-    const timeChanged = start !== appointmentDateIso(current.startAt) || end !== appointmentDateIso(current.endAt);
+    const previousStart = appointmentDateIso(current.startAt), previousEnd = appointmentDateIso(current.endAt);
+    const timeChanged = start !== previousStart || end !== previousEnd;
+    const previouslyBooked = ["scheduled", "confirmed"].includes(String(current.status)) && previousStart && previousEnd && previousStart < previousEnd;
+    const activeAfterChange = ["scheduled", "confirmed"].includes(String(next.status));
+    let scheduleNotice = current.customerScheduleNotice === "reschedule" || current.customerScheduleNotice === "cancellation"
+      ? current.customerScheduleNotice : null;
+    if (current.requestedByCustomer === true && previouslyBooked && next.status === "canceled") scheduleNotice = "cancellation";
+    else if (current.requestedByCustomer === true && previouslyBooked && activeAfterChange && timeChanged) scheduleNotice = "reschedule";
+    else if (current.status !== next.status && (!previouslyBooked || !activeAfterChange)) scheduleNotice = null;
+    const customerNoticeKind = appointmentCustomerNoticeKind({...next, customerScheduleNotice: scheduleNotice});
     const confirming = next.status === "confirmed" && current.status !== "confirmed";
     const evidence = current.requestedByCustomer === true && scheduled && (current.status === "draft" || confirming || timeChanged)
       ? await checkAppointmentCustomerReview(tx, snapshot, {...input, leadId, membership}) : null;
@@ -232,6 +242,8 @@ export async function commitAppointmentChange(input: {
       status: next.status, startAt: start, endAt: end,
     });
     tx.update(ref, {...patch, version: version + 1,
+      ...(scheduleNotice !== (current.customerScheduleNotice ?? null)
+        ? {customerScheduleNotice: scheduleNotice ?? FieldValue.delete()} : {}),
       ...(lifecycleChanged ? {commercialAppointmentScheduleVersion: version + 1} : {}),
       ...(evidence ? {reviewedCustomerEvidence: evidence} : {}),
       updatedAt: FieldValue.serverTimestamp(), updatedBy: input.userId, updatedByName: input.userName});
@@ -256,6 +268,6 @@ export async function commitAppointmentChange(input: {
       tenantId: input.tenantId, type: "appointment_updated", title: "Compromisso atualizado", detail: input.detail, appointmentId: ref.id,
       actorId: input.userId, actorName: input.userName, createdAt: FieldValue.serverTimestamp(),
     });
-    return {version: version + 1, status: next.status, publicationQueued};
+    return {version: version + 1, status: next.status, publicationQueued, customerNoticeKind};
   });
 }

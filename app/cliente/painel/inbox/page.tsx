@@ -105,6 +105,7 @@ import { useAdaptivePolling } from "@/app/cliente/painel/hooks/use-adaptive-poll
 import { inboxDraftKey } from "@/lib/inbox-drafts";
 import { samePostSaleDraftProof, type PostSaleDraftProof } from "@/lib/post-sale-draft-proof";
 import { sameAppointmentNoticeProof, type AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
+import { readAppointmentCustomerNoticeKind } from "@/lib/appointment-customer-notice";
 import { useInboxDraft } from "@/app/cliente/painel/hooks/use-inbox-draft";
 import { useInboxReadingPosition } from "@/app/cliente/painel/hooks/use-inbox-reading-position";
 import { useInboxWorkspaceHeight } from "@/app/cliente/painel/hooks/use-inbox-workspace-height";
@@ -1922,7 +1923,7 @@ function MessageBubble({
               className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-current/20 px-2 py-1 text-xs font-semibold disabled:opacity-50"
             >
               {retrying ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-              {message.deliveryErrorCode === "APPOINTMENT_NOTICE_CHANGED" ? "Rever confirmação"
+              {message.deliveryErrorCode === "APPOINTMENT_NOTICE_CHANGED" ? "Rever aviso"
                 : outboundStatus === "confirmation_pending" ? "Confirmar e reenviar" : "Tentar novamente"}
             </button>
           ) : null}
@@ -7118,14 +7119,16 @@ export default function ClienteInboxPage() {
               tenantId={tenant.tenantId} chatId={selectedChatId} appointmentId={confirmationAppointmentId}
               composerText={messageText}
               composerProof={appointmentNoticeProof}
+              initialNoticeKind={searchParams.get("confirmAppointmentId") === confirmationAppointmentId
+                ? readAppointmentCustomerNoticeKind(searchParams.get("appointmentNotice")) : null}
               needsRefresh={noticeSendBlocked}
               requiresTemplate={whatsappWindowClosed}
               disabled={!activeChat || preparingConversation || isOffline || sending || sendingMedia || recordingBusy ||
                 Boolean(replyTo || mediaFiles.length || messageText.trim() && !appointmentNoticeProof)}
-              disabledHint={isOffline ? "Reconecte-se para consultar a confirmação." :
-                !activeChat || preparingConversation ? "Carregue a conversa para preparar a confirmação." :
+              disabledHint={isOffline ? "Reconecte-se para consultar o aviso." :
+                !activeChat || preparingConversation ? "Carregue a conversa para preparar o aviso." :
                 replyTo || mediaFiles.length || messageText.trim() && !appointmentNoticeProof
-                  ? "Deixe o campo de mensagem vazio para inserir a confirmação." : undefined}
+                  ? "Deixe o campo de mensagem vazio para inserir o aviso." : undefined}
               onUse={(draft, proof, previous) => {
                 const applied = setAppointmentNotice(draft, proof, previous);
                 if (applied) {

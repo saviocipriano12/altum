@@ -15,6 +15,8 @@ export type EditableAppointment = {
   startAt?: string | null;
   endAt?: string | null;
   requestedByCustomer?: boolean;
+  canceledByCustomer?: boolean;
+  customerScheduleNotice?: "reschedule" | "cancellation";
   customerAppointmentPreference?: CustomerAppointmentPreference;
   customerAppointmentDay?: CustomerAppointmentDay;
   notes?: string | null;

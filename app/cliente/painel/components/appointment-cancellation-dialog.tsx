@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
+import { appointmentCustomerNoticeKind, readAppointmentCustomerNoticeKind, type AppointmentCustomerNoticeKind } from "@/lib/appointment-customer-notice";
 import { appointmentRevision, readCurrentAppointment, type EditableAppointment } from "@/lib/appointment-update";
 import { fetchInboxJson, InboxRequestTimeoutError } from "@/lib/inbox-request";
 import { formatLocalCalendarTime } from "@/lib/local-calendar-time";
@@ -13,7 +14,7 @@ export function AppointmentCancellationDialog({ tenantId, appointment, onDismiss
   tenantId: string;
   appointment: EditableAppointment;
   onDismiss: (refresh?: boolean) => void;
-  onCanceled: () => void;
+  onCanceled: (noticeKind: AppointmentCustomerNoticeKind | null) => void;
 }) {
   const draft = appointment.status === "draft";
   const [current, setCurrent] = useState<EditableAppointment | null>(appointment);
@@ -43,6 +44,10 @@ export function AppointmentCancellationDialog({ tenantId, appointment, onDismiss
     try {
       const latest = await readCurrentAppointment(tenantId, appointment);
       if (!active.current) return;
+      if (unconfirmed && latest?.status === "canceled") {
+        onCanceled(appointmentCustomerNoticeKind(latest));
+        return;
+      }
       setCurrent(latest);
       setUpdated(true);
       setNeedsCheck(Boolean(latest && !appointmentRevision(latest)));
@@ -70,7 +75,7 @@ export function AppointmentCancellationDialog({ tenantId, appointment, onDismiss
     setError(null);
     try {
       const { response, payload } = await fetchInboxJson<{
-        ok?: boolean; appointmentId?: string; code?: string; error?: string;
+        ok?: boolean; appointmentId?: string; code?: string; error?: string; customerNoticeKind?: AppointmentCustomerNoticeKind;
       }>((signal) => authedFetch(
         `/api/tenant/${encodeURIComponent(tenantId)}/appointments/${encodeURIComponent(appointment.id)}`,
         {
@@ -82,19 +87,22 @@ export function AppointmentCancellationDialog({ tenantId, appointment, onDismiss
       ), 20_000);
       if (!active.current) return;
       const acknowledged = payload?.ok === true && payload.appointmentId === appointment.id;
-      setUnconfirmed(response.status >= 500 || (response.ok && !acknowledged));
+      const confirmationLost = response.status >= 500 || (response.ok && !acknowledged);
+      setUnconfirmed(confirmationLost);
+      if (confirmationLost) setNeedsCheck(true);
       if ([403, 404].includes(response.status)) {
         setCurrent(null);
       } else if (response.status === 409 && payload?.code === "appointment_version_conflict") {
         await fetchLatest();
       } else if (response.ok && acknowledged) {
-        onCanceled();
+        onCanceled(readAppointmentCustomerNoticeKind(payload.customerNoticeKind));
       } else {
         setError(payload?.error || "Não conseguimos confirmar o cancelamento. Tente novamente.");
       }
     } catch (caught) {
       if (!active.current) return;
       setUnconfirmed(true);
+      setNeedsCheck(true);
       setError(caught instanceof TypeError || caught instanceof InboxRequestTimeoutError
         ? "Perdemos a confirmação. Tente novamente para conferir o cancelamento."
         : "Não conseguimos confirmar o cancelamento. Tente novamente.");

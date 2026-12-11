@@ -1,7 +1,7 @@
 import test, {before, after, mock} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
+Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8181" ? "127.0.0.1:8181" : "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
 const {adminDb, adminAuth} = await import("../app/lib/server/firebase-admin.ts");
 const {commitAppointmentChange: change, createManualAppointment: create, AppointmentChangeError} = await import("../lib/server/crm/appointment-mutation.ts");
 const {runAppointmentEffectsPass} = await import("../lib/server/crm/appointment-effects.ts");
@@ -455,7 +455,40 @@ test("the simulated WhatsApp receives only the updated meeting notice after resc
   await processChatOutboundJobs({jobId: updated.jobId, limit: 1});
   assert.equal((await adminDb.collection("chat_outbound_jobs").doc(updated.jobId).get()).get("status"), "completed");
   assert.deepEqual(simulatedWhatsAppTexts, [current.draft]);
-  assert.match(current.draft, /às 11:00/);
+  assert.equal(current.noticeKind, "reschedule");
+  assert.match(current.draft, /foi remarcada.*às 11:00/);
+
+  const previousTime = await queue(current, "meeting-notice-awaiting-provider");
+  const canceled = await patch(request({status: "canceled"}), f.context);
+  assert.equal(canceled.status, 200);
+  assert.equal((await canceled.json()).customerNoticeKind, "cancellation");
+  assert.equal((await f.appointment.get()).get("startAt"), slot(1).startAt);
+  await processChatOutboundJobs({jobId: previousTime.jobId, limit: 1});
+  const suppressed = await adminDb.collection("chat_outbound_jobs").doc(previousTime.jobId).get();
+  assert.equal(suppressed.get("errorCode"), "APPOINTMENT_NOTICE_CHANGED");
+  assert.equal(suppressed.get("providerAttemptStartedAt"), undefined);
+  assert.deepEqual(simulatedWhatsAppTexts, [current.draft]);
+
+  const canceledResponse = await prepare();
+  assert.equal(canceledResponse.status, 200);
+  const cancellation = await canceledResponse.json();
+  assert.equal(cancellation.noticeKind, "cancellation");
+  assert.match(cancellation.draft, /às 11:00.*foi cancelada/);
+  assert.doesNotMatch(cancellation.draft, /Link da reunião|Local:/);
+  const cancellationJob = await queue(cancellation, "meeting-notice-canceled");
+  await processChatOutboundJobs({jobId: cancellationJob.jobId, limit: 1});
+  await processChatOutboundJobs({jobId: cancellationJob.jobId, limit: 1});
+  assert.deepEqual(simulatedWhatsAppTexts, [current.draft, cancellation.draft]);
+});
+
+test("discarding an unbooked suggestion does not offer a cancellation message", async () => {
+  const f = await customerRequestFixture();
+  const canceled = await patch(request({status: "canceled"}), f.context);
+  assert.equal(canceled.status, 200);
+  assert.equal((await canceled.json()).customerNoticeKind, null);
+  const headers = {authorization: `Bearer ${token}`};
+  const notice = await prepareNoticeRoute(new Request(`http://localhost/notice?chatId=${f.chat.id}`, {headers}), f.context);
+  assert.equal(notice.status, 409);
 });
 test("both real approval routes refuse an undated AI draft without approving its review", async () => {
   const f = await fixture();

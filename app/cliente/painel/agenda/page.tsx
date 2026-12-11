@@ -65,6 +65,7 @@ import {
 } from "@/app/cliente/painel/components/crm-workspace";
 
 import { commercialConversationSourceHref, conversationSourceHref } from "@/lib/conversation-source-link";
+import { appointmentCustomerNoticeKind, type AppointmentCustomerNoticeKind } from "@/lib/appointment-customer-notice";
 
 type LeadItem = {
   id: string;
@@ -86,6 +87,17 @@ type AppointmentItem = EditableAppointment & {
   sourceMessageRevision?: string;
   confirmedByAi?: boolean;
 };
+
+function appointmentNoticeHref(appointment: AppointmentItem, tenantId: string | undefined, returnTo: string,
+  noticeKind: AppointmentCustomerNoticeKind) {
+  if (!tenantId || !appointment.leadId || !appointment.requestedByCustomer || !appointment.sourceMessageId) return null;
+  const source = conversationSourceHref(appointment.sourceChatId, appointment.sourceMessageId,
+    appointment.sourceMessageGeneration, appointment.sourceMessageRevision);
+  const conversation = commercialConversationSourceHref(source, { tenantId, leadId: appointment.leadId, returnTo });
+  return conversation ? conversation + "&" + new URLSearchParams({
+    confirmAppointmentId: appointment.id, appointmentNotice: noticeKind,
+  }) : null;
+}
 
 type FollowUpTask = {
   id: string;
@@ -322,7 +334,7 @@ function UnifiedAgendaWorkspace() {
   const googleCalendarConfigured = Boolean(tenantId && googleCalendarTenant === tenantId);
   const [googleCalendarMeeting, setGoogleCalendarMeeting] = useState<string | null>(null);
   const [cancelingAppointment, setCancelingAppointment] = useState<AppointmentItem | null>(null);
-  const [canceledAppointment, setCanceledAppointment] = useState<AppointmentItem | null>(null);
+  const [canceledAppointment, setCanceledAppointment] = useState<(AppointmentItem & { noticeKind?: AppointmentCustomerNoticeKind | null }) | null>(null);
   const [postponingTask, setPostponingTask] = useState<FollowUpTask | null>(null);
   const [completedFollowUpPrompt, setCompletedFollowUpPrompt] = useState<{
     leadId: string;
@@ -331,7 +343,7 @@ function UnifiedAgendaWorkspace() {
   } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | { message: string; taskHref: string } | null>(null);
+  const [notice, setNotice] = useState<string | { message: string; href: string; label: string } | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
 
   const [appointmentForm, setAppointmentForm] = useState<AppointmentForm>({
@@ -754,7 +766,7 @@ function UnifiedAgendaWorkspace() {
       revealSavedDate(due);
       setNotice({
         message: `Próximo retorno agendado com ${leadName}.`,
-        taskHref: followUpHref({ id: payload.taskId, leadId }),
+        href: followUpHref({ id: payload.taskId, leadId }), label: "Ver retorno",
       });
       await loadAgenda();
     } catch {
@@ -890,7 +902,7 @@ function UnifiedAgendaWorkspace() {
       revealSavedDate(dueAt);
       setNotice({
         message: "Retorno agendado.",
-        taskHref: followUpHref({ id: payload.taskId, leadId: taskLeadId }),
+        href: followUpHref({ id: payload.taskId, leadId: taskLeadId }), label: "Ver retorno",
       });
       await loadAgenda();
     } catch {
@@ -932,6 +944,9 @@ function UnifiedAgendaWorkspace() {
     appointmentHref,
     appointmentInboxHref,
   };
+  const canceledNoticeHref = canceledAppointment?.noticeKind && hasModule("inbox") && hasCapability("respond_inbox")
+    ? appointmentNoticeHref(canceledAppointment, tenant?.tenantId, appointmentHref(canceledAppointment), canceledAppointment.noticeKind)
+    : null;
   const refreshButton = (
     <ClientActionButton type="button" tone="secondary" aria-label="Atualizar" disabled={loading} onClick={() => { setError(null); void loadAgenda(); }}>
       {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
@@ -951,11 +966,15 @@ function UnifiedAgendaWorkspace() {
           appointment={editingAppointmentTime.appointment}
           confirmationReview={editingAppointmentTime.confirmationReview}
           onDismiss={(refresh) => { setEditingAppointmentTime(null); if (refresh) void loadAgenda(); }}
-          onConfirm={(startAt, wasDraft, publicationQueued) => {
+          onConfirm={(startAt, wasDraft, publicationQueued, noticeKind) => {
             setEditingAppointmentTime(null);
             revealSavedDate(startAt);
             const action = editingAppointmentTime.confirmationReview ? "confirmado" : wasDraft ? "agendado" : "reagendado";
-            setNotice(`Compromisso ${action} para ${formatLocalCalendarTime(startAt, "Sem data", companyTimeZone)}.${publicationQueued ? " Publicação no Google Calendar na fila." : ""}`);
+            const message = `Compromisso ${action} para ${formatLocalCalendarTime(startAt, "Sem data", companyTimeZone)}.${publicationQueued ? " Publicação no Google Calendar na fila." : ""}`;
+            const meeting = editingAppointmentTime.appointment;
+            const href = noticeKind && hasModule("inbox") && hasCapability("respond_inbox")
+              ? appointmentNoticeHref(meeting, tenant?.tenantId, appointmentHref(meeting), noticeKind) : null;
+            setNotice(href ? { message, href, label: "Avisar cliente" } : message);
             void loadAgenda();
           }}
         />
@@ -969,12 +988,13 @@ function UnifiedAgendaWorkspace() {
             setCancelingAppointment(null);
             if (refresh) void loadAgenda();
           }}
-          onCanceled={() => {
+          onCanceled={(noticeKind) => {
             setCancelingAppointment(null);
-            setCanceledAppointment(cancelingAppointment);
+            setCanceledAppointment({ ...cancelingAppointment, noticeKind });
             setNotice(null);
             setAppointments((items) => items.map((item) =>
-              item.id === cancelingAppointment.id ? { ...item, status: "canceled" } : item,
+              item.id === cancelingAppointment.id ? { ...item, status: "canceled",
+                ...(noticeKind === "cancellation" ? { customerScheduleNotice: "cancellation" } : {}) } : item,
             ));
             void loadAgenda();
           }}
@@ -1020,7 +1040,7 @@ function UnifiedAgendaWorkspace() {
             {typeof notice === "string" ? notice : (
               <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span>{notice.message}</span>
-                <Link href={notice.taskHref} className="font-semibold underline underline-offset-2">Ver retorno</Link>
+                <Link href={notice.href} className="font-semibold underline underline-offset-2">{notice.label}</Link>
               </span>
             )}
           </CrmNotice>
@@ -1036,6 +1056,7 @@ function UnifiedAgendaWorkspace() {
                   returnTo: canceledAppointment.leadId === leadIdFromQuery ? backLink?.href : undefined,
                 })}
               >Ver registro</Link>}
+              {canceledNoticeHref ? <Link href={canceledNoticeHref} className="mx-2 inline-flex min-h-11 items-center font-semibold underline underline-offset-2">Avisar cliente</Link> : null}
               {googleCalendarConfigured && canceledAppointment.startAt && <CrmButton type="button" tone="subtle"
                 onClick={() => setGoogleCalendarMeeting(canceledAppointment.id)}>Google Calendar</CrmButton>}
             </CrmNotice>
@@ -1588,11 +1609,12 @@ function AgendaBucketSection({
               ? conversationSourceHref(apt.sourceChatId, apt.sourceMessageId, apt.sourceMessageGeneration, apt.sourceMessageRevision) : null;
             const update = customerUpdate ? conversationSourceHref(apt.sourceChatId, customerUpdate.messageId,
               customerUpdate.messageGeneration, customerUpdate.messageRevision) : null;
-            const canNotify = Boolean(source && canReplyInInbox && apt.status === "confirmed" && !apt.confirmedByAi &&
-              entry.start !== null && entry.start > now.getTime());
-            const conversation = tenantId && apt.leadId ? commercialConversationSourceHref(canNotify ? source : update || source,
+            const noticeKind = appointmentCustomerNoticeKind(apt);
+            const canNotify = canReplyInInbox && noticeKind && !apt.confirmedByAi &&
+              (noticeKind === "cancellation" || entry.start !== null && entry.start > now.getTime());
+            const conversation = tenantId && apt.leadId ? commercialConversationSourceHref(update || source,
               { tenantId, leadId: apt.leadId, returnTo: appointmentTarget }) : null;
-            const notifyHref = canNotify && conversation ? conversation + "&confirmAppointmentId=" + encodeURIComponent(apt.id) : null;
+            const notifyHref = noticeKind && canNotify ? appointmentNoticeHref(apt, tenantId, appointmentTarget, noticeKind) : null;
             const open = isOpenAppointment(apt);
             const isBusy = busyId === entry.id;
 

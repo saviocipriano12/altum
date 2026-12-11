@@ -17,7 +17,7 @@ const BASE = "https://cyprian.invalid";
 const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   capture: [...COMMON, "submissionId", "view"],
-  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "confirmAppointmentId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai", "conversationType"],
+  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "confirmAppointmentId", "appointmentNotice", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai", "conversationType"],
   crm: [...COMMON, "view", "channel", "focus", "resumeList", "postSale"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab", "recordId", "chargeId", "proposalStatus", "financeStatus"],
@@ -40,7 +40,7 @@ const NESTED_RETURN_PAGES: Partial<Record<CommercialPage, CommercialPage>> = {
   proposals: "inbox",
 };
 const INBOX_RECORD_PARAMS = ["leadId", "returnLeadId", "returnTo"] as const;
-const INBOX_MESSAGE_PARAMS = ["messageId", "messageGeneration", "messageRevision", "messagePurpose", "postSaleTaskId", "confirmAppointmentId"] as const;
+const INBOX_MESSAGE_PARAMS = ["messageId", "messageGeneration", "messageRevision", "messagePurpose", "postSaleTaskId", "confirmAppointmentId", "appointmentNotice"] as const;
 
 export function commercialRecordId(value: unknown): string | null {
   return typeof value === "string" && value.length <= 180 && value.trim() === value && !!value
