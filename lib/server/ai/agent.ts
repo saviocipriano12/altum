@@ -29,6 +29,7 @@ import { conversationMessageRemoved, conversationMessageSender, readConversation
 import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { aiConversationTextIdentity, deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { normalizeAppointmentNoticeProof } from "@/lib/appointment-notice-proof";
+import { appointmentHandoffReasons } from "@/lib/inbox-handoff-context";
 import { parseAppointmentStatusRequest } from "@/lib/server/commercial-os/appointment-status";
 import { prepareAiAppointmentStatus, unverifiedAppointmentStatusReply } from "@/lib/server/crm/ai-appointment-status";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
@@ -2836,6 +2837,7 @@ type ExecuteAltumAgentActionsInput = {
   autonomyMode: AltumAiAutonomyMode;
   followUpStrategy?: string | null;
   proposalStyle?: string | null;
+  meetingChangeForTeam?: keyof typeof appointmentHandoffReasons;
 };
 
 async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActionsInput) {
@@ -2847,6 +2849,10 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
   const canCreateFollowUp = actionPlanAllows(input.actionPlan, "create_follow_up");
   const canPrepareProposal = actionPlanAllows(input.actionPlan, "prepare_proposal_draft");
   const canCreateHandoff = actionPlanAllows(input.actionPlan, "create_handoff_task");
+  const handoffReasonCode = input.meetingChangeForTeam
+    ? appointmentHandoffReasons[input.meetingChangeForTeam] : "ai_handoff_requested";
+  const handoffTitle = input.meetingChangeForTeam === "reschedule" ? "Revisar pedido de remarcação"
+    : input.meetingChangeForTeam === "cancel" ? "Revisar pedido de cancelamento" : "Assumir handoff solicitado pela IA";
   const canAdvanceCommercialWorkflow =
     canAutonomouslyAdvanceCommercialWorkflow(input.autonomyMode) &&
     (canMovePipelineStage || canCreateFollowUp || canPrepareProposal);
@@ -2874,12 +2880,12 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
       conversationFence: input.conversationFence,
       tenantId: input.tenantId,
       leadId,
-      title: "Assumir handoff solicitado pela IA",
+      title: handoffTitle,
       type: "handoff",
       priority: "high",
       dueAt: addHours(now, 1),
-      reasonCode: "ai_handoff_requested",
-      taskKey: buildAiTaskKey("ai_handoff_requested", input.chatId),
+      reasonCode: handoffReasonCode,
+      taskKey: buildAiTaskKey(handoffReasonCode, input.chatId),
     });
 
     if (!handoffTaskId) return ["copilot_actions_suppressed", "handoff_task_already_pending"];
@@ -3733,12 +3739,12 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
       conversationFence: input.conversationFence,
       tenantId: input.tenantId,
       leadId,
-      title: "Assumir handoff solicitado pela IA",
+      title: handoffTitle,
       type: "handoff",
       priority: "high",
       dueAt: addHours(now, 1),
-      reasonCode: "ai_handoff_requested",
-      taskKey: buildAiTaskKey("ai_handoff_requested", input.chatId),
+      reasonCode: handoffReasonCode,
+      taskKey: buildAiTaskKey(handoffReasonCode, input.chatId),
     });
 
     if (handoffTaskId) {
@@ -5553,6 +5559,9 @@ export async function handleIncomingMessage(
   const pendingAppointmentId = canWriteAppointment && appointmentChange && conversationFence
     ? await findPendingCustomerAppointment(conversationFence) : null;
   const canPrepareAppointment = canWriteAppointment && (!appointmentChange || Boolean(pendingAppointmentId));
+  const meetingChangeForTeam = meetingRequest && !canPrepareAppointment && appointmentChange
+    ? appointmentChange === "cancel" ? "cancel" : "reschedule"
+    : undefined;
   const directReply = recordedBudgetReply || (canUsePublishedReply
     ? findDirectPublishedReply(inboundText, kbDocs) ||
       findReferencedPublishedPrice(inboundText, kbDocs, conversation, messageId)
@@ -5705,7 +5714,8 @@ export async function handleIncomingMessage(
     nextAction: "revisar_pedido_de_agenda", ledBy: "fallback" as const,
     responseText: "A equipe precisa conferir a disponibilidade antes de confirmar a reunião.",
   } : {
-    decision: "handoff" as const, reason: "appointment_request_needs_team", confidence: 0.99,
+    decision: "handoff" as const,
+    reason: meetingChangeForTeam ? appointmentHandoffReasons[meetingChangeForTeam] : "appointment_request_needs_team", confidence: 0.99,
     nextAction: "assumir_handoff_humano", ledBy: "fallback" as const, responseText: null,
   } : !tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
     decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
@@ -6521,6 +6531,7 @@ await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: 
       autonomyMode: aiConfig.autonomyMode,
       followUpStrategy: aiConfig.commercialBrain.followUpStrategy,
       proposalStyle: aiConfig.commercialBrain.proposalStyle,
+      meetingChangeForTeam,
     });
 
     const handoffTaskRecorded = executedActions.some((action) => ["handoff_to_human", "handoff_task_already_pending"].includes(action));
@@ -6531,7 +6542,7 @@ await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: 
       inboundText,
       draftText: "",
       handoffResult: { recovery: Boolean(liveCatalogTurn), notified: handoffNotifySuccessCount > 0,
-        taskRecorded: handoffTaskRecorded },
+        taskRecorded: handoffTaskRecorded, meetingChange: meetingChangeForTeam },
       channel: chatChannel, messageType, decision: "handoff", responseGoal: "handoff",
       relationshipState: effectiveLeadMemory?.relationshipState || null,
       previousOutboundText: runtimeState?.lastOutboundText || null,

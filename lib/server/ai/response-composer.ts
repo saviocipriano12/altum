@@ -176,7 +176,7 @@ export function composeAiResponse(input: {
   repeatVerifiedProductLink?: boolean;
   preserveLineBreaks?: boolean;
   verifiedExecution?: boolean;
-  handoffResult?: Parameters<typeof handoffAcknowledgement>[0];
+  handoffResult?: Parameters<typeof handoffAcknowledgement>[0] & { meetingChange?: "reschedule" | "cancel" };
   verifiedCallbackTime?: boolean;
   trustedAudioText?: boolean;
   verifiedPrice?: boolean;
@@ -206,8 +206,13 @@ export function composeAiResponse(input: {
   const transformations: string[] = [];
   const blockedReasons: string[] = [];
   const isHandoff = input.decision === "handoff" || input.responseGoal === "handoff";
+  const handoff = input.handoffResult;
+  const meetingRequest = handoff?.meetingChange === "reschedule" ? "remarcação" : handoff?.meetingChange === "cancel" ? "cancelamento" : null;
+  const meetingAck = meetingRequest && (handoff?.notified || handoff?.taskRecorded)
+    ? `Seu pedido de ${meetingRequest} foi registrado para a equipe. Aguarde a confirmação por aqui.`
+    : null;
   const handoffText = isHandoff
-    ? input.handoffResult ? handoffAcknowledgement(input.handoffResult) : HANDOFF_NOT_YET_CONFIRMED
+    ? meetingAck || (handoff ? handoffAcknowledgement(handoff) : HANDOFF_NOT_YET_CONFIRMED)
     : null;
   let text = handoffText ?? original;
   if (handoffText && text !== original) transformations.push("handoff_status_grounded");

@@ -16,6 +16,7 @@ test("copilot keeps commercial actions suppressed but still creates a safety han
 
   assert.match(source, /const canCreateHandoff = actionPlanAllows\(input\.actionPlan, "create_handoff_task"\)/);
   assert.match(source, /if \(isCopilot\) \{\s*if \(input\.plan\.decision !== "handoff" \|\| !canCreateHandoff\) return \["copilot_actions_suppressed"\]/s);
-  assert.match(source, /title: "Assumir handoff solicitado pela IA",\s*type: "handoff",\s*priority: "high"/s);
+  assert.match(source, /const handoffTitle = [\s\S]+? : "Assumir handoff solicitado pela IA";/);
+  assert.match(source, /title: handoffTitle,\s*type: "handoff",\s*priority: "high"/s);
   assert.match(source, /return \["copilot_actions_suppressed", "handoff_to_human", "notify_internal_team"\]/);
 });

@@ -1,3 +1,5 @@
+import { appointmentHandoffKind } from "./inbox-handoff-context";
+
 export type HandoffQueueRow = {
   chatId: string;
   version: string;
@@ -18,6 +20,9 @@ export function handoffReasonLabel(reason: string) {
   if (code === "lead_requested_human" || code === "published_team_handoff_accepted") {
     return "Cliente pediu para falar com a equipe.";
   }
+  const meetingChange = appointmentHandoffKind(code);
+  if (meetingChange === "reschedule") return "Cliente pediu para remarcar um compromisso.";
+  if (meetingChange === "cancel") return "Cliente pediu para cancelar um compromisso.";
   if (code === "appointment_request_needs_team") return "Cliente pediu ajuda para marcar uma reunião.";
   if (code?.startsWith("missing_verified_") || code === "conflicting_published_prices") {
     return "O assistente precisa que a equipe confirme uma informação.";

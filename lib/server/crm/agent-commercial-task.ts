@@ -3,6 +3,8 @@ import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { activityDateIso } from "@/lib/crm-activity";
 import { withCommercialTaskIndex } from "@/lib/crm-task-index";
+import { appointmentHandoffKind } from "@/lib/inbox-handoff-context";
+import { prepareAppointmentHandoffTask } from "./appointment-handoff";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "./conversation-commercial-context";
 
 export class AgentCommercialContextChanged extends Error {
@@ -79,9 +81,11 @@ export async function writeConversationAgentTask(tx: FirebaseFirestore.Transacti
       return previous.id;
     }
   } else if (input.reasonCode === CUSTOMER_CALLBACK_REASON ? matchingCustomerCallbackTask(pending.docs, fence)
-    : pending.docs.some(row => row.data().taskKey === input.taskKey || row.data().reasonCode === input.reasonCode)) {
+    : !appointmentHandoffKind(input.reasonCode) &&
+      pending.docs.some(row => row.data().taskKey === input.taskKey || row.data().reasonCode === input.reasonCode)) {
     return null;
   }
+  const appointmentRequest = await prepareAppointmentHandoffTask(tx, adminDb, fence, input.reasonCode);
   const ownerUserId = lead.assignedTo || lead.ownerId || lead.ownerUserId || review?.userId || null;
   tx.create(taskRef, withCommercialTaskIndex({
     tenantId: input.tenantId, leadId: input.leadId, contactId: fence.contactId,
@@ -89,6 +93,7 @@ export async function writeConversationAgentTask(tx: FirebaseFirestore.Transacti
     reasonCode: input.reasonCode, taskKey: input.taskKey, status: "pending", version: 1,
     source: "ai_sales_agent", sourceMessageId: fence.messageId, sourceChatId: fence.chatId,
     sourceLeadGeneration: fence.leadGeneration,
+    ...(appointmentRequest ? { appointmentRequest } : {}),
     ownerUserId,
     ownerName: lead.ownerName || lead.owner || (ownerUserId === review?.userId ? review?.userName : null) || null,
     createdBy: review?.userId || "ai_sales_agent", createdByName: review?.userName || "AI Sales Agent", completedAt: null, canceledAt: null,

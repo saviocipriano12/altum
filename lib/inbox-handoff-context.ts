@@ -1,5 +1,22 @@
 export type InboxHandoffSource = { messageId: string; generation: string; revision: string | null };
 
+export const appointmentHandoffReasons = {
+  reschedule: "appointment_reschedule_needs_team",
+  cancel: "appointment_cancel_needs_team",
+} as const;
+
+export function appointmentHandoffKind(reason: unknown) {
+  if (typeof reason !== "string") return undefined;
+  const code = reason.split(":").at(-1)?.trim();
+  if (code === appointmentHandoffReasons.reschedule) return "reschedule" as const;
+  if (code === appointmentHandoffReasons.cancel) return "cancel" as const;
+  return undefined;
+}
+
+export type InboxAppointmentRequest = { kind: keyof typeof appointmentHandoffReasons;
+  appointment: { id: string; leadId: string; title: string; statusLabel?: string | null; schedule?: string | null } | null };
+export type InboxHandoffDetails = { text: string | null; source?: InboxHandoffSource | null; appointmentRequest?: InboxAppointmentRequest | null };
+
 export function nextInboxHandoffAction(input: {
   meetingChange?: "reschedule" | "cancel";
   awaitingHuman: boolean;

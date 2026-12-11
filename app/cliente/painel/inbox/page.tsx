@@ -126,7 +126,7 @@ import {
 } from "@/lib/pipeline";
 import type { SalesJourneyRecommendation } from "@/lib/sales-journey";
 import { buildInboxHandoffDraft } from "@/lib/inbox-handoff-draft";
-import { nextInboxHandoffAction, type InboxHandoffSource } from "@/lib/inbox-handoff-context";
+import { nextInboxHandoffAction, type InboxAppointmentRequest, type InboxHandoffDetails, type InboxHandoffSource } from "@/lib/inbox-handoff-context";
 
 const EmojiPicker = dynamic(() => import("emoji-picker-react").then(({ default: Picker, EmojiStyle }) =>
   function NativeEmojiPicker(props: ComponentProps<typeof Picker>) {
@@ -494,7 +494,7 @@ type CommercialHandoffView = {
   reason: string;
   latestCustomerRequest: { messageId: string; text: string } | null;
   customerMessage?: InboxHandoffSource | null;
-  appointmentRequest?: { kind: "reschedule" | "cancel"; appointment: { id: string; leadId: string; title: string } | null };
+  appointmentRequest?: InboxAppointmentRequest;
   recentMessages: Array<{ kind: string; messageId: string; text: string }>;
   facts: Array<{ key: string; label?: string; value: string; mode: string; evidenceSourceId: string }>;
   openCommitments: Array<{ commitmentId: string; title: string; dueAtMs: number; status: string }>;
@@ -2377,7 +2377,7 @@ export default function ClienteInboxPage() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [detail, setDetail] = useState<ChatDetailPayload | null>(null);
   const [commercialHandoff, setCommercialHandoff] = useState<CommercialHandoffView | null>(null);
-  const [inboxHandoff, setInboxHandoff] = useState<{ tenantId: string; chatId: string; text: string | null; source?: InboxHandoffSource | null } | null>(null);
+  const [inboxHandoff, setInboxHandoff] = useState<(InboxHandoffDetails & { tenantId: string; chatId: string }) | null>(null);
   const [commercialCase, setCommercialCase] = useState<CommercialCaseView | null>(null);
   const [commercialHandoffError, setCommercialHandoffError] = useState(false);
   const [commercialHandoffLoading, setCommercialHandoffLoading] = useState(false);
@@ -3142,7 +3142,7 @@ export default function ClienteInboxPage() {
     try {
       const { response, payload } = await fetchInboxJson<{
         handoff?: CommercialHandoffView | null;
-        inboxHandoff?: { text: string | null; source?: InboxHandoffSource | null } | null;
+        inboxHandoff?: InboxHandoffDetails | null;
         commercialCase?: CommercialCaseView | null;
       }>(signal => authedFetch(`/api/tenant/${tenantId}/chats/${chatId}/commercial-handoff`, {
         signal: AbortSignal.any([signal, scopeSignal, request.signal]),
@@ -5893,7 +5893,9 @@ export default function ClienteInboxPage() {
   const handoffSource = commercialHandoff?.customerMessage || currentInboxHandoff?.source;
   const handoffOwnedByViewer = handoffVisible && !awaitingHuman && Boolean(viewerId &&
     (humanOwnerId === viewerId || (commercialCase?.owner?.kind === "human" && commercialCase.owner.id === viewerId)));
-  const handoffAction = nextInboxHandoffAction({ meetingChange: commercialHandoff?.appointmentRequest?.kind,
+  const handoffAppointmentRequest = commercialHandoff?.appointmentRequest || currentInboxHandoff?.appointmentRequest;
+  const handoffAppointment = handoffAppointmentRequest?.appointment;
+  const handoffAction = nextInboxHandoffAction({ meetingChange: handoffAppointmentRequest?.kind,
     awaitingHuman, canTakeover: canTakeoverThread, hasCommitments: Boolean(commercialHandoff?.openCommitments.length) });
   useEffect(() => {
     if (handoffFocusScope !== arrivalScope || !shouldRenderContextPanel || !handoffVisible) return;
@@ -5942,15 +5944,17 @@ export default function ClienteInboxPage() {
           Ver mensagem original <ArrowRight size={14} aria-hidden="true" />
         </button> : null}
       </div>
-      {commercialHandoff?.appointmentRequest?.appointment || commercialHandoff?.openCommitments.length ? <div className="mt-3">
+      {handoffAppointmentRequest || commercialHandoff?.openCommitments.length ? <div className="mt-3">
         <h3 className="text-xs font-semibold">Combinados registrados</h3>
-        {commercialHandoff.appointmentRequest?.appointment ? <div className="mt-1">
-          <p className="mt-1 break-words font-medium">{commercialHandoff.appointmentRequest.appointment.title}</p>
-          <Link className={`${styles.textButton} min-h-11`} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: commercialHandoff.appointmentRequest.appointment.leadId, appointmentId: commercialHandoff.appointmentRequest.appointment.id, view: "appointments", returnTo: conversationOrigin })}>
+        {handoffAppointment ? <div className="mt-1">
+          <p className="mt-1 break-words font-medium">{handoffAppointment.title}</p>
+          {handoffAppointment.statusLabel ? <p className={styles.hint}>{handoffAppointment.statusLabel}</p> : null}
+          {handoffAppointment.schedule ? <p className="mt-1 text-sm">Horário atual {handoffAppointment.schedule}</p> : null}
+          <Link className={`${styles.textButton} min-h-11`} onNavigate={rememberQueue} href={commercialHref("agenda", { tenantId: tenant?.tenantId, leadId: handoffAppointment.leadId, appointmentId: handoffAppointment.id, view: "appointments", returnTo: conversationOrigin })}>
             Abrir compromisso na Agenda <ArrowRight size={14} aria-hidden="true" />
           </Link>
-        </div> : null}
-        {commercialHandoff.openCommitments.length ? <ul className="mt-1 list-disc space-y-1 pl-5 text-sm [overflow-wrap:anywhere]">{commercialHandoff.openCommitments.map(item =>
+        </div> : handoffAppointmentRequest ? <p className={`${styles.hint} mt-1`}>Confira com o cliente qual compromisso deve ser revisado.</p> : null}
+        {commercialHandoff?.openCommitments.length ? <ul className="mt-1 list-disc space-y-1 pl-5 text-sm [overflow-wrap:anywhere]">{commercialHandoff.openCommitments.map(item =>
           <li key={item.commitmentId}>{item.title}{Number.isFinite(item.dueAtMs) && item.dueAtMs > 0 ? ` · ${new Date(item.dueAtMs).toLocaleString("pt-BR")}` : ""}</li>)}</ul> : null}
       </div> : null}
       <div className="mt-3">

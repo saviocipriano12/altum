@@ -5,6 +5,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { assertAssignedCommercialRecordAccess, canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { activeHandoff } from "@/lib/server/handoff-queue-state";
+import { readAppointmentHandoff } from "@/lib/server/crm/appointment-handoff";
 import { conversationMessageReference as messageReference } from "@/lib/server/crm/observation-receipt-identity";
 import { TenantAccessError, type TenantMembership } from "@/lib/server/tenant";
 import { conversationCaseRouteRef } from "./case-routing";
@@ -17,7 +18,9 @@ import { currentHandoffQuestion, currentHandoffReason, isHandoffId, isVisibleCom
 const hash = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const summaryLimit = 20;
 
-async function readInboxHandoff(tx: Transaction, db: Firestore, tenantId: string, chatDoc: DocumentSnapshot) {
+async function readInboxHandoff(tx: Transaction, db: Firestore, input: { tenantId: string; membership: TenantMembership;
+  userId: string; canReadCrm: boolean }, chatDoc: DocumentSnapshot) {
+  const { tenantId } = input;
   const chat = chatDoc.data();
   const chatId = chatDoc.id;
   const state = (await tx.get(db.collection("chat_state").doc(getChatStateDocId(tenantId, chatId)))).data();
@@ -35,7 +38,8 @@ async function readInboxHandoff(tx: Transaction, db: Firestore, tenantId: string
       message.sender !== "client") return null;
   const text = typeof message.text === "string" ? message.text.trim() : "";
   return { text: text.length > 1200 ? `${text.slice(0, 1199)}…` : text || null,
-    source: messageReference(source.id, source.createTime, source.updateTime) };
+    source: messageReference(source.id, source.createTime, source.updateTime),
+    appointmentRequest: await readAppointmentHandoff(tx, db, { ...input, chat: chatDoc, source, reason: state.handoffQueueReason }) };
 }
 
 /** Expose current facts and tasks for the active conversation while retaining the transfer snapshot for audit. */
@@ -51,7 +55,7 @@ export async function readActiveCommercialHandoff(input: { tenantId: string; cha
     if (!authority) throw new TenantAccessError("chat_channel_tenant_mismatch", "O canal desta conversa não pertence a esta empresa.");
     assertAssignedCommercialRecordAccess(membership, userId, authority);
     const chatLeadId: unknown = chat.leadId;
-    if (!route) return { state: null, handoff: null, chatLeadId, inboxHandoff: await readInboxHandoff(tx, db, tenantId, chatDoc) };
+    if (!route) return { state: null, handoff: null, chatLeadId, inboxHandoff: await readInboxHandoff(tx, db, input, chatDoc) };
     if (route.tenantId !== tenantId || route.chatId !== chatId || !isHandoffId(route.activeCaseId)) throw new Error("invalid_conversation_route");
     const caseId = route.activeCaseId;
     const caseRef = db.collection("commercial_cases_v1").doc(hash(tenantId, caseId));
