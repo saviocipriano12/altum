@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import test from "node:test";
+import {appointmentConditionReply, appointmentConflictReply} from "../lib/appointment-request";
 
 test("AI booking reviews unsafe requests and sends one confirmation for a reserved slot", async () => {
   assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d{1,5}$/);
@@ -111,7 +112,8 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       assert.equal(typeof (await connection.get()).get("aiBookingKey"), "string");
     }
 
-    async function requestAppointment(name: string, index: number, hour: number, expected: "confirmed" | "draft", expectedChecks: number, ownerId = uid) {
+    async function requestAppointment(name: string, index: number, hour: number, expected: "confirmed" | "draft", expectedChecks: number,
+      ownerId = uid, text = `Quero agendar uma reunião dia ${spoken} às ${hour}h.`) {
       const phone = "551100000010" + index;
       const lead = adminDb.collection("leads").doc(tenantId + "_" + name + "_lead");
       const chat = adminDb.collection("chats").doc(tenantId + "_" + name + "_chat");
@@ -122,7 +124,7 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
         lead.set({tenantId, nome: "Marina de Teste", ownerId, pipelineStage: "captado"}),
         chat.set({tenantId, channelId, channel: "whatsapp", leadId: lead.id, contactName: "Marina", contactPhone: phone, lastClientMessageAt: createdAt, status: "open"}),
         adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chat.id)).set({tenantId, chatId: chat.id, aiEnabled: true}),
-        source.set({tenantId, leadId: lead.id, chatId: chat.id, sender: "client", type: "text", text: `Quero agendar uma reunião dia ${spoken} às ${hour}h.`, createdAt}),
+        source.set({tenantId, leadId: lead.id, chatId: chat.id, sender: "client", type: "text", text, createdAt}),
       ]);
       const beforeChecks = calendarChecks, beforeDelivery = delivered.length;
       const job = await enqueueIncomingMessageJob({tenantId, chatId: chat.id, messageId: source.id, dedupeKey: source.id, debounceMs: 0});
@@ -136,6 +138,13 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       assert.equal(delivery.start, expected === "confirmed" ? startAt : null);
       if (expected === "confirmed") assert.match(delivery.text, /ficou confirmada.*12:00/);
       else assert.doesNotMatch(delivery.text, /ficou confirmada/);
+      if (["google_busy", "already_reserved", "shared_calendar_reserved"].includes(name)) {
+        assert.equal(delivery.text, appointmentConflictReply);
+      }
+      if (["disabled", "outside_hours", "google_down", "opt_out_in_flight"].includes(name)) {
+        assert.doesNotMatch(delivery.text, /horário estava ocupado/);
+      }
+      if (name === "conditional") assert.equal(delivery.text, appointmentConditionReply);
       await processAiJobNow(job.jobId);
       assert.equal(delivered.length, beforeDelivery + 1);
       const matching = await appointments.where("tenantId", "==", tenantId).where("leadId", "==", lead.id).get();
@@ -147,6 +156,8 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
     await requestAppointment("disabled", 1, 12, "draft", 0);
     await enableBooking();
     await requestAppointment("outside_hours", 2, 19, "draft", 0);
+    await requestAppointment("conditional", 0, 12, "draft", 0, uid,
+      `Quero agendar uma reunião dia ${spoken} às 12h se meu sócio puder.`);
     provider = "busy";
     await requestAppointment("google_busy", 3, 12, "draft", 1);
     provider = "unavailable";
@@ -169,7 +180,8 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
     const review = await adminDb.collection("commercial_agent_actions").doc(confirmed.get("reviewActionId")).get();
     assert.equal(review.get("status"), "approved");
 
-    async function continueConversation(name: string, time: number, copiedPrompt = false, channel = "site_chat") {
+    async function continueConversation(name: string, time: number, copiedPrompt = false, channel = "site_chat",
+      afterOccupiedSlot?: { initialHour: number; nextStart: string; nextEnd: string }) {
       const chat = adminDb.collection("chats").doc(tenantId + "_site_chat_" + name);
       const lead = adminDb.collection("leads").doc(tenantId + "_site_lead_" + name);
       const whatsapp = channel === "whatsapp";
@@ -197,9 +209,17 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       }
       const agedAt = Date.now() - 49 * 3600_000;
       const beforeChecks = calendarChecks, beforeWhatsApp = delivered.length;
-      const first = await turn("request", "Quero agendar uma reunião.", new Date(agedAt));
-      assert.match(first.reply.get("text"), /Qual dia e horário funcionam melhor/);
-      assert.equal(calendarChecks, beforeChecks);
+      const first = await turn("request", afterOccupiedSlot
+        ? `Quero agendar uma reunião dia ${spoken} às ${afterOccupiedSlot.initialHour}h.`
+        : "Quero agendar uma reunião.", new Date(agedAt));
+      if (afterOccupiedSlot) {
+        assert.equal(first.reply.get("text"), appointmentConflictReply);
+        provider = "free";
+        range = {start: afterOccupiedSlot.nextStart, end: afterOccupiedSlot.nextEnd};
+      } else {
+        assert.match(first.reply.get("text"), /Qual dia e horário funcionam melhor/);
+      }
+      assert.equal(calendarChecks, beforeChecks + Number(Boolean(afterOccupiedSlot)));
       const request = appointments.where("tenantId", "==", tenantId).where("leadId", "==", lead.id);
       const draft = (await request.get()).docs[0];
       assert.equal(draft.get("status"), "draft");
@@ -234,7 +254,9 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
         });
         await batch.commit();
       }
-      const second = await turn("preference", `Pode ser dia ${spoken} às ${time}h.`, new Date());
+      const second = await turn("preference", afterOccupiedSlot
+        ? `Quero marcar uma reunião dia ${spoken} às ${time}h.`
+        : `Pode ser dia ${spoken} às ${time}h.`, new Date());
       if (legacyLog) {
         assert.equal(legacyLog.id, `${tenantId}_${chat.id}_${second.message.id}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 220));
         assert.equal((await legacyLog.get()).get("messageId"), first.message.id);
@@ -244,7 +266,7 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
       assert.equal(rows.docs[0].id, draft.id);
       assert.equal(rows.docs[0].get("sourceMessageId"), first.message.id);
       assert.equal(rows.docs[0].get("customerAppointmentPreference.sourceMessageId"), second.message.id);
-      assert.equal(calendarChecks, beforeChecks + (copiedPrompt ? 0 : 1));
+      assert.equal(calendarChecks, beforeChecks + Number(Boolean(afterOccupiedSlot)) + (copiedPrompt ? 0 : 1));
       assert.equal(delivered.length, beforeWhatsApp + (whatsapp ? 2 : 0));
       if (copiedPrompt) {
         assert.equal(rows.docs[0].get("status"), "draft");
@@ -268,6 +290,10 @@ test("AI booking reviews unsafe requests and sends one confirmation for a reserv
     await continueConversation("copied_human_prompt", 14, true);
     range = {start: siteEndAt, end: day + "T18:00:00.000Z"};
     await continueConversation("whatsapp_resumed_after_49_hours", 14, false, "whatsapp");
+    range = {start: day + "T14:00:00.000Z", end: startAt};
+    provider = "busy";
+    await continueConversation("alt_after_google_busy_and_49_hours", 15, false, "site_chat",
+      {initialHour: 11, nextStart: day + "T18:00:00.000Z", nextEnd: day + "T19:00:00.000Z"});
   } finally {
     globalThis.fetch = originalFetch;
     for (const collection of await adminDb.listCollections()) {

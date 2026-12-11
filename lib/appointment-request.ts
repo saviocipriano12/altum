@@ -15,11 +15,13 @@ const shortPreference = new RegExp(`^(?:(?:pode ser|prefiro|consigo) )?(?:(?:par
 export const appointmentRequestReply = "Registrei seu pedido de reunião. A equipe ainda precisa conferir a disponibilidade antes de confirmar.";
 export const appointmentRequestTimeQuestion = "Registrei seu pedido de reunião. Qual dia e horário funcionam melhor para você?";
 export const appointmentConflictReply = "Esse horário estava ocupado na nossa agenda quando consultei. Seu pedido ficou registrado. Qual outro dia ou horário funciona para você?";
+export const appointmentConditionReply = "Registrei seu pedido de reunião. Quando souber se pode nesse horário, me confirme o dia e a hora por aqui.";
 export const appointmentPreferenceReply = "Atualizei a preferência no seu pedido. A equipe vai conferir a disponibilidade antes de confirmar a reunião.";
 export const appointmentPreferenceQuestion = "A reunião ainda está em revisão. " + preferenceQuestion;
 
 export function isAppointmentBookingPrompt(text: unknown) {
-  return text === appointmentRequestTimeQuestion || text === appointmentPreferenceQuestion || text === appointmentConflictReply;
+  return text === appointmentRequestTimeQuestion || text === appointmentPreferenceQuestion ||
+    text === appointmentConflictReply || text === appointmentConditionReply;
 }
 export type PendingAppointmentChange = "cancel" | "preference" | "ask_preference";
 
@@ -64,11 +66,15 @@ export function readPendingAppointmentChange(value: string, previousReply?: stri
   if (withdrawal.test(text)) return "cancel";
   const timing = preferenceChange.exec(text);
   if (timing) return timing[1] && shortPreference.test(timing[1]) && requestsNewAppointment(timing[1], preferenceQuestion) ? "preference" : "ask_preference";
-  const acknowledged = [appointmentRequestReply, appointmentPreferenceReply, appointmentRequestTimeQuestion, appointmentPreferenceQuestion, appointmentConflictReply]
+  const acknowledged = [appointmentRequestReply, appointmentPreferenceReply, appointmentRequestTimeQuestion, appointmentPreferenceQuestion,
+    appointmentConflictReply, appointmentConditionReply]
     .some(reply => previousReply && normalize(reply) === normalize(previousReply));
   if (!acknowledged) return null;
   if (/^(?:pode )?(?:cancelar|desmarcar)(?: entao| o pedido)?$/u.test(text) ||
     /^(?:pode cancelar o pedido\.\s*)?(?:vou|prefiro) deixar a (?:reuniao|demonstracao) para (?:outro dia|outro mes|mais tarde|depois)$/u.test(text)) return "cancel";
   const revised = text.replace(/^.{0,52}\bnao (?:vou conseguir|consigo|posso)(?: (?:mais|ir))?\s*[.!;,]\s*/u, "");
+  // A restated booking after a blocked time updates the one open request for that conversation.
+  if (previousReply && [appointmentConflictReply, appointmentConditionReply].some(reply => normalize(reply) === normalize(previousReply)) &&
+      timePreference.test(revised) && requestsNewAppointment(revised)) return "preference";
   return shortPreference.test(revised) && requestsNewAppointment(revised, preferenceQuestion) ? "preference" : null;
 }

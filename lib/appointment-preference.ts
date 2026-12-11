@@ -15,6 +15,24 @@ const weekdays = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "s
 const datePattern = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{4})?|hoje|amanha|domingo|segunda(?:-feira)?|terca(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|sabado)\b/gu;
 const clockPattern = /\b(?:as\s+(\d{1,2})(?:\s*h\s*(\d{2})?|:(\d{2}))?|(\d{1,2})(?:\s*h\s*(\d{2})?|:(\d{2})))\b(?![:\d]|\s*h\b)/gu;
 
+function unresolvedCondition(input: string, time: RegExpMatchArray) {
+  const afterTime = input.slice((time.index ?? 0) + time[0].length);
+  const condition = /\bse\s+(.+)/u.exec(afterTime)?.[1]?.replace(/[.!?,;]+$/u, "").trim();
+  return Boolean(condition && !/^(?:possivel|der|estiver livre|estiver disponivel|houver disponibilidade|tiver (?:vaga|disponibilidade|horario livre))$/u.test(condition)) ||
+    /^se (?:eu|nos|meu|minha|meus|minhas|nosso|nossa)\b/u.test(input);
+}
+
+function normalizePreference(message: string) {
+  return message.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/gu, " ").trim()
+    .replace(/^.{0,52}\bnao (?:vou conseguir|consigo|posso)(?: (?:mais|ir))?\s*[.!;,]\s*/u, "");
+}
+
+export function hasUnresolvedAppointmentCondition(message: string) {
+  const input = normalizePreference(message);
+  const [time] = input.matchAll(clockPattern);
+  return Boolean(time && unresolvedCondition(input, time));
+}
+
 function civilDate(mark: string, today: Date) {
   if (mark === "hoje") return today.toISOString().slice(0, 10);
   if (mark === "amanha") return new Date(today.getTime() + dayMs).toISOString().slice(0, 10);
@@ -35,12 +53,12 @@ export function readExplicitAppointmentPreference(message: string, receivedAt: n
   if (!Number.isFinite(receivedAt) || !message || message.length > 800) return null;
   const timeZone = appointmentTimeZone(configuredTimeZone);
   if (!timeZone) return null;
-  const input = message.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/gu, " ").trim()
-    .replace(/^.{0,52}\bnao (?:vou conseguir|consigo|posso)(?: (?:mais|ir))?\s*[.!;,]\s*/u, "");
+  const input = normalizePreference(message);
   if (/\b(?:ou|entre|proxim[oa]|que vem|qualquer|aproximadamente|por volta|depois das?|antes das?|a partir das?|ate as|nao|exceto|talvez|sem ser|fuso|utc|gmt|horario de|horario local|minha hora|hora daqui)\b/u.test(input)) return null;
   const date = [...input.matchAll(datePattern)];
   const time = [...input.matchAll(clockPattern)];
   if (date.length !== 1 || time.length !== 1 || time[0].index < date[0].index) return null;
+  if (unresolvedCondition(input, time[0])) return null;
   const separator = input.slice(date[0].index + date[0][0].length, time[0].index);
   if (!/^\s*[,\-]?\s*(?:as\s+)?$/u.test(separator)) return null;
 

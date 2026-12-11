@@ -21,9 +21,11 @@ import {GoogleCalendarError, googleCalendarConnectionRef, queryGoogleCalendarAva
 import {matchesConversationCommercialFence, type ConversationCommercialFence} from "./conversation-commercial-context";
 import {observationSnapshotVersion} from "./observation-receipt-identity";
 
-type AiBookingReceipt = {
+export type AiBookingReceipt = {
   text: string; proof: AppointmentNoticeProof; sourceMessageId: string; version: number; evidence: string; startAt: string; endAt: string; destination: string;
 };
+type AiBookingAttempt = {confirmation: AiBookingReceipt | null; slotOccupied: boolean};
+const needsReview: AiBookingAttempt = {confirmation: null, slotOccupied: false};
 type Slot = Pick<CustomerAppointmentPreference, "startAt" | "endAt" | "timeZone">;
 const availabilityLifetime = 30_000;
 
@@ -52,7 +54,9 @@ async function verifyGoogleAvailability(tenantId: string, slot: Slot) {
     const {current, accessToken} = await withGoogleCalendarAccess(undefined, tenantId);
     if (current.aiBookingKey !== key || !current.calendar?.id || !current.revision) return null;
     const result = await queryGoogleCalendarAvailability(accessToken, current.calendar.id, slot.startAt, slot.endAt);
-    return result === "free" ? {key, revision: current.revision, calendarId: current.calendar.id, checkedAt: Date.now()} : null;
+    return result === "free" || result === "busy"
+      ? {result, key, revision: current.revision, calendarId: current.calendar.id, checkedAt: Date.now()}
+      : null;
   } catch (error) {
     if (!(error instanceof GoogleCalendarError)) console.warn("AI appointment calendar verification failed");
     return null;
@@ -97,17 +101,17 @@ async function readAiBookingEvidence(tx: Transaction, appointment: DocumentSnaps
 
 export async function confirmCustomerAppointmentWithAi(input: {
   fence: ConversationCommercialFence; initialChat: DocumentSnapshot; appointmentId: string; preference: CustomerAppointmentPreference;
-}) {
+}): Promise<AiBookingAttempt> {
   const {fence, initialChat, appointmentId, preference} = input;
-  if (preference.sourceMessageId !== fence.messageId || preference.conflict || Date.parse(preference.startAt) <= Date.now()) return null;
+  if (preference.sourceMessageId !== fence.messageId || preference.conflict || Date.parse(preference.startAt) <= Date.now()) return needsReview;
   const settingsRef = adminDb.collection("tenant_settings").doc(fence.tenantId);
   const settingsBefore = (await settingsRef.get()).data();
-  if (!settingsBefore || !matchesAiAppointmentHours(preference, settingsBefore)) return null;
+  if (!settingsBefore || !matchesAiAppointmentHours(preference, settingsBefore)) return needsReview;
   const availability = await verifyGoogleAvailability(fence.tenantId, preference);
-  if (!availability) return null;
+  if (!availability) return needsReview;
   const destination = bookingDestination(initialChat);
   try {
-    return await adminDb.runTransaction(async tx => {
+    const result = await adminDb.runTransaction(async tx => {
       if (!await matchesConversationCommercialFence(tx, fence)) return null;
       const [appointment, settings, connection, lead, state] = await tx.getAll(
         adminDb.collection("appointments").doc(appointmentId), settingsRef, googleCalendarConnectionRef(fence.tenantId),
@@ -148,6 +152,7 @@ export async function confirmCustomerAppointmentWithAi(input: {
       const appointments = await tx.get(adminDb.collection("appointments").where("tenantId", "==", fence.tenantId).where("leadId", "==", fence.leadId));
       if (appointments.docs.some(row => row.id !== appointmentId && ["scheduled", "confirmed"].includes(row.get("status") || "scheduled") &&
           Date.parse(row.get("endAt") || row.get("startAt") || "") > Date.now())) return null;
+      if (availability.result === "busy") return "occupied" as const;
 
       const next = {status: "confirmed", startAt: preference.startAt, endAt: preference.endAt};
       const aiBookingCalendarKey = createHash("sha256").update(JSON.stringify([fence.tenantId, availability.calendarId])).digest("hex");
@@ -173,8 +178,10 @@ export async function confirmCustomerAppointmentWithAi(input: {
       publication();
       return receipt;
     });
+    return result === "occupied" ? {confirmation: null, slotOccupied: true} : {confirmation: result, slotOccupied: false};
   } catch (error) {
-    if (error instanceof AppointmentChangeError || error instanceof TenantAccessError) return null;
+    if (error instanceof AppointmentChangeError) return {confirmation: null, slotOccupied: error.code === "appointment_conflict"};
+    if (error instanceof TenantAccessError) return needsReview;
     throw error;
   }
 }

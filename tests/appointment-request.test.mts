@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readExplicitAppointmentPreference } from "../lib/appointment-preference.ts";
-import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
+import { appointmentConditionReply, appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
   readPendingAppointmentChange, requestsNewAppointment } from "../lib/appointment-request.ts";
 
 test("recognizes a customer asking for a new meeting with or without a preference", () => {
@@ -60,6 +60,9 @@ test("a pending meeting accepts a short correction only in the conversation that
   assert.equal(readPendingAppointmentChange("Terça às 15h ou às 16h", appointmentRequestTimeQuestion), null);
   assert.equal(requestsNewAppointment("Terça às 15h ou às 16h", appointmentRequestTimeQuestion), false);
   assert.equal(readPendingAppointmentChange("Dia 31/02 às 15h", appointmentPreferenceReply), null);
+  assert.equal(readPendingAppointmentChange("Quero marcar uma reunião terça às 16h.", appointmentConflictReply), "preference");
+  assert.equal(readPendingAppointmentChange("Pode ser terça às 16h.", appointmentConditionReply), "preference");
+  assert.equal(readPendingAppointmentChange("Quero marcar uma reunião terça às 16h.", appointmentRequestReply), null);
 });
 
 test("a request to cancel a different purchase or a hypothetical question never withdraws a meeting", () => {
@@ -80,6 +83,7 @@ test("resolves an exact preference in the company timezone relative to the sourc
   assert.equal(reads("Amanhã às 9")?.startAt, "2026-12-08T12:00:00.000Z");
   assert.equal(reads("Quero agendar dia 10/12, às 14:30")?.startAt, "2026-12-10T17:30:00.000Z");
   assert.equal(reads("Não vou conseguir. Pode ser sexta às 11h?")?.startAt, "2026-12-11T14:00:00.000Z");
+  assert.equal(reads("Quero marcar sexta às 10h se estiver livre.")?.startAt, "2026-12-11T13:00:00.000Z");
   const yearEnd = Date.parse("2026-12-31T23:30:00Z");
   assert.equal(readExplicitAppointmentPreference("Dia 2/1 às 10h", yearEnd, "America/Sao_Paulo")?.startAt,
     "2027-01-02T13:00:00.000Z");
@@ -88,7 +92,8 @@ test("resolves an exact preference in the company timezone relative to the sourc
 test("leaves broad, competing, elapsed, invalid and ambiguous preferences for the team", () => {
   const received = Date.parse("2026-12-07T15:00:00Z");
   for (const text of ["sexta à tarde", "sexta às 10h ou 11h", "hoje às 8h", "segunda às 15h", "sexta depois das 10h",
-    "segunda que vem às 15h", "dia 30/2 às 15h", "Amanhã às 10:6", "Sexta às 10h no fuso de Lisboa", "às 10h"]) {
+    "segunda que vem às 15h", "dia 30/2 às 15h", "Amanhã às 10:6", "Sexta às 10h no fuso de Lisboa", "às 10h",
+    "Quero marcar sexta às 10h se meu sócio puder.", "Se eu conseguir sair, quero agendar sexta às 10h."]) {
     assert.equal(readExplicitAppointmentPreference(text, received, "America/Sao_Paulo"), null, text);
   }
   assert.equal(readExplicitAppointmentPreference("Dia 14/3 às 2:30", Date.parse("2027-03-13T16:00:00Z"), "America/New_York"), null);

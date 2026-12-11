@@ -33,7 +33,7 @@ import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/li
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
 import { catalogSearchProposal } from "@/lib/shopify-conversation-catalog";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
-import { readExplicitAppointmentPreference } from "@/lib/appointment-preference";
+import { hasUnresolvedAppointmentCondition, readExplicitAppointmentPreference } from "@/lib/appointment-preference";
 import { getAiMonthlyUsageSnapshot } from "@/lib/server/ai/usage-ledger";
 import { getTenantLearningHints, type AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
 import { deriveDeterministicConversationFields } from "@/lib/server/ai/deterministic-field-extraction";
@@ -104,9 +104,9 @@ import { AgentCommercialContextChanged, CUSTOMER_CALLBACK_REASON, CUSTOMER_CALLB
   customerCallbackTaskKey, ensureConversationAgentTask, matchingCustomerCallbackTask, pendingConversationTaskQuery } from "@/lib/server/crm/agent-commercial-task";
 import { activityDateIso } from "@/lib/crm-activity";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
-import {confirmCustomerAppointmentWithAi} from "@/lib/server/crm/ai-appointment-confirmation";
+import {confirmCustomerAppointmentWithAi, type AiBookingReceipt} from "@/lib/server/crm/ai-appointment-confirmation";
 import {changePendingCustomerAppointment, createConversationCommercialDraft, prepareCustomerAppointmentRequest, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
-import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
+import { appointmentConditionReply, appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, appointmentRequestTimeQuestion,
   isAppointmentBookingPrompt, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
 import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
@@ -6720,9 +6720,10 @@ const handlerEffects: HandlerEffect[] = [];
   }
 
   let appointmentReply: string | null = null;
-  let appointmentConfirmation: Awaited<ReturnType<typeof confirmCustomerAppointmentWithAi>> = null;
+  let appointmentConfirmation: AiBookingReceipt | null = null;
   if (canPrepareAppointment && conversationFence) {
     try {
+      const conditionReply = hasUnresolvedAppointmentCondition(inboundText) ? appointmentConditionReply : null;
       const canConfirmByText = chatChannel === "site_chat" ||
         (shouldUseWhatsApp && whatsappChannel && leadPhone && isOfficialWhatsAppProvider(whatsappChannel.provider) &&
           !isWhatsAppServiceWindowClosed(chatData.lastClientMessageAt));
@@ -6731,27 +6732,33 @@ const handlerEffects: HandlerEffect[] = [];
         const updated = await changePendingCustomerAppointment(conversationFence, pendingAppointmentId, appointmentChange, inboundText,
           canConfirmByText && isAppointmentBookingPrompt(previousDeliveredReply) ? previousTurn?.id : undefined);
         appointmentConfirmation = updated.confirmation;
+        let slotOccupied = updated.preference?.conflict === true;
         if (!appointmentConfirmation && canConfirmByText && updated.canAutoConfirm && updated.preference) {
-          appointmentConfirmation = await confirmCustomerAppointmentWithAi({
+          const attempt = await confirmCustomerAppointmentWithAi({
             fence: conversationFence, initialChat: chatSnap, appointmentId: pendingAppointmentId, preference: updated.preference,
           });
+          appointmentConfirmation = attempt.confirmation;
+          slotOccupied ||= attempt.slotOccupied;
         }
         if (appointmentChange === "cancel") appointmentReply = "Retirei seu pedido de reunião. Se quiser retomar depois, é só me avisar.";
-        else if (appointmentChange === "ask_preference") appointmentReply = appointmentPreferenceQuestion;
-        else appointmentReply = appointmentConfirmation?.text || (updated.preference?.conflict ? appointmentConflictReply : appointmentPreferenceReply);
+        else appointmentReply = appointmentConfirmation?.text || (slotOccupied ? appointmentConflictReply :
+          conditionReply || (updated.preference ? appointmentPreferenceReply : appointmentPreferenceQuestion));
       } else {
         const prepared = await prepareCustomerAppointmentRequest({
           tenantId, leadId: conversationFence.leadId, conversationFence,
           title: "Pedido de reunião", summary: inboundText,
         });
         appointmentConfirmation = prepared.confirmation;
+        let slotOccupied = prepared.customerAppointmentPreference?.conflict === true;
         if (!appointmentConfirmation && canConfirmByText && requestsNewAppointment(inboundText) && prepared.customerAppointmentPreference) {
-          appointmentConfirmation = await confirmCustomerAppointmentWithAi({
+          const attempt = await confirmCustomerAppointmentWithAi({
             fence: conversationFence, initialChat: chatSnap, appointmentId: prepared.id, preference: prepared.customerAppointmentPreference,
           });
+          appointmentConfirmation = attempt.confirmation;
+          slotOccupied ||= attempt.slotOccupied;
         }
-        appointmentReply = appointmentConfirmation?.text || (prepared.customerAppointmentPreference?.conflict ? appointmentConflictReply :
-          canConfirmByText && !prepared.customerAppointmentPreference ? appointmentRequestTimeQuestion : appointmentRequestReply);
+        appointmentReply = appointmentConfirmation?.text || (slotOccupied ? appointmentConflictReply :
+          conditionReply || (canConfirmByText && !prepared.customerAppointmentPreference ? appointmentRequestTimeQuestion : appointmentRequestReply));
       }
     } catch (error) {
       if (error instanceof AgentCommercialContextChanged) return { decision: "skip", reason: "appointment_request_context_changed" };
