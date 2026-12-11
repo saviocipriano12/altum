@@ -6,7 +6,9 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { appointmentRevision, readCurrentAppointment, type EditableAppointment } from "@/lib/appointment-update";
-import { differentCompanyTimeZone, formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
+import { appointmentDateTimeInput, parseAppointmentDateTime } from "@/lib/appointment-clock";
+import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
+import { differentCompanyTimeZone, formatLocalCalendarTime } from "@/lib/local-calendar-time";
 import { CrmButton, CrmInput } from "./crm-workspace";
 import { CustomerProfileDrawer } from "./customer-profile-drawer";
 
@@ -32,11 +34,12 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
   onConfirm: (startAt: Date, wasDraft: boolean) => void;
 }) {
   const { tenant } = useClienteTenant();
-  const companyTimeZone = differentCompanyTimeZone(tenant?.companyTimeZone);
+  const companyTimeZone = resolveCompanyTimeZone(tenant?.companyTimeZone);
+  const showDeviceTime = Boolean(differentCompanyTimeZone(companyTimeZone));
   const confirmingDraft = appointment.status === "draft";
   const [baseline, setBaseline] = useState(appointment);
-  const [start, setStart] = useState(() => localDateTimeInput(appointmentRange(appointment).start));
-  const [end, setEnd] = useState(() => localDateTimeInput(appointmentRange(appointment).end));
+  const [start, setStart] = useState(() => appointmentDateTimeInput(appointmentRange(appointment).start, companyTimeZone));
+  const [end, setEnd] = useState(() => appointmentDateTimeInput(appointmentRange(appointment).end, companyTimeZone));
   const [endEdited, setEndEdited] = useState(false);
   const pending = useRef(false);
   const active = useRef(false);
@@ -46,9 +49,10 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
   const [latest, setLatest] = useState<EditableAppointment | null | undefined>(undefined);
 
   const original = appointmentRange(baseline);
-  const startDate = parseLocalDateTime(start);
-  const endDate = parseLocalDateTime(end);
-  const unchanged = !confirmingDraft && start === localDateTimeInput(original.start) && end === localDateTimeInput(original.end);
+  const startDate = parseAppointmentDateTime(start, companyTimeZone);
+  const endDate = parseAppointmentDateTime(end, companyTimeZone);
+  const unchanged = !confirmingDraft && start === appointmentDateTimeInput(original.start, companyTimeZone) &&
+    end === appointmentDateTimeInput(original.end, companyTimeZone);
   const canReviewLatest = latest && (confirmingDraft ? latest.status === "draft" : canRescheduleAppointment(latest)) && appointmentRevision(latest);
 
   useEffect(() => {
@@ -160,18 +164,18 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
         <div className="space-y-1.5">
           <h2 className="text-base font-semibold text-[var(--cliente-card-text)]">{baseline.title || "Compromisso com o cliente"}</h2>
           {!confirmingDraft && <div className="text-sm text-[var(--cliente-card-text-muted)]">
-            <p>Início atual · {formatLocalCalendarTime(baseline.startAt, "Sem data")}</p>
-            {baseline.endAt && <p>Fim atual · {formatLocalCalendarTime(baseline.endAt, "Sem data")}</p>}
+            <p>Início atual · {formatLocalCalendarTime(baseline.startAt, "Sem data", companyTimeZone)}</p>
+            {baseline.endAt && <p>Fim atual · {formatLocalCalendarTime(baseline.endAt, "Sem data", companyTimeZone)}</p>}
           </div>}
         </div>
         {!needsReview && <fieldset disabled={!!busy} className="min-w-0 space-y-3">
-          <legend className="mb-2 text-sm font-semibold text-[var(--cliente-card-text)]">Horário do compromisso</legend>
+          <legend className="mb-2 text-sm font-semibold text-[var(--cliente-card-text)]">Horário no fuso da empresa</legend>
           <label className="grid gap-1.5 text-sm font-semibold">
             Início
             <CrmInput required type="datetime-local" value={start} onChange={(event) => {
-              const next = parseLocalDateTime(event.target.value);
+              const next = parseAppointmentDateTime(event.target.value, companyTimeZone);
               setStart(event.target.value);
-              if (!endEdited && next) setEnd(localDateTimeInput(new Date(next.getTime() + original.duration)));
+              if (!endEdited && next) setEnd(appointmentDateTimeInput(new Date(next.getTime() + original.duration), companyTimeZone));
               setError(null);
             }} className="!min-h-11 w-full min-w-0 !text-base" />
           </label>
@@ -187,19 +191,20 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
             <div role="status" className="flex items-start gap-2 rounded-xl bg-[var(--cliente-surface-muted)] p-3 text-sm">
               <CalendarClock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
               <div className="space-y-2">
-                <p>{companyTimeZone ? <><strong>No seu aparelho</strong><br /></> : null}
-                  Início · {formatLocalCalendarTime(startDate)}<br />Fim · {formatLocalCalendarTime(endDate)}</p>
-                {companyTimeZone ? <p><strong>No fuso da empresa</strong><br />
+                <p>
                   Início · {formatLocalCalendarTime(startDate, "Sem data", companyTimeZone)}<br />
                   Fim · {formatLocalCalendarTime(endDate, "Sem data", companyTimeZone)}
+                </p>
+                {showDeviceTime ? <p><strong>No seu aparelho</strong><br />
+                  Início · {formatLocalCalendarTime(startDate)}<br />Fim · {formatLocalCalendarTime(endDate)}
                 </p> : null}
               </div>
             </div>
           )}
           <p className="text-xs text-[var(--cliente-card-text-muted)]">
             {(start && !startDate) || (end && !endDate)
-              ? "Escolha horários válidos no fuso do aparelho."
-              : "O horário usa o fuso do aparelho. Se você enviou um convite por outro calendário, atualize-o lá também."}
+              ? "Escolha horários válidos e sem ambiguidade no fuso da empresa."
+              : "Se você enviou um convite por outro calendário, atualize-o lá também."}
           </p>
         </fieldset>}
         {needsReview && <div role="status" className="space-y-2 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
@@ -208,7 +213,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
           ) : canReviewLatest && latest ? (
             <>
               <p>O compromisso mudou enquanto você editava. Confira o horário atual antes de confirmar.</p>
-              <p className="font-semibold">{formatLocalCalendarTime(latest.startAt, "Sem data")}</p>
+              <p className="font-semibold">{formatLocalCalendarTime(latest.startAt, "Sem data", companyTimeZone)}</p>
               <CrmButton type="button" onClick={acceptLatest}>Usar versão atual</CrmButton>
             </>
           ) : (

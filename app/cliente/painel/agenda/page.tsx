@@ -35,6 +35,8 @@ import { hasTeamWideCommercialAccess, resolveCommercialAssigneeId } from "@/lib/
 import { requestPostSaleConversation } from "@/lib/post-sale-conversation-request";
 import { FollowUpUpdateError, updateFollowUp } from "@/lib/follow-up-update";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
+import { appointmentDateTimeInput, parseAppointmentDateTime } from "@/lib/appointment-clock";
+import { resolveCompanyTimeZone } from "@/lib/company-time-zone";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
 import {
@@ -150,13 +152,15 @@ const typeOptions = [
 
 const meetingDurations = [15, 30, 45, 60, 90, 120];
 
-function makeDefaultStart(hoursFromNow = 1, day?: Date) {
+function makeDefaultStart(hoursFromNow = 1, day?: Date, timeZone?: string) {
   const now = new Date();
   const usualTime = new Date(now.getTime() + (day ? 1 : hoursFromNow) * 60 * 60_000);
-  if (!day) return localDateTimeInput(usualTime);
+  const format = (date: Date) => timeZone ? appointmentDateTimeInput(date, timeZone) : localDateTimeInput(date);
+  if (!day) return format(usualTime);
   const key = agendaDateKey(day);
-  if (key !== agendaDateKey(now)) return `${key}T10:00`;
-  return agendaDateKey(usualTime) === key ? localDateTimeInput(usualTime) : `${key}T23:59`;
+  if (key !== format(now).slice(0, 10)) return `${key}T10:00`;
+  const usualInput = format(usualTime);
+  return usualInput.startsWith(key) ? usualInput : `${key}T23:59`;
 }
 
 function isOpenAppointment(item: AppointmentItem) {
@@ -226,6 +230,7 @@ function UnifiedAgendaWorkspace() {
   const { profile } = useClientePersonalProfile();
   const tenantId = tenant?.tenantId;
   const canOperate = hasCapability("edit_leads");
+  const companyTimeZone = resolveCompanyTimeZone(tenant?.companyTimeZone);
   const canAssignAppointment = canOperate && hasTeamWideCommercialAccess({
     role: tenant?.tenantRole,
     capabilities: tenant?.capabilities ?? [],
@@ -305,7 +310,7 @@ function UnifiedAgendaWorkspace() {
     leadId: leadIdFromQuery,
     title: "",
     type: "reuniao",
-    startAt: makeDefaultStart(1, parseAgendaDate(selectedKey) ?? undefined),
+    startAt: makeDefaultStart(1, parseAgendaDate(selectedKey) ?? undefined, companyTimeZone),
     duration: 60,
     ownerUserId: "",
     location: "",
@@ -345,7 +350,7 @@ function UnifiedAgendaWorkspace() {
   const ownerUnavailable = ownerOutsideDirectory && (
     ownerDirectory.unavailable.has(ownerId) || (ownerDirectory.status === "ready" && !ownerDirectory.partial)
   );
-  const appointmentStart = drawerMode === "appointment" ? parseLocalDateTime(appointmentForm.startAt) : null;
+  const appointmentStart = drawerMode === "appointment" ? parseAppointmentDateTime(appointmentForm.startAt, companyTimeZone) : null;
   const appointmentEnd = appointmentStart && new Date(appointmentStart.getTime() + appointmentForm.duration * 60_000);
 
   useEffect(() => {
@@ -397,7 +402,7 @@ function UnifiedAgendaWorkspace() {
     const day = calendarMode !== "list" && !focusedRecord ? selectedDate : undefined;
     if (mode === "appointment") {
       setAppointmentForm((form) => appointmentEdited.current || creationAttempts.current.appointment ? form : {
-        ...form, startAt: makeDefaultStart(1, day),
+        ...form, startAt: makeDefaultStart(1, day, companyTimeZone),
       });
     } else {
       setTaskForm((form) => form.title || creationAttempts.current.task ? form : {
@@ -728,7 +733,7 @@ function UnifiedAgendaWorkspace() {
     if (!tenant?.tenantId || !canOperate || writeLock.current || !ownerId || ownerUnavailable
       || (appointmentLeadId && !appointmentLead) || !appointmentForm.title.trim()) return;
     if (!appointmentStart || !appointmentEnd) {
-      setDrawerError("Escolha uma data e hora válidas no fuso do aparelho.");
+      setDrawerError("Escolha uma data e hora válidas e sem ambiguidade no fuso da empresa.");
       return;
     }
     writeLock.current = true;
@@ -783,7 +788,7 @@ function UnifiedAgendaWorkspace() {
         leadId: leadIdFromQuery,
         title: "",
         type: "reuniao",
-        startAt: makeDefaultStart(1),
+        startAt: makeDefaultStart(1, undefined, companyTimeZone),
         duration: 60,
         ownerUserId: "",
         location: "",
@@ -893,7 +898,7 @@ function UnifiedAgendaWorkspace() {
           onConfirm={(startAt, wasDraft) => {
             setEditingAppointmentTime(null);
             revealSavedDate(startAt);
-            setNotice(`Compromisso ${wasDraft ? "agendado" : "reagendado"} para ${formatLocalCalendarTime(startAt)}.`);
+            setNotice(`Compromisso ${wasDraft ? "agendado" : "reagendado"} para ${formatLocalCalendarTime(startAt, "Sem data", companyTimeZone)}.`);
             void loadAgenda();
           }}
         />
@@ -1194,7 +1199,7 @@ function UnifiedAgendaWorkspace() {
               form="agenda-create-meeting"
               tone="primary"
               disabled={saving || !appointmentForm.title.trim() || !!(appointmentLeadId && !appointmentLead)
-                || !appointmentForm.startAt || !ownerId || ownerUnavailable}
+                || !appointmentStart || !ownerId || ownerUnavailable}
               className="w-full"
             >
               {saving ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
@@ -1237,7 +1242,7 @@ function UnifiedAgendaWorkspace() {
 
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
               <label className="block min-w-0 text-sm font-medium">
-                Data e horário
+                Data e horário da empresa
                 <CrmInput
                   required
                   type="datetime-local"
@@ -1259,7 +1264,9 @@ function UnifiedAgendaWorkspace() {
               </label>
             </div>
             <p id="agenda-meeting-end" className="text-xs text-[var(--cliente-text-muted)]">
-              {appointmentEnd ? `Termina em ${formatLocalCalendarTime(appointmentEnd)}` : "O horário segue o fuso do aparelho."}
+              {appointmentEnd ? `Termina em ${formatLocalCalendarTime(appointmentEnd, "Sem data", companyTimeZone)}`
+                : appointmentForm.startAt ? "Escolha uma data e hora válidas e sem ambiguidade no fuso da empresa."
+                : "O horário segue o fuso da empresa."}
             </p>
 
             <label className="block text-sm font-medium">
