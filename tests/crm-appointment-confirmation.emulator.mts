@@ -256,12 +256,13 @@ test("the simulated WhatsApp receives only the updated meeting notice after resc
     adminDb.collection("tenant_channels").doc(channelId).set({tenantId, type: "whatsapp", provider: "meta_whatsapp",
       status: "active", channelScope: "shared", phoneNumberId: simulatedNumberId, accessToken: "qa-simulated-only"}),
   ]);
-  const friday = new Date();
-  friday.setUTCDate(friday.getUTCDate() + 7);
-  friday.setUTCHours(13, 0, 0, 0);
-  const slot = (hours: number) => ({startAt: new Date(friday.getTime() + hours * 3600_000).toISOString(),
-    endAt: new Date(friday.getTime() + (hours + 1) * 3600_000).toISOString()});
-  assert.equal((await patch(request({status: "confirmed", ...slot(0)}), f.context)).status, 200);
+  // The other cases share this seller and include fixed reservations through December 18.
+  const meetingDay = new Date(Math.max(Date.now(), Date.parse("2026-12-18T00:00:00Z")) + 7 * 86_400_000);
+  meetingDay.setUTCHours(13, 0, 0, 0);
+  const slot = (hours: number) => ({startAt: new Date(meetingDay.getTime() + hours * 3600_000).toISOString(),
+    endAt: new Date(meetingDay.getTime() + (hours + 1) * 3600_000).toISOString()});
+  const booked = await patch(request({status: "confirmed", ...slot(0)}), f.context);
+  assert.equal(booked.status, 200, await booked.text());
   const headers = {authorization: `Bearer ${token}`};
   const prepare = () => prepareNoticeRoute(new Request(`http://localhost/notice?chatId=${f.chat.id}`, {headers}), f.context);
   const firstResponse = await prepare();

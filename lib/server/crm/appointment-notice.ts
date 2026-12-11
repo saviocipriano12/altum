@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Transaction } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { isConversationMessageId } from "@/lib/conversation-source-link";
 import { validMeetingUrl } from "@/lib/assisted-meeting-context";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { normalizeAppointmentNoticeProof, sameAppointmentNoticeProof } from "@/lib/appointment-notice-proof";
@@ -11,6 +12,7 @@ import { TenantAccessError } from "@/lib/server/tenant";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { appointmentCustomerReview, readAppointmentCustomerEvidence } from "./appointment-customer-evidence";
 import { appointmentDateIso } from "./appointment-mutation";
+import { isCurrentAiBookingConfirmation } from "./ai-appointment-confirmation";
 import { observationSnapshotVersion } from "./observation-receipt-identity";
 
 export class AppointmentNoticeChanged extends Error {
@@ -72,7 +74,14 @@ export async function assertAppointmentNoticeAuthority(job: Record<string, unkno
   if (job.appointmentNoticeProof === undefined) return;
   const proof = normalizeAppointmentNoticeProof(job.appointmentNoticeProof);
   const tenantId = commercialRecordId(job.tenantId), chatId = commercialRecordId(job.chatId), userId = commercialRecordId(job.actorId);
-  if (!proof || !tenantId || !chatId || !userId || job.kind !== "text" || job.origin) throw new AppointmentNoticeChanged();
+  if (!proof || !tenantId || !chatId || !userId || job.kind !== "text") throw new AppointmentNoticeChanged();
+  if (job.origin === "ai" && userId === "altum_ai" && isConversationMessageId(job.aiSourceMessageId)) {
+    const sourceMessageId = job.aiSourceMessageId;
+    const check = (transaction: Transaction) => isCurrentAiBookingConfirmation(transaction, {tenantId, chatId, sourceMessageId, proof, text: job.text});
+    if (!(tx ? await check(tx) : await adminDb.runTransaction(check, {readOnly: true}))) throw new AppointmentNoticeChanged();
+    return;
+  }
+  if (job.origin) throw new AppointmentNoticeChanged();
   const read = (transaction: Transaction) => readAppointmentNotice(transaction, {tenantId, chatId, userId, appointmentId: proof.appointmentId});
   try {
     const current = tx ? await read(tx) : await adminDb.runTransaction(read, {readOnly: true});

@@ -26,6 +26,7 @@ type Connection = {
   eventWriteAuthorized?: true;
   autoSyncKey?: string;
   autoPublishKey?: string;
+  aiBookingKey?: string;
   pending?: {userId: string; challenge: string; expiresAt: number; publishEvents?: boolean};
 };
 type OAuthBrowser = {tenantId: string; state: string; verifier: string};
@@ -34,7 +35,7 @@ export class GoogleCalendarError extends Error {
   constructor(public code: string, public status: number, message: string) { super(message); }
 }
 
-function env(req: Request) {
+function env(req?: Request) {
   const clientId = process.env.GOOGLE_CALENDAR_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_CALENDAR_CLIENT_SECRET?.trim();
   const baseUrl = getAppBaseUrl(req);
@@ -42,7 +43,7 @@ function env(req: Request) {
     ? {clientId, clientSecret, redirectUri: new URL(calendarCallbackPath, baseUrl).toString()} : null;
 }
 
-function config(req: Request) {
+function config(req?: Request) {
   const value = env(req);
   if (!value) throw new GoogleCalendarError("unavailable", 503, "A conexão com o Google Calendar está indisponível neste ambiente.");
   return value;
@@ -68,7 +69,7 @@ export const googleCalendarConnectionRef = (tenantId: string) => adminDb.collect
 export async function readGoogleCalendarConnection(req: Request, tenantId: string) {
   const snap = await googleCalendarConnectionRef(tenantId).get();
   const data = snap.data() as Connection | undefined;
-  return {configured: Boolean(env(req)), authorized: Boolean(data?.refreshToken), calendar: data?.calendar?.name || null,
+  return {configured: Boolean(env(req)), authorized: Boolean(data?.refreshToken), calendar: data?.calendar?.name || null, ...(data?.aiBookingKey ? {aiBooking: true} : {}),
     ...(data?.eventWriteAuthorized ? {eventWriteAuthorized: true, calendarWritable: data.calendar?.writable === true, ...(data.autoSyncKey ? {autoSync: true} : {}), ...(data.autoPublishKey ? {autoPublish: true} : {})} : {})};
 }
 
@@ -163,7 +164,7 @@ async function googleRequest<T>(path: string, token: string, body?: object): Pro
   throw providerUnavailable();
 }
 
-export async function withGoogleCalendarAccess(req: Request, tenantId: string) {
+export async function withGoogleCalendarAccess(req: Request | undefined, tenantId: string) {
   const {clientId, clientSecret} = config(req);
   const current = (await googleCalendarConnectionRef(tenantId).get()).data() as Connection | undefined;
   if (!current?.refreshToken || !current.revision) throw reconnectRequired();
@@ -232,14 +233,17 @@ export async function checkGoogleCalendar(req: Request, tenantId: string, startA
   return {availability, calendar: current.calendar.name};
 }
 
-export async function setGoogleCalendarAutomation(tenantId: string, userId: string, enabled: boolean, kind: "update" | "publish") {
-  const key = kind === "publish" ? "autoPublishKey" : "autoSyncKey";
+export async function setGoogleCalendarAutomation(tenantId: string, userId: string, enabled: boolean, kind: "update" | "publish" | "ai_booking") {
+  const key = kind === "publish" ? "autoPublishKey" : kind === "ai_booking" ? "aiBookingKey" : "autoSyncKey";
   await adminDb.runTransaction(async tx => {
     await manage(tx, tenantId, userId);
     const ref = googleCalendarConnectionRef(tenantId);
     const current = (await tx.get(ref)).data() as Connection | undefined;
     if (!enabled && !current?.[key]) return;
-    if (enabled && (!current?.eventWriteAuthorized || !current.refreshToken || !current.calendar?.writable)) {
+    if (enabled && kind === "ai_booking" && (!current?.refreshToken || !current.calendar)) {
+      throw new GoogleCalendarError("calendar_required", 409, "Escolha um calendário para a IA consultar antes de confirmar reuniões.");
+    }
+    if (enabled && kind !== "ai_booking" && (!current?.eventWriteAuthorized || !current.refreshToken || !current.calendar?.writable)) {
       throw new GoogleCalendarError("calendar_write_unavailable", 409, "Autorize a publicação e escolha um calendário editável antes de ativar a sincronização.");
     }
     if (enabled && current?.[key]) return;

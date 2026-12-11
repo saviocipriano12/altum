@@ -61,7 +61,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
   const original = appointmentRange(baseline);
   const reviewedPreference = baseline.customerAppointmentPreference;
   const canShowPreference = confirmingDraft && !needsReview && reviewedPreference &&
-    (!customerReview || customerReview.messages[0]?.id === reviewedPreference.sourceMessageId) &&
+    (!customerReview || customerReview.messages.at(-1)?.id === reviewedPreference.sourceMessageId) &&
     canApplyCustomerAppointmentPreference(reviewedPreference);
   const startDate = confirmingReservedTime ? baseline.startAt && new Date(baseline.startAt) : parseAppointmentDateTime(start, companyTimeZone);
   const endDate = confirmingReservedTime ? baseline.endAt && new Date(baseline.endAt) : parseAppointmentDateTime(end, companyTimeZone);

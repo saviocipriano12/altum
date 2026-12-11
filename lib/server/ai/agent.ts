@@ -98,6 +98,7 @@ import { getUnambiguousConversationLead, matchesConversationCommercialFence, typ
 import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/lib/server/crm/agent-commercial-task";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
+import {confirmCustomerAppointmentWithAi} from "@/lib/server/crm/ai-appointment-confirmation";
 import {changePendingCustomerAppointment, createConversationCommercialDraft, prepareCustomerAppointmentRequest, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
 import { appointmentConflictReply, appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
 import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
@@ -6674,6 +6675,7 @@ const handlerEffects: HandlerEffect[] = [];
   }
 
   let appointmentReply: string | null = null;
+  let appointmentConfirmation: Awaited<ReturnType<typeof confirmCustomerAppointmentWithAi>> = null;
   if (canPrepareAppointment && conversationFence) {
     try {
       if (appointmentChange && pendingAppointmentId) {
@@ -6683,11 +6685,21 @@ const handlerEffects: HandlerEffect[] = [];
         else if (appointmentChange === "ask_preference") appointmentReply = appointmentPreferenceQuestion;
         else appointmentReply = preference?.conflict ? appointmentConflictReply : appointmentPreferenceReply;
       } else {
-        const {customerAppointmentPreference} = await prepareCustomerAppointmentRequest({
+        const prepared = await prepareCustomerAppointmentRequest({
           tenantId, leadId: conversationFence.leadId, conversationFence,
           title: "Pedido de reunião", summary: inboundText,
         });
-        appointmentReply = customerAppointmentPreference?.conflict ? appointmentConflictReply : appointmentRequestReply;
+        const canConfirmByText = chatChannel === "site_chat" ||
+          (shouldUseWhatsApp && whatsappChannel && leadPhone && isOfficialWhatsAppProvider(whatsappChannel.provider) &&
+            !isWhatsAppServiceWindowClosed(chatData.lastClientMessageAt));
+        appointmentConfirmation = prepared.confirmation;
+        if (!appointmentConfirmation && canConfirmByText && requestsNewAppointment(inboundText) && prepared.customerAppointmentPreference) {
+          appointmentConfirmation = await confirmCustomerAppointmentWithAi({
+            fence: conversationFence, initialChat: chatSnap, appointmentId: prepared.id, preference: prepared.customerAppointmentPreference,
+          });
+        }
+        appointmentReply = appointmentConfirmation?.text ||
+          (prepared.customerAppointmentPreference?.conflict ? appointmentConflictReply : appointmentRequestReply);
       }
     } catch (error) {
       if (error instanceof AgentCommercialContextChanged) return { decision: "skip", reason: "appointment_request_context_changed" };
@@ -6757,7 +6769,7 @@ const handlerEffects: HandlerEffect[] = [];
   });
   const inboundMessageType = sanitizeText(incomingMessage.type, 40).toLowerCase();
   const leadPrefersText = resolvedResponsePreference === "text";
-  const voiceRequestedThisTurn = !leadPrefersText && (resolvedResponsePreference === "audio" || inboundMessageType === "audio");
+  const voiceRequestedThisTurn = !appointmentConfirmation && !leadPrefersText && (resolvedResponsePreference === "audio" || inboundMessageType === "audio");
   const voiceAvailableThisTurn =
     aiConfig.voiceReplyEnabled === true &&
     shouldUseWhatsApp &&
@@ -6765,7 +6777,7 @@ const handlerEffects: HandlerEffect[] = [];
     Boolean(whatsappChannel) &&
     Boolean(leadPhone);
   const shouldSendVoiceReply =
-    !leadPrefersText && (voiceReplyDecision.shouldSend || (voiceRequestedThisTurn && voiceAvailableThisTurn));
+    !appointmentConfirmation && !leadPrefersText && (voiceReplyDecision.shouldSend || (voiceRequestedThisTurn && voiceAvailableThisTurn));
   const voiceReplyDecisionReason = voiceReplyDecision.shouldSend
     ? voiceReplyDecision.reason
     : shouldSendVoiceReply
@@ -6978,9 +6990,9 @@ const handlerEffects: HandlerEffect[] = [];
     audioDelivery: shouldSendVoiceReply,
     verifiedExecution: Boolean(appointmentReply),
   });
-  finalOutboundText = responseComposition.text;
-  responseText = responseComposition.messages[0] || finalOutboundText;
-  secondaryResponseText = responseComposition.messages[1] || null;
+  finalOutboundText = appointmentConfirmation?.text || responseComposition.text;
+  responseText = appointmentConfirmation?.text || responseComposition.messages[0] || finalOutboundText;
+  secondaryResponseText = appointmentConfirmation ? null : responseComposition.messages[1] || null;
   if (responseComposition.receipt.status !== "accepted") {
     qualityGateApplied = true;
     const removedQuestions = responseComposition.receipt.removedRelationshipQuestionKeys;
@@ -6999,7 +7011,7 @@ const handlerEffects: HandlerEffect[] = [];
     return { decision: "skip", reason: "superseded_before_send" };
   }
   const primaryTextToSend = secondaryResponseText ? responseText : finalOutboundText;
-  const catalogDeliveryFreshUntil = liveCatalogTurn?.checkedAt && (liveCatalogTurn.verifiedPrice || liveCatalogTurn.verifiedInventory)
+  const catalogDeliveryFreshUntil = !appointmentConfirmation && liveCatalogTurn?.checkedAt && (liveCatalogTurn.verifiedPrice || liveCatalogTurn.verifiedInventory)
     ? new Date(Date.parse(liveCatalogTurn.checkedAt) + 30_000) : undefined;
   if (liveCatalogTurn) {
     await saveConversationCatalogInterest({ tenantId, chatId, leadId, messageId, turn: liveCatalogTurn,
@@ -7113,7 +7125,7 @@ const handlerEffects: HandlerEffect[] = [];
       if (!voiceReplySent) {
         const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
           slot: "primary", text: shouldSendVoiceReply || voiceRequestedThisTurn ? finalOutboundText : primaryTextToSend,
-          agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
+          agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil, appointmentNoticeProof: appointmentConfirmation?.proof });
         queuedPrimaryTextMessageId = sent.messageId;
         sentOutboundMessageId = sent.externalMessageId;
       }
@@ -7121,7 +7133,7 @@ const handlerEffects: HandlerEffect[] = [];
   } else if ((isMetaConversation && metaChannel && metaRecipientId) || chatChannel === "site_chat") {
     const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
       slot: "primary", text: voiceRequestedThisTurn ? finalOutboundText : primaryTextToSend,
-      agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
+      agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil, appointmentNoticeProof: appointmentConfirmation?.proof });
     queuedPrimaryTextMessageId = sent.messageId;
     sentOutboundMessageId = sent.externalMessageId;
   }
@@ -7148,7 +7160,7 @@ const handlerEffects: HandlerEffect[] = [];
       slot: "secondary", text: secondaryResponseText, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
   }
 
-  if (checkoutStandaloneText && !sentAsTemplate && !whatsappServiceWindowClosed) {
+  if (checkoutStandaloneText && !appointmentConfirmation && !sentAsTemplate && !whatsappServiceWindowClosed) {
     await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
       slot: "checkout", text: checkoutStandaloneText, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
   }
@@ -7249,9 +7261,9 @@ const handlerEffects: HandlerEffect[] = [];
       "chat_state",
       "tenant_settings.ai",
       ...(directPublishedReply ? ["published_policy_reply"] : []),
-      ...(appointmentReply ? [appointmentChange ? "appointment_request_change_committed" : "appointment_request_draft_committed"] : []),
+      ...(appointmentReply ? [appointmentConfirmation ? "appointment_confirmed_by_ai" : appointmentChange ? "appointment_request_change_committed" : "appointment_request_draft_committed"] : []),
       shouldUseWhatsApp ? "whatsapp_send" : isMetaConversation ? "meta_send" : "site_chat_reply",
-      ...(checkoutAction.shouldSend && checkoutActionAuthorized ? ["catalog_checkout"] : []),
+      ...(!appointmentConfirmation && checkoutAction.shouldSend && checkoutActionAuthorized ? ["catalog_checkout"] : []),
       ...(checkoutAction.shouldSend && !checkoutActionAuthorized ? ["catalog_checkout_approval_required"] : []),
       ...(messageType.toLowerCase() === "image" ? ["catalog_visual_match"] : []),
       ...providerFallbackToolCalls,
@@ -7361,7 +7373,7 @@ const handlerEffects: HandlerEffect[] = [];
       offerBundlePrimaryDocId: commercialOfferBundle.primaryDocId,
       offerBundleRationale: commercialOfferBundle.rationale,
       checkoutActionReason: checkoutAction.reason,
-      checkoutLinkSent: checkoutAction.shouldSend && checkoutActionAuthorized,
+      checkoutLinkSent: !appointmentConfirmation && checkoutAction.shouldSend && checkoutActionAuthorized,
       checkoutApprovalRequired: checkoutAction.shouldSend && !checkoutActionAuthorized,
       visualCatalogMatchStatus: visualCatalogDecision.status,
       visualCatalogTopConfidence: visualCatalogDecision.topConfidence,

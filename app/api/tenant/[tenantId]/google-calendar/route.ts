@@ -66,8 +66,8 @@ export async function POST(req: Request, context: Context) {
       await selectGoogleCalendar(req, tenantId, userId, body.calendarId);
       return json(await readGoogleCalendarConnection(req, tenantId));
     }
-    if ((action === "auto-sync" || action === "auto-publish") && typeof body.enabled === "boolean") {
-      await setGoogleCalendarAutomation(tenantId, userId, body.enabled, action === "auto-publish" ? "publish" : "update");
+    if ((action === "auto-sync" || action === "auto-publish" || action === "ai-booking") && typeof body.enabled === "boolean") {
+      await setGoogleCalendarAutomation(tenantId, userId, body.enabled, action === "auto-publish" ? "publish" : action === "ai-booking" ? "ai_booking" : "update");
       return json(await readGoogleCalendarConnection(req, tenantId));
     }
     if (action === "check") {

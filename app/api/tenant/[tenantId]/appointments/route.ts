@@ -71,8 +71,13 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     const items: AppointmentItem[] = docs
       .map((doc): AppointmentItem => {
         const data = doc.data() as Record<string, unknown>;
+        const confirmedByAi = data.status === "confirmed" && data.approvedBy === "ai_sales_agent" &&
+          (data.aiConfirmation as {version?: number} | undefined)?.version === data.version;
+        delete data.aiConfirmation;
+        delete data.aiBookingCalendarKey;
         delete data.googleCalendarEventId;
-        return {id: doc.id, ...data, expectedRevision: doc.updateTime ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` : undefined};
+        return {id: doc.id, ...data, ...(confirmedByAi ? {confirmedByAi} : {}),
+          expectedRevision: doc.updateTime ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}` : undefined};
       })
       .filter((appointment) => canAccessAssignedCommercialRecord(membership, user.uid, appointment))
       .sort((a, b) => new Date(String(a.startAt || 0)).getTime() - new Date(String(b.startAt || 0)).getTime());

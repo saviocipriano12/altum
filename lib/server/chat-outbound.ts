@@ -113,7 +113,7 @@ export async function queueTenantChatText(input: QueuedText) {
     throw new ChatOutboundPayloadError("Rascunho de retorno inválido.");
   }
   const appointmentNoticeProof = normalizeAppointmentNoticeProof(input.appointmentNoticeProof);
-  if (input.appointmentNoticeProof !== undefined && (!appointmentNoticeProof || input.origin || input.idempotencyScope || mcpApproval || postSaleProof)) {
+  if (input.appointmentNoticeProof !== undefined && (!appointmentNoticeProof || (input.origin && (input.origin !== "ai" || !aiSourceMessageId || handoffAckAuthorization)) || input.idempotencyScope || mcpApproval || postSaleProof)) {
     throw new ChatOutboundPayloadError("Confirmação de reunião inválida.");
   }
   if (mcpApproval && (input.origin === "ai" || input.idempotencyScope)) throw new Error("Falha de integridade: aprovacao MCP incompativel com origem.");
@@ -148,7 +148,8 @@ export async function queueTenantChatText(input: QueuedText) {
       for (const version of coordinator.versions) if (version.exists && version.updateTime) batch.update(version.ref, { tenantId }, { lastUpdateTime: version.updateTime });
     } : mcpApproval ? (batch, chat) => appendMcpMessageAcceptance(batch, { approval: mcpApproval, tenantId, chatId, ...identity, actor: input.actor, chat, payload: { kind: "text", text, replyToId } })
       : postSaleProof ? () => assertPostSaleOutboundAuthority({ tenantId, chatId, actorId: input.actor.id, kind: "text", postSaleProof })
-      : appointmentNoticeProof ? () => assertAppointmentNoticeAuthority({tenantId, chatId, actorId: input.actor.id, kind: "text", appointmentNoticeProof})
+      : appointmentNoticeProof ? () => assertAppointmentNoticeAuthority({tenantId, chatId, actorId: input.actor.id, kind: "text", appointmentNoticeProof,
+          origin: input.origin, aiSourceMessageId, text})
       : undefined,
     fingerprint: createChatOutboundFingerprint([input.origin === "ai" ? "ai-text-v1" : "text-v1", tenantId, chatId, text, replyToId,
       ...(input.origin === "ai" ? [aiSourceMessageId] : []), ...(handoffAckAuthorization ? [handoffAckAuthorization] : []),

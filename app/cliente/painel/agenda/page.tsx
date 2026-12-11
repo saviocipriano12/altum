@@ -82,6 +82,7 @@ type AppointmentItem = EditableAppointment & {
   sourceMessageId?: string;
   sourceMessageGeneration?: string;
   sourceMessageRevision?: string;
+  confirmedByAi?: boolean;
 };
 
 type FollowUpTask = {
@@ -1583,6 +1584,7 @@ function AgendaBucketSection({
                       {apt.leadCompany ? ` (${apt.leadCompany})` : ""}
                       {apt.ownerName ? ` · Resp: ${apt.ownerName}` : ""}
                     </p>
+                    {apt.confirmedByAi && <p className="mt-1 text-xs text-[var(--cliente-text-soft)]">Confirmada pela IA</p>}
                     {(customerRequest || customerWithdrawal) && (customerUpdate?.text || apt.notes) ? (
                       <p className="mt-1 max-w-prose break-words text-xs text-[var(--cliente-text)]">{customerUpdate?.text || apt.notes}</p>
                     ) : null}

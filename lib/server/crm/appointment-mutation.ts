@@ -35,7 +35,7 @@ export {appointmentDateIso} from "@/lib/appointment-clock";
 
 export async function prepareAppointmentReservation(tx: FirebaseFirestore.Transaction, input: {
   tenantId: string; appointmentId: string; status: string; startAt: string | null; endAt: string | null;
-  leadId: string; ownerUserId: string | null;
+  leadId: string; ownerUserId: string | null; aiBookingCalendarKey?: string;
 }, db: Firestore = adminDb) {
   const gateRef = db.collection("tenant_settings").doc(input.tenantId), gate = await tx.get(gateRef);
   if (gate.exists && gate.data()?.tenantId && gate.data()?.tenantId !== input.tenantId) throw new AppointmentChangeError(409, "calendar_identity_conflict", "A configuração da agenda precisa de revisão.");

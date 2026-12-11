@@ -12,6 +12,7 @@ import {hasTenantModule, normalizeTenantEntitlements} from "@/lib/tenant-entitle
 import {observationSnapshotVersion} from "./observation-receipt-identity";
 import type {PendingAppointmentChange} from "@/lib/appointment-request";
 import {readExplicitAppointmentPreference, type CustomerAppointmentPreference} from "@/lib/appointment-preference";
+import {readAiBookingReceipt} from "./ai-appointment-confirmation";
 import {hasAppointmentConflict} from "./appointment-availability";
 import {isConversationMessageId} from "@/lib/conversation-source-link";
 import {resolveCommercialAgentDeadlines} from "@/lib/commercial-agent-action";
@@ -186,6 +187,8 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
     if (saved.exists) {
       if (saved.data()?.tenantId !== input.tenantId || saved.data()?.leadId !== input.leadId || saved.data()?.sourceMessageId !== fence.messageId || !saved.data()?.sourceLeadGeneration?.isEqual(fence.leadGeneration)) throw new Error("CRM_AGENT_DRAFT_IDENTITY_CONFLICT");
       if (requestSource) {
+        const confirmation = readAiBookingReceipt(saved, fence.messageId);
+        if (confirmation && saved.get("sourceMessageRevision") === requestSource.sourceMessageRevision) return {id, confirmation, customerAppointmentPreference: null};
         const acceptedReviewId = saved.get("reviewActionId");
         if (saved.get("requestedByCustomer") !== true || saved.get("status") !== "draft" ||
           saved.get("sourceMessageRevision") !== requestSource.sourceMessageRevision ||
@@ -194,7 +197,7 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
         if (review.get("status") !== "pending_approval" || review.get("tenantId") !== input.tenantId ||
           review.get("referenceId") !== id || review.get("sourceMessageId") !== fence.messageId) throw new AgentCommercialContextChanged();
       }
-      return {id, customerAppointmentPreference: (saved.get("customerAppointmentPreference") as CustomerAppointmentPreference | undefined) ?? null};
+      return {id, confirmation: null, customerAppointmentPreference: (saved.get("customerAppointmentPreference") as CustomerAppointmentPreference | undefined) ?? null};
     }
     if (receipt.exists) {
       if (receipt.data()?.tenantId !== input.tenantId || receipt.data()?.referenceId !== id || receipt.data()?.referenceCollection !== collection) throw new Error("CRM_AGENT_DRAFT_RECEIPT_CONFLICT");
@@ -234,6 +237,6 @@ async function persistConversationCommercialDraft(input: ConversationDraftInput)
       referenceId: id, referenceCollection: collection, evidenceMessageId: fence.messageId, sourceChatId: fence.chatId,
       actorId: "ai_sales_agent", actorName: "AI Sales Agent", createdAt: FieldValue.serverTimestamp(),
     });
-    return {id, customerAppointmentPreference};
+    return {id, confirmation: null, customerAppointmentPreference};
   });
 }
