@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, supportChannelRequested } from "../lib/client-support";
+import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, supportChannelRequested } from "../lib/client-support";
 
 test("support only renames an operator after a direct request with one valid display name", () => {
   assert.equal(requestedSupportName("Por favor, mude meu nome para Ana D’Ávila."), "Ana D’Ávila");
@@ -17,6 +17,14 @@ test("support guides keep the requested channel and recognized subject", () => {
   assert.equal(detectSupportTopic("Meu Instagram desconectou"), "channels");
   assert.equal(supportChannelRequested("O Instagram parou de funcionar"), "instagram");
   assert.equal(isSupportTopic("rename_profile"), false);
+});
+
+test("clear requests for human support can bypass topic classification", () => {
+  assert.equal(requestsHumanSupport("Quero falar com uma pessoa."), true);
+  assert.equal(requestsHumanSupport("Como faço para falar com um atendente?"), true);
+  assert.equal(requestsHumanSupport("Suporte humano, por favor!"), true);
+  assert.equal(requestsHumanSupport("Um atendente da empresa perdeu a senha."), false);
+  assert.equal(requestsHumanSupport("Não quero falar com um atendente."), false);
 });
 
 test("the model's issue description has contact links and obvious credentials removed", () => {

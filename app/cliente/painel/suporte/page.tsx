@@ -33,6 +33,7 @@ type Turn = {
   text: string;
   destination?: SupportDestination;
   topic?: SupportTopic;
+  offerHandoff?: boolean;
   browserAlertAction?: "allow" | "check";
 };
 
@@ -147,7 +148,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   function append(role: Turn["role"], text: string, reply?: SupportReply, browserAlertAction?: Turn["browserAlertAction"]) {
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
-      id, role, text, destination: reply?.destination, topic: reply?.topic, browserAlertAction,
+      id, role, text, destination: reply?.destination, topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
     return id;
   }
@@ -350,6 +351,8 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   }
 
   const handoffSummary = buildSupportHandoffSummary(turns);
+  const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary}
+    onRequested={() => setRequestsRevision(current => current + 1)} />;
 
   return (
     <div className="mx-auto grid max-w-3xl gap-4">
@@ -358,8 +361,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         <ArrowLeft size={16} aria-hidden="true" /> {back === home ? "Voltar ao Início" : "Voltar à tela anterior"}
       </Link>
       <PageHeader title="Assistente de suporte" actions={<ClienteHelp label="Falar com uma pessoa" subject="Assistente de suporte"
-        handoff={<SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary}
-          onRequested={() => setRequestsRevision(current => current + 1)} />} />} />
+        handoff={handoff} />} />
       <PanelCard className="grid overflow-hidden">
         <div role="log" aria-label="Conversa com o suporte" aria-live="polite"
           className="grid min-h-52 max-h-[min(46dvh,32rem)] auto-rows-max items-start gap-3 overflow-y-auto overscroll-contain p-4 sm:p-5">
@@ -416,6 +418,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
                   {destination.label} <ArrowRight size={15} aria-hidden="true" />
                 </Link>}
               </div>}
+              {turn.role === "assistant" && index === turns.length - 1 && turn.offerHandoff === true && (
+                <div className="mt-2 w-fit rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)]">
+                  <ClienteHelp label="Revisar pedido de suporte" subject="Assistente de suporte" handoff={handoff} />
+                </div>
+              )}
             </div>;
           })}
           {pending && <p className="text-sm text-[var(--cliente-text-muted)]" role="status">{pending}</p>}

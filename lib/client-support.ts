@@ -16,6 +16,7 @@ export type SupportReply = {
   text: string;
   topic: SupportTopic;
   destination?: SupportDestination;
+  offerHandoff?: boolean;
   action?: { kind: "rename_profile"; name: string } |
     { kind: "check_channels"; personal: boolean; channel?: SupportChannel } |
     { kind: "check_notifications" };
@@ -44,6 +45,12 @@ export function requestedSupportName(message: string) {
 
 export function supportChannelRequested(message: string) {
   return normalText(message).match(/\b(whatsapp|instagram|messenger)\b/)?.[1] as SupportChannel | undefined;
+}
+
+export function requestsHumanSupport(message: string) {
+  const text = normalText(message).trim().replace(/[.!?]+$/, "");
+  const request = text.replace(/^(?:por favor,?\s+)?(?:(?:quero|queria|gostaria de|preciso|posso|como faco para|como posso)\s+)?(?:falar|conversar)\s+com\s+/, "");
+  return /^(?:(?:um|uma|o|a)\s+)?(?:atendente(?: humano)?|pessoa(?: do suporte)?|suporte humano|atendimento humano)(?:,?\s+por favor)?$/.test(request);
 }
 
 export function detectSupportTopic(message: string): SupportTopic {

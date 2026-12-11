@@ -4,7 +4,7 @@ import { requestRuntimeModel } from "@/lib/server/agent-os/openclaw-model-gatewa
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 import { readSupportJson } from "@/lib/server/client-support-request";
 import {
-  detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, supportChannelRequested, SUPPORT_MESSAGE_LIMIT,
+  detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, supportChannelRequested, SUPPORT_MESSAGE_LIMIT,
   type SupportReply, type SupportTopic,
 } from "@/lib/client-support";
 
@@ -87,7 +87,8 @@ function supportAnswer(topic: SupportTopic, user: PortalRequestUser, question: s
       };
     default:
       return {
-        topic, text: "Em qual tela isso acontece? Conte o que você tentou fazer e qual mensagem apareceu. Se preferir, fale com uma pessoa pelo botão de suporte.",
+        topic, offerHandoff: true,
+        text: "Em qual tela isso acontece? Conte o que você tentou fazer e qual mensagem apareceu. Se preferir, você pode revisar um pedido para a equipe de suporte.",
       };
   }
 }
@@ -101,6 +102,13 @@ export async function POST(req: Request) {
     if (!input) {
       return NextResponse.json({ error: "Escreva uma mensagem de até 600 caracteres." }, { status: 400, headers: HEADERS });
     }
+    if (requestsHumanSupport(input.question)) {
+      const reply: SupportReply = {
+        topic: input.previousTopic, offerHandoff: true,
+        text: "Você pode revisar o relato antes de enviar à equipe. Depois do envio, acompanhe o pedido aqui e confira a resposta no seu e-mail.",
+      };
+      return NextResponse.json(reply, { headers: HEADERS });
+    }
     const name = requestedSupportName(input.question);
     if (name) {
       await assertPublicRateLimit(req, { scope: "client-support-profile", subject: user.uid, limit: 10, windowMs: 60_000 });
@@ -108,14 +116,15 @@ export async function POST(req: Request) {
       return NextResponse.json(reply, { headers: HEADERS });
     }
     let topic = detectSupportTopic(input.question);
-    if (topic === "unknown" && input.previousTopic !== "unknown" && /\b(ainda|continua|tentei|mesmo|de novo)\b/iu.test(input.question)) {
-      if (input.previousTopic === "notifications") {
-        return NextResponse.json(supportAnswer("notifications", user, input.question), { headers: HEADERS });
-      }
-      const reply: SupportReply = {
-        topic: input.previousTopic,
-        text: "Qual aviso apareceu depois da tentativa? Se o problema continua, abra o atendimento humano e conte o que já tentou.",
-      };
+    const continuingTopic = topic === "unknown" ? input.previousTopic : topic;
+    const unresolved = /\b(?:tentei|continua (?:dando|sem|com|igual)|n[aã]o (?:resolveu|funcionou|adiantou|consegui|consigo|recebo))\b/iu.test(input.question);
+    if (unresolved && continuingTopic !== "unknown" && continuingTopic === input.previousTopic) {
+      const reply: SupportReply = continuingTopic === "notifications"
+        ? { ...supportAnswer("notifications", user, input.question), offerHandoff: true }
+        : {
+          topic: continuingTopic, offerHandoff: true,
+          text: "Qual aviso apareceu depois da tentativa? Se preferir, revise um pedido para a equipe de suporte com o que você já tentou.",
+        };
       return NextResponse.json(reply, { headers: HEADERS });
     }
     if (topic === "unknown") topic = await classifyWithModel(req, input.question, user);

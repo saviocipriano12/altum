@@ -10,6 +10,7 @@ Object.assign(process.env, {
 });
 const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { GET, POST } = await import("../app/api/client-portal/support/handoff/route.ts");
+const { POST: askSupport } = await import("../app/api/client-portal/support/route.ts");
 
 test("reviewed support requests are delivered once and can be recovered within the same account", async () => {
   const run = randomUUID().replaceAll("-", "");
@@ -86,6 +87,21 @@ test("reviewed support requests are delivered once and can be recovered within t
     const summary = "O recebimento parou no Instagram. Código: 654321. Contato privado outro@qa.invalid.";
     const submit = (text: string) => POST(request(owner, tenantId, { summary: text, action: "submit" }));
     const list = (token = owner, company = tenantId) => GET(request(token, company));
+
+    for (const question of ["Quero falar com uma pessoa.", "Tentei reconectar o WhatsApp e não funcionou."]) {
+      const reply = await askSupport(request(owner, tenantId, { question, previousTopic: "channels" }));
+      assert.equal(reply.status, 200);
+      const guidance = await reply.json();
+      assert.equal(guidance.topic, "channels");
+      assert.equal(guidance.offerHandoff, true);
+      assert.equal(guidance.action, undefined);
+    }
+    const otherTopic = await askSupport(request(owner, tenantId, {
+      question: "Tentei trocar a senha e não consegui.", previousTopic: "channels",
+    }));
+    assert.equal(otherTopic.status, 200);
+    assert.equal((await otherTopic.json()).destination, "access");
+    assert.equal((await adminDb.collection("client_support_requests").where("tenantId", "==", tenantId).get()).size, 0);
 
     const prepared = await POST(request(owner, tenantId, { summary }));
     assert.equal(prepared.status, 200);
