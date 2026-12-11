@@ -1,4 +1,4 @@
-import { persistOperatorReport } from "@/lib/server/growth/operator-storage";
+import { persistOperatorReport, readOperatorReports } from "@/lib/server/growth/operator-storage";
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -15,10 +15,6 @@ function clean(value: unknown, max = 180) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
-function serializedDate(value: unknown) {
-  const timestamp = value as { toDate?: () => Date } | null;
-  return timestamp?.toDate?.().toISOString?.() || null;
-}
 
 function channelView(channel: ChannelRow) {
   const metadata = channel.metadata && typeof channel.metadata === "object" && !Array.isArray(channel.metadata) ? channel.metadata as Record<string, unknown> : {};
@@ -51,13 +47,9 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     const membership = await assertTenantAccess(user.uid, tenantId);
     await assertTenantModule(tenantId, "marketing");
     assertTenantCapability(membership, "view_metrics");
-    const channels = await googleChannels(tenantId);
-    const reportsSnap = await adminDb.collection("google_ads_operator_reports").where("tenantId", "==", tenantId).limit(30).get();
-    const reports = reportsSnap.docs.map((doc) => {
-      const data = doc.data();
-      return { id: doc.id, channelId: data.channelId, generatedAt: serializedDate(data.generatedAt), report: data.report || null };
-    }).sort((a, b) => String(b.generatedAt || "").localeCompare(String(a.generatedAt || "")));
-    return NextResponse.json({ ok: true, channels: channels.map(channelView), reports });
+    const channels = (await googleChannels(tenantId)).map(channelView);
+    const result = await readOperatorReports("google_ads_operator_reports", tenantId, channels, new URL(req.url).searchParams);
+    return NextResponse.json({ ok: true, channels, ...result });
   } catch (error) {
     return routeError(error);
   }

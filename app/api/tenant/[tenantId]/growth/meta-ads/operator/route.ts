@@ -1,4 +1,4 @@
-import { persistOperatorReport } from "@/lib/server/growth/operator-storage";
+import { persistOperatorReport, readOperatorReports } from "@/lib/server/growth/operator-storage";
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -11,13 +11,25 @@ import { campaignOperatorRange, campaignRangeDates } from "@/lib/client-campaign
 
 const clean = (value: unknown, max = 180) => typeof value === "string" ? value.trim().slice(0, max) : "";
 type ChannelRow = Record<string, unknown> & { id: string };
-const iso = (value: unknown) => (value as { toDate?: () => Date } | null)?.toDate?.().toISOString?.() || null;
 const fail = (error: unknown) => { if (error instanceof RouteAuthError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status }); if (error instanceof TenantAccessError) return NextResponse.json({ error: error.message, code: error.code }, { status: 403 }); console.error("Falha no operador Meta Ads:", error); return NextResponse.json({ error: "Nao foi possivel atualizar o Meta Ads. Confira a conexao." }, { status: 500 }); };
 
 async function channels(tenantId: string) { const snap = await adminDb.collection("tenant_channels").where("tenantId", "==", tenantId).limit(30).get(); return snap.docs.map((doc): ChannelRow => ({ id: doc.id, ...doc.data() })).filter((item) => item.type === "meta_ads"); }
 const view = (item: Record<string, unknown> & { id: string }) => ({ id: item.id, name: clean(item.name || item.label) || "Meta Ads", accountId: clean(item.externalAccountId), status: clean(item.status, 30), connectionStatus: clean(item.connectionStatus, 30), ready: item.status === "active" && Boolean(item.externalAccountId && item.accessToken) });
 
-export async function GET(req: Request, context: { params: Promise<{ tenantId: string }> }) { try { const user = await requireRequestUser(req); const { tenantId } = await context.params; const membership = await assertTenantAccess(user.uid, tenantId); await assertTenantModule(tenantId, "marketing"); assertTenantCapability(membership, "view_metrics"); const [items, reports] = await Promise.all([channels(tenantId), adminDb.collection("meta_ads_operator_reports").where("tenantId", "==", tenantId).limit(30).get()]); return NextResponse.json({ ok: true, channels: items.map(view), reports: reports.docs.map((doc) => { const data = doc.data(); return { id: doc.id, channelId: data.channelId, generatedAt: iso(data.generatedAt), report: data.report || null }; }).sort((a, b) => String(b.generatedAt || "").localeCompare(String(a.generatedAt || ""))) }); } catch (error) { return fail(error); } }
+export async function GET(req: Request, context: { params: Promise<{ tenantId: string }> }) {
+  try {
+    const user = await requireRequestUser(req);
+    const { tenantId } = await context.params;
+    const membership = await assertTenantAccess(user.uid, tenantId);
+    await assertTenantModule(tenantId, "marketing");
+    assertTenantCapability(membership, "view_metrics");
+    const accounts = (await channels(tenantId)).map(view);
+    const result = await readOperatorReports("meta_ads_operator_reports", tenantId, accounts, new URL(req.url).searchParams);
+    return NextResponse.json({ ok: true, channels: accounts, ...result });
+  } catch (error) {
+    return fail(error);
+  }
+}
 
 export async function POST(req: Request, context: { params: Promise<{ tenantId: string }> }) {
   try {

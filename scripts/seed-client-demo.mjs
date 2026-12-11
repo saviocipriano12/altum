@@ -65,6 +65,7 @@ const COLLECTIONS_WITH_DEMO_ROWS = [
   "campaign_snapshots",
   "ad_creative_snapshots",
   "google_ads_operator_reports",
+  "growth_operator_report_windows",
   "meta_ads_operator_reports",
   "growth_tracking_configs",
   "growth_events",

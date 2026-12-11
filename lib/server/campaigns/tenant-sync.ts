@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { upsertCampaignSnapshot } from "@/app/lib/server/campaign-sync";
 import { fetchGoogleAdsDailyMetrics } from "@/app/lib/server/google-ads";
 import { resolveAiOperationalAlert, upsertAiOperationalAlert } from "@/lib/server/ai/observability";
 import { decryptSecret } from "@/app/lib/server/secret-crypto";
+import { persistOperatorReport } from "@/lib/server/growth/operator-storage";
 import { adportGoogleCredentials, fetchAdportCampaignMetrics, fetchAdportGoogleOperatorReport, fetchAdportMetaCreativeMetrics, fetchAdportMetaOperatorReport, hasAdportGoogleCredentials } from "@/lib/server/growth/adport-connectors";
 
 type TenantChannelItem = {
@@ -42,6 +44,16 @@ type RunTenantCampaignSyncInput = {
   runId?: string;
   source?: string;
 };
+
+async function currentOperatorConnection(tenantId: string, channel: TenantChannelItem) {
+  const snapshot = await adminDb.collection("tenant_channels").doc(channel.id).get();
+  const current = snapshot.data();
+  const connectionFields = ["status", "type", "metadata", "externalAccountId", "accessToken", "refreshToken", "pageId"] as const;
+  if (!current || current.tenantId !== tenantId || connectionFields.some(field => !isDeepStrictEqual(current[field], channel[field]))) {
+    throw new Error("A conexão mudou durante a sincronização. Atualize a conta novamente.");
+  }
+  return snapshot;
+}
 
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";
@@ -425,6 +437,7 @@ export async function runTenantCampaignSync(
       const accountId = clean(channel.externalAccountId, 180).replace(/[^\d]/g, "");
       if (accountId && hasAdportGoogleCredentials({ refreshToken })) {
         try {
+          const currentChannel = await currentOperatorConnection(tenantId, channel);
           const report = await fetchAdportGoogleOperatorReport({
             platform: "google_ads",
             accountId,
@@ -435,7 +448,7 @@ export async function runTenantCampaignSync(
             ...adportGoogleCredentials({ refreshToken, loginCustomerId: clean(metadata.loginCustomerId, 180) || clean(channel.pageId, 180) }),
           });
           const reportId = `${tenantId}_${channel.id}`.replaceAll("/", "_");
-          await adminDb.collection("google_ads_operator_reports").doc(reportId).set({
+          await persistOperatorReport(currentChannel, "google_ads_operator_reports", reportId, {
             tenantId,
             channelId: channel.id,
             accountId,
@@ -443,7 +456,7 @@ export async function runTenantCampaignSync(
             generatedAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
             source: "campaign_sync_job",
-          }, { merge: true });
+          }, false);
         } catch (error) {
           await adminDb.collection("campaign_sync_logs").add({
             tenantId,
@@ -564,8 +577,13 @@ export async function runTenantCampaignSync(
     const metaAccountId = clean(channel.externalAccountId, 180);
     if (metaAccessToken && metaAccountId) {
       try {
+        const currentChannel = await currentOperatorConnection(tenantId, channel);
         const report = await fetchAdportMetaOperatorReport({ platform: "meta_ads", accountId: metaAccountId, channelId: channel.id, accessToken: metaAccessToken, appId: clean(metadata.appId, 180) || undefined, appSecret: clean(metadata.appSecret, 4000) || undefined, actionTypeFilters: metaActionTypeFilters, currency: clean(metadata.currency, 3) || "BRL", from: dateRefs[0], to: dateRefs[dateRefs.length - 1] });
-        await adminDb.collection("meta_ads_operator_reports").doc(`${tenantId}_${channel.id}`.replaceAll("/", "_")).set({ tenantId, channelId: channel.id, accountId: report.accountId, report, generatedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), source: "campaign_sync_job" }, { merge: true });
+        const reportId = `${tenantId}_${channel.id}`.replaceAll("/", "_");
+        await persistOperatorReport(currentChannel, "meta_ads_operator_reports", reportId, {
+          tenantId, channelId: channel.id, accountId: report.accountId, report,
+          generatedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), source: "campaign_sync_job",
+        }, false);
       } catch (error) {
         await adminDb.collection("campaign_sync_logs").add({ tenantId, channelId: channel.id, platform: "meta_ads", ok: false, scope: "operator_report", error: clean(error instanceof Error ? error.message : "Falha no relatorio do operador.", 800), runId: clean(input.runId, 160) || null, source: clean(input.source, 80) || "campaign_sync_job", createdAt: FieldValue.serverTimestamp() });
       }

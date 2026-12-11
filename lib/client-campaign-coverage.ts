@@ -9,6 +9,7 @@ export const campaignProviders = [
 ] as const;
 
 export type CampaignAccountReport = {
+  rangeDays?: CampaignRange;
   channels: Array<{ id: string; accountId?: string; ready?: boolean }>;
   reports: Array<{ channelId: string; generatedAt?: string | null; report?: {
     accountId?: string; currency?: string; from?: string; to?: string; totals?: { spend?: number };

@@ -50,13 +50,13 @@ export function AcquisitionReport({ tenantId, canRead, canManage, days, onDays, 
     const controller = new AbortController();
     setReports({});
     for (const { id } of campaignProviders) {
-      void readSource<CampaignAccountReport>(tenantId, `/growth/${id}/operator`, controller).then(({ response, payload }) => {
-        if (!controller.signal.aborted) setReports(current => ({ ...current, [id]: response.ok && Array.isArray(payload?.channels) && Array.isArray(payload?.reports)
+      void readSource<CampaignAccountReport>(tenantId, `/growth/${id}/operator?rangeDays=${days}&view=coverage`, controller).then(({ response, payload }) => {
+        if (!controller.signal.aborted) setReports(current => ({ ...current, [id]: response.ok && payload?.rangeDays === days && Array.isArray(payload.channels) && Array.isArray(payload.reports)
           ? { data: payload } : { error: true } }));
       }).catch(() => { if (!controller.signal.aborted) setReports(current => ({ ...current, [id]: { error: true } })); });
     }
     return () => controller.abort();
-  }, [canRead, refreshCode, retry, tenantId]);
+  }, [canRead, days, refreshCode, retry, tenantId]);
 
   if (!canRead) return <PanelCard className="p-4"><h2 className="font-semibold">Aquisição por origem</h2><p className="mt-1 text-sm">Seu perfil precisa de acesso às métricas para consultar os resultados.</p></PanelCard>;
 
@@ -65,7 +65,7 @@ export function AcquisitionReport({ tenantId, canRead, canManage, days, onDays, 
   const attribution = activeMetrics?.commercialAttribution?.byChannel || [];
   const campaignRows = activeMetrics?.commercialAttribution?.byCampaign || [];
   const providers = campaignProviders.map(({ id, label }) => {
-    const report = reports[id];
+    const report = reports[id]?.data && reports[id].data?.rangeDays !== days ? undefined : reports[id];
     const coverage = report?.data ? campaignCoverage(report.data, dates, id) : null;
     return { id, label, coverage, report, attributed: attribution.filter(row => acquisitionProvider(row.label) === id) };
   });

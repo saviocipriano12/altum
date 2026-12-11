@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { campaignRangeDates } from "../lib/client-campaign-coverage.ts";
+import { CAMPAIGN_RANGES, campaignRangeDates } from "../lib/client-campaign-coverage.ts";
 
 assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
@@ -10,10 +10,13 @@ assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin");
 const { GET: metrics } = await import("../app/api/tenant/[tenantId]/metrics-summary/route");
 const { GET: tracking } = await import("../app/api/tenant/[tenantId]/growth/revenue-graph/route");
-const { POST: syncMeta } = await import("../app/api/tenant/[tenantId]/growth/meta-ads/operator/route");
-const { POST: syncGoogle } = await import("../app/api/tenant/[tenantId]/growth/google-ads/operator/route");
+const { GET: readMeta, POST: syncMeta } = await import("../app/api/tenant/[tenantId]/growth/meta-ads/operator/route");
+const { GET: readGoogle, POST: syncGoogle } = await import("../app/api/tenant/[tenantId]/growth/google-ads/operator/route");
 
-test("campaign, CRM and tracking requests use the selected calendar days", async t => {
+const { OPERATOR_REPORT_WINDOWS, operatorReportWindowId } = await import("../lib/server/growth/operator-storage");
+const { runTenantCampaignSync } = await import("../lib/server/campaigns/tenant-sync");
+
+test("campaign and CRM requests use calendar days and keep ad reports across syncs", async t => {
   const suffix = randomUUID().replaceAll("-", "");
   const tenantId = `campaign_period_${suffix}`;
   const uid = `owner_${suffix}`;
@@ -25,6 +28,10 @@ test("campaign, CRM and tracking requests use the selected calendar days", async
   const initial14 = new Date(`${campaignRangeDates(14, now).from}T00:00:00.000Z`);
   const metaId = `meta_${suffix}`;
   const googleId = `google_${suffix}`;
+  const operators = [
+    { provider: "meta-ads", collection: "meta_ads_operator_reports", channelId: metaId, accountId: "act_12345", read: readMeta, sync: syncMeta },
+    { provider: "google-ads", collection: "google_ads_operator_reports", channelId: googleId, accountId: "1234567890", read: readGoogle, sync: syncGoogle },
+  ] as const;
   const fixtures = [
     adminDb.collection("tenants").doc(tenantId),
     adminDb.collection("tenant_entitlements").doc(tenantId),
@@ -35,19 +42,24 @@ test("campaign, CRM and tracking requests use the selected calendar days", async
     adminDb.collection("leads").doc(`${tenantId}_boundary90`),
     adminDb.collection("leads").doc(`${tenantId}_boundary14`),
     adminDb.collection("leads").doc(`${tenantId}_before`),
-    adminDb.collection("meta_ads_operator_reports").doc(`${tenantId}_${metaId}`),
-    adminDb.collection("google_ads_operator_reports").doc(`${tenantId}_${googleId}`),
+    ...operators.map(({ collection, channelId }) => adminDb.collection(collection).doc(`${tenantId}_${channelId}`)),
+    ...operators.flatMap(({ collection, channelId }) => CAMPAIGN_RANGES.map(days =>
+      adminDb.collection(OPERATOR_REPORT_WINDOWS).doc(operatorReportWindowId(collection, tenantId, channelId, days)))),
   ];
   const [tenant, entitlements, user, membership, meta, google, oldLead, recentLead, outsideLead] = fixtures;
-  const previousEnv = [process.env.GOOGLE_ADS_CLIENT_ID, process.env.GOOGLE_ADS_CLIENT_SECRET];
+  const googleEnv = ["GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_DEVELOPER_TOKEN"] as const;
+  const previousEnv = googleEnv.map(key => process.env[key]);
   process.env.GOOGLE_ADS_CLIENT_ID = "fixture-client";
   process.env.GOOGLE_ADS_CLIENT_SECRET = "fixture-secret";
+  process.env.GOOGLE_ADS_DEVELOPER_TOKEN = "fixture-developer";
   t.after(async () => {
-    for (const [index, key] of ["GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET"].entries()) {
+    for (const [index, key] of googleEnv.entries()) {
       if (previousEnv[index] === undefined) delete process.env[key];
       else process.env[key] = previousEnv[index];
     }
-    await Promise.all(fixtures.map(ref => ref.delete()));
+    const generated = await Promise.all(["campaign_sync_logs", "campaign_snapshots", "ad_creative_snapshots", "ai_internal_notifications"]
+      .map(name => adminDb.collection(name).where("tenantId", "==", tenantId).get()));
+    await Promise.all([...fixtures, ...generated.flatMap(snap => snap.docs.map(doc => doc.ref))].map(ref => ref.delete()));
     await adminAuth.deleteUser(uid);
     await adminDb.terminate();
   });
@@ -109,6 +121,12 @@ test("campaign, CRM and tracking requests use the selected calendar days", async
     assert.equal(attribution.coverage.leadsInCohort, count);
   }
 
+  // Preserve a report saved before the new storage existed.
+  await Promise.all(operators.map(({ collection, channelId, accountId }) => adminDb.collection(collection).doc(`${tenantId}_${channelId}`).set({
+    tenantId, channelId, accountId, generatedAt: now,
+    report: { ...campaignRangeDates(14, now), accountId, currency: "BRL", totals: { spend: 203, impressions: 900 }, campaigns: [{ id: "legacy" }] },
+  })));
+
   const [metaReport, googleReport] = await Promise.all([
     syncMeta(request("/growth/meta-ads/operator", { channelId: metaId, rangeDays: 90 }), context),
     syncGoogle(request("/growth/google-ads/operator", { channelId: googleId, rangeDays: 90 }), context),
@@ -121,4 +139,49 @@ test("campaign, CRM and tracking requests use the selected calendar days", async
   assert.deepEqual(metaWindows, Array.from({ length: 3 }, () => ({ since: dates.from, until: dates.to })));
   assert.equal(googleQueries.length, 4);
   assert.ok(googleQueries.every(query => query.includes(`segments.date BETWEEN '${dates.from}' AND '${dates.to}'`)));
+
+  for (const { provider, channelId, sync, read } of operators) {
+    const path = `/growth/${provider}/operator`;
+    const refreshed = await sync(request(path, { channelId, rangeDays: 30 }), context);
+    assert.equal(refreshed.status, 200, await refreshed.clone().text());
+    const response = await read(request(`${path}?rangeDays=30`), context);
+    assert.equal(response.status, 200, await response.clone().text());
+    const { reports } = await response.json();
+    assert.equal(reports[0].isLatest, true);
+  }
+
+  const job = await runTenantCampaignSync({ tenantId, days: 1, maxRetriesPerDate: 0 });
+  assert.equal(job.synced, 2, JSON.stringify(job));
+  for (const { provider, read, accountId, channelId } of operators) {
+    const path = `/growth/${provider}/operator`;
+    const latest = await read(request(path), context);
+    assert.equal(latest.status, 200, await latest.clone().text());
+    const { reports: latestReports } = await latest.json();
+    assert.equal(latestReports[0].report.from, dates.to);
+    assert.equal(latestReports[0].report.to, dates.to);
+
+    for (const rangeDays of [14, 30, 90] as const) {
+      const selected = await read(request(`${path}?rangeDays=${rangeDays}`), context);
+      assert.equal(selected.status, 200, await selected.clone().text());
+      const payload = await selected.json();
+      const expected = campaignRangeDates(rangeDays, now);
+      assert.equal(payload.rangeDays, rangeDays);
+      assert.equal(payload.reports.length, 1);
+      assert.equal(payload.reports[0].channelId, channelId);
+      assert.equal(payload.reports[0].isLatest, false);
+      assert.equal(payload.reports[0].report.accountId, accountId);
+      assert.equal(payload.reports[0].report.from, expected.from);
+      assert.equal(payload.reports[0].report.to, expected.to);
+    }
+
+    const coverage = await read(request(`${path}?rangeDays=14&view=coverage`), context);
+    assert.equal(coverage.status, 200, await coverage.clone().text());
+    const { reports } = await coverage.json();
+    assert.deepEqual(reports[0].report, { ...campaignRangeDates(14, now), accountId, currency: "BRL", totals: { spend: 203 } });
+  }
+
+  await google.update({ externalAccountId: "0000000010" });
+  const changed = await readGoogle(request("/growth/google-ads/operator?rangeDays=90"), context);
+  assert.equal(changed.status, 200, await changed.clone().text());
+  assert.deepEqual((await changed.json()).reports, []);
 });

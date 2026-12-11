@@ -19,7 +19,7 @@ type Channel = { id: string; name: string; accountId: string; ready: boolean };
 type Row = { id: string; name: string; campaignId?: string; campaignName?: string; adSetId?: string; adSetName?: string; status: string; impressions: number; clicks: number; spend: number; leads: number; ctr: number; cpc: number; frequency: number; roas: number };
 type Recommendation = { id: string; severity: "high" | "medium" | "opportunity"; title: string; detail: string; evidence: string[]; nextAction?: { tool: string; arguments: Record<string, unknown> } };
 type Report = { accountId: string; channelId: string; currency: string; from: string; to: string; campaigns: Row[]; adSets: Row[]; ads: Row[]; totals: { campaigns: number; impressions: number; clicks: number; spend: number; leads: number; purchaseValue: number; ctr: number; cpc: number; cpl: number; roas: number }; recommendations: Recommendation[] };
-type Payload = { channels: Channel[]; reports: Array<{ channelId: string; generatedAt: string | null; report: Report | null }> };
+type Payload = { rangeDays: number; channels: Channel[]; reports: Array<{ channelId: string; generatedAt: string | null; report: Report | null; isLatest?: boolean }> };
 type Tab = "campaigns" | "adSets" | "ads";
 type Review = {
   tool: string; args: Record<string, unknown>; channelId: string; generatedAt: string;
@@ -79,12 +79,12 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
 
   const readReports = useCallback(async (controller: AbortController) => {
     const { response, payload: data } = await fetchInboxJson<Payload & { error?: string }>(signal =>
-      authedFetch(operatorUrl, { signal: AbortSignal.any([signal, controller.signal]), cache: "no-store" }));
-    if (!response.ok || !Array.isArray(data.channels) || !Array.isArray(data.reports)) {
+      authedFetch(`${operatorUrl}?rangeDays=${rangeDays}`, { signal: AbortSignal.any([signal, controller.signal]), cache: "no-store" }));
+    if (!response.ok || data.rangeDays !== rangeDays || !Array.isArray(data.channels) || !Array.isArray(data.reports)) {
       throw new Error(data.error || "Falha ao carregar o Meta Ads.");
     }
     return data;
-  }, [operatorUrl]);
+  }, [operatorUrl, rangeDays]);
 
   const load = useCallback(async () => {
     if (!canRead) return;
@@ -114,12 +114,15 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
   const reviewPage = `/cliente/painel/configuracoes/mcp?${new URLSearchParams({
     tenantId, origem: "meta", dias: String(rangeDays), conta: channel?.id || "", nivel: tab,
   })}`;
-  const saved = payload?.reports.find(item => item.channelId === channel?.id && item.report
-    && channel && metaAccountMatches(channel.accountId, item.report.accountId));
+  const selectedPeriod = payload?.rangeDays === rangeDays;
+  const periodLoading = Boolean(payload && !selectedPeriod && !error);
+  const saved = selectedPeriod ? payload?.reports.find(item => item.channelId === channel?.id && item.report
+    && channel && metaAccountMatches(channel.accountId, item.report.accountId)) : undefined;
   const report = saved?.report || null;
   const requestedDates = campaignRangeDates(rangeDays);
   const otherPeriod = report && (report.from !== requestedDates.from || report.to !== requestedDates.to);
-  const allowDraft = Boolean(canDraft && channel?.ready && saved?.generatedAt && report && !otherPeriod);
+  const allowDraft = Boolean(canDraft && channel?.ready && saved?.generatedAt && saved.isLatest !== false
+    && report && !otherPeriod);
   const busy = syncing || drafting;
   const rows = report?.[tab] || [];
   const activeCampaigns = report?.campaigns.filter((item) => item.status === "ACTIVE").length || 0;
@@ -193,7 +196,7 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
       const verifiedReport = snapshot?.report;
       const current = verifiedReport && metaReviewDetails(review.tool, review.args, verifiedReport);
       if (!activeAccount?.ready || !metaAccountMatches(channel.accountId, activeAccount.accountId)
-        || !verifiedReport || snapshot?.generatedAt !== review.generatedAt || verifiedReport.from !== requestedDates.from
+        || !verifiedReport || snapshot?.isLatest === false || snapshot?.generatedAt !== review.generatedAt || verifiedReport.from !== requestedDates.from
         || verifiedReport.to !== requestedDates.to || !current || current.before !== review.details.before || current.after !== review.details.after) {
         setReview(null);
         setError("A conta ou os dados mudaram. Confira o relatório atualizado antes de preparar a ação de novo.");
@@ -260,13 +263,14 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
                 onChange={event => {
                   const days = campaignOperatorRange(event.target.value);
                   setRangeDays(days);
+                  setReview(null);
                   setNotice(null);
                   updateMetaLocation({ dias: String(days) });
                 }}>
                 {CAMPAIGN_RANGES.map(days => <option key={days} value={days}>{days} dias</option>)}
               </select>
             </label>
-            {canSync && channel?.ready ? <ClientActionButton tone="primary" disabled={busy} onClick={() => void sync()}>
+            {canSync && channel?.ready ? <ClientActionButton tone="primary" disabled={periodLoading || busy} onClick={() => void sync()}>
               {syncing ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <RefreshCw aria-hidden="true" className="h-4 w-4" />}
               {syncing ? "Consultando a Meta…" : "Atualizar dados"}
             </ClientActionButton> : null}
@@ -277,10 +281,13 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
       </div>
 
       {error ? <div className="rounded-2xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-700">
-        <p role="alert">{error}</p>{!payload ? <ClientActionButton type="button" className="mt-2" onClick={() => void load()}>Tentar novamente</ClientActionButton> : null}
+        <p role="alert">{error}</p>{!selectedPeriod ? <ClientActionButton type="button" className="mt-2" onClick={() => void load()}>Tentar novamente</ClientActionButton> : null}
       </div> : null}
+      {periodLoading ? <p role="status" className="text-sm text-[var(--cliente-card-text-muted)]">Carregando o período selecionado…</p> : null}
       {notice ? <p role="status" className="rounded-xl border border-[var(--cliente-border)] p-3 text-sm">{notice}</p> : null}
       {otherPeriod ? <p role="status" className="rounded-xl border border-[var(--cliente-border)] p-3 text-sm">Os números abaixo vêm do relatório salvo de {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")}. O período selecionado ainda não foi atualizado.</p> : null}
+      {canDraft && channel?.ready && saved?.isLatest === false && !otherPeriod
+        ? <p role="status" className="text-sm text-[var(--cliente-card-text-muted)]">Atualize os dados deste período para preparar alterações.</p> : null}
       {accountMissing && payload?.channels.length ? <PanelCard tone="warning" className="p-5">
         <h2 className="font-semibold">A conta do link está indisponível nesta empresa</h2>
         <p className="mt-2 text-sm">Escolha uma conta de anúncios para ver o relatório e as ações disponíveis.</p>
@@ -290,7 +297,7 @@ function MetaAdsOperator({ tenantId, canRead, canSync, canDraft }: {
           Abrir configurações <ArrowRight aria-hidden="true" className="h-4 w-4" />
         </Link> : <p className="mt-2 text-sm">Peça a um administrador para configurar a conta de anúncios.</p>}
       </PanelCard> : null}
-      {channel?.ready && !report ? <PanelCard className="p-5"><Images aria-hidden="true" className="h-6 w-6" />
+      {selectedPeriod && channel?.ready && !report ? <PanelCard className="p-5"><Images aria-hidden="true" className="h-6 w-6" />
         <h2 className="mt-2 font-semibold">Esta conta ainda não tem um relatório disponível</h2>
         <p className="mt-1 text-sm text-[var(--cliente-card-text-muted)]">{canSync ? "Use Atualizar dados para consultar a Meta." : "Peça a um administrador para atualizar os dados."}</p>
       </PanelCard> : null}
