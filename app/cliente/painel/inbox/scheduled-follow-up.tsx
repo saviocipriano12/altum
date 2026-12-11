@@ -1,7 +1,8 @@
 "use client";
 
-import {useId, useState} from "react";
+import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState} from "react";
 import Link from "next/link";
+import {Clock3, X} from "lucide-react";
 import {authedFetch} from "@/app/lib/authed-fetch";
 import {scheduledFollowUpAgendaHref} from "@/lib/scheduled-follow-up-agenda";
 import styles from "./conversations.module.css";
@@ -15,53 +16,127 @@ const statusLabels: Record<Schedule["status"], string> = {
   cancelled: "Retorno cancelado", attention: "Confira o envio na conversa",
 };
 
-export default function ScheduledFollowUp({tenantId, chatId, channelsHref}: {tenantId: string; chatId: string; channelsHref?: string | null}) {
+export default function ScheduledFollowUp({tenantId, chatId, channelsHref, scheduleId, lastInboundAt}: {
+  tenantId: string; chatId: string; channelsHref?: string | null; scheduleId?: string; lastInboundAt?: number;
+}) {
   const endpoint = "/api/tenant/" + encodeURIComponent(tenantId) + "/chats/" + encodeURIComponent(chatId) + "/scheduled-follow-up";
+  const scope = JSON.stringify([scheduleId, lastInboundAt]);
   const panelId = useId();
-  const [open, setOpen] = useState(false);
-  const [data, setData] = useState<Response | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const saving = useRef(false);
+  const refreshAfterSave = useRef<(() => Promise<void>) | null>(null);
+  const [result, setResult] = useState<{scope: string; data: Response} | null>(null);
   const [hours, setHours] = useState("24");
   const [templateId, setTemplateId] = useState("");
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const data = result?.scope === scope ? result.data : null;
   const selected = data?.templates.find(item => item.id === templateId);
   const schedule = data?.schedule;
   const scheduledText = schedule?.content?.kind === "text" ? schedule.content.text : schedule?.content?.displayText;
   const canCancel = schedule?.canCancelBeforeDelivery ?? (schedule?.status === "scheduled" || schedule?.status === "queued");
   const pending = schedule?.status === "scheduled" || schedule?.status === "queued";
   const canSchedule = Boolean(data?.channel && (!schedule || schedule.status === "cancelled" || schedule.status === "sent"));
+  let triggerLabel = "Retorno";
+  if (pending) triggerLabel = schedule.status === "queued" ? "Retorno na fila" : statusLabels.scheduled;
+  if (schedule?.status === "attention" || (pending && data?.reason)) triggerLabel = "Rever retorno";
 
-  async function request(method = "GET") {
+  const read = useCallback(async () => {
+    if (saving.current) return;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await authedFetch(endpoint, {cache: "no-store",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])});
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Não foi possível consultar o retorno.");
+      if (!controller.signal.aborted) setResult({scope, data: body});
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setResult(null);
+      setError(failure instanceof Error && failure.name !== "TimeoutError"
+        ? failure.message : "O retorno demorou para carregar. Tente novamente.");
+    } finally {
+      if (requestRef.current === controller) setBusy(false);
+    }
+  }, [endpoint, scope]);
+
+  useLayoutEffect(() => {
+    refreshAfterSave.current = read;
+  }, [read]);
+
+  useEffect(() => {
+    // The chat already carries a reference for a known schedule. Chat selection
+    // without that reference keeps configuration and templates on demand.
+    if (scheduleId) void read();
+    return () => {
+      if (!saving.current) requestRef.current?.abort();
+    };
+  }, [read, scheduleId]);
+
+  useEffect(() => () => requestRef.current?.abort(), []);
+
+  async function request(method: "POST" | "DELETE") {
+    if (saving.current) return;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
       const search = new URLSearchParams({id: schedule?.id || ""});
       if (schedule?.revision) search.set("revision", schedule.revision);
       const url = method === "DELETE" ? endpoint + "?" + search : endpoint;
-      const response = await authedFetch(url, {method, cache: "no-store", signal: AbortSignal.timeout(15_000),
+      const response = await authedFetch(url, {method, cache: "no-store",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
         ...(method === "POST" ? {headers: {"Content-Type": "application/json"},
           body: JSON.stringify({hours: Number(hours), templateId, text})} : {})});
       const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "Não foi possível atualizar o retorno.");
-      if (method === "GET") setData(body);
-      else setData(old => old ? {...old, schedule: body.schedule} : old);
+      if (!response.ok) {
+        if ([401, 403, 404].includes(response.status) && !controller.signal.aborted) setResult(null);
+        throw new Error(body.error || "Não foi possível atualizar o retorno.");
+      }
+      if (!controller.signal.aborted) {
+        setResult(old => old ? {...old, data: {...old.data, schedule: body.schedule}} : old);
+        if (method === "POST") {
+          setTemplateId("");
+          setText("");
+        }
+      }
     } catch (failure) {
-      setError(failure instanceof Error && failure.name !== "TimeoutError" ? failure.message : "O retorno demorou para carregar. Tente novamente.");
+      if (!controller.signal.aborted) {
+        setError(failure instanceof Error && failure.name !== "TimeoutError" ? failure.message : "A atualização demorou. Confira a situação antes de tentar novamente.");
+      }
+      return;
     } finally {
-      setBusy(false);
+      saving.current = false;
+      if (!controller.signal.aborted) setBusy(false);
     }
+    if (!controller.signal.aborted) void refreshAfterSave.current?.();
   }
 
-  return <div className="mt-2">
-    <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} aria-expanded={open} aria-controls={panelId} onClick={() => {
-      setOpen(!open);
-      if (!open) void request();
-    }}>Programar mensagem de retorno</button>
-    {open && <div id={panelId} aria-busy={busy} className="mt-2 space-y-2 text-sm">
+  return <>
+    <button type="button" className={styles.scheduledFollowUpTrigger} aria-haspopup="dialog" aria-controls={panelId}
+      onClick={() => { dialog.current?.showModal(); void read(); }}>
+      <Clock3 size={14} aria-hidden="true" /> {triggerLabel}
+    </button>
+    <dialog ref={dialog} className={styles.connectDialog} id={panelId} aria-labelledby={panelId + "-title"}>
+      <header className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="text-base font-semibold" id={panelId + "-title"}>Mensagem de retorno</h2>
+        <button className={`${styles.iconButton} min-h-11 min-w-11`} type="button" aria-label="Fechar retorno" onClick={() => dialog.current?.close()}>
+          <X size={18} aria-hidden="true" />
+        </button>
+      </header>
+      <div aria-busy={busy} className="space-y-2 text-sm">
       {busy && !data && <p role="status">Consultando a conversa…</p>}
       {error && <p role="alert">{error}</p>}
-      {error && !data && <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request()}>Tentar novamente</button>}
+      {error && <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void read()}>Consultar situação</button>}
       {schedule && <div className="space-y-1">
         <p role="status" className="font-semibold">{statusLabels[schedule.status]}</p>
         {schedule.automatic && <p>Programado pelo Assistente Cyprian.</p>}
@@ -72,7 +147,7 @@ export default function ScheduledFollowUp({tenantId, chatId, channelsHref}: {ten
         {schedule.reason && <p>{schedule.reason}</p>}
         {(pending || schedule.status === "attention" || data?.connectionRequired) && <div className="flex flex-wrap gap-2">
           {canCancel && <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request("DELETE")}>Cancelar retorno</button>}
-          <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void request()}>Atualizar situação</button>
+          {!error && <button type="button" className={`${styles.secondaryButton} ${styles.scheduledFollowUpControl}`} disabled={busy} onClick={() => void read()}>Atualizar situação</button>}
         </div>}
       </div>}
       {data?.reason && <p>{data.connectionRequired && !channelsHref
@@ -106,6 +181,7 @@ export default function ScheduledFollowUp({tenantId, chatId, channelsHref}: {ten
       <Link href={scheduledFollowUpAgendaHref(tenantId)} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
         Ver mensagens programadas na Agenda
       </Link>
-    </div>}
-  </div>;
+      </div>
+    </dialog>
+  </>;
 }

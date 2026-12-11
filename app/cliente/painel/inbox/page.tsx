@@ -21,6 +21,7 @@ import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachment
   inboxAttachmentMediaType, prepareInboxAttachment } from "@/lib/inbox-attachments";
 import { fetchInboxJson, InboxRequestTimeoutError, retryInitialInboxRead } from "@/lib/inbox-request";
 import { inboxResponseState } from "@/lib/inbox-response-state";
+import { inboxAttendanceState } from "@/lib/inbox-attendance-state";
 import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { readInboxMedia } from "@/lib/inbox-media-read";
@@ -212,6 +213,7 @@ type ChatItem = {
   leadStage?: string;
   unreadCount?: number;
   requiresTemplate?: boolean;
+  commercialFollowUpId?: string;
   aiState?: ChatAiState;
 };
 
@@ -3635,11 +3637,23 @@ export default function ClienteInboxPage() {
   const humanOwnerId = activeChat?.aiState?.humanOwnerUserId;
   const commercialAgentActive = commercialExecution?.status === "active" && commercialCase?.owner?.kind === "agent" && !commercialCase.humanOverride;
   const commercialHumanActive = Boolean(commercialExecution && (commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride));
-  const threadControlLabel = commercialAgentActive ? "IA ativa" : commercialHumanActive ? "Equipe no controle" :
-    commercialExecution?.status === "suspended" ? "IA pausada" :
-      awaitingHuman ? "Aguardando equipe" : humanOwnerId ? "Equipe no controle" : aiPaused ? "IA pausada" : "IA ativa";
-  const threadControlTone = commercialAgentActive ? "ai" : awaitingHuman ? "warning" :
-    commercialHumanActive || commercialExecution?.status === "suspended" || humanOwnerId || aiPaused ? "neutral" : "ai";
+  const attendance = activeChat && inboxAttendanceState({
+    status: activeChat.status,
+    group: activeChat.isGroup,
+    opportunityUnlinked: activeChat.opportunityUnlinked,
+    awaitingHuman,
+    humanOwned: commercialHumanActive || Boolean(humanOwnerId),
+    commercialAgentActive,
+    commercialExecution: commercialExecution?.status,
+    chatPaused: aiPaused,
+    companyPaused: currentAiSettings?.responsePaused,
+    companyEnabled: currentAiSettings?.enabled,
+    testRestricted: aiTestChatIds === null ? undefined : !aiTestChatIds.includes(activeChat.id),
+  });
+  const canManageScheduledFollowUp = canOperate && hasModule("crm") && activeChat?.id === selectedChatId &&
+    Boolean(activeChat?.leadId) && !activeChat?.isGroup && ["whatsapp", "site_chat"].includes(activeChat?.channel || "") &&
+    (Boolean(activeChat?.commercialFollowUpId) ||
+      (!activeChat?.opportunityUnlinked && !["resolved", "archived", "closed", "merged"].includes(activeChat?.status || "")));
   const canTakeoverThread = canOperate && (!humanOwnerId || awaitingHuman && humanOwnerId === viewerId);
   const commercialWorkflow = commercialCase?.workflow
     ? COMMERCIAL_WORKFLOW_COPY[commercialCase.workflow.state] : null;
@@ -5969,10 +5983,6 @@ export default function ClienteInboxPage() {
         <Link className={`${styles.secondaryButton} mt-2 max-sm:min-h-11`} onNavigate={rememberQueue} href={commercialHref("agenda", {
           tenantId: tenant?.tenantId, leadId: activeLead.id, view: "returns", returnTo: conversationOrigin, create: canSchedule ? "return" : undefined,
         })}>{canSchedule ? "Agendar retorno" : "Ver retornos"} <CalendarDays size={14} /></Link>
-        {canOperate && tenant?.tenantId && activeChat && ["whatsapp", "site_chat"].includes(activeChat.channel || "") && (
-          <ScheduledFollowUp key={tenant.tenantId + "/" + activeChat.id} tenantId={tenant.tenantId} chatId={activeChat.id}
-            channelsHref={canManageChannels ? channelsSettingsHref : null} />
-        )}
       </section>
     ) : null}
     {aiBriefText && !loadingDetail ? (
@@ -5997,11 +6007,9 @@ export default function ClienteInboxPage() {
       </dl>}
       {tenant?.tenantId && activeChat?.id && !activeChat.isGroup && hasCapability("manage_settings") ? <HistoryLinkControl
         key={`${tenant.tenantId}:${tenant.userId}:${activeChat.id}`} tenantId={tenant.tenantId} chatId={activeChat.id} /> : null}
-      <p className="mt-2 text-[var(--cliente-card-text-soft)]">{awaitingHuman ? aiStateDescription : commercialCase?.owner?.kind === "human" ||
-        commercialCase?.humanOverride || activeChat?.aiState?.humanOwnerUserId ? "Atendimento humano"
-        : commercialExecution?.status === "suspended" ? "IA pausada para a empresa"
-          : commercialExecution && commercialWorkflow ? commercialWorkflow.label
-            : aiPaused ? "Assistente pausado" : "Assistente habilitado nesta conversa"}</p>
+      {attendance ? <p className="mt-2 text-[var(--cliente-card-text-soft)]">
+        {awaitingHuman ? aiStateDescription : commercialAgentActive && commercialWorkflow ? commercialWorkflow.label : attendance.detail}
+      </p> : null}
       {canReturnToCommercialAgent ? (
         <button type="button" onClick={() => void handleReturnToCommercialAgent()} disabled={updatingAi}
           className={`${styles.secondaryButton} mt-2 min-h-11`}>
@@ -6688,10 +6696,9 @@ export default function ClienteInboxPage() {
                     {activeChat ? <span className="hidden sm:inline-flex"><StateBadge label={activeResponseState.label} tone={activeResponseState.tone} /></span> : null}
                     <span className={styles.owner} title={activeChatOwnerName}>{activeChatOwnerName}</span>
                     {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
-                    {activeChat && !activeChat.isGroup && <span className={styles.threadControlState}
-                      data-handoff={!commercialAgentActive && (awaitingHuman || commercialHumanActive || Boolean(humanOwnerId))} role="status">
-                      <StateBadge label={threadControlLabel} tone={threadControlTone} />
-                    </span>}
+                    {attendance ? <span role="status" title={attendance.detail}>
+                      <StateBadge label={attendance.label} tone={attendance.tone} />
+                    </span> : null}
                   </div>
                   {returnLink ? (
                     <Link href={returnLink.href} className="mt-1 inline-flex min-h-8 max-sm:min-h-11 items-center gap-1 text-xs font-semibold text-[var(--cliente-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cliente-primary)]">
@@ -6703,6 +6710,11 @@ export default function ClienteInboxPage() {
 
               <div className={`${styles.headerActions} flex shrink-0 items-center gap-1.5 max-sm:ml-auto sm:flex-wrap sm:gap-2`}>
                 <div className="xl:hidden"><ClienteHelp compact /></div>
+                {canManageScheduledFollowUp && tenant?.tenantId && activeChat ? (
+                  <ScheduledFollowUp key={JSON.stringify([arrivalScope, activeChat.leadId])} tenantId={tenant.tenantId} chatId={activeChat.id}
+                    scheduleId={activeChat.commercialFollowUpId} lastInboundAt={toDate(activeChat.lastClientMessageAt)?.getTime()}
+                    channelsHref={canManageChannels ? channelsSettingsHref : null} />
+                ) : null}
                 {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
                 {canTakeoverThread ? (
                   <button

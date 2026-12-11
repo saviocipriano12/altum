@@ -226,6 +226,22 @@
 @media (prefers-reduced-motion: reduce) { .surface *, .connectDialog * { scroll-behavior: auto !important; transition: none !important; } }
 
 .headerActions { max-width: 100%; flex-wrap: wrap; }
+.scheduledFollowUpTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-height: 44px;
+  padding-inline: .65rem;
+  border: 1px solid var(--cliente-border);
+  border-radius: .75rem;
+  background: var(--cliente-card);
+  color: var(--cliente-card-text);
+  font-size: .75rem;
+  font-weight: 600;
+}
+.scheduledFollowUpTrigger:hover { background: var(--cliente-surface-hover); }
+.scheduledFollowUpTrigger svg { flex-shrink: 0; }
 :global(.client-route-stage):has(> .surface) { animation: none !important; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card) { animation: none !important; }
 
@@ -306,7 +322,6 @@
 @media (max-width: 639px) {
   .railHeading h1 { font-size: 1.35rem; }
   .railHeading .iconButton { width: 44px; height: 44px; }
-  .threadContext .threadControlState[data-handoff="false"] { display: none; }
   .surface .queueNav button { min-height: 37px; }
   .mobileMessageActionsButton { display: grid; width: 2.5rem; height: 2.5rem; flex-shrink: 0; place-items: center; border-radius: 999px; color: var(--cliente-card-text-muted); }
   .mobileMessageActionsButton:is(:hover, [aria-expanded="true"]) { background: var(--cliente-card); color: var(--cliente-card-text); }
