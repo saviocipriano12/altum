@@ -865,6 +865,7 @@ function UnifiedAgendaWorkspace() {
 
   const rowActions = {
     busyId,
+    now,
     canOperate,
     hasAssistedMeetings,
     onAppointmentAction: saveAppointmentStatus,
@@ -1450,6 +1451,7 @@ function AgendaBucketSection({
   tone,
   items,
   busyId,
+  now,
   canOperate,
   hasAssistedMeetings,
   onAppointmentAction,
@@ -1468,6 +1470,7 @@ function AgendaBucketSection({
   tone: "danger" | "info" | "neutral" | "success";
   items: UnifiedItem[];
   busyId: string | null;
+  now: Date;
   canOperate: boolean;
   hasAssistedMeetings: boolean;
   onAppointmentAction: (item: AppointmentItem, nextStatus: "confirmed" | "completed") => Promise<void>;
@@ -1503,7 +1506,7 @@ function AgendaBucketSection({
               conversationSourceHref(apt.sourceChatId, apt.sourceMessageId, apt.sourceMessageGeneration, apt.sourceMessageRevision), tenantId,
             ) : null;
             const notifyHref = sourceHref && canReplyInInbox && apt.status === "confirmed" &&
-              entry.start !== null && entry.start > Date.now()
+              entry.start !== null && entry.start > now.getTime()
               ? sourceHref + "&confirmAppointmentId=" + encodeURIComponent(apt.id) : null;
             const open = isOpenAppointment(apt);
             const isBusy = busyId === entry.id;

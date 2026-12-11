@@ -51,6 +51,7 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
   const [latest, setLatest] = useState<EditableAppointment | null | undefined>(undefined);
   const [customerReview, setCustomerReview] = useState<AppointmentCustomerReview | null>(null);
   const [reviewedCustomerRevision, setReviewedCustomerRevision] = useState<string>();
+  const customerReviewPanel = useRef<HTMLElement>(null);
   const mustReviewCustomer = customerReview !== null && customerReview.revision !== reviewedCustomerRevision;
 
   const original = appointmentRange(baseline);
@@ -64,6 +65,10 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
     active.current = true;
     return () => { active.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (customerReview) customerReviewPanel.current?.focus();
+  }, [customerReview]);
 
   function dismiss() {
     if (!pending.current) onDismiss(needsReview);
@@ -185,7 +190,8 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
             {baseline.endAt && <p>Fim atual · {formatLocalCalendarTime(baseline.endAt, "Sem data", companyTimeZone)}</p>}
           </div>}
         </div>
-        {customerReview && !needsReview && <section aria-labelledby="appointment-new-messages" className="space-y-3 rounded-xl border border-[var(--cliente-border)] p-3 text-sm">
+        {customerReview && !needsReview && <section ref={customerReviewPanel} tabIndex={-1} aria-labelledby="appointment-new-messages"
+          className="space-y-3 rounded-xl border border-[var(--cliente-border)] p-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cliente-primary)]">
           <h3 id="appointment-new-messages" className="font-semibold" role="status">O cliente respondeu depois do pedido</h3>
           {customerReview.messages.map((message) => <blockquote key={message.id} className="whitespace-pre-wrap break-words border-l-2 border-[var(--cliente-border)] pl-2">{message.text}</blockquote>)}
           <a href={customerReview.conversationHref} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center font-medium underline">
