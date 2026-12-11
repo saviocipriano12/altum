@@ -19,6 +19,15 @@ test("configuracao antiga de envio automatico continua funcionando", () => {
   assert.equal(rollout.rolloutPercent, 100);
 });
 
+test("desativar o agente prevalece sobre o envio automático legado", () => {
+  const rollout = normalizeEcommerceAgentRollout({ mode: "off", rolloutPercent: 100 }, true);
+  const decision = decideEcommerceAgentExecution({ rollout, tenantId: "tenant-a", actionId: "action-a",
+    templateEnabled: true, hasTemplate: true, hasPhone: true });
+  assert.equal(rollout.mode, "off");
+  assert.equal(decision.shouldSend, false);
+  assert.equal(decision.reason, "mode_off");
+});
+
 test("shadow avalia sem enviar", () => {
   const decision = decideEcommerceAgentExecution({
     rollout: normalizeEcommerceAgentRollout({ mode: "shadow", rolloutPercent: 100 }),

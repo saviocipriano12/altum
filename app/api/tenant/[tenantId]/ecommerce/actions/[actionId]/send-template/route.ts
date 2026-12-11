@@ -81,10 +81,22 @@ export async function POST(
     const chatId = result.chatId;
 
     const markDone = body.markDone !== false;
-    await actionRef.set(
-      {
-        status: markDone ? "done" : "sent",
-        whatsappSentAt: FieldValue.serverTimestamp(),
+    await adminDb.runTransaction(async (tx) => {
+      const current = (await tx.get(actionRef)).data();
+      if (!current || current.tenantId !== tenantId || current.whatsappDelivery?.jobId !== result.jobId) {
+        throw new Error("O vínculo da confirmação mudou após o envio.");
+      }
+      const sameReceipt = current.whatsappMetaMessageId === result.metaMessageId;
+      const dismissed = current.status === "dismissed";
+      if (sameReceipt && (dismissed || current.status === "done" || (!markDone && current.status === "sent"))) return;
+      tx.update(actionRef, {
+        ...(dismissed ? {} : {
+          status: markDone ? "done" : "sent",
+          resolvedAt: markDone ? FieldValue.serverTimestamp() : null,
+          resolvedBy: markDone ? user.uid : null,
+          resolvedByName: markDone ? user.name : null,
+        }),
+        whatsappSentAt: sameReceipt && current.whatsappSentAt ? current.whatsappSentAt : FieldValue.serverTimestamp(),
         whatsappSentBy: result.actor.id,
         whatsappSentByName: result.actor.name,
         whatsappChatId: chatId,
@@ -92,13 +104,9 @@ export async function POST(
         whatsappTemplateLanguage: languageCode,
         whatsappTemplateParams: resolvedParams,
         whatsappMetaMessageId: result.metaMessageId || null,
-        resolvedAt: markDone ? FieldValue.serverTimestamp() : null,
-        resolvedBy: markDone ? user.uid : null,
-        resolvedByName: markDone ? user.name : null,
         updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    });
 
     const leadId = result.leadId;
     if (leadId) {

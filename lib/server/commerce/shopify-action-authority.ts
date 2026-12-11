@@ -104,7 +104,8 @@ export async function prepareAutomaticShopifyAction(tenantId: string, actionId: 
 }
 
 export async function validateEcommerceDeliveryAuthority(tx: FirebaseFirestore.Transaction, tenantId: string, action: FirebaseFirestore.DocumentData,
-  guard: EcommerceDeliveryAuthority, chatId: string, template: ReturnType<typeof normalizeOutboundTemplate>) {
+  guard: EcommerceDeliveryAuthority, chatId: string, template: ReturnType<typeof normalizeOutboundTemplate>,
+  proposedChat?: FirebaseFirestore.DocumentData) {
   try {
     if (guard.protocolVersion !== 1 || action.sourceProtocolVersion !== 1 || action.provider !== "shopify" || action.tenantId !== tenantId
       || action.sourceEventId !== guard.sourceEventId || action.sourceActionFingerprint !== guard.actionFingerprint
@@ -126,10 +127,11 @@ export async function validateEcommerceDeliveryAuthority(tx: FirebaseFirestore.T
       || (action.type === "tracking_available" && (String(current.trackingCode || "") !== String(action.metadata?.trackingCode || "") || String(current.trackingUrl || "") !== String(action.metadata?.trackingUrl || "")))) throw new Error("BUSINESS_STATE_CHANGED");
     const [lead, chat, state] = await Promise.all([tx.get(adminDb.collection("leads").doc(action.leadId)), tx.get(adminDb.collection("chats").doc(chatId)),
       tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chatId)))]);
-    if (lead.data()?.tenantId !== tenantId || chat.data()?.tenantId !== tenantId || chat.data()?.isGroup === true || (chat.data()?.channel && chat.data()?.channel !== "whatsapp")
+    const destination = chat.exists ? chat.data() : proposedChat;
+    if (lead.data()?.tenantId !== tenantId || destination?.tenantId !== tenantId || destination?.isGroup === true || (destination?.channel && destination.channel !== "whatsapp")
       || (lead.data()?.telefone && normalizePhone(String(lead.data()?.telefone)) !== normalizePhone(String(action.customerPhone || "")))
-      || (chat.data()?.leadId && chat.data()?.leadId !== action.leadId)
-      || normalizePhone(String(chat.data()?.contactPhone || "")) !== normalizePhone(String(action.customerPhone || ""))) throw new Error("DESTINATION_CHANGED");
+      || (destination?.leadId && destination.leadId !== action.leadId)
+      || normalizePhone(String(destination?.contactPhone || "")) !== normalizePhone(String(action.customerPhone || ""))) throw new Error("DESTINATION_CHANGED");
     const plan = source.occurrence.actionPlan;
     if (plan && (!Array.isArray(plan.actions) || !plan.actions.some((entry: { id: string; fingerprint: string }) => entry.id === guard.actionId && entry.fingerprint === guard.actionFingerprint))) throw new Error("PLAN_CHANGED");
     if (guard.automatic) {

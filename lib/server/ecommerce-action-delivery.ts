@@ -8,6 +8,9 @@ import { queueTenantChatTemplate, processChatOutboundJobs } from "./chat-outboun
 import { prepareAutomaticShopifyAction, validateEcommerceDeliveryAuthority, EcommerceActionAuthorizationError, type EcommerceDeliveryAuthority } from "./commerce/shopify-action-authority";
 import { readAuthorizedShopifyOccurrence } from "./commerce/shopify-occurrence";
 import { commerceSnapshotDigest } from "./commerce/event-identity";
+import { assertHumanChatActor } from "./human-outbound-authority";
+import { assertAssignedCommercialRecordAccess } from "./commercial-access";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 
 export class EcommerceDeliveryPendingError extends Error {
   constructor(readonly jobId: string, readonly chatId: string) {
@@ -53,9 +56,34 @@ export async function deliverEcommerceActionTemplate(input: {
       throw new Error("Conversa ecommerce fora do tenant ou destinatario aceito.");
     }
     if (binding && !chat.exists) throw new Error("Conversa do envio aceito removida. Nao sera substituida automaticamente.");
-    if (data.leadId) {
-      const lead = await tx.get(adminDb.collection("leads").doc(String(data.leadId)));
-      if (!lead.exists || lead.data()?.tenantId !== input.tenantId) throw new Error("Lead da acao ecommerce fora do tenant.");
+    const lead = data.leadId ? (await tx.get(adminDb.collection("leads").doc(String(data.leadId)))).data() : undefined;
+    if (data.leadId && lead?.tenantId !== input.tenantId) throw new Error("Lead da acao ecommerce fora do tenant.");
+    const proposedChat = chat.exists ? undefined : {
+      tenantId: input.tenantId, channel: "whatsapp", contactPhone: phone, contactPhoneNormalized: phone,
+      contactName: String(data.customerName || phone), leadId: data.leadId || null, status: "open",
+      assignedTo: lead ? resolveCommercialAssigneeId(lead) || null : null,
+    };
+    if (!input.automatic || data.sourceProtocolVersion !== 1) {
+      const membership = await assertHumanChatActor(input.tenantId, chatRef.id, input.actor.id, tx, proposedChat);
+      if (lead) assertAssignedCommercialRecordAccess(membership, input.actor.id, lead);
+    }
+    const identity = createChatOutboundIdentity({ tenantId: input.tenantId, chatId: chatRef.id, clientRequestId: requestId });
+    const leadId = String(data.leadId || "");
+    if (binding) {
+      if (binding.jobId !== identity.jobId || binding.messageId !== identity.messageId) throw new Error("Vinculo de entrega ecommerce alterado apos aceite.");
+      const [job, message] = await Promise.all([
+        tx.get(adminDb.collection("chat_outbound_jobs").doc(identity.jobId)), tx.get(adminDb.collection("messages").doc(identity.messageId)),
+      ]);
+      const receipt = job.data(), sentMessage = message.data();
+      if (receipt?.status === "completed") {
+        if (receipt.tenantId !== input.tenantId || receipt.chatId !== chatRef.id || receipt.clientRequestId !== requestId ||
+          receipt.messageId !== identity.messageId || sentMessage?.tenantId !== input.tenantId || sentMessage.chatId !== chatRef.id ||
+          sentMessage.outboundJobId !== identity.jobId) throw new Error("Recibo ecommerce fora do escopo do envio.");
+        const metaMessageId = String(sentMessage.metaMessageId || "");
+        if (!metaMessageId) throw new EcommerceDeliveryPendingError(identity.jobId, chatRef.id);
+        return { receipt: { chatId: chatRef.id, leadId, jobId: identity.jobId, messageId: identity.messageId, metaMessageId,
+          actor: { id: String(receipt.actorId || ""), name: String(receipt.actorName || "") } } };
+      }
     }
     let ecommerceAuthority = binding?.ecommerceAuthority;
     if (data.sourceProtocolVersion === 1) {
@@ -65,18 +93,16 @@ export async function deliverEcommerceActionTemplate(input: {
         actionFingerprint: data.sourceActionFingerprint, sourceClaimToken: source.occurrence.claimToken,
         automatic: input.automatic === true, configurationDigest: input.automatic ? source.occurrence.actionPlan?.configurationDigest : null,
         templateDigest: commerceSnapshotDigest(template) };
-      await validateEcommerceDeliveryAuthority(tx, input.tenantId, data, ecommerceAuthority, chatRef.id, template);
+      await validateEcommerceDeliveryAuthority(tx, input.tenantId, data, ecommerceAuthority, chatRef.id, template, proposedChat);
     }
-    if (!chat.exists) tx.create(chatRef, { tenantId: input.tenantId, channel: "whatsapp", contactPhone: phone, contactPhoneNormalized: phone,
-      contactName: String(data.customerName || phone), leadId: data.leadId || null, status: "open", ownerName: input.actor.name,
+    if (proposedChat) tx.create(chatRef, { ...proposedChat,
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), lastMessageTime: FieldValue.serverTimestamp(), lastMessage: "" });
     else if (!chat.data()?.channel) tx.set(chatRef, { channel: "whatsapp", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-    const identity = createChatOutboundIdentity({ tenantId: input.tenantId, chatId: chatRef.id, clientRequestId: requestId });
-    if (binding && (binding.jobId !== identity.jobId || binding.messageId !== identity.messageId)) throw new Error("Vinculo de entrega ecommerce alterado apos aceite.");
     if (!binding) tx.set(actionRef, { whatsappDelivery: { chatId: chatRef.id, fingerprint, jobId: identity.jobId, messageId: identity.messageId, ...(ecommerceAuthority ? { ecommerceAuthority } : {}) },
       updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-    return { chatId: chatRef.id, leadId: String(data.leadId || ""), ecommerceAuthority, ...identity };
+    return { chatId: chatRef.id, leadId, ecommerceAuthority };
   });
+  if (pinned.receipt) return pinned.receipt;
   const accepted = await queueTenantChatTemplate({ tenantId: input.tenantId, chatId: pinned.chatId, ...template, headerMedia: template.headerMedia || undefined, actor: input.actor, clientRequestId: requestId, ecommerceAuthority: pinned.ecommerceAuthority });
   await processChatOutboundJobs({ jobId: accepted.jobId, limit: 1 });
   const [job, message] = await adminDb.getAll(adminDb.collection("chat_outbound_jobs").doc(accepted.jobId), adminDb.collection("messages").doc(accepted.messageId));

@@ -15,7 +15,7 @@ export class HumanOutboundAuthorityError extends TenantAccessError {
 
 /** The retry requester is not the original author. Both need current authority
  * when a human-authored message reaches its durable provider-attempt fence. */
-export async function assertHumanChatActor(tenantId: string, chatId: string, actorId: string, tx?: Transaction) {
+export async function assertHumanChatActor(tenantId: string, chatId: string, actorId: string, tx?: Transaction, proposedChat?: Row) {
   if (![tenantId, chatId, actorId].every(id)) throw new HumanOutboundAuthorityError();
   try {
     if (tx) {
@@ -33,8 +33,9 @@ export async function assertHumanChatActor(tenantId: string, chatId: string, act
     await assertTenantModule(tenantId, "inbox");
     assertTenantCapability(membership, "respond_inbox");
     const ref = adminDb.collection("chats").doc(chatId), chat = tx ? await tx.get(ref) : await ref.get();
-    if (!chat.exists || chat.data()?.tenantId !== tenantId) throw new HumanOutboundAuthorityError();
-    const row = chat.data()!, channels = new Map<string, Row>();
+    const row = chat.exists ? chat.data() : tx ? proposedChat : undefined;
+    if (row?.tenantId !== tenantId) throw new HumanOutboundAuthorityError();
+    const channels = new Map<string, Row>();
     if (row.channelId != null && row.channelId !== "") {
       const channelId = id(row.channelId);
       if (!channelId) throw new HumanOutboundAuthorityError();
@@ -46,6 +47,7 @@ export async function assertHumanChatActor(tenantId: string, chatId: string, act
     const current = currentChatAuthority(tenantId, row, channels);
     if (!current) throw new HumanOutboundAuthorityError();
     assertAssignedCommercialRecordAccess(membership, actorId, current);
+    return membership;
   } catch (error) {
     if (error instanceof TenantAccessError || error instanceof CurrentUserAuthorityError) throw new HumanOutboundAuthorityError();
     // A temporary Firestore/Auth error is recoverable and must not be reported

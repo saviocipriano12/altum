@@ -35,7 +35,7 @@ function clampFraction(value: unknown, min: number, max: number, fallback: numbe
 export function normalizeEcommerceAgentRollout(value: unknown, legacyAutoSend = false): EcommerceAgentRollout {
   const raw = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const requestedMode = clean(raw.mode, 20).toLowerCase();
-  const mode: EcommerceAgentMode = requestedMode === "shadow" || requestedMode === "automatic"
+  const mode: EcommerceAgentMode = requestedMode === "off" || requestedMode === "shadow" || requestedMode === "automatic"
     ? requestedMode
     : legacyAutoSend
       ? "automatic"

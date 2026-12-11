@@ -1,13 +1,24 @@
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createHmac, randomUUID } from "node:crypto";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
-const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
+  GCLOUD_PROJECT: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
+const { adminAuth, adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { deliverEcommerceActionTemplate, EcommerceDeliveryPendingError } = await import("../lib/server/ecommerce-action-delivery.ts");
 const { processTenantEcommerceActions } = await import("../lib/server/ecommerce-agent.ts");
 const { normalizeEcommerceAutomationSettings } = await import("../lib/server/ecommerce.ts");
-const tenantId = `qa_ecommerce_delivery_${Date.now()}`, channelId = `${tenantId}_channel`;
+const { shopifyConnectionLease, shopifyAuthorityDigest, shopifyTopicCallbackToken } = await import("../lib/server/commerce/shopify-connection-authority.ts");
+const { POST: shopifyWebhook } = await import("../app/api/webhooks/ecommerce/[provider]/route.ts");
+const { POST: sendAction } = await import("../app/api/tenant/[tenantId]/ecommerce/actions/[actionId]/send-template/route.ts");
+const tenantId = `qa_ecommerce_delivery_${randomUUID()}`, channelId = `${tenantId}_channel`;
+const actor = { id: `${tenantId}_owner`, name: "Atendente QA" };
+const agent = { id: "qa-agent", name: "Agente QA" };
+const actorEmail = `${actor.id}@demo.invalid`, password = randomUUID();
+const shopDomain = `fixture-${randomUUID().slice(0, 8)}.myshopify.com`, connectionId = `${tenantId}_shopify`;
+const shopifySecret = `fixture-${randomUUID()}`;
+process.env.SHOPIFY_CLIENT_SECRET = shopifySecret;
 const originalFetch = globalThis.fetch;
 let sends = 0, loseAck = false, omitId = false;
 let duringSend: (() => Promise<void>) | null = null;
@@ -22,29 +33,78 @@ globalThis.fetch = async (url, init) => {
   if (loseAck) throw new Error("simulated lost ecommerce acknowledgement");
   return Response.json({ messages: omitId ? [] : [{ id: `wamid.qa-ecommerce-${sends}` }] });
 };
-await adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", status: "active", provider: "meta_whatsapp", accessToken: "qa-only", phoneNumberId: "qa-ecommerce-number" });
+const settings = adminDb.collection("tenant_settings").doc(tenantId);
+const actorProfile = adminDb.collection("users").doc(actor.id);
+const ownerMembership = adminDb.collection("tenant_users").doc(`${tenantId}_${actor.id}`);
+const tenantRef = adminDb.collection("tenants").doc(tenantId);
+const shopifyConnection = adminDb.collection("ecommerce_connections").doc(connectionId);
+const connection = { tenantId, provider: "shopify", status: "active", storeId: shopDomain };
+const callbackToken = shopifyTopicCallbackToken(shopifySecret, "ORDERS_PAID");
+await Promise.all([
+  adminAuth.createUser({ uid: actor.id, email: actorEmail, password }),
+  actorProfile.set({ status: "active", name: actor.name }),
+  ownerMembership.set({ userId: actor.id, tenantId, role: "client_owner", status: "active" }),
+  tenantRef.set({ name: "Empresa fictícia de confirmação", status: "active", billingStatus: "active" }),
+  adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", status: "active", provider: "meta_whatsapp",
+    accessToken: "qa-only", phoneNumberId: "qa-ecommerce-number", channelScope: "shared" }),
+  shopifyConnection.set({ ...connection, shopifyWebhookBinding: { version: 1, lease: shopifyConnectionLease(connectionId, connection),
+    shopDomain, shopId: "gid://shopify/Shop/102", tokenDigest: shopifyAuthorityDigest(shopifySecret), topics: ["ORDERS_PAID"],
+    topicTokenDigests: { ORDERS_PAID: shopifyAuthorityDigest(callbackToken) }, subscriptionIds: { ORDERS_PAID: "gid://shopify/WebhookSubscription/103" } } }),
+]);
 let sequence = 0;
 async function fixture(name: string) {
   const actionId = `${tenantId}_${name}`, phone = `55110000${String(++sequence).padStart(5, "0")}`;
   await adminDb.collection("ecommerce_commercial_actions").doc(actionId).set({ tenantId, type: "purchase_confirmation", status: "pending", customerPhone: phone,
     customerName: "Cliente QA", nextAttemptAt: new Date(0), createdAt: new Date(), leadId: "" });
-  return { tenantId, actionId, templateName: "qa_purchase", languageCode: "pt_BR", bodyParams: ["Cliente QA"], actor: { id: "qa-human", name: "Atendente QA" } };
+  return { tenantId, actionId, templateName: "qa_purchase", languageCode: "pt_BR", bodyParams: ["Cliente QA"], actor };
 }
 const automation = normalizeEcommerceAutomationSettings({ agent: { mode: "automatic", rolloutPercent: 100 },
   purchaseConfirmation: { enabled: true, templateName: "qa_purchase", languageCode: "pt_BR", params: ["Cliente QA"] } });
-const processActions = () => processTenantEcommerceActions({ tenantId, automation, actor: { id: "qa-agent", name: "Agente QA" }, source: "scheduled" });
+const processActions = () => processTenantEcommerceActions({ tenantId, automation, actor: agent, source: "scheduled" });
+
+async function shopifyFixture() {
+  const orderId = String(8600 + ++sequence), phone = `55110000${String(sequence).padStart(5, "0")}`;
+  const timestamp = new Date().toISOString();
+  const body = JSON.stringify({ id: Number(orderId), name: `#QA-${orderId}`, financial_status: "paid", fulfillment_status: "unfulfilled",
+    created_at: timestamp, updated_at: timestamp, total_price: "89.90", currency: "BRL",
+    customer: { id: Number(orderId), phone, first_name: "Cliente", last_name: "QA" },
+    line_items: [{ id: 991, title: "Produto fictício", quantity: 1, price: "89.90" }] });
+  const params = new URLSearchParams({ tenantId, connectionId, origin: callbackToken });
+  // Let the signed order produce an action. The scheduled worker under test
+  // owns the first attempt after the template has been configured.
+  const before = sends;
+  await settings.set({ tenantId, ecommerceAutomation: { agent: { mode: "off" } } }, { merge: true });
+  const response = await shopifyWebhook(new Request(`http://127.0.0.1/api/webhooks/ecommerce/shopify?${params}`, {
+    method: "POST", body, headers: { "content-type": "application/json", "x-shopify-shop-domain": shopDomain,
+      "x-shopify-topic": "orders/paid", "x-shopify-webhook-id": `${tenantId}_${orderId}`,
+      "x-shopify-hmac-sha256": createHmac("sha256", shopifySecret).update(body).digest("base64") },
+  }), { params: Promise.resolve({ provider: "shopify" }) });
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result));
+  assert.equal(result.completed, true);
+  assert.equal(sends, before, "A confirmação não deve sair com a automação desligada");
+  await settings.set({ tenantId, ecommerceAutomation: automation }, { merge: true });
+  const actions = await adminDb.collection("ecommerce_commercial_actions").where("tenantId", "==", tenantId)
+    .where("sourceEventId", "==", result.eventId).get();
+  const confirmation = actions.docs.find((doc) => doc.data().type === "purchase_confirmation");
+  assert.ok(confirmation);
+  assert.equal(confirmation.data().status, "pending");
+  return { tenantId, actionId: confirmation.id, phone, leadId: confirmation.data().leadId,
+    templateName: "qa_purchase", languageCode: "pt_BR", bodyParams: ["Cliente QA"], actor };
+}
 after(async () => {
   globalThis.fetch = originalFetch; mock.restoreAll();
-  for (const collection of ["ecommerce_commercial_actions", "ecommerce_agent_traces", "ecommerce_agent_runs", "ecommerce_agent_dead_letters", "messages", "chats", "chat_state", "chat_outbound_jobs", "chat_outbound_locks", "tenant_channels", "crm_observation_jobs"]) {
-    const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
-    await Promise.all(rows.docs.map(row => row.ref.delete()));
+  for (const collection of await adminDb.listCollections()) {
+    const rows = await collection.where("tenantId", "==", tenantId).get();
+    for (const row of rows.docs) await adminDb.recursiveDelete(row.ref);
   }
+  await Promise.all([actorProfile.delete(), tenantRef.delete(), adminAuth.deleteUser(actor.id)]);
   await adminDb.terminate();
 });
 
-test("concurrent manual/automatic callers share one bound chat, message and template delivery", async () => {
+test("concurrent operator requests share one bound chat, message and template delivery", async () => {
   const input = await fixture("concurrent"), before = sends;
-  await Promise.allSettled(Array.from({ length: 6 }, (_, i) => deliverEcommerceActionTemplate({ ...input, actor: { id: `qa-actor-${i}`, name: "QA" } })));
+  await Promise.allSettled(Array.from({ length: 6 }, () => deliverEcommerceActionTemplate(input)));
   const sent = await deliverEcommerceActionTemplate(input);
   assert.equal(sends, before + 1); assert.ok(sent.metaMessageId);
   const action = (await adminDb.collection("ecommerce_commercial_actions").doc(input.actionId).get()).data()!;
@@ -54,6 +114,72 @@ test("concurrent manual/automatic callers share one bound chat, message and temp
     assert.equal(rows.size, 1);
   }
   await adminDb.collection("ecommerce_commercial_actions").doc(input.actionId).update({ status: "done", whatsappSentAt: new Date() });
+});
+
+test("revoked operator is refused before reserving a destination or creating a chat", async () => {
+  const input = await fixture("revoked-before-binding");
+  const action = adminDb.collection("ecommerce_commercial_actions").doc(input.actionId);
+  const before = sends;
+  const phone = (await action.get()).data()!.customerPhone;
+  await actorProfile.update({ status: "blocked" });
+  try {
+    await assert.rejects(deliverEcommerceActionTemplate(input), { code: "outbound_authority_revoked" });
+    assert.equal((await action.get()).data()?.whatsappDelivery, undefined);
+    assert.equal((await adminDb.collection("chats").where("tenantId", "==", tenantId).where("contactPhone", "==", phone).get()).size, 0);
+    assert.equal(sends, before);
+  } finally {
+    await actorProfile.update({ status: "active" });
+  }
+  await deliverEcommerceActionTemplate(input);
+  assert.equal(sends, before + 1);
+  await action.update({ status: "done" });
+});
+
+test("a verified purchase can send its first confirmation without an existing WhatsApp chat", async () => {
+  const input = await shopifyFixture(), before = sends;
+  const chats = adminDb.collection("chats").where("tenantId", "==", tenantId).where("contactPhone", "==", input.phone);
+  assert.equal((await chats.get()).size, 0);
+  const run = await processActions();
+  assert.equal(run.sent, 1, JSON.stringify(run.results));
+  const receipt = (await adminDb.collection("ecommerce_commercial_actions").doc(input.actionId).get()).data()!;
+  const actual = await chats.get();
+  assert.equal(actual.size, 1);
+  assert.equal(actual.docs[0].id, receipt.whatsappChatId);
+  assert.equal(actual.docs[0].data().leadId, input.leadId);
+  assert.equal(receipt.status, "done");
+  assert.equal(sends, before + 1);
+  assert.equal((await processActions()).sent, 0);
+  assert.equal(sends, before + 1);
+});
+
+test("the manual route can reopen a completed receipt without changing its recorded timestamp", async () => {
+  const input = await shopifyFixture(), before = sends;
+  const ref = adminDb.collection("ecommerce_commercial_actions").doc(input.actionId);
+  const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: actorEmail, password, returnSecureToken: true }),
+  });
+  assert.equal(login.status, 200);
+  const { idToken } = await login.json();
+  const send = () => sendAction(new Request("http://127.0.0.1/api/qa/send-template", { method: "POST",
+    headers: { authorization: `Bearer ${idToken}`, "content-type": "application/json" }, body: "{}" }),
+  { params: Promise.resolve({ tenantId, actionId: input.actionId }) });
+  const first = await send(), sent = await first.json();
+  assert.equal(first.status, 200, JSON.stringify(sent));
+  const original = await ref.get();
+  assert.equal(original.data()?.status, "done");
+  const second = await send();
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), sent);
+  assert.ok((await ref.get()).updateTime?.isEqual(original.updateTime!));
+  await ref.update({ status: "dismissed" });
+  const dismissed = await ref.get();
+  const replay = await send();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), sent);
+  assert.ok((await ref.get()).updateTime?.isEqual(dismissed.updateTime!));
+  await ref.update({ status: "done" });
+  assert.equal(sends, before + 1);
 });
 
 for (const missing of [false, true]) test(`uncertain ecommerce delivery is never resent, including HTTP without ID (${missing})`, async () => {
@@ -97,7 +223,7 @@ test("lost acknowledgement of action binding leaves no delivery and resumes the 
 });
 
 test("expired new action claim reconciles an already completed outbox instead of sending again", async () => {
-  const input = await fixture("recover-completed"); await deliverEcommerceActionTemplate(input); const before = sends;
+  const input = await shopifyFixture(); await deliverEcommerceActionTemplate(input); const before = sends;
   await adminDb.collection("ecommerce_commercial_actions").doc(input.actionId).update({ status: "processing", deliveryProtocolVersion: 1, processingStartedAt: new Date(0), processingRunId: "qa-crashed" });
   const result = await processActions(); assert.equal(result.sent, 1); assert.equal(sends, before);
   assert.equal((await adminDb.collection("ecommerce_commercial_actions").doc(input.actionId).get()).data()?.status, "done");
@@ -121,7 +247,7 @@ test("manual and automatic entry points are wired to the same durable helper", a
 });
 
 test("automatic uncertain action stays pending without exhausting attempts or declaring done", async () => {
-  const input = await fixture("automatic-pending"), before = sends;
+  const input = await shopifyFixture(), before = sends;
   loseAck = true;
   try {
     const first = await processActions(); assert.equal(first.pendingDelivery, 1); assert.equal(first.sent, 0);
@@ -153,7 +279,7 @@ test("removed bound conversation is not replaced by another delivery target", as
 });
 
 for (const uncertain of [false, true]) test(`worker losing action ownership cannot overwrite the newer claim (uncertain=${uncertain})`, async () => {
-  const input = await fixture(`owner-${uncertain}`), ref = adminDb.collection("ecommerce_commercial_actions").doc(input.actionId);
+  const input = await shopifyFixture(), ref = adminDb.collection("ecommerce_commercial_actions").doc(input.actionId);
   duringSend = async () => { await ref.update({ processingRunId: "qa-new-owner", lastSendError: "preserve-new-owner" }); };
   loseAck = uncertain;
   try {
