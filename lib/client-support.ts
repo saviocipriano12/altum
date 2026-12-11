@@ -5,9 +5,9 @@ export const CLIENT_SUPPORT_PATH = "/cliente/painel/suporte";
 export const SUPPORT_HANDOFF_LIMIT = 1_200;
 export const CLIENT_SUPPORT_PHONE = "+55 31 97254-5430";
 export const CLIENT_SUPPORT_EMAIL = "suporte.altum@gmail.com";
-export const SUPPORT_TOPICS = ["profile", "access", "channels", "billing", "notifications", "unknown"] as const;
+export const SUPPORT_TOPICS = ["profile", "access", "channels", "billing", "commercial_billing", "notifications", "unknown"] as const;
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
-export type SupportDestination = "profile" | "access" | "channels" | "personal_channel" | "billing" | "notifications";
+export type SupportDestination = "profile" | "access" | "channels" | "personal_channel" | "billing" | "commercial_billing" | "notifications";
 export type SupportChannel = "whatsapp" | "instagram" | "messenger";
 export type SupportConnectionState = "credential_ok" | "paused" | "reconnect" | "use_channel_settings" |
   "unavailable" | "receiving" | "webhook_missing" | "status_outdated" | "repaired" | "repair_unconfirmed" | "changed";
@@ -56,11 +56,21 @@ export function requestsHumanSupport(message: string) {
 export function detectSupportTopic(message: string): SupportTopic {
   const text = normalText(message);
   if (/\b(notificac\w*|alertas?|avisos?|push)\b/.test(text)) return "notifications";
-  if (/\b(faturamento|assinatura|cartao|faturas?|cobranc\w*|pagamento)\b/.test(text)) return "billing";
+  if (/\b(assinatura|plano|fatura|cobranca|pagamento) d[ao] (cyprian|plataforma)\b/.test(text)) return "billing";
+  const mentionsCharge = /\b(pagament\w*|pagou|pagar|cobranc\w*|faturas?|pix|boletos?|recebiment\w*|cobrar)\b/.test(text);
+  const mentionsSale = /\b(pedidos?|vendas?|cobrancas? comercia(?:l|is))\b/.test(text)
+    || /\b(?:meus?|minhas?|seus?|suas?|dos?|das?|de(?: um(?:a)?)?|para (?:o|a|um|uma)) (?:clientes?|comprador\w*|leads?)\b/.test(text)
+    || /\b(?:o|a|um|uma) (?:cliente|comprador\w*|lead) (?:ja |ainda |nao )*(?:pagou|fez o pix|pediu o boleto)\b/.test(text);
+  if (mentionsCharge && mentionsSale) return "commercial_billing";
+  if (/\b(faturamento|assinatura|cartao|faturas?|cobranc\w*|pagamento|meu plano|plano atual)\b/.test(text)) return "billing";
   if (/\b(whatsapp|instagram|messenger|canais|canal|parear|conectar|reconectar|qr code)\b/.test(text)) return "channels";
   if (/\b(senha|login|email|e-mail|acesso|confirmar email)\b/.test(text)) return "access";
   if (/\b(nome|foto de perfil|avatar|perfil pessoal)\b/.test(text)) return "profile";
   return "unknown";
+}
+
+export function requestsSubscriptionStatus(message: string) {
+  return /\b(status|situacao|venc\w*|pendente|atrasad\w*|em atraso|cancelad\w*|(?:assinatura|plano(?: atual)?) (?:esta )?ativ[oa]|paguei|(?:pagamento|fatura) (?:foi |esta )?(?:confirmad\w*|aprova\w*|pag[oa]))\b/.test(normalText(message));
 }
 
 export function redactSupportText(value: string) {

@@ -25,6 +25,7 @@ const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> 
   channels: { path: "/cliente/painel/configuracoes/canais", label: "Abrir canais da empresa" },
   personal_channel: { path: "/cliente/painel/configuracoes/meu-whatsapp", label: "Abrir Meu WhatsApp" },
   billing: { path: "/cliente/painel/configuracoes/faturamento", label: "Abrir plano e faturamento" },
+  commercial_billing: { path: "/cliente/painel/comercial?tab=finance", label: "Abrir cobranças de clientes" },
   notifications: { path: "/cliente/painel/conta?secao=preferencias", label: "Abrir preferências" },
 };
 

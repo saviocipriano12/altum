@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, supportChannelRequested } from "../lib/client-support";
+import { buildSupportHandoffSummary, clientSupportContactLinks, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested } from "../lib/client-support";
 
 test("support only renames an operator after a direct request with one valid display name", () => {
   assert.equal(requestedSupportName("Por favor, mude meu nome para Ana D’Ávila."), "Ana D’Ávila");
@@ -25,6 +25,21 @@ test("clear requests for human support can bypass topic classification", () => {
   assert.equal(requestsHumanSupport("Suporte humano, por favor!"), true);
   assert.equal(requestsHumanSupport("Um atendente da empresa perdeu a senha."), false);
   assert.equal(requestsHumanSupport("Não quero falar com um atendente."), false);
+});
+
+test("support distinguishes sales collections from the Cyprian subscription", () => {
+  assert.equal(detectSupportTopic("Meu cliente já pagou o Pix do pedido?"), "commercial_billing");
+  assert.equal(detectSupportTopic("Onde está a cobrança do meu cliente?"), "commercial_billing");
+  assert.equal(detectSupportTopic("A cliente já pagou?"), "commercial_billing");
+  assert.equal(detectSupportTopic("Sou cliente e o pagamento está pendente."), "billing");
+  assert.equal(detectSupportTopic("A cobrança da Cyprian venceu? Sou cliente há um ano."), "billing");
+  assert.equal(detectSupportTopic("Meu plano está ativo?"), "billing");
+  assert.equal(detectSupportTopic("Não recebo notificações do pagamento"), "notifications");
+  assert.equal(detectSupportTopic("E qual é a situação agora?"), "unknown");
+  assert.equal(requestsSubscriptionStatus("Já paguei e continua com problema"), true);
+  assert.equal(requestsSubscriptionStatus("Meu plano está ativo?"), true);
+  assert.equal(requestsSubscriptionStatus("E qual é a situação agora?"), true);
+  assert.equal(requestsSubscriptionStatus("Como troco o cartão?"), false);
 });
 
 test("the model's issue description has contact links and obvious credentials removed", () => {
