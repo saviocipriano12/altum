@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { buildSupportHandoffSummary, clientSupportContactLinks, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportAppointmentFromReturnHref, supportAppointmentHelpHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref } from "../lib/client-support";
 import { requestsSupportChargeDetails, supportChargeFromReturnHref, supportChargeHelpHref } from "../lib/client-support";
 import { supportChannelFromReturnHref, supportChannelHelpHref, supportChannelHref } from "../lib/client-support";
+import { supportCampaignHelpHref, supportConversationOrigin } from "../lib/client-support";
 
 test("support opens an exact company channel and rejects ambiguous or foreign references", () => {
   const tenantId = "empresa-a";
@@ -108,6 +109,31 @@ test("contextual help recognizes reply problems and keeps only the selected conv
   assert.equal(supportConversationFromReturnHref(href + "&chatId=outra-ficha", "empresa-qa"), null);
   assert.equal(supportConversationFromReturnHref("https://example.invalid" + href, "empresa-qa"), null);
   assert.equal(supportConversationFromReturnHref("/cliente/painel/conta?tenantId=empresa-qa&chatId=conversa-qa", "empresa-qa"), null);
+});
+
+test("support history follows the exact record and keeps general support separate", () => {
+  const tenantId = "empresa-a";
+  const read = (href: string | null, canManageCampaigns = true) => supportConversationOrigin(href, tenantId, canManageCampaigns);
+  const returnsTo = (supportHref: string) => new URL(supportHref, "https://cyprian.invalid").searchParams.get("voltar");
+  const firstChat = supportConversationHref(tenantId, "chat-1");
+  const firstAppointment = returnsTo(supportAppointmentHelpHref(tenantId, "reuniao-1"));
+  const firstRun = returnsTo(supportCampaignHelpHref(tenantId, { campaignId: "campanha-1", runId: "envio-1" }));
+
+  assert.deepEqual(read(null).storageScope, []);
+  assert.deepEqual(read(firstChat).storageScope, ["conversation", "chat-1"]);
+  assert.deepEqual(read(firstChat + "&messageId=mensagem-2").storageScope, read(firstChat).storageScope);
+  assert.deepEqual(read(supportConversationHref(tenantId, "chat-2")).storageScope, ["conversation", "chat-2"]);
+  assert.deepEqual(read(firstChat + "&tenantId=empresa-b").storageScope, []);
+  assert.deepEqual(read(supportConversationHref("empresa-b", "chat-1")).storageScope, []);
+  assert.deepEqual(read("/cliente/painel/inbox?chatId=chat-1").storageScope, read(firstChat).storageScope);
+  assert.deepEqual(read(firstAppointment).storageScope, ["appointment", "reuniao-1"]);
+  assert.deepEqual(read(firstAppointment + "&taskId=tarefa-1").storageScope, []);
+  assert.deepEqual(read(firstRun).storageScope, ["campaign", "campanha-1", "envio-1"]);
+  assert.deepEqual(read(firstRun?.replace("envio-1", "envio-2") ?? null).storageScope, ["campaign", "campanha-1", "envio-2"]);
+  assert.deepEqual(read(firstRun, false).storageScope, []);
+  assert.deepEqual(read(supportChannelHref(tenantId, "canal-1")).storageScope, ["channel", "canal-1"]);
+  assert.deepEqual(read(returnsTo(supportChargeHelpHref(tenantId, { kind: "finance", id: "cobranca-1" }))).storageScope,
+    ["finance", "cobranca-1"]);
 });
 
 test("human handoff carries the issue and the assistant's result with access and payment data hidden", () => {

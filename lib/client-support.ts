@@ -79,9 +79,10 @@ export function isSupportTopic(value: unknown): value is SupportTopic {
 }
 
 export function supportConversationFromReturnHref(href: string | null, tenantId: string) {
-  if (!href || !/^\/cliente\/painel\/inbox\?/.test(href)) return null;
+  if (!href || href.length > 1800 || !href.startsWith("/cliente/painel/inbox?")) return null;
   const { searchParams } = new URL(href, "https://cyprian.invalid");
-  if (searchParams.get("tenantId") !== tenantId) return null;
+  const tenants = searchParams.getAll("tenantId");
+  if (tenants.length > 1 || (tenants.length === 1 && tenants[0] !== tenantId)) return null;
   const ids = searchParams.getAll("chatId");
   return ids.length === 1 ? commercialRecordId(ids[0]) : null;
 }
@@ -91,11 +92,11 @@ export function supportConversationHref(tenantId: string, conversationId?: strin
 }
 
 export function supportAppointmentFromReturnHref(href: string | null, tenantId: string) {
-  if (!href || !/^\/cliente\/painel\/agenda\?/.test(href)) return null;
+  if (!href || href.length > 1800 || !href.startsWith("/cliente/painel/agenda?")) return null;
   const { searchParams } = new URL(href, "https://cyprian.invalid");
   const ids = searchParams.getAll("appointmentId");
   const tenants = searchParams.getAll("tenantId");
-  return ids.length === 1 && tenants.length === 1 && tenants[0] === tenantId && !searchParams.has("taskId")
+  return ids.length === 1 && (tenants.length === 0 || (tenants.length === 1 && tenants[0] === tenantId)) && !searchParams.has("taskId")
     ? commercialRecordId(ids[0]) : null;
 }
 
@@ -158,6 +159,23 @@ export function supportChargeHref(tenantId: string, charge: SupportChargeReferen
 
 export function supportChargeHelpHref(tenantId: string, charge: SupportChargeReference) {
   return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: supportChargeHref(tenantId, charge) });
+}
+
+export function supportConversationOrigin(href: string | null, tenantId: string, canManageCampaigns: boolean) {
+  const conversationId = supportConversationFromReturnHref(href, tenantId);
+  const appointmentId = supportAppointmentFromReturnHref(href, tenantId);
+  const campaignRun = canManageCampaigns ? supportCampaignFromReturnHref(href, tenantId) : null;
+  const charge = supportChargeFromReturnHref(href, tenantId);
+  const companyChannelId = supportChannelFromReturnHref(href, tenantId);
+
+  const storageScope: string[] = [];
+  if (conversationId) storageScope.push("conversation", conversationId);
+  if (appointmentId) storageScope.push("appointment", appointmentId);
+  if (campaignRun) storageScope.push("campaign", campaignRun.campaignId, campaignRun.runId);
+  if (charge) storageScope.push(charge.kind, charge.id);
+  if (companyChannelId) storageScope.push("channel", companyChannelId);
+
+  return { conversationId, appointmentId, campaignRun, charge, companyChannelId, storageScope };
 }
 
 export function supportImplementationHref(tenantId: string, readinessItem?: string, returnTo?: string | null) {

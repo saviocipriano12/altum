@@ -19,8 +19,8 @@ import { CAMPAIGN_RUNS_PATH, campaignRunHref, readCampaignRunReference, type Cam
 import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
-import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportCampaignFromReturnHref, supportChannelFromReturnHref, supportChannelHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportChannelCheckResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
-import { isSupportReference, isSupportTeamReplyId, readSupportChargeReference, supportChargeFromReturnHref,
+import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentHref, supportChannelHref, supportConversationHref, supportConversationOrigin, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportChannelCheckResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { isSupportReference, isSupportTeamReplyId, readSupportChargeReference,
   supportChargeHref, SUPPORT_SUBSCRIPTION_CARD_SUMMARY, type SupportChargeReference } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 import { canManageClientBilling } from "@/lib/tenant-billing-access";
@@ -162,8 +162,8 @@ function readConversation(key: string): Turn[] {
   }
 }
 
-function SupportConversation({ tenantId, userId, charge, companyChannelId }: {
-  tenantId: string; userId: string; charge: SupportChargeReference | null; companyChannelId: string | null;
+function SupportConversation({ tenantId, userId, origin, storageKey, returnTo }: {
+  tenantId: string; userId: string; origin: ReturnType<typeof supportConversationOrigin>; storageKey: string; returnTo: string | null;
 }) {
   const profile = useClientePersonalProfile();
   const { hasCapability } = useClienteTenant();
@@ -172,15 +172,9 @@ function SupportConversation({ tenantId, userId, charge, companyChannelId }: {
   const canRespond = hasCapability("respond_inbox");
   const canEditAgenda = hasCapability("edit_leads");
   const canManageCampaigns = hasCapability("manage_automations");
-  const search = useSearchParams();
-  const returnTo = workspaceReturnHref(search.get("voltar"), tenantId);
-  const conversationId = supportConversationFromReturnHref(returnTo, tenantId);
-  const appointmentId = supportAppointmentFromReturnHref(returnTo, tenantId);
-  const campaignRun = canManageCampaigns ? supportCampaignFromReturnHref(search.get("voltar"), tenantId) : null;
+  const { conversationId, appointmentId, campaignRun, charge, companyChannelId, storageScope } = origin;
   const home = workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel";
   const back = returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH) ? returnTo : home;
-  const storageKey = JSON.stringify(["cyprian-support", tenantId, userId,
-    ...(charge ? [charge.kind, charge.id] : []), ...(companyChannelId ? ["channel", companyChannelId] : [])]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [restored, setRestored] = useState(false);
   const [question, setQuestion] = useState("");
@@ -605,6 +599,7 @@ function SupportConversation({ tenantId, userId, charge, companyChannelId }: {
   const lastChargeTurn = charge ? turns.findLast(turn => turn.role === "assistant" && turn.destination === "commercial_billing") : undefined;
   const handoffCharge = readSupportChargeReference(lastChargeTurn?.charge);
   const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary} charge={handoffCharge || undefined}
+    originScope={storageScope}
     onRequested={() => setRequestsRevision(current => current + 1)} />;
 
   return (
@@ -825,6 +820,7 @@ export default function ClientSupportPage() {
 }
 
 function ScopedSupportConversation({ tenantId, userId, canManageBilling }: { tenantId: string; userId: string; canManageBilling: boolean }) {
+  const { hasCapability } = useClienteTenant();
   const search = useSearchParams();
   const reference = search.get("protocolo");
   const focusedReply = search.get("resposta");
@@ -862,8 +858,9 @@ function ScopedSupportConversation({ tenantId, userId, canManageBilling }: { ten
       </PanelCard>
     </div>;
   }
-  const charge = supportChargeFromReturnHref(search.get("voltar"), tenantId);
-  const companyChannelId = supportChannelFromReturnHref(search.get("voltar"), tenantId);
-  return <SupportConversation key={JSON.stringify([tenantId, userId, charge, companyChannelId])}
-    tenantId={tenantId} userId={userId} charge={charge} companyChannelId={companyChannelId} />;
+  const sourceHref = search.get("voltar");
+  const returnTo = workspaceReturnHref(sourceHref, tenantId);
+  const origin = supportConversationOrigin(returnTo ? sourceHref : null, tenantId, hasCapability("manage_automations"));
+  const storageKey = JSON.stringify(["cyprian-support", tenantId, userId, ...origin.storageScope]);
+  return <SupportConversation key={storageKey} tenantId={tenantId} userId={userId} origin={origin} storageKey={storageKey} returnTo={returnTo} />;
 }

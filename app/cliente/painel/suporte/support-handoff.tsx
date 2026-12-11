@@ -74,12 +74,12 @@ function readDraft(key: string, origin: string): HandoffDraft {
   return { summary: origin, receipt: null };
 }
 
-export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, charge, fixedSummary = false }: {
+export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, charge, originScope = [], fixedSummary = false }: {
   tenantId: string; userId: string; initialSummary: string; onRequested?: () => void; charge?: SupportChargeReference;
-  fixedSummary?: boolean;
+  originScope?: readonly string[]; fixedSummary?: boolean;
 }) {
   const key = JSON.stringify(["cyprian-support-handoff", tenantId, userId,
-    ...(charge ? [charge.kind, charge.id] : []), ...(fixedSummary ? [initialSummary] : [])]);
+    ...(charge ? [charge.kind, charge.id] : originScope), ...(fixedSummary ? [initialSummary] : [])]);
   const [draft, setDraft] = useState<HandoffDraft>({ summary: initialSummary, receipt: null });
   const [restored, setRestored] = useState(false);
   const [action, setAction] = useState<"send" | "prepare" | null>(null);
