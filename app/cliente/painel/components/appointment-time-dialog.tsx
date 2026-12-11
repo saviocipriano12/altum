@@ -306,18 +306,22 @@ export function AppointmentTimeDialog({ tenantId, appointment, confirmationRevie
           <p className="text-[var(--cliente-card-text-muted)]">
             {reviewedPreference.conflict ? "Esse horário estava ocupado na agenda interna quando o cliente pediu." : "Confira a disponibilidade antes de agendar."}
           </p>
-          {scheduling.dayHref && <a href={scheduling.dayHref} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center font-medium underline">Ver mensagem com o dia</a>}
-          {customerReview?.conversationHref !== scheduling.timeHref && (
-            <a href={scheduling.timeHref} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center font-medium underline">Ver mensagem com o horário</a>
-          )}
-          <CrmButton type="button" disabled={!!busy || mustReviewCustomer}
-            onClick={() => {
-              usedCustomerPreference.current = true;
-              setStart(appointmentDateTimeInput(new Date(reviewedPreference.startAt), companyTimeZone));
-              setEnd(appointmentDateTimeInput(new Date(reviewedPreference.endAt), companyTimeZone));
-              setEndEdited(false);
-              setError(null);
-            }}>Usar horário pedido</CrmButton>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <CrmButton type="button" disabled={!!busy || mustReviewCustomer}
+              onClick={() => {
+                usedCustomerPreference.current = true;
+                setStart(appointmentDateTimeInput(new Date(reviewedPreference.startAt), companyTimeZone));
+                setEnd(appointmentDateTimeInput(new Date(reviewedPreference.endAt), companyTimeZone));
+                setEndEdited(false);
+                setError(null);
+              }}>Usar horário pedido</CrmButton>
+            {scheduling.dayHref && (
+              <a href={scheduling.dayHref} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center font-medium underline">Ver mensagem com o dia</a>
+            )}
+            {customerReview?.conversationHref !== scheduling.timeHref && (
+              <a href={scheduling.timeHref} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center font-medium underline">Ver mensagem com o horário</a>
+            )}
+          </div>
         </section>}
         {!needsReview && !confirmingReservedTime && <fieldset disabled={!!busy || sourcesChecking} className="min-w-0 space-y-3">
           <legend className="mb-2 text-sm font-semibold text-[var(--cliente-card-text)]">Horário no fuso da empresa</legend>
