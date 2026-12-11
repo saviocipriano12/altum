@@ -57,6 +57,14 @@ test("Vercel schedules AI recovery every five minutes through its dedicated rout
   assert.ok(existsSync(routePathToFile(aiCrons[0].path)));
 });
 
+test("Vercel recovers due campaigns and outbound messages every minute without running daily maintenance", () => {
+  const { crons } = readJson<{ crons: Array<{ path: string; schedule: string }> }>("vercel.json");
+  const recovery = crons.find(({ path }) => path === "/api/internal/jobs/outbound/recover");
+  assert.equal(recovery?.schedule, "* * * * *");
+  assert.ok(existsSync(routePathToFile(recovery.path)));
+  assert.ok(crons.some(({ path, schedule }) => path === "/api/internal/jobs/outbound-campaigns/process?limit=100" && schedule === "30 11 * * *"));
+});
+
 test("commercial queues have a frequent VPS worker while Vercel remains the daily backstop", () => {
   const commerceTimer = readFileSync(join(process.cwd(), "infra/jobs/altum-job-commerce-actions.timer"), "utf8");
   const commercialTimer = readFileSync(join(process.cwd(), "infra/jobs/altum-job-commercial-agent.timer"), "utf8");

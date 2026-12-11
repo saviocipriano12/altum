@@ -1,6 +1,7 @@
 {
   "crons": [
     { "path": "/api/internal/jobs/commercial-os/process?limit=3", "schedule": "* * * * *" },
+    { "path": "/api/internal/jobs/outbound/recover", "schedule": "* * * * *" },
     { "path": "/api/internal/jobs/outbound-campaigns/process?limit=100", "schedule": "30 11 * * *" },
     { "path": "/api/internal/jobs/ai/recover", "schedule": "*/5 * * * *" },
     { "path": "/api/internal/jobs/finance/subscriptions", "schedule": "30 8 * * *" },

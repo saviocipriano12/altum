@@ -8,8 +8,12 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import type { File, GetSignedUrlConfig } from "@google-cloud/storage";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
-  FIREBASE_STORAGE_EMULATOR_HOST: "127.0.0.1:9199", STORAGE_EMULATOR_HOST: "http://127.0.0.1:9199", FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com",
+const firestoreEmulator = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+const storageEmulator = process.env.FIREBASE_STORAGE_EMULATOR_HOST || "127.0.0.1:9199";
+assert.match(firestoreEmulator, /^127\.0\.0\.1:\d+$/);
+assert.match(storageEmulator, /^127\.0\.0\.1:\d+$/);
+Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: firestoreEmulator,
+  FIREBASE_STORAGE_EMULATOR_HOST: storageEmulator, STORAGE_EMULATOR_HOST: `http://${storageEmulator}`, FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com",
   NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
 const { deliverCampaignRecipient } = await import("../lib/server/campaign-recipient-delivery.ts");
@@ -25,6 +29,7 @@ const { persistInboundMessageWithAdmission } = await import("../lib/server/messa
 const { getWhatsAppChannelById } = await import("../app/lib/server/whatsapp-channel.ts");
 const { appendCampaignPhoneOptOut, campaignPhoneOptOutRef, hasCampaignPhoneOptOut } = await import("../lib/server/whatsapp-campaign-opt-out.ts");
 const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
+const { GET: recoverOutbound } = await import("../app/api/internal/jobs/outbound/recover/route.ts");
 const tenantId = `qa_campaign_recipient_${Date.now()}`, bucket = adminStorage.bucket("demo-altum-qa-lab.appspot.com");
 const bytes = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex");
 let remoteBytes = bytes, downloads = 0, sends = 0, uploads = 0, signs = 0, unknown = false, omitId = false, earlyRead = false;
@@ -115,6 +120,47 @@ after(async () => {
   const [files] = await bucket.getFiles({ prefix: `chat-media/${tenantId}/` });
   await Promise.all(files.map(file => { assert.ok(file.name.startsWith(`chat-media/${tenantId}/`)); return file.delete(); }));
   await adminDb.terminate();
+});
+
+test("the cloud scheduler sends a due campaign and recovers a queued delivery once across duplicate invocations", async t => {
+  const previous = { CRON_SECRET: process.env.CRON_SECRET, OUTBOUND_JOBS_PROCESS_TOKEN: process.env.OUTBOUND_JOBS_PROCESS_TOKEN };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const invoke = (bearer: string) => recoverOutbound(new Request("http://127.0.0.1/api/internal/jobs/outbound/recover", {
+    headers: { authorization: `Bearer ${bearer}` },
+  }));
+  const jobs = adminDb.collection("outbound_campaign_jobs");
+  const due = await fixture("scheduler-due");
+  const future = await fixture("scheduler-future", "text", "meta", { delayMs: 3_600_000 });
+  const before = sends;
+  delete process.env.CRON_SECRET;
+  assert.equal((await invoke("qa-cron")).status, 503);
+  process.env.CRON_SECRET = "qa-cron";
+  process.env.OUTBOUND_JOBS_PROCESS_TOKEN = "qa-vps";
+  assert.equal((await invoke("qa-vps")).status, 401);
+  assert.equal(sends, before);
+  assert.equal((await jobs.doc(`${due.runId}_0`).get()).get("attempts"), 0);
+
+  const ticks = () => Promise.all([invoke("qa-cron"), invoke("qa-cron")]);
+  const campaignTicks = await ticks();
+  for (const tick of campaignTicks) assert.equal(tick.status, 200, await tick.clone().text());
+  assert.equal(sends, before + 1);
+  assert.equal((await jobs.doc(`${due.runId}_0`).get()).get("status"), "completed");
+  assert.equal((await jobs.doc(`${future.runId}_0`).get()).get("attempts"), 0);
+  const futureRecipient = adminDb.collection("outbound_campaign_deliveries").doc(campaignDeliveryId(tenantId, future.runId, future.leadId));
+  assert.equal((await futureRecipient.get()).exists, false);
+
+  const interrupted = await fixture("scheduler-queued");
+  const accepted = await queue(interrupted);
+  await jobs.doc(`${interrupted.runId}_0`).update({ status: "processing" });
+  const deliveryTicks = await ticks();
+  for (const tick of deliveryTicks) assert.equal(tick.status, 200, await tick.clone().text());
+  assert.equal(sends, before + 2);
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(accepted.jobId).get()).get("status"), "completed");
 });
 
 for (const mode of ["text", "template", "media", "header"] as const) test(`${mode} recipient has one persistent job/message/receipt on replay`, async () => {

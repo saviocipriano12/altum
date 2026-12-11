@@ -1186,15 +1186,18 @@ async function reconcileOutboundCampaignBatch(ref: FirebaseFirestore.DocumentRef
   });
 }
 
-export async function processOutboundCampaignJobs(input?: { limit?: number; tenantId?: string; runId?: string }) {
+export async function processOutboundCampaignJobs(input?: { limit?: number; tenantId?: string; runId?: string; dueOnly?: boolean }) {
   const limit = Math.max(1, Math.min(100, Number(input?.limit || 40)));
-  const snap = await adminDb
-    .collection("outbound_campaign_jobs")
-    .where("status", "==", "ready")
-    .orderBy("dueAt", "asc")
-    .limit(1000)
-    .get();
   const now = Date.now();
+  function readBatches(status: "ready" | "delivery_pending") {
+    const queue = adminDb.collection("outbound_campaign_jobs").where("status", "==", status);
+    // The frequent worker reads due timestamps only. The existing pass also checks legacy due-date representations.
+    if (input?.dueOnly && !input.tenantId && !input.runId) {
+      return queue.where("dueAt", "<=", new Date(now)).orderBy("dueAt", "asc").limit(limit).get();
+    }
+    return queue.orderBy("dueAt", "asc").limit(1000).get();
+  }
+  const snap = await readBatches("ready");
   const dueJobs = snap.docs
     .filter((doc) => !input?.tenantId || clean(doc.data().tenantId, 180) === input.tenantId)
     .filter((doc) => !input?.runId || doc.data().runId === input.runId)
@@ -1205,8 +1208,7 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
     .slice(0, limit);
   const results: Array<{ jobId: string; status: string; error?: string }> = [];
 
-  const pending = await adminDb.collection("outbound_campaign_jobs").where("status", "==", "delivery_pending")
-    .orderBy("dueAt", "asc").limit(1000).get().catch(error => {
+  const pending = await readBatches("delivery_pending").catch(error => {
       console.error("Não foi possível consultar os lotes pendentes:", error);
       return null;
     });
@@ -1246,6 +1248,7 @@ export async function processOutboundCampaignJobs(input?: { limit?: number; tena
       const fresh = await transaction.get(jobDoc.ref);
       if (!fresh.exists || String(fresh.data()?.status || "") !== "ready") return null;
       const job = fresh.data()!;
+      if ((readTimestampMs(job.dueAt) ?? 0) > Date.now()) return null;
       const candidateRunId = clean(job.runId, 180);
       if (candidateRunId && candidateRunId === job.runId && !candidateRunId.includes("/")) {
         const run = await transaction.get(adminDb.collection("outbound_campaign_runs").doc(candidateRunId));

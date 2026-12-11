@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { qaWaveBuffer } from "./audio-wave.mts";
-assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
+assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^127\.0\.0\.1:\d+$/);
 assert.equal(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
 const jobId = process.argv[2];
 process.env.OPENAI_API_KEY = "qa-crash-fake-local-only";
