@@ -1,3 +1,5 @@
+import { DECISION_PAUSE_REPLY, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
+
 type CoreDecision = "respond" | "ask_more" | "handoff";
 
 type FallbackChoice = {
@@ -103,6 +105,16 @@ function shouldTrustLlm(input: ResolveConversationalChoiceInput) {
 }
 
 export function resolveConversationalChoice(input: ResolveConversationalChoiceInput): ConversationalChoice {
+  if (requestsTimeToDecide(input.inboundText)) {
+    return {
+      decision: "respond",
+      reason: "customer_requested_decision_time",
+      confidence: 0.95,
+      nextAction: "aguardar_decisao_do_cliente",
+      responseText: DECISION_PAUSE_REPLY,
+      ledBy: "fallback",
+    };
+  }
   if (shouldTrustLlm(input)) {
     const llmDecision =
       input.llmDecision === "handoff"

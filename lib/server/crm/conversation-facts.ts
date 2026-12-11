@@ -1,4 +1,4 @@
-import { countConversationQuestions, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
+import { countConversationQuestions, requestsTimeToDecide, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 
 const units = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9 };
 const teens = { dez: 10, onze: 11, doze: 12, treze: 13, quatorze: 14, catorze: 14, quinze: 15, dezesseis: 16, dezessete: 17, dezoito: 18, dezenove: 19 };
@@ -116,6 +116,7 @@ export function extractObservedCommercialFacts(value: string) {
   capture("deadline", /\b(?:preciso|precisamos|quero)\s+(?:come[çc]ar|implantar|resolver|ter pronto)\s+([^.!?;]{3,120})/i);
   if (!/\bnao\s+(?:sou|decido)\b/.test(normalized) && /\b(?:sou (?:o dono|a dona|proprietario|proprietaria)|eu que decido)\b/.test(normalized)) facts.decisionMaker = "Cliente declara ser o decisor";
   const priceObjection = normalized.match(/\b(?:achei|esta|ficou) (?:muito )?caro\b|\bfora do (?:meu |nosso )?orcamento\b/);
-  if (priceObjection?.index !== undefined && !/\b(?:nao|nunca)\s*$/.test(normalized.slice(0, priceObjection.index))) facts.dominantObjection = text.slice(0, 320);
+  if (requestsTimeToDecide(value)) facts.dominantObjection = value.trim().slice(0, 320);
+  else if (priceObjection?.index !== undefined && !/\b(?:nao|nunca)\s*$/.test(normalized.slice(0, priceObjection.index))) facts.dominantObjection = text.slice(0, 320);
   return facts;
 }

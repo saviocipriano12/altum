@@ -173,7 +173,7 @@ export function compileAiActionPlan(input: {
       evidence: ["campos gravados", "timestamp e fonte registrados"],
       compensation: "restaurar valor anterior preservado na evidencia do campo",
     });
-    if (input.planner.stateBefore !== input.planner.stateAfter) {
+    if (input.planner.intent !== "decision_pause" && input.planner.stateBefore !== input.planner.stateAfter) {
       candidates.push({
         kind: "move_pipeline_stage",
         tool: "crm_write",

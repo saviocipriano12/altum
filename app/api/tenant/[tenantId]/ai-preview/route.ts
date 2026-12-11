@@ -21,6 +21,7 @@ import { normalizeAiConversationRollout } from "@/lib/ai-conversation-rollout";
 import { normalizeCommercialOffer } from "@/lib/commercial-offer";
 import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
+import { classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
 import { deriveOperationalPlan } from "@/lib/server/ai/operational-plan";
 import { scoreAltumConversationQuality } from "@/lib/server/ai/quality-score";
 import { getBusinessProfile, normalizeBusinessProfileId } from "@/lib/business-profiles";
@@ -626,9 +627,10 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       type: clean(effectiveBody.messageType, 40) || "text",
     };
     const conversation = [...history, currentMessage];
+    const decisionPause = classifyConversationTurn(inboundText, currentMessage.type).kind === "decision_pause";
 
     const inferenceStartedAt = Date.now();
-    let liveCatalogTurn = await lookupConversationCatalog({
+    let liveCatalogTurn = decisionPause ? null : await lookupConversationCatalog({
       tenantId, inboundText, context: effectiveBody.commerceContext, preview: true,
       hasReplied: history.some((item) => item.sender === "agent"),
       allowSemanticRetry: runtimePolicy.primaryProvider !== "altum_rules",
@@ -636,7 +638,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       allowedTools: previewSpecialistExecution.taskKind === "human_handoff" ? [] : previewSpecialistExecution.allowedTools,
     });
     const llmRun =
-      runtimePolicy.primaryProvider !== "altum_rules" && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)
+      !decisionPause && runtimePolicy.primaryProvider !== "altum_rules" && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)
         ? await runConversationAgent(
             {
               tenantId,
@@ -682,7 +684,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     });
     const llmResult = previewSpecialistValidation.accepted ? rawLlmResult : null;
     const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
-    if ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation) {
+    if (!decisionPause && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
       liveCatalogTurn = await lookupConversationCatalog({
         tenantId, inboundText, context: effectiveBody.commerceContext, preview: true,
         hasReplied: history.some((item) => item.sender === "agent"), interpretation: proposedCatalogSearch, finalAttempt: true,

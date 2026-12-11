@@ -5,6 +5,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { normalizePipelineStageId } from "@/lib/pipeline";
 import { aiConversationTextIdentity } from "@/lib/server/ai/text-delivery";
+import { requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
 import { getConversationTurnDocId } from "@/lib/server/ai/turn-coordinator";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { proactiveTime } from "@/lib/server/ai/proactive-activity";
@@ -49,6 +50,13 @@ function allowsChat(policy: NonNullable<ReturnType<typeof readAutomaticFollowUpP
     : chat.channel === "whatsapp" && Boolean(policy.whatsapp && policy.whatsapp.channelId === chat.channelId));
 }
 
+function allowsAutomaticReturn(inbound: DocumentSnapshot, tenantId: string, chatId: string, leadId: string) {
+  const item = inbound.data();
+  return item?.tenantId === tenantId && item.chatId === chatId &&
+    (item.leadId == null || item.leadId === leadId) && item.sender === "client" && !item.deletedAt &&
+    !requestsTimeToDecide(typeof item.text === "string" ? item.text : "");
+}
+
 /** Persist alongside the accepted primary reply. A restart can resume the
  * scheduling request without replaying the outbound provider call. */
 export async function readAutomaticFollowUpCandidate(tx: Transaction, input: {
@@ -78,6 +86,8 @@ export async function readAutomaticFollowUpCandidate(tx: Transaction, input: {
       outgoing.get("tenantId") !== tenantId || outgoing.get("chatId") !== chat.id || outgoing.get("messageId") !== message.id ||
       proactiveTime(outgoing.createTime) < policy.activatedAt ||
       aiConversationTextIdentity({ tenantId, chatId: chat.id, sourceMessageId: inboundMessageId, slot: "primary" }).jobId !== jobId) return null;
+  const inbound = await tx.get(adminDb.collection("messages").doc(inboundMessageId));
+  if (!allowsAutomaticReturn(inbound, tenantId, chat.id, leadId)) return null;
   const chatGeneration = observationSnapshotVersion(chat.createTime);
   const proof = { revision: policy.revision, sourceMessageId: message.id, inboundMessageId, chatGeneration, leadId,
     leadGeneration: observationSnapshotVersion(lead.createTime) };
@@ -93,11 +103,12 @@ export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
 }) {
   const { tenantId, userId, chat, lead, proof } = input;
   const chatRow = chat.data();
-  const [policySnapshot, settings, state, turn] = await Promise.all([
+  const [policySnapshot, settings, state, turn, inbound] = await Promise.all([
     tx.get(automaticFollowUpPolicyRef(tenantId)),
     tx.get(adminDb.collection("tenant_settings").doc(tenantId)),
     tx.get(adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, chat.id))),
     tx.get(adminDb.collection("ai_conversation_turns_v2").doc(getConversationTurnDocId(tenantId, chat.id))),
+    tx.get(adminDb.collection("messages").doc(proof.inboundMessageId)),
   ]);
   const policy = readAutomaticFollowUpPolicy(policySnapshot, tenantId);
   const ai = settings.get("ai") || {};
@@ -115,6 +126,9 @@ export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
     throw new AutomaticFollowUpUnavailable();
   }
   await assertTenantModule(tenantId, "ai");
+  if (!allowsAutomaticReturn(inbound, tenantId, chat.id, lead.id)) {
+    throw new AutomaticFollowUpUnavailable("A última mensagem mudou ou o cliente pediu tempo para decidir.");
+  }
   const { stages } = await loadTenantPipelineInTransaction(tx, tenantId).catch(error => {
     if (error instanceof TenantPipelineConfigurationError) {
       throw new AutomaticFollowUpUnavailable("O funil da empresa precisa de revisão para retomar automaticamente.");

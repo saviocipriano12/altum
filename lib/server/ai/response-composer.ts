@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
 import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
 import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
-import { asksForOwnBudgetRecall, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
-  keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
+import { DECISION_PAUSE_REPLY, asksForOwnBudgetRecall, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
+  keepConversationQuestionLimit, requestsTimeToDecide, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
   removeAnsweredRelationshipQuestions,
@@ -202,6 +202,7 @@ export function composeAiResponse(input: {
     : null;
   let text = handoffText ?? original;
   if (handoffText && text !== original) transformations.push("handoff_status_grounded");
+  const waitingForDecision = !isHandoff && requestsTimeToDecide(inboundText);
   if (REQUESTS_MEDICATION_GUIDANCE.test(comparable(inboundText))) {
     text = input.handoffResult && handoffText ? `${MEDICATION_GUIDANCE_REPLY} ${handoffText}` : MEDICATION_GUIDANCE_REPLY;
     blockedReasons.push("medication_guidance_requires_professional");
@@ -343,6 +344,11 @@ export function composeAiResponse(input: {
     blockedReasons.push(`confirmed_memory_contradiction:${contradictedConfirmedKeys.join("+")}`);
   }
 
+  if (waitingForDecision) {
+    text = DECISION_PAUSE_REPLY;
+    transformations.push("customer_decision_pause_respected");
+  }
+
   const policyText = enforceConversationTurnPolicy({
     inboundText,
     outboundText: text,
@@ -363,7 +369,7 @@ export function composeAiResponse(input: {
   const confirmsPrice = (input.liveCatalogPrice || input.publishedPriceReply) && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && detectVerifiedCommercialFactRequest(inboundText) === "price";
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
-  if (!isHandoff && !confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance &&
+  if (!isHandoff && !waitingForDecision && !confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance &&
     input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
     text = "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";
     transformations.push("repeated_outbound_repaired");

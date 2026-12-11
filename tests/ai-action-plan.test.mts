@@ -78,6 +78,17 @@ test("niveis de autonomia alteram de fato quais passos podem executar", () => {
   assert.equal(actionPlanAllows(autonomous, "move_pipeline_stage"), true);
 });
 
+test("a customer's decision pause keeps CRM context without a stage move or an automatic follow-up", () => {
+  const pause = plan("autonomous", { planner: {
+    ...planner,
+    intent: "decision_pause",
+    responseGoal: "handle_objection",
+    stateAfter: "objection_handling",
+    nextAction: "aguardar_decisao_do_cliente",
+  } });
+  assert.deepEqual(pause.steps.map(({ kind }) => kind), ["update_crm_context"]);
+});
+
 test("checkout permanece sujeito a aprovacao mesmo no modo autonomo", () => {
   const autonomous = plan("autonomous");
   const checkout = autonomous.steps.find((step) => step.kind === "prepare_checkout");

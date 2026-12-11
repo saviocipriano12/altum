@@ -238,6 +238,25 @@ test("pré-venda grava qualificação por mensagem e mantém orçamento diante d
   assert.equal((await adminDb.collection("leads").doc(buyerLead).get()).data()?.aiConversationObservation.reason, "cliente_sinalizou_interesse_em_proposta");
 });
 
+test("a fala do comprador registra a pausa com origem no CRM sem adiantar o funil", async () => {
+  const buyer = adminDb.collection("leads").doc(leadId + "_considering");
+  const thread = adminDb.collection("chats").doc(chatId + "_considering");
+  const source = "message_decision_pause_" + suffix;
+  const phrase = "Entendi. Vou avaliar a proposta com calma. Eu te aviso.";
+  await Promise.all([
+    buyer.set({ tenantId, nome: "Cliente fictício", pipelineStage: "proposta" }),
+    thread.set({ tenantId, leadId: buyer.id, channel: "site_chat" }),
+  ]);
+  await seedMessage(source, "client", phrase, { leadId: buyer.id, chatId: thread.id, channel: "site_chat" });
+  const job = await enqueueConversationCommercialObservation({ tenantId, chatId: thread.id, messageId: source, source: "inbound_message" });
+  assert.equal((await processConversationCommercialObservationJobs({ jobId: job.jobId })).results[0]?.status, "completed");
+  const saved = (await buyer.get()).data()!;
+  assert.equal(saved.pipelineStage, "proposta");
+  assert.equal(saved.customFields.objecao_principal, phrase);
+  assert.equal(saved.aiFieldEvidence["custom.objecao_principal"].messageId, source);
+  assert.equal(saved.aiFieldEvidence["custom.objecao_principal"].source, "customer_message");
+});
+
 test("a correção e a retirada do orçamento permanecem no CRM mesmo com um job antigo atrasado", async () => {
   const buyerLead = `lead_budget_correction_${suffix}`;
   const buyerChat = `chat_budget_correction_${suffix}`;

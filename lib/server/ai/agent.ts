@@ -5269,6 +5269,7 @@ export async function handleIncomingMessage(
   }
 
   const turnPolicy = classifyConversationTurn(inboundText, messageType);
+  const decisionPause = turnPolicy.kind === "decision_pause";
   const [conversation, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
     fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId }),
     fetchKbDocs(
@@ -5432,7 +5433,7 @@ export async function handleIncomingMessage(
   const catalogCommercialSelectionId = chatData.commercialContext && typeof chatData.commercialContext === "object"
     && "id" in chatData.commercialContext && typeof chatData.commercialContext.id === "string"
     ? chatData.commercialContext.id : undefined;
-  let liveCatalogTurn = confirmedTeamHandoff || appointmentChange ? null : await lookupConversationCatalog({
+  let liveCatalogTurn = confirmedTeamHandoff || appointmentChange || decisionPause ? null : await lookupConversationCatalog({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
     inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
     hasReplied: conversation.some((item) => item.sender === "agent"),
@@ -5493,7 +5494,7 @@ export async function handleIncomingMessage(
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
-  if (shouldUseProviderLlm && !meetingRequest && !directPublishedReply && !documentedDetailReply && !confirmedTeamHandoff &&
+  if (shouldUseProviderLlm && !decisionPause && !meetingRequest && !directPublishedReply && !documentedDetailReply && !confirmedTeamHandoff &&
       (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
       llmRun = await runConversationAgent(
@@ -5550,7 +5551,7 @@ export async function handleIncomingMessage(
   });
   const llmResult = specialistOutputValidation.accepted ? rawLlmResult : null;
   const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
-  if ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation) {
+  if (!decisionPause && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
     liveCatalogTurn = await lookupConversationCatalog({
       tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
       inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
@@ -5613,7 +5614,7 @@ export async function handleIncomingMessage(
     });
   const missingVerifiedCommercialFact =
     Boolean(verifiedFactKind) && !hasVerifiedCommercialFactSource(verifiedFactKind, kbDocs);
-  const safeTestFallback = exclusiveTestNeedsHumanFallback({
+  const safeTestFallback = !decisionPause && exclusiveTestNeedsHumanFallback({
     rollout: aiConfig.rollout, tenantId, chatId, inboundText,
     hasModelResponse: Boolean(llmResult?.responseText?.trim()), hasCatalogResponse: Boolean(liveCatalogTurn),
   });
@@ -5747,8 +5748,9 @@ export async function handleIncomingMessage(
   });
   const checkoutActionAuthorized = actionPlanAllows(actionPlan, "prepare_checkout");
   const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
-  const effectiveProvider = directPublishedReply || documentedDetailReply || confirmedTeamHandoff ? "altum_rules" : llmResult?.provider || runtimeProvider;
-  const effectiveModel = directPublishedReply || documentedDetailReply || confirmedTeamHandoff ? "altum_rules_v1" : llmResult?.model || runtimeModel;
+  const usedDeterministicReply = directPublishedReply || documentedDetailReply || confirmedTeamHandoff || decisionPause;
+  const effectiveProvider = usedDeterministicReply ? "altum_rules" : llmResult?.provider || runtimeProvider;
+  const effectiveModel = usedDeterministicReply ? "altum_rules_v1" : llmResult?.model || runtimeModel;
   const decisionReasonForQueue =
     usageGuardTriggered && choice.reason
       ? `usage_cap_contingency:${sanitizeText(choice.reason, 140)}`
@@ -6786,7 +6788,7 @@ const handlerEffects: HandlerEffect[] = [];
       ? "explicit_voice_request"
       : voiceReplyDecision.reason;
   const shouldAskResponseFormatNow = !appointmentReply &&
-    !["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind) &&
+    !["greeting", "relational", "correction", "conversation_request", "decision_pause"].includes(turnPolicy.kind) &&
     !(checkoutAction.shouldSend && checkoutActionAuthorized) && !shouldSendVoiceReply && shouldOfferResponseFormatChoice({
     chatState,
     messageType,
@@ -6949,7 +6951,7 @@ const handlerEffects: HandlerEffect[] = [];
       .filter(Boolean)
       .join(",");
   }
-  if (["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind)) {
+  if (["greeting", "relational", "correction", "conversation_request", "decision_pause"].includes(turnPolicy.kind)) {
     secondaryResponseText = "";
   }
   if (secondaryResponseText) {

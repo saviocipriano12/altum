@@ -37,6 +37,23 @@ function buildInput(overrides: Record<string, unknown> = {}) {
   };
 }
 
+test("a buyer's request for time stays a timing objection even with a recommendation from the model", () => {
+  const pause = deriveOperationalPlan(buildInput({
+    inboundText: "Entendi, mas vou pensar.",
+    llmTurnGoal: "recommend",
+    choice: { ...buildInput().choice, nextAction: "preparar_proposta_comercial" },
+    extractedFields: { objectionType: "budget" },
+  }));
+  assert.equal(pause.intent, "decision_pause");
+  assert.equal(pause.decision, "respond");
+  assert.equal(pause.responseGoal, "handle_objection");
+  assert.equal(pause.stateAfter, "objection_handling");
+  assert.equal(pause.objectionType, "timing");
+  assert.equal(pause.nextAction, "aguardar_decisao_do_cliente");
+  const explicitHandoff = deriveOperationalPlan(buildInput({ inboundText: "Vou pensar. Quero falar com um vendedor." }));
+  assert.equal(explicitHandoff.decision, "handoff");
+});
+
 test("audio transcrito preserva intencao de proposta", () => {
   const plan = deriveOperationalPlan(
     buildInput({

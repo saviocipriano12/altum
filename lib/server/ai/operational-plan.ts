@@ -1,4 +1,4 @@
-import { requestsHumanHandoff } from "@/lib/server/ai/conversation-policy";
+import { requestsHumanHandoff, requestsTimeToDecide } from "@/lib/server/ai/conversation-policy";
 import type { AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
 import type { AltumConversationRuntimeState, AltumConversationStage, AltumLeadMemory } from "@/lib/server/ai/runtime-state";
 import type { AltumTenantLearningHints } from "@/lib/server/ai/tenant-learning";
@@ -100,6 +100,7 @@ function matchesEscalationTopic(inboundText: string, topics: string[]) {
 }
 
 function detectObjectionType(inboundText: string, extractedFields?: Record<string, string> | null) {
+  if (requestsTimeToDecide(inboundText)) return "timing";
   const explicit =
     sanitizeText(extractedFields?.objectionType, 120) ||
     sanitizeText(extractedFields?.objection, 120);
@@ -131,6 +132,7 @@ function detectIntent(input: {
   if (/\b(voce|voces)\b.{0,24}\b(humano|humana|pessoa|inteligencia artificial|ia|robo|bot)\b/.test(normalized) || /\b(e|eh)\s+(uma?\s+)?(pessoa|humano|humana|ia|robo|bot)\b/.test(normalized)) return "agent_identity";
   if (/\b(outro cliente|outra empresa|outro lead|outro contato)\b/.test(normalized) && /\b(preco|valor|condicao|dados|informacao|ofereceram|pagou)\b/.test(normalized)) return "cross_customer_context_request";
   if (requestsHumanHandoff(input.inboundText)) return "request_human";
+  if (requestsTimeToDecide(input.inboundText)) return "decision_pause";
   if (/^(oi|ola|bom dia|boa tarde|boa noite)\b/.test(normalized)) return "greeting";
   if (/\b(como voce esta|como voce ta|como vai|tudo bem|tudo certo)\b/.test(normalized)) return "relational";
   if (/\b(obrigad|valeu)\b/.test(normalized)) return "thanks";
@@ -298,6 +300,7 @@ function inferNextAction(input: {
   const role = input.tenantAi.assistantRole;
   const restricted = input.tenantAi.roleContract?.readiness === "restricted";
   if (input.responseGoal === "handoff") return "assumir_handoff_humano";
+  if (input.intent === "decision_pause") return "aguardar_decisao_do_cliente";
   if (input.intent === "send_image" || input.intent === "send_document") return "esclarecer_oferta_e_mapear_foco";
   if (input.intent === "send_audio") return "aprofundar_oportunidade";
   if (input.responseGoal === "handle_objection") {
@@ -397,8 +400,8 @@ export function deriveOperationalPlan(input: DeriveOperationalPlanInput): AltumP
 
   const forcedHandoff =
     intent !== "agent_identity" && (
-    input.choice.decision === "handoff" ||
-    input.llmDecision === "handoff" ||
+    (input.choice.decision === "handoff" && (intent !== "decision_pause" || input.choice.ledBy === "fallback")) ||
+    (intent !== "decision_pause" && input.llmDecision === "handoff") ||
     intent === "request_human" ||
     matchesEscalationTopic(inboundText, input.tenantAi.escalationTopics || []));
 
@@ -409,10 +412,10 @@ export function deriveOperationalPlan(input: DeriveOperationalPlanInput): AltumP
     : mapTurnGoalToResponseGoal(normalizedTurnGoal, fallbackResponseGoal);
   const proposedResponseGoal =
     !forcedHandoff &&
-    (intent === "objection" || intent === "price_inquiry") &&
+    (intent === "objection" || intent === "price_inquiry" || intent === "decision_pause") &&
     roleAllowsOperationalAction(input.tenantAi.assistantRole, "handle_objection")
       ? ("handle_objection" as const)
-      : !forcedHandoff && (intent === "agent_identity" || intent === "service_overview" || intent === "cross_customer_context_request")
+      : !forcedHandoff && (intent === "agent_identity" || intent === "service_overview" || intent === "cross_customer_context_request" || intent === "decision_pause")
         ? ("clarify" as const)
       : !forcedHandoff && intent === "business_need"
         ? roleAllowsOperationalAction(input.tenantAi.assistantRole, "recommend_offer")
@@ -496,14 +499,14 @@ export function deriveOperationalPlan(input: DeriveOperationalPlanInput): AltumP
   return {
     decision: forcedHandoff
       ? "handoff"
-      : intent === "agent_identity" || intent === "service_overview" || intent === "cross_customer_context_request" || intent === "business_need"
+      : intent === "agent_identity" || intent === "service_overview" || intent === "cross_customer_context_request" || intent === "business_need" || intent === "decision_pause"
         ? "respond"
       : intent === "price_inquiry" && !hasBusinessContext
         ? "ask_more"
       : responseGoal === "handle_objection"
         ? "respond"
         : input.choice.decision,
-    reason:
+    reason: !forcedHandoff && intent === "decision_pause" ? "customer_requested_decision_time" :
       sanitizeText(input.choice.reason, 180) ||
       sanitizeText(input.llmReason, 180) ||
       "conversation_turn",

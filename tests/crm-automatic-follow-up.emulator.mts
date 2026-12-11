@@ -71,7 +71,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
 
     const jobs = adminDb.collection("jobs");
     const candidates = () => jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_automatic_follow_up_candidate").get();
-    async function deliver(name: string, whatsapp = false) {
+    async function deliver(name: string, whatsapp = false, inboundText = "Eu gostaria da proposta.") {
       const chat = adminDb.collection("chats").doc(tenantId + "_" + name);
       const lead = adminDb.collection("leads").doc(chat.id + "_lead");
       const inbound = adminDb.collection("messages").doc(chat.id + "_inbound");
@@ -83,18 +83,20 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
           whatsappCampaignConsent: { allowed: true, phone } } : {}) }),
         chat.set({ tenantId, leadId: lead.id, channel, status: "open", lastClientMessageAt,
           ...(whatsapp ? { channelId, contactPhone: phone, channelPhoneNumberId: "qa-auto-return-phone" } : {}) }),
-        inbound.set({ tenantId, chatId: chat.id, leadId: lead.id, sender: "client", channel, type: "text", text: "Eu gostaria da proposta.", createdAt: lastClientMessageAt }),
+        inbound.set({ tenantId, chatId: chat.id, leadId: lead.id, sender: "client", channel, type: "text", text: inboundText, createdAt: lastClientMessageAt }),
         turn.set({ tenantId, chatId: chat.id, latestMessageId: inbound.id }),
         state.set({ tenantId, chatId: chat.id, aiEnabled: true }),
       ]);
       const output = await deliverAiConversationText({ tenantId, chatId: chat.id, sourceMessageId: inbound.id,
         slot: "primary", text: "Segue a proposta conversada.", agentName: "Assistente QA" });
       assert.ok(output.messageId);
-      return { chat, lead, turn, state };
+      return { chat, lead, turn, state, inbound };
     }
     await deliver("sem_configuracao");
     assert.equal((await candidates()).size, 0);
     await save(true);
+    await deliver("pedido_de_tempo", false, "Entendi, mas vou pensar. Eu te aviso.");
+    assert.equal((await candidates()).size, 0);
     const site = await deliver("retorno_site"), wa = await deliver("retorno_whatsapp", true);
     const answered = await deliver("respondeu_antes_do_prazo");
     const paused = await deliver("passou_para_equipe");
@@ -131,15 +133,25 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     assert.equal((requests.find(body => body.type === "template")?.template as { name?: string })?.name, "retomar_proposta");
 
     await save(true, 48);
+    await deliver("pedido_de_tempo_do_whatsapp", true, "Pode me dar um tempo para pensar?");
+    assert.equal((await candidates()).size, 4);
     const later = await deliver("retorno_confirmado_apos_dois_dias");
-    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 1);
+    const edited = await deliver("pausa_informada_por_edicao");
+    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 2);
     const [laterJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", later.chat.id).get()).docs;
+    const [editedJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("chatId", "==", edited.chat.id).get()).docs;
+    await edited.inbound.update({text: "Eu vou pensar."});
     t.mock.timers.enable({ apis: ["Date"], now: laterJob.get("sourceAt") + 24 * 3_600_000 + 1000 });
     try {
       assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 0);
-      t.mock.timers.setTime(laterJob.get("executeAfter").toMillis() + 1000);
-      assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 1);
+      t.mock.timers.setTime(Math.max(laterJob.get("executeAfter").toMillis(), editedJob.get("executeAfter").toMillis()) + 1000);
+      const processed = await runScheduledCommercialFollowUpPass(5);
+      assert.equal(processed.sent, 1);
+      assert.equal(processed.cancelled, 1);
+      assert.equal((await editedJob.ref.get()).get("status"), "cancelled");
+      assert.match((await editedJob.ref.get()).get("endReason"), /pediu tempo para decidir/);
     } finally {
       t.mock.timers.reset();
     }
