@@ -197,9 +197,10 @@ export async function getOfferSelections(input: { tenantId: string; caseId: stri
   }).sort((a, b) => a.caseVersion - b.caseVersion);
 }
 
-/** Binds a second numeric reply to the exact continuation menu delivered after an offer selection. */
+/** Binds a reply to the exact continuation menu delivered after an offer selection. */
 export async function recordOfferNextStepSelection(input: {
   tenantId: string; caseId: string; offerSourceId: string; customerSourceId: string;
+  expectedNextStep?: OfferNextStepSelection["nextStep"];
 }, db: Firestore = adminDb): Promise<{ status: "selected" | "duplicate"; selection: OfferNextStepSelection }> {
   const tenantId = id(input.tenantId, "tenant_id"), caseId = id(input.caseId, "case_id");
   const offerSourceId = id(input.offerSourceId, "offer_source_id");
@@ -231,6 +232,7 @@ export async function recordOfferNextStepSelection(input: {
           previous.customerSourceId !== customerSourceId || previous.offerSourceId !== offerSourceId) {
         throw new Error("offer_next_step_conflict");
       }
+      if (input.expectedNextStep && previous.nextStep !== input.expectedNextStep) throw new Error("offer_next_step_needs_clarification");
       return { status: "duplicate" as const, selection: previous };
     }
     if (selectionEventSnap.exists || state.version !== customerEvent.version ||
@@ -273,6 +275,7 @@ export async function recordOfferNextStepSelection(input: {
     if (!nextStep || new Set(decision.decision.nextSteps).size !== decision.decision.nextSteps.length) {
       throw new Error("offer_next_step_mismatch");
     }
+    if (input.expectedNextStep && nextStep !== input.expectedNextStep) throw new Error("offer_next_step_needs_clarification");
     const version = state.version + 1, now = FieldValue.serverTimestamp();
     const customerRequest = numericChoice ? "" : customerText.replace(/\s+/g, " ").trim().slice(0, 280);
     const selection: OfferNextStepSelection = { tenantId, caseId, customerSourceId, offerSourceId,

@@ -5,7 +5,7 @@ import { catalogMediaPayloadHash, getCommercialAction, proposeCommercialAction, 
 import { getCommercialCaseContext } from "./case-context";
 import { recoverCaseHistory } from "./case-history";
 import { canProcessAfterAgentReturn } from "./case-event-execution";
-import { getCommercialCase, getCommercialHandoffPacket } from "./case-store";
+import { getCommercialCase, getCommercialHandoffPacket, type CaseOwner } from "./case-store";
 import { selectCatalogStockDecision, validateCommercialDecision, type CommercialDecisionCandidate } from "./decision-contract";
 import { getCommercialDecision, markCommercialDecision, saveCommercialDecision,
   type StoredCommercialDecision } from "./decision-store";
@@ -34,6 +34,9 @@ function digest(...parts: string[]): string {
 function resultId(record: StoredCommercialDecision): string {
   return `decision-${digest(record.sourceId)}`;
 }
+
+const staleOfferNextStepErrors = ["offer_next_step_unavailable", "stale_offer_next_step", "offer_next_step_evidence_invalid",
+  "offer_next_step_intervening_message", "offer_next_step_conflict", "offer_next_step_mismatch"];
 
 /** One model selection for each customer event, persisted before any effect. */
 export async function selectNextCommercialWork(input: {
@@ -79,7 +82,7 @@ export async function selectNextCommercialWork(input: {
   const agenda = scope && (explicitInquiry || contextualInquiry) ? await findAppointmentStatus(scope) : null;
   const appointment = agenda?.proof;
   const schedulingRequest = !!(explicitInquiry || agenda || appointmentRequest || newMeetingRequest);
-  if ((orderRequest || schedulingRequest) && context.owner?.kind === "agent") {
+  const saveStatusDecision = async (owner: CaseOwner) => {
     const roles = schedulingRequest ? ["scheduling", "relationship", "sales"] : ["relationship", "sales"];
     const humanRole = roles.map((roleId) => activePlan.plan.roles.find((role) =>
       role.roleId === roleId && role.assignees.some((person) => person.kind === "human"))).find(Boolean)
@@ -98,11 +101,14 @@ export async function selectNextCommercialWork(input: {
       : validateCommercialDecision({ context, plan: activePlan.plan, roleId: input.roleId,
         candidate: { outcome: humanRole ? "handoff" : "wait", fieldId: "", roleId: humanRole?.roleId || "",
           request: "", reason } });
-    const saved = await saveCommercialDecision({ ...input, owner: context.owner,
+    const saved = await saveCommercialDecision({ ...input, owner,
       decision: appointmentRequest && decision.outcome === "handoff" ? { ...decision, appointmentRequest: appointmentRequest.kind } : decision,
       planVersionId: activePlan.plan.versionId, planRevision: activePlan.revision,
       model: schedulingRequest ? "verified_agenda_appointment" : "verified_shopify_order" });
     return saved.record;
+  };
+  if (!newMeetingRequest && (orderRequest || schedulingRequest) && context.owner?.kind === "agent") {
+    return saveStatusDecision(context.owner);
   }
   const askedStock = latest.kind === "customer_message" && catalogSizeInquiry(customerText);
   const agreesToVariant = confirmsSingleCatalogVariant(customerText);
@@ -139,7 +145,9 @@ export async function selectNextCommercialWork(input: {
           try {
             let selected = true;
             if (decision.outcome === "present_offer_next_steps") {
-              await recordOfferNextStepSelection(selectionInput);
+              await recordOfferNextStepSelection(newMeetingRequest ? { ...selectionInput, expectedNextStep: "appointment" } : selectionInput);
+            } else if (newMeetingRequest) {
+              selected = false;
             } else if (decision.outcome === "present_offer_candidates") {
               await recordOfferSelection(selectionInput);
             } else if (catalogReply && !agreesToVariant && (decision.outcome === "present_catalog_alternatives" ||
@@ -152,7 +160,8 @@ export async function selectNextCommercialWork(input: {
             if (selected) context = await getCommercialCaseContext({ tenantId: input.tenantId, caseId: input.caseId });
           } catch (error) {
             if (!(error instanceof Error) || !["offer_choice_needs_clarification", "offer_next_step_needs_clarification",
-              ...((askedStock || namesOption) ? ["catalog_variant_choice_needs_clarification"] : [])].includes(error.message)) throw error;
+              ...((askedStock || namesOption) ? ["catalog_variant_choice_needs_clarification"] : []),
+              ...(newMeetingRequest ? staleOfferNextStepErrors : [])].includes(error.message)) throw error;
           }
         }
       }
@@ -165,11 +174,11 @@ export async function selectNextCommercialWork(input: {
     const plan = activePlan.plan;
     const role = plan.roles.find((item) => item.roleId === input.roleId && item.assignees.some((assignee) =>
       assignee.kind === "agent" && assignee.id === owner.id));
-    const stepOffer = step?.customerSourceId === latest.sourceId
+    const stepOffer = step?.customerSourceId === latest.sourceId && (!newMeetingRequest || step.nextStep === "appointment")
       ? context.offerSelections?.find((item) => item.customerSourceId === step.offerSelectionSourceId) : undefined;
     let candidate: CommercialDecisionCandidate["outcome"] | undefined;
     if (role && role.actions.send_text !== "deny") {
-      if (selection?.customerSourceId === latest.sourceId &&
+      if (!newMeetingRequest && selection?.customerSourceId === latest.sourceId &&
           plan.offerSources?.some((source) => source.documentId === selection.offer.documentId && source.allowedNextSteps?.length)) {
         candidate = "present_offer_next_steps";
       } else if (step && stepOffer && plan.offerSources?.some((source) =>
@@ -190,6 +199,9 @@ export async function selectNextCommercialWork(input: {
         planVersionId: plan.versionId, planRevision: activePlan.revision, model: "verified_offer_choice" });
       return record;
     }
+  }
+  if (newMeetingRequest && context.owner?.kind === "agent") {
+    return saveStatusDecision(context.owner);
   }
   if (owner?.kind === "agent") {
     const stockDecision = selectCatalogStockDecision({ context, latest, plan: activePlan.plan, roleId: input.roleId });
