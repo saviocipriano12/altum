@@ -17,8 +17,8 @@ type Receipt = SupportHandoffReceipt & { delivery?: SupportDeliveryState };
 type HandoffDraft = { summary: string; receipt: Receipt | null };
 const deliveryLabel: Record<SupportDeliveryState, string> = {
   sent: "Encaminhado ao suporte",
-  pending: "Envio em verificação",
-  review: "Envio sem confirmação",
+  pending: "Recebido no painel de suporte",
+  review: "Recebido no painel de suporte",
 };
 const secondary = "min-h-11 rounded-lg border border-[var(--cliente-border)] px-3 text-sm font-medium disabled:opacity-50";
 const primary = "min-h-11 rounded-lg bg-[var(--cliente-primary)] px-3 text-sm font-semibold text-[var(--cliente-on-primary)] disabled:opacity-50";
@@ -169,7 +169,7 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
     <div>
       <h3>Falar com uma pessoa</h3>
       <p>{fixedSummary ? "A equipe vai orientar a troca pelo protocolo. Mantenha os dados do cartão fora das mensagens."
-        : "Revise o resumo antes de enviar. A equipe pode responder pelo e-mail da sua conta."}</p>
+        : "Revise o resumo antes de enviar. A equipe pode responder pelo protocolo no painel."}</p>
       {charge && !ready && <p>O pedido inclui a referência da cobrança consultada.</p>}
     </div>
     <form onSubmit={submit} className="grid gap-2">
@@ -184,7 +184,7 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
       <div className="flex flex-wrap items-center gap-2">
         {delivery === "sent" || delivery === "review" ? null : (
           <button type="submit" disabled={busy || !summary} className={primary}>
-            {action === "send" ? "Enviando…" : delivery === "pending" ? "Verificar ou tentar novamente" : "Enviar pedido"}
+            {action === "send" ? "Enviando…" : delivery === "pending" ? "Reenviar aviso por e-mail" : "Enviar pedido"}
           </button>
         )}
         {ready && !delivery && !fixedSummary ? <button type="button" disabled={busy} className={secondary}
@@ -205,7 +205,7 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, 
         {message || (delivery && ready ? `${deliveryLabel[delivery]}. Protocolo ${ready.reference}.` : "")}
       </p>
     </form>
-    {fixedSummary && ready && delivery === "sent" ? <Link href={supportRequestHref(tenantId, ready.reference)}
+    {ready && delivery ? <Link href={supportRequestHref(tenantId, ready.reference)}
       className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold underline">Acompanhar protocolo</Link> : null}
     {delivery === "sent" ? null : <details open={contactsOpen} onToggle={event => setContactsOpen(event.currentTarget.open)}>
       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Outras formas de contato</summary>
@@ -233,9 +233,9 @@ function SupportRequestDetails({ entry, tenantId, userId }: {
 }) {
   const [opened, setOpened] = useState(false);
   return <details onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
-    <summary className="min-h-11 cursor-pointer py-3">{entry.delivery === "sent" ? "Ver conversa do pedido" : "Ver relato"}</summary>
+    <summary className="min-h-11 cursor-pointer py-3">Ver conversa do pedido</summary>
     <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{entry.summary}</p>
-    {opened && entry.delivery === "sent" ? <SupportRequestUpdates reference={entry.reference} tenantId={tenantId} userId={userId} /> : null}
+    {opened ? <SupportRequestUpdates reference={entry.reference} tenantId={tenantId} userId={userId} /> : null}
   </details>;
 }
 
@@ -539,7 +539,7 @@ export function SupportRequestHistory({ tenantId, userId, revision, initiallyOpe
           <SupportRequestDetails entry={entry} tenantId={tenantId} userId={userId} />
           {entry.delivery === "pending" ? <button type="button" disabled={Boolean(retrying)}
             className={`justify-self-start ${secondary}`} onClick={() => void retry(entry)}>
-            {retrying === entry.reference ? "Conferindo…" : "Verificar ou tentar novamente"}
+            {retrying === entry.reference ? "Conferindo…" : "Reenviar aviso por e-mail"}
           </button> : null}
           {entry.delivery === "review" ? <a className={`inline-flex items-center justify-self-start ${secondary}`}
             href={clientSupportContactLinks(`Suporte Cyprian · ${entry.reference}`, entry.message).emailUrl}>

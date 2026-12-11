@@ -54,6 +54,10 @@ export type SupportCaseActivity = {
   nextUpdateCursor: string | null;
 };
 export type SupportTeamCase = SupportCaseActivity & { reference: string; report: string };
+export type SupportTeamQueue = {
+  requests: Array<{ reference: string; summary: string; requestedAt: string; hasReply: boolean }>;
+  nextCursor: string | null;
+};
 export type ClientSupportCase = SupportCaseActivity & { report: string; highlightedReply: SupportTeamReply | null };
 
 export function isSupportReference(value: string | null): value is string {
@@ -258,6 +262,7 @@ export function redactSupportText(value: string) {
   return value
     .replace(/\b[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b/gi, "[e-mail]")
     .replace(/https?:\/\/\S+/gi, "[link]")
+    .replace(/\b(?:cvv|cvc|c[oó]digo de seguran[çc]a)\s*(?:[:=]|é)?\s*\d{3,4}\b/gi, "[código de segurança]")
     .replace(/\b(?:senha|password|token|api[ _-]?key|código|codigo)\s*(?::|=|é)\s*\S+/gi, "[dado de acesso]")
     .replace(/\b(?:sk|pk|api)[_-][a-z\d_-]{12,}\b/gi, "[dado de acesso]")
     .replace(/\b(?:\d[ -]?){12,18}\d\b/g, "[número]")

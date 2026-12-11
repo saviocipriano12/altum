@@ -4,13 +4,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import type { PortalRequestUser } from "@/app/lib/server/portal-auth";
+import { getAuthEmailSender } from "@/lib/auth-email-sender.mjs";
 import { getPublicSiteUrl } from "@/lib/server/auth-email";
 import { assertPublicRateLimit } from "@/lib/server/public-abuse";
 import { recordSupportReplyNotice } from "@/lib/server/client-support-notices";
 import {
   CLIENT_SUPPORT_EMAIL, redactSupportText, type SupportDeliveryReceipt, type SupportHandoffReceipt,
   isSupportReference, isSupportTeamReplyId, SUPPORT_TEAM_PATH, type ClientSupportCase, type SupportCaseActivity, type SupportChargeReference, type SupportRequestPage,
-  type SupportRequestUpdate, type SupportTeamCase, type SupportTeamReply,
+  type SupportRequestUpdate, type SupportTeamCase, type SupportTeamQueue, type SupportTeamReply,
 } from "@/lib/client-support";
 
 const SEND_LEASE = 30_000;
@@ -65,10 +66,10 @@ function requireOwnedRequest(data: FirebaseFirestore.DocumentData | undefined, u
   return data;
 }
 
-function requireSentRequest(data: FirebaseFirestore.DocumentData | undefined, user: PortalRequestUser, reference: string) {
+function requireSubmittedRequest(data: FirebaseFirestore.DocumentData | undefined, user: PortalRequestUser, reference: string) {
   const owned = requireOwnedRequest(data, user, reference);
-  if (owned.delivery !== "sent") {
-    throw new SupportDeliveryError(409, "Aguarde a confirmação do envio do pedido para acrescentar informações.");
+  if (!owned.requestedAt) {
+    throw new SupportDeliveryError(409, "Envie o pedido antes de acrescentar informações.");
   }
 }
 
@@ -116,7 +117,7 @@ async function supportCaseActivity(parent: FirebaseFirestore.DocumentReference, 
 export async function listSupportUpdates(user: PortalRequestUser, reference: string, cursor: string | null,
   focusedReplyId: string | null): Promise<ClientSupportCase> {
   const parent = await findSupportRequest(user, reference);
-  requireSentRequest(parent.data(), user, reference);
+  requireSubmittedRequest(parent.data(), user, reference);
   const [activity, highlightedReply] = await Promise.all([
     supportCaseActivity(parent.ref, cursor),
     isSupportTeamReplyId(focusedReplyId)
@@ -130,10 +131,28 @@ async function findTeamSupportCase(reference: string) {
   if (!isSupportReference(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
   const matches = await adminDb.collection("client_support_requests").where("reference", "==", reference).limit(2).get();
   const [request] = matches.docs;
-  if (matches.size !== 1 || !request.get("requestedAt") || request.get("delivery") !== "sent") {
+  if (matches.size !== 1 || !(request.get("requestedAt") instanceof Timestamp)) {
     throw new SupportDeliveryError(404, "Pedido encaminhado ao suporte não encontrado.");
   }
   return request;
+}
+
+export async function listTeamSupportRequests(cursor: string | null): Promise<SupportTeamQueue> {
+  const pageSize = 20;
+  let query = adminDb.collection("client_support_requests").orderBy("requestedAt", "desc").orderBy(FieldPath.documentId(), "desc");
+  if (cursor !== null) {
+    const previous = await findTeamSupportCase(cursor);
+    query = query.startAfter(previous.get("requestedAt"), previous.id);
+  }
+  const page = await query.limit(pageSize + 1).get();
+  const visible = page.docs.slice(0, pageSize);
+  const requests = visible.flatMap(doc => {
+    const { reference, summary, requestedAt, lastTeamReplyAt } = doc.data();
+    if (!isSupportReference(reference) || typeof summary !== "string" || !(requestedAt instanceof Timestamp)) return [];
+    return [{ reference, summary: redactSupportText(summary), requestedAt: requestedAt.toDate().toISOString(), hasReply: Boolean(lastTeamReplyAt) }];
+  });
+  const lastReference = visible.at(-1)?.get("reference");
+  return { requests, nextCursor: page.size > pageSize && isSupportReference(lastReference) ? lastReference : null };
 }
 
 export async function readTeamSupportCase(reference: string, cursor: string | null): Promise<SupportTeamCase> {
@@ -150,7 +169,7 @@ export async function publishTeamSupportReply(reference: string, actorId: string
     if (!actor.exists || actor.get("status") === "blocked" || !["agency_owner", "agency_admin", "admin"].includes(actor.get("role"))) {
       throw new SupportDeliveryError(403, "Seu acesso ao atendimento mudou. Entre novamente.");
     }
-    if (current.get("reference") !== reference || current.get("delivery") !== "sent") {
+    if (current.get("reference") !== reference || !current.get("requestedAt")) {
       throw new SupportDeliveryError(404, "Pedido encaminhado ao suporte não encontrado.");
     }
     if (previous.exists) {
@@ -180,7 +199,7 @@ function supportTeamLink(reference: string) {
 
 export async function sendSupportUpdate(req: Request, user: PortalRequestUser, reference: string, summary: string) {
   const parent = await findSupportRequest(user, reference);
-  requireSentRequest(parent.data(), user, reference);
+  requireSubmittedRequest(parent.data(), user, reference);
   const id = createHash("sha256").update(JSON.stringify([parent.id, summary])).digest("hex");
   const document = parent.ref.collection("updates").doc(id);
   const receipt = { reference,
@@ -244,13 +263,12 @@ async function deliverSupportRequest(req: Request, user: PortalRequestUser, summ
     subject: user.uid, limit: 10, windowMs: 300_000 });
 
   const key = process.env.RESEND_API_KEY?.trim();
-  if (!key) throw new SupportDeliveryError(503, "O envio direto está indisponível. Use o WhatsApp ou o e-mail com o seu resumo.");
-
-  const account = previous?.envelope ? null : await adminAuth.getUser(user.uid);
+  const sender = getAuthEmailSender(process.env.AUTH_EMAIL_FROM);
+  const account = key && sender && !previous?.envelope ? await adminAuth.getUser(user.uid).catch(() => null) : null;
   const replyTo = account?.emailVerified && account.email ? account.email : null;
   const leaseId = randomUUID();
   const claim = await adminDb.runTransaction(async tx => {
-    if (parent) requireSentRequest((await tx.get(parent)).data(), user, reference);
+    if (parent) requireSubmittedRequest((await tx.get(parent)).data(), user, reference);
     const current = (await tx.get(document)).data() as HandoffRecord | undefined;
     if (retry) requireOwnedRequest(current, user, reference);
     const receipt = current?.receipt || draft;
@@ -265,22 +283,24 @@ async function deliverSupportRequest(req: Request, user: PortalRequestUser, summ
       tx.update(document, { delivery: "review", deliveryLease: FieldValue.delete(), envelope: FieldValue.delete() });
       return { receipt, delivery: "review", payload: null } as const;
     }
-    // Retries reuse the original envelope even if the company name or account email changes.
-    let payload = current?.envelope;
-    if (!payload) {
-      if (!replyTo) throw new SupportDeliveryError(409, "Confirme o e-mail da sua conta para receber uma resposta, ou fale pelo WhatsApp.");
-      payload = JSON.stringify({
-        from: process.env.AUTH_EMAIL_FROM?.trim() || "Cyprian <conta@altumia.com.br>",
-        to: CLIENT_SUPPORT_EMAIL, reply_to: replyTo, subject,
-        text: receipt.message + `\n\nResponder no painel da Cyprian: ${supportTeamLink(reference)}`,
-      });
-    }
-    tx.set(document, {
-      tenantId: user.tenantId, userId: user.uid, reference, summary, receipt, status: "prepared",
-      delivery: "pending", envelope: payload, deliveryLease: { id: leaseId, expiresAt: now + SEND_LEASE },
-      deliveryStartedAt: current?.deliveryStartedAt || now,
+    // The panel receives the request even when an email notification cannot be sent.
+    const record = {
+      tenantId: user.tenantId, userId: user.uid, reference, summary, receipt, status: "prepared", delivery: "pending",
       ...(!current ? { createdAt: FieldValue.serverTimestamp() } : {}),
       ...(!current?.requestedAt ? { requestedAt: FieldValue.serverTimestamp() } : {}),
+    };
+    // Retries keep the original notification body and deduplication key.
+    const payload = current?.envelope ?? (key && sender && replyTo ? JSON.stringify({
+      from: sender.from, to: CLIENT_SUPPORT_EMAIL, reply_to: replyTo, subject,
+      text: receipt.message + `\n\nResponder no painel da Cyprian: ${supportTeamLink(reference)}`,
+    }) : null);
+    if (!key || !payload) {
+      if (!current?.requestedAt) tx.set(document, record, { merge: true });
+      return { receipt, delivery: "pending", payload: null } as const;
+    }
+    tx.set(document, {
+      ...record, envelope: payload, deliveryLease: { id: leaseId, expiresAt: now + SEND_LEASE },
+      deliveryStartedAt: current?.deliveryStartedAt || now,
     }, { merge: true });
     return { receipt, delivery: "pending", payload } as const;
   });

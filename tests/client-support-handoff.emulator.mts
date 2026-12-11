@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
+import { SUPPORT_SUBSCRIPTION_CARD_SUMMARY } from "../lib/client-support.ts";
+
+const emulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+assert.match(emulatorHost, /^127\.0\.0\.1:\d+$/);
+assert.match(firestoreHost, /^127\.0\.0\.1:\d+$/);
 
 Object.assign(process.env, {
-  FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8181" ? "127.0.0.1:8181" : "127.0.0.1:8080",
-  FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIREBASE_AUTH_EMULATOR_HOST: emulatorHost, FIRESTORE_EMULATOR_HOST: firestoreHost,
   FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
   AUTH_EMAIL_FROM: "Cyprian <suporte@qa.invalid>", RESEND_API_KEY: "",
@@ -75,7 +80,7 @@ test("reviewed support requests are delivered once and can be recovered within t
   }
 
   async function login(address: string) {
-    const response = await actualFetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only", {
+    const response = await actualFetch(`http://${emulatorHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: address, password, returnSecureToken: true }),
     });
@@ -133,7 +138,10 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal((await retry()).status, 409);
     assert.doesNotMatch(receipt.message, /654321|outro@qa\.invalid/);
     assert.deepEqual((await (await list()).json()).requests, []);
-    assert.equal((await submitCharge()).status, 503);
+    const submittedWithoutEmail = await submitCharge();
+    assert.equal(submittedWithoutEmail.status, 200);
+    assert.deepEqual(await submittedWithoutEmail.json(), { ...receipt, delivery: "pending" });
+    assert.equal((await listUpdates()).status, 200);
     assert.equal(sent.length, 0);
     process.env.RESEND_API_KEY = "re_fake_support_delivery";
     assert.equal((await list(owner, tenantId + "_unrelated")).status, 403);
@@ -250,7 +258,7 @@ test("reviewed support requests are delivered once and can be recovered within t
     const unchanged = (await (await list()).json()).requests.find((entry: { reference: string }) => entry.reference === receipt.reference);
     assert.deepEqual(unchanged, history.requests[0]);
 
-    const older = Array.from({ length: 11 }, (_, index) => {
+    const older = Array.from({ length: 21 }, (_, index) => {
       const reference = "CY-" + index.toString(16).toUpperCase().padStart(12, "0");
       return collection.doc(`${tenantId}_old_${index}`).set({ tenantId, userId: ownerId, reference,
         receipt: { reference, message: "Pedido fictício do histórico" }, summary: "Pedido anterior",
@@ -261,9 +269,11 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(recent.requests.length, 10);
     assert.equal(recent.nextCursor, recent.requests.at(-1).reference);
     const earlier = await (await list(owner, tenantId, recent.nextCursor)).json();
-    assert.equal(earlier.requests.length, 3);
-    assert.equal(earlier.nextCursor, null);
-    assert.equal(new Set([...recent.requests, ...earlier.requests].map(row => row.reference)).size, 13);
+    assert.equal(earlier.requests.length, 10);
+    const oldest = await (await list(owner, tenantId, earlier.nextCursor)).json();
+    assert.equal(oldest.requests.length, 3);
+    assert.equal(oldest.nextCursor, null);
+    assert.equal(new Set([...recent.requests, ...earlier.requests, ...oldest.requests].map(row => row.reference)).size, 23);
     assert.equal((await list(colleague, tenantId, recent.nextCursor)).status, 404);
 
     const team = await account(teamId, "agency_admin");
@@ -276,6 +286,21 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal((await readTeamCase(teamRequest(owner))).status, 403);
     assert.equal((await publishTeamReply(teamRequest(owner, greeting))).status, 403);
     assert.equal((await readTeamCase(teamRequest(team, undefined, "CY-0000000000FF"))).status, 404);
+    const teamQueue = (token: string, cursor?: string) =>
+      new Request("http://localhost/api/support/team" + (cursor ? "?" + new URLSearchParams({ cursor }) : ""), {
+        headers: { Authorization: "Bearer " + token },
+      });
+    assert.equal((await readTeamCase(teamQueue(owner))).status, 403);
+    const requests = await (await readTeamCase(teamQueue(team))).json();
+    assert.ok(requests.requests.some((item: { reference: string }) => item.reference === expired.reference));
+    assert.ok(requests.requests.some((item: { reference: string }) => item.reference === receipt.reference));
+    assert.doesNotMatch(JSON.stringify(requests), /deliveryLease|reply_to|email-fixture/);
+    assert.equal(requests.requests.length, 20);
+    assert.equal(requests.nextCursor, requests.requests.at(-1).reference);
+    const olderTeamCases = await (await readTeamCase(teamQueue(team, requests.nextCursor))).json();
+    assert.equal(olderTeamCases.requests.length, 3);
+    assert.equal(olderTeamCases.nextCursor, null);
+    assert.equal(new Set([...requests.requests, ...olderTeamCases.requests].map(row => row.reference)).size, 23);
 
     const teamCase = await readTeamCase(teamRequest(team));
     assert.equal(teamCase.status, 200);
@@ -360,12 +385,31 @@ test("reviewed support requests are delivered once and can be recovered within t
     assert.equal(newNotice.length, 1);
     assert.notEqual(newNotice[0].id, read[0].id);
     assert.equal(newNotice[0].read, false);
+
+    const configuredSender = process.env.AUTH_EMAIL_FROM;
+    delete process.env.AUTH_EMAIL_FROM;
+    const card = await (await submit(SUPPORT_SUBSCRIPTION_CARD_SUMMARY)).json();
+    assert.match(card.reference, /^CY-[A-F0-9]{12}$/);
+    assert.equal(card.delivery, "pending");
+    assert.equal((await readTeamCase(teamRequest(team, undefined, card.reference))).status, 200);
+    assert.ok((await (await readTeamCase(teamQueue(team))).json()).requests.some((row: { reference: string }) => row.reference === card.reference));
+    const cardAnswer = await publishTeamReply(teamRequest(team, { replyId: randomUUID(), summary: "Vamos orientar a atualização por este protocolo." }, card.reference));
+    assert.equal(cardAnswer.status, 200, await cardAnswer.clone().text());
+    assert.equal((await (await listUpdates(owner, card.reference)).json()).updates[0].source, "team");
+    const detailWithoutEmail = await sendUpdate("Preciso trocar o cartão. CVV: 246.", owner, card.reference);
+    assert.equal(detailWithoutEmail.status, 200);
+    assert.equal((await detailWithoutEmail.json()).update.summary, "Preciso trocar o cartão. [código de segurança].");
+    assert.equal(sent.length, 6);
+
     await adminDb.collection("users").doc(teamId).update({ status: "blocked" });
     assert.equal((await publishTeamReply(teamRequest(team, { replyId: randomUUID(), summary: "Sem acesso" }))).status, 403);
 
+    process.env.AUTH_EMAIL_FROM = configuredSender;
     await adminAuth.updateUser(ownerId, { emailVerified: false });
     owner = await login(updated);
-    assert.equal((await sendUpdate("Uma nova informação após trocar o e-mail.")).status, 409);
+    const withoutConfirmedEmail = await sendUpdate("Uma nova informação após trocar o e-mail.");
+    assert.equal(withoutConfirmedEmail.status, 200);
+    assert.equal((await withoutConfirmedEmail.json()).update.delivery, "pending");
     assert.equal(sent.length, 6);
   } finally {
     unblock();

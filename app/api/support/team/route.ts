@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { isSupportReference, redactSupportText, SUPPORT_TEAM_REPLY_LIMIT } from "@/lib/client-support";
-import { publishTeamSupportReply, readSupportJson, readTeamSupportCase, SupportDeliveryError } from "@/lib/server/client-support-request";
+import { listTeamSupportRequests, publishTeamSupportReply, readSupportJson, readTeamSupportCase, SupportDeliveryError } from "@/lib/server/client-support-request";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
 
 export const runtime = "nodejs";
@@ -12,13 +12,13 @@ async function handle(req: Request) {
     const actor = await requireRequestUser(req, { roles: ["agency_admin"] });
     const params = new URL(req.url).searchParams;
     const reference = params.get("protocolo");
-    if (!isSupportReference(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
-
     const publish = req.method === "POST";
     await assertPublicRateLimit(req, {
       scope: publish ? "support-team-publish" : "support-team-read", subject: actor.uid,
       limit: publish ? 20 : 60, windowMs: 60_000,
     });
+    if (!publish && reference === null) return NextResponse.json(await listTeamSupportRequests(params.get("cursor")), { headers });
+    if (!isSupportReference(reference)) throw new SupportDeliveryError(404, "Pedido de suporte não encontrado.");
     if (!publish) return NextResponse.json(await readTeamSupportCase(reference, params.get("updateCursor")), { headers });
 
     const body = await readSupportJson(req, 16_384) as { replyId?: unknown; summary?: unknown } | null;
