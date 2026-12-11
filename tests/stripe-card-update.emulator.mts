@@ -55,7 +55,7 @@ test("the hosted card flow binds the exact subscription and reconciles cancellat
   const clients = [new Stripe(process.env.STRIPE_SECRET_KEY!), new CommonJsStripe(process.env.STRIPE_SECRET_KEY!)];
   const restore: Array<() => void> = [];
 
-  function mock(resource: (client: Stripe) => object, name: string, impl: (...args: any[]) => unknown) {
+  function mock<Args extends unknown[]>(resource: (client: Stripe) => object, name: string, impl: (...args: Args) => unknown) {
     for (const proto of new Set(clients.map(client => Object.getPrototypeOf(resource(client))))) {
       const original = proto[name];
       proto[name] = impl;
