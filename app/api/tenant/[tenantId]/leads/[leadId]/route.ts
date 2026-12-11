@@ -21,6 +21,7 @@ import { isCrmFieldManuallyOwned, ownedCrmFields } from "@/lib/server/crm/field-
 import { commitManualLeadPatch, ManualLeadUpdateConflict } from "@/lib/server/crm/manual-update";
 import { commercialCrmGeneration, readCommercialCrmFields } from "@/lib/server/commercial-os/crm-fields";
 import { presentCommercialOrder } from "@/lib/server/commerce/shopify-delivery-confirmation";
+import { latestPostSaleOrder } from "@/lib/crm-post-sale";
 
 type LeadDoc = Record<string, unknown> & {
   tenantId?: string;
@@ -289,7 +290,7 @@ async function listEcommerceOrders(tenantId: string, leadId: string, lead: Recor
   const phone = cleanString(lead.telefone, 60);
   const email = cleanString(lead.email, 180).toLowerCase();
   const queries = [
-    adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).where("leadId", "==", leadId).limit(20).get(),
+    adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).where("leadId", "==", leadId).get(),
     ...(phone
       ? [adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).where("customerPhone", "==", phone).limit(20).get()]
       : []),
@@ -300,12 +301,15 @@ async function listEcommerceOrders(tenantId: string, leadId: string, lead: Recor
   const snapshots = await Promise.all(queries);
   const unique = new Map<string, Record<string, unknown> & { id: string }>();
   for (const snapshot of snapshots) {
-    for (const doc of snapshot.docs) unique.set(doc.id, { id: doc.id, ...(doc.data() as Record<string, unknown>) });
+    for (const doc of snapshot.docs) unique.set(doc.id, { ...doc.data(), id: doc.id });
   }
-  return Array.from(unique.values())
+  const projected = Array.from(unique.values())
     .sort((a, b) => toSeconds(b.orderedAt || b.updatedAt || b.createdAt) - toSeconds(a.orderedAt || a.updatedAt || a.createdAt))
-    .slice(0, 20)
-    .map((order) => presentCommercialOrder(order, { tenantId, leadId, leadGeneration }));
+    .map((order) => ({ ...presentCommercialOrder(order, { tenantId, leadId, leadGeneration }),
+      linkedToOpportunity: order.leadId === leadId }));
+  const view = projected.slice(0, 20);
+  const latestLinked = latestPostSaleOrder(projected);
+  return latestLinked && !view.some(order => order.id === latestLinked.id) ? [...view.slice(0, 19), latestLinked] : view;
 }
 
 async function listEcommerceActions(tenantId: string, leadId: string) {

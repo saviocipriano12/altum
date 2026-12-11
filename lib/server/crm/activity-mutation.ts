@@ -8,6 +8,9 @@ import { withCommercialTaskIndex } from "@/lib/crm-task-index";
 import { TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { readShopifyPostSaleTaskOrder, shopifyPostSaleTaskWorkflow } from "@/lib/server/commerce/shopify-post-sale-task";
+import { hasPostSaleAutomation, isPostSaleWon, latestPostSaleOrder, openPostSaleTask, postSaleOrderNeedsReview } from "@/lib/crm-post-sale";
+import { presentCommercialOrder } from "@/lib/server/commerce/shopify-delivery-confirmation";
+import { commercialCrmGeneration } from "@/lib/server/commercial-os/crm-fields";
 
 export class TaskMutationError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -71,6 +74,33 @@ async function owner(tx: FirebaseFirestore.Transaction, actor: Actor, userId: st
   return { ownerUserId: userId, ownerName: String(user.data()?.name || (userId === actor.userId ? actor.userName : lead.owner || "Vendedor")) };
 }
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+function postSaleTaskReceipt(task: FirebaseFirestore.DocumentSnapshot) {
+  return { id: task.id, title: task.get("title"), status: task.get("status") || "pending", dueAt: activityDateIso(task.get("dueAt")) };
+}
+
+async function readPostSaleSchedulingState(tx: FirebaseFirestore.Transaction, actor: Actor, context: Awaited<ReturnType<typeof parent>>) {
+  if (!isPostSaleWon(context.lead.pipelineStage || context.lead.stage)) {
+    throw new TaskMutationError(409, "post_sale_needs_review", "A etapa da venda mudou. Atualize a ficha antes de agendar o pós-venda.");
+  }
+  const linked = (collection: string) => adminDb.collection(collection).where("tenantId", "==", actor.tenantId).where("leadId", "==", actor.leadId);
+  const [orders, actions, tasks] = await Promise.all([
+    tx.get(linked("ecommerce_orders")), tx.get(linked("ecommerce_commercial_actions")), tx.get(linked("lead_tasks")),
+  ]);
+  const order = latestPostSaleOrder(orders.docs.map(doc => presentCommercialOrder({ ...doc.data(), id: doc.id }, {
+    tenantId: actor.tenantId, leadId: actor.leadId, leadGeneration: commercialCrmGeneration(context.snapshot),
+  })));
+  if (postSaleOrderNeedsReview(order)) {
+    throw new TaskMutationError(409, "post_sale_needs_review", "Confira o pagamento e a situação do pedido antes de agendar o pós-venda.");
+  }
+  const pending = openPostSaleTask(tasks.docs.map(doc => ({ ...doc.data(), id: doc.id, doc })));
+  if (pending) return pending.doc;
+  if (hasPostSaleAutomation(actions.docs.map(doc => doc.data()))) {
+    throw new TaskMutationError(409, "post_sale_automation_pending", "Já existe uma ação de pós-venda na fila da loja. Confira a ficha.");
+  }
+  return null;
+}
+
 export async function createCommercialTask(actor: Actor, body: unknown) {
   const { patch, requestId } = parse(body, true), requestHash = hash(JSON.stringify(patch));
   const tasks = adminDb.collection("lead_tasks");
@@ -79,7 +109,8 @@ export async function createCommercialTask(actor: Actor, body: unknown) {
     const context = await parent(tx, actor), existing = await tx.get(ref);
     if (existing.exists) {
       if (existing.data()?.creationRequestHash !== requestHash) throw new TaskMutationError(409, "task_request_conflict", "Este pedido ja foi usado para outra tarefa.");
-      return { taskId: ref.id, deduped: true, version: Number(existing.data()?.version || 0) };
+      return { taskId: ref.id, deduped: true, version: Number(existing.data()?.version || 0),
+        ...(patch.type === "pos_venda" ? { task: postSaleTaskReceipt(existing) } : {}) };
     }
     if (typeof patch.sourceChatId === "string") {
       await assertTenantModule(actor.tenantId, "inbox");
@@ -90,6 +121,13 @@ export async function createCommercialTask(actor: Actor, body: unknown) {
       }
     }
     const responsible = await owner(tx, actor, String(patch.ownerUserId || actor.userId), context.lead, hasTeamWideCommercialAccess(context.membership));
+    if (patch.type === "pos_venda") {
+      if (!(patch.dueAt instanceof Date) || patch.dueAt.getTime() <= Date.now()) {
+        throw new TaskMutationError(400, "invalid_post_sale_date", "Escolha uma data futura para o acompanhamento.");
+      }
+      const pending = await readPostSaleSchedulingState(tx, actor, context);
+      if (pending) return { taskId: pending.id, deduped: true, version: Number(pending.get("version") || 0), task: postSaleTaskReceipt(pending) };
+    }
     // Legacy callers without a request ID retain pending-task deduplication, now
     // including the date and responsible user so distinct returns are not lost.
     if (!requestId) {
@@ -107,7 +145,8 @@ export async function createCommercialTask(actor: Actor, body: unknown) {
       creationRequestHash: requestHash, createdBy: actor.userId, createdByName: actor.userName, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }));
     tx.create(context.ref.collection("events").doc(`task_created_${ref.id}`), { tenantId: actor.tenantId, taskId: ref.id, type: "task_created", title: "Retorno criado", detail: patch.title,
       actorId: actor.userId, actorName: actor.userName, dueAt: patch.dueAt, ownerUserId: responsible.ownerUserId, createdAt: FieldValue.serverTimestamp() });
-    return { taskId: ref.id, deduped: false, version: 1 };
+    return { taskId: ref.id, deduped: false, version: 1,
+      ...(patch.type === "pos_venda" ? { task: { id: ref.id, title: patch.title, status: "pending", dueAt: activityDateIso(patch.dueAt) } } : {}) };
   });
 }
 export async function updateCommercialTask(actor: Actor & { taskId: string }, body: unknown) {

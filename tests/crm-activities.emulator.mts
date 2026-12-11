@@ -20,7 +20,7 @@ before(async () => {
   assert.equal(res.status, 200); token = (await res.json()).idToken;
 });
 after(async () => {
-  for (const collection of ["users", "tenant_users", "tenant_entitlements", "leads", "lead_tasks", "appointments"]) {
+  for (const collection of ["users", "tenant_users", "tenant_entitlements", "leads", "lead_tasks", "appointments", "ecommerce_orders", "ecommerce_commercial_actions"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     if (collection === "lead_tasks") {
       // These fixtures have no task subcollections. Drain the owned primitive
@@ -50,6 +50,60 @@ test("a dated return stores its responsible seller, task ID and one atomic histo
   assert.deepEqual(task.data()?.crmTaskIndex, { version: 1, state: "pending", openRank: 0, dueOrder: Date.parse("2026-10-22T16:00:00Z"), issue: null });
   assert.equal((await target.ref.collection("events").where("taskId", "==", task.id).get()).size, 1);
   const conflict = await create(request({ ...body, title: "Outro pedido" }), target.context); assert.equal(conflict.status, 409);
+});
+
+test("the same sale has one open follow-up even when different form submissions arrive together", async () => {
+  const target = await lead("sale-follow-up");
+  await target.ref.update({ pipelineStage: "ganho" });
+  const order = adminDb.collection("ecommerce_orders").doc(`${target.leadId}_order`);
+  await order.set({ tenantId, leadId: target.leadId, paymentStatus: "paid", fulfillmentStatus: "shipped", orderedAt: new Date() });
+  const bodies = ["Confirmar entrega", "Acompanhar pedido"].map((title, index) => ({ type: "pos_venda", title,
+    dueAt: `2029-01-0${index + 1}T13:00:00Z`, requestId: `sale-follow-up-${index}` }));
+  const replies = await Promise.all(bodies.map(body => create(request(body), target.context)));
+  assert.deepEqual(replies.map(res => res.status), [200, 200]);
+  const results = await Promise.all(replies.map(res => res.json()));
+  assert.deepEqual(results.map(result => result.deduped).sort(), [false, true]);
+  assert.equal(results[0].taskId, results[1].taskId);
+  assert.deepEqual(results[0].task, results[1].task);
+  assert.equal((await target.ref.collection("events").get()).size, 1);
+
+  const task = adminDb.collection("lead_tasks").doc(results[0].taskId);
+  await task.update({ title: "Ajustado pela equipe", status: "done" });
+  const original = results.findIndex(result => !result.deduped);
+  const replay = await create(request(bodies[original]), target.context);
+  assert.equal(replay.status, 200);
+  assert.deepEqual((await replay.json()).task, { ...results[original].task, title: "Ajustado pela equipe", status: "done" });
+  const next = await create(request({ ...bodies[0], requestId: "sale-later-return" }), target.context);
+  assert.equal(next.status, 200);
+  assert.notEqual((await next.json()).taskId, task.id);
+});
+
+test("post-sale scheduling uses the current linked order, payment and pipeline state", async () => {
+  const target = await lead("sale-review");
+  await target.ref.update({ pipelineStage: "ganho", email: "pessoa@qa.invalid" });
+  const order = adminDb.collection("ecommerce_orders").doc(`${target.leadId}_pending_order`);
+  await order.set({ tenantId, leadId: target.leadId, paymentStatus: "pending", fulfillmentStatus: "shipped", orderedAt: new Date() });
+  const body = { type: "pos_venda", title: "Confirmar entrega", dueAt: "2029-01-02T13:00:00Z", requestId: "sale-status-review" };
+  const pending = await create(request(body), target.context);
+  assert.equal(pending.status, 409);
+  assert.equal((await pending.json()).code, "post_sale_needs_review");
+
+  await order.update({ paymentStatus: "paid" });
+  await target.ref.update({ pipelineStage: "proposta" });
+  assert.equal((await create(request(body), target.context)).status, 409);
+  await target.ref.update({ pipelineStage: "pago" });
+  const automatic = adminDb.collection("ecommerce_commercial_actions").doc(`${target.leadId}_pending_automation`);
+  await automatic.set({ tenantId, leadId: target.leadId, type: "post_purchase_upsell", status: "pending" });
+  const alreadyScheduled = await create(request(body), target.context);
+  assert.equal(alreadyScheduled.status, 409);
+  assert.equal((await alreadyScheduled.json()).code, "post_sale_automation_pending");
+  await automatic.update({ status: "sent" });
+
+  await adminDb.collection("ecommerce_orders").doc(`${target.leadId}_other_order`).set({
+    tenantId, leadId: `${target.leadId}_unrelated`, customerEmail: "pessoa@qa.invalid", paymentStatus: "refunded", orderedAt: new Date(Date.now() + 3000),
+  });
+  assert.equal((await create(request(body), target.context)).status, 200);
+  assert.equal((await target.ref.collection("events").get()).size, 1);
 });
 test("invalid dates and unsupported update bodies do not silently erase a date or reopen a completed task", async () => {
   const target = await lead("invalid"), task = await seedTask(target.leadId, { status: "done", dueAt: new Date("2026-10-22T16:00:00Z") });

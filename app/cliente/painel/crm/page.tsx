@@ -10,7 +10,7 @@ import { OpportunityConversationFields } from "./opportunity-conversation-fields
 import { CrmAppointmentCard } from "./crm-appointment-card";
 import { CrmPostSaleCard } from "./crm-post-sale-card";
 import { CrmWhatsAppPermission } from "./crm-whatsapp-permission";
-import { isPostSaleWon, latestPostSaleOrder, postSaleOrderState } from "@/lib/crm-post-sale";
+import { isPostSaleWon, latestPostSaleOrder, postSaleOrderNeedsReview, postSaleOrderState } from "@/lib/crm-post-sale";
 import { commercialValueCoverage, isHotCommercialOpportunity, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
@@ -323,6 +323,7 @@ type LeadDetailPayload = {
   orders?: Array<{
     id: string;
     provider?: string;
+    linkedToOpportunity?: boolean;
     orderNumber?: string;
     totalPrice?: number | null;
     currency?: string;
@@ -1795,7 +1796,10 @@ function CrmWorkspaceContent() {
 
   const selectedJourney = detail?.salesJourney || selectedLead?.salesJourney || null;
   const registeredActivity = nextRegisteredActivity?.scope === detailScope ? nextRegisteredActivity.activity : null;
+  const selectedOrders = detail?.orders || [];
+  const latestOrder = latestPostSaleOrder(selectedOrders);
   const selectedNextAction =
+    (postSaleOrderNeedsReview(latestOrder) ? "Conferir pedido e pagamento" : null) ||
     registeredActivity?.title || (selectedLead && hasModule("inbox") && leadNeedsResponse(selectedLead) ? "Responder ao cliente" : null) ||
     selectedJourney?.actionLabel || (cleanCrmText(selectedLead?.aiNextAction)
       ? formatAiAction(selectedLead?.aiNextAction)
@@ -1825,17 +1829,15 @@ function CrmWorkspaceContent() {
     </div>
   ) : null;
   const selectedDocuments = detail?.documents || [];
-  const selectedOrders = detail?.orders || [];
   const selectedEcommerceActions = detail?.ecommerceActions || [];
   const selectedWon = Boolean(selectedLead && isPostSaleWon(normalizeStage(selectedLead)));
-  const latestOrder = latestPostSaleOrder(selectedOrders);
   const postSaleCard = selectedLead && tenant?.tenantId ? <CrmPostSaleCard key={`post-sale:${detailScope}`}
     tenantId={tenant.tenantId} leadId={selectedLead.id} won={selectedWon}
     owner={selectedLead.owner || detail?.stagePolicy?.ownerName || "Sem responsável"}
     canOperate={canOperate} ready={Boolean(detail && detailSync?.scope === detailScope && !detailSync.failed)} checkedAt={detailSync?.checkedAt || 0}
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
-    agendaHref={commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, view: "returns", calendar: "list",
+    agendaHref={taskId => commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, taskId, view: "returns", calendar: "list",
       returnTo: walletReturnHref(selectedLead.id) })}
     conversationHref={leadDestination("inbox", selectedLead.id)} onRefresh={() => void loadDetail(selectedLead.id)} /> : null;
   const stageControl = <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px]">

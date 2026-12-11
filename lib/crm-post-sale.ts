@@ -1,17 +1,19 @@
 import { activityDateIso, commercialActivityStatus } from "./crm-activity";
 import { deriveEcommerceOrderJourney, type EcommerceOrderJourneyState } from "./ecommerce-journey";
 import { normalizePipelineStageId } from "./pipeline";
+import { crmOrderPaymentState } from "./crm-order-payment";
 
 export type PostSaleTask = { id: string; type?: string; title?: string; status?: string; dueAt?: unknown; source?: string; metadata?: { workflow?: string } };
 export type PostSaleAction = { type?: string; status?: string };
 export type PostSaleOrder = {
   id: string; orderNumber?: string; journeyState?: EcommerceOrderJourneyState;
-  status?: string; paymentStatus?: string; fulfillmentStatus?: string; trackingCode?: string;
+  status?: string; paymentStatus?: string; fulfillmentStatus?: string; trackingCode?: string; trackingUrl?: string;
+  totalPrice?: number | null; currency?: string; linkedToOpportunity?: boolean;
   orderedAt?: unknown; updatedAt?: unknown; createdAt?: unknown;
 };
 
 export function isPostSaleWon(stage: unknown) {
-  return ["ganho", "won", "closed_won"].includes(normalizePipelineStageId(stage));
+  return ["ganho", "won", "closed_won", "pago", "venda_concluida"].includes(normalizePipelineStageId(stage));
 }
 
 export function openPostSaleTask<T extends PostSaleTask>(tasks: readonly T[]) {
@@ -26,7 +28,8 @@ export function hasPostSaleAutomation(actions: readonly PostSaleAction[]) {
 
 export function latestPostSaleOrder(orders: readonly PostSaleOrder[]) {
   const date = (order: PostSaleOrder) => Date.parse(activityDateIso(order.orderedAt || order.createdAt || order.updatedAt) || "") || 0;
-  return orders.reduce<PostSaleOrder | undefined>((latest, order) => !latest || date(order) > date(latest) ? order : latest, undefined);
+  return orders.reduce<PostSaleOrder | undefined>((latest, order) => order.linkedToOpportunity !== false &&
+    (!latest || date(order) > date(latest) || (date(order) === date(latest) && order.id > latest.id)) ? order : latest, undefined);
 }
 
 export function postSaleOrderState(order: PostSaleOrder): EcommerceOrderJourneyState {
@@ -36,5 +39,7 @@ export function postSaleOrderState(order: PostSaleOrder): EcommerceOrderJourneyS
 
 export function postSaleOrderNeedsReview(order: PostSaleOrder | undefined) {
   if (!order) return false;
-  return ["cancelled", "refunded"].includes(postSaleOrderState(order));
+  const payment = crmOrderPaymentState(order);
+  return ["cancelled", "refunded", "partially_refunded"].includes(postSaleOrderState(order)) ||
+    ["pending", "authorized", "partialPayment", "partialRefund", "expired", "failed", "voided", "review"].includes(payment);
 }

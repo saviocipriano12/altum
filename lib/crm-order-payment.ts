@@ -17,6 +17,7 @@ const paymentPresentation = {
   partialRefund: { label: "Estorno parcial", tone: "orange" },
   refunded: { label: "Estornado", tone: "red" },
   expired: { label: "Pagamento expirado", tone: "red" },
+  failed: { label: "Pagamento recusado", tone: "red" },
   voided: { label: "Pagamento cancelado", tone: "red" },
   review: { label: "Pagamento em revisão", tone: "orange" },
   unknown: { label: "Pagamento a confirmar", tone: "neutral" },
@@ -25,10 +26,11 @@ const paymentPresentation = {
 const knownPaymentStatuses: Record<string, keyof typeof paymentPresentation> = {
   pending: "pending", pendente: "pending", unpaid: "pending", not_paid: "pending",
   partially_paid: "partialPayment", authorized: "authorized", autorizado: "authorized",
+  failed: "failed", declined: "failed", denied: "failed", recusado: "failed",
   expired: "expired", voided: "voided", void: "voided", cancelled: "voided", canceled: "voided", cancelado: "voided",
 };
 
-function paymentState(order: CrmOrder): keyof typeof paymentPresentation {
+export function crmOrderPaymentState(order: CrmOrder): keyof typeof paymentPresentation {
   const status = order.paymentStatus?.trim().toLowerCase().replace(/[\s-]+/g, "_") || "";
   const journey = deriveEcommerceOrderJourney(order);
   if (journey.state === "refunded" || order.journeyState === "refunded") return "refunded";
@@ -41,12 +43,12 @@ function paymentState(order: CrmOrder): keyof typeof paymentPresentation {
 }
 
 export function presentCrmOrderPayment(order: CrmOrder) {
-  return paymentPresentation[paymentState(order)];
+  return paymentPresentation[crmOrderPaymentState(order)];
 }
 
 export function summarizeCrmOrderPayments(orders: readonly CrmOrder[], aggregate: { count?: number | null; amount?: number | null }) {
   const paidOrders = orders.filter(order => {
-    const state = paymentState(order);
+    const state = crmOrderPaymentState(order);
     return state === "paid" || state === "partialRefund";
   });
   const storedCount = typeof aggregate.count === "number" && Number.isFinite(aggregate.count) ? aggregate.count : null;

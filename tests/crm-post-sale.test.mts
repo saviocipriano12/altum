@@ -6,8 +6,27 @@ import { hasPostSaleAutomation, isPostSaleWon, latestPostSaleOrder, openPostSale
 test("checks the confirmed stage and excludes an open negotiation", () => {
   assert.equal(isPostSaleWon("closed_won"), true);
   assert.equal(isPostSaleWon("ganho"), true);
+  assert.equal(isPostSaleWon("pago"), true);
+  assert.equal(isPostSaleWon("venda_concluida"), true);
   assert.equal(isPostSaleWon("proposta"), false);
   assert.equal(isPostSaleWon(null), false);
+});
+
+test("shows fulfillment independently and holds follow-up while payment requires review", () => {
+  const order = { id: "parcel", status: "open", fulfillmentStatus: "shipped" };
+  assert.equal(postSaleOrderState({ ...order, paymentStatus: "pending" }), "shipped");
+  for (const paymentStatus of ["pending", "authorized", "partially_paid", "partially_refunded", "failed", "expired", "refunded"]) {
+    assert.equal(postSaleOrderNeedsReview({ ...order, paymentStatus }), true, paymentStatus);
+  }
+  assert.equal(postSaleOrderNeedsReview({ ...order, paymentStatus: "paid" }), false);
+  assert.equal(postSaleOrderNeedsReview(order), false);
+});
+
+test("a newer purchase linked to another opportunity does not replace the current order", () => {
+  const current = { id: "here", orderedAt: "2026-11-27T12:00Z", linkedToOpportunity: true };
+  const other = { id: "there", orderedAt: "2026-11-28T12:00Z", linkedToOpportunity: false };
+  assert.equal(latestPostSaleOrder([other, current]), current);
+  assert.equal(latestPostSaleOrder([other]), undefined);
 });
 
 test("recognizes manual and Shopify follow-ups without suppressing a new task after completion", () => {
