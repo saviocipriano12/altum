@@ -2385,7 +2385,7 @@ export default function ClienteInboxPage() {
   const [waitingCustomerOnly, setWaitingCustomerOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [restoredQueueScope, setRestoredQueueScope] = useState("");
-  const queueRestoreAnchor = useRef<string | null>(null);
+  const queueRestoreAnchor = useRef<{ id: string; filterScope?: string } | null>(null);
   const queueResumeChat = searchParams.get("resumeQueue") === "1" ? searchParams.get("chatId") : null;
   const queueResumeScope = JSON.stringify([tenant?.tenantId, tenant?.userId, queueResumeChat]);
   const queueReady = !queueResumeChat || restoredQueueScope === queueResumeScope;
@@ -2397,7 +2397,7 @@ export default function ClienteInboxPage() {
       setListSearch(saved.search.trim());
       setUnreadOnly(saved.unreadOnly);
       setWaitingCustomerOnly(saved.waitingCustomerOnly);
-      queueRestoreAnchor.current = queueResumeChat;
+      queueRestoreAnchor.current = { id: queueResumeChat };
     }
     setRestoredQueueScope(queueResumeScope);
   }, [queueReady, queueResumeChat, queueResumeScope, tenant?.tenantId, tenant?.userId]);
@@ -2416,7 +2416,7 @@ export default function ClienteInboxPage() {
   }
   function openQueueConversation(chatId: string) {
     if (chatId === selectedChatId) return;
-    queueRestoreAnchor.current = null;
+    queueRestoreAnchor.current = { id: chatId, filterScope: queueFilterScope };
     setSelectedChatId(chatId, storeQueue(chatId));
   }
   const [aiFilter, setAiFilter] = useState<AiFilter>("all");
@@ -2647,9 +2647,12 @@ export default function ClienteInboxPage() {
     messagesRef.current = messages;
   }, [messages]);
 
-  const chatListKey = JSON.stringify([
-    tenant?.tenantId, tenant?.userId, tenant?.tenantRole, canViewTeamRecords, listSearch, statusFilter, priorityFilter, queueFilter, aiFilter,
+  const queueFilterScope = JSON.stringify([
+    listSearch, statusFilter, priorityFilter, queueFilter, aiFilter,
     conversationTypeFilter, channelFilter, channelInstanceFilter, assignedUserFilter, temperatureFilter, leadIdFromQuery,
+  ]);
+  const chatListKey = JSON.stringify([
+    tenant?.tenantId, tenant?.userId, tenant?.tenantRole, canViewTeamRecords, queueFilterScope,
   ]);
   const hasCurrentChatList = !searchPending && chatListResult?.key === chatListKey;
   const chatNextCursor = hasCurrentChatList ? chatListResult.nextCursor : null;
@@ -2667,6 +2670,11 @@ export default function ClienteInboxPage() {
     return () => controller.abort();
   }, [chatListKey]);
 
+  useLayoutEffect(() => {
+    const anchor = queueRestoreAnchor.current;
+    if (anchor?.filterScope && anchor.filterScope !== queueFilterScope) queueRestoreAnchor.current = null;
+  }, [queueFilterScope]);
+
   const loadChats = useCallback(async (options?: { silent?: boolean; syncExternal?: boolean; append?: boolean; cursor?: string | null; preserveExisting?: boolean }) => {
     const scope = chatListRequest.current;
     if (!tenant?.tenantId || !filtersHydrated || !queueReady || scope?.key !== chatListKey || scope.controller.signal.aborted) return [];
@@ -2674,6 +2682,7 @@ export default function ClienteInboxPage() {
     const silent = options?.silent ?? false;
     const append = options?.append ?? false;
     const restoreAnchor = silent || append ? null : queueRestoreAnchor.current;
+    if (restoreAnchor) restoreAnchor.filterScope = queueFilterScope;
 
     if (!silent) {
       if (append) setLoadingMoreChats(true);
@@ -2742,7 +2751,7 @@ export default function ClienteInboxPage() {
       const scanSignal = findingLinkedConversation ? scopeSignal : AbortSignal.timeout(8_000);
       while (!options?.preserveExisting && !append && payload.hasMore && payload.nextCursor &&
         ((filteredRequest && nextChats.length < 50) ||
-          (restoreAnchor && !nextChats.some(chat => chat.id === restoreAnchor))) &&
+          (restoreAnchor && !nextChats.some(chat => chat.id === restoreAnchor.id))) &&
         scanPages < maxExtraPages && !scanSignal.aborted) {
         const cursor = payload.nextCursor;
         try {
@@ -2772,7 +2781,6 @@ export default function ClienteInboxPage() {
         }
       }
       if (scopeSignal.aborted) return [];
-      if (restoreAnchor && queueRestoreAnchor.current === restoreAnchor) queueRestoreAnchor.current = null;
       setChatListResult(current => {
         const sameList = current?.key === chatListKey;
         return {
@@ -2807,7 +2815,7 @@ export default function ClienteInboxPage() {
         }
       }
     }
-  }, [activeChannelsScope, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, filtersHydrated, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, queueReady, setSelectedChatId, statusFilter, temperatureFilter, tenant?.tenantId]);
+  }, [activeChannelsScope, aiFilter, assignedUserFilter, channelFilter, channelInstanceFilter, chatListKey, conversationTypeFilter, filtersHydrated, listSearch, leadIdFromQuery, leadLinkScope, priorityFilter, queueFilter, queueFilterScope, queueReady, setSelectedChatId, statusFilter, temperatureFilter, tenant?.tenantId]);
 
   const loadTenantChannels = useCallback(async () => {
     if (!tenant?.tenantId) return;
