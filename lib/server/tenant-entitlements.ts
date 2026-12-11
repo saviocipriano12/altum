@@ -19,13 +19,14 @@ function timestampToIso(value: unknown) {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-export async function getTenantEntitlements(tenantId: string): Promise<TenantEntitlementsSnapshot> {
+export async function getTenantEntitlements(tenantId: string, tx?: FirebaseFirestore.Transaction): Promise<TenantEntitlementsSnapshot> {
   const normalizedTenantId = String(tenantId || "").trim();
   if (!normalizedTenantId) {
     throw new TenantAccessError("invalid_tenant_context", "Tenant invalido para consultar modulos.");
   }
 
-  const snap = await adminDb.collection("tenant_entitlements").doc(normalizedTenantId).get();
+  const ref = adminDb.collection("tenant_entitlements").doc(normalizedTenantId);
+  const snap = await (tx ? tx.get(ref) : ref.get());
   if (!snap.exists) return buildLegacyTenantEntitlements(normalizedTenantId);
 
   const data = snap.data() as Record<string, unknown>;
@@ -35,8 +36,8 @@ export async function getTenantEntitlements(tenantId: string): Promise<TenantEnt
   });
 }
 
-export async function assertTenantModule(tenantId: string, moduleId: TenantModuleId) {
-  const entitlements = await getTenantEntitlements(tenantId);
+export async function assertTenantModule(tenantId: string, moduleId: TenantModuleId, tx?: FirebaseFirestore.Transaction) {
+  const entitlements = await getTenantEntitlements(tenantId, tx);
   if (!hasTenantModule(entitlements, moduleId)) {
     throw new TenantAccessError(
       "tenant_module_denied",

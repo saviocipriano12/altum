@@ -117,6 +117,7 @@ import type { AltumConversationRuntimeState } from "@/lib/server/ai/runtime-stat
 import { buildAiTaskPreset, suggestPipelineStageForAiAction } from "@/lib/ai-next-actions";
 import { inferSalesMotion, type SalesMotion } from "@/lib/sales-journey";
 import { getTenantEntitlements } from "@/lib/server/tenant-entitlements";
+import { hasTenantModule } from "@/lib/tenant-entitlements";
 import {
   shouldPlanAudioResponse,
   shouldProactivelySendVoiceReply,
@@ -5015,8 +5016,15 @@ export async function handleIncomingMessage(
     return { decision: "skip", reason: "invalid_payload" };
   }
 
-  if (await isTenantBillingBlocked(tenantId)) {
+  const [billingBlocked, tenantEntitlements] = await Promise.all([
+    isTenantBillingBlocked(tenantId),
+    getTenantEntitlements(tenantId),
+  ]);
+  if (billingBlocked) {
     return { decision: "skip", reason: "tenant_billing_blocked" };
+  }
+  if (!hasTenantModule(tenantEntitlements, "ai")) {
+    return { decision: "skip", reason: "tenant_ai_module_disabled" };
   }
 
   const resumed = await resumeHandlerEffects({ tenantId, chatId, messageId });
@@ -5126,10 +5134,7 @@ export async function handleIncomingMessage(
   const agentDisplayName = sanitizeText(aiConfig.agentName, 80) || "Agente IA";
   const runtimeProvider = aiConfig.runtimePolicy.primaryProvider;
   const runtimeModel = aiConfig.runtimePolicy.conversationModel;
-  const [monthlyUsage, tenantEntitlements] = await Promise.all([
-    getAiMonthlyUsageSnapshot(tenantId),
-    getTenantEntitlements(tenantId),
-  ]);
+  const monthlyUsage = await getAiMonthlyUsageSnapshot(tenantId);
   const configuredUsageCaps = [
     Number(aiConfig.monthlyUsageCap || 0),
     Number(tenantEntitlements.limits.aiRunsPerMonth || 0),

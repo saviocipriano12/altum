@@ -16,7 +16,7 @@ import {
   normalizeChatOutboundRequestId,
 } from "@/lib/server/chat-outbound-idempotency";
 import { commitChatOutboundEnqueue } from "@/lib/server/chat-outbound-enqueue";
-import { confirmedWhatsAppOutboundId, whatsappOutboundCompletion } from "@/lib/server/chat-outbound-receipt";
+import { confirmedWhatsAppOutboundId, hasConfirmedSiteAiOutbound, whatsappOutboundCompletion } from "@/lib/server/chat-outbound-receipt";
 import { assertOutboundMediaPath, readVerifiedOutboundMedia } from "@/lib/server/chat-media-integrity";
 import { ChatOutboundPayloadError, normalizeOutboundText, normalizeOutboundReplyId } from "@/lib/server/chat-outbound-payload";
 import { normalizePostSaleDraftProof, samePostSaleDraftProof, type PostSaleDraftProof } from "@/lib/post-sale-draft-proof";
@@ -40,6 +40,8 @@ import { commerceSnapshotDigest } from "./commerce/event-identity";
 import { assertAutomaticContactConsent, ContactOptOutError } from "./contact-delivery-consent";
 import {assertScheduledFollowUpDelivery, ScheduledFollowUpError, verifyScheduledFollowUpTemplate} from "./crm/scheduled-follow-up";
 import { assertHumanChatActor, assertHumanOutboundAuthority, HumanOutboundAuthorityError } from "./human-outbound-authority";
+import { assertTenantModule } from "./tenant-entitlements";
+import { TenantAccessError } from "./tenant";
 import { assertAutomationOperationalAuthority, AutomationOperationalAuthorityError } from "./automation-operational-authority";
 import { assertLegacyAutomationDeliveryAllowed, LegacyAutomationDeliveryError } from "./legacy-automation-delivery";
 import { assertPostSaleOutboundAuthority, PostSaleOutboundAuthorityError } from "./commerce/shopify-post-sale-conversation";
@@ -432,6 +434,7 @@ async function assertAiOutboundDeliveryAllowed(job: Record<string, unknown>) {
     throw new Error("Resposta automatica desatualizada. Consulte novamente antes de confirmar preco ou estoque.");
   }
   const tenantId = clean(job.tenantId, 180), chatId = clean(job.chatId, 180), sourceId = clean(job.aiSourceMessageId, 240);
+  await assertTenantModule(tenantId, "ai");
   if (sourceId) {
     const turn = await readConversationTurn(tenantId, chatId);
     const data = turn.data();
@@ -560,6 +563,8 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         const message = messageRef ? await transaction.get(messageRef) : null;
         if (messageRef && (!message?.exists || message.data()?.tenantId !== claimed.tenantId || message.data()?.chatId !== claimed.chatId)) throw new Error("Falha de integridade: mensagem de envio fora da conversa.");
         const confirmed = message && confirmedWhatsAppOutboundId(doc.id, job.data()!, message.id, message.data());
+        const siteConfirmed = patch.errorCode === "AI_MODULE_DISABLED" && message &&
+          hasConfirmedSiteAiOutbound(doc.id, job.data()!, message.id, message.data());
         const campaignRef = claimed.kind === "campaign_delivery" ? adminDb.collection("outbound_campaign_deliveries").doc(String(claimed.campaignDeliveryId)) : null;
         const campaignDelivery = campaignRef ? await transaction.get(campaignRef) : null;
         const campaignDeliveryOwned = campaignDelivery?.data()?.tenantId === claimed.tenantId && campaignDelivery?.data()?.outboundJobId === doc.id;
@@ -569,8 +574,10 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         const socialLedger = socialLedgerRef ? await transaction.get(socialLedgerRef) : null;
         transaction.update(doc.ref, confirmed ? whatsappOutboundCompletion(confirmed) : {
           ...patch, leaseUntil: null, leaseToken: null, updatedAt: FieldValue.serverTimestamp(),
+          ...(siteConfirmed ? { status: "completed", completedAt: FieldValue.serverTimestamp(), dueAt: null,
+            failedAt: null, errorCode: "", error: "", reconciliationReason: null } : {}),
         });
-        if (messageRef && messagePatch && !confirmed) {
+        if (messageRef && messagePatch && !confirmed && !siteConfirmed) {
           const receiptStatus = message?.data()?.deliveryStatus;
           transaction.set(messageRef, { ...messagePatch,
             ...(["delivered", "read"].includes(receiptStatus) ? { status: receiptStatus, deliveryStatus: receiptStatus } : {}),
@@ -594,7 +601,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         if (lock.exists && clean(lock.data()?.leaseToken, 180) === leaseToken) {
           transaction.set(lockRef, { leaseUntil: new Date(0), releasedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
         }
-        return confirmed ? "confirmed" as const : true;
+        return confirmed || siteConfirmed ? "confirmed" as const : true;
       });
     };
     // Commit the point of no blind retry BEFORE invoking any provider. A process
@@ -621,6 +628,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           }
         }
         await assertHumanOutboundAuthority(job.data() || {}, transaction);
+        if (job.get("origin") === "ai") await assertTenantModule(String(job.get("tenantId")), "ai", transaction);
         await assertAutomaticContactConsent(job.data() || {}, transaction, job.createTime);
         await assertMcpMessageDeliveryAllowed(job.data() || {}, transaction);
         await assertCampaignRecipientAllowed(job.data() || {}, transaction);
@@ -923,7 +931,10 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         sourceSha256: verified.sha256, sourceGeneration: verified.generation, deliveryGeneration, mediaIntegrityOrigin: verified.origin });
       results.push({ jobId: doc.id, status: completed ? "sent" : "skipped" });
     } catch (error) {
-      const message = error instanceof Error ? clean(error.message, 500) : "Falha ao enviar mensagem.";
+      const aiModuleBlocked = claimed.origin === "ai" && !deliveryAttempted &&
+        error instanceof TenantAccessError && error.code === "tenant_module_denied";
+      const message = aiModuleBlocked ? "O módulo de IA está desativado para esta empresa."
+        : error instanceof Error ? clean(error.message, 500) : "Falha ao enviar mensagem.";
       const attempt = Number(claimed.attempts || 0) + 1;
       const voicePreparationFailed = error instanceof AiVoicePreparationError && !deliveryAttempted;
       const mediaPreparationFailed = error instanceof AiKnowledgeMediaPreparationError && !deliveryAttempted;
@@ -938,7 +949,8 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
       const appointmentNoticeBlocked = error instanceof AppointmentNoticeChanged && !deliveryAttempted;
       const scheduledFollowUpBlocked = error instanceof ScheduledFollowUpError && !deliveryAttempted;
       const automationBlocked = (error instanceof AutomationOperationalAuthorityError || error instanceof LegacyAutomationDeliveryError) && !deliveryAttempted;
-      const classification = automationBlocked ? { status: "dead_letter" as const, errorCode: "AUTOMATION_AUTHORITY_REVOKED", retryAt: null }
+      const classification = aiModuleBlocked ? { status: "dead_letter" as const, errorCode: "AI_MODULE_DISABLED", retryAt: null }
+        : automationBlocked ? { status: "dead_letter" as const, errorCode: "AUTOMATION_AUTHORITY_REVOKED", retryAt: null }
         : scheduledFollowUpBlocked ? { status: "dead_letter" as const, errorCode: "FOLLOW_UP_CONTEXT_CHANGED", retryAt: null }
         : humanBlocked ? { status: "dead_letter" as const, errorCode: "HUMAN_AUTHORITY_REVOKED", retryAt: null }
         : postSaleBlocked || appointmentNoticeBlocked ? { status: "dead_letter" as const, errorCode: error.code, retryAt: null }

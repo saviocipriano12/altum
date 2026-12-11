@@ -7,6 +7,7 @@ import { metaOutgoingMessageId } from "@/lib/server/meta-outgoing-message";
 import { confirmedWhatsAppOutboundId, whatsappOutboundCompletion } from "@/lib/server/chat-outbound-receipt";
 import { assertWhatsAppDeliveryStateScope, readWhatsAppDeliveryHistory, shouldApplyWhatsAppDelivery, whatsAppEventFromState, whatsappDeliveryPatch, whatsappDeliveryStateRef } from "@/lib/server/whatsapp-delivery-status";
 import { readAutomaticFollowUpCandidate } from "@/lib/server/crm/automatic-follow-up-policy";
+import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
 /** A provider acceptance is weaker than a delivery receipt already persisted. */
 export async function persistChatMessageAcknowledgement(
@@ -66,6 +67,10 @@ export async function persistChatMessageAcknowledgement(
     }
     if (snapshot.exists && (existing.tenantId !== data.tenantId || existing.chatId !== data.chatId)) {
       throw new Error("Confirmacao de envio fora da empresa ou conversa original.");
+    }
+    if (data.sender === "agent" && data.channel === "site_chat" && data.aiGenerated === true &&
+        data.automationGenerated !== true && !["sent", "delivered", "read"].includes(String(existing.deliveryStatus || existing.status))) {
+      await assertTenantModule(String(data.tenantId), "ai", transaction);
     }
     const patch = { ...data };
     // The native echo can reach us before the send API returns its receipt.

@@ -5,6 +5,9 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-handler-continuati
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/server/ai/queue.ts");
+const { handleIncomingMessage } = await import("../lib/server/ai/agent.ts");
+const { queueTenantChatText, processChatOutboundJobs } = await import("../lib/server/chat-outbound.ts");
+const { persistChatMessageAcknowledgement } = await import("../lib/server/chat-message-acknowledgement.ts");
 const { logAiUsage } = await import("../lib/server/ai/usage-ledger.ts");
 const { trackAltumAgentLearning } = await import("../lib/server/ai/learning-loop.ts");
 const { completeHandlerEffects, resumeHandlerEffects, HandlerContinuationReviewError } = await import("../lib/server/ai/handler-continuation.ts");
@@ -13,13 +16,54 @@ const tenants: string[] = [], originalFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => { const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url); assert.ok(["127.0.0.1", "localhost"].includes(url.hostname)); return originalFetch(input, init); };
 after(async () => {
   mock.restoreAll(); globalThis.fetch = originalFetch;
-  for (const tenantId of tenants) for (const collection of ["chats", "messages", "chat_state", "jobs", "ai_conversation_turns", "ai_conversation_turns_v2", "crm_observation_jobs", "metrics", "ai_logs", "operational_alerts", "ai_usage_ledger", "ai_usage_monthly", "ai_learning_events", "ai_tenant_learning_daily", "ai_learning_signals", "ai_tenant_learning_signal_daily", "ai_conversation_state"]) {
+  for (const tenantId of tenants) for (const collection of ["chats", "messages", "chat_state", "chat_outbound_jobs", "chat_outbound_locks",
+    "tenant_entitlements", "jobs", "ai_conversation_turns", "ai_conversation_turns_v2", "crm_observation_jobs", "metrics", "ai_logs",
+    "operational_alerts", "ai_usage_ledger", "ai_usage_monthly", "ai_learning_events", "ai_tenant_learning_daily", "ai_learning_signals",
+    "ai_tenant_learning_signal_daily", "ai_conversation_state"]) {
     assert.ok(tenantId.startsWith("qa_continuation_"));
     for (const doc of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
   }
   await adminDb.terminate();
 });
 function tenant() { const tenantId = `qa_continuation_${randomUUID()}`; tenants.push(tenantId); return tenantId; }
+
+test("the response agent respects the AI module before processing and after a reply was queued", async () => {
+  const tenantId = tenant(), chatId = `${tenantId}_chat`, messageId = `${tenantId}_message`;
+  const entitlements = adminDb.collection("tenant_entitlements").doc(tenantId);
+  const modules = { crm: true, inbox: true, ai: false };
+  await Promise.all([
+    entitlements.set({ tenantId, mode: "custom", modules }),
+    adminDb.collection("chats").doc(chatId).set({ tenantId, channel: "site_chat", status: "open" }),
+    adminDb.collection("messages").doc(messageId).set({ tenantId, chatId, sender: "client", text: "Mensagem de demonstração", createdAt: new Date() }),
+  ]);
+  assert.deepEqual(await handleIncomingMessage({ tenantId, chatId, messageId, source: "site_chat_widget" }),
+    { decision: "skip", reason: "tenant_ai_module_disabled" });
+  assert.equal((await adminDb.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).get()).size, 0);
+  const enqueue = (id: string) => queueTenantChatText({ tenantId, chatId, text: "Resposta de demonstração",
+    clientRequestId: id, origin: "ai", aiSourceMessageId: messageId, actor: { id: "altum_ai", name: "Assistente" } });
+
+  await entitlements.update({ "modules.ai": true });
+  const alreadySent = await enqueue("acknowledged-before-module-change");
+  const delivered = adminDb.collection("messages").doc(alreadySent.messageId);
+  const acknowledged = { tenantId, chatId, text: "Resposta de demonstração", sender: "agent", channel: "site_chat",
+    aiGenerated: true, status: "sent", deliveryStatus: "sent" };
+  await persistChatMessageAcknowledgement(delivered, acknowledged, { merge: true });
+  const waiting = await enqueue("queued-before-module-change");
+  const waitingMessage = adminDb.collection("messages").doc(waiting.messageId);
+  await entitlements.update({ "modules.ai": false });
+
+  await assert.rejects(persistChatMessageAcknowledgement(waitingMessage, acknowledged, { merge: true }),
+    { code: "tenant_module_denied" });
+  assert.equal((await waitingMessage.get()).get("deliveryStatus"), "queued");
+  assert.equal((await processChatOutboundJobs({ jobId: alreadySent.jobId, limit: 1 })).results[0]?.status, "sent");
+  assert.equal((await delivered.get()).get("deliveryStatus"), "sent");
+  assert.equal((await processChatOutboundJobs({ jobId: waiting.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+  const blocked = await adminDb.collection("chat_outbound_jobs").doc(waiting.jobId).get();
+  assert.equal(blocked.get("errorCode"), "AI_MODULE_DISABLED");
+  assert.equal(blocked.get("providerAttemptStartedAt"), undefined);
+  assert.equal((await waitingMessage.get()).get("deliveryStatus"), "failed");
+});
+
 test("a legacy decision log alone cannot complete a partially executed handler", async () => {
   const tenantId = tenant(), chatId = `${tenantId}_chat`, messageId = `${tenantId}_message`;
   await adminDb.collection("chats").doc(chatId).set({ tenantId, channel: "site_chat" });
