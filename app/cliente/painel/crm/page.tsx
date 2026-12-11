@@ -2091,6 +2091,16 @@ function CrmWorkspaceContent() {
             {canManageProposals ? "Criar proposta" : "Ver propostas"}
           </CrmLinkButton>
         </div>
+        {selectedAiEvidence.length ? (
+          <section aria-labelledby="crm-qualification-title" className="min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 pt-3">
+            <h3 id="crm-qualification-title" className={styles.profileTitle}>Qualificação</h3>
+            <ul className="mt-1 divide-y divide-[var(--cliente-border)]">
+              {selectedAiEvidence.map(item => (
+                <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant?.tenantId} />
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {selectedJourney ? (
           <details className={styles.profileDisclosure}>
             <summary>Como conduzir a conversa</summary>
@@ -2543,13 +2553,6 @@ function CrmWorkspaceContent() {
             <SalesFact label="Confianca" value={typeof selectedLead.aiPlannerConfidence === "number" ? `${Math.round(selectedLead.aiPlannerConfidence * 100)}%` : "--"} />
             <SalesFact label="Captura" value={selectedLead.aiCaptureChecklist ? "Em andamento" : "Sem checklist"} />
           </div>
-          {selectedAiEvidence.length ? (
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              {selectedAiEvidence.slice(0, 4).map((item) => (
-                <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant?.tenantId} />
-              ))}
-            </div>
-          ) : null}
           <CommercialMediaInsight insight={selectedLead.aiLatestMediaInsight} tenantId={tenant?.tenantId} />
           <CommercialReadNotice state={selectedLead.aiCommercialReadState} />
           {tenant?.tenantId && canOperate ? <CommercialReadReview key={`read:${tenant.tenantId}:${tenant.userId}:${selectedLead.id}`} tenantId={tenant.tenantId} leadId={selectedLead.id} state={selectedLead.aiCommercialReadState} onSaved={() => { void loadDetail(selectedLead.id); }} /> : null}

@@ -4984,11 +4984,11 @@ export default function ClienteInboxPage() {
                   ) : null}
                 </div>
 
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  {activeAiEvidence.map((item) => (
+                {activeAiEvidence.length ? <ul aria-label="Qualificação" className="mt-4 divide-y divide-[var(--cliente-border)] rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3">
+                  {activeAiEvidence.map(item => (
                     <CommercialEvidenceFact key={item.label} fact={item} tenantId={tenant?.tenantId} />
                   ))}
-                </div>
+                </ul> : null}
                 <CommercialMediaInsight insight={activeLead?.aiLatestMediaInsight} tenantId={tenant?.tenantId} />
                 <CommercialReadNotice state={activeLead?.aiCommercialReadState} />
               </div>
