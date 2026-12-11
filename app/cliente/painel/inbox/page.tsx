@@ -3227,17 +3227,11 @@ export default function ClienteInboxPage() {
         }
       }
 
-      try {
-        // Each endpoint authorizes its own response so the history and the
-        // contact data can appear as their respective reads finish.
-        const [detailReady, messagesReady] = await Promise.all([readDetail(), withMessages ? readMessages() : true]);
-        if (!isCurrentRequest() || !detailReady || !messagesReady) return;
+      const readHandoff = () => {
         if (commercialContextRequest.current) return;
         const commercialRequest = new AbortController();
-        const activeContext = selectedChatContextRef.current;
         commercialContextRequest.current = commercialRequest;
-        const canApplyCommercialContext = () =>
-          !commercialRequest.signal.aborted && selectedChatContextRef.current === activeContext;
+        const canApplyCommercialContext = () => isCurrentRequest() && !commercialRequest.signal.aborted;
         void fetchInboxJson<{ handoff?: CommercialHandoffView | null; inboxHandoff?: { text: string | null } | null; commercialCase?: CommercialCaseView | null }>((signal) => authedFetch(
           endpoint + "/commercial-handoff",
           { signal: AbortSignal.any([signal, commercialRequest.signal]) },
@@ -3256,6 +3250,13 @@ export default function ClienteInboxPage() {
         }).finally(() => {
           if (commercialContextRequest.current === commercialRequest) commercialContextRequest.current = null;
         });
+      };
+
+      try {
+        // Each endpoint authorizes its own response. The handoff can appear
+        // while the history and contact details are still loading.
+        readHandoff();
+        await Promise.all([readDetail(), withMessages ? readMessages() : true]);
       } finally {
         selectedChatLoadGateRef.current.finish(loadToken);
       }
