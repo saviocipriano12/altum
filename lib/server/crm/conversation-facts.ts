@@ -37,6 +37,12 @@ export function extractObservedBuyerBudget(value: string): string | undefined {
   return budgetFromStatements(normalizeCommercialText(buyerStatements(value)));
 }
 
+export function isStandaloneBuyerBudget(value: string) {
+  const normalized = normalizeCommercialText(value).trim().replace(/\s+/g, " ")
+    .replace(/^(?:corrigindo|na verdade)[ ,:]+/, "").replace(/[.!]$/, "");
+  return buyerBudgetPatterns.some((pattern) => [...normalized.matchAll(pattern)].some((match) => match[0] === normalized));
+}
+
 /** Conservative extraction for the passive CRM observer; never invent missing facts. */
 export function extractObservedCommercialFacts(value: string) {
   const text = buyerStatements(value);

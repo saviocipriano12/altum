@@ -195,8 +195,10 @@ test("a pergunta explícita pode receber o mesmo preço após nova consulta ao c
   const repeated = { draftText, previousOutboundText: draftText, verifiedPrice: true };
   const inboundText = "Ainda está aquele valor?";
   assert.equal(composeAiResponse({ ...repeated, inboundText, liveCatalogPrice: true }).text, draftText);
+  assert.equal(composeAiResponse({ ...repeated, inboundText, publishedPriceReply: true }).text, draftText);
   assert.notEqual(composeAiResponse({ ...repeated, inboundText }).text, draftText);
   assert.notEqual(composeAiResponse({ ...repeated, inboundText: "Obrigado!", liveCatalogPrice: true }).text, draftText);
+  assert.notEqual(composeAiResponse({ ...repeated, inboundText: "Obrigado!", publishedPriceReply: true }).text, draftText);
 });
 
 test("cada canal respeita limite sem mudar uma resposta curta e audio nao fragmenta", () => {

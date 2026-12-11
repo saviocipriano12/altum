@@ -23,7 +23,7 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent } from "@/lib/server/ai/router";
-import { findPublishedNamedPrice } from "@/lib/server/ai/published-offer";
+import { findDirectPublishedReply, findPublishedNamedPrice } from "@/lib/server/ai/published-offer";
 import { deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
@@ -103,7 +103,7 @@ import { loadTenantPipelineConfig } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
 import { prepareConversationProjectionEffects } from "@/lib/server/crm/conversation-projection-effects";
 import { conversationStageTransitionId, processConversationStageTransition } from "@/lib/server/crm/conversation-stage-transition";
-import type { AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
+import { matchesEscalationTopic, type AltumPlannerDecision } from "@/lib/server/ai/altum-agent-v2";
 import type { AltumConversationRuntimeState } from "@/lib/server/ai/runtime-state";
 import { buildAiTaskPreset, suggestPipelineStageForAiAction } from "@/lib/ai-next-actions";
 import { inferSalesMotion, type SalesMotion } from "@/lib/sales-journey";
@@ -5468,9 +5468,19 @@ export async function handleIncomingMessage(
     inboundMessageType: incomingMessage.type as string | null,
   });
 
+  const buyerEmailPreviouslyShared = conversation.some((message) => message.sender === "client" &&
+    /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(message.text));
+  const canUsePublishedReply = shouldUseProviderLlm && messageType.toLowerCase() === "text" && tenantContextConfigured &&
+    !liveCatalogTurn && !turnPolicy.resetCommercialTopic && !aiConfig.rollout.exclusiveTest && rolloutDecision.reason !== "shadow_only" &&
+    (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer") &&
+    specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read") &&
+    !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
+  const directReply = canUsePublishedReply ? findDirectPublishedReply(inboundText, kbDocs) : null;
+  const directPublishedReply = directReply?.kind === "contract" && buyerEmailPreviouslyShared ? null : directReply;
+
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
   let unexpectedProviderError = "";
-  if (shouldUseProviderLlm && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
+  if (shouldUseProviderLlm && !directPublishedReply && (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
       llmRun = await runConversationAgent(
         {
@@ -5572,8 +5582,9 @@ export async function handleIncomingMessage(
         responseText: fallbackChoice.responseText || null,
   };
   const verifiedFactKind = detectVerifiedCommercialFactRequest(inboundText);
-  const publishedPrice = verifiedFactKind === "price" && conversationalChoice.decision !== "handoff" &&
+  const publishedPrice = !directPublishedReply && verifiedFactKind === "price" && conversationalChoice.decision !== "handoff" &&
     specialistExecution.taskKind !== "human_handoff" ? findPublishedNamedPrice(inboundText, kbDocs) : null;
+  const publishedReply = directPublishedReply || (publishedPrice?.kind === "quote" ? { kind: "price" as const, text: publishedPrice.text } : null);
   const needsOfferSelection =
     Boolean(verifiedFactKind) &&
     ["price", "inventory", "payment", "delivery"].includes(verifiedFactKind || "") &&
@@ -5595,14 +5606,14 @@ export async function handleIncomingMessage(
   const choice = liveCatalogTurn || (!tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
     decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
     nextAction: "confirmar_pedido_com_vendedor", ledBy: "fallback" as const, responseText: null,
-  } : publishedPrice?.kind === "quote"
+  } : publishedReply
     ? {
         decision: "respond" as const,
-        reason: "published_named_price",
+        reason: publishedReply.kind === "price" ? "published_named_price" : "published_contract_email_step",
         confidence: 0.99,
-        nextAction: "responder_preco_consultado",
+        nextAction: publishedReply.kind === "price" ? "responder_preco_consultado" : "solicitar_email_profissional",
         ledBy: "fallback" as const,
-        responseText: publishedPrice.text,
+        responseText: publishedReply.text,
       }
     : publishedPrice?.kind === "conflict"
     ? {
@@ -5694,8 +5705,8 @@ export async function handleIncomingMessage(
   });
   const checkoutActionAuthorized = actionPlanAllows(actionPlan, "prepare_checkout");
   const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
-  const effectiveProvider = llmResult?.provider || runtimeProvider;
-  const effectiveModel = llmResult?.model || runtimeModel;
+  const effectiveProvider = directPublishedReply ? "altum_rules" : llmResult?.provider || runtimeProvider;
+  const effectiveModel = directPublishedReply ? "altum_rules_v1" : llmResult?.model || runtimeModel;
   const decisionReasonForQueue =
     usageGuardTriggered && choice.reason
       ? `usage_cap_contingency:${sanitizeText(choice.reason, 140)}`
@@ -5703,11 +5714,9 @@ export async function handleIncomingMessage(
       ? `provider_fallback_contingency:${sanitizeText(choice.reason, 140)}`
       : choice.reason;
   const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText :
-    choice.reason === "published_named_price" || choice.reason.startsWith("offer_selection_required_")
+    choice.reason === "published_named_price" || choice.reason === "published_contract_email_step" || choice.reason.startsWith("offer_selection_required_")
     ? choice.responseText || ""
     : "";
-  const buyerEmailPreviouslyShared = conversation.some((message) => message.sender === "client" &&
-    /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(message.text));
   const providerFallbackToolCalls = [
     ...(usageGuardTriggered ? ["usage_cap_contingency"] : []),
     ...(providerChainError ? ["provider_fallback_contingency"] : []),
@@ -5739,6 +5748,7 @@ export async function handleIncomingMessage(
       preserveLineBreaks: Boolean(liveCatalogTurn),
       verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
       liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
+      publishedPriceReply: choice.reason === "published_named_price",
       pricePolicySources: kbDocs,
       closingProcessSources: kbDocs,
       buyerEmailPreviouslyShared,
@@ -6873,6 +6883,7 @@ const handlerEffects: HandlerEffect[] = [];
     preserveLineBreaks: Boolean(liveCatalogTurn),
     verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
     liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
+    publishedPriceReply: choice.reason === "published_named_price",
     pricePolicySources: kbDocs,
     closingProcessSources: kbDocs,
     buyerEmailPreviouslyShared,
@@ -7151,6 +7162,7 @@ const handlerEffects: HandlerEffect[] = [];
       "offer_engine",
       "chat_state",
       "tenant_settings.ai",
+      ...(directPublishedReply ? ["published_policy_reply"] : []),
       shouldUseWhatsApp ? "whatsapp_send" : isMetaConversation ? "meta_send" : "site_chat_reply",
       ...(checkoutAction.shouldSend && checkoutActionAuthorized ? ["catalog_checkout"] : []),
       ...(checkoutAction.shouldSend && !checkoutActionAuthorized ? ["catalog_checkout_approval_required"] : []),

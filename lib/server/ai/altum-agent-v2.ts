@@ -225,7 +225,7 @@ function detectObjectionType(intent: string, inboundText: string) {
   return "";
 }
 
-function matchesEscalationTopic(text: string, escalationTopics?: string[]) {
+export function matchesEscalationTopic(text: string, escalationTopics?: string[]) {
   if (!escalationTopics?.length) return false;
   const normalizedText = normalizeWords(text).join(" ");
   if (!normalizedText) return false;

@@ -136,6 +136,7 @@ export function composeAiResponse(input: {
   verifiedExecution?: boolean;
   verifiedPrice?: boolean;
   liveCatalogPrice?: boolean;
+  publishedPriceReply?: boolean;
   pricePolicySources?: readonly { content: string }[];
   closingProcessSources?: readonly { type?: string; content: string; schedulingRules?: string | null }[];
   buyerEmailPreviouslyShared?: boolean;
@@ -277,10 +278,10 @@ export function composeAiResponse(input: {
   if (relationship.removedFactKeys.length) transformations.push("answered_question_removed");
   if (!input.preserveLineBreaks || relationship.removedFactKeys.length || !sameContent(relationship.text, text)) text = relationship.text;
 
-  const confirmsLivePrice = input.liveCatalogPrice && input.verifiedPrice && PRICE_AMOUNT.test(text)
+  const confirmsPrice = (input.liveCatalogPrice || input.publishedPriceReply) && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && detectVerifiedCommercialFactRequest(inboundText) === "price";
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
-  if (!confirmsLivePrice && !repeatsProductLink && !preserveClosingGuidance && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
+  if (!confirmsPrice && !repeatsProductLink && !preserveClosingGuidance && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
     text = input.decision === "handoff"
       ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
       : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findPublishedNamedPrice } from "../lib/server/ai/published-offer";
+import { findDirectPublishedReply, findPublishedNamedPrice } from "../lib/server/ai/published-offer";
 import {
   commercialOfferReadiness,
   commercialOfferSellability,
@@ -248,4 +248,27 @@ test("a published policy quotes a named offer without borrowing another product'
   assert.equal(findPublishedNamedPrice("Qual é o preço do Plano Pro?", [{ ...policy, content: "O Plano Pro custa R$ 8.300,25?" }]), null);
   assert.deepEqual(findPublishedNamedPrice("Quanto custa o Plano Pro?", [policy, { ...policy, content: "O Plano Pro custa R$ 9.000 por ano." }]),
     { kind: "conflict" });
+});
+
+test("a direct published reply leaves mixed or unresolved customer requests for the normal conversation", () => {
+  const price = "O Plano Atendimento custa R$ 3.800 por mês.";
+  const email = "Para contratar o Plano Atendimento, informe o e-mail profissional para a equipe preparar a minuta.";
+  const sources = [{ type: "policy", content: price + " " + email }];
+  const question = "Qual é o valor do Plano Atendimento?";
+  assert.deepEqual(findDirectPublishedReply("Corrigindo, meu orçamento era 8 mil, agora é 5 mil. " + question, sources),
+    { kind: "price", text: "Plano Atendimento custa R$ 3.800 por mês." });
+  assert.deepEqual(findDirectPublishedReply("Gostei, quero contratar o Plano Atendimento. Qual é o próximo passo?", sources),
+    { kind: "contract", text: email });
+  for (const message of [
+    "Preciso falar com uma pessoa. " + question,
+    question + " E posso pagar no Pix?",
+    "Meu orçamento é de 5 mil e quero cancelar. " + question,
+    "Não quero contratar o Plano Atendimento. Qual é o próximo passo?",
+    "Quanto custa o Plano Atendimento Plus?",
+    "Vocês têm o Plano Atendimento?",
+    "Quero contratar o Plano Atendimento. Já enviei meu e-mail.",
+  ]) assert.equal(findDirectPublishedReply(message, sources), null, message);
+  assert.equal(findDirectPublishedReply(question, [...sources,
+    { type: "policy", content: "O Plano Atendimento custa R$ 9.000 por mês." },
+  ]), null);
 });
