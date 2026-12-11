@@ -40,6 +40,23 @@ test("customer callbacks preserve the exact time and ignore unrelated text and u
   assert.equal(classifyConversationTurn("Me chama amanhã.", "audio", true).kind, "customer_callback");
 });
 
+test("a buyer consulting their team owns the next step unless they ask for help or a callback", () => {
+  for (const text of ["Vou falar com a minha sócia e te aviso.", "Preciso alinhar com o financeiro.",
+    "A gente vai conversar com nossa equipe. Nós voltamos a falar.", "Pode me dar até sexta pra avaliar?",
+    "Me dá dois dias para pensar?", "Vamos falar com nosso sócio e te damos um retorno."]) {
+    const policy = classifyConversationTurn(text);
+    assert.equal(policy.kind, "decision_pause", text);
+    assert.equal(policy.maxQuestions, 0);
+  }
+  const requested = "Vou conversar com minha sócia. Pode me ligar sexta às 15h?";
+  assert.equal(classifyConversationTurn(requested).kind, "customer_callback");
+  assert.equal(customerCallbackTiming(requested), "sexta as 15h");
+  for (const text of ["Vou falar com minha sócia. Pode me enviar o contrato?", "Preciso falar com sua equipe comercial.",
+    "Me dá o valor para mostrar ao meu sócio?", "Vou falar com minha sócia. O desconto continua valendo?"]) {
+    assert.notEqual(classifyConversationTurn(text).kind, "decision_pause", text);
+  }
+});
+
 test("repeated questions compare the question itself, excluding recaps of the same topic", () => {
   const previous = "Entendi que sua loja precisa agilizar o atendimento no WhatsApp. Posso te explicar como o Plano Atendimento pode ajudar nisso?";
   const followUp = "Vamos reunir o atendimento no WhatsApp mantendo o número da loja. Quer que eu explique como funciona a implantação do Plano Atendimento?";

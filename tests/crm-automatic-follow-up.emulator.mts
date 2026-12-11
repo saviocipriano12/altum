@@ -111,6 +111,8 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     assert.equal((await candidates()).size, 0);
     await save(true);
     await deliver("pedido_de_tempo", false, "Entendi, mas vou pensar. Eu te aviso.");
+    await deliver("vai_consultar_socia", true, "Vou falar com a minha sócia e te aviso.");
+    await deliver("pediu_prazo_para_decidir", false, "Me dá até sexta pra avaliar?");
     await deliver("pedido_de_tempo_por_audio", false, "[Áudio recebido]", "Vou pensar.");
     await deliver("horario_solicitado", false, "Pode me ligar amanhã às 15h30?");
     await deliver("horario_solicitado_em_audio", false, "[Áudio recebido]", "Me liga amanhã às 15h30.");
@@ -173,7 +175,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
       .where("chatId", "==", declined.chat.id).get()).docs;
     const [staleAudioJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
       .where("chatId", "==", staleAudio.chat.id).get()).docs;
-    await edited.inbound.update({text: "Eu vou pensar."});
+    await edited.inbound.update({text: "Preciso alinhar com o financeiro antes de decidir."});
     await declined.inbound.update({text: "Já fechei com outro fornecedor, obrigada."});
     await staleAudio.inbound.update({mediaUrl: "https://fixture.invalid/replaced-audio.ogg"});
     t.mock.timers.enable({ apis: ["Date"], now: laterJob.get("sourceAt") + 24 * 3_600_000 + 1000 });
