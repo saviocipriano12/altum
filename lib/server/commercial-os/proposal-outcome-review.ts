@@ -28,6 +28,34 @@ async function currentMembership(tenantId: string, actorId: string): Promise<Ten
   return membership;
 }
 
+export async function getProposalAcceptanceReceipt(input: { tenantId: string; outcomeReviewId: string;
+  decisionId: string; actorId: string }, db: Firestore = adminDb) {
+  const { tenantId, outcomeReviewId, decisionId, actorId } = input;
+  if (!isHandoffId(outcomeReviewId) || !isHandoffId(decisionId)) throw new Error("invalid_proposal_outcome_review");
+  return db.runTransaction(async tx => {
+    const outcome = (await tx.get(db.collection("commercial_os_proposal_outcome_reviews_v1").doc(outcomeReviewId))).data();
+    if (outcome?.tenantId !== tenantId || outcome.outcomeReviewId !== outcomeReviewId || outcome.outcome !== "accepted") return null;
+    const membership = await assertTransactionalTenantAuthority(tx, { tenantId, userId: actorId,
+      capability: "manage_commercial", module: "crm" });
+    if (outcome.status === "pending") {
+      const assigned = outcome.assignedTo?.kind === "human" && outcome.assignedTo.id === actorId;
+      return assigned || hasTeamWideCommercialAccess(membership) ? { status: "waiting" as const } : null;
+    }
+    if (outcome.actorId !== actorId || outcome.decisionId !== decisionId || outcome.decision !== "confirm" ||
+        !isHandoffId(outcome.proposalId) || !isHandoffId(outcome.caseId)) return null;
+    const proposal = (await tx.get(db.collection("orcamentos").doc(outcome.proposalId))).data();
+    if (proposal?.tenantId !== tenantId || proposal.commercialCaseId !== outcome.caseId || !isHandoffId(proposal.leadId)) return null;
+    const lead = (await tx.get(db.collection("leads").doc(proposal.leadId))).data();
+    if (lead?.tenantId !== tenantId || lead.deletedAt || lead.archivedAt) return null;
+    assertAssignedCommercialRecordAccess(membership, actorId, lead);
+    if (!["approved_for_apply", "applied"].includes(outcome.status)) return { status: "needs_review" as const };
+    if (proposal.commercialOutcomeReviewId === outcomeReviewId && proposal.status === "Aprovado") {
+      return { status: "registered" as const, proposalId: outcome.proposalId, leadId: proposal.leadId };
+    }
+    return { status: outcome.status === "approved_for_apply" ? "processing" as const : "needs_review" as const };
+  }, { readOnly: true });
+}
+
 export async function getProposalOutcomeContext(input: { tenantId: string; outcomeReviewId: string;
   expectedRevision: string; actorId: string }, db: Firestore = adminDb) {
   const { tenantId, outcomeReviewId, expectedRevision, actorId } = input;

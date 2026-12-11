@@ -8,7 +8,7 @@ import { checkOfferFulfillmentAppointment, offerFulfillmentNoticeJobId, reviewOf
   from "@/lib/server/commercial-os/offer-fulfillment-review";
 import { runOfferFulfillmentNoticeJob } from "@/lib/server/commercial-os/offer-fulfillment-notice-job";
 import { reviewProposalResponse } from "@/lib/server/commercial-os/proposal-response-review";
-import { decideProposalOutcome, getProposalOutcomeContext } from "@/lib/server/commercial-os/proposal-outcome-review";
+import { decideProposalOutcome, getProposalAcceptanceReceipt, getProposalOutcomeContext } from "@/lib/server/commercial-os/proposal-outcome-review";
 import { decideProposalNegotiation } from "@/lib/server/commercial-os/proposal-negotiation-review";
 import { decideProposalQuestion } from "@/lib/server/commercial-os/proposal-question-job";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
@@ -97,6 +97,11 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
     assertTenantCapability(membership, "respond_inbox");
     const url = new URL(req.url), parsedLimit = Number(url.searchParams.get("limit") || 80);
     const outcomeReviewId = url.searchParams.get("outcomeReviewId");
+    const decisionId = url.searchParams.get("receiptDecisionId");
+    if (decisionId !== null) {
+      const receipt = await getProposalAcceptanceReceipt({ tenantId, outcomeReviewId: outcomeReviewId || "", decisionId, actorId: actor.uid });
+      return NextResponse.json({ ok: true, receipt }, { headers: { "Cache-Control": "no-store" } });
+    }
     const [inbox, outcome] = await Promise.all([
       getCommercialOperationInbox({ tenantId, limit: parsedLimit, viewer: membership }),
       outcomeReviewId ? getProposalOutcomeContext({ tenantId, outcomeReviewId,

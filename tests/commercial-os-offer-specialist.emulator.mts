@@ -48,7 +48,7 @@ const { routeActiveProposalResponse } =
   await import("../lib/server/commercial-os/proposal-response-specialist.ts");
 const { reviewProposalResponse } =
   await import("../lib/server/commercial-os/proposal-response-review.ts");
-const { decideProposalOutcome, getProposalOutcomeContext, runProposalOutcomePass } =
+const { decideProposalOutcome, getProposalAcceptanceReceipt, getProposalOutcomeContext, runProposalOutcomePass } =
   await import("../lib/server/commercial-os/proposal-outcome-review.ts");
 const { decideProposalNegotiation } =
   await import("../lib/server/commercial-os/proposal-negotiation-review.ts");
@@ -1175,6 +1175,8 @@ test("products, services and properties use the same source-checked offer specia
     }
   });
   const outcomeDecisionId = `outcome-decision-${suffix}`;
+  const receiptInput = { tenantId, actorId: sellerId, outcomeReviewId: outcomeRef.id, decisionId: outcomeDecisionId };
+  assert.deepEqual(await getProposalAcceptanceReceipt(receiptInput, adminDb), { status: "waiting" });
   await assert.rejects(() => decideProposalOutcome({ tenantId,
     outcomeReviewId: String(acceptanceReview.outcomeReviewId),
     expectedRevision: `${outcomeBeforeDecision.updateTime!.seconds}:${outcomeBeforeDecision.updateTime!.nanoseconds}`,
@@ -1194,6 +1196,7 @@ test("products, services and properties use the same source-checked offer specia
   } }), /simulated_worker_interruption/);
   assert.equal((await outcomeRef.get()).data()?.status, "approved_for_apply");
   assert.equal((await adminDb.collection("orcamentos").doc(counterproposalId).get()).data()?.status, "Enviado");
+  assert.deepEqual(await getProposalAcceptanceReceipt(receiptInput, adminDb), { status: "processing" });
   const recovery = await runProposalOutcomePass({ tenantId }, { db: adminDb });
   assert.equal(recovery.attempted, 1);
   assert.equal(recovery.results[0]?.error, undefined);
@@ -1207,6 +1210,38 @@ test("products, services and properties use the same source-checked offer specia
   assert.equal(financeAfterOutcome.size, 1);
   assert.equal(financeAfterOutcome.docs[0].data().status, "pendente");
   assert.equal(financeAfterOutcome.docs[0].data().valor, 1_400);
+  assert.deepEqual(await getProposalAcceptanceReceipt(receiptInput, adminDb), {
+    status: "registered", proposalId: counterproposalId, leadId: evidence.leadId,
+  });
+  assert.equal(await getProposalAcceptanceReceipt({ ...receiptInput, decisionId: "a-different-attempt" }, adminDb), null);
+  await t.test("an authenticated receipt read recovers the stored acceptance without another POST", {
+    skip: process.env.FIREBASE_AUTH_EMULATOR_HOST !== "127.0.0.1:9099",
+  }, async () => {
+    const email = `${sellerId}@qa.invalid`, password = randomUUID();
+    const entitlements = adminDb.collection("tenant_entitlements").doc(tenantId);
+    await adminAuth.createUser({ uid: sellerId, email, password });
+    await entitlements.set({ tenantId, mode: "custom", modules: { inbox: true, crm: true }, limits: {} });
+    try {
+      const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-only", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
+      });
+      assert.equal(login.status, 200);
+      const { idToken } = await login.json();
+      const query = new URLSearchParams({ outcomeReviewId: outcomeRef.id, receiptDecisionId: outcomeDecisionId });
+      const read = () => getCommercialOperation(new Request(`http://127.0.0.1/commercial-operations?${query}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      }), { params: Promise.resolve({ tenantId }) });
+      const result = await read();
+      assert.equal(result.status, 200);
+      assert.deepEqual((await result.json()).receipt, { status: "registered", proposalId: counterproposalId, leadId: evidence.leadId });
+      query.set("receiptDecisionId", "another-attempt");
+      assert.equal((await (await read()).json()).receipt, null);
+      assert.equal((await adminDb.collection("financeiro").where("tenantId", "==", tenantId)
+        .where("orcamentoId", "==", counterproposalId).get()).size, 1);
+    } finally {
+      await Promise.all([adminAuth.deleteUser(sellerId), entitlements.delete()]);
+    }
+  });
   const replayedOutcome = await decideProposalOutcome({ tenantId,
     outcomeReviewId: String(acceptanceReview.outcomeReviewId),
     expectedRevision: `${outcomeBeforeDecision.updateTime!.seconds}:${outcomeBeforeDecision.updateTime!.nanoseconds}`,

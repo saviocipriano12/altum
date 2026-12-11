@@ -6036,7 +6036,7 @@ export default function ClienteInboxPage() {
       </details>
 
       {tenant?.tenantId && canViewTeamRecords && queueOpened ? <CommercialOperationInbox key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId}
-        canOperate={canOperate} /> : null}
+        userId={tenant.userId} canOperate={canOperate} /> : null}
 
       {showQueueOverview && hasCurrentChatList && !waitingForChatList ? <div className="hidden gap-3 xl:grid xl:grid-cols-5">
         <InboxMetricCard

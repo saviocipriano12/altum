@@ -9,6 +9,7 @@ import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navi
 import type { CommercialOperationInbox as InboxData, CommercialOperationItem as Item } from "@/lib/server/commercial-os/operation-inbox";
 import type { getProposalOutcomeContext } from "@/lib/server/commercial-os/proposal-outcome-review";
 import { CrmButton, CrmInput, CrmLinkButton, CrmSelect, CrmTextarea, formatCrmMoney } from "../components/crm-workspace";
+import { useProposalAcceptanceReceipt } from "./use-proposal-acceptance-receipt";
 import styles from "./operation-inbox.module.css";
 
 type OperationBody = { operation: string } & Record<string, unknown>;
@@ -203,8 +204,9 @@ function ReviewContext({ item, outcome, close }: { item: Item; outcome?: Outcome
   );
 }
 
-export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: string; canOperate: boolean }) {
+export function CommercialOperationInbox({ tenantId, userId, canOperate }: { tenantId: string; userId: string; canOperate: boolean }) {
   const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/commercial-operations`;
+  const acceptance = useProposalAcceptanceReceipt(tenantId, userId);
   const dialogId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
@@ -290,6 +292,24 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
   const latest = data?.items.find(item => item.itemId === selected?.itemId);
   const changed = Boolean(latest && selected && latest.reviewRevision !== selected.reviewRevision);
   const disappeared = !error && Boolean(selected && data?.coverageComplete && !latest);
+  const checkingSelected = Boolean(acceptance.pending && acceptance.pending.outcomeReviewId === selected?.outcomeReviewId);
+  const recovered = acceptance.receipt?.status === "registered" ? acceptance.receipt : null;
+  const outcomeCompleted = selected?.kind === "proposal_outcome" && Boolean(message?.proposalHref || checkingSelected && recovered);
+  const recoverNotice = acceptance.pending ? <div className={styles.feedback}>
+    <p role="status">{recovered ? "Aceite registrado. Abra a proposta para conferir o recebimento."
+      : acceptance.loading || saving ? "Conferindo o registro do aceite…"
+        : acceptance.receipt?.status === "processing" ? "A decisão foi recebida e a proposta ainda está sendo atualizada."
+          : acceptance.error ? "A consulta do aceite falhou. Você ainda pode conferir esta tentativa."
+            : acceptance.receipt?.status === "needs_review" ? "A proposta mudou e precisa de nova conferência na conversa."
+            : "Ainda não há um aceite confirmado para esta tentativa."}</p>
+    <div className={styles.actions}>
+      {recovered ? <CrmLinkButton tone="primary" href={commercialHref("proposals", {
+        tenantId, leadId: recovered.leadId, recordId: recovered.proposalId,
+      })}>Abrir proposta e cobrança <ArrowUpRight size={14} aria-hidden="true" /></CrmLinkButton> :
+        <CrmButton type="button" disabled={acceptance.loading || saving} onClick={() => void acceptance.check()}>Conferir aceite</CrmButton>}
+      <CrmButton type="button" tone="subtle" disabled={saving} onClick={() => acceptance.remember(null)}>Dispensar aviso</CrmButton>
+    </div>
+  </div> : null;
 
   function reveal(button: HTMLButtonElement) {
     if (dialog.current?.open) return;
@@ -316,9 +336,13 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
     busy.current = true;
     setSaving(true);
     const key = JSON.stringify(body);
-    const decisionId = attemptIds.current.get(key) || `inbox-${crypto.randomUUID()}`;
+    const outcomeReviewId = item.kind === "proposal_outcome" && item.proposalOutcome === "accepted" && body.decision === "confirm"
+      ? commercialRecordId(item.outcomeReviewId) : null;
+    const trackedDecisionId = outcomeReviewId && acceptance.pending?.outcomeReviewId === outcomeReviewId ? acceptance.pending.decisionId : null;
+    const decisionId = trackedDecisionId || attemptIds.current.get(key) || `inbox-${crypto.randomUUID()}`;
     const availabilityCheck = body.operation === "check_fulfillment_appointment";
     if (!availabilityCheck) attemptIds.current.set(key, decisionId);
+    if (outcomeReviewId) acceptance.remember({ outcomeReviewId, decisionId });
     function show(result: Feedback) {
       setFeedback(previous => ({ ...previous, [item.itemId]: result }));
     }
@@ -334,6 +358,7 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
           return null;
         }
         show({ message: payload.error || "Não foi possível registrar a decisão.", error: true });
+        if (outcomeReviewId) void acceptance.check();
         return null;
       }
       attemptIds.current.delete(key);
@@ -345,11 +370,20 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
         const leadId = proposalId && outcome?.item === item ? outcome.value?.leadId : null;
         const proposalHref = proposalId ? commercialHref("proposals", { tenantId, leadId, recordId: proposalId,
           returnTo: item.chatId && leadId ? commercialHref("inbox", { tenantId, leadId, chatId: item.chatId }) : null }) : undefined;
+        if (outcomeReviewId && !proposalHref) {
+          void acceptance.check();
+          return payload;
+        }
         show({ message: success, closed: true, proposalHref });
+        if (outcomeReviewId && proposalHref) {
+          if (selectedItem.current === item && dialog.current?.open) acceptance.remember(null);
+          else void acceptance.check();
+        }
       }
       return payload;
     } catch (cause) {
-      show({ message: cause instanceof Error ? cause.message : "Não foi possível registrar a decisão.", error: true });
+      if (outcomeReviewId) void acceptance.check();
+      else show({ message: cause instanceof Error ? cause.message : "Não foi possível registrar a decisão.", error: true });
       return null;
     } finally {
       busy.current = false;
@@ -359,9 +393,10 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
   }
 
   const count = data?.items.length ?? 0;
-  if (!canOperate || !open && !error && !count && data?.coverageComplete !== false) return null;
+  if (!canOperate || !open && !error && !count && !acceptance.pending && data?.coverageComplete !== false) return null;
   return (
     <>
+      {!open ? recoverNotice : null}
       <div className={styles.launcher}>
         <CrmButton type="button" onClick={event => reveal(event.currentTarget)} aria-haspopup="dialog" aria-controls={dialogId}>
           <ClipboardList size={16} aria-hidden="true" /> Pendências
@@ -402,34 +437,36 @@ export function CommercialOperationInbox({ tenantId, canOperate }: { tenantId: s
             </li>)}</ul>
           </section>
           <section className={styles.detail} aria-label="Detalhes da pendência">
+            {!checkingSelected ? recoverNotice : null}
             {selected ? <>
               <div className={styles.mobileBack}>
                 <CrmButton type="button" tone="subtle" onClick={() => select(null)}><ArrowLeft size={16} aria-hidden="true" /> Voltar às pendências</CrmButton>
               </div>
               <div className={styles.detailHeading}>
-                <h3 ref={report} tabIndex={-1}>{selected.title}</h3>
+                <h3 ref={report} tabIndex={-1}>{outcomeCompleted ? "Aceite da proposta" : selected.title}</h3>
                 <ItemMeta item={selected} />
               </div>
-              <ReviewContext item={source?.item === selected ? { ...selected, ...source.value } : selected} outcome={currentOutcome?.value}
-                close={() => dialog.current?.close()} />
+              {!outcomeCompleted ? <ReviewContext item={source?.item === selected ? { ...selected, ...source.value } : selected} outcome={currentOutcome?.value}
+                close={() => dialog.current?.close()} /> : null}
+              {checkingSelected ? recoverNotice : null}
               {error ? <p role="alert" className={styles.feedback} data-tone="error">{error}</p> : null}
-              {!message?.closed && currentOutcome?.error ? <p role="alert" className={styles.feedback} data-tone="error">{currentOutcome.error}</p> : null}
+              {!message?.closed && !checkingSelected && currentOutcome?.error ? <p role="alert" className={styles.feedback} data-tone="error">{currentOutcome.error}</p> : null}
               {loading && selected.kind === "proposal_outcome" && !currentOutcome?.value && !message?.closed && selected.reviewRevision
                 ? <p role="status" className={styles.muted}>Conferindo a proposta e a resposta do cliente…</p> : null}
-              {message?.message ? <p role={message.error ? "alert" : "status"} className={styles.feedback}
+              {message?.message && !(checkingSelected && recovered) ? <p role={message.error ? "alert" : "status"} className={styles.feedback}
                 data-tone={message.error ? "error" : undefined}>{message.message}</p> : null}
               {message?.proposalHref ? <div className={styles.actions}>
                 <CrmLinkButton href={message.proposalHref} tone="primary">
                   Abrir proposta e cobrança <ArrowUpRight size={14} aria-hidden="true" />
                 </CrmLinkButton>
               </div> : null}
-              {!message?.closed && (disappeared || changed) ? <div className={styles.feedback} role="status">
+              {!message?.closed && !(checkingSelected && recovered) && (disappeared || changed) ? <div className={styles.feedback} role="status">
                 {changed ? "Esta pendência mudou enquanto você a revisava." : "Esta pendência saiu da fila. Atualize para conferir."}
                 <CrmButton type="button" onClick={() => latest ? select(latest) : select(null)}>
                   {latest ? "Revisar versão atual" : "Voltar à fila"}
                 </CrmButton>
               </div> : null}
-              {!message?.closed && !disappeared && !changed ? (
+              {!message?.closed && !disappeared && !changed && !(checkingSelected && (recovered || acceptance.receipt?.status === "processing")) ? (
                 <ReviewFields key={`${selected.itemId}:${selected.reviewRevision}`} item={selected} timeZone={data?.appointmentTimeZone ?? null}
                   busy={saving} outcomeVerified={Boolean(currentOutcome?.value && !loading && !error)}
                   submit={(body, result) => submit(selected, body, result)} />
