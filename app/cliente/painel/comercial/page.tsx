@@ -260,7 +260,7 @@ function CommercialWorkspace() {
   const shouldOpenProposal = canOperate && Boolean(leadFromQuery || catalogOffer) && searchParams.get("create") === "proposal";
   const offerFromQuery = shouldOpenProposal ? catalogOffer : null;
   const catalogBackHref = catalogOffer ? catalogDetailHref(tenantId, catalogOffer, catalogBrowseContext(searchParams)) : null;
-  const backLink = commercialReturn(searchParams, tenantId, leadFromQuery);
+  const backLink = commercialReturn(searchParams, tenantId, leadFromQuery, "proposals");
 
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
@@ -1021,12 +1021,30 @@ function CommercialWorkspace() {
   const selectedFinance = selectedRecord?.kind === "finance" ? (currentFinance?.items ?? finance).find(item => item.id === selectedRecord.id) : undefined;
   const chargeableBudgets = selectedBudget ? [selectedBudget, ...budgets.filter(item => item.id !== selectedBudget.id)] : budgets;
   const selectedLeadId = selectedBudget?.leadId || selectedFinance?.leadId || leadFromQuery;
+  const relatedSaleBack = backLink?.page === "proposals" ? backLink : null;
+  const relatedSaleParams = relatedSaleBack && new URLSearchParams(relatedSaleBack.href.split("?")[1]);
   const linkedConversation = backLink?.page === "inbox" && hasModule("inbox") ? backLink.href : undefined;
   const linkedOpportunity = backLink?.page === "crm" ? backLink.href : undefined;
-  const saleReturn = commercialHref("proposals", {
+  const saleContext = {
     tenantId, leadId: selectedLeadId, salesTab: activeTab, salesStatus: activeStatus, recordId: selectedRecord?.id,
-    returnTo: linkedConversation || linkedOpportunity,
+  };
+  const saleReturn = commercialHref("proposals", {
+    ...saleContext, returnTo: relatedSaleBack?.href || linkedConversation || linkedOpportunity,
   });
+
+  function relatedSaleHref(salesTab: ActiveTab, recordId: string, leadId: string) {
+    let returnTo = saleReturn;
+    if (relatedSaleBack && relatedSaleParams) {
+      if (relatedSaleParams.get("recordId") === recordId) return relatedSaleBack.href;
+      const previousOrigin = commercialReturn(relatedSaleParams, tenantId, leadId, "proposals");
+      returnTo = commercialHref("proposals", {
+        ...saleContext,
+        returnTo: previousOrigin?.page === "crm" || (previousOrigin?.page === "inbox" && hasModule("inbox")) ? previousOrigin.href : undefined,
+      });
+    }
+    return commercialHref("proposals", { tenantId, leadId, salesTab, recordId, returnTo });
+  }
+
   const deliveryMessageHref = tenantId && selectedBudget?.leadId && selectedBudget.deliveryMessage && hasModule("inbox")
     ? proposalDeliveryConversationHref(selectedBudget.deliveryMessage, { tenantId, leadId: selectedBudget.leadId, returnTo: saleReturn })
     : null;
@@ -1040,6 +1058,7 @@ function CommercialWorkspace() {
   const linkedFinance = selectedBudget ? (currentFinance?.items ?? finance)
     .filter(item => item.orcamentoId === selectedBudget.id && item.leadId === selectedBudget.leadId) : [];
   const linkedProposalId = commercialRecordId(selectedFinance?.orcamentoId);
+  const linkedProposalLeadId = commercialRecordId(selectedFinance?.leadId);
   const linkedProposal = selectedFinance?.orcamentoId && selectedFinance.leadId
     ? budgets.find(item => item.id === selectedFinance.orcamentoId && item.leadId === selectedFinance.leadId) : null;
   const versions = selectedBudget?.versionLinks;
@@ -1128,7 +1147,8 @@ function CommercialWorkspace() {
     <div className={styles.detailBody}>
       {!wide && error ? <p role="alert" className={styles.muted}>{error}</p> : null}
       {!wide && notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
-      {(linkedConversation || linkedOpportunity || recordCustomerHref) && <div className={styles.recordActions}>
+      {(relatedSaleBack || linkedConversation || linkedOpportunity || recordCustomerHref) && <div className={styles.recordActions}>
+        {relatedSaleBack && <CrmLinkButton href={relatedSaleBack.href}>{relatedSaleBack.label}</CrmLinkButton>}
         {linkedConversation && <CrmLinkButton href={linkedConversation}>Voltar à conversa</CrmLinkButton>}
         {linkedOpportunity ? <CrmLinkButton href={linkedOpportunity}>Voltar à oportunidade</CrmLinkButton>
           : recordCustomerHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
@@ -1179,11 +1199,14 @@ function CommercialWorkspace() {
           {selectedBudget.status === "Aprovado" || linkedFinance.length > 0 || linkedChargeActions.length > 0 ? (
             <section className={styles.detailGroup} aria-labelledby="proposal-charge-title">
               <h3 id="proposal-charge-title" ref={billingHeading} tabIndex={-1}>Cobrança da proposta</h3>
-              {linkedFinance.length ? <ul>{linkedFinance.map(item => <li key={item.id}>
-                <CrmButton type="button" onClick={() => selectRecord("finance", item.id)}>
-                  {isProjectedProposalRevenue(item) && item.status === "pendente" ? "A receber" : financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
-                </CrmButton>
-              </li>)}</ul> : <p className={styles.muted}>{currentFinance?.error ??
+              {linkedFinance.length ? <ul>{linkedFinance.map(item => {
+                const leadId = commercialRecordId(item.leadId);
+                const label = <>{isProjectedProposalRevenue(item) && item.status === "pendente" ? "A receber" : financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" /></>;
+                return <li key={item.id}>{leadId
+                  ? <CrmLinkButton href={relatedSaleHref("finance", item.id, leadId)}>{label}</CrmLinkButton>
+                  : <CrmButton type="button" onClick={() => selectRecord("finance", item.id)}>{label}</CrmButton>
+                }</li>;
+              })}</ul> : <p className={styles.muted}>{currentFinance?.error ??
                 (!currentFinance ? "Conferindo recebimentos…" : "Nenhum recebimento vinculado.")}</p>}
               {currentFinance?.error ? <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>
                 Tentar consultar recebimentos novamente
@@ -1254,9 +1277,8 @@ function CommercialWorkspace() {
               {canOperate && linkedProposal && canChargeProposal(linkedProposal) ? " Você pode preparar um link de pagamento na proposta vinculada." : ""}
             </p>
           ) : null}
-          {linkedProposalId && commercialRecordId(selectedFinance.leadId) ? <div className={styles.recordActions}>
-            <CrmLinkButton href={commercialHref("proposals", { tenantId, leadId: selectedFinance.leadId,
-              recordId: linkedProposalId, returnTo: linkedConversation })}>Ver proposta vinculada</CrmLinkButton>
+          {linkedProposalId && linkedProposalLeadId && relatedSaleParams?.get("recordId") !== linkedProposalId ? <div className={styles.recordActions}>
+            <CrmLinkButton href={relatedSaleHref("proposals", linkedProposalId, linkedProposalLeadId)}>Ver proposta vinculada</CrmLinkButton>
           </div> : null}
           {(invoiceUrl || bankSlipUrl || selectedPix) && selectedFinanceStatus !== "cancelado" &&
             selectedFinanceStatus !== "estornado" && selectedFinanceStatus !== "estorno_em_andamento" ? (
@@ -1318,7 +1340,8 @@ function CommercialWorkspace() {
       {leadFromQuery ? <CrmPanel className={styles.context}>
         <CrmAvatar name={activeLeadFilter?.nome || "Cliente selecionado"} subtitle={activeLeadFilter?.empresa || activeLeadFilter?.telefone || activeLeadFilter?.email} />
         <div className={styles.recordActions}>
-          {backLink && (backLink.page !== "inbox" || hasModule("inbox")) ? <CrmLinkButton href={backLink.href}>{backLink.label}</CrmLinkButton> : null}
+          {backLink && !(selectedRecord && relatedSaleBack) && (backLink.page !== "inbox" || hasModule("inbox")) ?
+            <CrmLinkButton href={backLink.href}>{backLink.label}</CrmLinkButton> : null}
           {backLink?.page !== "crm" && recordCustomerHref && !selectedRecord ? <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton> : null}
           <CrmLinkButton href={commercialHref("proposals", { tenantId, salesTab: activeTab })}>Ver todos os clientes</CrmLinkButton>
         </div>

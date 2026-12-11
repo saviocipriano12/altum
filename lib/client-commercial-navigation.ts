@@ -128,6 +128,7 @@ export function commercialSalesTabFrom(params: Pick<URLSearchParams, "get">): Co
 export function commercialSalesTabHref(current: URL, tab: CommercialSalesTab, options?: { recordId?: string | null; status?: string }) {
   if (current.pathname !== PATHS.proposals) return null;
   const url = new URL(current.href);
+  const previousTab = commercialSalesTabFrom(current.searchParams);
   if (tab === "finance") url.searchParams.set("tab", tab);
   else url.searchParams.delete("tab");
   url.searchParams.delete(commercialSalesFilterKey(tab === "finance" ? "proposals" : "finance"));
@@ -142,10 +143,32 @@ export function commercialSalesTabHref(current: URL, tab: CommercialSalesTab, op
     if (status === "all") url.searchParams.delete(commercialSalesFilterKey(tab));
     else url.searchParams.set(commercialSalesFilterKey(tab), status);
   }
+  if (tab !== previousTab || url.searchParams.get("recordId") !== current.searchParams.get("recordId")) {
+    const tenantId = current.searchParams.get("tenantId") || undefined;
+    const leadId = current.searchParams.get("leadId");
+    const origin = commercialReturn(current.searchParams, tenantId, leadId, "proposals");
+    if (origin?.page === "proposals") {
+      const previous = commercialReturn(new URL(origin.href, BASE).searchParams, tenantId, leadId, "proposals");
+      if (previous && previous.page !== "proposals") url.searchParams.set("returnTo", previous.href);
+      else {
+        url.searchParams.delete("returnTo");
+        url.searchParams.delete("returnLeadId");
+      }
+    }
+  }
   return url.pathname + url.search + url.hash;
 }
 
-function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2): { page: CommercialPage; href: string; label: string } | null {
+type CommercialReturn = { page: CommercialPage; href: string; label: string };
+
+function isRelatedSaleReturn(current: Pick<URLSearchParams, "get">, origin: CommercialReturn, leadId: string) {
+  if (origin.page !== "proposals" || !commercialRecordId(current.get("recordId")) || current.get("create")) return false;
+  const source = new URL(origin.href, BASE).searchParams;
+  return source.get("leadId") === leadId && Boolean(commercialRecordId(source.get("recordId"))) &&
+    commercialSalesTabFrom(source) !== commercialSalesTabFrom(current);
+}
+
+function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2): CommercialReturn | null {
   if (!raw?.startsWith("/cliente/painel/") || raw.length > 2000) return null;
   try {
     const url = new URL(raw, BASE);
@@ -190,7 +213,8 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
         const origin = readReturn(url.searchParams.get("returnTo"), tenantId, depth - 1);
         const originLeadId = origin ? new URL(origin.href, BASE).searchParams.get("leadId") : null;
         const proposalFromOpportunity = page === "proposals" && origin?.page === "crm" && originLeadId === leadId;
-        if (origin && (origin.page === nestedReturnPage || proposalFromOpportunity) &&
+        const relatedSale = page === "proposals" && origin && isRelatedSaleReturn(search, origin, leadId);
+        if (origin && (origin.page === nestedReturnPage || proposalFromOpportunity || relatedSale) &&
           ((page !== "inbox" && page !== "agenda") || originLeadId === leadId) &&
           (page !== "crm" || !originLeadId || originLeadId === leadId)) {
           search.set("returnLeadId", leadId);
@@ -210,10 +234,11 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
   }
 }
 
-export function commercialReturn(params: Pick<URLSearchParams, "get">, tenantId: string | undefined, leadId: string | null | undefined) {
+export function commercialReturn(params: Pick<URLSearchParams, "get">, tenantId: string | undefined, leadId: string | null | undefined, fromPage?: CommercialPage) {
   const scopedLead = commercialRecordId(params.get("returnLeadId"));
   if (!tenantId || !scopedLead || scopedLead !== leadId) return null;
   const destination = readReturn(params.get("returnTo"), tenantId);
+  if (fromPage === "proposals" && destination?.page === "proposals" && !isRelatedSaleReturn(params, destination, scopedLead)) return null;
   if (destination?.page === "capture" || destination?.page === "agenda") {
     const destinationLead = new URL(destination.href, BASE).searchParams.get("leadId");
     if ((destination.page === "capture" || destinationLead) && destinationLead !== leadId) return null;
@@ -292,7 +317,7 @@ export function commercialHref(page: CommercialPage, input: {
   }
 
   const origin = leadId && tenantId && readReturn(input.returnTo, tenantId);
-  if (origin && origin.page !== page) {
+  if (origin && (origin.page !== page || (page === "proposals" && isRelatedSaleReturn(search, origin, leadId)))) {
     search.set("returnLeadId", leadId);
     search.set("returnTo", origin.href);
   }

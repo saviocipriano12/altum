@@ -291,6 +291,51 @@ test("a sales detail survives an opportunity visit with its invoice, filter and 
   assert.equal(commercialSalesFilter("finance", "Rascunho"), "all");
 });
 
+test("a linked proposal keeps the precise charge, finance filter and original opportunity", () => {
+  const opportunity = commercialHref("crm", { tenantId, leadId, view: "pipeline", crmChannel: "instagram" });
+  const charge = commercialHref("proposals", {
+    tenantId, leadId, salesTab: "finance", salesStatus: "pago", recordId: "paid-charge", returnTo: opportunity,
+  });
+  const proposal = commercialHref("proposals", { tenantId, leadId, recordId: "accepted-deal", returnTo: charge });
+  const back = commercialReturn(query(proposal), tenantId, leadId, "proposals");
+  assert.equal(back?.label, "Voltar à cobrança");
+  assert.equal(normalizedHref(back!.href), normalizedHref(charge));
+  assert.equal(normalizedHref(commercialReturn(query(back!.href), tenantId, leadId, "proposals")!.href), normalizedHref(opportunity));
+
+  const customer = commercialHref("crm", { tenantId, leadId, returnTo: proposal });
+  const restored = commercialReturn(query(customer), tenantId, leadId);
+  assert.equal(normalizedHref(restored!.href), normalizedHref(proposal));
+  const selected = new URL(proposal, "https://cyprian.invalid");
+  const changed = query(commercialSalesTabHref(selected, "proposals", { recordId: "another-proposal" })!);
+  assert.equal(commercialReturn(changed, tenantId, leadId, "proposals")?.page, "crm");
+  const closed = query(commercialSalesTabHref(selected, "proposals", { recordId: null })!);
+  assert.equal(commercialReturn(closed, tenantId, leadId, "proposals")?.page, "crm");
+
+  const inverse = commercialHref("proposals", { tenantId, leadId, salesTab: "finance", recordId: "another-charge", returnTo:
+    commercialHref("proposals", { tenantId, leadId, recordId: "accepted-deal", salesStatus: "Aprovado" }) });
+  const proposalBack = commercialReturn(query(inverse), tenantId, leadId, "proposals");
+  assert.equal(proposalBack?.label, "Voltar à proposta");
+  assert.equal(query(proposalBack!.href).get("proposalStatus"), "Aprovado");
+});
+
+test("linked sale returns require an exact record in the other tab for the same customer and company", () => {
+  const target = { tenantId, leadId, recordId: "expected-proposal" };
+  const finance = { ...target, salesTab: "finance" as const, recordId: "expected-charge" };
+  const invalidOrigins = [
+    commercialHref("proposals", { ...finance, leadId: "other-customer" }),
+    commercialHref("proposals", { ...finance, tenantId: "other-company" }),
+    commercialHref("proposals", { ...finance, recordId: null, chargeId: "charge-review" }),
+    commercialHref("proposals", { ...target, recordId: "another-proposal" }),
+  ];
+  for (const returnTo of invalidOrigins) {
+    assert.equal(query(commercialHref("proposals", { ...target, returnTo })).has("returnTo"), false);
+    assert.equal(commercialReturn(new URLSearchParams({ recordId: target.recordId, returnLeadId: leadId, returnTo }),
+      tenantId, leadId, "proposals"), null);
+  }
+  const charge = commercialHref("proposals", finance);
+  assert.equal(query(commercialHref("proposals", { tenantId, leadId, create: "proposal", returnTo: charge })).has("returnTo"), false);
+});
+
 test("the upcoming charge filter uses the same billable records on the dashboard and list", () => {
   const due = { status: "pendente", tipo: "Receita", vencimento: "2026-12-05" };
   const result = upcomingSalesCharges([
