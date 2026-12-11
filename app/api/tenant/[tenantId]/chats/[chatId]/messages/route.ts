@@ -3,7 +3,7 @@ import { normalizeInstagramMessageContext } from "@/lib/instagram-message-contex
 import { listChatMessages, type MessagePageDirection } from "@/lib/server/conversation-queries";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
-import { assertTenantAccess, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
+import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertChatCommercialAccess } from "@/lib/server/commercial-access";
 import { decodeConversationCursor, encodeConversationCursor } from "@/lib/server/conversation-pagination";
@@ -130,6 +130,32 @@ export async function GET(
     const chat = chatSnap.data() as { tenantId?: string };
     if ((chat.tenantId || "") !== tenantId) {
       return NextResponse.json({ error: "Chat fora do tenant informado." }, { status: 403 });
+    }
+
+    const mediaRequestId = url.searchParams.get("pendingMedia");
+    if (mediaRequestId?.trim()) {
+      assertTenantCapability(membership, "respond_inbox");
+      const identity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: mediaRequestId });
+      const [jobSnapshot, messageSnapshot, uploadSnapshot] = await adminDb.getAll(
+        adminDb.collection("chat_outbound_jobs").doc(identity.jobId),
+        adminDb.collection("messages").doc(identity.messageId),
+        adminDb.collection("chat_media_uploads").doc(identity.jobId),
+      );
+      const job = jobSnapshot.data(), message = messageSnapshot.data(), upload = uploadSnapshot.data();
+      const isCurrentChat = chatSnap.createTime && messageSnapshot.createTime &&
+        messageSnapshot.createTime.toMillis() >= chatSnap.createTime.toMillis();
+      const mediaReceipt = job?.kind === "media" && job.tenantId === tenantId && job.chatId === chatId &&
+        job.actorId === user.uid && job.clientRequestId === identity.clientRequestId && job.messageId === identity.messageId &&
+        isCurrentChat && message?.tenantId === tenantId && message.chatId === chatId && message.sender === "agent" &&
+        message.senderId === user.uid && message.clientRequestId === identity.clientRequestId &&
+        message.outboundJobId === identity.jobId && message.type === job.mediaType && MEDIA_TYPES.has(message.type) &&
+        upload?.uploaded === true && upload.tenantId === tenantId && upload.chatId === chatId &&
+        upload.clientRequestId === identity.clientRequestId && upload.storagePath === job.storagePath &&
+        upload.mediaSize === job.mediaSize && typeof upload.contentSha256 === "string" && /^[a-f0-9]{64}$/.test(upload.contentSha256)
+        ? { requestId: identity.clientRequestId, messageId: identity.messageId, mediaType: job.mediaType,
+            caption: job.caption || "", replyToId: job.replyToId || null, contentSha256: upload.contentSha256 }
+        : null;
+      return NextResponse.json({ mediaReceipt }, { headers: { "Cache-Control": "no-store" } });
     }
 
     const requestedLimit = Number(url.searchParams.get("limit") || 100);

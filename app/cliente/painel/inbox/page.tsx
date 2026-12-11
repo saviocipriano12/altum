@@ -23,7 +23,9 @@ import { inboxResponseState } from "@/lib/inbox-response-state";
 import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { readInboxMedia } from "@/lib/inbox-media-read";
-import { waitForInboxUpload, canFallbackInboxVideoUpload, sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, clearAcknowledgedMediaCaption, describeInboxMediaFailure, type InboxMediaAttempt } from "@/lib/inbox-upload";
+import { waitForInboxUpload, canFallbackInboxVideoUpload, sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256,
+  clearAcknowledgedMediaCaption, describeInboxMediaFailure, submitInboxMediaWithReceipt, type InboxMediaAttempt, type InboxMediaReceipt,
+  type InboxMediaSendResponse } from "@/lib/inbox-upload";
 import { InboxRecordingGate, acquireInboxRecordingStream, inboxMicrophoneError, releaseInboxRecorder,
   watchInboxRecordingInterruptions, type InboxRecordingInterruption } from "@/lib/inbox-recording";
 import { updateInboxNewMessageNotice, inboxUnreadCount } from "@/lib/inbox-new-messages";
@@ -2378,8 +2380,13 @@ export default function ClienteInboxPage() {
   const sendingMedia = mediaTransfer?.sending ?? false;
   const mediaUploadProgress = mediaTransfer?.progress ?? 0;
   const recordedAudioFirst = mediaFiles[0]?.recorded === true;
+  const audioOnly = mediaFiles.length === 1 && mediaFiles[0].file.type.startsWith("audio/");
+  const mediaRetryAvailable = Boolean(mediaFiles.length && mediaTransfer?.error);
+  const sendComposerLabel = audioOnly ? "Enviar áudio" : "Enviar mensagem";
+  const [confirmedMediaScope, setConfirmedMediaScope] = useState<string | null>(null);
   const mediaContextChanged = mediaFiles.some((media) => media.attempt && (
-    (media.attempt.composerText ?? "") !== messageText || media.attempt.replyToId !== (replyTo?.id || null)
+    (media.attempt.composerText !== null && media.attempt.composerText !== messageText) ||
+    media.attempt.replyToId !== (replyTo?.id || null)
   ));
   const [templateAttempts] = useState(() => new Map<string, string>());
   const [internalNoteText, setInternalNoteText] = useState("");
@@ -4087,7 +4094,8 @@ export default function ClienteInboxPage() {
     }
   }
 
-  async function sendMediaFile(file: File, attempt: InboxMediaAttempt, clientRequestId: string, onProgress: (value: number) => void) {
+  async function sendMediaFile(file: File, attempt: InboxMediaAttempt, clientRequestId: string,
+    retrying: boolean, transfer: { progress(value: number): void; checkingReceipt(value: boolean): void }) {
     if (!tenant?.tenantId || !selectedChatId || !canOperate) throw new Error("Conversa indisponível para envio.");
     if (!navigator.onLine) throw new Error("Sem conexão. O arquivo foi mantido para uma nova tentativa.");
     if (whatsappWindowClosed) throw new Error("A janela do WhatsApp encerrou. Use um modelo aprovado.");
@@ -4095,10 +4103,10 @@ export default function ClienteInboxPage() {
       if (auth.currentUser?.uid !== tenant.userId) throw new Error("Entre novamente para retomar o envio deste arquivo.");
     };
     const { caption, replyToId } = attempt;
-    onProgress(0);
+    transfer.progress(0);
     const mediaType = inboxAttachmentMediaType(file);
     const shouldUploadDirectly = mediaType === "video" || file.size >= 3 * 1024 * 1024;
-    let result: { response: Response; payload: { error?: string } };
+    const chatUrl = `/api/tenant/${tenant.tenantId}/chats/${selectedChatId}`;
 
     const sendThroughPanel = () => {
       assertCurrentAccount();
@@ -4107,17 +4115,18 @@ export default function ClienteInboxPage() {
       form.append("clientRequestId", clientRequestId);
       if (caption.trim()) form.append("caption", caption.trim());
       if (replyToId) form.append("replyToId", replyToId);
-      return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-media`, {
+      return fetchInboxJson<InboxMediaSendResponse["payload"]>((signal) => authedFetch(`${chatUrl}/send-media`, {
         method: "POST",
         signal,
         body: form,
       }), 60000);
     };
 
-    if (shouldUploadDirectly) {
+    const send = async () => {
+      if (!shouldUploadDirectly) return sendThroughPanel();
       assertCurrentAccount();
       const storagePath = `chat-media/${tenant.tenantId}/${selectedChatId}/${tenant.userId}/${clientRequestId}.${safeUploadExtension(file.name)}`;
-      result = await sendInboxDirectMedia({
+      return sendInboxDirectMedia({
         attempt, file, storagePath,
         probeUploaded: () => probeInboxUploadedObject(() => getMetadata(storageRef(storage, storagePath))),
         allowPanelFallback: canFallbackInboxVideoUpload(mediaType, file.size, false),
@@ -4131,12 +4140,12 @@ export default function ClienteInboxPage() {
               uploadedBy: tenant.userId,
             },
           });
-          await waitForInboxUpload(uploadTask, onProgress);
+          await waitForInboxUpload(uploadTask, transfer.progress);
         },
         sendStored: async () => {
           const contentSha256 = await inboxMediaContentSha256(file);
           assertCurrentAccount();
-          return fetchInboxJson<{ error?: string }>((signal) => authedFetch(`/api/tenant/${tenant.tenantId}/chats/${selectedChatId}/send-stored-media`, {
+          return fetchInboxJson<InboxMediaSendResponse["payload"]>((signal) => authedFetch(`${chatUrl}/send-stored-media`, {
             method: "POST",
             signal,
             headers: { "Content-Type": "application/json" },
@@ -4151,13 +4160,30 @@ export default function ClienteInboxPage() {
             }),
           }), 60000);
         },
-        sendPanel: () => { onProgress(0); return sendThroughPanel(); },
+        sendPanel: () => { transfer.progress(0); return sendThroughPanel(); },
       });
-    } else {
-      result = await sendThroughPanel();
-    }
+    };
 
-    if (!result.response.ok) throw new Error(result.payload.error || "Não foi possível enviar o arquivo.");
+    const findReceipt = async () => {
+      transfer.checkingReceipt(true);
+      try {
+        assertCurrentAccount();
+        const params = new URLSearchParams({ pendingMedia: clientRequestId });
+        const { response, payload } = await fetchInboxJson<{ mediaReceipt?: InboxMediaReceipt | null } | null>(
+          signal => authedFetch(`${chatUrl}/messages?${params}`, { signal, cache: "no-store" }), 6000,
+        );
+        const receipt = payload?.mediaReceipt;
+        return response.ok && typeof receipt?.messageId === "string" && Boolean(receipt.messageId.trim()) &&
+          receipt.requestId === clientRequestId &&
+          receipt.mediaType === mediaType && receipt.caption === caption.trim() && receipt.replyToId === replyToId &&
+          receipt.contentSha256 === await inboxMediaContentSha256(file);
+      } catch {
+        return false;
+      } finally {
+        transfer.checkingReceipt(false);
+      }
+    };
+    return submitInboxMediaWithReceipt({ requestId: clientRequestId, retrying, send, findReceipt });
   }
 
   async function handleSendMedia(event: { preventDefault(): void }, includeCaption = true) {
@@ -4184,9 +4210,10 @@ export default function ClienteInboxPage() {
     if (!transfer) return;
     setError(null);
     setAttachmentNotices([]);
+    setConfirmedMediaScope(null);
     const mediaContext = selectedChatContextRef.current;
     const mediaDraftKey = inboxDraftKey(tenant.tenantId, tenant.userId, `chat:${selectedChatId}`);
-    let acknowledgedCaption: InboxMediaAttempt | null = null;
+    let acknowledgedFirstFile: InboxMediaAttempt | null = null;
     let queuedForDelivery = false;
     let error: string | undefined;
     try {
@@ -4196,19 +4223,22 @@ export default function ClienteInboxPage() {
         const attempt = beginMediaAttempt(media.id, { caption: media.caption ?? composerCaption ?? "",
           replyToId: replyTo?.id || null, composerText: composerCaption });
         if (!attempt) break;
-        await sendMediaFile(media.file, attempt, media.id, transfer.progress);
+        const outcome = await sendMediaFile(media.file, attempt, media.id, Boolean(media.attempt), transfer);
         if (!transfer.isCurrent()) break;
         queuedForDelivery = true;
-        if (index === 0 && attempt.composerText !== null) acknowledgedCaption = attempt;
+        if (index === 0) acknowledgedFirstFile = attempt;
         removeMediaSelection(media.id);
         if (media.recorded && selectedChatContextRef.current === mediaContext) setRecordingNotice(null);
+        if (outcome === "recovered" && selectedChatContextRef.current === mediaContext && isActiveDraft(mediaDraftKey)) {
+          setConfirmedMediaScope(arrivalScope);
+        }
       }
     } catch (failure) {
       error = describeInboxMediaFailure(failure);
     } finally {
-      if (acknowledgedCaption && transfer.isCurrent()) {
-        const { composerText, replyToId } = acknowledgedCaption;
-        setMessageText(current => clearAcknowledgedMediaCaption(current, composerText!));
+      if (acknowledgedFirstFile && transfer.isCurrent()) {
+        const { composerText, replyToId } = acknowledgedFirstFile;
+        if (composerText !== null) setMessageText(current => clearAcknowledgedMediaCaption(current, composerText));
         if (isActiveDraft(mediaDraftKey)) setReplyTo(current => (current?.id || null) === replyToId ? null : current);
       }
       transfer.finish(error);
@@ -6887,7 +6917,19 @@ export default function ClienteInboxPage() {
                 </div>
               ) : null}
 
-              {mediaFiles.length > 0 && mediaTransfer?.error && <p role="alert" className="mb-2 text-xs">{mediaTransfer.error}</p>}
+              {mediaTransfer?.checkingReceipt && <p role="status" className="mb-2 text-xs">Conferindo o envio…</p>}
+              {mediaRetryAvailable && (
+                <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-[var(--cliente-surface-muted)] px-3 py-2">
+                  <p role="alert" className="flex-1 basis-44 text-xs">{mediaTransfer?.error}</p>
+                  <button type="submit" className="min-h-11 rounded-xl border border-[var(--cliente-border-strong)] px-3 text-xs font-semibold hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50"
+                    disabled={sending || sendingMedia || recordingBusy || !canOperate || !canSendMediaInChat || requiresSignIn || isOffline || longAttachmentCaption}>
+                    {audioOnly ? "Tentar enviar áudio novamente" : "Tentar enviar arquivos novamente"}
+                  </button>
+                </div>
+              )}
+              {confirmedMediaScope === arrivalScope && !sendingMedia && (
+                <p role="status" className="mb-2 text-xs text-[var(--cliente-success)]">Envio encontrado no histórico.</p>
+              )}
               {attachmentNotices.length > 0 ? <div role="status" className="mb-2 max-h-24 overflow-y-auto break-words text-xs text-[var(--cliente-warning)]">
                 <ul className="space-y-1">{attachmentNotices.slice(0, 3).map((notice, index) => <li key={index}>{notice}</li>)}</ul>
                 {attachmentNotices.length > 3 ? <p className="mt-1">Outros {attachmentNotices.length - 3} arquivos ficaram de fora.</p> : null}
@@ -7014,7 +7056,7 @@ export default function ClienteInboxPage() {
                   <Mic className="h-4 w-4" />
                 </button>
               ) : null}
-              <button
+              {!mediaRetryAvailable && <button
                 type="submit"
                 disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone ||
                   (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate || requiresSignIn}
@@ -7022,11 +7064,12 @@ export default function ClienteInboxPage() {
                   "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
                   !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"
                 )}
-                aria-label={recordedAudioFirst && mediaFiles.length === 1 ? "Enviar áudio" : "Enviar mensagem"}
+                aria-label={sendComposerLabel}
+                title={sendComposerLabel}
               >
                 {sending || sendingMedia ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                <span className="hidden sm:inline">{recordedAudioFirst && mediaFiles.length === 1 ? "Enviar áudio" : "Enviar"}</span>
-              </button>
+                <span className="hidden sm:inline">{audioOnly ? "Enviar áudio" : "Enviar"}</span>
+              </button>}
             </div>
             </div>
           </form>}

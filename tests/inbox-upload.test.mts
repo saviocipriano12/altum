@@ -7,8 +7,7 @@ test("media network failures describe uncertain delivery and page-only file rete
   for (const message of ["Failed to fetch", "NetworkError when attempting to fetch resource.", "Network request failed", "Load failed", "fetch failed"]) {
     const result = describeInboxMediaFailure(new TypeError(message));
     assert.match(result, /confirmar o envio/);
-    assert.match(result, /nesta pagina/);
-    assert.match(result, /tente novamente/);
+    assert.match(result, /rascunho nesta página/);
     assert.doesNotMatch(result, /nao foi enviado|entregue|salvo permanentemente/i);
   }
   assert.match(describeInboxMediaFailure(null), /confirmar o envio/);

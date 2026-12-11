@@ -6,7 +6,7 @@ export function describeInboxMediaFailure(error: unknown) {
     return "O armazenamento bloqueou o upload. Um administrador precisa liberar arquivos de conversa.";
   }
   if (!message || /failed to fetch|networkerror|network request failed|load failed|fetch failed/i.test(message)) {
-    return "Nao foi possivel confirmar o envio. O arquivo foi mantido nesta pagina; confira a conexao e tente novamente.";
+    return "Não foi possível confirmar o envio. O arquivo ficou no rascunho nesta página.";
   }
   return message;
 }
@@ -16,6 +16,42 @@ export type InboxMediaAttempt = Readonly<{
   replyToId: string | null;
   composerText: string | null;
 }>;
+
+export type InboxMediaReceipt = {
+  requestId: string;
+  messageId: string;
+  mediaType: string;
+  caption: string;
+  replyToId: string | null;
+  contentSha256: string;
+};
+
+export type InboxMediaSendResponse = {
+  response: Response;
+  payload: { ok?: boolean; clientRequestId?: string; messageId?: string; error?: string } | null;
+};
+
+export async function submitInboxMediaWithReceipt(input: {
+  requestId: string;
+  retrying: boolean;
+  send: () => Promise<InboxMediaSendResponse>;
+  findReceipt: () => Promise<boolean>;
+}) {
+  if (input.retrying && await input.findReceipt()) return "recovered";
+  let result: InboxMediaSendResponse;
+  try {
+    result = await input.send();
+  } catch (error) {
+    if (await input.findReceipt()) return "recovered";
+    throw error;
+  }
+  const { response, payload } = result;
+  if (response.ok && payload?.ok && payload.clientRequestId === input.requestId &&
+    typeof payload.messageId === "string" && payload.messageId.trim()) return "accepted";
+  const uncertain = response.ok || response.status >= 500 || [408, 429].includes(response.status);
+  if (uncertain && await input.findReceipt()) return "recovered";
+  throw new Error(payload?.error || (uncertain ? "Não foi possível confirmar o envio. O arquivo ficou no rascunho." : "Não foi possível enviar o arquivo."));
+}
 
 /** A pending request ID always refers to its original caption and reply. */
 export function prepareInboxMediaAttempt<T extends { id: string; attempt?: InboxMediaAttempt }>(
@@ -40,7 +76,7 @@ const mediaDigests = new WeakMap<Blob, Promise<string>>();
 
 class InboxUploadOutcomeUnknown extends Error {
   constructor() {
-    super("Nao foi possivel confirmar o upload. O arquivo foi mantido nesta pagina; confira a conexao e tente novamente.");
+    super("Não foi possível confirmar o upload. O arquivo ficou no rascunho nesta página.");
   }
 }
 

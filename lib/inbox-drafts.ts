@@ -119,7 +119,7 @@ export class InboxDraftStore {
 }
 
 export type QueuedMedia = { id: string; file: File; previewUrl: string; caption?: string; recorded?: true; attempt?: InboxMediaAttempt };
-type MediaDraft = { files: QueuedMedia[]; transfer?: { sending: boolean; progress: number; error?: string } };
+type MediaDraft = { files: QueuedMedia[]; transfer?: { sending: boolean; progress: number; checkingReceipt?: boolean; error?: string } };
 
 export const emptyInboxMediaDraft: MediaDraft = { files: [] };
 

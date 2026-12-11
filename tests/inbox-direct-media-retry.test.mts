@@ -1,8 +1,47 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, type InboxMediaAttempt } from "../lib/inbox-upload.ts";
+import { sendInboxDirectMedia, probeInboxUploadedObject, inboxMediaContentSha256, submitInboxMediaWithReceipt, type InboxMediaAttempt } from "../lib/inbox-upload.ts";
 
 const attempt = (): InboxMediaAttempt => Object.freeze({ caption: "Original", replyToId: null, composerText: null });
+
+test("an accepted file is recovered after a lost response and a late receipt prevents a second upload", async () => {
+  let sends = 0, admitted = false;
+  const input = {
+    requestId: "precise-media-request",
+    retrying: false,
+    send: async () => { sends++; admitted = true; throw new Error("Failed to fetch"); },
+    findReceipt: async () => admitted,
+  };
+  assert.equal(await submitInboxMediaWithReceipt(input), "recovered");
+  assert.equal(await submitInboxMediaWithReceipt({ ...input, retrying: true }), "recovered");
+  assert.equal(sends, 1);
+});
+
+test("a mismatched response cannot clear an attachment without corroboration", async () => {
+  let lookups = 0;
+  const input = {
+    requestId: "owned-request",
+    retrying: false,
+    findReceipt: async () => { lookups++; return false; },
+  };
+  await assert.rejects(submitInboxMediaWithReceipt({ ...input, send: async () => ({
+    response: new Response(null, { status: 200 }),
+    payload: { ok: true, clientRequestId: "wrong-request", messageId: "wrong-message" },
+  }) }), /ficou no rascunho/);
+  assert.equal(lookups, 1);
+  await assert.rejects(submitInboxMediaWithReceipt({ ...input, send: async () => ({
+    response: new Response(null, { status: 409 }), payload: { error: "Conflito de envio" },
+  }) }), /Conflito de envio/);
+  assert.equal(lookups, 1);
+  assert.equal(await submitInboxMediaWithReceipt({ ...input, send: async () => ({
+    response: new Response(null, { status: 200 }), payload: { ok: true, clientRequestId: input.requestId, messageId: "accepted-message" },
+  }) }), "accepted");
+  assert.equal(lookups, 1);
+  assert.equal(await submitInboxMediaWithReceipt({ ...input,
+    send: async () => ({ response: new Response(null, { status: 200 }), payload: null }),
+    findReceipt: async () => true,
+  }), "recovered");
+});
 
 test("client digest binds exact selected bytes and reuses work for the same File", async () => {
   const file = new Blob(["abc"]);
@@ -85,7 +124,7 @@ test("unknown upload existence preserves the draft without starting another tran
     upload: async () => { throw new Error("storage/unauthorized"); },
     probeUploaded: async () => { if (++probes === 1) throw new Error("offline"); return true; },
     sendStored: async () => { dispatches++; return 200; }, sendPanel: async () => { panels++; return 200; }, allowPanelFallback: true };
-  await assert.rejects(sendInboxDirectMedia(input), /confirmar o upload.*mantido nesta pagina/);
+  await assert.rejects(sendInboxDirectMedia(input), /confirmar o upload.*rascunho nesta página/);
   assert.deepEqual([panels, dispatches], [0, 0]);
   assert.equal(await sendInboxDirectMedia(input), 200);
   assert.deepEqual([panels, dispatches, probes], [0, 1, 2]);

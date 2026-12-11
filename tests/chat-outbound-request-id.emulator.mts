@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
   FIREBASE_STORAGE_EMULATOR_HOST: "127.0.0.1:9199", STORAGE_EMULATOR_HOST: "http://127.0.0.1:9199",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb, adminAuth, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
-const { queueTenantChatText } = await import("../lib/server/chat-outbound.ts");
+const { queueTenantChatMediaBuffer, queueTenantChatText } = await import("../lib/server/chat-outbound.ts");
+const { createChatOutboundIdentity } = await import("../lib/server/chat-outbound-idempotency.ts");
 const { ChatOutboundPayloadError } = await import("../lib/server/chat-outbound-payload.ts");
 const { GET: history } = await import("../app/api/tenant/[tenantId]/chats/[chatId]/messages/route.ts");
 const routes = await Promise.all([import("../app/api/tenant/[tenantId]/chats/[chatId]/send/route.ts"),
@@ -24,7 +26,9 @@ async function loginAs(userId: string) {
   return (await login.json()).idToken as string;
 }
 
-test("authenticated real route handlers reject invalid keys with 400 and no durable side effects", { timeout: 60000 }, async () => {
+test("authenticated routes validate request keys and scope accepted text and media receipts", { timeout: 90000 }, async () => {
+  const mediaRequestId = "verified-audio-receipt-0001";
+  const mediaIdentity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: mediaRequestId });
   try {
     await adminAuth.createUser({ uid, email: `${uid}@qa.invalid`, password: "QaRequestId2026!" });
     await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", billingStatus: "active", accessStatus: "active" });
@@ -92,14 +96,41 @@ test("authenticated real route handlers reject invalid keys with 400 and no dura
     await adminAuth.createUser({ uid: colleague, email: `${colleague}@qa.invalid`, password: "QaRequestId2026!" });
     await adminDb.collection("users").doc(colleague).set({ tenantId, uid: colleague, name: "Colleague QA", role: "client_owner", status: "active" });
     await adminDb.collection("tenant_users").doc(`${tenantId}_${colleague}`).set({ tenantId, userId: colleague, role: "client_owner", status: "active" });
-    const byColleague = await historyFor(input.clientRequestId, await loginAs(colleague));
+    const colleagueToken = await loginAs(colleague);
+    const byColleague = await historyFor(input.clientRequestId, colleagueToken);
     assert.equal(byColleague.status, 200);
     assert.equal((await byColleague.json()).receipt, undefined);
     assert.equal((await queueTenantChatText(input)).replayed, true);
     await assert.rejects(queueTenantChatText({ ...input, text: original + "x" }), ChatOutboundPayloadError);
     assert.equal((await adminDb.collection("chats").doc(chatId).get()).data()?.outboundSequence, 1);
     assert.equal((await adminDb.collection("messages").where("tenantId", "==", tenantId).get()).size, 1);
+
+    const mediaReceiptFor = (pendingMedia: string, authToken = token) => history(new Request(
+      `http://127.0.0.1/qa?${new URLSearchParams({ pendingMedia })}`, { headers: { authorization: `Bearer ${authToken}` } },
+    ), { params: Promise.resolve({ tenantId, chatId }) });
+    assert.equal((await (await mediaReceiptFor(mediaRequestId)).json()).mediaReceipt, null);
+    assert.equal((await (await mediaReceiptFor(input.clientRequestId)).json()).mediaReceipt, null);
+    assert.equal((await mediaReceiptFor("x")).status, 400);
+    const audio = Buffer.from("synthetic audio receipt fixture");
+    const mediaInput = { tenantId, chatId, mediaType: "audio" as const, buffer: audio, filename: "recado.ogg",
+      contentType: "audio/ogg", caption: "", replyToId: accepted.messageId, actor: input.actor, clientRequestId: mediaRequestId };
+    const acceptedMedia = await queueTenantChatMediaBuffer(mediaInput);
+    assert.equal(acceptedMedia.messageId, mediaIdentity.messageId);
+    const mediaResponse = await mediaReceiptFor(mediaRequestId);
+    assert.equal(mediaResponse.headers.get("cache-control"), "no-store");
+    assert.deepEqual((await mediaResponse.json()).mediaReceipt, {
+      requestId: mediaRequestId, messageId: acceptedMedia.messageId, mediaType: "audio",
+      caption: "", replyToId: accepted.messageId, contentSha256: createHash("sha256").update(audio).digest("hex"),
+    });
+    assert.equal((await (await mediaReceiptFor(mediaRequestId, colleagueToken)).json()).mediaReceipt, null);
+    assert.equal((await queueTenantChatMediaBuffer(mediaInput)).replayed, true);
+    assert.equal((await adminDb.collection("chats").doc(chatId).get()).data()?.outboundSequence, 2);
+    const messageRef = adminDb.collection("messages").doc(acceptedMedia.messageId);
+    await messageRef.delete();
+    assert.equal((await (await mediaReceiptFor(mediaRequestId)).json()).mediaReceipt, null);
   } finally {
+    await adminStorage.bucket("demo-altum-qa-lab.appspot.com")
+      .file(`chat-media/${tenantId}/${chatId}/${mediaIdentity.messageId}.bin`).delete({ ignoreNotFound: true });
     for (const collection of ["messages", "chat_outbound_jobs", "chat_media_uploads", "chat_outbound_locks", "chat_state", "chats", "tenant_users", "users", "tenants", "tenant_entitlements"]) {
       const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
       await Promise.all(rows.docs.map((row) => row.ref.delete()));

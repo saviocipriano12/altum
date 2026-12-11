@@ -72,6 +72,11 @@ export function useInboxMediaDraft(tenantId?: string, userId?: string, chatId?: 
     media.write(key, { files: media.read(key).files, transfer: { sending: true, progress: 0 } });
     return {
       isCurrent,
+      checkingReceipt(value: boolean) {
+        if (!isCurrent()) return;
+        const draft = media.read(key);
+        media.write(key, { files: draft.files, transfer: { sending: true, progress: draft.transfer?.progress ?? 0, checkingReceipt: value } });
+      },
       progress(value: number) {
         if (isCurrent()) media.write(key, { files: media.read(key).files, transfer: { sending: true, progress: value } });
       },
