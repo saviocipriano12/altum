@@ -376,6 +376,7 @@ test("budget recall uses a short correction only when the buyer received a singl
     { ...question, deliveryStatus: "" },
     { ...question, text: "O plano está por R$ 7 mil." },
     { ...question, text: "Qual é o seu orçamento? E quantas pessoas vão usar?" },
+    { ...question, text: "Qual é o seu orçamento e quantas pessoas vão usar?" },
     { ...question, text: "Qual é o seu telefone?" },
   ]) assert.equal(recall(prompt), "O último orçamento que você informou foi de R$ 8000.", prompt.text);
   for (const text of ["2026", "5 parcelas", "Até R$ 5 mil?", "Até R$ 5 mil, se o preço baixar", "Até R$ 5 mil em dívidas", "R$ 5 mil ou R$ 8 mil"]) {

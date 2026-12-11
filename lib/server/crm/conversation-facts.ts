@@ -64,7 +64,8 @@ export function readContextualBuyerBudget(value: string, prompt?: { sender: stri
   if (prompt?.sender !== "agent" || !["sent", "delivered", "read"].includes(prompt.deliveryStatus?.toLowerCase() ?? "") ||
       countConversationQuestions(prompt.text) !== 1 || countConversationQuestions(value) !== 0) return undefined;
   const question = splitConversationSentences(prompt.text).find(sentence => sentence.endsWith("?"));
-  if (!question || !budgetQuestion.test(normalizeCommercialText(question))) return undefined;
+  const normalizedQuestion = normalizeCommercialText(question || "");
+  if (!budgetQuestion.test(normalizedQuestion) || /\b(?:e|ou) (?:quanto|quant[ao]s?|qual|quais|como|quando|onde|quem)\b/.test(normalizedQuestion)) return undefined;
 
   const statements = splitConversationSentences(normalizeCommercialText(value)).map(sentence =>
     sentence.replace(/[.!]$/, "").replace(/\s+/g, " ").trim()
