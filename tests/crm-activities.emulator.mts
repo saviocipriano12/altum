@@ -86,10 +86,12 @@ test("post-sale rechecks linked commercial refunds before creating a follow-up",
   const laterReceipt = finance.doc(opportunity.leadId + "_replacement");
   const payment = { tenantId, leadId: opportunity.leadId, tipo: "Receita", valor: 600, updatedAt: new Date() };
   await Promise.all([
-    charge.set({ ...payment, status: "cancelado", asaasChargeId: "qa_no_provider", asaasEvent: "PAYMENT_REFUND_IN_PROGRESS" }),
+    charge.set({ tenantId, leadId: opportunity.leadId, valor: 600, updatedAt: new Date(),
+      status: "cancelado", asaasChargeId: "qa_no_provider", asaasEvent: "PAYMENT_REFUND_IN_PROGRESS" }),
     laterReceipt.set({ ...payment, status: "pago" }),
     finance.doc(other.leadId + "_paid").set({ ...payment, leadId: other.leadId, status: "pago" }),
     finance.doc(opportunity.leadId + "_platform_paid").set({ ...payment, paymentPurpose: "platform_billing", status: "pago" }),
+    finance.doc(opportunity.leadId + "_contract_paid").set({ ...payment, contractAutoBilling: true, status: "pago" }),
   ]);
   const body = { type: "pos_venda", title: "Confirmar próximos passos", dueAt: new Date(Date.now() + 86_400_000).toISOString(), requestId: "sales-refund" };
   const assertHeld = async () => {

@@ -12,9 +12,12 @@ export async function readPostSaleFinanceReview(tenantId: string, leadId: string
   const [rows, scope] = await Promise.all(tx ? [tx.get(query), tx.get(tenant)] : [query.get(), tenant.get()]);
   const subscription = scope.get("asaasSubscriptionId");
   const subscriptionId = typeof subscription === "string" ? subscription.trim().slice(0, 180) : null;
-  const charges = rows.docs.map<PostSaleCharge>(doc => ({ ...doc.data(), id: doc.id })).filter(item =>
-    typeof item.tipo === "string" && item.tipo.trim().toLowerCase() === "receita" &&
-    item.paymentPurpose !== "platform_billing" && !isPlatformSubscriptionFinance(item, subscriptionId));
+  const charges = rows.docs.map<PostSaleCharge>(doc => ({ ...doc.data(), id: doc.id })).filter(item => {
+    const kind = typeof item.tipo === "string" ? item.tipo.trim().toLowerCase() : "";
+    const isRevenue = kind === "receita" || (!kind && typeof item.asaasChargeId === "string" && item.asaasChargeId.trim() !== "");
+    return isRevenue && item.paymentPurpose !== "platform_billing" && item.contractAutoBilling !== true &&
+      !isPlatformSubscriptionFinance(item, subscriptionId);
+  });
 
   const date = (item: PostSaleCharge) =>
     Date.parse(activityDateIso(item.updatedAt || item.createdAt) || "") || 0;
