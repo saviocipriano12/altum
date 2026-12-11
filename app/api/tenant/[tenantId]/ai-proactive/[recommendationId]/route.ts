@@ -36,6 +36,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
       });
       return NextResponse.json({ ok: true, tenantId, recommendationId, status: reviewed.status, outcome: reviewed.outcome });
     } catch (error) {
+      if (error instanceof Error && error.message === "stale_proactive_recommendation") {
+        return NextResponse.json({ error: "Essa sugestão perdeu a validade. Atualize a página para ver os retornos em aberto." }, { status: 409 });
+      }
       if (error instanceof Error && error.message === "invalid_proactive_transition") return NextResponse.json({ error: "Transicao de recomendacao invalida." }, { status: 409 });
       throw error;
     }

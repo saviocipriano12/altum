@@ -1,5 +1,6 @@
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import { isObsoleteProactiveFollowUp, isProactiveFollowUp, proactiveChatActivity, proactiveTime, summarizeProactiveChatActivity } from "./proactive-activity";
 import {
   AI_PROACTIVE_INTELLIGENCE_VERSION,
   resolveAiProactiveTransition,
@@ -44,10 +45,26 @@ export async function reviewAiProactiveRecommendation(input: {
   const ref = adminDb.collection("ai_proactive_recommendations").doc(recommendationId);
   return adminDb.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
-    if (!snapshot.exists || snapshot.data()?.tenantId !== tenantId) throw new Error("proactive_review_scope_invalid");
-    const currentStatus = String(snapshot.data()?.status || "") as AiProactiveLifecycleStatus;
+    const recommendation = snapshot.data();
+    if (!recommendation || recommendation.tenantId !== tenantId) throw new Error("proactive_review_scope_invalid");
+    const currentStatus = String(recommendation.status || "") as AiProactiveLifecycleStatus;
     const transition = resolveAiProactiveTransition(currentStatus, input.action);
     if (!transition.allowed) throw new Error("invalid_proactive_transition");
+    if (input.action === "accept") {
+      const leadId = String(recommendation.leadId || "");
+      if (proactiveTime(recommendation.expiresAt) <= Date.now()) throw new Error("stale_proactive_recommendation");
+      if (isProactiveFollowUp(recommendation.kind)) {
+        const [leadSnapshot, chats] = await Promise.all([
+          transaction.get(adminDb.collection("leads").doc(leadId)),
+          transaction.get(proactiveChatActivity(tenantId, leadId)),
+        ]);
+        const lead = leadSnapshot.data();
+        if (!lead || lead.tenantId !== tenantId ||
+            isObsoleteProactiveFollowUp(recommendation, lead, summarizeProactiveChatActivity(chats).latestReplyAt)) {
+          throw new Error("stale_proactive_recommendation");
+        }
+      }
+    }
     transaction.set(ref, {
       status: transition.nextStatus,
       reviewedBy: String(input.reviewedBy || "").slice(0, 180),
@@ -57,6 +74,6 @@ export async function reviewAiProactiveRecommendation(input: {
       completedAt: input.action === "complete" ? FieldValue.serverTimestamp() : null,
       updatedAt: FieldValue.serverTimestamp(),
     }, { merge: true });
-    return { id: ref.id, leadId: String(snapshot.data()?.leadId || ""), status: transition.nextStatus, outcome: input.action === "complete" ? input.outcome || null : null };
+    return { id: ref.id, leadId: String(recommendation.leadId || ""), status: transition.nextStatus, outcome: input.action === "complete" ? input.outcome || null : null };
   });
 }

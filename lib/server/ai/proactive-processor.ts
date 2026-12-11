@@ -2,6 +2,7 @@ import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { generateAiProactiveRecommendation } from "@/lib/ai-proactive-intelligence";
 import { persistAiProactiveRecommendation } from "@/lib/server/ai/proactive-store";
+import { isObsoleteProactiveFollowUp, proactiveChatActivity, proactiveTime, summarizeProactiveChatActivity } from "@/lib/server/ai/proactive-activity";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 
 function clean(value: unknown, max = 180) { return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : ""; }
@@ -35,19 +36,23 @@ export async function evaluateAndPersistLeadProactivity(input: {
   const tenantId = clean(input.tenantId);
   const leadId = clean(input.leadId);
   const now = input.nowMs || Date.now();
-  const [leadDoc, tasks, openRecommendations] = await Promise.all([
+  const [leadDoc, tasks, openRecommendations, chats] = await Promise.all([
     adminDb.collection("leads").doc(leadId).get(),
     adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId).limit(100).get(),
     adminDb.collection("ai_proactive_recommendations").where("tenantId", "==", tenantId).where("leadId", "==", leadId).limit(20).get(),
+    proactiveChatActivity(tenantId, leadId).get(),
   ]);
   if (!leadDoc.exists || leadDoc.data()?.tenantId !== tenantId) return { status: "skipped" as const, reason: "lead_scope_invalid" as const, recommendation: null };
   const lead = leadDoc.data() as Record<string, unknown>;
   const custom = object(lead.customFields);
   const consent = object(lead.consent);
+  const { latestActivityAt, latestReplyAt } = summarizeProactiveChatActivity(chats);
+  const lastInteractionAtMs = Math.max(latestActivityAt, proactiveTime(lead.lastInteractionAt), proactiveTime(lead.lastMessageAt)) ||
+    proactiveTime(lead.updatedAt);
   const recommendation = generateAiProactiveRecommendation({
     tenantId, leadId, nowMs: now,
     stage: clean(lead.stage || lead.stageName), leadStatus: clean(lead.status), score: Number(lead.score || lead.qualificationScore || 0),
-    lastInteractionAtMs: millis(lead.lastInteractionAt || lead.lastMessageAt || lead.updatedAt), nextAction: clean(lead.aiNextAction),
+    lastInteractionAtMs, nextAction: clean(lead.aiNextAction),
     pendingHandoff: lead.handoffRequested === true || clean(lead.handoffStatus) === "pending",
     overdueTasks: tasks.docs.filter((doc) => clean(doc.data().status) === "pending" && millis(doc.data().dueAt) > 0 && millis(doc.data().dueAt) < now).length,
     proposalPending: ["pending", "sent", "aguardando"].includes(clean(lead.proposalStatus)),
@@ -55,7 +60,11 @@ export async function evaluateAndPersistLeadProactivity(input: {
     consentAllowed: consent.whatsapp === false || custom.consent_whatsapp === false ? false : null,
     doNotContact: lead.doNotContact === true || custom.do_not_contact === true,
     recentOutboundCount72h: Number(lead.recentOutboundCount72h || 0),
-    openRecommendationCount: openRecommendations.docs.filter((doc) => clean(doc.data().status) === "suggested" && millis(doc.data().expiresAt) > now).length,
+    openRecommendationCount: openRecommendations.docs.filter((doc) => {
+      const item = doc.data();
+      return ["suggested", "accepted"].includes(clean(item.status)) && millis(item.expiresAt) > now &&
+        !isObsoleteProactiveFollowUp(item, lead, latestReplyAt);
+    }).length,
     quietHours: input.quietHours === true,
   });
   if (!recommendation) return { status: "skipped" as const, reason: "no_relevant_signal" as const, recommendation: null };

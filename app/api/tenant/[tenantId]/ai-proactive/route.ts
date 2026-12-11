@@ -5,6 +5,7 @@ import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertLeadCommercialAccess, canAccessAssignedCommercialRecord } from "@/lib/server/commercial-access";
 import { evaluateAndPersistLeadProactivity } from "@/lib/server/ai/proactive-processor";
+import { isObsoleteProactiveFollowUp, isProactiveFollowUp, proactiveChatActivity, summarizeProactiveChatActivity } from "@/lib/server/ai/proactive-activity";
 
 function clean(value: unknown, max = 180) { return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : ""; }
 function millis(value: unknown) {
@@ -36,11 +37,19 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
       return [leadId, lead.exists ? lead.data() as Record<string, unknown> : null] as const;
     }));
     const leads = new Map(leadEntries);
-    const items = rawItems
-      .filter((item) => {
-        const lead = leads.get(clean(item.leadId));
-        return Boolean(lead && canAccessAssignedCommercialRecord(membership, user.uid, lead));
-      })
+    const authorizedItems = rawItems.filter((item) => {
+      const lead = leads.get(clean(item.leadId));
+      return Boolean(lead?.tenantId === tenantId && canAccessAssignedCommercialRecord(membership, user.uid, lead));
+    });
+    const needsCurrentActivity = (item: Record<string, unknown>) =>
+      isProactiveFollowUp(item.kind) && ["suggested", "accepted"].includes(clean(item.status, 30));
+    const followUpLeadIds = [...new Set(authorizedItems.filter(needsCurrentActivity).map((item) => clean(item.leadId)))];
+    const replyTimes = new Map(await Promise.all(followUpLeadIds.map(async (leadId) => [
+      leadId, summarizeProactiveChatActivity(await proactiveChatActivity(tenantId, leadId).get()).latestReplyAt,
+    ] as const)));
+    const items = authorizedItems
+      .filter((item) => !needsCurrentActivity(item) ||
+        !isObsoleteProactiveFollowUp(item, leads.get(clean(item.leadId))!, replyTimes.get(clean(item.leadId)) || 0))
       .sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
     const actionable = items.filter((item) => ["suggested", "accepted"].includes(clean(item.status, 30)));
     return NextResponse.json({

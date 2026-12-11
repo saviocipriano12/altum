@@ -36,6 +36,7 @@ export type AiProactiveRecommendation = {
   reasons: string[];
   suppressions: string[];
   evidence: Array<{ key: string; value: string | number | boolean }>;
+  suggestedAtMs: number;
   dueAtMs: number;
   expiresAtMs: number;
   fingerprint: string;
@@ -64,8 +65,8 @@ function hoursSince(nowMs: number, value?: number | null) {
 }
 
 export function generateAiProactiveRecommendation(input: AiProactiveCandidate): AiProactiveRecommendation | null {
-  const tenantId = normalized(input.tenantId);
-  const leadId = normalized(input.leadId);
+  const tenantId = input.tenantId.trim();
+  const leadId = input.leadId.trim();
   if (!tenantId || !leadId || !Number.isFinite(input.nowMs)) return null;
   const inactivityHours = hoursSince(input.nowMs, input.lastInteractionAtMs);
   const stage = normalized(input.stage);
@@ -111,7 +112,9 @@ export function generateAiProactiveRecommendation(input: AiProactiveCandidate): 
   const statusValue = suppressions.length ? "suppressed" as const : "suggested" as const;
   const dueAtMs = input.nowMs + (priority === "urgent" ? 30 : priority === "high" ? 120 : 24 * 60) * 60_000;
   const expiresAtMs = input.nowMs + (priority === "urgent" ? 12 : 72) * 3_600_000;
-  const identity = { version: AI_PROACTIVE_INTELLIGENCE_VERSION, tenantId, leadId, kind, reasons, evidence, suppressions, day: new Date(input.nowMs).toISOString().slice(0, 10) };
+  const identity = { version: AI_PROACTIVE_INTELLIGENCE_VERSION, tenantId, leadId, kind, reasons, evidence, suppressions,
+    inactivityStartedAt: ["proposal_followup", "hot_lead_recovery"].includes(kind) ? input.lastInteractionAtMs : undefined,
+    day: new Date(input.nowMs).toISOString().slice(0, 10) };
   return {
     schemaVersion: AI_PROACTIVE_INTELLIGENCE_VERSION,
     tenantId, leadId, kind, status: statusValue, priority, score,
@@ -120,7 +123,7 @@ export function generateAiProactiveRecommendation(input: AiProactiveCandidate): 
     reasons,
     suppressions,
     evidence,
-    dueAtMs,
+    suggestedAtMs: input.nowMs, dueAtMs,
     expiresAtMs,
     fingerprint: createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32),
     rollback: "Arquivar a recomendacao; nenhuma mensagem ou alteracao externa foi executada.",
