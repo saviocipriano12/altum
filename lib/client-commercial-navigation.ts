@@ -17,7 +17,7 @@ const BASE = "https://cyprian.invalid";
 const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   capture: [...COMMON, "submissionId", "view"],
-  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai", "conversationType"],
+  inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "confirmAppointmentId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai", "conversationType"],
   crm: [...COMMON, "view", "channel", "focus", "resumeList"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab", "recordId", "proposalStatus", "financeStatus"],
@@ -284,7 +284,7 @@ export function commercialConversationOrigin(params: UrlParams, tenantId: string
   if (!tenantId || !chatId) return null;
   const current = new URLSearchParams(params.toString());
   if (current.get("chatId") !== chatId) {
-    for (const param of ["leadId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "returnLeadId", "returnTo"]) current.delete(param);
+    for (const param of ["leadId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "confirmAppointmentId", "returnLeadId", "returnTo"]) current.delete(param);
   }
   current.set("tenantId", tenantId);
   current.set("chatId", chatId);
@@ -296,7 +296,7 @@ export function selectInboxConversation(current: URL, selectedChatId: string | n
   if (selectedChatId !== null && !commercialRecordId(selectedChatId)) return null;
   if (current.pathname !== PATHS.inbox || current.searchParams.get("chatId") === selectedChatId) return null;
   const query = new URLSearchParams(current.search);
-  for (const key of ["postSaleTaskId", "messageId", "messageGeneration", "messageRevision", "resumeQueue"]) query.delete(key);
+  for (const key of ["postSaleTaskId", "confirmAppointmentId", "messageId", "messageGeneration", "messageRevision", "resumeQueue"]) query.delete(key);
   if (selectedChatId) {
     query.set("chatId", selectedChatId);
     if (resumeQueue) query.set("resumeQueue", "1");

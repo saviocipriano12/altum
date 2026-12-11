@@ -869,6 +869,7 @@ function UnifiedAgendaWorkspace() {
     onToggleTask: toggleTaskStatus,
     onPostponeTask: setPostponingTask,
     canViewInbox: hasModule("inbox"),
+    canReplyInInbox: hasCapability("respond_inbox"),
     tenantId: tenant?.tenantId,
     onOpenPostSale: canOpenPostSale ? openPostSaleConversation : undefined,
     recordHref,
@@ -1452,6 +1453,7 @@ function AgendaBucketSection({
   onPostponeTask,
   onOpenPostSale,
   canViewInbox,
+  canReplyInInbox,
   tenantId,
   recordHref,
   followUpHref,
@@ -1468,6 +1470,7 @@ function AgendaBucketSection({
   onToggleTask: (task: FollowUpTask) => Promise<void>;
   onPostponeTask: (task: FollowUpTask) => void;
   canViewInbox: boolean;
+  canReplyInInbox: boolean;
   tenantId?: string;
   onOpenPostSale?: (task: FollowUpTask) => Promise<void>;
   recordHref: (page: "inbox" | "crm", leadId: string, task?: FollowUpTask) => string;
@@ -1493,6 +1496,9 @@ function AgendaBucketSection({
             const sourceHref = apt.requestedByCustomer && apt.sourceMessageId ? scopeConversationSourceHref(
               conversationSourceHref(apt.sourceChatId, apt.sourceMessageId, apt.sourceMessageGeneration, apt.sourceMessageRevision), tenantId,
             ) : null;
+            const notifyHref = sourceHref && canReplyInInbox && apt.status === "confirmed" &&
+              entry.start !== null && entry.start > Date.now()
+              ? sourceHref + "&confirmAppointmentId=" + encodeURIComponent(apt.id) : null;
             const open = isOpenAppointment(apt);
             const isBusy = busyId === entry.id;
 
@@ -1545,11 +1551,11 @@ function AgendaBucketSection({
                   ) : null}
                   {canViewInbox && apt.leadId ? (
                     <Link
-                      href={sourceHref || recordHref("inbox", apt.leadId)}
+                      href={notifyHref || sourceHref || recordHref("inbox", apt.leadId)}
                       className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" aria-hidden="true" />
-                      {sourceHref ? "Ver pedido" : "Chat"}
+                      {notifyHref ? "Avisar cliente" : sourceHref ? "Ver pedido" : "Chat"}
                     </Link>
                   ) : null}
                   {apt.leadId && hasAssistedMeetings ? (

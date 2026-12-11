@@ -127,6 +127,7 @@ const DRAFT_STORAGE_NOTICE = "Rascunho disponível só nesta aba. Copie o texto 
 const CommercialOperationInbox = dynamic(() => import("./commercial-operation-inbox").then((module) => module.CommercialOperationInbox));
 const HistoryLinkControl = dynamic(() => import("./history-link-control").then((module) => module.HistoryLinkControl));
 const PostSaleDraft = dynamic(() => import("./post-sale-draft").then((module) => module.PostSaleDraft));
+const AppointmentConfirmationDraft = dynamic(() => import("./appointment-confirmation-draft").then((module) => module.AppointmentConfirmationDraft));
 const AiSuspensionDialog = dynamic(() => import("./ai-suspension-dialog").then((module) => module.AiSuspensionDialog), {
   loading: () => <InboxToolLoading>Abrindo controle da IA…</InboxToolLoading>,
 });
@@ -2349,6 +2350,7 @@ export default function ClienteInboxPage() {
   }
   const postSaleTaskId = selectedChatId && searchParams.get("chatId") === selectedChatId
     ? searchParams.get("postSaleTaskId") : null;
+  const confirmationAppointmentId = selectedChatId ? commercialRecordId(searchParams.get("confirmAppointmentId")) : null;
   const arrivalScope = JSON.stringify([tenant?.tenantId, tenant?.userId, selectedChatId]);
   const [preparedConversationScope, setPreparedConversationScope] = useState("");
   const preparingConversation = preparedConversationScope !== arrivalScope;
@@ -6802,7 +6804,20 @@ export default function ClienteInboxPage() {
                 disabled={!canOperate || isOffline || sending || sendingMedia || Boolean(messageText.trim())}
                 onUse={setMessageText} />
             ) : null}
-          {suggestedMessage && !postSaleTaskId && selectedChatId && composerMode === "message" &&
+          {tenant?.tenantId && selectedChatId && confirmationAppointmentId && canOperate && composerMode === "message" && (
+            <AppointmentConfirmationDraft
+              key={JSON.stringify([arrivalScope, confirmationAppointmentId])}
+              tenantId={tenant.tenantId} chatId={selectedChatId} appointmentId={confirmationAppointmentId}
+              requiresTemplate={whatsappWindowClosed}
+              disabled={!activeChat || preparingConversation || isOffline || sending || sendingMedia || recordingBusy ||
+                Boolean(replyTo || mediaFiles.length || messageText.trim())}
+              onUse={(draft) => {
+                setMessageText(current => current.trim() ? current : draft);
+                messageInputRef.current?.focus({ preventScroll: true });
+              }}
+            />
+          )}
+          {suggestedMessage && !postSaleTaskId && !confirmationAppointmentId && selectedChatId && composerMode === "message" &&
             !messageText.trim() && !mediaFiles.length && !recordingBusy ? (
             <aside className={styles.suggestion} aria-label={pendingHandoff ? "Rascunho de atendimento" : "Sugestão da Cyprian"}>
               <div><strong><Bot size={15} /> {pendingHandoff ? "Rascunho de atendimento" : "Sugestão da Cyprian"}</strong>
