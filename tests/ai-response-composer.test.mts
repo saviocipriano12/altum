@@ -296,3 +296,35 @@ test("qualification keeps its useful details and attributes a documented proposa
   const other = input.draftText.replace("Plano Atendimento", "Plano Atendimento Plus");
   assert.equal(composeAiResponse({ ...input, draftText: other }).text, other);
 });
+
+test("the buyer's qualification is preserved before asking for a draft email", () => {
+  const policy = "Para contratar o Plano Atendimento, informe o e-mail profissional para a equipe preparar a minuta.";
+  const introduction = "Com quatro atendentes, podemos organizar o retorno das conversas do WhatsApp.";
+  const contactRequest = "Para garantir que o Plano Atendimento atenda bem, posso confirmar seu e-mail profissional para que a equipe prepare a minuta?";
+  const input = {
+    inboundText: "Pode seguir. Tenho uma equipe de 4 atendentes. Meu orçamento é de até R$ 8 mil. Preciso começar na próxima semana.",
+    draftText: `${introduction} ${contactRequest}`,
+    assistantRole: "sales" as const, decision: "respond",
+    closingProcessSources: [{ type: "policy", content: policy }],
+  };
+
+  const qualification = composeAiResponse(input);
+  assert.equal(qualification.text, introduction);
+  assert.ok(qualification.receipt.transformations.includes("draft_email_deferred_until_requested"));
+  assert.equal(composeAiResponse({ ...input, draftText: `${introduction} Qual é o seu e-mail? Assim a equipe pode preparar a minuta.` }).text, introduction);
+  assert.equal(composeAiResponse({ ...input, draftText: `${introduction} Informe seu e-mail profissional para a equipe enviar o contrato.` }).text, introduction);
+  assert.doesNotMatch(composeAiResponse({ ...input, draftText: contactRequest }).text, /e-mail|minuta/);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Quero contratar o Plano Atendimento. Qual é o próximo passo?" }).text, policy);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Como eu faço para contratar o Plano Atendimento?" }).text,
+    "Quando você decidir contratar o Plano Atendimento, a equipe usa o e-mail profissional para preparar a minuta.");
+  const price = composeAiResponse({ ...input, inboundText: "Como contratar o Plano Atendimento e quanto custa?",
+    draftText: `O Plano Atendimento custa R$ 3.800 por mês. ${contactRequest}`, verifiedPrice: true });
+  assert.equal(price.text, "O Plano Atendimento custa R$ 3.800 por mês.");
+  assert.equal(composeAiResponse({ ...input, inboundText: "Pode me enviar uma proposta?" }).text, input.draftText);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Pode seguir.",
+    previousBuyerText: "Quero contratar o Plano Atendimento." }).text, input.draftText);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Não quero contratar agora." }).text, introduction);
+  assert.equal(composeAiResponse({ ...input, inboundText: "Quero contratar o Plano Atendimento mais tarde. Por enquanto só quero saber os detalhes." }).text, introduction);
+  const unrelated = "Qual e-mail você usa para entrar na conta?";
+  assert.equal(composeAiResponse({ ...input, draftText: unrelated }).text, unrelated);
+});

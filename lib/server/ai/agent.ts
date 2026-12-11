@@ -5471,6 +5471,10 @@ export async function handleIncomingMessage(
 
   const buyerEmailPreviouslyShared = conversation.some((message) => message.sender === "client" &&
     /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(message.text));
+  const inboundConversationIndex = conversation.findIndex(message => message.id === messageId);
+  const previousBuyerText = !turnPolicy.resetCommercialTopic && inboundConversationIndex > 0
+    ? conversation.slice(0, inboundConversationIndex).findLast(message => message.sender === "client")?.text
+    : undefined;
   const canUsePublishedReply = shouldUseProviderLlm && messageType.toLowerCase() === "text" && tenantContextConfigured &&
     !liveCatalogTurn && !turnPolicy.resetCommercialTopic && !aiConfig.rollout.exclusiveTest && rolloutDecision.reason !== "shadow_only" &&
     (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer") &&
@@ -5478,7 +5482,7 @@ export async function handleIncomingMessage(
     !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
   const directReply = canUsePublishedReply ? findDirectPublishedReply(inboundText, kbDocs) : null;
   const contractContact = messageType.toLowerCase() === "text" && !turnPolicy.resetCommercialTopic
-    ? readContractContactFollowUp(conversation, conversation.findIndex(message => message.id === messageId)) : null;
+    ? readContractContactFollowUp(conversation, inboundConversationIndex) : null;
   const contractContactReply = canUsePublishedReply && contractContact ? publishedContractContactReply(contractContact, kbDocs) : null;
   const directPublishedReply = contractContactReply || (directReply?.kind === "contract" && buyerEmailPreviouslyShared ? null : directReply);
 
@@ -5616,9 +5620,11 @@ export async function handleIncomingMessage(
   } : publishedReply
     ? {
         decision: "respond" as const,
-        reason: { price: "published_named_price", contract: "published_contract_email_step", contract_contact_received: "published_contract_email_received" }[publishedReply.kind],
+        reason: { price: "published_named_price", contract: "published_contract_email_step",
+          contract_process: "published_contract_process", contract_contact_received: "published_contract_email_received" }[publishedReply.kind],
         confidence: 0.99,
-        nextAction: { price: "responder_preco_consultado", contract: "solicitar_email_profissional", contract_contact_received: "confirmar_minuta_com_equipe" }[publishedReply.kind],
+        nextAction: { price: "responder_preco_consultado", contract: "solicitar_email_profissional",
+          contract_process: "explicar_processo_de_contratacao", contract_contact_received: "confirmar_minuta_com_equipe" }[publishedReply.kind],
         ledBy: "fallback" as const,
         responseText: publishedReply.text,
       }
@@ -5765,6 +5771,7 @@ export async function handleIncomingMessage(
       pricePolicySources: kbDocs,
       closingProcessSources: kbDocs,
       buyerEmailPreviouslyShared,
+      previousBuyerText,
       verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
       verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
       verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),
@@ -6900,6 +6907,7 @@ const handlerEffects: HandlerEffect[] = [];
     pricePolicySources: kbDocs,
     closingProcessSources: kbDocs,
     buyerEmailPreviouslyShared,
+    previousBuyerText,
     verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
     verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
     verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),

@@ -282,6 +282,10 @@ test("a direct published reply leaves mixed or unresolved customer requests for 
     { kind: "price", text: "Plano Atendimento custa R$ 3.800 por mês." });
   assert.deepEqual(findDirectPublishedReply("Gostei, quero contratar o Plano Atendimento. Qual é o próximo passo?", sources),
     { kind: "contract", text: email });
+  assert.deepEqual(findDirectPublishedReply("Como eu faço para contratar o Plano Atendimento?", sources), {
+    kind: "contract_process",
+    text: "Quando você decidir contratar o Plano Atendimento, a equipe usa o e-mail profissional para preparar a minuta.",
+  });
   for (const message of [
     "Preciso falar com uma pessoa. " + question,
     question + " E posso pagar no Pix?",
@@ -290,6 +294,8 @@ test("a direct published reply leaves mixed or unresolved customer requests for 
     "Quanto custa o Plano Atendimento Plus?",
     "Vocês têm o Plano Atendimento?",
     "Quero contratar o Plano Atendimento. Já enviei meu e-mail.",
+    "Como contrato o Plano Atendimento Plus?",
+    "Como contratar o Plano Atendimento? Vocês aceitam cartão?",
   ]) assert.equal(findDirectPublishedReply(message, sources), null, message);
   assert.equal(findDirectPublishedReply(question, [...sources,
     { type: "policy", content: "O Plano Atendimento custa R$ 9.000 por mês." },
@@ -314,6 +320,10 @@ test("a contratação conserva o plano escolhido e só cita condições publicad
   assert.equal(publishedContractContactReply(contact, [catalog]), null);
   assert.match(publishedContractContactReply(contact, [policy, other])!.text, /minuta do Plano Atendimento.*confirmar quando.*quais formas de pagamento/);
   assert.match(publishedContractContactReply(contact, [policy, other, catalog])!.text, /Pix ou cartão à vista/);
+  const oldSelection = { ...context[0], text: "Como contratar o Plano Atendimento?" };
+  const oldContact = readContractContactFollowUp([oldSelection, context[1], { id: "answer", sender: "client", text: "ana@horizonte.example" }], 2);
+  assert.ok(oldContact);
+  assert.match(publishedContractContactReply(oldContact, [policy])!.text, /Recebi seu e-mail para a minuta do Plano Atendimento/);
   assert.doesNotMatch(publishedContractContactReply(contact, [policy, catalog, { ...catalog, paymentConditions: "boleto" }])!.text, /boleto|à vista/);
   for (const message of [
     "O e-mail da contadora é contadora@horizonte.example.",
@@ -322,6 +332,8 @@ test("a contratação conserva o plano escolhido e só cita condições publicad
     "ana@horizonte.example. Posso pagar com cartão no Plano Avançado?",
     "ana@horizonte.example. Quero falar com uma pessoa.",
   ]) assert.equal(read(message), null, message);
-  assert.equal(readContractContactFollowUp([context[0], { ...context[1], deliveryStatus: "failed" },
-    { id: "answer", sender: "client", text: "ana@horizonte.example" }], 2), null);
+  for (const deliveryStatus of ["failed", "confirmation_pending", "pending_confirmation"]) {
+    assert.equal(readContractContactFollowUp([context[0], { ...context[1], deliveryStatus },
+      { id: "answer", sender: "client", text: "ana@horizonte.example" }], 2), null);
+  }
 });

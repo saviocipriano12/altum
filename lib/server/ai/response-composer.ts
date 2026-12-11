@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
-import { findPublishedContractEmailStep, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
+import { findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
 import { countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
@@ -78,12 +78,41 @@ const REQUESTS_DATA_FOR_QUOTE = /\bpara (?:te |lhe )?(?:passar|calcular|estimar|
 const UNCONFIRMED_QUOTE_REPLY = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
 const PRICE_AMOUNT = /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i;
 const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
-const ASKS_HOW_TO_CONTRACT = /\b(?:como (?:faco para )?contratar|(?:quero|vou) contratar.{0,45}(?:proximo passo|como avancamos|como comec(?:ar|amos))|condic(?:oes finais|ao final).{0,60}como comec(?:ar|amos))\b/;
+const ASKS_HOW_TO_CONTRACT = /\b(?:como (?:eu )?(?:(?:faco para|posso) )?(?:contratar|assinar)|(?:quero|vou) contratar.{0,45}(?:proximo passo|como avancamos|como comec(?:ar|amos))|condic(?:oes finais|ao final).{0,60}como comec(?:ar|amos))\b/;
 const CLOSING_INSTRUCTIONS = /\b(?:para contratar|para iniciar (?:o servico|a implantacao)|(?:a )?contratacao (?:comeca|e feita)|o primeiro passo da contratacao|para (?:assinar|emitir) o contrato)\b\s+[a-z]/;
 const CLOSING_CONFIRMATION = "A equipe precisa confirmar as condições finais e como começar. Você pode pedir para falar com alguém da equipe aqui na conversa.";
 const REQUESTS_CONTINUATION = /^(?:sim )?(?:pode|vamos) (?:seguir|continuar|avancar)(?: com (?:essa|esta) opcao)?(?: por favor)?$/;
 const ACKNOWLEDGEMENT_ONLY = /^(?:(?:legal|otimo|perfeito|certo|claro|entendi|combinado|beleza|ok|vamos la|vamos seguir|pode deixar)(?: |$))+$/;
 const VAGUE_CONTINUATION = /^(?:(?:perfeito )?essa informacao ja esta registrada|vou seguir a partir dela|pode me (?:informar|confirmar)|(?:para (?:avancar|comecar) )?(?:posso|podemos|preciso|precisamos) (?:confirmar|alinhar|revisar) (?:alguns|mais) detalhes(?!.*\b(?:como|quais?|quando|quant[oa]s?|por exemplo)\b).*|para avancar sem repetir o que ja foi dito posso seguir pelo proximo passo mais util para voce)$/;
+const DRAFT_PURPOSE = /\b(?:minuta|proposta|contrato|contratacao|formalizar|formalizacao)\b/;
+const EMAIL_REQUEST = /\b(?:(?:envi|mand|pass|inform|confirm|compartilh|fornec|indic|deix)[a-z]*|(?:qual (?:e )?)|precis[oa][a-z]*)\b.{0,60}\be ?mail\b|\b(?:seu|o melhor|qual|um) e ?mail\b/;
+const EMAIL_REQUEST_WITHOUT_QUESTION = /\b(?:por favor|(?:voce )?precisa|precisamos|preciso|informe|confirme|mande|envie|passe|compartilhe|forneca|basta|e so|e necessario|me confirma)\b/;
+const DRAFT_REQUEST = /^(?:(?:sim|gostei|perfeito|obrigad[oa]) )*(?:(?:quero|vou|gostaria de|queria|vamos|podemos|pode) (?:contratar|assinar|fechar|formalizar)\b|(?:quero|preciso|gostaria de|queria|pode|podem|consegue|conseguem|por favor) (?:(?:me )?(?:receber|enviar|mandar|preparar|gerar) )?(?:de )?(?:(?:da|do|a|o|uma|um) )?(?:minuta|proposta|contrato)\b)/;
+const DEFERS_DRAFT = /\b(?:ainda nao (?:decidi|sei se|quero)|nao (?:quero|vou|preciso) (?:contratar|fechar|assinar|mandar|enviar|passar|informar|receber)|prefiro (?:esperar|aguardar)|por enquanto so|so quero saber|se eu (?:decidir|quiser|contratar))\b/;
+
+function buyerRequestedDraft(text: string) {
+  return !DEFERS_DRAFT.test(comparable(text)) &&
+    splitConversationSentences(text).some(sentence => DRAFT_REQUEST.test(comparable(sentence)));
+}
+
+function withoutUnrequestedDraftEmail(text: string) {
+  const sentences = splitConversationSentences(text);
+  const deferred = new Set<number>();
+  for (const [index, sentence] of sentences.entries()) {
+    const normalized = comparable(sentence);
+    if (!EMAIL_REQUEST.test(normalized) ||
+      (!sentence.endsWith("?") && !EMAIL_REQUEST_WITHOUT_QUESTION.test(normalized))) continue;
+    if (DRAFT_PURPOSE.test(normalized)) deferred.add(index);
+    for (const neighbor of [index - 1, index + 1]) {
+      const purpose = comparable(sentences[neighbor] || "");
+      if (/^(?:assim |com (?:ele|isso) |depois |para )/.test(purpose) && DRAFT_PURPOSE.test(purpose)) {
+        deferred.add(index);
+        deferred.add(neighbor);
+      }
+    }
+  }
+  return deferred.size ? sentences.filter((_, index) => !deferred.has(index)).join(" ") : null;
+}
 
 function adviceForConfirmedGoal(state: RelationshipState | null | undefined) {
   const goal = state?.facts.primaryGoal;
@@ -129,6 +158,7 @@ export function composeAiResponse(input: {
   assistantRole?: AltumAssistantRole;
   relationshipState?: RelationshipState | null;
   previousOutboundText?: string | null;
+  previousBuyerText?: string | null;
   allowUrls?: boolean;
   verifiedUrls?: readonly string[];
   repeatVerifiedProductLink?: boolean;
@@ -208,17 +238,27 @@ export function composeAiResponse(input: {
     blockedReasons.push("unverified_payment");
   }
 
+  const buyerTurn = comparable(inboundText);
+  const requestedDraft = buyerRequestedDraft(inboundText) ||
+    (REQUESTS_CONTINUATION.test(buyerTurn) && buyerRequestedDraft(input.previousBuyerText || ""));
   const needsClosingGuidance = input.closingProcessSources !== undefined
     && !(input.allowUrls && /https?:\/\/\S+/i.test(text)) && !input.verifiedUrls?.length && !input.verifiedExecution
     && (input.decision === "respond" || input.decision === "ask_more")
     && !blockedReasons.length && ASKS_HOW_TO_CONTRACT.test(comparable(inboundText));
   let preserveClosingGuidance = false;
   if (needsClosingGuidance && input.closingProcessSources) {
+    const requestedFact = detectVerifiedCommercialFactRequest(inboundText);
     const emailStep = findPublishedContractEmailStep(inboundText, input.closingProcessSources);
-    if (emailStep && detectVerifiedCommercialFactRequest(inboundText) !== "price") {
+    const process = !requestedDraft && !requestedFact
+      ? findPublishedContractProcess(inboundText, input.closingProcessSources) : null;
+    if (emailStep && requestedDraft && !requestedFact) {
       const emailKnown = input.buyerEmailPreviouslyShared || /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(inboundText);
       text = emailKnown ? "A equipe precisa preparar a minuta. Quer que eu chame uma pessoa para seguir com você?" : emailStep;
       transformations.push(emailKnown ? "closing_contact_already_shared" : "published_closing_contact_step");
+      preserveClosingGuidance = true;
+    } else if (process) {
+      text = process;
+      transformations.push("published_contract_process");
       preserveClosingGuidance = true;
     } else if (!input.closingProcessSources.some((source) => [source.content, source.schedulingRules || ""].some((field) =>
       field.split(SENTENCE_OR_LINE).some((line) => !line.trimEnd().endsWith("?") && CLOSING_INSTRUCTIONS.test(comparable(line)))
@@ -230,6 +270,19 @@ export function composeAiResponse(input: {
   }
 
   const closingSources = input.closingProcessSources;
+  if (!preserveClosingGuidance && !blockedReasons.length && !input.verifiedExecution && closingSources &&
+    (input.decision === "respond" || input.decision === "ask_more") &&
+    (!input.assistantRole || assistantRoleUsesCommercialFunnel(input.assistantRole)) && !requestedDraft) {
+    const withoutRequest = withoutUnrequestedDraftEmail(text);
+    if (withoutRequest !== null) {
+      const continuing = splitConversationSentences(inboundText).some(sentence => REQUESTS_CONTINUATION.test(comparable(sentence)));
+      const guidance = continuing && !detectVerifiedCommercialFactRequest(inboundText) && !countConversationQuestions(withoutRequest)
+        ? adviceForConfirmedGoal(input.relationshipState) : null;
+      text = [withoutRequest, guidance].filter(Boolean).join(" ") ||
+        "Quer ver como essa opção funcionaria na sua operação?";
+      transformations.push("draft_email_deferred_until_requested");
+    }
+  }
   if (!preserveClosingGuidance && !blockedReasons.length && !input.verifiedExecution &&
     closingSources && (input.decision === "respond" || input.decision === "ask_more")) {
     const sentences = splitConversationSentences(text);

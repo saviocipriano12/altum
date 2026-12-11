@@ -3,7 +3,8 @@ import { isStandaloneBuyerBudget } from "@/lib/server/crm/conversation-facts";
 
 const PRICE_QUESTION = /\b(?:quanto (?:custa|fica)|qual (?:e )?(?:o |a )?(?:preco|valor|mensalidade)|(?:saber|informar) (?:o |a )?(?:preco|valor|mensalidade))\s+(?:(?:do|da|o|a|de)\s+)?((?:plano|pacote|servico) .+)$/;
 const FIXED_PRICE = /^(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s+custa\s+R\$\s*(\d+(?:\.\d{3})*(?:,\d{2})?)(\s+(?:(?:por|ao)\s+(?:m[êe]s|ano)|mensais|anuais|[àa] vista))?\.?$/iu;
-const CONTRACT_QUESTION = /\b(?:quero|vou|gostaria de|como(?: faco para)?)\s+(?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servico) .+)$/;
+const CONTRACT_CHOICE = /\b(?:quero|vou|gostaria de)\s+(?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servico) .+)$/;
+const CONTRACT_QUESTION = /\bcomo(?: eu)?(?: faco para| posso)?\s+(?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servico) .+)$/;
 const CONTRACT_CONTACT = /^para (?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s*,\s*informe\s+(?:o\s+|seu\s+)?e-?mail profissional para a equipe preparar a minuta\.?$/iu;
 const SHARED_EMAIL = /^(?:(?:meu|nosso)\s+e-?mail(?:\s+profissional)?\s*(?:[ée]|:)?\s*)?([\w%+-]+(?:\.[\w%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?![\w@-])/i;
 const ASKS_DRAFT_TIMING = /^(?:e )?(?:(?:pode|podem|consegue|conseguem|da para) (?:me )?(?:enviar|mandar|preparar) (?:a )?minuta(?: (?:ainda )?hoje)?|quando (?:a minuta fica pronta|(?:recebo|enviam|mandam) (?:a )?minuta)|qual (?:e )?o prazo (?:da|para a) minuta)$/;
@@ -65,8 +66,14 @@ function findTeamContractStep(offerName: string, sources: readonly { type?: stri
 }
 
 export function findPublishedContractEmailStep(inbound: string, sources: readonly { type?: string; content: string }[]) {
-  const names = requestedOfferNames(inbound, CONTRACT_QUESTION);
+  const names = requestedOfferNames(inbound, CONTRACT_CHOICE);
   return names.size === 1 ? findTeamContractStep([...names][0], sources)?.sentence ?? null : null;
+}
+
+export function findPublishedContractProcess(inbound: string, sources: readonly { type?: string; content: string }[]) {
+  const names = requestedOfferNames(inbound, CONTRACT_QUESTION);
+  const offer = names.size === 1 ? findTeamContractStep([...names][0], sources)?.offer : null;
+  return offer ? `Quando você decidir contratar o ${offer}, a equipe usa o e-mail profissional para preparar a minuta.` : null;
 }
 
 export function findPublishedProposalTeamReply(sentence: string, sources: readonly { type?: string; content: string }[]) {
@@ -94,9 +101,10 @@ export function readContractContactFollowUp(conversation: readonly ContractMessa
   const prompt = conversation[index - 1];
   const selection = conversation[index - 2];
   if (buyer?.sender !== "client" || prompt?.sender !== "agent" || selection?.sender !== "client" ||
-    ["queued", "pending", "sending", "failed", "cancelled"].includes(prompt.deliveryStatus || "")) return null;
+    ["queued", "pending", "sending", "failed", "cancelled", "confirmation_pending", "pending_confirmation"].includes(prompt.deliveryStatus || "")) return null;
   const offer = prompt.text.trim().match(CONTRACT_CONTACT)?.[1];
-  const names = requestedOfferNames(selection.text, CONTRACT_QUESTION);
+  // A previously sent request can still receive an answer after the contracting guidance changed.
+  const names = new Set([...requestedOfferNames(selection.text, CONTRACT_CHOICE), ...requestedOfferNames(selection.text, CONTRACT_QUESTION)]);
   if (!offer || names.size !== 1 || !names.has(comparable(offer))) return null;
 
   const email = buyer.text.trim().match(SHARED_EMAIL);
@@ -106,14 +114,14 @@ export function readContractContactFollowUp(conversation: readonly ContractMessa
   const questions = splitConversationSentences(remainder).map(comparable).filter(Boolean);
   if (questions.some(question => !ASKS_DRAFT_TIMING.test(question) && !ASKS_PAYMENT_METHOD.test(question) &&
     !/^(?:obrigad[oa]|valeu)$/.test(question))) return null;
-  return { offer, email: email[1].toLowerCase(), requestedStep: prompt.text, selectionText: selection.text,
+  return { offer, email: email[1].toLowerCase(), requestedStep: prompt.text,
     contextMessageIds: [selection.id, prompt.id], asksTiming: questions.some(question => ASKS_DRAFT_TIMING.test(question)),
     asksPayment: questions.some(question => ASKS_PAYMENT_METHOD.test(question)) };
 }
 
 export function publishedContractContactReply(contact: NonNullable<ReturnType<typeof readContractContactFollowUp>>,
   sources: readonly { type: string; content: string; productName?: string | null; paymentConditions?: string | null }[]) {
-  const currentStep = findPublishedContractEmailStep(contact.selectionText, sources);
+  const currentStep = findTeamContractStep(comparable(contact.offer), sources)?.sentence;
   if (!currentStep || comparable(currentStep) !== comparable(contact.requestedStep)) return null;
   const conditions = new Set(sources.filter(source => source.type === "catalog" && comparable(source.productName || "") === comparable(contact.offer))
     .map(source => source.paymentConditions?.trim()).filter(Boolean));
@@ -134,7 +142,7 @@ export function findDirectPublishedReply(inbound: string, sources: readonly { ty
   const requests = sentences.flatMap<{ index: number; kind: "price" | "contract" }>((sentence, index) => {
     const text = comparable(sentence).replace(/^(?:oi|ola|gostei|perfeito) /, "");
     if (text.match(PRICE_QUESTION)?.index === 0) return [{ index, kind: "price" as const }];
-    if (text.match(CONTRACT_QUESTION)?.index === 0) return [{ index, kind: "contract" as const }];
+    if ([CONTRACT_CHOICE, CONTRACT_QUESTION].some(pattern => text.match(pattern)?.index === 0)) return [{ index, kind: "contract" as const }];
     return [];
   });
   if (requests.length !== 1) return null;
@@ -148,6 +156,8 @@ export function findDirectPublishedReply(inbound: string, sources: readonly { ty
     const price = findPublishedNamedPrice(sentences[index], sources);
     return price?.kind === "quote" ? { kind, text: price.text } : null;
   }
-  const text = findPublishedContractEmailStep(sentences[index], sources);
-  return text ? { kind, text } : null;
+  const step = findPublishedContractEmailStep(sentences[index], sources);
+  if (step) return { kind, text: step };
+  const process = findPublishedContractProcess(sentences[index], sources);
+  return process ? { kind: "contract_process" as const, text: process } : null;
 }
