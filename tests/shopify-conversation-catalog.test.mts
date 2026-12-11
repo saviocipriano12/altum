@@ -86,6 +86,16 @@ test("one-turn exact variant confirms current price and stock", () => {
   const result = resolveCatalogConversation({ catalog: catalog(), inboundText: "Camisa Real Madrid tamanho G", now });
   assert.equal(result.status, "in_stock"); assert.equal(result.verifiedPrice, true); assert.match(result.responseText, /149,90/);
 });
+
+test("price recheck answers with the freshly verified amount for the selected variant", () => {
+  const first = resolveCatalogConversation({ catalog: catalog(), inboundText: "Camisa Real Madrid tamanho G", now });
+  const fresh = catalog();
+  fresh.products[0].variants.find((variant) => variant.id === first.variantId)!.price = "169.90";
+  const checked = resolveCatalogConversation({ catalog: fresh, inboundText: "Ainda está aquele valor?", previous: first.context, now });
+  assert.equal(checked.variantId, first.variantId);
+  assert.match(checked.responseText, /preço atual de .* G é R\$\s*169,90/);
+  assert.doesNotMatch(checked.responseText, /149,90|Quer que/);
+});
 test("search preserves garment, season and audience rather than conflating models", () => {
   assert.equal(catalogSearchPhrase("Tem camisa Flamengo Reserva 26/27 Feminina no M?"), "camisa flamengo reserva 26/27 feminina");
 });

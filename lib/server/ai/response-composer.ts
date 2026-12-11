@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { enforceConversationTurnPolicy } from "@/lib/server/ai/conversation-policy";
+import { detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
   removeAnsweredRelationshipQuestions,
@@ -81,6 +81,7 @@ function comparable(text: string) {
 }
 
 const PRICING_POLICY_CLAIM = /\b(?:precos?|valores|valor|custos?|mensalidades?|tarifas?)\b.{0,80}\b(?:variam?|mudam?|dependem?|(?:e|sao|sera|serao) (?:calculad|definid|ajustad)[oa]s?)\b/;
+const PRICE_AMOUNT = /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i;
 const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
 
 function pricingStatements(text: string) {
@@ -111,6 +112,7 @@ export function composeAiResponse(input: {
   preserveLineBreaks?: boolean;
   verifiedExecution?: boolean;
   verifiedPrice?: boolean;
+  liveCatalogPrice?: boolean;
   pricePolicySources?: readonly { content: string }[];
   verifiedInventory?: boolean;
   verifiedPayment?: boolean;
@@ -159,7 +161,7 @@ export function composeAiResponse(input: {
   if (hasUnverifiedPricingPolicy(text, input.pricePolicySources || [])) {
     text = "Ainda não tenho as condições de preço confirmadas para essa oferta. Posso pedir à equipe para conferir?";
     blockedReasons.push("unverified_pricing_policy");
-  } else if (!input.verifiedPrice && /(?:R\$|\$|€)\s*\d|\b\d+[,.]\d{2}\b|\b\d[\d.,]*\s+(?:reais|real|d[oó]lares|euros)\b/i.test(text)) {
+  } else if (!input.verifiedPrice && PRICE_AMOUNT.test(text)) {
     text = "Para confirmar o valor correto, preciso consultar a oferta exata. Qual produto ou serviço você quer verificar?";
     blockedReasons.push("unverified_price");
   }
@@ -225,7 +227,9 @@ export function composeAiResponse(input: {
   if (relationship.removedFactKeys.length) transformations.push("answered_question_removed");
   if (!input.preserveLineBreaks || relationship.removedFactKeys.length || !sameContent(relationship.text, text)) text = relationship.text;
 
-  if (input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
+  const confirmsLivePrice = input.liveCatalogPrice && input.verifiedPrice && PRICE_AMOUNT.test(text)
+    && detectVerifiedCommercialFactRequest(inboundText) === "price";
+  if (!confirmsLivePrice && input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
     text = input.decision === "handoff"
       ? "Vou chamar uma pessoa da equipe e levar o contexto desta conversa."
       : "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";

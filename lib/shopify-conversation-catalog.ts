@@ -153,7 +153,7 @@ export function handoffAcknowledgement(input: { recovery?: boolean; notified: bo
       : `${purpose} Não consegui confirmar o encaminhamento para um vendedor agora. Se quiser, continuamos por aqui procurando outra opção, sem prometer disponibilidade.`;
 }
 
-type SelectedCatalogIntent = { kind: "size"; value: string } | { kind: "resume" } | { kind: "defer" } | { kind: "recheck" };
+type SelectedCatalogIntent = { kind: "size"; value: string } | { kind: "resume" } | { kind: "defer" } | { kind: "recheck"; priceQuestion: boolean };
 
 export function selectedCatalogIntent(text: string): SelectedCatalogIntent | null {
   const value = normalize(text).replace(/[,.!?;:]+/g, " ").replace(/\s+/g, " ").trim();
@@ -165,8 +165,9 @@ export function selectedCatalogIntent(text: string): SelectedCatalogIntent | nul
   if (/^(?:(?:vou sair e |agora preciso sair e )?(?:volto|falo com voces) (?:mais tarde|depois)|(?:vou|vamos) (?:continuar|ver isso) (?:mais tarde|depois)|vou pensar)$/.test(value)) {
     return { kind: "defer" };
   }
-  if (/^(?:(?:eu )?(?:quero|vou|podemos) (?:comprar|fechar)(?: agora)?|ainda (?:esta|e|vale) (?:aquele|esse|o mesmo) (?:valor|preco)|(?:continua|ficou) (?:o mesmo|no mesmo) (?:valor|preco))$/.test(value)) {
-    return { kind: "recheck" };
+  if (/^(?:eu )?(?:quero|vou|podemos) (?:comprar|fechar)(?: agora)?$/.test(value)) return { kind: "recheck", priceQuestion: false };
+  if (/^(?:ainda (?:esta|e|vale) (?:aquele|esse|o mesmo) (?:valor|preco)|(?:continua|ficou) (?:o mesmo|no mesmo) (?:valor|preco))$/.test(value)) {
+    return { kind: "recheck", priceQuestion: true };
   }
   return null;
 }
@@ -363,11 +364,15 @@ export function resolveCatalogConversation(input: {
       return size && normalize(size) !== normalize(sizeOption.value) && matchesOtherOptions ? [size] : [];
     }))].slice(0, 8)
     : [];
+  const intent = selectedCatalogIntent(inboundText);
+  const confirmsPrice = price && intent?.kind === "recheck" && intent.priceQuestion;
+  const availableResponse = confirmsPrice
+    ? `Conferi agora na loja. O preço atual de ${label} é ${price}.`
+    : `Boa notícia! Consultei a loja agora e ${label} está disponível${price ? ` por ${price}` : ""}. 😊 O estoque pode mudar até a finalização.\n\nQuer que eu te passe o site da loja para conferir os detalhes?`;
   return { ...base, status: variant.availability, decision: "respond", reason: `shopify_live_${variant.availability}`,
     ...(alternateSizes.length ? { alternateSizes } : {}),
     variantId: variant.id, verifiedInventory: true, verifiedPrice: Boolean(price),
-    responseText: variant.availability === "in_stock"
-      ? `Boa notícia! Consultei a loja agora e ${label} está disponível${price ? ` por ${price}` : ""}. 😊 O estoque pode mudar até a finalização.\n\nQuer que eu te passe o site da loja para conferir os detalhes?`
+    responseText: variant.availability === "in_stock" ? availableResponse
       : `Conferi agora: ${label} está sem estoque para venda online neste momento.\n\n${alternateSizes.length
         ? `No mesmo modelo, encontrei estes tamanhos disponíveis: ${alternateSizes.join(", ")}. Algum serve para você? Se preferir, posso procurar outro modelo.`
         : "Você gostaria de procurar outro modelo ou prefere ver as opções no site?"}`,

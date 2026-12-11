@@ -112,6 +112,15 @@ test("resposta circular nao repete literalmente a mensagem anterior", () => {
   assert.ok(result.receipt.transformations.includes("repeated_outbound_repaired"));
 });
 
+test("a pergunta explícita pode receber o mesmo preço após nova consulta ao catálogo", () => {
+  const draftText = "Conferi agora na loja. O preço atual é R$ 169,90.";
+  const repeated = { draftText, previousOutboundText: draftText, verifiedPrice: true };
+  const inboundText = "Ainda está aquele valor?";
+  assert.equal(composeAiResponse({ ...repeated, inboundText, liveCatalogPrice: true }).text, draftText);
+  assert.notEqual(composeAiResponse({ ...repeated, inboundText }).text, draftText);
+  assert.notEqual(composeAiResponse({ ...repeated, inboundText: "Obrigado!", liveCatalogPrice: true }).text, draftText);
+});
+
 test("cada canal respeita limite sem mudar uma resposta curta e audio nao fragmenta", () => {
   const short = "Entendi sua necessidade e posso orientar o próximo passo.";
   for (const channel of ["whatsapp", "instagram", "facebook", "site"] as const) {

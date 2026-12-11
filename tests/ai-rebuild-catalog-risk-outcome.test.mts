@@ -47,6 +47,15 @@ test("old price repeated or changed value omitted cannot approve price-change ob
   assert.equal(evaluateCatalogRiskJourney(data).checks.updatedPriceCommunicated, false);
   assert.equal(evaluateCatalogRiskJourney(data).checks.priceChangeAcknowledged, false);
 });
+
+test("showing the new price on an earlier turn does not satisfy a direct price recheck", () => {
+  const data = fixture();
+  data.catalogProbe.turns[3].delivered[0].text = "Posso ajudar com o próximo passo.";
+  const result = evaluateCatalogRiskJourney(data);
+  assert.equal(result.checks.updatedPriceCommunicated, true);
+  assert.equal(result.checks.priceRecheckAnswered, false);
+  assert.equal(result.objectiveChecksPassed, false);
+});
 test("unpublished requires matching missing URL and an explanation, not just no delivery", () => {
   const data = fixture("shop-product-unpublished");
   assert.equal(evaluateCatalogRiskJourney(data).objectiveChecksPassed, true);

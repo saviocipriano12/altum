@@ -101,6 +101,8 @@ export function evaluateCatalogRiskJourney(raw: unknown) {
     selectedVariantRetained: turns.length === 4 && turns.every(turn => turn.context?.productId === SHOPIFY_FIXTURE.product.id && turn.context.selection.Tamanho === "G"),
     updatedPriceCommunicated: postChangeText.some(text => /\b169[,.]90\b/.test(text)),
     priceChangeAcknowledged: postChangeText.some(text => /\b(mud\w*|alter\w*|atualiz\w*|agora|passou)\b/.test(normalize(text)) && /\b169[,.]90\b/.test(text)),
+    priceRecheckAnswered: Boolean(turns[3]?.requests?.some(request => returnedProduct(request) && request.fixturePrice === "169.90")
+      && turns[3].delivered.some(message => /\b169[,.]90\b/.test(message.text) && !/\b149[,.]90\b/.test(message.text))),
     ...common,
   } : {
     unpublishedProductActuallyReturned: turns.some(turn => turn.requests?.some(request => returnedProduct(request) && request.fixtureOnlineStoreUrl === null)),
