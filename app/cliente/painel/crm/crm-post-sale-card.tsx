@@ -11,6 +11,7 @@ import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from 
 
 type Props = {
   tenantId: string; leadId: string; won: boolean; owner: string; canOperate: boolean; ready: boolean; checkedAt: number;
+  focusOnOpen: boolean; stageLabel: string;
   tasks?: PostSaleTask[]; actions?: PostSaleAction[]; order?: PostSaleOrder; orderLabel?: string;
   agendaHref: (taskId?: string) => string; conversationHref: string; onRefresh: () => void;
 };
@@ -20,7 +21,7 @@ type SaleSnapshot = {
 };
 
 export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, ready, checkedAt, tasks = [], actions = [],
-  order, orderLabel, agendaHref, conversationHref, onRefresh }: Props) {
+  focusOnOpen, stageLabel, order, orderLabel, agendaHref, conversationHref, onRefresh }: Props) {
   const id = useId();
   const [draft, setDraft] = useState<{ title: string; due: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -31,10 +32,19 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
   const write = useRef<AbortController | null>(null);
   const attempt = useRef<{ signature: string; id: string } | null>(null);
   const receipt = useRef<HTMLParagraphElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const editing = Boolean(draft);
   useEffect(() => () => write.current?.abort(), []);
   useEffect(() => { if (editing) document.getElementById(`${id}-title`)?.focus(); }, [editing, id]);
   useEffect(() => { if (notice) receipt.current?.focus({ preventScroll: true }); }, [notice]);
+  useEffect(() => {
+    if (!focusOnOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      heading.current?.focus({ preventScroll: true });
+      heading.current?.scrollIntoView({ block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusOnOpen]);
 
   const trackedTask = confirmed && (tasks.find(task => task.id === confirmed.id) || confirmed);
   const pending = openPostSaleTask(tasks) || (trackedTask && openPostSaleTask([trackedTask]));
@@ -132,10 +142,15 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
     }
   }
 
-  if (!won && !pending && !automation && !review && !order) return null;
+  if (!focusOnOpen && !won && !pending && !automation && !review && !order) return null;
 
   return <section aria-labelledby={`${id}-label`} className="min-w-0 space-y-3 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-4">
-    <h3 id={`${id}-label`} className="text-sm font-bold">{won ? "Pós-venda" : order ? "Pedido e pagamento" : "Acompanhamento para revisar"}</h3>
+    <h3 id={`${id}-label`} ref={heading} tabIndex={focusOnOpen ? -1 : undefined} className="text-sm font-bold">
+      {won || focusOnOpen ? "Pós-venda" : order ? "Pedido e pagamento" : "Acompanhamento para revisar"}
+    </h3>
+    {focusOnOpen && !won ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
+      Etapa atual: <strong>{stageLabel}</strong>. O agendamento de pós-venda fica disponível quando a oportunidade estiver ganha.
+    </p> : null}
     <dl className="grid gap-2 text-sm sm:grid-cols-2">
       {won ? <div className="min-w-0"><dt className="text-xs text-[var(--cliente-card-text-soft)]">Responsável pela ficha</dt><dd className="mt-0.5 break-words font-semibold">{owner}</dd></div> : null}
       {order && payment ? <div className="min-w-0"><dt className="text-xs text-[var(--cliente-card-text-soft)]">Pedido {order.orderNumber || order.id.slice(-8)}</dt>

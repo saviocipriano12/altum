@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import {
-  commercialHref, commercialRecordId, commercialReturn, CRM_LIST_SEARCH_LIMIT, crmChannelFilter, crmFocusFilter, crmLeadSelection,
+  commercialHref, commercialRecordId, commercialReturn, CRM_LIST_SEARCH_LIMIT, crmChannelFilter, crmFocusFilter, crmLeadSelection, crmPostSaleLead,
   readCrmList, rememberCrmList, type CrmFocusFilter,
 } from "@/lib/client-commercial-navigation";
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
@@ -715,6 +715,7 @@ function CrmWorkspaceContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { id: leadFromQuery, invalid: invalidLeadBookmark } = crmLeadSelection(searchParams);
+  const postSaleLead = crmPostSaleLead(searchParams);
   const viewFromQuery = searchParams.get("view");
   const resumeLeadId = searchParams.get("resumeList") === "1" ? leadFromQuery : null;
   const channelFilter = crmChannelFilter(searchParams.get("channel"));
@@ -738,12 +739,14 @@ function CrmWorkspaceContent() {
   const canOperate = hasCapability("edit_leads");
   const canManageProposals = hasCapability("manage_commercial");
   const includeConversationSignals = hasModule("inbox");
-  const commercialBack = commercialReturn(searchParams, tenant?.tenantId, leadFromQuery);
+  const commercialBack = commercialReturn(searchParams, tenant?.tenantId, leadFromQuery, "crm");
 
   function walletReturnHref(leadId: string) {
+    const postSale = postSaleLead === leadId;
+    const origin = leadFromQuery === leadId && commercialBack;
     return commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view, crmChannel: channelFilter,
-      crmFocus: focusFilter, crmResumeList: resumeLeadId === leadId,
-      returnTo: leadFromQuery === leadId && commercialBack?.page === "inbox" ? commercialBack.href : undefined });
+      crmFocus: focusFilter, crmResumeList: resumeLeadId === leadId, crmPostSale: postSale,
+      returnTo: origin && (origin.page === "inbox" || (postSale && origin.page === "proposals")) ? origin.href : undefined });
   }
 
   function leadDestination(
@@ -751,7 +754,7 @@ function CrmWorkspaceContent() {
     leadId: string,
     options: { create?: "return" | "proposal"; chatId?: string } = {},
   ) {
-    const origin = commercialReturn(searchParams, tenant?.tenantId, leadId);
+    const origin = commercialReturn(searchParams, tenant?.tenantId, leadId, "crm");
     if (page === "inbox" && !options.chatId && origin?.page === "inbox") return origin.href;
     const returnTo = origin?.href || walletReturnHref(leadId);
     return commercialHref(page, { tenantId: tenant?.tenantId, leadId, returnTo, ...options });
@@ -1196,7 +1199,7 @@ function CrmWorkspaceContent() {
     setShowLeadProfile(Boolean(leadFromQuery));
     if (leadFromQuery) setSelectedLeadId(leadFromQuery);
     setProfileSection("summary");
-  }, [leadFromQuery]);
+  }, [leadFromQuery, postSaleLead]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1280px)");
@@ -1449,6 +1452,7 @@ function CrmWorkspaceContent() {
     else url.searchParams.delete("leadId");
     if (leadId && resumeList) url.searchParams.set("resumeList", "1");
     else url.searchParams.delete("resumeList");
+    if (!leadId || selection.id !== leadId) url.searchParams.delete("postSale");
     if (!leadId || url.searchParams.get("returnLeadId") !== leadId) {
       url.searchParams.delete("returnLeadId");
       url.searchParams.delete("returnTo");
@@ -1864,13 +1868,16 @@ function CrmWorkspaceContent() {
   const selectedDocuments = detail?.documents || [];
   const selectedEcommerceActions = detail?.ecommerceActions || [];
   const selectedWon = Boolean(selectedLead && isPostSaleWon(normalizeStage(selectedLead)));
+  const focusPostSale = Boolean(postSaleLead && selectedLead?.id === postSaleLead);
+  const postSaleReady = Boolean(detail && detailSync?.scope === detailScope && !detailSync.failed);
   const profileOwner = detail?.assignment
     ? detail.assignment.name || (detail.assignment.assigned ? "Responsável atribuído" : "Sem responsável")
     : selectedLead?.owner || (selectedLead?.ownerId ? "Responsável atribuído" : "Sem responsável");
-  const postSaleCard = selectedLead && tenant?.tenantId ? <CrmPostSaleCard key={`post-sale:${detailScope}`}
+  const postSaleCard = selectedLead && tenant?.tenantId && (!focusPostSale || postSaleReady) ? <CrmPostSaleCard key={`post-sale:${detailScope}`}
     tenantId={tenant.tenantId} leadId={selectedLead.id} won={selectedWon}
     owner={profileOwner}
-    canOperate={canOperate} ready={Boolean(detail && detailSync?.scope === detailScope && !detailSync.failed)} checkedAt={detailSync?.checkedAt || 0}
+    canOperate={canOperate} ready={postSaleReady} checkedAt={detailSync?.checkedAt || 0}
+    focusOnOpen={focusPostSale} stageLabel={getPipelineStageLabel(normalizeStage(selectedLead))}
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
     agendaHref={taskId => commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, taskId, view: "returns", calendar: "list",
@@ -2121,6 +2128,7 @@ function CrmWorkspaceContent() {
       {showLeadDrawer && notice ? <p role="status" className={styles.profileMuted}>{notice}</p> : null}
 
       <section id="crm-profile-summary" aria-label="Resumo" hidden={profileSection !== "summary"}>
+        {focusPostSale ? postSaleCard : null}
         {appointmentCard}
         <div className={styles.profileActions}>
           {hasModule("inbox") && profileBack?.page !== "inbox" && (
@@ -2185,7 +2193,7 @@ function CrmWorkspaceContent() {
               onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={activity => setNextRegisteredActivity({ scope: detailScope, activity })} />
           </div>
         </details>
-        {postSaleCard}
+        {focusPostSale ? null : postSaleCard}
         {showOrderHistory || selectedEcommerceActions.length > 0 ? (
           <details className={styles.profileDisclosure}>
             <summary>Compras e ações de pós-venda</summary>

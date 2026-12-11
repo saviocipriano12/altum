@@ -18,7 +18,7 @@ const COMMON = ["leadId", "tenantId"];
 const PARAMS: Record<CommercialPage, readonly string[]> = {
   capture: [...COMMON, "submissionId", "view"],
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "confirmAppointmentId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai", "conversationType"],
-  crm: [...COMMON, "view", "channel", "focus", "resumeList"],
+  crm: [...COMMON, "view", "channel", "focus", "resumeList", "postSale"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
   proposals: [...COMMON, "tab", "recordId", "chargeId", "proposalStatus", "financeStatus"],
   followUps: [...COMMON],
@@ -52,6 +52,11 @@ export function crmLeadSelection(params: Pick<URLSearchParams, "getAll">) {
   const id = commercialRecordId(ids[0]);
   const invalid = ids.length > 0 && (!id || ids.some(value => value !== id));
   return { id: invalid ? null : id, invalid };
+}
+
+export function crmPostSaleLead(params: Pick<URLSearchParams, "getAll">) {
+  const requested = params.getAll("postSale");
+  return requested.length === 1 && requested[0] === "1" ? crmLeadSelection(params).id : null;
 }
 
 export function crmChannelFilter(value: string | null | undefined) {
@@ -168,6 +173,11 @@ function isRelatedSaleReturn(current: Pick<URLSearchParams, "get">, origin: Comm
     commercialSalesTabFrom(source) !== commercialSalesTabFrom(current);
 }
 
+function isExactChargeForLead(origin: Pick<URLSearchParams, "get">, leadId: string) {
+  return origin.get("leadId") === leadId && commercialSalesTabFrom(origin) === "finance" &&
+    Boolean(commercialRecordId(origin.get("recordId")));
+}
+
 function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2): CommercialReturn | null {
   if (!raw?.startsWith("/cliente/painel/") || raw.length > 2000) return null;
   try {
@@ -190,6 +200,7 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
       }
       if (page === "crm" && param === "focus" && crmFocusFilter(value) === "all") continue;
       if (page === "crm" && param === "resumeList" && (value !== "1" || !crmLeadSelection(url.searchParams).id)) continue;
+      if (page === "crm" && param === "postSale" && !crmPostSaleLead(url.searchParams)) continue;
       if (page === "agenda" && param === "calendar" && !agendaCalendarMode(value)) continue;
       if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (page === "proposals" && param === "tab" && value !== "finance") continue;
@@ -211,10 +222,13 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
       const returnLeadId = commercialRecordId(url.searchParams.get("returnLeadId"));
       if (leadId && leadId === returnLeadId) {
         const origin = readReturn(url.searchParams.get("returnTo"), tenantId, depth - 1);
-        const originLeadId = origin ? new URL(origin.href, BASE).searchParams.get("leadId") : null;
+        const originParams = origin ? new URL(origin.href, BASE).searchParams : null;
+        const originLeadId = originParams?.get("leadId");
         const proposalFromOpportunity = page === "proposals" && origin?.page === "crm" && originLeadId === leadId;
         const relatedSale = page === "proposals" && origin && isRelatedSaleReturn(search, origin, leadId);
-        if (origin && (origin.page === nestedReturnPage || proposalFromOpportunity || relatedSale) &&
+        const postSaleFromCharge = page === "crm" && search.has("postSale") && origin?.page === "proposals" &&
+          originParams && isExactChargeForLead(originParams, leadId);
+        if (origin && (origin.page === nestedReturnPage || proposalFromOpportunity || relatedSale || postSaleFromCharge) &&
           ((page !== "inbox" && page !== "agenda") || originLeadId === leadId) &&
           (page !== "crm" || !originLeadId || originLeadId === leadId)) {
           search.set("returnLeadId", leadId);
@@ -239,6 +253,8 @@ export function commercialReturn(params: Pick<URLSearchParams, "get">, tenantId:
   if (!tenantId || !scopedLead || scopedLead !== leadId) return null;
   const destination = readReturn(params.get("returnTo"), tenantId);
   if (fromPage === "proposals" && destination?.page === "proposals" && !isRelatedSaleReturn(params, destination, scopedLead)) return null;
+  if (fromPage === "crm" && params.get("postSale") === "1" && destination?.page === "proposals" &&
+    !isExactChargeForLead(new URL(destination.href, BASE).searchParams, scopedLead)) return null;
   if (destination?.page === "capture" || destination?.page === "agenda") {
     const destinationLead = new URL(destination.href, BASE).searchParams.get("leadId");
     if ((destination.page === "capture" || destinationLead) && destinationLead !== leadId) return null;
@@ -258,6 +274,7 @@ export function commercialHref(page: CommercialPage, input: {
   crmChannel?: string | null;
   crmFocus?: CrmFocusFilter;
   crmResumeList?: boolean;
+  crmPostSale?: boolean;
   inboxQueue?: "unassigned" | "assigned_waiting" | "sla_breached";
   calendar?: AgendaCalendarMode;
   date?: string;
@@ -299,6 +316,7 @@ export function commercialHref(page: CommercialPage, input: {
     const focus = crmFocusFilter(input.crmFocus);
     if (focus !== "all") search.set("focus", focus);
     if (input.crmResumeList && leadId) search.set("resumeList", "1");
+    if (input.crmPostSale && leadId) search.set("postSale", "1");
   }
   if (page === "agenda" && !recordId && (create === "appointment" || (leadId && create === "return"))) search.set("create", create);
   if (page === "proposals") {

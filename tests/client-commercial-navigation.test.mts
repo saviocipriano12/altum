@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   closeConversationMessage, commercialConversationOrigin, commercialHref, commercialRecordId, commercialReturn,
   commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, CRM_LIST_SEARCH_LIMIT,
-  crmChannelFilter, crmLeadSelection, readCrmList, readInboxQueue, rememberCrmList, rememberInboxQueue, selectInboxConversation,
+  crmChannelFilter, crmLeadSelection, crmPostSaleLead, readCrmList, readInboxQueue, rememberCrmList, rememberInboxQueue, selectInboxConversation,
 } from "../lib/client-commercial-navigation.ts";
 import { activeSalesChargeReview, commercialFinanceStatus, proposalChargeReviews, upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
 
@@ -334,6 +334,28 @@ test("linked sale returns require an exact record in the other tab for the same 
   }
   const charge = commercialHref("proposals", finance);
   assert.equal(query(commercialHref("proposals", { tenantId, leadId, create: "proposal", returnTo: charge })).has("returnTo"), false);
+});
+
+test("an agenda task can return to the customer's post-sale and the precise paid charge", () => {
+  const charge = commercialHref("proposals", { tenantId, leadId, salesTab: "finance", salesStatus: "pago", recordId: "charge-paid" });
+  const crm = commercialHref("crm", { tenantId, leadId, crmPostSale: true, returnTo: charge });
+  assert.equal(crmPostSaleLead(query(crm)), leadId);
+  const agenda = commercialHref("agenda", { tenantId, leadId, taskId: "post-sale-task", returnTo: crm });
+  const fromAgenda = commercialReturn(query(agenda), tenantId, leadId);
+  assert.equal(fromAgenda?.page, "crm");
+  assert.equal(crmPostSaleLead(query(fromAgenda!.href)), leadId);
+  const fromCrm = commercialReturn(query(fromAgenda!.href), tenantId, leadId, "crm");
+  assert.equal(fromCrm?.label, "Voltar à cobrança");
+  assert.equal(normalizedHref(fromCrm!.href), normalizedHref(charge));
+
+  const invalid = query(crm);
+  invalid.append("leadId", "other-customer");
+  assert.equal(crmPostSaleLead(invalid), null);
+  assert.equal(crmPostSaleLead(new URLSearchParams({ postSale: "1" })), null);
+
+  const foreign = query(crm);
+  foreign.set("returnTo", charge.replace("leadId=lead-1", "leadId=other-customer"));
+  assert.equal(commercialReturn(foreign, tenantId, leadId, "crm"), null);
 });
 
 test("the upcoming charge filter uses the same billable records on the dashboard and list", () => {

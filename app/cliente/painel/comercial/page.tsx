@@ -1055,6 +1055,10 @@ function CommercialWorkspace() {
   const selectedProviderFinance = Boolean(selectedFinance && isProviderSalesFinance(selectedFinance));
   const selectedRevenueProjection = Boolean(selectedFinance && isProjectedProposalRevenue(selectedFinance));
   const selectedFinanceStatus = selectedFinance && commercialFinanceStatus(selectedFinance);
+  const paidLeadId = commercialRecordId(selectedFinance?.leadId);
+  const postSaleHref = selectedFinance?.tipo === "Receita" && selectedFinanceStatus === "pago" && paidLeadId && hasModule("crm")
+    ? commercialHref("crm", { tenantId, leadId: paidLeadId, crmPostSale: true, returnTo: saleReturn })
+    : null;
   const linkedFinance = selectedBudget ? (currentFinance?.items ?? finance)
     .filter(item => item.orcamentoId === selectedBudget.id && item.leadId === selectedBudget.leadId) : [];
   const linkedProposalId = commercialRecordId(selectedFinance?.orcamentoId);
@@ -1147,11 +1151,11 @@ function CommercialWorkspace() {
     <div className={styles.detailBody}>
       {!wide && error ? <p role="alert" className={styles.muted}>{error}</p> : null}
       {!wide && notice ? <CrmNotice tone="green">{notice}</CrmNotice> : null}
-      {(relatedSaleBack || linkedConversation || linkedOpportunity || recordCustomerHref) && <div className={styles.recordActions}>
+      {(relatedSaleBack || linkedConversation || linkedOpportunity || (recordCustomerHref && !postSaleHref)) && <div className={styles.recordActions}>
         {relatedSaleBack && <CrmLinkButton href={relatedSaleBack.href}>{relatedSaleBack.label}</CrmLinkButton>}
         {linkedConversation && <CrmLinkButton href={linkedConversation}>Voltar à conversa</CrmLinkButton>}
         {linkedOpportunity ? <CrmLinkButton href={linkedOpportunity}>Voltar à oportunidade</CrmLinkButton>
-          : recordCustomerHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
+          : recordCustomerHref && !postSaleHref && <CrmLinkButton href={recordCustomerHref}><UserRound size={15} aria-hidden="true" /> Ficha do cliente</CrmLinkButton>}
       </div>}
       {selectedBudget ? (
         <>
@@ -1277,8 +1281,10 @@ function CommercialWorkspace() {
               {canOperate && linkedProposal && canChargeProposal(linkedProposal) ? " Você pode preparar um link de pagamento na proposta vinculada." : ""}
             </p>
           ) : null}
-          {linkedProposalId && linkedProposalLeadId && relatedSaleParams?.get("recordId") !== linkedProposalId ? <div className={styles.recordActions}>
-            <CrmLinkButton href={relatedSaleHref("proposals", linkedProposalId, linkedProposalLeadId)}>Ver proposta vinculada</CrmLinkButton>
+          {(postSaleHref || (linkedProposalId && linkedProposalLeadId && relatedSaleParams?.get("recordId") !== linkedProposalId)) ? <div className={styles.recordActions}>
+            {postSaleHref && <CrmLinkButton href={postSaleHref} tone="primary">Ver pós-venda</CrmLinkButton>}
+            {linkedProposalId && linkedProposalLeadId && relatedSaleParams?.get("recordId") !== linkedProposalId &&
+              <CrmLinkButton href={relatedSaleHref("proposals", linkedProposalId, linkedProposalLeadId)}>Ver proposta vinculada</CrmLinkButton>}
           </div> : null}
           {(invoiceUrl || bankSlipUrl || selectedPix) && selectedFinanceStatus !== "cancelado" &&
             selectedFinanceStatus !== "estornado" && selectedFinanceStatus !== "estorno_em_andamento" ? (
