@@ -173,13 +173,15 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
       if (value && value.length <= 300) search.set(param, value);
     }
     if (tenantId) search.set("tenantId", tenantId);
-    if (depth > 0 && (page === "proposals" || page === "inbox")) {
+    if (depth > 0 && (page === "proposals" || page === "inbox" || page === "crm")) {
       const leadId = commercialRecordId(search.get("leadId"));
       const returnLeadId = commercialRecordId(url.searchParams.get("returnLeadId"));
       if (leadId && leadId === returnLeadId) {
         const origin = readReturn(url.searchParams.get("returnTo"), tenantId, depth - 1);
-        if (origin?.page === (page === "proposals" ? "inbox" : "capture") &&
-          (origin.page !== "capture" || new URL(origin.href, BASE).searchParams.get("leadId") === leadId)) {
+        const originLeadId = origin ? new URL(origin.href, BASE).searchParams.get("leadId") : null;
+        if (origin?.page === (page === "inbox" ? "capture" : "inbox") &&
+          (origin.page !== "capture" || originLeadId === leadId) &&
+          (page !== "crm" || !originLeadId || originLeadId === leadId)) {
           search.set("returnLeadId", leadId);
           search.set("returnTo", origin.href);
         }

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import {
-  commercialHref, commercialReturn, CRM_LIST_SEARCH_LIMIT, crmChannelFilter, crmFocusFilter, crmLeadSelection,
+  commercialHref, commercialRecordId, commercialReturn, CRM_LIST_SEARCH_LIMIT, crmChannelFilter, crmFocusFilter, crmLeadSelection,
   readCrmList, rememberCrmList, type CrmFocusFilter,
 } from "@/lib/client-commercial-navigation";
 import type { CommercialCrmFieldGroup } from "@/lib/commercial-operating-plan";
@@ -741,7 +741,8 @@ function CrmWorkspaceContent() {
 
   function walletReturnHref(leadId: string) {
     return commercialHref("crm", { tenantId: tenant?.tenantId, leadId, view, crmChannel: channelFilter,
-      crmFocus: focusFilter, crmResumeList: resumeLeadId === leadId });
+      crmFocus: focusFilter, crmResumeList: resumeLeadId === leadId,
+      returnTo: leadFromQuery === leadId && commercialBack?.page === "inbox" ? commercialBack.href : undefined });
   }
 
   function leadDestination(
@@ -1815,11 +1816,22 @@ function CrmWorkspaceContent() {
   }
 
   const selectedJourney = detail?.salesJourney || selectedLead?.salesJourney || null;
-  const registeredActivity = nextRegisteredActivity?.scope === detailScope ? nextRegisteredActivity.activity : null;
+  const registeredActivity = nextRegisteredActivity?.scope === detailScope &&
+    nextRegisteredActivity.activity?.leadId === selectedLead?.id ? nextRegisteredActivity.activity : null;
+  const registeredTaskId = registeredActivity?.source === "task" && commercialRecordId(registeredActivity.recordId);
+  const registeredReturnHref = registeredTaskId && selectedLead && tenant?.tenantId ? commercialHref("agenda", {
+    tenantId: tenant.tenantId, leadId: selectedLead.id, taskId: registeredTaskId, view: "returns", calendar: "list",
+    returnTo: walletReturnHref(selectedLead.id),
+  }) : null;
+  const registeredOwner = registeredActivity?.ownerUserId
+    ? registeredActivity.ownerName || sellerOptions.find(seller => seller.id === registeredActivity.ownerUserId)?.name ||
+      (registeredActivity.ownerUserId === tenant?.userId ? "Eu" : "Nome não informado")
+    : registeredActivity?.ownerName;
   const selectedOrders = detail?.orders || [];
   const latestOrder = latestPostSaleOrder(selectedOrders);
+  const orderNeedsReview = postSaleOrderNeedsReview(latestOrder);
   const selectedNextAction =
-    (postSaleOrderNeedsReview(latestOrder) ? "Conferir pedido e pagamento" : null) ||
+    (orderNeedsReview ? "Conferir pedido e pagamento" : null) ||
     registeredActivity?.title || (selectedLead && hasModule("inbox") && leadNeedsResponse(selectedLead) ? "Responder ao cliente" : null) ||
     selectedJourney?.actionLabel || (cleanCrmText(selectedLead?.aiNextAction)
       ? formatAiAction(selectedLead?.aiNextAction)
@@ -1835,7 +1847,7 @@ function CrmWorkspaceContent() {
   const selectedTimeline = detail?.timeline || [];
   const appointmentCard = selectedLead && tenant?.tenantId && detailSync?.scope === detailScope ? (
     <CrmAppointmentCard key={detailScope} tenantId={tenant.tenantId} leadId={selectedLead.id}
-      view={view} checkedAt={detailSync.checkedAt} />
+      returnTo={walletReturnHref(selectedLead.id)} checkedAt={detailSync.checkedAt} />
   ) : null;
   const quickFollowUp = selectedLead && canOperate ? (
     <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Agendar retorno">
@@ -2071,11 +2083,28 @@ function CrmWorkspaceContent() {
           <span>{getPipelineStageLabel(normalizeStage(selectedLead))}</span>
           <span>{profileOwner}</span>
         </div>
-        <div className={styles.profileNext}>
-          <p>{registeredActivity ? "Próximo retorno" : "Próximo passo"}</p>
-          <strong>{selectedNextAction}</strong>
-          {registeredActivity?.dueAt ? <span>{formatCrmDate(registeredActivity.dueAt)}</span> : null}
-        </div>
+        {(!registeredReturnHref || orderNeedsReview) && (
+          <div className={styles.profileNext}>
+            <p>Próximo passo</p>
+            <strong>{selectedNextAction}</strong>
+          </div>
+        )}
+        {registeredReturnHref && registeredActivity && (
+          <div className={styles.profileNext}>
+            <p>Próximo retorno</p>
+            <Link href={registeredReturnHref} className={styles.profileReturnLink}
+              aria-label={`Abrir retorno na Agenda: ${registeredActivity.title}`}>
+              <strong>{registeredActivity.title}</strong>
+              <ChevronRight size={16} aria-hidden="true" />
+            </Link>
+            {registeredActivity.dueAt
+              ? <time dateTime={registeredActivity.dueAt}>{formatCrmDate(registeredActivity.dueAt)}</time>
+              : <p>Sem prazo definido</p>}
+            <p>{registeredOwner
+              ? `${registeredActivity.ownerInherited ? "Responsável pela oportunidade" : "Responsável pelo retorno"} · ${registeredOwner}`
+              : "Retorno sem responsável"}</p>
+          </div>
+        )}
       </>}
     </div>
   ) : null;
@@ -2091,6 +2120,7 @@ function CrmWorkspaceContent() {
       {showLeadDrawer && notice ? <p role="status" className={styles.profileMuted}>{notice}</p> : null}
 
       <section id="crm-profile-summary" aria-label="Resumo" hidden={profileSection !== "summary"}>
+        {appointmentCard}
         <div className={styles.profileActions}>
           {hasModule("inbox") && profileBack?.page !== "inbox" && (
             <CrmLinkButton href={leadDestination("inbox", selectedLead.id)} tone="primary">
@@ -2151,7 +2181,6 @@ function CrmWorkspaceContent() {
               onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={activity => setNextRegisteredActivity({ scope: detailScope, activity })} />
           </div>
         </details>
-        {appointmentCard}
         {postSaleCard}
         {showOrderHistory || selectedEcommerceActions.length > 0 ? (
           <details className={styles.profileDisclosure}>

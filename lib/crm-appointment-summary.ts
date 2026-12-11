@@ -5,6 +5,7 @@ export type CrmAppointmentSummaryRecord = {
   id: string;
   status?: string | null;
   title?: string | null;
+  ownerName?: string | null;
   startAt?: unknown;
   endAt?: unknown;
 };

@@ -22,6 +22,20 @@ test("mine honors the normalized legacy responsible seller, without selecting an
   assert.deepEqual(filterCommercialActivities(rows, filters("owner=mine&status=pending"), "seller", now).map(row => row.recordId), ["call", "plan"]);
   assert.equal(filterCommercialActivities(rows, filters("owner=mine"), "unknown", now).length, 0);
 });
+test("a return keeps its own assignee separate from the opportunity owner", () => {
+  const lead = { ownerId: "lead-seller", owner: "Amanda" };
+  const own = normalizeCommercialActivity("task", "own", { ownerUserId: "other-seller" }, lead);
+  assert.equal(own.ownerUserId, "other-seller");
+  assert.equal(own.ownerName, null);
+  assert.equal(own.ownerInherited, undefined);
+  const same = normalizeCommercialActivity("task", "same", { ownerUserId: "lead-seller" }, lead);
+  assert.equal(same.ownerName, "Amanda");
+  assert.equal(same.ownerInherited, undefined);
+  const inherited = normalizeCommercialActivity("task", "inherited", {}, lead);
+  assert.equal(inherited.ownerUserId, "lead-seller");
+  assert.equal(inherited.ownerName, "Amanda");
+  assert.equal(inherited.ownerInherited, true);
+});
 test("search combines with filters and handles accented customer names and titles", () => {
   assert.deepEqual(filterCommercialActivities(rows, filters("q=joao&status=pending&owner=mine"), "seller", now).map(row => row.recordId), ["call"]);
   assert.equal(filterCommercialActivities(rows, filters("q=confirmacao"), "seller", now).length, 1);

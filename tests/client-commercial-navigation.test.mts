@@ -129,6 +129,35 @@ test("a return can be scheduled directly and points to the exact conversation an
   assert.equal(query(origin!).get("queue"), "assigned");
 });
 
+test("the CRM opens the exact agenda record and restores the opportunity with its source conversation", () => {
+  const chat = commercialHref("inbox", { tenantId, leadId, chatId: "source-chat", inboxQueue: "assigned" });
+  const crm = commercialHref("crm", {
+    tenantId, leadId, view: "pipeline", crmResumeList: true, crmChannel: "site_chat", returnTo: chat,
+  });
+  for (const [idKey, target] of [
+    ["taskId", { taskId: "call-1", view: "returns" }],
+    ["appointmentId", { appointmentId: "meeting-1", view: "appointments" }],
+  ] as const) {
+    const agenda = query(commercialHref("agenda", { tenantId, leadId, calendar: "list", returnTo: crm, ...target }));
+    assert.equal(agenda.get(idKey), idKey === "taskId" ? "call-1" : "meeting-1");
+    assert.equal(agenda.get("view"), target.view);
+    const opportunity = commercialReturn(agenda, tenantId, leadId);
+    assert.equal(opportunity?.page, "crm");
+    assert.equal(normalizedHref(opportunity!.href), normalizedHref(crm));
+    assert.equal(normalizedHref(commercialReturn(query(opportunity!.href), tenantId, leadId)!.href), normalizedHref(chat));
+  }
+
+  for (const scope of [{ tenantId: "foreign-tenant", leadId }, { tenantId, leadId: "other-lead" }]) {
+    const foreignChat = commercialHref("inbox", { ...scope, chatId: "other-chat" });
+    const invalidOrigin = query(crm);
+    invalidOrigin.set("returnTo", foreignChat);
+    const safeReturn = commercialHref("agenda", { tenantId, leadId, taskId: "call-1", returnTo: `/cliente/painel/crm?${invalidOrigin}` });
+    const opportunity = commercialReturn(query(safeReturn), tenantId, leadId);
+    assert.equal(opportunity?.page, "crm");
+    assert.equal(commercialReturn(query(opportunity!.href), tenantId, leadId), null);
+  }
+});
+
 test("selecting a new conversation drops links specific to the previous one", () => {
   const original = new URLSearchParams({
     tenantId, chatId: "old-chat", leadId: "old-lead", messageId: "old-message", postSaleTaskId: "old-task", queue: "unassigned",
