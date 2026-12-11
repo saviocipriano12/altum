@@ -6,8 +6,10 @@ const projectId = process.env.FIREBASE_AUTH_EMULATOR_HOST
   ? process.env.FIREBASE_PROJECT_ID || "demo-altum-commercial-os"
   : "demo-altum-commercial-os";
 assert.match(projectId, /^demo-/);
+const firestoreEmulatorHost = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+assert.match(firestoreEmulatorHost, /^127\.0\.0\.1:\d{1,5}$/);
 Object.assign(process.env, { FIREBASE_PROJECT_ID: projectId, NEXT_PUBLIC_FIREBASE_PROJECT_ID: projectId,
-  GCLOUD_PROJECT: projectId, FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
+  GCLOUD_PROJECT: projectId, FIRESTORE_EMULATOR_HOST: firestoreEmulatorHost,
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "",
   GOOGLE_APPLICATION_CREDENTIALS: "", COMMERCIAL_OS_EXECUTION_ENABLED: "1" });
 const storageEmulated = process.env.FIREBASE_STORAGE_EMULATOR_HOST === "127.0.0.1:9199";

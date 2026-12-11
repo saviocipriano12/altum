@@ -64,7 +64,7 @@ async function readInboxHandoff(tx: Transaction, db: Firestore, input: { tenantI
   if (!source.createTime || source.createTime.valueOf() < chatDoc.createTime.valueOf() ||
       source.createTime.toMillis() > state.handoffRequestedAt.toMillis() ||
       !isVisibleCommercialMessage(message) || message.tenantId !== tenantId || message.chatId !== chatId ||
-      message.sender !== "client" || message.leadId && message.leadId !== chat.get("leadId")) return null;
+      message.sender !== "client" || message.leadId && message.leadId !== chat.leadId) return null;
   const text = typeof message.text === "string" ? message.text.trim() : "";
   const [appointmentRequest, update] = await Promise.all([
     readAppointmentHandoff(tx, db, { ...input, chat: chatDoc, source, reason: state.handoffQueueReason }),
