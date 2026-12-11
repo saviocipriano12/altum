@@ -34,10 +34,11 @@ type Turn = {
   destination?: SupportDestination;
   topic?: SupportTopic;
   offerHandoff?: boolean;
-  browserAlertAction?: "allow" | "check";
+  browserAlertAction?: "allow" | "check" | "test" | "verify";
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
+type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff">;
 type SupportChannelOption = { id: string; label: string };
 type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
 
@@ -56,6 +57,18 @@ const connectionGuidance: Record<SupportConnectionState, string> = {
   changed: "A conexão mudou durante a consulta. Teste novamente para conferir a situação atual.",
 };
 
+const browserAlertContext = { topic: "notifications", destination: "notifications" } as const;
+const browserAlertActionLabels = { allow: "Permitir avisos", check: "Conferir novamente", test: "Enviar aviso de teste" } as const;
+
+async function currentBrowserSubscriptionId(tenantId: string) {
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = await registration?.pushManager?.getSubscription();
+  if (!subscription?.endpoint) return "";
+  // Use the same tenant-scoped identifier as the stored subscription.
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${tenantId}:${subscription.endpoint}`));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function checkBrowserAlerts(tenantId: string, signal: AbortSignal): Promise<BrowserAlertResult> {
   if (!("Notification" in window) || !("PushManager" in window) || !("serviceWorker" in navigator)) {
     return { text: "Este navegador não oferece avisos fora do painel. Você pode acompanhar seus avisos pelo sino da Cyprian." };
@@ -69,14 +82,7 @@ async function checkBrowserAlerts(tenantId: string, signal: AbortSignal): Promis
 
   const { response, payload } = await fetchInboxJson<{ enabled?: boolean; browserRegistered?: boolean }>(async (deadline) => {
     const requestSignal = AbortSignal.any([signal, deadline]);
-    const registration = await navigator.serviceWorker.getRegistration();
-    const subscription = await registration?.pushManager?.getSubscription();
-    const params = new URLSearchParams({ tenantId, browserSubscriptionId: "" });
-    if (subscription?.endpoint) {
-      // Use the same tenant-scoped identifier as the stored subscription.
-      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${tenantId}:${subscription.endpoint}`));
-      params.set("browserSubscriptionId", Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join(""));
-    }
+    const params = new URLSearchParams({ tenantId, browserSubscriptionId: await currentBrowserSubscriptionId(tenantId) });
     return authedFetch(`/api/client-portal/push/subscription?${params}`, { signal: requestSignal });
   }, 12_000);
   if (!response.ok) throw new Error("Falha ao conferir inscrição do navegador.");
@@ -89,8 +95,8 @@ async function checkBrowserAlerts(tenantId: string, signal: AbortSignal): Promis
     browserAlertAction: "allow",
   };
   if (payload.browserRegistered) return {
-    text: "Este navegador está inscrito para receber avisos desta empresa. Se eles ainda não aparecem, confira as notificações do sistema e envie um teste em Preferências.",
-    browserAlertAction: "check",
+    text: "Este navegador está inscrito para receber avisos desta empresa. Posso enviar um aviso de teste para conferir se ele aparece aqui.",
+    browserAlertAction: "test",
   };
   return {
     text: "Este navegador permite avisos, mas a inscrição nesta empresa ainda não foi confirmada. Confira novamente em alguns segundos.",
@@ -130,6 +136,8 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const [requestsRevision, setRequestsRevision] = useState(0);
   const request = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  const browserAlertResult = useRef<HTMLParagraphElement>(null);
+  const focusBrowserAlertResult = useRef(false);
 
   useEffect(() => {
     setTurns(readConversation(storageKey));
@@ -143,14 +151,83 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       sessionStorage.setItem(storageKey, JSON.stringify(turns.map((turn) => ({ ...turn, text: redactSupportText(turn.text) }))));
     } catch { /* The current conversation still works when storage is unavailable. */ }
     if (turns.length) end.current?.scrollIntoView({ block: "nearest" });
+    if (focusBrowserAlertResult.current && browserAlertResult.current) {
+      focusBrowserAlertResult.current = false;
+      browserAlertResult.current.focus({ preventScroll: true });
+    }
   }, [restored, storageKey, turns]);
 
-  function append(role: Turn["role"], text: string, reply?: SupportReply, browserAlertAction?: Turn["browserAlertAction"]) {
+  function append(role: Turn["role"], text: string, reply?: SupportTurnContext, browserAlertAction?: Turn["browserAlertAction"]) {
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
       id, role, text, destination: reply?.destination, topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
     return id;
+  }
+
+  async function sendBrowserAlertTest() {
+    if (request.current || auth.currentUser?.uid !== userId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
+    setError("");
+    setPending("Enviando um aviso de teste a este navegador…");
+    let attempted = false;
+    let offerHandoff = false;
+    let result: BrowserAlertResult = browserCheckUnavailable;
+    try {
+      const { response, payload } = await fetchInboxJson<{ retryAfterSeconds?: number; result?: { sent: number; pruned: number } }>(async (deadline) => {
+        const requestSignal = AbortSignal.any([signal, deadline]);
+        const browserSubscriptionId = window.Notification?.permission === "granted" && "serviceWorker" in navigator
+          ? await currentBrowserSubscriptionId(tenantId) : "";
+        if (!browserSubscriptionId) return Response.json({}, { status: 404 });
+        requestSignal.throwIfAborted();
+        if (auth.currentUser?.uid !== userId) throw new Error("Conta alterada.");
+        attempted = true;
+        return authedFetch(`/api/client-portal/push/test?${new URLSearchParams({ tenantId, browserSubscriptionId })}`, {
+          method: "POST", signal: requestSignal,
+        });
+      }, 12_000);
+      if (response.ok && (payload.result?.sent ?? 0) > 0) {
+        result = { text: "O serviço de avisos aceitou o teste para este navegador. O aviso apareceu?", browserAlertAction: "verify" };
+      } else if (response.status === 429) {
+        const wait = payload.retryAfterSeconds;
+        result = {
+          text: typeof wait === "number" && wait > 0 && wait <= 60
+            ? `Já houve um teste recente. Aguarde ${Math.ceil(wait)} s para enviar outro.`
+            : "Já houve um teste recente. Aguarde alguns segundos antes de enviar outro.",
+          browserAlertAction: "test",
+        };
+      } else if (response.status === 404 || (payload.result?.pruned ?? 0) > 0) {
+        result = { text: "A inscrição deste navegador mudou. Confira os avisos novamente antes de enviar outro teste.", browserAlertAction: "check" };
+      } else if (response.status === 500) {
+        result = { text: "Não consegui confirmar o envio do teste. O aviso chegou a aparecer?", browserAlertAction: "verify" };
+      } else {
+        offerHandoff = true;
+        result = { text: "O serviço de avisos não aceitou o teste. Você pode conferir a inscrição novamente ou pedir ajuda à equipe.", browserAlertAction: "check" };
+      }
+    } catch {
+      if (attempted) result = { text: "Não consegui confirmar o envio do teste. O aviso chegou a aparecer?", browserAlertAction: "verify" };
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        if (!signal.aborted) setPending("");
+      }
+    }
+    if (!signal.aborted && auth.currentUser?.uid === userId) {
+      focusBrowserAlertResult.current = true;
+      append("assistant", result.text, { ...browserAlertContext, offerHandoff }, result.browserAlertAction);
+    }
+  }
+
+  function confirmBrowserAlertTest(received: boolean) {
+    if (request.current || auth.currentUser?.uid !== userId) return;
+    focusBrowserAlertResult.current = true;
+    append("user", received ? "O aviso de teste apareceu neste navegador." : "O aviso de teste não apareceu neste navegador.");
+    append("assistant", received
+      ? "O teste confirmou que este navegador consegue mostrar avisos da Cyprian."
+      : "Confira se o sistema permite notificações para este navegador e se o modo Não perturbe está ligado. Se o aviso continuar sem aparecer, você pode revisar um pedido para a equipe com o resultado deste teste.",
+    received ? { topic: "notifications" } : { ...browserAlertContext, offerHandoff: true }, received ? undefined : "check");
   }
 
   async function recheckBrowserAlerts(turn: Turn) {
@@ -222,7 +299,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       if (signal.aborted || auth.currentUser?.uid !== userId) return;
       if (!response.ok) {
         if ([401, 403, 404].includes(response.status)) {
-          append("assistant", "Esta conexão deixou de estar disponível para seu perfil.", { topic: "channels", text: "", destination: turn.destination });
+          append("assistant", "Esta conexão deixou de estar disponível para seu perfil.", { topic: "channels", destination: turn.destination });
           setChannelCheck(null);
           return;
         }
@@ -236,12 +313,12 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
         throw new Error("Resultado da verificação incompleto.");
       }
       const text = `${label} · ${connectionGuidance[payload.state]}`;
-      const turnId = append("assistant", text, { topic: "channels", text, destination: turn.destination });
+      const turnId = append("assistant", text, { topic: "channels", destination: turn.destination });
       setChannelCheck({ ...selection, turnId, canRepair: payload.canRepair === true });
     } catch {
       if (!signal.aborted && auth.currentUser?.uid === userId) {
         const text = `${label} · ${action === "repair" ? connectionGuidance.repair_unconfirmed : connectionGuidance.unavailable}`;
-        const turnId = append("assistant", text, { topic: "channels", text, destination: turn.destination });
+        const turnId = append("assistant", text, { topic: "channels", destination: turn.destination });
         setChannelCheck({ ...selection, turnId, canRepair: false });
       }
     } finally {
@@ -377,12 +454,16 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             ))}
           </div>}
           {turns.map((turn, index) => {
-            const destination = turn.destination && Object.hasOwn(DESTINATIONS, turn.destination) ? DESTINATIONS[turn.destination] : null;
-            const currentCheck = turn.id === channelCheck?.turnId && index === turns.length - 1 ? channelCheck : null;
+            const isLatest = index === turns.length - 1;
+            const isBrowserAlert = turn.role === "assistant" && turn.topic === "notifications";
+            const showDestination = !isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify");
+            const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination) ? DESTINATIONS[turn.destination] : null;
+            const currentCheck = turn.id === channelCheck?.turnId && isLatest ? channelCheck : null;
             return <div key={turn.id} className={`w-fit max-w-[90%] break-words rounded-xl px-3 py-2.5 text-sm ${turn.role === "user"
               ? "justify-self-end bg-[var(--cliente-primary-soft)]" : "bg-[var(--cliente-ai-soft)]"}`}>
               <span className="sr-only">{turn.role === "user" ? "Você: " : "Cyprian: "}</span>
-              <p className="whitespace-pre-wrap">{turn.text}</p>
+              <p ref={isBrowserAlert && isLatest ? browserAlertResult : undefined} tabIndex={isBrowserAlert && isLatest ? -1 : undefined}
+                className="whitespace-pre-wrap">{turn.text}</p>
               {currentCheck ? (
                 <div className="mt-2 grid gap-1.5">
                   {currentCheck.options.length > 1 ? (
@@ -407,18 +488,24 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
                   </div>
                 </div>
               ) : null}
-              {(destination || turn.browserAlertAction) && <div className="mt-1 flex flex-wrap items-center gap-x-3">
-                {turn.role === "assistant" && turn.topic === "notifications" && index === turns.length - 1 && turn.browserAlertAction &&
-                  <button type="button" disabled={Boolean(pending)} onClick={() => void recheckBrowserAlerts(turn)}
+              {(destination || (isBrowserAlert && isLatest && turn.browserAlertAction)) && <div className="mt-1 flex flex-wrap items-center gap-x-3">
+                {isBrowserAlert && isLatest && turn.browserAlertAction &&
+                  (turn.browserAlertAction === "verify" ? <div className="my-1 flex flex-wrap gap-2">
+                    <button type="button" disabled={Boolean(pending)} onClick={() => confirmBrowserAlertTest(true)}
+                      className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 font-semibold disabled:opacity-60">Sim, apareceu</button>
+                    <button type="button" disabled={Boolean(pending)} onClick={() => confirmBrowserAlertTest(false)}
+                      className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 font-semibold disabled:opacity-60">Não apareceu</button>
+                  </div> : <button type="button" disabled={Boolean(pending)}
+                    onClick={() => void (turn.browserAlertAction === "test" ? sendBrowserAlertTest() : recheckBrowserAlerts(turn))}
                     className="min-h-11 rounded-lg text-left font-semibold text-[var(--cliente-ai)] disabled:opacity-60">
-                    {turn.browserAlertAction === "allow" ? "Permitir avisos" : "Conferir novamente"}
-                  </button>}
+                    {browserAlertActionLabels[turn.browserAlertAction]}
+                  </button>)}
                 {destination && <Link href={workspaceReturnHref(destination.path, tenantId) || destination.path}
                   className="inline-flex min-h-11 items-center gap-1.5 font-semibold text-[var(--cliente-primary)]">
                   {destination.label} <ArrowRight size={15} aria-hidden="true" />
                 </Link>}
               </div>}
-              {turn.role === "assistant" && index === turns.length - 1 && turn.offerHandoff === true && (
+              {turn.role === "assistant" && isLatest && turn.offerHandoff === true && (
                 <div className="mt-2 w-fit rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)]">
                   <ClienteHelp label="Revisar pedido de suporte" subject="Assistente de suporte" handoff={handoff} />
                 </div>

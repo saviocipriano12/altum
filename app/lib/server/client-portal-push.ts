@@ -97,6 +97,7 @@ function mapSubscriptionDoc(
   if (!data) return null;
   return {
     id: doc.id,
+    version: doc.updateTime!,
     uid: String(data.uid || ""),
     tenantId: String(data.tenantId || ""),
     enabled: data.enabled !== false,
@@ -239,10 +240,15 @@ export async function listPortalPushSubscriptionsByTenantAndUser(
     .filter((item) => item.enabled);
 }
 
-export async function hasPortalPushSubscriptionForTenantUser(tenantId: string, uid: string, subscriptionId: string) {
+async function readPortalPushSubscriptionForTenantUser(tenantId: string, uid: string, subscriptionId: string) {
   const doc = await adminDb.collection(SUBSCRIPTIONS_COLLECTION).doc(subscriptionId).get();
   const subscription = mapSubscriptionDoc(doc);
-  return Boolean(subscription?.enabled && subscription.tenantId === tenantId && subscription.uid === uid);
+  return subscription?.enabled && subscription.tenantId === tenantId && subscription.uid === uid && subscription.endpoint &&
+    subscriptionDocId(tenantId, subscription.endpoint) === subscriptionId ? subscription : null;
+}
+
+export async function hasPortalPushSubscriptionForTenantUser(tenantId: string, uid: string, subscriptionId: string) {
+  return Boolean(await readPortalPushSubscriptionForTenantUser(tenantId, uid, subscriptionId));
 }
 
 export async function consumePortalPushTestQuota(input: {
@@ -297,6 +303,7 @@ export async function consumePortalPushTestQuota(input: {
 async function sendPushToSubscriptionRecords(
   subscriptions: Array<{
     id: string;
+    version: FirebaseFirestore.Timestamp;
     endpoint: string;
     subscription: BrowserPushSubscription;
   }>,
@@ -342,44 +349,31 @@ async function sendPushToSubscriptionRecords(
     });
 
     const ref = adminDb.collection(SUBSCRIPTIONS_COLLECTION).doc(item.id);
-    if (result.ok) {
-      sent += 1;
-      await ref.set(
-        {
+    const shouldPrune = !result.ok && (result.statusCode === 404 || result.statusCode === 410);
+    if (result.ok) sent += 1;
+    else failed += 1;
+    try {
+      await ref.update({
+        ...(result.ok ? {
           lastStatus: "sent",
           lastError: null,
           lastNotifiedAt: FieldValue.serverTimestamp(),
           lastNotifiedAtIso: nowIso,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-      continue;
-    }
-
-    failed += 1;
-    const statusCode = Number(result.statusCode || 0);
-    const shouldPrune = statusCode === 404 || statusCode === 410;
-    if (shouldPrune) {
-      pruned += 1;
-      await ref.set(
-        {
+        } : shouldPrune ? {
           enabled: false,
           lastStatus: "pruned",
           lastError: result.error || "subscription_gone",
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } else {
-      await ref.set(
-        {
+        } : {
           lastStatus: "error",
           lastError: result.error || "push_failed",
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+        }),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { lastUpdateTime: item.version });
+      if (shouldPrune) pruned += 1;
+    } catch (error) {
+      const code = (error as { code?: number } | null)?.code;
+      // A delivery result must not modify a subscription that was removed or renewed in flight.
+      if (code !== 5 && code !== 9) throw error;
     }
   }
 
@@ -401,12 +395,17 @@ export async function sendCriticalPushToTenant(input: {
 export async function sendCriticalPushToTenantUser(input: {
   tenantId: string;
   uid: string;
+  subscriptionId?: string;
   title: string;
   body: string;
   tag: string;
   url: string;
   ttl?: number;
 }) {
+  if (input.subscriptionId !== undefined) {
+    const subscription = await readPortalPushSubscriptionForTenantUser(input.tenantId, input.uid, input.subscriptionId);
+    return sendPushToSubscriptionRecords(subscription ? [subscription] : [], input);
+  }
   const subscriptions = await listPortalPushSubscriptionsByTenantAndUser(
     input.tenantId,
     input.uid
