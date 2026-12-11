@@ -58,6 +58,19 @@ export function commercialFinanceStatus(item: Pick<SalesFinanceRecord, "status" 
   return status;
 }
 
+export type PostSaleFinanceReview = {
+  recordId: string;
+  status: "estornado" | "estorno_em_andamento";
+  blocksScheduling: boolean;
+};
+
+export function postSaleFinanceReviewMessage(review: PostSaleFinanceReview) {
+  if (review.status === "estorno_em_andamento") return "O pagamento está com estorno em andamento. Confira a cobrança antes de agendar o pós-venda.";
+  return review.blocksScheduling
+    ? "O pagamento foi estornado. Confira a cobrança antes de agendar o pós-venda."
+    : "Há uma cobrança estornada e outro recebimento confirmado. Confira os lançamentos desta oportunidade.";
+}
+
 function financeDueDay(item: SalesFinanceRecord) {
   const raw = item.vencimento || item.contractDueDate || item.dueDate;
   if (typeof raw === "string") {

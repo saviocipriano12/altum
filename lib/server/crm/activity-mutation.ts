@@ -11,6 +11,8 @@ import { readShopifyPostSaleTaskOrder, shopifyPostSaleTaskWorkflow } from "@/lib
 import { hasPostSaleAutomation, isPostSaleWon, latestPostSaleOrder, openPostSaleTask, postSaleOrderNeedsReview } from "@/lib/crm-post-sale";
 import { presentCommercialOrder } from "@/lib/server/commerce/shopify-delivery-confirmation";
 import { commercialCrmGeneration } from "@/lib/server/commercial-os/crm-fields";
+import { postSaleFinanceReviewMessage } from "@/lib/client-commercial-finance";
+import { readPostSaleFinanceReview } from "@/lib/server/crm/post-sale-finance";
 
 export class TaskMutationError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -84,14 +86,18 @@ async function readPostSaleSchedulingState(tx: FirebaseFirestore.Transaction, ac
     throw new TaskMutationError(409, "post_sale_needs_review", "A etapa da venda mudou. Atualize a ficha antes de agendar o pós-venda.");
   }
   const linked = (collection: string) => adminDb.collection(collection).where("tenantId", "==", actor.tenantId).where("leadId", "==", actor.leadId);
-  const [orders, actions, tasks] = await Promise.all([
+  const [orders, actions, tasks, finance] = await Promise.all([
     tx.get(linked("ecommerce_orders")), tx.get(linked("ecommerce_commercial_actions")), tx.get(linked("lead_tasks")),
+    readPostSaleFinanceReview(actor.tenantId, actor.leadId, tx),
   ]);
   const order = latestPostSaleOrder(orders.docs.map(doc => presentCommercialOrder({ ...doc.data(), id: doc.id }, {
     tenantId: actor.tenantId, leadId: actor.leadId, leadGeneration: commercialCrmGeneration(context.snapshot),
   })));
   if (postSaleOrderNeedsReview(order)) {
     throw new TaskMutationError(409, "post_sale_needs_review", "Confira o pagamento e a situação do pedido antes de agendar o pós-venda.");
+  }
+  if (finance?.blocksScheduling) {
+    throw new TaskMutationError(409, "post_sale_finance_review", postSaleFinanceReviewMessage(finance));
   }
   const pending = openPostSaleTask(tasks.docs.map(doc => ({ ...doc.data(), id: doc.id, doc })));
   if (pending) return pending.doc;

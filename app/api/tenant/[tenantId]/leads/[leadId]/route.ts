@@ -23,7 +23,8 @@ import { isCrmFieldManuallyOwned, ownedCrmFields } from "@/lib/server/crm/field-
 import { commitManualLeadPatch, ManualLeadIdentityConflict, ManualLeadUpdateConflict } from "@/lib/server/crm/manual-update";
 import { commercialCrmGeneration, readCommercialCrmFields } from "@/lib/server/commercial-os/crm-fields";
 import { presentCommercialOrder } from "@/lib/server/commerce/shopify-delivery-confirmation";
-import { latestPostSaleOrder } from "@/lib/crm-post-sale";
+import { isPostSaleWon, latestPostSaleOrder } from "@/lib/crm-post-sale";
+import { readPostSaleFinanceReview } from "@/lib/server/crm/post-sale-finance";
 
 type LeadDoc = Record<string, unknown> & {
   tenantId?: string;
@@ -376,7 +377,7 @@ export async function GET(
       } });
     }
     const assigneeId = resolveCommercialAssigneeId(lead);
-    const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields, memberNames] = await Promise.all([
+    const [notes, tasks, timeline, documents, relatedChats, appointments, orders, ecommerceActions, commercial, commercialCaseFields, memberNames, postSaleFinance] = await Promise.all([
       listNotes(tenantId, leadId),
       listTasks(tenantId, leadId),
       listTimeline(leadId),
@@ -392,6 +393,7 @@ export async function GET(
       }),
       readCommercialCrmFields(tenantId, leadId, generation),
       loadCurrentTenantMemberNames(tenantId, [assigneeId]),
+      isPostSaleWon(lead.pipelineStage || lead.stage) ? readPostSaleFinanceReview(tenantId, leadId) : null,
     ]);
 
     return NextResponse.json({
@@ -422,6 +424,7 @@ export async function GET(
       },
       orders,
       ecommerceActions,
+      postSaleFinance,
       timeline,
       documents,
       commercialCaseFields,

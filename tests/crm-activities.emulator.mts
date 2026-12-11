@@ -20,7 +20,7 @@ before(async () => {
   assert.equal(res.status, 200); token = (await res.json()).idToken;
 });
 after(async () => {
-  for (const collection of ["users", "tenant_users", "tenant_entitlements", "leads", "lead_tasks", "appointments", "ecommerce_orders", "ecommerce_commercial_actions"]) {
+  for (const collection of ["users", "tenant_users", "tenant_entitlements", "leads", "lead_tasks", "appointments", "ecommerce_orders", "ecommerce_commercial_actions", "financeiro"]) {
     const rows = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     if (collection === "lead_tasks") {
       // These fixtures have no task subcollections. Drain the owned primitive
@@ -76,6 +76,35 @@ test("the same sale has one open follow-up even when different form submissions 
   const next = await create(request({ ...bodies[0], requestId: "sale-later-return" }), target.context);
   assert.equal(next.status, 200);
   assert.notEqual((await next.json()).taskId, task.id);
+});
+
+test("post-sale rechecks linked commercial refunds before creating a follow-up", async () => {
+  const opportunity = await lead("refunded-follow-up"), other = await lead("different-payment");
+  await opportunity.ref.update({ pipelineStage: "ganho" });
+  const finance = adminDb.collection("financeiro");
+  const charge = finance.doc(opportunity.leadId + "_refunded");
+  const laterReceipt = finance.doc(opportunity.leadId + "_replacement");
+  const payment = { tenantId, leadId: opportunity.leadId, tipo: "Receita", valor: 600, updatedAt: new Date() };
+  await Promise.all([
+    charge.set({ ...payment, status: "cancelado", asaasChargeId: "qa_no_provider", asaasEvent: "PAYMENT_REFUND_IN_PROGRESS" }),
+    laterReceipt.set({ ...payment, status: "pago" }),
+    finance.doc(other.leadId + "_paid").set({ ...payment, leadId: other.leadId, status: "pago" }),
+    finance.doc(opportunity.leadId + "_platform_paid").set({ ...payment, paymentPurpose: "platform_billing", status: "pago" }),
+  ]);
+  const body = { type: "pos_venda", title: "Confirmar próximos passos", dueAt: new Date(Date.now() + 86_400_000).toISOString(), requestId: "sales-refund" };
+  const assertHeld = async () => {
+    const result = await create(request(body), opportunity.context);
+    assert.equal(result.status, 409);
+    assert.equal((await result.json()).code, "post_sale_finance_review");
+    assert.equal((await opportunity.ref.collection("events").get()).size, 0);
+  };
+  await assertHeld();
+  await Promise.all([charge.update({ asaasEvent: "PAYMENT_REFUNDED" }), laterReceipt.update({ status: "pendente" })]);
+  await assertHeld();
+  await laterReceipt.update({ status: "pago" });
+  const scheduled = await create(request(body), opportunity.context);
+  assert.equal(scheduled.status, 200);
+  assert.equal((await opportunity.ref.collection("events").get()).size, 1);
 });
 
 test("post-sale scheduling uses the current linked order, payment and pipeline state", async () => {

@@ -11,6 +11,7 @@ import { CrmAppointmentCard } from "./crm-appointment-card";
 import { CrmPostSaleCard } from "./crm-post-sale-card";
 import { CrmWhatsAppPermission } from "./crm-whatsapp-permission";
 import { isPostSaleWon, latestPostSaleOrder, openPostSaleTask, postSaleOrderNeedsReview, postSaleOrderState } from "@/lib/crm-post-sale";
+import type { PostSaleFinanceReview } from "@/lib/client-commercial-finance";
 import { commercialValueCoverage, isHotCommercialOpportunity, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { commercialEvidenceFacts } from "@/lib/crm-field-evidence";
 import { MAX_LEAD_ASSIGNMENT_BATCH } from "@/lib/lead-assignment";
@@ -299,6 +300,7 @@ type LeadItem = Partial<CommercialRecordIdentity> & {
 };
 
 type LeadDetailPayload = {
+  postSaleFinance?: PostSaleFinanceReview | null;
   lead: LeadItem;
   assignment?: { assigned: boolean; name?: string | null };
   editRevision?: string;
@@ -1838,7 +1840,9 @@ function CrmWorkspaceContent() {
   const selectedOrders = detail?.orders || [];
   const latestOrder = latestPostSaleOrder(selectedOrders);
   const orderNeedsReview = postSaleOrderNeedsReview(latestOrder);
+  const postSaleFinance = detail?.postSaleFinance;
   const selectedNextAction =
+    (postSaleFinance?.blocksScheduling ? "Conferir estorno" : null) ||
     (orderNeedsReview ? "Conferir pedido e pagamento" : null) ||
     registeredActivity?.title || (selectedLead && hasModule("inbox") && leadNeedsResponse(selectedLead) ? "Responder ao cliente" : null) ||
     selectedJourney?.actionLabel || (cleanCrmText(selectedLead?.aiNextAction)
@@ -1872,8 +1876,9 @@ function CrmWorkspaceContent() {
   const selectedEcommerceActions = detail?.ecommerceActions || [];
   const selectedWon = Boolean(selectedLead && isPostSaleWon(normalizeStage(selectedLead)));
   const focusPostSale = Boolean(postSaleLead && selectedLead?.id === postSaleLead);
+  const showPostSaleFirst = focusPostSale || Boolean(postSaleFinance);
   const postSaleReady = Boolean(detail && detailSync?.scope === detailScope && !detailSync.failed);
-  const returnShownInPostSale = focusPostSale && postSaleReady && profileSection === "summary" &&
+  const returnShownInPostSale = showPostSaleFirst && postSaleReady && profileSection === "summary" &&
     Boolean(registeredTaskId && openPostSaleTask(detail?.tasks || [])?.id === registeredTaskId);
   const profileOwner = detail?.assignment
     ? detail.assignment.name || (detail.assignment.assigned ? "Responsável atribuído" : "Sem responsável")
@@ -1885,6 +1890,11 @@ function CrmWorkspaceContent() {
     focusOnOpen={focusPostSale} stageLabel={getPipelineStageLabel(normalizeStage(selectedLead))}
     taskOwnerLabel={returnShownInPostSale ? registeredOwnerLabel : undefined}
     tasks={detail?.tasks} actions={selectedEcommerceActions} order={latestOrder}
+    financeReview={postSaleFinance}
+    financeReviewHref={postSaleFinance ? commercialHref("proposals", {
+      tenantId: tenant.tenantId, leadId: selectedLead.id, salesTab: "finance", recordId: postSaleFinance.recordId,
+      returnTo: walletReturnHref(selectedLead.id),
+    }) : undefined}
     orderLabel={latestOrder ? ECOMMERCE_JOURNEY_LABELS[postSaleOrderState(latestOrder)] : undefined}
     agendaHref={taskId => commercialHref("agenda", { tenantId: tenant.tenantId, leadId: selectedLead.id, taskId, view: "returns", calendar: "list",
       returnTo: walletReturnHref(selectedLead.id) })}
@@ -2097,7 +2107,7 @@ function CrmWorkspaceContent() {
           <span>{getPipelineStageLabel(normalizeStage(selectedLead))}</span>
           <span>{profileOwner}</span>
         </div>
-        {(!registeredReturnHref || orderNeedsReview) && (
+        {(!registeredReturnHref || orderNeedsReview || postSaleFinance?.blocksScheduling) && (
           <div className={styles.profileNext}>
             <p>Próximo passo</p>
             <strong>{selectedNextAction}</strong>
@@ -2132,7 +2142,7 @@ function CrmWorkspaceContent() {
       {showLeadDrawer && notice ? <p role="status" className={styles.profileMuted}>{notice}</p> : null}
 
       <section id="crm-profile-summary" aria-label="Resumo" hidden={profileSection !== "summary"}>
-        {focusPostSale ? postSaleCard : null}
+        {showPostSaleFirst ? postSaleCard : null}
         {appointmentCard}
         <div className={styles.profileActions}>
           {hasModule("inbox") && profileBack?.page !== "inbox" && (
@@ -2197,7 +2207,7 @@ function CrmWorkspaceContent() {
               onChanged={() => loadDetail(selectedLead.id)} onNextActivityChange={activity => setNextRegisteredActivity({ scope: detailScope, activity })} />
           </div>
         </details>
-        {focusPostSale ? null : postSaleCard}
+        {showPostSaleFirst ? null : postSaleCard}
         {showOrderHistory || selectedEcommerceActions.length > 0 ? (
           <details className={styles.profileDisclosure}>
             <summary>Compras e ações de pós-venda</summary>

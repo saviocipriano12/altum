@@ -6,22 +6,25 @@ import { CrmBadge, CrmButton, CrmInput, CrmLinkButton } from "@/app/cliente/pain
 import { hasPostSaleAutomation, isPostSaleWon, latestPostSaleOrder, openPostSaleTask, postSaleOrderNeedsReview, postSaleOrderState,
   type PostSaleAction, type PostSaleOrder, type PostSaleTask } from "@/lib/crm-post-sale";
 import { presentCrmOrderPayment } from "@/lib/crm-order-payment";
+import { postSaleFinanceReviewMessage, type PostSaleFinanceReview } from "@/lib/client-commercial-finance";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { formatLocalCalendarTime, localDateTimeInput, parseLocalDateTime } from "@/lib/local-calendar-time";
 
 type Props = {
   tenantId: string; leadId: string; won: boolean; owner: string; canOperate: boolean; ready: boolean; checkedAt: number;
   focusOnOpen: boolean; stageLabel: string; taskOwnerLabel?: string;
+  financeReview?: PostSaleFinanceReview | null; financeReviewHref?: string;
   tasks?: PostSaleTask[]; actions?: PostSaleAction[]; order?: PostSaleOrder; orderLabel?: string;
   agendaHref: (taskId?: string) => string; conversationHref: string; onRefresh: () => void;
 };
 
 type SaleSnapshot = {
   lead?: { id?: string; pipelineStage?: string; stage?: string }; orders?: PostSaleOrder[]; ecommerceActions?: PostSaleAction[];
+  postSaleFinance?: PostSaleFinanceReview | null;
 };
 
 export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, ready, checkedAt, tasks = [], actions = [],
-  focusOnOpen, stageLabel, taskOwnerLabel, order, orderLabel, agendaHref, conversationHref, onRefresh }: Props) {
+  focusOnOpen, stageLabel, taskOwnerLabel, financeReview, financeReviewHref, order, orderLabel, agendaHref, conversationHref, onRefresh }: Props) {
   const id = useId();
   const [draft, setDraft] = useState<{ title: string; due: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -57,7 +60,8 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
   const currentObservation = observation?.checkedAt === checkedAt ? observation : null;
   const automation = currentObservation?.automation || hasPostSaleAutomation(actions);
   const review = currentObservation?.needsReview;
-  const canSchedule = ready && won && canOperate && !orderNeedsReview && !pending && !automation && !review;
+  const financeMessage = financeReview ? postSaleFinanceReviewMessage(financeReview) : null;
+  const canSchedule = ready && won && canOperate && !financeReview?.blocksScheduling && !orderNeedsReview && !pending && !automation && !review;
   const leadUrl = `/api/tenant/${encodeURIComponent(tenantId)}/leads/${encodeURIComponent(leadId)}`;
 
   function openDraft() {
@@ -99,12 +103,14 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
       }
       const duplicate = openPostSaleTask(existing.payload.items);
       const automationPending = hasPostSaleAutomation(snapshot.payload.ecommerceActions || []);
+      const latestFinance = snapshot.payload.postSaleFinance;
       const needsReview = !isPostSaleWon(lead.pipelineStage || lead.stage)
-        || postSaleOrderNeedsReview(latestPostSaleOrder(snapshot.payload.orders || []));
+        || postSaleOrderNeedsReview(latestPostSaleOrder(snapshot.payload.orders || [])) || latestFinance?.blocksScheduling === true;
       if (duplicate || automationPending || needsReview) {
         if (duplicate) setConfirmed(duplicate);
         setObservation({ checkedAt, automation: automationPending, needsReview });
-        setNotice(needsReview ? "A situação da venda mudou. Revise o acompanhamento na ficha." : "Já há um acompanhamento para este cliente. Confira antes de agendar outro.");
+        setNotice(latestFinance?.blocksScheduling ? postSaleFinanceReviewMessage(latestFinance)
+          : needsReview ? "A situação da venda mudou. Revise o acompanhamento na ficha." : "Já há um acompanhamento para este cliente. Confira antes de agendar outro.");
         onRefresh();
         return;
       }
@@ -118,8 +124,9 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
           body: JSON.stringify({ ...values, requestId: attempt.current?.id }),
         }), 20_000);
       if (controller.signal.aborted) return;
-      if (response.status === 409 && (payload.code === "post_sale_needs_review" || payload.code === "post_sale_automation_pending")) {
-        setObservation({ checkedAt, automation: payload.code === "post_sale_automation_pending", needsReview: payload.code === "post_sale_needs_review" });
+      if (response.status === 409 && (payload.code === "post_sale_needs_review" || payload.code === "post_sale_finance_review" || payload.code === "post_sale_automation_pending")) {
+        const pendingAutomation = payload.code === "post_sale_automation_pending";
+        setObservation({ checkedAt, automation: pendingAutomation, needsReview: !pendingAutomation });
         setNotice(payload.error || "A situação da venda mudou. Abra a ficha atualizada.");
         onRefresh();
         return;
@@ -151,13 +158,20 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
     {focusOnOpen && !won ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
       Etapa atual: <strong>{stageLabel}</strong>. O agendamento de pós-venda fica disponível quando a oportunidade estiver ganha.
     </p> : null}
+    {financeReview ? <div className="space-y-2 text-sm">
+      <CrmBadge tone={financeReview.blocksScheduling ? "orange" : "neutral"}>
+        {financeReview.status === "estorno_em_andamento" ? "Estorno em andamento" : "Estornado"}
+      </CrmBadge>
+      <p>{financeMessage}</p>
+      {financeReviewHref ? <CrmLinkButton href={financeReviewHref}>Ver cobrança</CrmLinkButton> : null}
+    </div> : null}
     <dl className="grid gap-2 text-sm sm:grid-cols-2">
       {won ? <div className="min-w-0"><dt className="text-xs text-[var(--cliente-card-text-soft)]">Responsável pela ficha</dt><dd className="mt-0.5 break-words font-semibold">{owner}</dd></div> : null}
       {order && payment ? <div className="min-w-0"><dt className="text-xs text-[var(--cliente-card-text-soft)]">Pedido {order.orderNumber || order.id.slice(-8)}</dt>
         <dd className="mt-1 flex flex-wrap items-center gap-1.5"><CrmBadge tone={payment.tone}>{payment.label}</CrmBadge>
           {delivery ? <CrmBadge tone={orderState === "cancelled" ? "red" : "neutral"}>{delivery}</CrmBadge> : null}</dd></div> : null}
     </dl>
-    {orderNeedsReview || review || (!won && pending) ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
+    {orderNeedsReview || (review && !financeReview?.blocksScheduling) || (!won && pending) ? <p className="text-sm text-[var(--cliente-card-text-soft)]">
       {orderNeedsReview ? "Confira o pagamento e a situação do pedido antes de agendar o pós-venda." : "Confira as tarefas de pós-venda na Agenda antes de entrar em contato."}
     </p> : null}
     {pending ? <p className="break-words text-sm">
@@ -166,7 +180,7 @@ export function CrmPostSaleCard({ tenantId, leadId, won, owner, canOperate, read
       {taskOwnerLabel ? <span className="block text-xs text-[var(--cliente-card-text-soft)]">{taskOwnerLabel}</span> : null}
     </p> : null}
     {automation ? <p className="text-sm text-[var(--cliente-card-text-soft)]">Já existe uma ação de pós-venda na fila da loja.</p> : null}
-    {notice ? <p ref={receipt} tabIndex={-1} role="status" className="text-sm font-semibold">{notice}</p> : null}
+    {notice && notice !== financeMessage ? <p ref={receipt} tabIndex={-1} role="status" className="text-sm font-semibold">{notice}</p> : null}
     {canSchedule && !draft ? <CrmButton id={`${id}-trigger`} type="button" tone="primary" onClick={openDraft}>Agendar acompanhamento</CrmButton> : null}
     {canSchedule && draft ? <form className="space-y-3" onSubmit={save}>
       <div><label htmlFor={`${id}-title`} className="text-xs font-semibold">Tarefa</label>
