@@ -20,6 +20,7 @@ import { CLIENT_READINESS_PATH } from "@/lib/client-readiness-navigation";
 import { updateBrowserAlertSettings } from "@/lib/client-alert-preferences";
 import { browserPushSubscriptionRequest, currentBrowserPushSubscriptionId, getOrCreateBrowserPushSubscription } from "@/lib/client-browser-push";
 import { buildSupportHandoffSummary, CLIENT_SUPPORT_PATH, isSupportTopic, redactSupportText, supportAppointmentFromReturnHref, supportAppointmentHref, supportCampaignFromReturnHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref, SUPPORT_MESSAGE_LIMIT, type SupportChannel, type SupportConnectionResult, type SupportConnectionState, type SupportDestination, type SupportReply, type SupportTopic } from "@/lib/client-support";
+import { readSupportChargeReference, supportChargeFromReturnHref, supportChargeHref, type SupportChargeReference } from "@/lib/client-support";
 import type { ClientPersonalProfile } from "@/lib/client-personal-profile";
 
 const DESTINATIONS: Record<SupportDestination, { path: string; label: string }> = {
@@ -45,6 +46,7 @@ type Turn = {
   conversationId?: string;
   appointmentId?: string;
   campaignRun?: CampaignRunReference;
+  charge?: SupportChargeReference;
   readinessItem?: string;
   topic?: SupportTopic;
   offerHandoff?: boolean;
@@ -52,7 +54,7 @@ type Turn = {
 };
 
 type BrowserAlertResult = { text: string; browserAlertAction?: Turn["browserAlertAction"] };
-type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "appointmentId" | "campaignRun" | "readinessItem">;
+type SupportTurnContext = Pick<Turn, "destination" | "topic" | "offerHandoff" | "conversationId" | "appointmentId" | "campaignRun" | "charge" | "readinessItem">;
 type SupportChannelOption = { id: string; label: string };
 type SupportChannelCheck = { turnId: string; options: SupportChannelOption[]; selectedId: string; canRepair: boolean };
 type SupportReopenConfirmation = { turnId: string; conversationId: string; revision: string };
@@ -157,7 +159,7 @@ function readConversation(key: string): Turn[] {
   }
 }
 
-function SupportConversation({ tenantId, userId }: { tenantId: string; userId: string }) {
+function SupportConversation({ tenantId, userId, charge }: { tenantId: string; userId: string; charge: SupportChargeReference | null }) {
   const profile = useClientePersonalProfile();
   const { hasCapability } = useClienteTenant();
   const canManageImplementation = hasCapability("manage_settings");
@@ -171,7 +173,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   const campaignRun = canManageCampaigns ? supportCampaignFromReturnHref(search.get("voltar"), tenantId) : null;
   const home = workspaceReturnHref("/cliente/painel", tenantId) || "/cliente/painel";
   const back = returnTo && !returnTo.startsWith(CLIENT_SUPPORT_PATH) ? returnTo : home;
-  const storageKey = JSON.stringify(["cyprian-support", tenantId, userId]);
+  const storageKey = JSON.stringify(["cyprian-support", tenantId, userId, ...(charge ? [charge.kind, charge.id] : [])]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [restored, setRestored] = useState(false);
   const [question, setQuestion] = useState("");
@@ -208,7 +210,8 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
       id, role, text, destination: reply?.destination, conversationId: reply?.conversationId, appointmentId: reply?.appointmentId,
-      campaignRun: reply?.campaignRun, readinessItem: reply?.readinessItem, topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
+      campaignRun: reply?.campaignRun, charge: reply?.charge, readinessItem: reply?.readinessItem,
+      topic: reply?.topic, offerHandoff: reply?.offerHandoff, browserAlertAction,
     }].slice(-16));
     return id;
   }
@@ -466,7 +469,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       const { response, payload } = await fetchInboxJson<SupportReply & { error?: string }>((deadline) =>
         authedFetch(`/api/client-portal/support?tenantId=${encodeURIComponent(tenantId)}`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: text, previousTopic, conversationId, appointmentId, campaignRun }), signal: AbortSignal.any([signal, deadline]),
+          body: JSON.stringify({ question: text, previousTopic, conversationId, appointmentId, campaignRun, charge }), signal: AbortSignal.any([signal, deadline]),
         }), 25_000);
       if (signal.aborted || auth.currentUser?.uid !== userId) return;
       if (!response.ok || !payload.text) {
@@ -480,6 +483,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
       append("user", redactSupportText(text));
       setQuestion("");
       if (!payload.action) {
+        if (payload.topic === "commercial_billing" && charge) focusSupportReplyResult.current = true;
         append("assistant", payload.text, payload);
         return;
       }
@@ -551,7 +555,9 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
     turn.destination === "conversations" && turn.conversationId === conversationId)?.id;
   const currentAgendaLinkTurn = [...turns].reverse().find(turn =>
     turn.destination === "agenda" && turn.appointmentId === appointmentId)?.id;
-  const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary}
+  const lastChargeTurn = charge ? turns.findLast(turn => turn.role === "assistant" && turn.destination === "commercial_billing") : undefined;
+  const handoffCharge = readSupportChargeReference(lastChargeTurn?.charge);
+  const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary} charge={handoffCharge || undefined}
     onRequested={() => setRequestsRevision(current => current + 1)} />;
 
   return (
@@ -580,7 +586,7 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--cliente-ai-soft)] text-[var(--cliente-ai)]"><Sparkles size={16} aria-hidden="true" /></span>
             <p className="min-w-0 rounded-xl bg-[var(--cliente-surface-muted)] px-3 py-2.5 text-sm">Como posso ajudar com a Cyprian?</p>
           </div>
-          {!turns.length && !pending && !conversationId && !appointmentId && !campaignRun && <div className="flex flex-wrap gap-2">
+          {!turns.length && !pending && !conversationId && !appointmentId && !campaignRun && !charge && <div className="flex flex-wrap gap-2">
             {[
               ...(canManageImplementation ? ["O que falta para começar a atender?"] : []),
               "Meu WhatsApp não está conectado", "Como trocar minha senha?", "Não recebo notificações",
@@ -597,16 +603,19 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
               turn.id !== currentConversationLinkTurn;
             const supersededAgendaLink = turn.destination === "agenda" && turn.appointmentId === appointmentId &&
               turn.id !== currentAgendaLinkTurn;
-            const showDestination = !supersededConversationLink && !supersededAgendaLink &&
+            const supersededChargeLink = turn.destination === "commercial_billing" && charge && turn.id !== lastChargeTurn?.id;
+            const showDestination = !supersededConversationLink && !supersededAgendaLink && !supersededChargeLink &&
               (turn.destination !== "campaigns" || canManageCampaigns) &&
               (!isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify"));
             const showImplementation = turn.destination === "implementation" && canManageImplementation;
             const reviewCalendar = isLatest && canEditAgenda && calendarReview?.turnId === turn.id &&
               calendarReview.appointmentId === appointmentId ? calendarReview : null;
             const resultRun = turn.destination === "campaigns" ? readCampaignRunReference(turn.campaignRun) : null;
+            const resultCharge = turn.destination === "commercial_billing" ? readSupportChargeReference(turn.charge) : null;
             const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination)
               ? resultRun
                 ? { path: campaignRunHref(tenantId, resultRun), label: "Abrir resultado do disparo" }
+                : resultCharge ? { path: supportChargeHref(tenantId, resultCharge), label: "Abrir esta cobrança" }
                 : turn.destination === "conversations" && turn.conversationId
                 ? { path: supportConversationHref(tenantId, turn.conversationId), label: "Voltar à conversa" }
                 : turn.destination === "agenda" && turn.appointmentId
@@ -707,6 +716,11 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
             className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-ai-soft)] disabled:opacity-60">
             {turns.at(-1)?.campaignRun?.runId === campaignRun.runId ? "Conferir o disparo novamente" : "Conferir este disparo"}
           </button>}
+          {charge && <button type="button" disabled={Boolean(pending)}
+            onClick={() => void send("Conferir a situação desta cobrança")}
+            className="min-h-11 w-fit rounded-lg border border-[var(--cliente-border)] px-3 text-left text-sm font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-surface-hover)] disabled:opacity-60">
+            {lastChargeTurn?.charge ? "Conferir a cobrança novamente" : "Conferir esta cobrança"}
+          </button>}
           <div className="flex items-end gap-2">
             <label className="min-w-0 flex-1">
               <span className="sr-only">Mensagem para o assistente</span>
@@ -729,6 +743,12 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
 export default function ClientSupportPage() {
   const { tenant } = useClienteTenant();
   return tenant ? <Suspense fallback={null}>
-    <SupportConversation key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId} userId={tenant.userId} />
+    <ScopedSupportConversation tenantId={tenant.tenantId} userId={tenant.userId} />
   </Suspense> : null;
+}
+
+function ScopedSupportConversation({ tenantId, userId }: { tenantId: string; userId: string }) {
+  const search = useSearchParams();
+  const charge = supportChargeFromReturnHref(search.get("voltar"), tenantId);
+  return <SupportConversation key={JSON.stringify([tenantId, userId, charge])} tenantId={tenantId} userId={userId} charge={charge} />;
 }

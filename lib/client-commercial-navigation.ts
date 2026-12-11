@@ -20,7 +20,7 @@ const PARAMS: Record<CommercialPage, readonly string[]> = {
   inbox: [...COMMON, "chatId", "messageId", "messageGeneration", "messageRevision", "postSaleTaskId", "confirmAppointmentId", "resumeQueue", "queue", "useSavedFilters", "status", "priority", "channel", "channelAccount", "assignedUser", "temperature", "ai", "conversationType"],
   crm: [...COMMON, "view", "channel", "focus", "resumeList"],
   agenda: [...COMMON, "appointmentId", "taskId", "view", "calendar", "date"],
-  proposals: [...COMMON, "tab", "recordId", "proposalStatus", "financeStatus"],
+  proposals: [...COMMON, "tab", "recordId", "chargeId", "proposalStatus", "financeStatus"],
   followUps: [...COMMON],
 };
 
@@ -122,6 +122,7 @@ export function commercialSalesTabHref(current: URL, tab: CommercialSalesTab, op
   if (tab === "finance") url.searchParams.set("tab", tab);
   else url.searchParams.delete("tab");
   url.searchParams.delete(commercialSalesFilterKey(tab === "finance" ? "proposals" : "finance"));
+  if (tab !== "finance" || options?.recordId !== undefined) url.searchParams.delete("chargeId");
   if (options?.recordId !== undefined) {
     const id = commercialRecordId(options.recordId);
     if (id) url.searchParams.set("recordId", id);
@@ -161,6 +162,8 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
       if (page === "agenda" && param === "date" && !parseAgendaDate(value)) continue;
       if (page === "proposals" && param === "tab" && value !== "finance") continue;
       if (page === "proposals" && param === "recordId" && !commercialRecordId(value)) continue;
+      if (page === "proposals" && param === "chargeId" &&
+        (url.searchParams.get("tab") !== "finance" || url.searchParams.has("recordId") || !commercialRecordId(value))) continue;
       if (page === "proposals" && (param === "proposalStatus" || param === "financeStatus")) {
         const tab = commercialSalesTabFrom(url.searchParams);
         if (param !== commercialSalesFilterKey(tab) || commercialSalesFilter(tab, value) === "all") continue;
@@ -185,7 +188,7 @@ function readReturn(raw: string | null | undefined, tenantId?: string, depth = 2
     let label = RETURN_LABELS[page];
     if (page === "proposals") {
       const finance = commercialSalesTabFrom(search) === "finance";
-      if (search.has("recordId")) label = finance ? "Voltar à cobrança" : "Voltar à proposta";
+      if (search.has("recordId") || search.has("chargeId")) label = finance ? "Voltar à cobrança" : "Voltar à proposta";
       else if (finance) label = "Voltar às cobranças";
     }
     return { page, href: appendQuery(PATHS[page], search), label };
@@ -219,6 +222,7 @@ export function commercialHref(page: CommercialPage, input: {
   salesTab?: CommercialSalesTab;
   salesStatus?: string;
   recordId?: string | null;
+  chargeId?: string | null;
   create?: "appointment" | "return" | "proposal";
   returnTo?: string | null;
 } = {}) {
@@ -259,6 +263,8 @@ export function commercialHref(page: CommercialPage, input: {
       if (tab === "finance") search.set("tab", "finance");
       const id = commercialRecordId(input.recordId);
       if (id) search.set("recordId", id);
+      const chargeId = commercialRecordId(input.chargeId);
+      if (tab === "finance" && !id && chargeId) search.set("chargeId", chargeId);
       const status = commercialSalesFilter(tab, salesStatus);
       if (status !== "all") search.set(commercialSalesFilterKey(tab), status);
     }

@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildSupportHandoffSummary, clientSupportContactLinks, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, supportAppointmentFromReturnHref, supportAppointmentHelpHref, supportConversationFromReturnHref, supportConversationHref, supportImplementationHref } from "../lib/client-support";
+import { requestsSupportChargeDetails, supportChargeFromReturnHref, supportChargeHelpHref } from "../lib/client-support";
+
+test("support keeps one charge and one workspace and distinguishes subscription questions", () => {
+  for (const kind of ["review", "finance"] as const) {
+    const charge = { kind, id: "cobranca-qa" };
+    const help = new URL(supportChargeHelpHref("empresa-qa", charge), "https://cyprian.invalid");
+    const origin = help.searchParams.get("voltar")!;
+    assert.deepEqual(supportChargeFromReturnHref(origin, "empresa-qa"), charge);
+    assert.equal(supportChargeFromReturnHref(origin, "outra-empresa"), null);
+    assert.equal(supportChargeFromReturnHref(origin + "&chargeId=segunda", "empresa-qa"), null);
+    assert.equal(supportChargeFromReturnHref(origin + "&tenantId=outra-empresa", "empresa-qa"), null);
+  }
+  assert.ok(requestsSupportChargeDetails("Conferir a situação desta cobrança", "unknown"));
+  assert.ok(requestsSupportChargeDetails("E agora?", "commercial_billing"));
+  assert.equal(requestsSupportChargeDetails("A cobrança da Cyprian venceu?", "commercial_billing"), false);
+  assert.equal(requestsSupportChargeDetails("Como troco o cartão?", "commercial_billing"), false);
+});
 
 test("support only renames an operator after a direct request with one valid display name", () => {
   assert.equal(requestedSupportName("Por favor, mude meu nome para Ana D’Ávila."), "Ana D’Ávila");

@@ -15,6 +15,7 @@ import { assertLeadCommercialAccess, canAccessAssignedCommercialRecord, hasTeamW
 import { isPlatformSubscriptionFinance } from "@/lib/client-commercial-finance";
 import { canManageClientBilling } from "@/lib/tenant-billing-access";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { readCommercialFinanceRecord } from "@/lib/server/commercial-finance-record";
 type FinanceItem = {
   id: string;
   updatedAt?: unknown;
@@ -88,14 +89,8 @@ export async function GET(
       const collection = adminDb.collection("financeiro");
       let items: FinanceItem[] = [];
       if (recordId) {
-        const snap = await collection.doc(recordId).get(), record = snap.data();
-        if (!record || record.tenantId !== tenantId) return NextResponse.json({ ok: true, tenantId, items });
-        const leadId = commercialRecordId(record.leadId);
-        if (leadId) await assertLeadCommercialAccess({ membership, userId: user.uid, tenantId, leadId });
-        else if (record.leadId != null && record.leadId !== "" || !canAccessAssignedCommercialRecord(membership, user.uid, { assignedTo: resolveCommercialAssigneeId(record) })) {
-          return NextResponse.json({ ok: true, tenantId, items });
-        }
-        items = [{ ...record, id: snap.id }];
+        const item = await readCommercialFinanceRecord({ membership, userId: user.uid, tenantId, recordId });
+        return NextResponse.json({ ok: true, tenantId, items: item ? [item] : [] }, { headers: { "Cache-Control": "no-store" } });
       } else if (budgetId) {
         const budget = (await adminDb.collection("orcamentos").doc(budgetId).get()).data();
         const leadId = commercialRecordId(budget?.leadId);

@@ -43,6 +43,7 @@ import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/p
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { supportChargeHelpHref } from "@/lib/client-support";
 import { canEditProposalDraft, ProposalDraftEditor } from "./proposal-draft-editor";
 import styles from "./sales-workspace.module.css";
 
@@ -290,7 +291,9 @@ function CommercialWorkspace() {
   const chargeBudgetId = activeTab === "proposals" && selectionKey ? recordFromQuery : null;
   const chargeLeadId = activeTab === "finance" ? leadFromQuery : null;
   const [focusedCharge, setFocusedCharge] = useState<{ tenantId: string; id: string } | null>(null);
-  const chargeId = activeTab === "finance" && focusedCharge && focusedCharge.tenantId === tenantId ? focusedCharge.id : null;
+  const linkedChargeId = activeTab === "finance" && !recordFromQuery && searchParams.getAll("chargeId").length === 1
+    ? commercialRecordId(searchParams.get("chargeId")) : null;
+  const chargeId = linkedChargeId || (activeTab === "finance" && focusedCharge?.tenantId === tenantId ? focusedCharge?.id ?? null : null);
   const chargeReviewKey = tenantId && (chargeBudgetId || activeTab === "finance")
     ? JSON.stringify([tenantId, chargeBudgetId, chargeLeadId, chargeId, selectionRefresh]) : null;
   const currentChargeReviews = chargeReviewLookup?.key === chargeReviewKey ? chargeReviewLookup : null;
@@ -1108,16 +1111,22 @@ function CommercialWorkspace() {
         <p className={styles.muted}>{formatCrmMoney(action.amount)} · {formatBillingLabel(action.payload?.billingType)} · {formatIsoDayPt(action.payload?.dueDate || undefined)}</p>
         <p className={styles.muted}>{action.status === "pending_approval" ? "Aguardando aprovação" : canReviewEmission ? "Aprovada para emissão" : "Emissão em verificação"}</p>
       </div>
-      {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || pendingLinks}
-        onClick={() => {
-          if (action.status === "pending_approval") void approveChargeDraft(action);
-          else if (canReviewEmission) setReview({ kind: "charge", item: action });
-          else if (canReconcileEmission) void executeApprovedCharge(action, true);
-          else void load();
-        }}>
-        {busyId === action.id ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
-        {action.status === "pending_approval" ? "Aprovar cobrança" : canReviewEmission ? "Revisar emissão" : canReconcileEmission ? "Conferir emissão" : "Atualizar situação"}
-      </CrmButton> : null}
+      <div className={styles.recordActions}>
+        {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || pendingLinks}
+          onClick={() => {
+            if (action.status === "pending_approval") void approveChargeDraft(action);
+            else if (canReviewEmission) setReview({ kind: "charge", item: action });
+            else if (canReconcileEmission) void executeApprovedCharge(action, true);
+            else void load();
+          }}>
+          {busyId === action.id ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
+          {action.status === "pending_approval" ? "Aprovar cobrança" : canReviewEmission ? "Revisar emissão" : canReconcileEmission ? "Conferir emissão" : "Atualizar situação"}
+        </CrmButton> : null}
+        {tenantId && <Link href={supportChargeHelpHref(tenantId, { kind: "review", id: action.id })}
+          aria-label="Pedir ajuda com esta cobrança" className="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-[var(--cliente-card-text-soft)] hover:underline">
+          Pedir ajuda
+        </Link>}
+      </div>
     </div>;
   }
 
@@ -1267,6 +1276,11 @@ function CommercialWorkspace() {
               </CrmSelect>
             </label>
           ) : null}
+          {tenantId && selectedFinance.tipo === "Receita" ? <div className={styles.recordActions}>
+            <CrmLinkButton href={supportChargeHelpHref(tenantId, { kind: "finance", id: selectedFinance.id })}>
+              Pedir ajuda com esta cobrança
+            </CrmLinkButton>
+          </div> : null}
         </>
       ) : <CrmEmpty title={loading ? "Carregando detalhes…" : "Registro indisponível"} />}
     </div>
@@ -1306,13 +1320,16 @@ function CommercialWorkspace() {
         </div>
       </CrmPanel> : null}
 
-      {activeTab === "finance" && (!currentChargeReviews || currentChargeReviews.error || currentChargeReviews.nextCursor || displayedChargeActions.length > 0) ? <CrmPanel className={styles.queue}>
+      {activeTab === "finance" && (!currentChargeReviews || currentChargeReviews.error || currentChargeReviews.nextCursor || linkedChargeId || displayedChargeActions.length > 0) ? <CrmPanel className={styles.queue}>
         <h2>Fila de emissão</h2>
         {!currentChargeReviews ? <p className={styles.muted} role="status">Consultando revisões de cobrança…</p> : null}
         {currentChargeReviews?.error ? <div className={styles.recordActions}>
           <p className={styles.muted} role="status">{currentChargeReviews.error}</p>
           <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>Consultar revisões novamente</CrmButton>
         </div> : null}
+        {linkedChargeId && currentChargeReviews && !currentChargeReviews.error && !displayedChargeActions.some(item => item.id === linkedChargeId) ? (
+          <p className={styles.muted}>Esta revisão já saiu da fila ou está indisponível. Confira os lançamentos vinculados à proposta.</p>
+        ) : null}
         {displayedChargeActions.map(action => renderChargeReview(action))}
         {currentChargeReviews?.nextCursor ? <div className={styles.recordActions}>
           <CrmButton type="button" style={{ minHeight: 44 }} disabled={moreChargeReviewsLoading || Boolean(busyId)} onClick={() => {

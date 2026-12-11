@@ -12,6 +12,7 @@ export const SUPPORT_TOPICS = ["profile", "access", "implementation", "channels"
 export type SupportTopic = typeof SUPPORT_TOPICS[number];
 export type SupportDestination = "profile" | "access" | "implementation" | "channels" | "personal_channel" | "conversations" | "agenda" | "calendar_integration" | "campaigns" | "billing" | "commercial_billing" | "notifications";
 export type SupportChannel = "whatsapp" | "instagram" | "messenger";
+export type SupportChargeReference = { kind: "review" | "finance"; id: string };
 export type SupportConnectionState = "credential_ok" | "paused" | "reconnect" | "use_channel_settings" |
   "unavailable" | "receiving" | "webhook_missing" | "status_outdated" | "repaired" | "repair_unconfirmed" | "changed";
 export type SupportConnectionResult = { state: SupportConnectionState; canRepair: boolean };
@@ -22,6 +23,7 @@ export type SupportReply = {
   conversationId?: string;
   appointmentId?: string;
   campaignRun?: CampaignRunReference;
+  charge?: SupportChargeReference;
   readinessItem?: string;
   offerHandoff?: boolean;
   action?: { kind: "rename_profile"; name: string } |
@@ -76,6 +78,33 @@ export function supportCampaignFromReturnHref(href: string | null, tenantId: str
 
 export function supportCampaignHelpHref(tenantId: string, run: CampaignRunReference) {
   return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: campaignRunHref(tenantId, run) });
+}
+
+export function readSupportChargeReference(input: unknown): SupportChargeReference | null {
+  const value = input as Partial<SupportChargeReference> | null;
+  const id = commercialRecordId(value?.id);
+  return id && (value?.kind === "finance" || value?.kind === "review") ? { kind: value.kind, id } : null;
+}
+
+export function supportChargeFromReturnHref(href: string | null, tenantId: string) {
+  if (!href?.startsWith("/cliente/painel/comercial?") || href.length > 1800) return null;
+  const params = new URL(href, "https://cyprian.invalid").searchParams;
+  const tenants = params.getAll("tenantId");
+  const tabs = params.getAll("tab");
+  const reviews = params.getAll("chargeId");
+  const finance = params.getAll("recordId");
+  if (tenants.length !== 1 || tenants[0] !== tenantId || tabs.length !== 1 || tabs[0] !== "finance" || reviews.length + finance.length !== 1) return null;
+  return readSupportChargeReference(reviews.length ? { kind: "review", id: reviews[0] } : { kind: "finance", id: finance[0] });
+}
+
+export function supportChargeHref(tenantId: string, charge: SupportChargeReference) {
+  return commercialHref("proposals", {
+    tenantId, salesTab: "finance", ...(charge.kind === "finance" ? { recordId: charge.id } : { chargeId: charge.id }),
+  });
+}
+
+export function supportChargeHelpHref(tenantId: string, charge: SupportChargeReference) {
+  return CLIENT_SUPPORT_PATH + "?" + new URLSearchParams({ tenantId, voltar: supportChargeHref(tenantId, charge) });
 }
 
 export function supportImplementationHref(tenantId: string, readinessItem?: string, returnTo?: string | null) {
@@ -141,6 +170,13 @@ export function continuesSupportAgenda(message: string) {
 
 export function continuesSupportCampaign(message: string) {
   return /^(?:e\s+)?(?:agora\b|(?:confira|confere|conferir|veja|tente) (?:de novo|novamente)\b|(?:ainda )?nao (?:chegou|saiu|enviou)\b|(?:ainda )?(?:esta|continua) (?:em fila|parado|pendente)\b)/.test(normalText(message).trim());
+}
+
+export function requestsSupportChargeDetails(message: string, previousTopic: SupportTopic) {
+  const text = normalText(message);
+  if (/\b(assinatura|meu plano|plano atual|faturamento da cyprian|d[ao] (?:cyprian|plataforma)|trocar o cartao)\b/.test(text)) return false;
+  return /\b(cobranc\w*|fatura|pix|boleto|recebiment\w*|pagament\w*|pagou|repasse)\b/.test(text) ||
+    (previousTopic === "commercial_billing" && /^(?:e\s+)?(?:agora\b|(?:confira|confere|veja) (?:de novo|novamente)\b|(?:ainda )?nao (?:apareceu|funcionou)\b)/.test(text.trim()));
 }
 
 export function requestsSubscriptionStatus(message: string) {

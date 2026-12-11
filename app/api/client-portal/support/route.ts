@@ -8,11 +8,13 @@ import { conversationSupportGuide, diagnoseSupportConversation } from "@/lib/ser
 import { diagnoseSupportImplementation } from "@/lib/server/client-support-implementation";
 import { diagnoseSupportAppointment } from "@/lib/server/client-support-agenda";
 import { diagnoseSupportCampaign } from "@/lib/server/client-support-campaign";
+import { diagnoseSupportCommercialCharge } from "@/lib/server/client-support-commercial-billing";
 import { readCampaignRunReference } from "@/lib/campaign-run-results";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
 import { canManageClientBilling } from "@/lib/tenant-billing-access";
 import {
   continuesSupportAgenda, continuesSupportCampaign, continuesSupportImplementation, detectSupportTopic, isSupportTopic, redactSupportText, requestedSupportName, requestsHumanSupport, requestsSubscriptionStatus, supportChannelRequested, SUPPORT_MESSAGE_LIMIT,
+  readSupportChargeReference, requestsSupportChargeDetails,
   type SupportReply, type SupportTopic,
 } from "@/lib/client-support";
 
@@ -22,12 +24,13 @@ const MAX_BODY = 4_096;
 
 async function readQuestion(req: Request) {
   const input = await readSupportJson(req, MAX_BODY) as {
-    question?: unknown; previousTopic?: unknown; conversationId?: unknown; appointmentId?: unknown; campaignRun?: unknown;
+    question?: unknown; previousTopic?: unknown; conversationId?: unknown; appointmentId?: unknown; campaignRun?: unknown; charge?: unknown;
   } | null;
   const question = typeof input?.question === "string" ? input.question.trim() : "";
   return question && question.length <= SUPPORT_MESSAGE_LIMIT
     ? { question, conversationId: commercialRecordId(input?.conversationId), appointmentId: commercialRecordId(input?.appointmentId),
       campaignRun: readCampaignRunReference(input?.campaignRun),
+      charge: readSupportChargeReference(input?.charge),
       previousTopic: isSupportTopic(input?.previousTopic) ? input.previousTopic : "unknown" as const }
     : null;
 }
@@ -92,13 +95,6 @@ function supportAnswer(topic: SupportTopic, user: PortalRequestUser, question: s
         text: "Em Plano e faturamento, você pode consultar as cobranças da Cyprian e revisar a forma de pagamento cadastrada.",
       } : {
         topic, text: "Peça a quem administra a assinatura para consultar as cobranças e a forma de pagamento.",
-      };
-    case "commercial_billing":
-      return user.entitlements.modules.crm ? {
-        topic, destination: "commercial_billing",
-        text: "Em Comercial, abra Cobranças para conferir os pagamentos dos seus clientes e o estado de cada cobrança.",
-      } : {
-        topic, text: "As cobranças de clientes ficam no Comercial. Peça a quem administra a empresa para verificar seu acesso.",
       };
     case "conversations":
       return conversationSupportGuide(user);
@@ -177,6 +173,13 @@ export async function POST(req: Request) {
       topic = "implementation";
     }
     const continuingTopic = topic === "unknown" ? input.previousTopic : topic;
+    if (topic === "commercial_billing" || (input.charge && (topic === "unknown" || topic === "billing") &&
+        requestsSupportChargeDetails(input.question, input.previousTopic))) {
+      if (input.charge && user.entitlements.modules.crm) {
+        await assertPublicRateLimit(req, { scope: "client-support-charge", subject: `${user.uid}:${user.tenantId}`, limit: 12, windowMs: 60_000 });
+      }
+      return NextResponse.json(await diagnoseSupportCommercialCharge(user, input.charge, unresolved), { headers: HEADERS });
+    }
     if (topic === "campaigns" || (input.campaignRun && continuingTopic === "campaigns" && (unresolved || continuesSupportCampaign(input.question)))) {
       if (input.campaignRun && user.capabilities.includes("manage_automations") && user.entitlements.modules.marketing) {
         await assertPublicRateLimit(req, { scope: "client-support-campaign", subject: `${user.uid}:${user.tenantId}`, limit: 10, windowMs: 60_000 });
@@ -209,6 +212,9 @@ export async function POST(req: Request) {
     if (topic === "unknown") topic = await classifyWithModel(req, input.question, user);
     if (topic === "campaigns") {
       return NextResponse.json(await diagnoseSupportCampaign(user, null, unresolved), { headers: HEADERS });
+    }
+    if (topic === "commercial_billing") {
+      return NextResponse.json(await diagnoseSupportCommercialCharge(user, null, unresolved), { headers: HEADERS });
     }
     if (topic === "agenda") {
       // The model may select a guide. Looking up a specific meeting follows a recognized request.

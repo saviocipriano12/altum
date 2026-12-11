@@ -7,7 +7,7 @@ import type { PortalRequestUser } from "@/app/lib/server/portal-auth";
 import { assertPublicRateLimit } from "@/lib/server/public-abuse";
 import {
   CLIENT_SUPPORT_EMAIL, redactSupportText, type SupportDeliveryReceipt, type SupportHandoffReceipt,
-  type SupportRequestEntry, type SupportRequestUpdate,
+  type SupportChargeReference, type SupportRequestEntry, type SupportRequestUpdate,
 } from "@/lib/client-support";
 
 const SEND_LEASE = 30_000;
@@ -87,13 +87,16 @@ export async function sendSupportUpdate(req: Request, user: PortalRequestUser, r
   return update;
 }
 
-export async function prepareSupportRequest(req: Request, user: PortalRequestUser, summary: string, submit: boolean) {
-  const id = createHash("sha256").update(JSON.stringify([user.tenantId, user.uid, summary])).digest("hex");
+export async function prepareSupportRequest(req: Request, user: PortalRequestUser, summary: string, submit: boolean, charge?: SupportChargeReference | null) {
+  const identity = [user.tenantId, user.uid, summary];
+  if (charge) identity.push(charge.kind, charge.id);
+  const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
   const document = adminDb.collection("client_support_requests").doc(id);
   const reference = "CY-" + id.slice(0, 12).toUpperCase();
+  const context = charge ? `\nRegistro comercial (${charge.kind === "finance" ? "recebimento" : "revisão de cobrança"}): ${charge.id}` : "";
   const draft: SupportHandoffReceipt = {
     reference,
-    message: `Olá, preciso de ajuda com a Cyprian.\nProtocolo ${reference}\nEmpresa: ${redactSupportText(user.tenantName)}\n\n${summary}`,
+    message: `Olá, preciso de ajuda com a Cyprian.\nProtocolo ${reference}\nEmpresa: ${redactSupportText(user.tenantName)}${context}\n\n${summary}`,
   };
   if (submit) return deliverSupportRequest(req, user, summary, document, draft, `Pedido de suporte Cyprian · ${reference}`);
 

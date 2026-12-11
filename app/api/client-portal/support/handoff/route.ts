@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { PortalAuthError, requirePortalRequestUser } from "@/app/lib/server/portal-auth";
-import { redactSupportText, SUPPORT_HANDOFF_LIMIT } from "@/lib/client-support";
+import { readSupportChargeReference, redactSupportText, SUPPORT_HANDOFF_LIMIT } from "@/lib/client-support";
+import { verifiedSupportCharge } from "@/lib/server/client-support-commercial-billing";
 import { listSupportRequests, listSupportUpdates, prepareSupportRequest, readSupportJson, sendSupportUpdate,
   SupportDeliveryError } from "@/lib/server/client-support-request";
 import { PublicRateLimitError } from "@/lib/server/public-abuse";
@@ -40,7 +41,7 @@ export async function POST(req: Request) {
     const tenantId = params.get("tenantId")?.trim();
     if (!tenantId) return NextResponse.json({ error: "Selecione a empresa para continuar." }, { status: 400, headers: HEADERS });
     const user = await requirePortalRequestUser(req, { tenantId });
-    const input = await readSupportJson(req, 8_192) as { summary?: unknown; action?: unknown } | null;
+    const input = await readSupportJson(req, 8_192) as { summary?: unknown; action?: unknown; charge?: unknown } | null;
     if (input?.action !== undefined && input.action !== "submit") {
       return NextResponse.json({ error: "Ação indisponível para este pedido." }, { status: 400, headers: HEADERS });
     }
@@ -56,7 +57,9 @@ export async function POST(req: Request) {
       const update = await sendSupportUpdate(req, user, reference, summary);
       return NextResponse.json({ update }, { headers: HEADERS });
     }
-    const result = await prepareSupportRequest(req, user, summary, input?.action === "submit");
+    const requestedCharge = readSupportChargeReference(input?.charge);
+    const charge = await verifiedSupportCharge(user, requestedCharge);
+    const result = await prepareSupportRequest(req, user, summary, input?.action === "submit", charge);
     return NextResponse.json(result, { headers: HEADERS });
   } catch (error) {
     return failure(error, "Não foi possível registrar o atendimento agora.");

@@ -7,6 +7,7 @@ import { authedFetch } from "@/app/lib/authed-fetch";
 import {
   clientSupportContactLinks, redactSupportText, SUPPORT_HANDOFF_LIMIT, type SupportDeliveryState,
   type SupportHandoffReceipt, type SupportRequestEntry, type SupportRequestUpdate,
+  type SupportChargeReference,
 } from "@/lib/client-support";
 import { fetchInboxJson } from "@/lib/inbox-request";
 
@@ -24,11 +25,11 @@ function requestUrl(tenantId: string) {
   return `/api/client-portal/support/handoff?tenantId=${encodeURIComponent(tenantId)}`;
 }
 
-async function saveRequest(tenantId: string, summary: string, send: boolean, signal: AbortSignal) {
+async function saveRequest(tenantId: string, summary: string, send: boolean, signal: AbortSignal, charge?: SupportChargeReference) {
   const { response, payload } = await fetchInboxJson<Receipt & { error?: string }>((timeout) =>
     authedFetch(requestUrl(tenantId), {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(send ? { summary, action: "submit" } : { summary }),
+      body: JSON.stringify({ summary, charge, ...(send ? { action: "submit" } : {}) }),
       signal: AbortSignal.any([signal, timeout]),
     }), 15_000);
   if (!response.ok || !payload.reference || !payload.message || (send && !payload.delivery)) {
@@ -51,10 +52,10 @@ function readDraft(key: string, origin: string): HandoffDraft {
   return { summary: origin, receipt: null };
 }
 
-export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }: {
-  tenantId: string; userId: string; initialSummary: string; onRequested: () => void;
+export function SupportHandoff({ tenantId, userId, initialSummary, onRequested, charge }: {
+  tenantId: string; userId: string; initialSummary: string; onRequested: () => void; charge?: SupportChargeReference;
 }) {
-  const key = JSON.stringify(["cyprian-support-handoff", tenantId, userId]);
+  const key = JSON.stringify(["cyprian-support-handoff", tenantId, userId, ...(charge ? [charge.kind, charge.id] : [])]);
   const [draft, setDraft] = useState<HandoffDraft>({ summary: initialSummary, receipt: null });
   const [restored, setRestored] = useState(false);
   const [action, setAction] = useState<"send" | "prepare" | null>(null);
@@ -96,7 +97,7 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }
     setError("");
     setMessage("");
     try {
-      const payload = await saveRequest(tenantId, summary, send, controller.signal);
+      const payload = await saveRequest(tenantId, summary, send, controller.signal, charge);
       if (controller.signal.aborted || auth.currentUser?.uid !== userId) return;
       setDraft({ summary, receipt: payload });
       if (send) {
@@ -142,6 +143,7 @@ export function SupportHandoff({ tenantId, userId, initialSummary, onRequested }
     <div>
       <h3>Falar com uma pessoa</h3>
       <p>Revise o resumo antes de enviar. A equipe pode responder pelo e-mail da sua conta.</p>
+      {charge && !ready && <p>O pedido inclui a referência da cobrança consultada.</p>}
     </div>
     <form onSubmit={submit} className="grid gap-2">
       <label className="grid gap-1 text-sm font-semibold">
