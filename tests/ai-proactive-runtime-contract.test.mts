@@ -10,6 +10,9 @@ const processor = await readFile(new URL("../lib/server/ai/proactive-processor.t
 const vercel = await readFile(new URL("../vercel.json", import.meta.url), "utf8");
 const runner = await readFile(new URL("../infra/jobs/run-job.sh", import.meta.url), "utf8");
 const clientHome = await readFile(new URL("../app/cliente/painel/page.tsx", import.meta.url), "utf8");
+const deployedIndexes = JSON.parse(await readFile(new URL("../firestore.indexes.json", import.meta.url), "utf8")) as {
+  indexes: Array<{ collectionGroup: string; queryScope: string; fields: Array<{ fieldPath: string; order: string }> }>;
+};
 
 test("inteligencia proativa exige tenant, modulo, permissao e acesso ao lead", () => {
   assert.match(route, /requireRequestUser/);
@@ -55,6 +58,14 @@ test("varredura proativa e agendada, autenticada, paginada e sem efeitos externo
   assert.match(processor, /externalEffects: 0/);
   assert.match(vercel, /\/api\/internal\/jobs\/ai-proactive/);
   assert.match(runner, /ai-proactive\)/);
+});
+
+test("Firestore indexes cover the expiry filter in the panel and in the proactive scan", () => {
+  const fields = deployedIndexes.indexes
+    .filter(index => index.collectionGroup === "ai_proactive_recommendations" && index.queryScope === "COLLECTION")
+    .map(index => index.fields.map(field => `${field.fieldPath} ${field.order}`).join(", "));
+  assert.ok(fields.includes("tenantId ASCENDING, expiresAt DESCENDING"));
+  assert.ok(fields.includes("tenantId ASCENDING, leadId ASCENDING, status ASCENDING, expiresAt DESCENDING"));
 });
 
 test("prioridades proativas chegam ao inicio da area do cliente em linguagem comercial", () => {

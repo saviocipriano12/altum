@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { after } from "node:test";
 
 Object.assign(process.env, {
   FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
@@ -10,6 +10,10 @@ Object.assign(process.env, {
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin");
 const { POST, GET: GET_TASKS } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/tasks/route");
 const { GET } = await import("../app/api/tenant/[tenantId]/follow-ups/route");
+const { GET: GET_SUGGESTIONS } = await import("../app/api/tenant/[tenantId]/ai-proactive/route");
+const { evaluateAndPersistLeadProactivity } = await import("../lib/server/ai/proactive-processor");
+
+after(() => adminDb.terminate());
 
 test("a manual return preserves the exact source, warns about an unanswered reply and respects current conversation access", async () => {
   const suffix = randomUUID().replaceAll("-", "");
@@ -98,6 +102,67 @@ test("a manual return preserves the exact source, warns about an unanswered repl
     assert.equal((await adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).get()).size, 1);
   } finally {
     await Promise.allSettled([...seeded.reverse().map(ref => ref.delete()), adminAuth.deleteUser(userId)]);
-    await adminDb.terminate();
   }
+});
+
+test("expired follow-ups cannot hide a current suggestion or let it be suggested again", async t => {
+  const suffix = randomUUID().replaceAll("-", "");
+  const tenantId = `qa_suggestions_${suffix}`, uid = tenantId + "_owner", leadId = tenantId + "_lead";
+  const email = `${uid}@demo.invalid`, password = `${randomUUID()}Aa!`;
+  const now = Date.now(), hour = 3_600_000;
+  const batch = adminDb.batch();
+  const seeded: FirebaseFirestore.DocumentReference[] = [];
+  function seed(collection: string, id: string, data: FirebaseFirestore.DocumentData) {
+    const ref = adminDb.collection(collection).doc(id);
+    seeded.push(ref);
+    batch.set(ref, data);
+    return ref;
+  }
+  await adminAuth.createUser({ uid, email, password, emailVerified: true });
+  t.after(async () => {
+    const cleanup = adminDb.batch();
+    seeded.forEach(ref => cleanup.delete(ref));
+    await Promise.all([cleanup.commit(), adminAuth.deleteUser(uid)]);
+  });
+
+  seed("tenants", tenantId, { name: "Empresa de teste", status: "active" });
+  seed("users", uid, { role: "client_owner", status: "active" });
+  seed("tenant_users", `${tenantId}_${uid}`, { tenantId, userId: uid, role: "client_owner", status: "active" });
+  seed("leads", leadId, { tenantId, ownerId: uid, score: 88, lastInteractionAt: new Date(now - 49 * hour) });
+  const chat = seed("chats", tenantId + "_conversation", { tenantId, leadId, lastMessageTime: new Date(now - 49 * hour) });
+  const collection = "ai_proactive_recommendations";
+  const base = { tenantId, leadId, kind: "hot_lead_recovery", status: "suggested", score: 88 };
+  for (let i = 0; i < 105; i++) {
+    seed(collection, `a_${suffix}_${i}`, { ...base, expiresAt: new Date(now - hour) });
+  }
+  const active = seed(collection, `z_${suffix}`, { ...base, suggestedAtMs: now, expiresAt: new Date(now + 60 * hour) });
+  await batch.commit();
+
+  const session = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-local", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, returnSecureToken: true }),
+  });
+  assert.ok(session.ok);
+  const { idToken } = await session.json();
+  const read = async () => {
+    const response = await GET_SUGGESTIONS(new Request(`http://127.0.0.1/api/tenant/${tenantId}/ai-proactive`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    }), { params: Promise.resolve({ tenantId }) });
+    assert.equal(response.status, 200);
+    return await response.json();
+  };
+  const current = await read();
+  assert.deepEqual(current.items.map((item: { id: string }) => item.id), [active.id]);
+  assert.equal(current.summary.actionable, 1);
+
+  const scanned = await evaluateAndPersistLeadProactivity({ tenantId, leadId, createdBy: "qa", nowMs: now + 1 });
+  assert.ok(scanned.recommendation);
+  seeded.push(adminDb.collection(collection).doc(scanned.recommendation.id));
+  assert.equal(scanned.recommendation.status, "suppressed");
+  assert.ok(scanned.recommendation.suppressions.includes("open_recommendation_exists"));
+
+  await chat.update({ lastInboundOccurredAtMs: now + 5 });
+  const afterReply = await read();
+  assert.equal(afterReply.summary.actionable, 0);
+  assert.ok(!afterReply.items.some((item: { id: string }) => item.id === active.id));
 });

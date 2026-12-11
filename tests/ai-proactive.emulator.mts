@@ -1,14 +1,31 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { randomUUID } from "node:crypto";
+import test, { after } from "node:test";
 
-process.env.GCLOUD_PROJECT ||= "altum-proactive-test";
-process.env.FIREBASE_CONFIG ||= JSON.stringify({ projectId: process.env.GCLOUD_PROJECT });
+assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? "", /^(?:127\.0\.0\.1|localhost):\d+$/);
+const projectId = `demo-proactive-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+Object.assign(process.env, {
+  FIREBASE_PROJECT_ID: projectId, NEXT_PUBLIC_FIREBASE_PROJECT_ID: projectId, GCLOUD_PROJECT: projectId,
+  FIREBASE_CONFIG: JSON.stringify({ projectId }), FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "",
+});
 
 const { generateAiProactiveRecommendation } = await import("../lib/ai-proactive-intelligence.ts");
 const { persistAiProactiveRecommendation, reviewAiProactiveRecommendation } = await import("../lib/server/ai/proactive-store.ts");
 const { evaluateAndPersistLeadProactivity, scanAiProactiveRecommendations } = await import("../lib/server/ai/proactive-processor.ts");
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
 const now = Date.UTC(2026, 9, 12, 12);
+
+after(async () => {
+  try {
+    const collections = await adminDb.listCollections();
+    const documents = (await Promise.all(collections.map(collection => collection.listDocuments()))).flat();
+    const batch = adminDb.batch();
+    documents.forEach(ref => batch.delete(ref));
+    await batch.commit();
+  } finally {
+    await adminDb.terminate();
+  }
+});
 
 test("recomendacao proativa e idempotente, isolada e sem texto de conversa", async () => {
   const item = generateAiProactiveRecommendation({ tenantId: "tenant-a", leadId: "lead-a", nowMs: now, score: 90, lastInteractionAtMs: now - 48 * 3_600_000 })!;

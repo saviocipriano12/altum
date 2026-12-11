@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
@@ -8,12 +9,6 @@ import { evaluateAndPersistLeadProactivity } from "@/lib/server/ai/proactive-pro
 import { isObsoleteProactiveFollowUp, isProactiveFollowUp, proactiveChatActivity, summarizeProactiveChatActivity } from "@/lib/server/ai/proactive-activity";
 
 function clean(value: unknown, max = 180) { return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : ""; }
-function millis(value: unknown) {
-  if (typeof value === "number") return value;
-  if (value && typeof value === "object" && "toMillis" in value && typeof value.toMillis === "function") return value.toMillis();
-  return 0;
-}
-
 async function authorize(req: Request, tenantId: string) {
   const user = await requireRequestUser(req);
   const membership = await assertTenantAccess(user.uid, tenantId);
@@ -26,11 +21,12 @@ export async function GET(req: Request, context: { params: Promise<{ tenantId: s
   try {
     const { tenantId } = await context.params;
     const { user, membership } = await authorize(req, tenantId);
-    const snap = await adminDb.collection("ai_proactive_recommendations").where("tenantId", "==", tenantId).limit(100).get();
-    const now = Date.now();
+    const snap = await adminDb.collection("ai_proactive_recommendations")
+      .where("tenantId", "==", tenantId)
+      .where("expiresAt", ">", Timestamp.now())
+      .orderBy("expiresAt", "desc").limit(100).get();
     const rawItems = snap.docs
-      .map((doc): Record<string, unknown> & { id: string } => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }))
-      .filter((item) => millis(item.expiresAt) > now);
+      .map((doc): Record<string, unknown> & { id: string } => ({ ...(doc.data() as Record<string, unknown>), id: doc.id }));
     const leadIds = [...new Set(rawItems.map((item) => clean(item.leadId)).filter(Boolean))];
     const leadEntries = await Promise.all(leadIds.map(async (leadId) => {
       const lead = await adminDb.collection("leads").doc(leadId).get();

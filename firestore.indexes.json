@@ -11,6 +11,16 @@
       "fields": [{ "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "userId", "order": "ASCENDING" }, { "fieldPath": "requestedAt", "order": "DESCENDING" }]
     },
     {
+      "collectionGroup": "ai_proactive_recommendations",
+      "queryScope": "COLLECTION",
+      "fields": [{ "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "expiresAt", "order": "DESCENDING" }]
+    },
+    {
+      "collectionGroup": "ai_proactive_recommendations",
+      "queryScope": "COLLECTION",
+      "fields": [{ "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "leadId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "expiresAt", "order": "DESCENDING" }]
+    },
+    {
       "collectionGroup": "capture_submissions",
       "queryScope": "COLLECTION",
       "fields": [{ "fieldPath": "tenantId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "DESCENDING" }]

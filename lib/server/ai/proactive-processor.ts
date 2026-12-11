@@ -1,4 +1,4 @@
-import { FieldPath, FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { generateAiProactiveRecommendation } from "@/lib/ai-proactive-intelligence";
 import { persistAiProactiveRecommendation } from "@/lib/server/ai/proactive-store";
@@ -39,7 +39,10 @@ export async function evaluateAndPersistLeadProactivity(input: {
   const [leadDoc, tasks, openRecommendations, chats] = await Promise.all([
     adminDb.collection("leads").doc(leadId).get(),
     adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", leadId).limit(100).get(),
-    adminDb.collection("ai_proactive_recommendations").where("tenantId", "==", tenantId).where("leadId", "==", leadId).limit(20).get(),
+    adminDb.collection("ai_proactive_recommendations")
+      .where("tenantId", "==", tenantId).where("leadId", "==", leadId)
+      .where("status", "in", ["suggested", "accepted"]).where("expiresAt", ">", Timestamp.fromMillis(now))
+      .orderBy("expiresAt", "desc").limit(20).get(),
     proactiveChatActivity(tenantId, leadId).get(),
   ]);
   if (!leadDoc.exists || leadDoc.data()?.tenantId !== tenantId) return { status: "skipped" as const, reason: "lead_scope_invalid" as const, recommendation: null };
@@ -60,11 +63,8 @@ export async function evaluateAndPersistLeadProactivity(input: {
     consentAllowed: consent.whatsapp === false || custom.consent_whatsapp === false ? false : null,
     doNotContact: lead.doNotContact === true || custom.do_not_contact === true,
     recentOutboundCount72h: Number(lead.recentOutboundCount72h || 0),
-    openRecommendationCount: openRecommendations.docs.filter((doc) => {
-      const item = doc.data();
-      return ["suggested", "accepted"].includes(clean(item.status)) && millis(item.expiresAt) > now &&
-        !isObsoleteProactiveFollowUp(item, lead, latestReplyAt);
-    }).length,
+    openRecommendationCount: openRecommendations.docs
+      .filter(doc => !isObsoleteProactiveFollowUp(doc.data(), lead, latestReplyAt)).length,
     quietHours: input.quietHours === true,
   });
   if (!recommendation) return { status: "skipped" as const, reason: "no_relevant_signal" as const, recommendation: null };
