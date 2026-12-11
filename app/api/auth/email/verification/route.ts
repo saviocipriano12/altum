@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { adminAuth } from "@/app/lib/server/firebase-admin";
 import { hasTrustedAuthEmailOrigin, sendVerificationEmail } from "@/lib/server/auth-email";
 import { assertPublicRateLimit, PublicRateLimitError } from "@/lib/server/public-abuse";
-import { requireFirebaseUser, SelfServiceAuthError } from "@/lib/server/self-service-auth";
+import { getBearerToken, requireFirebaseUser, SelfServiceAuthError } from "@/lib/server/self-service-auth";
 import { AUTH_EMAIL_TEMPORARILY_UNAVAILABLE, clientAccessContext } from "@/lib/client-access";
 
 export async function POST(req: Request) {
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
       typeof body?.next === "string" ? body.next : undefined,
       typeof body?.tenantId === "string" ? body.tenantId : undefined,
     );
-    await sendVerificationEmail({ email: user.email, name: user.displayName, ...continuation });
+    await sendVerificationEmail({ email: user.email, name: user.displayName, idToken: getBearerToken(req), ...continuation });
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof PublicRateLimitError) {

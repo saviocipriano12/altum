@@ -119,10 +119,36 @@ function renderEmail(input: { kind: AuthEmailKind; name?: string; actionUrl: str
 }
 
 export function hasAuthEmailDeliveryConfiguration() {
-  return Boolean(clean(process.env.RESEND_API_KEY, 500));
+  return getAuthEmailTransport() !== null;
 }
 
-async function deliverAuthEmail(apiKey: string, input: { kind: AuthEmailKind; to: string; name?: string; actionUrl: string }) {
+function getAuthEmailTransport() {
+  const provider = process.env.AUTH_EMAIL_PROVIDER?.trim() || "resend";
+  if (provider === "resend") {
+    const apiKey = clean(process.env.RESEND_API_KEY, 500);
+    return apiKey ? { provider, apiKey } as const : null;
+  }
+  if (provider !== "firebase") return null;
+
+  const apiKey = clean(process.env.NEXT_PUBLIC_FIREBASE_API_KEY, 500);
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+  if (!apiKey || !projectId || adminAuth.app.options.projectId !== projectId) return null;
+
+  const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  if (projectId.startsWith("demo-") !== Boolean(emulator)) return null;
+  let endpoint = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode";
+  if (emulator) {
+    const loopback = /^(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})$/.exec(emulator);
+    if (!loopback || Number(loopback[1]) < 1 || Number(loopback[1]) > 65535) return null;
+    endpoint = `http://${emulator}/identitytoolkit.googleapis.com/v1/accounts:sendOobCode`;
+  }
+
+  const url = new URL(endpoint);
+  url.searchParams.set("key", apiKey);
+  return { provider, url } as const;
+}
+
+async function deliverResendAuthEmail(apiKey: string, input: { kind: AuthEmailKind; to: string; name?: string; actionUrl: string }) {
   const from = clean(process.env.AUTH_EMAIL_FROM, 300) || "Cyprian <conta@altumia.com.br>";
   const replyTo = clean(process.env.AUTH_EMAIL_REPLY_TO, 300) || "suporte.altum@gmail.com";
   const content = renderEmail(input);
@@ -147,17 +173,46 @@ async function deliverAuthEmail(apiKey: string, input: { kind: AuthEmailKind; to
 
 type AuthEmailInput = { email: string; name?: string; next?: string | null; tenantId?: string };
 
-async function sendAuthEmail(kind: AuthEmailKind, input: AuthEmailInput) {
-  const apiKey = clean(process.env.RESEND_API_KEY, 500);
-  if (!apiKey) throw new AuthEmailConfigurationError("RESEND_API_KEY nao configurada no servidor.");
-  const settings = { url: buildContinueUrl(kind, input), handleCodeInApp: false };
-  const firebaseLink = kind === "verification" ? await adminAuth.generateEmailVerificationLink(input.email, settings)
-    : await adminAuth.generatePasswordResetLink(input.email, settings);
-  await deliverAuthEmail(apiKey, { kind, to: input.email, name: input.name, actionUrl: buildCyprianActionUrl(firebaseLink) });
+async function deliverFirebaseAuthEmail(url: URL, action: { requestType: "VERIFY_EMAIL"; idToken: string }
+  | { requestType: "PASSWORD_RESET"; email: string }, continueUrl: string) {
+  let status: number | undefined;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Firebase-Locale": "pt-BR" },
+      body: JSON.stringify({ ...action, continueUrl, canHandleCodeInApp: false }),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    void response.body?.cancel().catch(() => undefined);
+    if (response.ok) return;
+    status = response.status;
+  } catch {
+    // Do not retry an ambiguous send or include the token or address in logs.
+  }
+  console.error("Falha ao enviar e-mail de autenticacao pelo Firebase:", { kind: action.requestType, status });
+  throw new AuthEmailDeliveryError("O e-mail de seguranca nao pode ser enviado agora.");
 }
 
-export function sendVerificationEmail(input: AuthEmailInput) {
-  return sendAuthEmail("verification", input);
+async function sendAuthEmail(kind: AuthEmailKind, input: AuthEmailInput, idToken?: string) {
+  const transport = getAuthEmailTransport();
+  if (!transport) throw new AuthEmailConfigurationError("Provedor de e-mail de autenticacao indisponivel.");
+  const settings = { url: buildContinueUrl(kind, input), handleCodeInApp: false };
+  if (transport.provider === "firebase") {
+    if (kind === "verification") {
+      if (!idToken) throw new AuthEmailConfigurationError("Sessao ausente para enviar a verificacao.");
+      return deliverFirebaseAuthEmail(transport.url, { requestType: "VERIFY_EMAIL", idToken }, settings.url);
+    }
+    return deliverFirebaseAuthEmail(transport.url, { requestType: "PASSWORD_RESET", email: input.email }, settings.url);
+  }
+
+  const firebaseLink = kind === "verification" ? await adminAuth.generateEmailVerificationLink(input.email, settings)
+    : await adminAuth.generatePasswordResetLink(input.email, settings);
+  await deliverResendAuthEmail(transport.apiKey, { kind, to: input.email, name: input.name, actionUrl: buildCyprianActionUrl(firebaseLink) });
+}
+
+export function sendVerificationEmail(input: AuthEmailInput & { idToken: string }) {
+  return sendAuthEmail("verification", input, input.idToken);
 }
 
 export function sendPasswordResetEmail(input: AuthEmailInput) {

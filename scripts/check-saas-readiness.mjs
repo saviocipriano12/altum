@@ -162,6 +162,11 @@ async function checkReleaseDns() {
 }
 
 async function run() {
+  const authEmailProvider = process.env.AUTH_EMAIL_PROVIDER?.trim() || "resend";
+  if (!["firebase", "resend"].includes(authEmailProvider)) {
+    console.error("FALTA - AUTH_EMAIL_PROVIDER deve ser firebase ou resend.");
+    process.exit(1);
+  }
   if (process.argv.includes("--pilot") || isPilotEnvironment(process.env)) {
     const failures = checkPilotEnvironment(process.env);
     for (const failure of failures) console.error(`FALTA - ${failure}`);

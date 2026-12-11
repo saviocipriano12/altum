@@ -63,6 +63,8 @@ Passo a passo operacional: [`docs/FIREBASE_CONFIGURACAO_PASSO_A_PASSO.md`](./FIR
 - [ ] Testar cadastro, verificacao, login, logout, recuperacao e Google login em janela anonima e celular.
 - Evidencia: IDs dos usuarios de homologacao e capturas dos provedores/dominios configurados.
 
+Se o envio de acesso pela Resend ficar indisponível, valide `AUTH_EMAIL_PROVIDER=firebase` na homologação antes de habilitá-lo em produção. O Firebase Authentication envia com seus próprios modelos e remetente. Confirme os modelos de confirmação e redefinição, o domínio autorizado, o endereço de ação e a entrega em uma caixa de teste. Abra o link recebido, conclua a ação e confira o retorno ao portal. A configuração padrão `resend` usa o remetente e o endereço de ação da Cyprian. A Resend também atende as notificações de suporte e cobrança. [Configuração dos modelos e do endereço de ação](https://firebase.google.com/docs/auth/custom-email-handler)
+
 ### 2. Firebase Rules e isolamento
 
 - [x] O ruleset anterior do Firestore foi validado e publicado conforme o registro operacional atual.
