@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   canManageInboxQrChannel, canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelReturnHref, inboxExternalConnections,
-  inboxChannelSettingsHref, inboxChannelStatus, resolveInboxChannelIdentity, takeInboxChannelProviderReturn, type InboxConnectChannel,
+  inboxChannelSettingsHref, inboxChannelStatus, inboxThreadChannelIssue, resolveInboxChannelIdentity, takeInboxChannelProviderReturn, type InboxConnectChannel,
 } from "../lib/inbox-channel-setup.ts";
 import { COMPANY_CHANNELS_PATH, rememberChannelProviderReturn, restoreChannelProviderReturn } from "../lib/channel-provider-return.ts";
 
@@ -62,13 +62,33 @@ test("external connection issues are independent of the site chat and of working
   });
 });
 
+test("a thread keeps intake, outgoing availability and unknown readiness distinct", () => {
+  const healthy = { ...base, connectionStatus: "ready", inboundReady: true, outboundReady: true };
+  assert.equal(inboxThreadChannelIssue(healthy), null);
+  assert.equal(inboxThreadChannelIssue({ ...base, connectionStatus: "ready" }), null);
+  assert.equal(inboxThreadChannelIssue(null), null);
+  assert.equal(inboxThreadChannelIssue({ ...base, type: "site_chat", outboundReady: false }), null);
+  assert.deepEqual(inboxThreadChannelIssue({ ...healthy, outboundReady: false }),
+    { label: "Envio indisponível", blocksSending: true });
+  assert.deepEqual(inboxThreadChannelIssue({ ...healthy, inboundReady: false, connectionStatus: "webhook_pending" }),
+    { label: "Recebimento pendente", blocksSending: false });
+  assert.deepEqual(inboxThreadChannelIssue({ ...healthy, connectionStatus: "auth_pending" }),
+    { label: "Conexão pendente", blocksSending: true });
+  for (const connectionStatus of ["offline", "degraded", "revoked"]) {
+    assert.deepEqual(inboxThreadChannelIssue({ ...healthy, connectionStatus }),
+      { label: "Conexão indisponível", blocksSending: true });
+  }
+  assert.deepEqual(inboxExternalConnections([{ ...healthy, outboundReady: false }]),
+    { connected: true, pending: [], attention: ["whatsapp"] });
+});
+
 test("settings and the OAuth landing page return to the exact conversation in the same company", () => {
   const settings = inboxChannelSettingsHref("company", "second-conversation", { channelId: "second-channel" });
   const params = new URL(settings, "https://cyprian.invalid").searchParams;
   assert.equal(params.get("channelId"), "second-channel");
   params.set("integration", "meta");
   params.set("result", "select");
-  assert.equal(inboxChannelReturnHref("company", params), "/cliente/painel/inbox?tenantId=company&chatId=second-conversation");
+  assert.equal(inboxChannelReturnHref("company", params), "/cliente/painel/inbox?tenantId=company&chatId=second-conversation&resumeQueue=1");
   assert.equal(inboxChannelReturnHref("other-company", params), null);
   params.set("returnChatId", "https://example.invalid/unrelated");
   assert.equal(inboxChannelReturnHref("company", params), null);

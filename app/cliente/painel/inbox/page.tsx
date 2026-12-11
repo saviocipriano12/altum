@@ -15,7 +15,7 @@ import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
 import ScheduledFollowUp from "./scheduled-follow-up";
 import { clientLoginHref } from "@/lib/client-access";
-import { canPairInboxChannel, inboxChannelNeedsAttention, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
+import { canPairInboxChannel, inboxThreadChannelIssue, inboxChannelSettingsHref, inboxExternalConnections, resolveInboxChannelIdentity, type InboxConnectChannel } from "@/lib/inbox-channel-setup";
 import { isWhatsAppCloudProvider, reviewWhatsAppTemplate, parseWhatsAppTemplateParams, requiresWhatsAppTemplate, type WhatsAppReviewTemplate } from "@/lib/whatsapp-service-window";
 import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachmentAccept, inboxAttachmentLimits,
   inboxAttachmentMediaType, prepareInboxAttachment } from "@/lib/inbox-attachments";
@@ -2337,6 +2337,7 @@ export default function ClienteInboxPage() {
   const channelsRequestRef = useRef<AbortController | null>(null);
   const loadedSecondaryScope = useRef("");
   const [managedQrAvailable, setManagedQrAvailable] = useState(false);
+  const [channelCheckedScope, setChannelCheckedScope] = useState("");
   const [connectTarget, setConnectTarget] = useState<{ scope: string; channelId?: string; chatId: string | null } | null>(null);
   const [composerMode, setComposerMode] = useState<"message" | "note">("message");
   const [sendOnEnter, setSendOnEnter] = useState(false);
@@ -2927,6 +2928,7 @@ export default function ClienteInboxPage() {
     setChannelsState("loading");
     try {
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/channels?view=inbox`, {
+        cache: "no-store",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
       });
       const payload = (await res.json()) as TenantChannelsPayload;
@@ -3663,15 +3665,22 @@ export default function ClienteInboxPage() {
     !activeChat.opportunityUnlinked && !activeChat.isGroup && activeChat.status !== "resolved" && activeChat.status !== "archived");
   const aiRetryAvailable = useMemo(() => shouldOfferAiRetry(activeChat), [activeChat]);
   const activeChannelConfig = useMemo(
-    () => tenantChannels.find((channel) => channel.id === activeChat?.channelId) || null,
-    [activeChat?.channelId, tenantChannels]
+    () => channelsScope && channelsScope === activeChannelsScope
+      ? tenantChannels.find((channel) => channel.id === activeChat?.channelId &&
+        (!activeChat?.channel || channel.type === activeChat.channel)) || null : null,
+    [activeChat?.channel, activeChat?.channelId, activeChannelsScope, channelsScope, tenantChannels]
   );
   const channelIdentity = resolveInboxChannelIdentity(activeChat, selectedChat, activeChannelConfig);
-  const conversationChannelNeedsAttention = hasCurrentChannels && activeChannelConfig && inboxChannelNeedsAttention(activeChannelConfig);
-  const canReconnectConversation = whatsAppAllowed && !!activeChannelConfig && !!tenant?.userId &&
+  const channelIssue = inboxThreadChannelIssue(activeChannelConfig);
+  const channelSendBlocked = channelIssue?.blocksSending === true;
+  const channelIssueScope = JSON.stringify([arrivalScope, activeChannelConfig?.id]);
+  const channelCheckStartedHere = channelIssueScope === channelCheckedScope;
+  const canReconnectConversation = channelSendBlocked && whatsAppAllowed && !!activeChannelConfig && !!tenant?.userId &&
     canPairInboxChannel(activeChannelConfig, { userId: tenant.userId, canManageChannels, canManagePersonalChannel });
-  const channelsSettingsHref = tenant?.tenantId
-    ? inboxChannelSettingsHref(tenant.tenantId, selectedChatId, { channelId: activeChannelConfig?.id }) : null;
+  const canReviewPersonalChannel = !canManageChannels && canManagePersonalChannel && activeChannelConfig?.type === "whatsapp" &&
+    activeChannelConfig.channelScope === "personal" && activeChannelConfig.ownerUserId === tenant?.userId;
+  const channelsSettingsHref = tenant?.tenantId && (canManageChannels || canReviewPersonalChannel)
+    ? inboxChannelSettingsHref(tenant.tenantId, selectedChatId, { channelId: activeChannelConfig?.id, personal: canReviewPersonalChannel }) : null;
   const whatsappWindowClosed = requiresWhatsAppTemplate({
     channel: channelIdentity.channel, provider: channelIdentity.provider,
     requiresTemplate: activeChat?.requiresTemplate,
@@ -4023,7 +4032,8 @@ export default function ClienteInboxPage() {
 
   async function handleSend(event: FormEvent) {
     event.preventDefault();
-    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current || requiresSignIn || noticeSendBlocked) return;
+    if (!tenant?.tenantId || !selectedChatId || !messageText.trim() || !canOperate || sending || textSendInFlight.current ||
+      requiresSignIn || noticeSendBlocked || channelSendBlocked) return;
     if (navigator.onLine === false) {
       setIsOffline(true);
       return;
@@ -4093,6 +4103,7 @@ export default function ClienteInboxPage() {
       setError(null);
       return;
     }
+    if (channelSendBlocked) return;
     if (confirmedNotDelivered && !window.confirm("Confirme somente se a mensagem realmente nao chegou ao cliente. Reenviar pode gerar duplicidade se ela ja tiver sido entregue.")) return;
     setRetryingOutboundJobId(message.outboundJobId);
     setError(null);
@@ -4254,7 +4265,7 @@ export default function ClienteInboxPage() {
 
   async function handleSendMedia(event: { preventDefault(): void }, includeCaption = true) {
     event.preventDefault();
-    if (!mediaFiles.length || !canOperate || !tenant?.tenantId || !selectedChatId || requiresSignIn) return;
+    if (!mediaFiles.length || !canOperate || !tenant?.tenantId || !selectedChatId || requiresSignIn || channelSendBlocked) return;
     if (navigator.onLine === false) {
       setIsOffline(true);
       return;
@@ -6734,7 +6745,7 @@ export default function ClienteInboxPage() {
                 {canManageScheduledFollowUp && tenant?.tenantId && activeChat ? (
                   <ScheduledFollowUp key={JSON.stringify([arrivalScope, activeChat.leadId])} tenantId={tenant.tenantId} chatId={activeChat.id}
                     scheduleId={activeChat.commercialFollowUpId} lastInboundAt={toDate(activeChat.lastClientMessageAt)?.getTime()}
-                    channelsHref={canManageChannels ? channelsSettingsHref : null} />
+                    channelsHref={channelsSettingsHref} />
                 ) : null}
                 {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
                 {canTakeoverThread ? (
@@ -6824,12 +6835,30 @@ export default function ClienteInboxPage() {
               }}>Ver resumo <ArrowRight size={14} aria-hidden="true" /></button>
           </div> : null}
 
-          {conversationChannelNeedsAttention && activeChannelConfig && <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-1.5 text-xs text-[var(--cliente-text)]" role="status">
-            <p className="min-w-0 flex-1">{activeChannelConfig.displayName || "O canal desta conversa"} precisa de atenção.
-              {!canReconnectConversation && !canManageChannels ? " Peça a um administrador para revisar o canal." : ""}</p>
-            {canReconnectConversation ? <button type="button" className="min-h-10 font-semibold underline" onClick={() => openConnectDialog(activeChannelConfig.id)}>Reconectar WhatsApp</button>
-              : canManageChannels && channelsSettingsHref ? <Link className="inline-flex min-h-10 items-center font-semibold underline" href={channelsSettingsHref}>Revisar canal</Link> : null}
-          </div>}
+          {channelIssue && activeChannelConfig ? <section aria-label="Situação do canal"
+            className="flex shrink-0 flex-wrap items-center gap-x-3 border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-1.5 text-xs text-[var(--cliente-text)]">
+            <div className="min-w-0 flex-1 basis-52 break-words" role="status">
+              <p className="font-semibold">{channelIssue.label} · {activeChannelConfig.displayName || formatChannelLabel(channelIdentity.channel)}</p>
+              <p>{channelCheckStartedHere && channelsState === "error" ? "A consulta falhou. Tente atualizar novamente."
+                : activeChannelConfig.source === "agency_env" ? "A Cyprian gerencia este número. A Ajuda pode orientar a revisão."
+                  : !canReconnectConversation && !channelsSettingsHref ? "Peça a um administrador para revisar o canal."
+                    : channelSendBlocked ? "Você pode manter a mensagem no rascunho."
+                      : "A entrada de novas mensagens precisa de revisão."}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3">
+              {canReconnectConversation ? <button type="button" className="min-h-11 font-semibold underline" onClick={() => {
+                rememberQueue();
+                openConnectDialog(activeChannelConfig.id);
+              }}>Reconectar WhatsApp</button>
+                : channelsSettingsHref ? <Link onNavigate={rememberQueue} className="inline-flex min-h-11 items-center font-semibold underline" href={channelsSettingsHref}>Revisar canal</Link> : null}
+              <button type="button" className="min-h-11 font-semibold underline disabled:opacity-60" disabled={channelsState === "loading"} onClick={() => {
+                setChannelCheckedScope(channelIssueScope);
+                void loadTenantChannels();
+              }}>{channelsState === "loading" ? "Atualizando…" : "Atualizar situação"}</button>
+            </div>
+          </section> : null}
+          {channelCheckStartedHere && hasCurrentChannels && !channelIssue && activeChannelConfig?.outboundReady === true
+            ? <p role="status" className="sr-only">Canal disponível para envio.</p> : null}
           {tenant?.tenantId && selectedChatId && selectedChatId === searchParams.get("chatId") && searchParams.get("messageId") ?
             <ReferencedConversationMessage<MessageItem> onClose={() => {
               const href = closeConversationMessage(new URL(window.location.href), selectedChatId, searchParams.get("messageId")!);
@@ -6903,7 +6932,8 @@ export default function ClienteInboxPage() {
                     }}
                     onCopy={() => void handleCopyMessage(message)}
                     onReact={(emoji) => void handleReactToMessage(message.id, emoji)}
-                    onRetryOutbound={(confirmed) => void handleRetryOutbound(message, confirmed)}
+                    onRetryOutbound={channelSendBlocked && message.deliveryErrorCode !== "APPOINTMENT_NOTICE_CHANGED" ? undefined
+                      : (confirmed) => void handleRetryOutbound(message, confirmed)}
                     retrying={retryingOutboundJobId === message.outboundJobId}
                   />
                   </div>
@@ -6998,7 +7028,7 @@ export default function ClienteInboxPage() {
             <div className="inbox-thread-composer inbox-chat-composer shrink-0 border-t border-[var(--cliente-border)] p-3 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:p-4">
               <InboxTemplateComposer key={arrivalScope + (activeChat?.channelId || "")} tenantId={tenant.tenantId} userId={tenant.userId} chatId={selectedChatId}
                 channelId={activeChat?.channelId} contact={activeChat?.contactName || activeLead?.nome || "este contato"}
-                disabled={!canOperate} offline={isOffline} settingsHref={canManageChannels ? channelsSettingsHref : null}
+                disabled={!canOperate || channelSendBlocked} offline={isOffline} settingsHref={channelsSettingsHref}
                 attempts={templateAttempts} onQueued={() => {
                   const context = selectedChatContextRef.current;
                   if (context.chatId === selectedChatId && context.tenantId === tenant.tenantId) void refreshSelected(true);
@@ -7010,7 +7040,8 @@ export default function ClienteInboxPage() {
           >
             {draftPersistenceFailed ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">{DRAFT_STORAGE_NOTICE}</p> : null}
             {!sending && textAttempt ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">
-              {textAttempt.text === messageText.trim() ? "Envio sem confirmação. Você pode tentar de novo com o mesmo texto."
+              {channelSendBlocked ? "Envio anterior sem confirmação. Retome a tentativa quando o canal estiver disponível."
+                : textAttempt.text === messageText.trim() ? "Envio sem confirmação. Você pode tentar de novo com o mesmo texto."
                 : "Envio anterior sem confirmação. Confira o histórico antes de enviar o texto editado."}
             </p> : !messageText.trim() && confirmedTextScope === arrivalScope ? (
               <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-soft)]">Mensagem registrada no histórico.</p>
@@ -7073,7 +7104,7 @@ export default function ClienteInboxPage() {
                 <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-[var(--cliente-surface-muted)] px-3 py-2">
                   <p role="alert" className="flex-1 basis-44 text-xs">{mediaTransfer?.error}</p>
                   <button type="submit" className="min-h-11 rounded-xl border border-[var(--cliente-border-strong)] px-3 text-xs font-semibold hover:bg-[var(--cliente-surface-hover)] disabled:opacity-50"
-                    disabled={sending || sendingMedia || recordingBusy || !canOperate || !canSendMediaInChat || requiresSignIn || isOffline || longAttachmentCaption}>
+                    disabled={sending || sendingMedia || recordingBusy || !canOperate || !canSendMediaInChat || requiresSignIn || isOffline || longAttachmentCaption || channelSendBlocked}>
                     {audioOnly ? "Tentar enviar áudio novamente" : "Tentar enviar arquivos novamente"}
                   </button>
                 </div>
@@ -7087,7 +7118,7 @@ export default function ClienteInboxPage() {
               </div> : null}
               {longAttachmentCaption ? <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <p role="status">A legenda pode ter até 1.024 caracteres. Você pode reduzir o texto ou mantê-lo como rascunho.</p>
-                <button type="button" disabled={sending || sendingMedia || isOffline || !canSendMediaInChat || !canOperate}
+                <button type="button" disabled={sending || sendingMedia || isOffline || !canSendMediaInChat || !canOperate || channelSendBlocked}
                   onClick={(event) => void handleSendMedia(event, false)} className={`${styles.secondaryButton} min-h-11`}>Enviar sem legenda</button>
               </div> : null}
               {recordingNotice ? <p role="status" className="mb-2 text-xs text-[var(--cliente-warning)]">{recordingNotice}</p> : null}
@@ -7210,7 +7241,7 @@ export default function ClienteInboxPage() {
               {!mediaRetryAvailable && <button
                 type="submit"
                 disabled={!selectedChatId || sending || sendingMedia || recordingAudio || requestingMicrophone ||
-                  (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate || requiresSignIn || noticeSendBlocked}
+                  (!messageText.trim() && !mediaFiles.length) || longAttachmentCaption || !canOperate || requiresSignIn || noticeSendBlocked || channelSendBlocked}
                 className={cn(
                   "inbox-channel-send inbox-send-button h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-sm font-semibold text-[#07130C] transition hover:brightness-95 disabled:opacity-55 sm:w-auto sm:px-4 sm:py-2",
                   !messageText.trim() && !mediaFiles.length ? "hidden" : "inline-flex"

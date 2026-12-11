@@ -11,6 +11,8 @@ export type InboxConnectChannel = {
   channelScope?: string;
   ownerUserId?: string;
   inboundReady?: boolean;
+  outboundReady?: boolean;
+  source?: string;
   metadata?: { sessionId?: string };
 };
 
@@ -54,8 +56,10 @@ export function inboxExternalConnections(channels: InboxConnectChannel[]) {
   for (const channel of channels) {
     const type = EXTERNAL_INBOX_TYPES.find((value) => value === channel.type);
     if (!type || channel.status === "inactive") continue;
-    if (isInboxChannelConnected(channel)) connected.add(type);
-    else if (["auth_pending", "connecting", "webhook_pending"].includes(channel.connectionStatus || "")) pending.add(type);
+    if (isInboxChannelConnected(channel)) {
+      connected.add(type);
+      if (channel.outboundReady === false) attention.add(type);
+    } else if (["auth_pending", "connecting", "webhook_pending"].includes(channel.connectionStatus || "")) pending.add(type);
     else attention.add(type);
   }
   return { connected: connected.size > 0, pending: [...pending], attention: [...attention] };
@@ -64,6 +68,21 @@ export function inboxExternalConnections(channels: InboxConnectChannel[]) {
 export function inboxChannelNeedsAttention(channel: InboxConnectChannel) {
   return ["inactive", "error"].includes(channel.status || "") ||
     ["disconnected", "offline", "error", "degraded", "reauth_required", "revoked"].includes(channel.connectionStatus || "");
+}
+
+export function inboxThreadChannelIssue(channel: InboxConnectChannel | null) {
+  if (!channel || !EXTERNAL_INBOX_TYPES.some(type => type === channel.type)) return null;
+  if (inboxChannelNeedsAttention(channel)) {
+    return { label: "Conexão indisponível", blocksSending: true };
+  }
+  if (["auth_pending", "connecting", "qr_required"].includes(channel.connectionStatus || "")) {
+    return { label: "Conexão pendente", blocksSending: true };
+  }
+  if (channel.outboundReady === false) return { label: "Envio indisponível", blocksSending: true };
+  if (channel.inboundReady === false && (channel.outboundReady === true || channel.connectionStatus === "webhook_pending")) {
+    return { label: "Recebimento pendente", blocksSending: false };
+  }
+  return null;
 }
 
 export function inboxChannelSettingsHref(tenantId: string, chatId?: string | null, input: {
@@ -82,7 +101,7 @@ export function inboxChannelSettingsHref(tenantId: string, chatId?: string | nul
 export function inboxChannelReturnHref(tenantId: string | undefined, params: Pick<URLSearchParams, "get">) {
   const chatId = commercialRecordId(params.get("returnChatId"));
   if (!tenantId || tenantId !== params.get("tenantId") || !chatId) return null;
-  return commercialHref("inbox", { tenantId, chatId });
+  return commercialHref("inbox", { tenantId, chatId }) + "&resumeQueue=1";
 }
 
 type ProviderReturnStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
