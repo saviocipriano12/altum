@@ -38,7 +38,7 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesFilterKey, commercialSalesTabFrom, commercialSalesTabHref, type CommercialSalesTab } from "@/lib/client-commercial-navigation";
-import { commercialFinanceStatus, isPlatformSubscriptionFinance, isProjectedProposalRevenue, isProviderSalesFinance, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
+import { activeSalesChargeReview, commercialFinanceStatus, isPlatformSubscriptionFinance, isProjectedProposalRevenue, isProviderSalesFinance, proposalChargeReviews, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
 import { getProposalCreateAttempt, completeProposalCreateAttempt } from "@/lib/proposal-create-attempt";
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
@@ -301,6 +301,8 @@ function CommercialWorkspace() {
   const [wide, setWide] = useState(false);
   const [review, setReview] = useState<CommercialReview | null>(null);
   const [draftToEdit, setDraftToEdit] = useState<BudgetItem | null>(null);
+  const [focusBillingId, setFocusBillingId] = useState<string | null>(null);
+  const billingHeading = useRef<HTMLHeadingElement>(null);
   const detailTrigger = useRef<HTMLButtonElement | null>(null);
   const reviewDialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(false);
@@ -351,6 +353,7 @@ function CommercialWorkspace() {
   });
 
   const [chargeForm, setChargeForm] = useState({
+    fromProposal: false,
     leadId: leadFromQuery,
     budgetId: "",
     description: "",
@@ -668,6 +671,7 @@ function CommercialWorkspace() {
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao atualizar proposta.");
       setNotice(nextStatus === "Aprovado" ? "Aceite registrado." : `Situação da proposta atualizada para ${proposalStatusLabel(nextStatus).toLowerCase()}.`);
       await load();
+      if (nextStatus === "Aprovado") setFocusBillingId(budget.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Falha ao atualizar proposta.");
     } finally {
@@ -728,6 +732,12 @@ function CommercialWorkspace() {
   async function prepareChargeRequest(event: FormEvent) {
     event.preventDefault();
     if (!tenant?.tenantId || !canOperate || operation.current || !chargeForm.leadId || !(Number(chargeForm.amount) > 0)) return;
+    const proposalInView = chargeForm.fromProposal && selectedBudget && chargeForm.budgetId === selectedBudget.id && chargeForm.leadId === selectedBudget.leadId
+      ? selectedBudget.id : null;
+    if (chargeForm.fromProposal && !proposalInView) {
+      setError("Abra a proposta vinculada e confira os dados antes de preparar o pagamento.");
+      return;
+    }
     if (chargeForm.budgetId) {
       const budget = chargeableBudgets.find(item => item.id === chargeForm.budgetId && item.leadId === chargeForm.leadId);
       if (!budget || !canChargeProposal(budget) || budget.valorTotal !== Number(chargeForm.amount)) {
@@ -737,7 +747,7 @@ function CommercialWorkspace() {
       const records = selectedBudget?.id === budget.id ? linkedFinance : finance;
       const alreadyCharged = records.some(item => item.orcamentoId === budget.id && (isProviderSalesFinance(item) || item.status === "pago"));
       const incomplete = selectedBudget?.id === budget.id ? !currentFinance || Boolean(currentFinance.error) : failedSources.includes("lançamentos");
-      if (alreadyCharged || incomplete) {
+      if (alreadyCharged || incomplete || (proposalInView && linkedFinance.length > 1)) {
         setError("Confira os lançamentos da proposta antes de preparar outra cobrança.");
         return;
       }
@@ -762,14 +772,19 @@ function CommercialWorkspace() {
           billingType: chargeForm.billingType,
         }),
       });
-      const payload = (await res.json().catch(() => ({}))) as { error?: string; action?: { status?: string } };
-      if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao preparar cobrança.");
+      const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; tenantId?: string; error?: string; action?: { id?: string; status?: string } };
+      if (!res.ok || payload.error || !payload.ok || payload.tenantId !== tenant.tenantId || !commercialRecordId(payload.action?.id)) {
+        throw new Error(payload.error || "Não foi possível confirmar a preparação da cobrança. Confira as revisões existentes.");
+      }
       setDrawerMode("none");
-      setSalesLocation("finance", { recordId: null, status: "all" });
-      setNotice(payload.action?.status === "executed" ? "Esta cobrança já foi emitida. Confira o lançamento na lista."
-        : payload.action?.status === "pending_approval" ? "Cobrança preparada e aguardando aprovação."
-          : "Confira a cobrança na fila antes de emitir o link.");
+      if (!proposalInView) setSalesLocation("finance", { recordId: null, status: "all" });
       await load();
+      if (proposalInView) setFocusBillingId(proposalInView);
+      if (payload.action?.status === "executed") setNotice("Esta cobrança já foi emitida. Confira o lançamento vinculado.");
+      else if (payload.action?.status === "pending_approval") setNotice("Cobrança preparada e aguardando aprovação.");
+      else if (activeSalesChargeReview({ type: "review_charge", status: payload.action?.status })) {
+        setNotice(proposalInView ? "Confira a situação da cobrança nesta proposta." : "Confira a situação na fila de emissão.");
+      } else setError("Esta revisão foi encerrada. Confira os lançamentos antes de preparar outra cobrança.");
     } catch (err) {
       await load();
       setError(err instanceof Error ? err.message : "Falha ao preparar cobrança.");
@@ -843,6 +858,7 @@ function CommercialWorkspace() {
   function openChargeFromBudget(budget: BudgetItem) {
     if (!canChargeProposal(budget)) return;
     setChargeForm({
+      fromProposal: true,
       leadId: budget.leadId || leadFromQuery || "",
       budgetId: budget.id,
       description: budget.titulo || "Proposta comercial",
@@ -891,7 +907,7 @@ function CommercialWorkspace() {
   }
 
   function openNewCharge() {
-    setChargeForm({ leadId: leadFromQuery, budgetId: "", description: "", amount: "", dueDate: nextBusinessDate(3), billingType: "PIX" });
+    setChargeForm({ fromProposal: false, leadId: leadFromQuery, budgetId: "", description: "", amount: "", dueDate: nextBusinessDate(3), billingType: "PIX" });
     setError(null);
     setDrawerMode("charge");
   }
@@ -915,6 +931,19 @@ function CommercialWorkspace() {
   }
 
   const selectedBudget = selectedRecord?.kind === "proposals" ? (currentProposal?.items ?? budgets).find(item => item.id === selectedRecord.id) : undefined;
+  const selectedBudgetId = selectedBudget?.id;
+  const selectedBudgetStatus = selectedBudget?.status;
+  useEffect(() => {
+    if (!focusBillingId || loading || drawerMode !== "none") return;
+    const frame = requestAnimationFrame(() => {
+      if (focusBillingId === selectedBudgetId) {
+        if (!billingHeading.current || selectedBudgetStatus !== "Aprovado") return;
+        billingHeading.current.focus();
+      }
+      setFocusBillingId(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [drawerMode, focusBillingId, loading, selectedBudgetId, selectedBudgetStatus]);
   const selectedFinance = selectedRecord?.kind === "finance" ? (currentFinance?.items ?? finance).find(item => item.id === selectedRecord.id) : undefined;
   const chargeableBudgets = selectedBudget ? [selectedBudget, ...budgets.filter(item => item.id !== selectedBudget.id)] : budgets;
   const selectedLeadId = selectedBudget?.leadId || selectedFinance?.leadId || leadFromQuery;
@@ -944,10 +973,12 @@ function CommercialWorkspace() {
     return totals;
   }, { paid: 0, pending: 0 }), [filteredFinance]);
   const availableChargeActions = chargeActions.filter(action =>
-    (!leadFromQuery || leadFromQuery === action.leadId) && ["pending_approval", "approved", "executing", "execution_failed"].includes(action.status || ""));
+    (!leadFromQuery || leadFromQuery === action.leadId) && activeSalesChargeReview(action));
   const displayedChargeActions = activeTab === "finance" ? availableChargeActions : [];
-  const hasLinkedChargeAction = Boolean(selectedBudget && availableChargeActions.some(action => action.payload?.budgetId === selectedBudget.id));
+  const linkedChargeActions = proposalChargeReviews(availableChargeActions, selectedBudget);
   const hasIssuedCharge = linkedFinance.some(item => isProviderSalesFinance(item) || item.status === "pago");
+  const hasConfirmedCharge = linkedFinance.some(item => item.asaasChargeId || item.status === "pago");
+  const chargeListUnavailable = failedSources.includes("revisões de cobrança");
   const invoiceUrl = paymentLink(selectedFinance?.invoiceUrl);
   const bankSlipUrl = paymentLink(selectedFinance?.bankSlipUrl);
   const selectedPix = chargePreview?.financeId === selectedFinance?.id ? chargePreview?.pix?.payload : undefined;
@@ -986,6 +1017,26 @@ function CommercialWorkspace() {
     if (review.kind === "finance") void updateFinanceStatus(review.item.id, review.status, review.item.status?.trim() || "");
   }
 
+  function renderChargeReview(action: CommercialChargeAction, pendingLinks = false) {
+    return <div key={action.id} className={styles.queueItem}>
+      <div>
+        <p className="text-sm font-semibold">{action.title || "Cobrança comercial"}</p>
+        <p className={styles.muted}>{formatCrmMoney(action.amount)} · {formatBillingLabel(action.payload?.billingType)} · {formatIsoDayPt(action.payload?.dueDate || undefined)}</p>
+        <p className={styles.muted}>{action.status === "pending_approval" ? "Aguardando aprovação" : action.status === "approved" ? "Aprovada para emissão" : "Emissão em verificação"}</p>
+      </div>
+      {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || chargeListUnavailable || pendingLinks}
+        onClick={() => {
+          if (action.status === "pending_approval") void approveChargeDraft(action);
+          else if (action.status === "approved") setReview({ kind: "charge", item: action });
+          else if (canReconcileCharge(action)) void executeApprovedCharge(action);
+          else void load();
+        }}>
+        {busyId === action.id ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
+        {action.status === "pending_approval" ? "Aprovar cobrança" : action.status === "approved" ? "Revisar emissão" : canReconcileCharge(action) ? "Conferir emissão" : "Atualizar situação"}
+      </CrmButton> : null}
+    </div>;
+  }
+
   const details = (
     <div className={styles.detailBody}>
       {!wide && error ? <p role="alert" className={styles.muted}>{error}</p> : null}
@@ -1020,10 +1071,6 @@ function CommercialWorkspace() {
                 selectedBudget.deliveryRevision && !selectedBudget.commercialDelivery?.state && !expiredProposal(selectedBudget) && !supersededProposal(selectedBudget) ? (
               <CrmButton type="button" tone="primary" disabled={Boolean(busyId) || loading} onClick={() => setReview({ kind: "proposal", item: selectedBudget })}>Aprovar e enviar</CrmButton>
             ) : null}
-            {canOperate && canChargeProposal(selectedBudget) && currentFinance && !currentFinance.error && !hasIssuedCharge && !hasLinkedChargeAction && !failedSources.includes("revisões de cobrança") ? (
-              <CrmButton type="button" onClick={() => openChargeFromBudget(selectedBudget)} disabled={loading}>Preparar cobrança</CrmButton>
-            ) : null}
-            {hasLinkedChargeAction ? <CrmButton type="button" onClick={() => switchTab("finance")}>Ver revisão de cobrança</CrmButton> : null}
             {!linkedConversation && selectedBudget.leadId && hasModule("inbox") ? (
               <CrmLinkButton href={commercialHref("inbox", { tenantId, leadId: selectedBudget.leadId })}>Abrir conversa</CrmLinkButton>
             ) : null}
@@ -1039,6 +1086,39 @@ function CommercialWorkspace() {
                 {BUDGET_STATUSES.map(status => <option key={status} value={status}>{proposalStatusLabel(status)}</option>)}
               </CrmSelect>
             </label>
+          ) : null}
+          {selectedBudget.status === "Aprovado" || linkedFinance.length > 0 || linkedChargeActions.length > 0 ? (
+            <section className={styles.detailGroup} aria-labelledby="proposal-charge-title">
+              <h3 id="proposal-charge-title" ref={billingHeading} tabIndex={-1}>Cobrança da proposta</h3>
+              {linkedFinance.length ? <ul>{linkedFinance.map(item => <li key={item.id}>
+                <CrmButton type="button" onClick={() => selectRecord("finance", item.id)}>
+                  {isProjectedProposalRevenue(item) && item.status === "pendente" ? "A receber" : financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
+                </CrmButton>
+              </li>)}</ul> : <p className={styles.muted}>{currentFinance?.error ??
+                (!currentFinance ? "Conferindo recebimentos…" : "Nenhum recebimento vinculado.")}</p>}
+              {currentFinance?.error ? <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>
+                Tentar consultar recebimentos novamente
+              </CrmButton> : null}
+              {chargeListUnavailable && !hasConfirmedCharge ? <div className={styles.recordActions}>
+                <p className={styles.muted} role="status">A consulta de revisões de cobrança falhou.</p>
+                <CrmButton type="button" disabled={loading} onClick={() => void load()}>Consultar revisões novamente</CrmButton>
+              </div> : null}
+              {linkedFinance.length > 1 && !hasConfirmedCharge ? <p className={styles.muted}>
+                Há mais de um lançamento vinculado. Confira os registros antes de preparar a cobrança.
+              </p> : null}
+              {!hasConfirmedCharge && linkedChargeActions.length > 0 ? (
+                <div className="grid gap-2">
+                  {linkedChargeActions.map(action => renderChargeReview(action,
+                    !canChargeProposal(selectedBudget) || !currentFinance || Boolean(currentFinance.error) || linkedFinance.length > 1))}
+                </div>
+              ) : null}
+              {canOperate && canChargeProposal(selectedBudget) && currentFinance && !currentFinance.error && !hasIssuedCharge &&
+                !linkedChargeActions.length && !chargeListUnavailable && linkedFinance.length < 2 ? (
+                <div className={styles.recordActions}>
+                  <CrmButton type="button" tone="primary" onClick={() => openChargeFromBudget(selectedBudget)} disabled={loading}>Preparar cobrança</CrmButton>
+                </div>
+              ) : null}
+            </section>
           ) : null}
           {versions.length ? <section className={styles.detailGroup}>
             <h3>Versões vinculadas</h3>
@@ -1059,18 +1139,6 @@ function CommercialWorkspace() {
             </div>
             <p className={styles.docText}>{selectedBudget.resumo}</p>
           </section> : null}
-          <section className={styles.detailGroup}>
-            <h3>Recebimentos vinculados</h3>
-            {linkedFinance.length ? <ul>{linkedFinance.map(item => <li key={item.id}>
-              <CrmButton type="button" onClick={() => selectRecord("finance", item.id)}>
-                {isProjectedProposalRevenue(item) && item.status === "pendente" ? "A receber" : financeStatusLabel(item)} · {formatCrmMoney(item.valor)} <ChevronRight size={14} aria-hidden="true" />
-              </CrmButton>
-            </li>)}</ul> : <p className={styles.muted}>{currentFinance?.error ??
-              (!currentFinance ? "Conferindo recebimentos…" : "Nenhum recebimento vinculado.")}</p>}
-            {currentFinance?.error ? <CrmButton type="button" onClick={() => setSelectionRefresh(value => value + 1)}>
-              Tentar consultar recebimentos novamente
-            </CrmButton> : null}
-          </section>
         </>
       ) : selectedFinance ? (
         <>
@@ -1155,25 +1223,7 @@ function CommercialWorkspace() {
 
       {displayedChargeActions.length ? <CrmPanel className={styles.queue}>
         <h2>Fila de emissão</h2>
-        {displayedChargeActions.map(action => (
-          <div key={action.id} className={styles.queueItem}>
-            <div>
-              <p className="text-sm font-semibold">{action.title || "Cobrança comercial"}</p>
-              <p className={styles.muted}>{formatCrmMoney(action.amount)} · {formatBillingLabel(action.payload?.billingType)} · {formatIsoDayPt(action.payload?.dueDate || undefined)}</p>
-              <p className={styles.muted}>{action.status === "pending_approval" ? "Aguardando aprovação" : action.status === "approved" ? "Aprovada para emissão" : "Emissão em verificação"}</p>
-            </div>
-            {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || failedSources.includes("revisões de cobrança")}
-              onClick={() => {
-                if (action.status === "pending_approval") void approveChargeDraft(action);
-                else if (action.status === "approved") setReview({ kind: "charge", item: action });
-                else if (canReconcileCharge(action)) void executeApprovedCharge(action);
-                else void load();
-              }}>
-              {busyId === action.id ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
-              {action.status === "pending_approval" ? "Aprovar cobrança" : action.status === "approved" ? "Revisar emissão" : canReconcileCharge(action) ? "Conferir emissão" : "Atualizar situação"}
-            </CrmButton> : null}
-          </div>
-        ))}
+        {displayedChargeActions.map(action => renderChargeReview(action))}
       </CrmPanel> : null}
 
       <div className={wide && (selectedRecord || activeTab === "finance") ? styles.boardWithDetail : undefined}>
@@ -1436,11 +1486,13 @@ function CommercialWorkspace() {
               leads={leads}
               value={chargeForm.leadId}
               onChange={(leadId) => setChargeForm(c => ({ ...c, leadId, budgetId: "", amount: c.budgetId ? "" : c.amount, description: c.budgetId ? "" : c.description }))}
-              disabled={!canOperate || creatingCharge || Boolean(leadFromQuery)}
+              disabled={!canOperate || creatingCharge || Boolean(leadFromQuery) || chargeForm.fromProposal}
             />
           </div>
           <div>
-            <label htmlFor="charge-proposal" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">Vincular a uma proposta (opcional)</label>
+            <label htmlFor="charge-proposal" className="mb-1 block text-[11.5px] font-medium text-[var(--cliente-card-text-soft)]">
+              {chargeForm.fromProposal ? "Proposta vinculada" : "Vincular a uma proposta (opcional)"}
+            </label>
             <CrmSelect
               id="charge-proposal"
               value={chargeForm.budgetId}
@@ -1453,7 +1505,7 @@ function CommercialWorkspace() {
                   amount: budget?.valorTotal ? String(Number(budget.valorTotal)) : c.budgetId ? "" : c.amount,
                 }));
               }}
-              disabled={!canOperate || creatingCharge || !chargeForm.leadId}
+              disabled={!canOperate || creatingCharge || !chargeForm.leadId || chargeForm.fromProposal}
               className="w-full"
             >
               <option value="">Cobrança avulsa</option>

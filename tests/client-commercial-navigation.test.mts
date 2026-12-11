@@ -5,7 +5,25 @@ import {
   commercialSalesFilter, commercialSalesTab, commercialSalesTabFrom, commercialSalesTabHref, CRM_LIST_SEARCH_LIMIT,
   crmChannelFilter, crmLeadSelection, readCrmList, readInboxQueue, rememberCrmList, rememberInboxQueue, selectInboxConversation,
 } from "../lib/client-commercial-navigation.ts";
-import { commercialFinanceStatus, upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
+import { activeSalesChargeReview, commercialFinanceStatus, proposalChargeReviews, upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
+
+test("a proposal only displays charge reviews from that proposal and customer", () => {
+  const action = { type: "review_charge", leadId: "cliente", status: "pending_approval", payload: { budgetId: "proposta" } };
+  const selected = { ...action, id: "revisão-certa" };
+  const rows = [
+    { ...action, id: "outra-proposta", payload: { budgetId: "outra" } },
+    { ...action, id: "outro-cliente", leadId: "outro" },
+    { ...action, id: "avulsa", payload: { budgetId: null } },
+    { ...action, id: "finalizada", status: "executed" },
+    { ...action, id: "outro-tipo", type: "review_proposal" },
+    selected,
+  ];
+  assert.deepEqual(proposalChargeReviews(rows, { id: "proposta", leadId: "cliente" }), [selected]);
+  assert.deepEqual(proposalChargeReviews(rows, { id: "proposta" }), []);
+  for (const status of ["pending_approval", "approved", "executing", "execution_failed"]) {
+    assert.equal(activeSalesChargeReview({ ...action, status }), true);
+  }
+});
 import { GET as legacyPipeline } from "../app/cliente/painel/pipeline/route.ts";
 
 test("the agenda return restores its selected calendar date and ignores invalid preferences", () => {

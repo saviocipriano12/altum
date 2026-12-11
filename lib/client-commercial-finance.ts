@@ -34,6 +34,18 @@ export function isProjectedProposalRevenue(item: SalesFinanceRecord) {
     (item.sourceMutationId || item.id.startsWith("budget_revenue_")));
 }
 
+type SalesChargeReview = { leadId?: string; type?: string; status?: string; payload?: { budgetId?: string | null } };
+
+export function activeSalesChargeReview(action: SalesChargeReview) {
+  return action.type === "review_charge" && ["pending_approval", "approved", "executing", "execution_failed"].includes(action.status || "");
+}
+
+export function proposalChargeReviews<T extends SalesChargeReview>(actions: T[], proposal?: { id: string; leadId?: string }): T[] {
+  if (!proposal?.leadId) return [];
+  return actions.filter(action =>
+    action.leadId === proposal.leadId && action.payload?.budgetId === proposal.id && activeSalesChargeReview(action));
+}
+
 export function commercialFinanceStatus(item: Pick<SalesFinanceRecord, "status" | "asaasChargeId" | "asaasEvent">) {
   const status = item.status?.trim().toLowerCase();
   if (status === "atrasado") return "vencido";
