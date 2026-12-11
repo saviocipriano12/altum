@@ -527,6 +527,8 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
   }
 
   const handoffSummary = buildSupportHandoffSummary(turns);
+  const currentConversationLinkTurn = [...turns].reverse().find(turn =>
+    turn.destination === "conversations" && turn.conversationId === conversationId)?.id;
   const handoff = <SupportHandoff key={handoffSummary} tenantId={tenantId} userId={userId} initialSummary={handoffSummary}
     onRequested={() => setRequestsRevision(current => current + 1)} />;
 
@@ -558,7 +560,9 @@ function SupportConversation({ tenantId, userId }: { tenantId: string; userId: s
           {turns.map((turn, index) => {
             const isLatest = index === turns.length - 1;
             const isBrowserAlert = turn.role === "assistant" && turn.topic === "notifications";
-            const showDestination = !isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify");
+            const supersededConversationLink = turn.destination === "conversations" && turn.conversationId === conversationId &&
+              turn.id !== currentConversationLinkTurn;
+            const showDestination = !supersededConversationLink && (!isBrowserAlert || (isLatest && turn.browserAlertAction !== "verify"));
             const showImplementation = turn.destination === "implementation" && canManageImplementation;
             const destination = showDestination && turn.destination && Object.hasOwn(DESTINATIONS, turn.destination)
               ? turn.destination === "conversations" && turn.conversationId
