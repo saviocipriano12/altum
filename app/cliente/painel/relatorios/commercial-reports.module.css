@@ -93,6 +93,41 @@
 .facts div { min-width: 0; padding: .55rem .6rem; background: var(--cliente-surface-muted); border-radius: .6rem; }
 .facts dd { margin-top: .15rem; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+.queueIndicators {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .7rem;
+  margin-top: .6rem;
+}
+
+.queueIndicator {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .15rem .25rem;
+  align-items: center;
+  min-height: 3.1rem;
+  padding: .45rem .6rem;
+  border-radius: .6rem;
+  background: var(--cliente-surface-muted);
+  color: var(--cliente-card-text-muted);
+  font-size: .75rem;
+}
+
+.queueIndicator strong {
+  grid-column: 1;
+  color: var(--cliente-card-text);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+a.queueIndicator {
+  box-shadow: inset 0 0 0 1px var(--cliente-border);
+  color: var(--cliente-card-text);
+}
+
+a.queueIndicator:hover { background: var(--cliente-surface-hover); }
+.queueIndicator svg { grid-area: 1 / 2 / 3 / 3; color: var(--cliente-card-text-muted); }
+
 .closingList li + li { border-top: 1px solid var(--cliente-border); }
 .closingRow {
   display: flex;

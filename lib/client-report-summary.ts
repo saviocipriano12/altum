@@ -18,7 +18,7 @@ export function reportPercent(value: number | undefined) {
 
 export function commercialReportSummary(payload?: {
   metrics?: { totalLeads?: number; wonLeads?: number; qualifiedLeads?: number; paidRevenue?: number; conversionRate?: number };
-  operations?: { activeChats?: number; pendingChats?: number; overdueChats?: number; unassignedChats?: number };
+  operations?: { activeChats?: number; awaitingReply?: number; overdueChats?: number; unassignedChats?: number };
 }) {
   const metrics = payload?.metrics;
   const operations = payload?.operations;
@@ -30,7 +30,7 @@ export function commercialReportSummary(payload?: {
     qualifiedLeads: reportNumber(metrics?.qualifiedLeads),
     conversion: totalLeads !== undefined && totalLeads > 0 ? reportNumber(metrics?.conversionRate) : undefined,
     activeChats: reportNumber(operations?.activeChats),
-    pendingChats: reportNumber(operations?.pendingChats),
+    awaitingReply: reportNumber(operations?.awaitingReply),
     overdueChats: reportNumber(operations?.overdueChats),
     unassignedChats: reportNumber(operations?.unassignedChats),
   };

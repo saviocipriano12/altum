@@ -80,7 +80,7 @@ type MetricsSummaryPayload = {
     activeChats?: number;
     overdueChats?: number;
     unassignedChats?: number;
-    pendingChats?: number;
+    awaitingReply?: number;
     teamPerformance?: Array<{
       ownerId?: string;
       ownerName?: string;
@@ -256,7 +256,7 @@ function CommercialReports() {
   const period = periodLabel(metrics?.windows?.current);
   const periodName = period || `Últimos ${range} dias`;
   const leads = portfolio?.items;
-  const { paidRevenue, totalLeads, wonLeads, qualifiedLeads, conversion, activeChats, pendingChats, overdueChats, unassignedChats } = commercialReportSummary(metrics);
+  const { paidRevenue, totalLeads, wonLeads, qualifiedLeads, conversion, activeChats, awaitingReply, overdueChats, unassignedChats } = commercialReportSummary(metrics);
   const campaignHref = `/cliente/painel/campanhas?${new URLSearchParams({ dias: range === 7 ? "7" : "30", ...(tenantId ? { tenantId } : {}) })}`;
   const portfolioNote = portfolioError ? "A carteira está indisponível." : !portfolio ? "Consultando a carteira…" : portfolio.hasMore
     ? `Dados parciais da carteira. ${count(portfolio.items.length)} de ${count(portfolio.total)} contatos consultados.` : null;
@@ -352,7 +352,7 @@ function CommercialReports() {
     ${sectionSet.has("overview") ? `<section><h2>Resumo do período</h2><p class="section-note">Receita de cobranças criadas no período e marcadas como pagas.</p><div class="grid"><div class="card"><div class="label">Receita registrada</div><div class="value">${brl(paidRevenue)}</div></div><div class="card"><div class="label">Leads recebidos</div><div class="value">${count(totalLeads)}</div></div><div class="card"><div class="label">Vendas ganhas</div><div class="value">${count(wonLeads)}</div></div><div class="card"><div class="label">Conversão</div><div class="value">${reportPercent(conversion)}</div></div></div></section>` : ""}
     ${sectionSet.has("sellers") ? `<section><h2>Desempenho comercial</h2><p class="section-note">Vendas e respostas no período. Valor potencial da carteira atual.</p>${portfolioDetails}<div class="table-wrap"><table><thead><tr><th>Responsável</th><th>Leads</th><th>Vendas</th><th>Conversão</th><th>Resposta média</th><th>Valor potencial</th></tr></thead><tbody>${sellerRows || "<tr><td colspan='6'>Sem resultados por vendedor no período.</td></tr>"}</tbody></table></div></section>` : ""}
     ${sectionSet.has("ads") ? `<section><h2>Campanhas no período</h2><div class="table-wrap"><table><thead><tr><th>Campanha</th><th>Investimento</th><th>Leads</th><th>CPL</th><th>Vendas</th></tr></thead><tbody>${campaignRows || "<tr><td colspan='5'>Sem campanhas atribuídas no período.</td></tr>"}</tbody></table></div></section>` : ""}
-    ${sectionSet.has("conversations") ? `<section><h2>Fila atual de conversas</h2><div class="grid"><div class="card"><div class="label">Conversas ativas</div><div class="value">${count(activeChats)}</div></div><div class="card"><div class="label">Aguardando resposta</div><div class="value">${count(pendingChats)}</div></div><div class="card"><div class="label">Sem responsável</div><div class="value">${count(unassignedChats)}</div></div><div class="card"><div class="label">Fora do prazo</div><div class="value">${count(overdueChats)}</div></div></div></section>` : ""}
+    ${sectionSet.has("conversations") ? `<section><h2>Fila atual de conversas</h2><div class="grid"><div class="card"><div class="label">Conversas ativas</div><div class="value">${count(activeChats)}</div></div><div class="card"><div class="label">A responder</div><div class="value">${count(awaitingReply)}</div></div><div class="card"><div class="label">Sem responsável</div><div class="value">${count(unassignedChats)}</div></div><div class="card"><div class="label">Fora do prazo</div><div class="value">${count(overdueChats)}</div></div></div></section>` : ""}
     ${sectionSet.has("leads") ? `<section><h2>Qualidade da carteira</h2>${portfolioDetails}<div class="lead-summary"><strong>${count(qualifiedLeads)}</strong> leads qualificados no período. Carteira atual com <strong>${count(leads?.filter(lead => String(lead.heat || "").toLowerCase() === "quente").length)}</strong> oportunidades quentes e <strong>${brl(leads?.reduce((sum, lead) => sum + num(lead.potentialValue), 0))}</strong> em valor potencial.</div></section>` : ""}
     ${sectionSet.has("funnel") ? `<section><h2>Funil atual</h2>${portfolioDetails}<div class="table-wrap"><table><thead><tr><th>Etapa</th><th>Oportunidades</th><th>Valor potencial</th></tr></thead><tbody>${funnelRows || `<tr><td colspan="3">${portfolio ? "Sem oportunidades no funil." : "Sem dados da carteira."}</td></tr>`}</tbody></table></div></section>` : ""}
     <footer class="footer">Um traço indica que o dado está indisponível.</footer>
@@ -377,6 +377,17 @@ function CommercialReports() {
   const dailyHref = dailyReportHistoryHref(tenantId, String(range));
   const reportPending = !metrics && !currentError;
   const queueHref = tenantId ? `/cliente/painel/inbox?tenantId=${encodeURIComponent(tenantId)}` : "/cliente/painel/inbox";
+  function filteredQueueHref(filter: { queue: string } | { assignee: string }) {
+    const query = new URLSearchParams({ ...filter, useSavedFilters: "0" });
+    if (tenantId) query.set("tenantId", tenantId);
+    return `/cliente/painel/inbox?${query}`;
+  }
+
+  const queueIndicators = [
+    { label: "A responder", value: awaitingReply, queue: "awaiting_reply" },
+    { label: "Sem responsável", value: unassignedChats, queue: "unassigned" },
+    { label: "Fora do prazo", value: overdueChats, queue: "sla_breached" },
+  ];
   const canOpenCampaigns = hasModule("marketing") && hasCapability("view_team_records");
 
   return (
@@ -459,12 +470,18 @@ function CommercialReports() {
               <h2>Fila atual de conversas</h2>
               <Link href={queueHref} className={styles.actionLink}>Abrir conversas</Link>
             </div>
-            <dl className={styles.facts}>
-              <div><dt>Ativas</dt><dd>{count(activeChats)}</dd></div>
-              <div><dt>Aguardando resposta</dt><dd>{count(pendingChats)}</dd></div>
-              <div><dt>Sem responsável</dt><dd>{count(unassignedChats)}</dd></div>
-              <div><dt>Fora do prazo</dt><dd>{count(overdueChats)}</dd></div>
-            </dl>
+            <ul className={styles.queueIndicators}>
+              <li><span className={styles.queueIndicator}>Ativas <strong>{count(activeChats)}</strong></span></li>
+              {queueIndicators.map(({ label, value, queue }) => (
+                <li key={queue}>
+                  <Link href={filteredQueueHref({ queue })} className={styles.queueIndicator}>
+                    <span>{label}</span>
+                    <strong>{count(value)}</strong>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
           </PanelCard>
 
           <PanelCard className={styles.section}>
@@ -494,7 +511,7 @@ function CommercialReports() {
                     <p className="text-sm font-semibold">{seller.name}</p>
                     <p className="text-xs text-[var(--cliente-card-text-muted)]">{count(seller.totalLeads)} leads · {count(seller.wonLeads)} vendas · {reportPercent(seller.winRate)}</p>
                   </div>
-                  <Link href={`${queueHref}${tenantId ? "&" : "?"}assignee=${encodeURIComponent(seller.id)}`} className={styles.actionLink} aria-label={`Ver conversas de ${seller.name}`}>
+                  <Link href={filteredQueueHref({ assignee: seller.id })} className={styles.actionLink} aria-label={`Ver conversas de ${seller.name}`}>
                     Conversas <ChevronRight size={15} aria-hidden="true" />
                   </Link>
                 </div>

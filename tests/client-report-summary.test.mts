@@ -7,11 +7,16 @@ test("reports preserve authoritative zero values and distinguish unavailable met
   assert.equal(summary.paidRevenue, 0);
   assert.equal(summary.totalLeads, 0);
   assert.equal(summary.activeChats, 0);
-  assert.equal(summary.pendingChats, undefined);
+  assert.equal(summary.awaitingReply, undefined);
   assert.equal(summary.qualifiedLeads, undefined);
   assert.equal(summary.conversion, undefined);
   assert.equal(commercialReportSummary({ metrics: { totalLeads: 2, conversionRate: 0 } }).conversion, 0);
   assert.equal(commercialReportSummary().paidRevenue, undefined);
+});
+
+test("reports use the reply queue count, including its explicit zero", () => {
+  assert.equal(commercialReportSummary({ operations: { awaitingReply: 0, overdueChats: 0 } }).awaitingReply, 0);
+  assert.equal(commercialReportSummary({ operations: { awaitingReply: 8, overdueChats: 3 } }).awaitingReply, 8);
 });
 
 test("report percentages use the server's 0–100 scale and ranges match the endpoint", () => {
