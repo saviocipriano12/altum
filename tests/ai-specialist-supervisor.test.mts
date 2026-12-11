@@ -79,6 +79,12 @@ test("pedido humano vence qualquer roteamento interno", () => {
   assert.equal(result.confidence, 0.99);
 });
 
+test("retirar um pedido de reunião mantém o papel de agenda sem desviar pedidos de suporte", () => {
+  assert.equal(decision({inboundText: "Pode cancelar o pedido de reunião", pendingAppointmentChange: true}).selectedSpecialist, "sdr");
+  assert.equal(decision({inboundText: "Quero cancelar minha assinatura"}).reason, "post_sale_continuity");
+  assert.equal(decision({inboundText: "Quero falar com um atendente humano agora", pendingAppointmentChange: true}).mode, "human_handoff");
+});
+
 test("variacoes reais de pedido humano, incidente e closer ativo sao classificadas", () => {
   assert.equal(decision({ inboundText: "Quero falar com uma pessoa agora, por favor." }).mode, "human_handoff");
   assert.equal(

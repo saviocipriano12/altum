@@ -2,6 +2,7 @@
 
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import type { PendingAppointmentChange } from "@/lib/appointment-request";
 
 export type EditableAppointment = {
   id: string;
@@ -14,6 +15,7 @@ export type EditableAppointment = {
   endAt?: string | null;
   requestedByCustomer?: boolean;
   notes?: string | null;
+  customerRequestUpdate?: { kind: PendingAppointmentChange; text: string; messageId: string; messageGeneration: string; messageRevision: string };
   version?: number;
   expectedRevision?: string;
 };

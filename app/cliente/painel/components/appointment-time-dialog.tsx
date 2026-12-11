@@ -185,6 +185,10 @@ export function AppointmentTimeDialog({ tenantId, appointment, onDismiss, onConf
             <p className="font-medium">Pedido original</p>
             <p className="whitespace-pre-wrap break-words text-[var(--cliente-card-text-muted)]">{baseline.notes}</p>
           </div>}
+          {confirmingDraft && baseline.customerRequestUpdate && !customerReview && <div className="space-y-1 text-sm">
+            <p className="font-medium">Resposta mais recente do cliente</p>
+            <p className="whitespace-pre-wrap break-words text-[var(--cliente-card-text-muted)]">{baseline.customerRequestUpdate.text}</p>
+          </div>}
           {!confirmingDraft && <div className="text-sm text-[var(--cliente-card-text-muted)]">
             <p>Início atual · {formatLocalCalendarTime(baseline.startAt, "Sem data", companyTimeZone)}</p>
             {baseline.endAt && <p>Fim atual · {formatLocalCalendarTime(baseline.endAt, "Sem data", companyTimeZone)}</p>}

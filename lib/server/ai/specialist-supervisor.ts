@@ -150,6 +150,7 @@ export function superviseAiSpecialist(input: {
   leadMemory: AltumLeadMemory | null;
   extractedFields?: Record<string, string> | null;
   confirmedHandoffOffer?: boolean;
+  pendingAppointmentChange?: boolean;
 }): AiSpecialistSupervisorDecision {
   const configuredRole = normalizeAltumAssistantRole(input.configuredRole);
   const text = normalized(input.inboundText);
@@ -187,6 +188,7 @@ export function superviseAiSpecialist(input: {
   if (input.confirmedHandoffOffer || requestsHumanHandoff(input.inboundText)) {
     return decide(null, "explicit_human_request", 0.99, "human_handoff");
   }
+  if (input.pendingAppointmentChange) return decide(configuredRole, "configured_specialist", 0.99);
 
   const supportIncident = /\b(erro|falha|nao funciona|parou de funcionar|nao chegou|travou|cobranca indevida|problema|cancelar|reembolso)\b/.test(text);
   const existingCustomer =

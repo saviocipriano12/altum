@@ -1501,10 +1501,16 @@ function AgendaBucketSection({
           if (entry.kind === "appointment") {
             const apt = entry.raw;
             const customerRequest = apt.status === "draft" && apt.requestedByCustomer;
-            const badge = customerRequest ? { label: "Pedido do cliente", tone: "ai" as const } : appointmentStatusBadge(apt.status);
+            const customerUpdate = apt.customerRequestUpdate;
+            const customerWithdrawal = apt.status === "canceled" && customerUpdate?.kind === "cancel";
+            const badge = customerRequest ? { label: customerUpdate ? "Pedido atualizado" : "Pedido do cliente", tone: "ai" as const }
+              : customerWithdrawal ? { label: "Retirado pelo cliente", tone: "neutral" as const }
+              : appointmentStatusBadge(apt.status);
             const sourceHref = apt.requestedByCustomer && apt.sourceMessageId ? scopeConversationSourceHref(
               conversationSourceHref(apt.sourceChatId, apt.sourceMessageId, apt.sourceMessageGeneration, apt.sourceMessageRevision), tenantId,
             ) : null;
+            const updateHref = customerUpdate ? scopeConversationSourceHref(conversationSourceHref(apt.sourceChatId,
+              customerUpdate.messageId, customerUpdate.messageGeneration, customerUpdate.messageRevision), tenantId) : null;
             const notifyHref = sourceHref && canReplyInInbox && apt.status === "confirmed" &&
               entry.start !== null && entry.start > now.getTime()
               ? sourceHref + "&confirmAppointmentId=" + encodeURIComponent(apt.id) : null;
@@ -1533,15 +1539,15 @@ function AgendaBucketSection({
                       ) : null}
                     </div>
                     <p className="mt-0.5 break-words text-xs text-[var(--cliente-text-soft)] tabular-nums">
-                      {formatCrmDate(apt.startAt, "Horário a definir")}
+                      {formatCrmDate(apt.startAt, customerWithdrawal ? "Sem horário reservado" : "Horário a definir")}
                       {entry.end !== undefined && entry.start !== null && entry.end > entry.start ? ` – ${formatCrmDate(apt.endAt)}` : ""}
                       {" · "}
                       {apt.leadName || "Sem cliente"}
                       {apt.leadCompany ? ` (${apt.leadCompany})` : ""}
                       {apt.ownerName ? ` · Resp: ${apt.ownerName}` : ""}
                     </p>
-                    {customerRequest && apt.notes ? (
-                      <p className="mt-1 max-w-prose break-words text-xs text-[var(--cliente-text)]">{apt.notes}</p>
+                    {(customerRequest || customerWithdrawal) && (customerUpdate?.text || apt.notes) ? (
+                      <p className="mt-1 max-w-prose break-words text-xs text-[var(--cliente-text)]">{customerUpdate?.text || apt.notes}</p>
                     ) : null}
                   </div>
                 </div>
@@ -1560,14 +1566,14 @@ function AgendaBucketSection({
                   ) : null}
                   {canViewInbox && apt.leadId ? (
                     <Link
-                      href={notifyHref || sourceHref || recordHref("inbox", apt.leadId)}
+                      href={notifyHref || updateHref || sourceHref || recordHref("inbox", apt.leadId)}
                       className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" aria-hidden="true" />
-                      {notifyHref ? "Avisar cliente" : sourceHref ? "Ver pedido" : "Chat"}
+                      {notifyHref ? "Avisar cliente" : updateHref ? "Ver resposta" : sourceHref ? "Ver pedido" : "Chat"}
                     </Link>
                   ) : null}
-                  {apt.leadId && hasAssistedMeetings ? (
+                  {apt.leadId && hasAssistedMeetings && apt.startAt && apt.status !== "canceled" ? (
                     <Link
                       href={`/cliente/painel/reunioes-assistidas?appointmentId=${encodeURIComponent(apt.id)}&leadId=${encodeURIComponent(apt.leadId)}`}
                       className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-ai)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"

@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {FieldValue} from "firebase-admin/firestore";
+import {FieldValue, Timestamp} from "firebase-admin/firestore";
 import {adminDb} from "@/app/lib/server/firebase-admin";
 import {matchesConversationCommercialFence, type ConversationCommercialFence} from "./conversation-commercial-context";
 import {AgentCommercialContextChanged} from "./agent-commercial-task";
@@ -10,6 +10,9 @@ import {getChatStateDocId} from "@/lib/server/chat-state-identity";
 import {assertChatStateScope} from "@/lib/chat-state-scope";
 import {hasTenantModule, normalizeTenantEntitlements} from "@/lib/tenant-entitlements";
 import {observationSnapshotVersion} from "./observation-receipt-identity";
+import type {PendingAppointmentChange} from "@/lib/appointment-request";
+import {isConversationMessageId} from "@/lib/conversation-source-link";
+import {resolveCommercialAgentDeadlines} from "@/lib/commercial-agent-action";
 
 export type ConversationDraftInput = {
   tenantId: string; leadId: string; conversationFence?: ConversationCommercialFence;
@@ -17,6 +20,124 @@ export type ConversationDraftInput = {
   slot?: {startAt: string; endAt: string};
   requestedByCustomer?: true;
 };
+
+async function readCustomerAppointmentMessage(tx: FirebaseFirestore.Transaction, fence: ConversationCommercialFence, summary: string | null) {
+  const [chatState, settings, entitlements, message] = await tx.getAll(
+    adminDb.collection("chat_state").doc(getChatStateDocId(fence.tenantId, fence.chatId)),
+    adminDb.collection("tenant_settings").doc(fence.tenantId),
+    adminDb.collection("tenant_entitlements").doc(fence.tenantId),
+    adminDb.collection("messages").doc(fence.messageId),
+  );
+  assertChatStateScope(chatState.data(), fence.tenantId, fence.chatId);
+  const state = chatState.data(), ai = settings.get("ai");
+  const text = message.get("text") || message.get("message") || message.get("body") || message.get("content") || message.get("caption");
+  if (!settings.exists || ai?.enabled === false || ai?.responsePaused === true ||
+    normalizeTenantAiOperatingProfile(ai?.operatingProfile).autonomyMode === "copilot" || state?.aiEnabled === false ||
+    state?.humanOwnerUserId || state?.pausedUntil?.toMillis?.() > Date.now() || message.get("deletedAt") ||
+    message.get("sender") !== "client" || message.get("type") !== "text" ||
+    typeof text !== "string" || text.replace(/\s+/g, " ").trim().slice(0, 1400) !== summary ||
+    (entitlements.exists && !hasTenantModule(normalizeTenantEntitlements(fence.tenantId, entitlements.data()), "crm"))) {
+    throw new AgentCommercialContextChanged();
+  }
+  const born = message.createTime!;
+  return {message, sourceMessageGeneration: `${String(born.seconds).padStart(12, "0")}:${String(born.nanoseconds).padStart(9, "0")}`,
+    sourceMessageRevision: observationSnapshotVersion(message.updateTime)};
+}
+
+const appointmentChangeReceipt = (fence: ConversationCommercialFence) => adminDb.collection("leads").doc(fence.leadId)
+  .collection("events").doc("appointment_request_change_" + createHash("sha256")
+    .update(JSON.stringify([fence.tenantId, fence.chatId, observationSnapshotVersion(fence.chatGeneration), fence.messageId])).digest("hex"));
+
+function conversationAppointments(fence: ConversationCommercialFence) {
+  return adminDb.collection("appointments").where("tenantId", "==", fence.tenantId).where("leadId", "==", fence.leadId)
+    .where("status", "in", ["draft", "canceled", "scheduled", "confirmed"])
+    .where("sourceChatId", "==", fence.chatId).where("requestedByCustomer", "==", true);
+}
+
+function expiredAppointmentRequest(appointment: FirebaseFirestore.DocumentSnapshot) {
+  return appointment.get("status") === "canceled" && appointment.get("cancelReason") === "ai_suggestion_expired" &&
+    appointment.get("canceledByCustomer") !== true;
+}
+
+function singlePendingAppointment(rows: FirebaseFirestore.QuerySnapshot, fence: ConversationCommercialFence) {
+  const matching = rows.docs.filter(row => row.get("source") === "altum_agent_v2" &&
+    row.get("sourceLeadGeneration")?.isEqual?.(fence.leadGeneration));
+  const now = Date.now();
+  if (matching.some(row => ["scheduled", "confirmed"].includes(row.get("status")) &&
+    Date.parse(row.get("endAt") || row.get("startAt")) >= now)) return null;
+  const undated = matching.filter(row => !row.get("startAt") && !row.get("endAt"));
+  const drafts = undated.filter(row => row.get("status") === "draft");
+  const candidates = drafts.length ? drafts : undated.filter(expiredAppointmentRequest);
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+export async function findPendingCustomerAppointment(fence: ConversationCommercialFence) {
+  const [receipt, drafts] = await Promise.all([appointmentChangeReceipt(fence).get(), conversationAppointments(fence).get()]);
+  if (receipt.exists) {
+    const referenceId = receipt.get("referenceId");
+    return isConversationMessageId(referenceId) && receipt.get("tenantId") === fence.tenantId &&
+      observationSnapshotVersion(fence.messageVersion) === receipt.get("sourceMessageRevision") ? referenceId : null;
+  }
+  return singlePendingAppointment(drafts, fence)?.id ?? null;
+}
+
+/** A customer's newer preference changes the draft and its review, without reserving a slot. */
+export async function changePendingCustomerAppointment(fence: ConversationCommercialFence, appointmentId: string,
+  kind: PendingAppointmentChange, summary: string) {
+  return adminDb.runTransaction(async tx => {
+    if (!await matchesConversationCommercialFence(tx, fence)) throw new AgentCommercialContextChanged();
+    const {message, sourceMessageGeneration, sourceMessageRevision} = await readCustomerAppointmentMessage(tx, fence, summary);
+    const receiptRef = appointmentChangeReceipt(fence);
+    const appointmentRef = adminDb.collection("appointments").doc(appointmentId);
+    const [receipt, appointment] = await tx.getAll(receiptRef, appointmentRef);
+    if (receipt.exists) {
+      if (receipt.get("tenantId") !== fence.tenantId || receipt.get("referenceId") !== appointmentId ||
+        receipt.get("sourceMessageRevision") !== sourceMessageRevision || receipt.get("changeKind") !== kind ||
+        appointment.get("customerRequestUpdate.messageId") !== fence.messageId ||
+        appointment.get("status") !== (kind === "cancel" ? "canceled" : "draft")) throw new AgentCommercialContextChanged();
+      return;
+    }
+    const originalId = appointment.get("sourceMessageId"), reviewId = appointment.get("reviewActionId");
+    const occurred = message.get("createdAt");
+    if (!(occurred instanceof Timestamp) || !isConversationMessageId(originalId) ||
+      typeof reviewId !== "string" || !/^agent_review_[a-f0-9]{64}$/.test(reviewId)) throw new AgentCommercialContextChanged();
+    const [original, review] = await tx.getAll(adminDb.collection("messages").doc(originalId), adminDb.collection("commercial_agent_actions").doc(reviewId));
+    const [drafts, newer] = await Promise.all([tx.get(conversationAppointments(fence)),
+      tx.get(adminDb.collection("messages").where("tenantId", "==", fence.tenantId).where("chatId", "==", fence.chatId)
+        .where("sender", "==", "client").where("createdAt", ">", occurred).orderBy("createdAt", "desc").limit(1))]);
+    const originalTime = original.get("createdAt"), previousTime = appointment.get("customerRequestUpdate.occurredAt") ?? originalTime;
+    const expired = expiredAppointmentRequest(appointment);
+    if (singlePendingAppointment(drafts, fence)?.id !== appointmentId || !newer.empty || !(previousTime instanceof Timestamp) ||
+      occurred.toMillis() <= previousTime.toMillis() || original.get("tenantId") !== fence.tenantId || original.get("chatId") !== fence.chatId ||
+      original.get("sender") !== "client" || original.get("deletedAt") ||
+      observationSnapshotVersion(original.updateTime) !== appointment.get("sourceMessageRevision") ||
+      (expired ? review.get("status") !== "expired" || review.get("expirationReason") !== "approval_window_elapsed" : review.get("status") !== "pending_approval") ||
+      review.get("tenantId") !== fence.tenantId || review.get("leadId") !== fence.leadId || review.get("type") !== "review_appointment" ||
+      review.get("referenceCollection") !== "appointments" || review.get("referenceId") !== appointmentId ||
+      review.get("sourceMessageId") !== (appointment.get("reviewOriginMessageId") || originalId)) throw new AgentCommercialContextChanged();
+    const now = FieldValue.serverTimestamp();
+    const cancel = kind === "cancel";
+    const renewed = expired && !cancel ? await prepareConversationCommercialAction(tx, {
+      tenantId: fence.tenantId, leadId: fence.leadId, chatId: fence.chatId, conversationFence: fence,
+      type: "review_appointment", title: "Revisar pedido de reunião atualizado", detail: summary,
+      referenceCollection: "appointments", referenceId: appointmentId, dedupeKey: `appointment:${appointmentId}:renewal`,
+      payload: {requiresCustomerConfirmation: true},
+    }) : null;
+    tx.update(appointmentRef, {customerRequestUpdate: {kind, text: summary, messageId: fence.messageId,
+      messageGeneration: sourceMessageGeneration, messageRevision: sourceMessageRevision, occurredAt: occurred},
+      ...(cancel ? {status: "canceled", canceledByCustomer: true, cancelReason: "customer_request_withdrawn"} : {}),
+      ...(renewed ? {status: "draft", cancelReason: FieldValue.delete(), reviewActionId: renewed.result.id, reviewOriginMessageId: fence.messageId} : {}),
+      version: FieldValue.increment(1), updatedAt: now});
+    if (!expired) tx.update(review.ref, cancel ? {status: "rejected", reviewNote: "O cliente retirou o pedido de reunião.",
+      reviewedBy: "ai_sales_agent", reviewedAt: now, updatedAt: now} : {detail: summary, updatedAt: now,
+      ...resolveCommercialAgentDeadlines("review_appointment", new Date()), escalationLevel: 0});
+    renewed?.write();
+    tx.create(receiptRef, {tenantId: fence.tenantId, type: cancel ? "ai_appointment_request_withdrawn" : "ai_appointment_request_updated",
+      title: cancel ? "Cliente retirou o pedido de reunião" : "Cliente alterou o pedido de reunião", changeKind: kind,
+      referenceId: appointmentId, referenceCollection: "appointments", evidenceMessageId: fence.messageId, sourceMessageRevision,
+      sourceChatId: fence.chatId, actorId: "ai_sales_agent", actorName: "AI Sales Agent", createdAt: now});
+  });
+}
 
 /** A stable draft, its review, audit and neutral outcome share one source/commit. */
 export async function createConversationCommercialDraft(input: ConversationDraftInput) {
@@ -33,27 +154,8 @@ export async function createConversationCommercialDraft(input: ConversationDraft
     let requestSource: {sourceMessageGeneration: string; sourceMessageRevision: string} | null = null;
     if (input.requestedByCustomer) {
       if (input.kind !== "appointment" || input.slot) throw new Error("CRM_CUSTOMER_REQUEST_DRAFT_INVALID");
-      const [chatState, settings, entitlements, message] = await tx.getAll(
-        adminDb.collection("chat_state").doc(getChatStateDocId(fence.tenantId, fence.chatId)),
-        adminDb.collection("tenant_settings").doc(fence.tenantId),
-        adminDb.collection("tenant_entitlements").doc(fence.tenantId),
-        adminDb.collection("messages").doc(fence.messageId),
-      );
-      assertChatStateScope(chatState.data(), fence.tenantId, fence.chatId);
-      const state = chatState.data(), ai = settings.get("ai");
-      const recordedText = message.get("text") || message.get("message") || message.get("body") || message.get("content") || message.get("caption");
-      if (!settings.exists || ai?.enabled === false || ai?.responsePaused === true ||
-        normalizeTenantAiOperatingProfile(ai?.operatingProfile).autonomyMode === "copilot" || state?.aiEnabled === false ||
-        state?.humanOwnerUserId || state?.pausedUntil?.toMillis?.() > Date.now() ||
-        message.get("sender") !== "client" || message.get("type") !== "text" ||
-        typeof recordedText !== "string" || recordedText.replace(/\s+/g, " ").trim().slice(0, 1400) !== input.summary ||
-        (entitlements.exists && !hasTenantModule(normalizeTenantEntitlements(fence.tenantId, entitlements.data()), "crm"))) {
-        throw new AgentCommercialContextChanged();
-      }
-      const born = message.createTime!;
-      const sourceMessageGeneration = String(born.seconds).padStart(12, "0") + ":" + String(born.nanoseconds).padStart(9, "0");
-      requestSource = {sourceMessageGeneration,
-        sourceMessageRevision: observationSnapshotVersion(fence.messageVersion)};
+      const {sourceMessageGeneration, sourceMessageRevision} = await readCustomerAppointmentMessage(tx, fence, input.summary);
+      requestSource = {sourceMessageGeneration, sourceMessageRevision};
     }
     const saved = await tx.get(ref), lead = (await tx.get(leadRef)).data()!, receipt = await tx.get(eventRef);
     if (saved.exists) {

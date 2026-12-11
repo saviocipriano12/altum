@@ -206,6 +206,9 @@ export async function commitAppointmentChange(input: {
       }
     }
     const scheduled = ["scheduled", "confirmed"].includes(String(next.status)) || current.status === "draft" && ["completed", "no_show"].includes(String(next.status));
+    if (current.status === "canceled" && current.canceledByCustomer === true && next.status !== "canceled") {
+      throw new AppointmentChangeError(409, "appointment_customer_request_withdrawn", "O cliente retirou este pedido. Crie um novo compromisso se ele pedir para retomar.");
+    }
     const start = appointmentDateIso(next.startAt), end = appointmentDateIso(next.endAt);
     if (scheduled && (!start || !end || Date.parse(end) <= Date.parse(start))) throw new AppointmentChangeError(400, "appointment_date_required", "Defina início e fim válidos na Agenda antes de confirmar o compromisso.");
     if (scheduled && current.status === "draft" && current.requestedByCustomer === true) {

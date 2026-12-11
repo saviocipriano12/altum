@@ -2,14 +2,15 @@ import test, {after, mock} from "node:test";
 import assert from "node:assert/strict";
 Object.assign(process.env, {FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: ""});
 const {adminDb} = await import("../app/lib/server/firebase-admin.ts");
-const {createConversationCommercialDraft: create} = await import("../lib/server/crm/agent-commercial-draft.ts");
+const {createConversationCommercialDraft: create, findPendingCustomerAppointment, changePendingCustomerAppointment} = await import("../lib/server/crm/agent-commercial-draft.ts");
 const {recordCommercialAgentAction: review} = await import("../lib/server/commercial-agent-actions.ts");
 const {getUnambiguousConversationLead: target} = await import("../lib/server/crm/conversation-commercial-context.ts");
 const {AgentCommercialContextChanged} = await import("../lib/server/crm/agent-commercial-task.ts");
+const {applyCommercialAgentSla} = await import("../lib/server/commercial-agent-sla.ts");
 const tenantId = `qa_agent_drafts_${Date.now()}`; let sequence = 0;
 after(async () => {
   mock.restoreAll();
-  for (const name of ["leads", "chats", "messages", "orcamentos", "appointments", "commercial_agent_actions", "ai_learning_outcomes", "ai_tenant_learning_daily", "lead_tasks"]) {
+  for (const name of ["leads", "chats", "messages", "orcamentos", "appointments", "commercial_agent_actions", "ai_learning_outcomes", "ai_tenant_learning_daily", "lead_tasks", "tenant_settings"]) {
     for (const doc of (await adminDb.collection(name).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
   }
   await adminDb.terminate();
@@ -103,4 +104,96 @@ test("an AI appointment without a provided range stays undated until human sched
   await create(input); const draft = (await f.rows(f.collection)).docs[0].data();
   assert.equal(draft.startAt, null); assert.equal(draft.endAt, null); assert.equal(draft.status, "draft");
   assert.equal(draft.slotSource, null); assert.equal(draft.requiresCustomerConfirmation, true);
+});
+
+async function pendingCustomerRequest() {
+  const f = await fixture("appointment");
+  await adminDb.collection("tenant_settings").doc(tenantId).set({tenantId, ai: {enabled: true}});
+  const initialTime = Date.now() - 80 * 3600_000;
+  const summary = "Quero agendar uma reunião na quinta às 15h";
+  await f.message.update({sender: "client", type: "text", text: summary, createdAt: new Date(initialTime)});
+  const {slot, ...input} = f.input; void slot;
+  const id = await create({...input, summary, requestedByCustomer: true,
+    conversationFence: {...input.conversationFence, messageVersion: (await f.message.get()).updateTime!}});
+  const messageAfter = async (hours: number, text: string) => {
+    const message = await adminDb.collection("messages").add({tenantId, leadId: f.lead.id, chatId: f.chat.id, sender: "client", type: "text",
+      text, createdAt: new Date(initialTime + hours * 3600_000)});
+    return {...input.conversationFence, messageId: message.id, messageVersion: (await message.get()).updateTime!};
+  };
+  return {f, id, summary, messageAfter, appointment: adminDb.collection("appointments").doc(id)};
+}
+
+test("a delayed correction updates the only pending draft, and explicit withdrawal closes it once", async () => {
+  const {f, id, summary, messageAfter, appointment} = await pendingCustomerRequest();
+  const text = "Pode ser sexta às 10h?";
+  const correction = await messageAfter(49, text);
+  assert.equal(await findPendingCustomerAppointment(correction), id);
+  await Promise.all([changePendingCustomerAppointment(correction, id, "preference", text),
+    changePendingCustomerAppointment(correction, id, "preference", text)]);
+  const updated = await appointment.get();
+  assert.equal(updated.get("notes"), summary);
+  assert.equal(updated.get("customerRequestUpdate.text"), text);
+  assert.equal(updated.get("customerRequestUpdate.messageId"), correction.messageId);
+  assert.equal(updated.get("version"), 2);
+  assert.equal(updated.get("startAt"), null);
+  const review = (await f.rows("commercial_agent_actions")).docs[0].ref;
+  assert.equal((await review.get()).get("detail"), text);
+
+  const cancelText = "Pode cancelar a reunião";
+  const withdraw = await messageAfter(75, cancelText);
+  await changePendingCustomerAppointment(withdraw, id, "cancel", cancelText);
+  assert.equal(await findPendingCustomerAppointment(withdraw), id);
+  await changePendingCustomerAppointment(withdraw, id, "cancel", cancelText);
+  const canceled = await appointment.get();
+  assert.equal(canceled.get("status"), "canceled");
+  assert.equal(canceled.get("startAt"), null);
+  assert.equal(canceled.get("version"), 3);
+  assert.equal((await review.get()).get("status"), "rejected");
+  assert.equal((await f.lead.collection("events").get()).size, 3);
+  await assert.rejects(changePendingCustomerAppointment(correction, id, "preference", text), AgentCommercialContextChanged);
+});
+
+test("a newer reply, a booked slot or paused responses prevent automatic changes", async () => {
+  for (const scenario of ["superseded", "booked", "paused"]) {
+    const {id, messageAfter, appointment} = await pendingCustomerRequest();
+    const text = "Pode cancelar a reunião";
+    const withdraw = await messageAfter(49, text);
+    if (scenario === "superseded") await messageAfter(50, "Pode confirmar a reunião");
+    if (scenario === "booked") await appointment.update({status: "confirmed", startAt: "2026-12-18T13:00:00Z", endAt: "2026-12-18T14:00:00Z"});
+    if (scenario === "paused") await adminDb.collection("tenant_settings").doc(tenantId).update({"ai.responsePaused": true});
+    try { await assert.rejects(changePendingCustomerAppointment(withdraw, id, "cancel", text), AgentCommercialContextChanged); }
+    finally { if (scenario === "paused") await adminDb.collection("tenant_settings").doc(tenantId).update({"ai.responsePaused": false}); }
+    assert.equal((await appointment.get()).get("customerRequestUpdate"), undefined);
+  }
+});
+
+test("a new preference reopens a timed-out draft with a fresh review and preserves the old decision history", async () => {
+  const {f, id, messageAfter, appointment} = await pendingCustomerRequest();
+  const original = (await f.rows("commercial_agent_actions")).docs[0];
+  assert.equal((await applyCommercialAgentSla(original, original.get("expiresAt").toMillis() + 1))?.state, "expired");
+  const text = "Prefiro sexta às 15h";
+  const correction = await messageAfter(49, text);
+  assert.equal(await findPendingCustomerAppointment(correction), id);
+  await changePendingCustomerAppointment(correction, id, "preference", text);
+  const reopened = await appointment.get();
+  assert.equal(reopened.get("status"), "draft");
+  assert.equal(reopened.get("startAt"), null);
+  assert.equal(reopened.get("cancelReason"), undefined);
+  assert.equal((await original.ref.get()).get("status"), "expired");
+  const current = await adminDb.collection("commercial_agent_actions").doc(reopened.get("reviewActionId")).get();
+  assert.equal(current.get("status"), "pending_approval");
+  assert.equal(current.get("sourceMessageId"), correction.messageId);
+  assert.equal((await f.rows("appointments")).size, 1);
+  assert.equal((await f.rows("commercial_agent_actions")).size, 2);
+
+  assert.equal((await applyCommercialAgentSla(current, current.get("expiresAt").toMillis() + 1))?.state, "expired");
+  const cancelText = "Pode cancelar a reunião";
+  const withdrawal = await messageAfter(75, cancelText);
+  assert.equal(await findPendingCustomerAppointment(withdrawal), id);
+  await changePendingCustomerAppointment(withdrawal, id, "cancel", cancelText);
+  const withdrawn = await appointment.get();
+  assert.equal(withdrawn.get("cancelReason"), "customer_request_withdrawn");
+  assert.equal(withdrawn.get("canceledByCustomer"), true);
+  assert.equal((await current.ref.get()).get("status"), "expired");
+  assert.equal((await f.rows("commercial_agent_actions")).size, 2);
 });

@@ -3,6 +3,19 @@ const booking = /\b(?:(?:quero|queria|gostaria de|preciso|posso|pode|podemos|vam
 const change = /\b(?:remarcar|reagendar|cancelar|desmarcar|mudar o horario|alterar o horario)\b/u;
 const timePreference = /\b(?:hoje|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo|(?:[01]?\d|2[0-3])(?:\s*h(?:[0-5]\d)?|:[0-5]\d))\b/u;
 const timeAcceptance = /^(?:pode ser |prefiro |consigo )?(?:para |na |no |as )?/u;
+const requestChangeSubject = "(?:(?:a|o|minha|meu|essa|esse) )?(?:reuniao|demonstracao|visita|consulta|call|agendamento|pedido de reuniao)";
+const changePrefix = "(?:(?:eu )?(?:quero|queria|gostaria de|preciso|pode|podemos|poderia|da pra|da para|tem como) )?";
+const withdrawal = new RegExp(`^${changePrefix}(?:cancelar|desmarcar) ${requestChangeSubject}$`, "u");
+const preferenceChange = new RegExp(`^${changePrefix}(?:(?:reagendar|remarcar) ${requestChangeSubject}|(?:mudar|alterar) o horario (?:da|do) ${requestChangeSubject})(?: (?:para|pra) (.+))?$`, "u");
+const preferenceQuestion = "Qual dia ou horário funciona melhor para a reunião?";
+const day = "(?:hoje|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?|(?:dia )?\\d{1,2}/\\d{1,2}";
+const clock = "(?:[01]?\\d|2[0-3])(?:\\s*h(?:[0-5]\\d)?|:[0-5]\\d)";
+const shortPreference = new RegExp(`^(?:(?:pode ser|prefiro|consigo) )?(?:(?:para|pra|na|no) )?(?:(?:${day})(?:,? (?:as ${clock}|de manha|a tarde|a noite))?|(?:as )?${clock})$`, "u");
+
+export const appointmentRequestReply = "Registrei seu pedido de reunião. A equipe ainda precisa conferir a disponibilidade antes de confirmar.";
+export const appointmentPreferenceReply = "Atualizei a preferência no seu pedido. A equipe vai conferir a disponibilidade antes de confirmar a reunião.";
+export const appointmentPreferenceQuestion = "A reunião ainda está em revisão. " + preferenceQuestion;
+export type PendingAppointmentChange = "cancel" | "preference" | "ask_preference";
 
 export type AppointmentCustomerReview = {
   revision: string;
@@ -35,4 +48,20 @@ export function requestsNewAppointment(value: string, deliveredMeetingQuestion?:
   return timePreference.test(preference) &&
     /^(?:(?:hoje|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo)\b|\d)(?:[\p{L}\d\s:,.-]{0,65})$/u.test(preference) &&
     !/\b(?:nao|quanto|preco|valor|voce|fica|tenho|cliente|custa|entrega|retirada)\b/u.test(preference);
+}
+
+export function readPendingAppointmentChange(value: string, previousReply?: string | null): PendingAppointmentChange | null {
+  const text = normalize(value).replace(/^(?:oi|ola|bom dia|boa tarde|boa noite)[,! ]+/u, "")
+    .replace(/[.!?]+$/u, "").replace(/[, ]+por favor$/u, "");
+  if (!text || text.length > 400) return null;
+  if (withdrawal.test(text)) return "cancel";
+  const timing = preferenceChange.exec(text);
+  if (timing) return timing[1] && shortPreference.test(timing[1]) && requestsNewAppointment(timing[1], preferenceQuestion) ? "preference" : "ask_preference";
+  const acknowledged = [appointmentRequestReply, appointmentPreferenceReply, appointmentPreferenceQuestion]
+    .some(reply => previousReply && normalize(reply) === normalize(previousReply));
+  if (!acknowledged) return null;
+  if (/^(?:pode )?(?:cancelar|desmarcar)(?: entao| o pedido)?$/u.test(text) ||
+    /^(?:pode cancelar o pedido\.\s*)?(?:vou|prefiro) deixar a (?:reuniao|demonstracao) para (?:outro dia|outro mes|mais tarde|depois)$/u.test(text)) return "cancel";
+  const revised = text.replace(/^.{0,52}\bnao (?:vou conseguir|consigo|posso)(?: (?:mais|ir))?\s*[.!;,]\s*/u, "");
+  return shortPreference.test(revised) && requestsNewAppointment(revised, preferenceQuestion) ? "preference" : null;
 }

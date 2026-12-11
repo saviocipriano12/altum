@@ -129,6 +129,17 @@ test("appointment approval verifies the original request and keeps the no-change
   assert.equal((await rejected.json()).code, "appointment_customer_request_unavailable");
   assert.equal((await edited.review.get()).get("status"), "pending_approval");
 });
+
+test("a withdrawn customer request cannot be reopened by an old appointment action", async () => {
+  const f = await customerRequestFixture();
+  await f.appointment.update({status: "canceled", canceledByCustomer: true});
+  const result = await patch(request({status: "scheduled", startAt, endAt}), f.context);
+  assert.equal(result.status, 409);
+  assert.equal((await result.json()).code, "appointment_customer_request_withdrawn");
+  const restore = await patch(request({status: "draft"}), f.context);
+  assert.equal(restore.status, 409);
+  assert.equal((await f.appointment.get()).get("startAt"), null);
+});
 test("both real approval routes refuse an undated AI draft without approving its review", async () => {
   const f = await fixture();
   const first = await patch(request({status: "scheduled"}), {params: Promise.resolve({tenantId, appointmentId: f.appointment.id})});

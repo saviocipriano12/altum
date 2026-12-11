@@ -98,8 +98,8 @@ import { getUnambiguousConversationLead, matchesConversationCommercialFence, typ
 import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { AgentCommercialContextChanged, ensureConversationAgentTask } from "@/lib/server/crm/agent-commercial-task";
 import {commitConversationAgentSignal, type ConversationAgentSignal} from "@/lib/server/crm/agent-commercial-signal";
-import {createConversationCommercialDraft} from "@/lib/server/crm/agent-commercial-draft";
-import { requestsNewAppointment } from "@/lib/appointment-request";
+import {changePendingCustomerAppointment, createConversationCommercialDraft, findPendingCustomerAppointment} from "@/lib/server/crm/agent-commercial-draft";
+import { appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "@/lib/appointment-request";
 import { loadTenantPipelineStages } from "@/lib/server/crm/pipeline";
 import { resolveAiPipelineProposal } from "@/lib/ai-pipeline-context";
 import { prepareConversationProjectionEffects } from "@/lib/server/crm/conversation-projection-effects";
@@ -5381,6 +5381,13 @@ export async function handleIncomingMessage(
   const commercialBrainSummary = summarizeCommercialBrainForAgent(aiConfig.commercialBrain);
   const confirmedTeamHandoff = messageType.toLowerCase() === "text" && !aiConfig.rollout.exclusiveTest &&
     acceptsPublishedTeamHandoff(conversation, messageId);
+  const inboundConversationIndex = conversation.findIndex(message => message.id === messageId);
+  const previousTurn = conversation[inboundConversationIndex - 1];
+  const previousDeliveredReply = previousTurn?.sender === "agent" &&
+    ["sent", "delivered", "read"].includes(previousTurn.deliveryStatus || "") ? previousTurn.text : null;
+  const canConsiderMeeting = messageType.toLowerCase() === "text" && !confirmedTeamHandoff &&
+    !requestsHumanHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
+  const appointmentChange = canConsiderMeeting ? readPendingAppointmentChange(inboundText, previousDeliveredReply) : null;
   const specialistDecision = superviseAiSpecialist({
     tenantId,
     chatId,
@@ -5391,6 +5398,7 @@ export async function handleIncomingMessage(
     leadMemory: effectiveLeadMemory,
     extractedFields: heuristicExtractedFields,
     confirmedHandoffOffer: confirmedTeamHandoff,
+    pendingAppointmentChange: Boolean(appointmentChange),
   });
   const effectiveAssistantRole = specialistDecision.selectedSpecialist || aiConfig.assistantRole;
   const specialistRoutingTrace = {
@@ -5433,7 +5441,7 @@ export async function handleIncomingMessage(
   const catalogCommercialSelectionId = chatData.commercialContext && typeof chatData.commercialContext === "object"
     && "id" in chatData.commercialContext && typeof chatData.commercialContext.id === "string"
     ? chatData.commercialContext.id : undefined;
-  let liveCatalogTurn = confirmedTeamHandoff ? null : await lookupConversationCatalog({
+  let liveCatalogTurn = confirmedTeamHandoff || appointmentChange ? null : await lookupConversationCatalog({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
     inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
     hasReplied: conversation.some((item) => item.sender === "agent"),
@@ -5456,7 +5464,6 @@ export async function handleIncomingMessage(
 
   const buyerEmailPreviouslyShared = conversation.some((message) => message.sender === "client" &&
     /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(message.text));
-  const inboundConversationIndex = conversation.findIndex(message => message.id === messageId);
   const previousBuyerText = !turnPolicy.resetCommercialTopic && inboundConversationIndex > 0
     ? conversation.slice(0, inboundConversationIndex).findLast(message => message.sender === "client")?.text
     : undefined;
@@ -5469,14 +5476,14 @@ export async function handleIncomingMessage(
   const recordedBudgetReply = canUseCommercialReply && budgetTurnIndex >= 0 &&
     ["sdr", "sales", "closer", "consultant"].includes(effectiveAssistantRole)
     ? findBuyerBudgetRecall(inboundText, budgetConversation, messageId) : null;
-  const previousTurn = conversation[inboundConversationIndex - 1];
-  const meetingRequest = messageType.toLowerCase() === "text" && !liveCatalogTurn && !confirmedTeamHandoff &&
-    !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics) &&
-    requestsNewAppointment(inboundText, previousTurn?.sender === "agent" &&
-      ["sent", "delivered", "read"].includes(previousTurn.deliveryStatus || "") ? previousTurn.text : null);
-  const canPrepareAppointment = meetingRequest && Boolean(conversationFence) && tenantEntitlements.modules.crm &&
+  const meetingRequest = canConsiderMeeting && !liveCatalogTurn && (Boolean(appointmentChange) ||
+    !shouldHandoff(inboundText) && requestsNewAppointment(inboundText, previousDeliveredReply));
+  const canWriteAppointment = meetingRequest && Boolean(conversationFence) && tenantEntitlements.modules.crm &&
     specialistExecution.allowedTools.includes("calendar_write") && specialistExecution.allowedCapabilities.includes("schedule") &&
     !/\b(senha|cvv|codigo de seguranca|cartao completo)\b/i.test(normalizeResponsePreferenceText(inboundText));
+  const pendingAppointmentId = canWriteAppointment && appointmentChange && conversationFence
+    ? await findPendingCustomerAppointment(conversationFence) : null;
+  const canPrepareAppointment = canWriteAppointment && (!appointmentChange || Boolean(pendingAppointmentId));
   const directReply = recordedBudgetReply || (canUsePublishedReply
     ? findDirectPublishedReply(inboundText, kbDocs) ||
       findReferencedPublishedPrice(inboundText, kbDocs, conversation, messageId)
@@ -5622,7 +5629,7 @@ export async function handleIncomingMessage(
     decision: "handoff" as const, reason: "published_team_handoff_accepted", confidence: 0.99,
     nextAction: "assumir_handoff_humano", ledBy: "fallback" as const, responseText: null,
   } : meetingRequest ? canPrepareAppointment ? {
-    decision: "respond" as const, reason: "appointment_request_for_review", confidence: 0.99,
+    decision: "respond" as const, reason: appointmentChange ? `appointment_request_${appointmentChange}` : "appointment_request_for_review", confidence: 0.99,
     nextAction: "revisar_pedido_de_agenda", ledBy: "fallback" as const,
     responseText: "A equipe precisa conferir a disponibilidade antes de confirmar a reunião.",
   } : {
@@ -6666,13 +6673,21 @@ const handlerEffects: HandlerEffect[] = [];
     }
   }
 
-  let appointmentRequestDraftId: string | null = null;
+  let appointmentReply: string | null = null;
   if (canPrepareAppointment && conversationFence) {
     try {
-      appointmentRequestDraftId = await createConversationCommercialDraft({
-        tenantId, leadId: conversationFence.leadId, conversationFence, kind: "appointment",
-        title: "Pedido de reunião", summary: inboundText, requestedByCustomer: true,
-      });
+      if (appointmentChange && pendingAppointmentId) {
+        if (!await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId })) return { decision: "skip", reason: "appointment_request_superseded" };
+        await changePendingCustomerAppointment(conversationFence, pendingAppointmentId, appointmentChange, inboundText);
+        appointmentReply = appointmentChange === "cancel" ? "Retirei seu pedido de reunião. Se quiser retomar depois, é só me avisar."
+          : appointmentChange === "preference" ? appointmentPreferenceReply : appointmentPreferenceQuestion;
+      } else {
+        await createConversationCommercialDraft({
+          tenantId, leadId: conversationFence.leadId, conversationFence, kind: "appointment",
+          title: "Pedido de reunião", summary: inboundText, requestedByCustomer: true,
+        });
+        appointmentReply = appointmentRequestReply;
+      }
     } catch (error) {
       if (error instanceof AgentCommercialContextChanged) return { decision: "skip", reason: "appointment_request_context_changed" };
       throw error;
@@ -6689,11 +6704,9 @@ const handlerEffects: HandlerEffect[] = [];
     contactName: preferredContactName || null,
     buyerBudget,
   });
-  const focusedQuestion = !appointmentRequestDraftId && !controlledReply &&
+  const focusedQuestion = !appointmentReply && !controlledReply &&
     messageType.toLowerCase() === "text" && asksSpecificQuestion(inboundText);
-  let responseText = appointmentRequestDraftId
-    ? "Registrei seu pedido de reunião. A equipe ainda precisa conferir a disponibilidade antes de confirmar."
-    : controlledReply || chooseConversationalReply({
+  let responseText = appointmentReply || controlledReply || chooseConversationalReply({
       llmResponseText: llmResult?.responseText || choice.responseText || "",
       previousOutboundText: runtimeState?.lastOutboundText || null,
       inboundText,
@@ -6709,13 +6722,13 @@ const handlerEffects: HandlerEffect[] = [];
     responseText,
     leadMemory,
   });
-  if (forcedCampaignContextReply) {
+  if (!appointmentReply && forcedCampaignContextReply) {
     responseText = buildSafeCampaignLeadReply({
       inboundText,
       leadMemory,
       fallbackText: outboundCampaignContinuation || responseText,
     });
-  } else if (outboundCampaignContinuation) {
+  } else if (!appointmentReply && outboundCampaignContinuation) {
     responseText = outboundCampaignContinuation;
   }
   responseText =
@@ -6757,7 +6770,7 @@ const handlerEffects: HandlerEffect[] = [];
     : shouldSendVoiceReply
       ? "explicit_voice_request"
       : voiceReplyDecision.reason;
-  const shouldAskResponseFormatNow =
+  const shouldAskResponseFormatNow = !appointmentReply &&
     !["greeting", "relational", "correction", "conversation_request"].includes(turnPolicy.kind) &&
     !(checkoutAction.shouldSend && checkoutActionAuthorized) && !shouldSendVoiceReply && shouldOfferResponseFormatChoice({
     chatState,
@@ -6779,7 +6792,7 @@ const handlerEffects: HandlerEffect[] = [];
   let finalOutboundText = secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : responseText;
   const priorOutbound = runtimeState?.lastOutboundText || "";
   const repeatsQuestion = repeatsConversationQuestion(finalOutboundText, priorOutbound);
-  if (!controlledReply && repeatsQuestion) {
+  if (!appointmentReply && !controlledReply && repeatsQuestion) {
     const repairedReply = focusedQuestion ? fallbackWriterText : buildDirectDiagnosticClose({
       businessType: extractedFields?.businessType || extractedFields?.niche || leadMemory?.businessType || null,
       primaryGoal: extractedFields?.primaryGoal || extractedFields?.goal || leadMemory?.primaryGoal || null,
@@ -6827,7 +6840,7 @@ const handlerEffects: HandlerEffect[] = [];
       responseText: finalOutboundText,
       leadMemory,
     });
-  if (qualityNeedsRescue && !controlledReply && !appointmentRequestDraftId) {
+  if (qualityNeedsRescue && !controlledReply && !appointmentReply) {
     const rawRescueReply = focusedQuestion && !forcedCampaignContextReply
       ? fallbackWriterText
       : previousOutboundSimilar
@@ -6962,7 +6975,7 @@ const handlerEffects: HandlerEffect[] = [];
     verifiedPayment: hasVerifiedCommercialFactSource("payment", kbDocs),
     verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),
     audioDelivery: shouldSendVoiceReply,
-    verifiedExecution: Boolean(appointmentRequestDraftId),
+    verifiedExecution: Boolean(appointmentReply),
   });
   finalOutboundText = responseComposition.text;
   responseText = responseComposition.messages[0] || finalOutboundText;
@@ -7235,7 +7248,7 @@ const handlerEffects: HandlerEffect[] = [];
       "chat_state",
       "tenant_settings.ai",
       ...(directPublishedReply ? ["published_policy_reply"] : []),
-      ...(appointmentRequestDraftId ? ["appointment_request_draft_committed"] : []),
+      ...(appointmentReply ? [appointmentChange ? "appointment_request_change_committed" : "appointment_request_draft_committed"] : []),
       shouldUseWhatsApp ? "whatsapp_send" : isMetaConversation ? "meta_send" : "site_chat_reply",
       ...(checkoutAction.shouldSend && checkoutActionAuthorized ? ["catalog_checkout"] : []),
       ...(checkoutAction.shouldSend && !checkoutActionAuthorized ? ["catalog_checkout_approval_required"] : []),

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestsNewAppointment } from "../lib/appointment-request.ts";
+import { appointmentPreferenceQuestion, appointmentPreferenceReply, appointmentRequestReply, readPendingAppointmentChange, requestsNewAppointment } from "../lib/appointment-request.ts";
 
 test("recognizes a customer asking for a new meeting with or without a preference", () => {
   for (const text of [
@@ -44,4 +44,24 @@ test("keeps informational, negative, status and change requests out of the booki
     "Quero saber quanto custa agendar uma consulta.",
     "Não marque a reunião ainda.",
   ]) assert.equal(requestsNewAppointment(text, question),false,text);
+});
+
+test("a pending meeting accepts a short correction only in the conversation that acknowledged it", () => {
+  for (const text of ["Pode ser sexta às 10h?", "Quinta não consigo. Pode ser sexta às 10h?", "Sexta-feira às 10h", "Dia 15/12 às 15h"]) {
+    assert.equal(readPendingAppointmentChange(text, appointmentRequestReply), "preference", text);
+    assert.equal(readPendingAppointmentChange(text, "Quando você pretende pagar?"), null, text);
+  }
+  assert.equal(readPendingAppointmentChange("Pode remarcar a reunião?"), "ask_preference");
+  assert.equal(readPendingAppointmentChange("Pode mudar o horário da reunião para terça às 15h?"), "preference");
+  assert.equal(readPendingAppointmentChange("Segunda às 9h", appointmentPreferenceQuestion), "preference");
+  assert.equal(readPendingAppointmentChange("Dia 31/02 às 15h", appointmentPreferenceReply), null);
+});
+
+test("a request to cancel a different purchase or a hypothetical question never withdraws a meeting", () => {
+  assert.equal(readPendingAppointmentChange("Quero cancelar a reunião"), "cancel");
+  assert.equal(readPendingAppointmentChange("Pode cancelar o pedido. Vou deixar a reunião para outro mês.", appointmentPreferenceReply), "cancel");
+  assert.equal(readPendingAppointmentChange("Pode cancelar"), null);
+  for (const text of ["Não quero cancelar a reunião", "E se eu cancelar a reunião?", "Quero cancelar meu pedido de camiseta", "Sexta eu pago", "Na quinta às 10h eu busco o pedido"] ) {
+    assert.equal(readPendingAppointmentChange(text, appointmentRequestReply), null, text);
+  }
 });
