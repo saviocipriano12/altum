@@ -1549,7 +1549,7 @@ function AgendaBucketSection({
             ) : null;
             const updateHref = customerUpdate ? scopeConversationSourceHref(conversationSourceHref(apt.sourceChatId,
               customerUpdate.messageId, customerUpdate.messageGeneration, customerUpdate.messageRevision), tenantId) : null;
-            const notifyHref = sourceHref && canReplyInInbox && apt.status === "confirmed" &&
+            const notifyHref = sourceHref && canReplyInInbox && apt.status === "confirmed" && !apt.confirmedByAi &&
               entry.start !== null && entry.start > now.getTime()
               ? sourceHref + "&confirmAppointmentId=" + encodeURIComponent(apt.id) : null;
             const open = isOpenAppointment(apt);
@@ -1609,7 +1609,7 @@ function AgendaBucketSection({
                       className="inline-flex min-h-11 items-center gap-1 rounded-[7px] border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-2.5 text-xs font-medium text-[var(--cliente-text)] hover:bg-[var(--cliente-surface-hover)] sm:min-h-8"
                     >
                       <MessageSquare className="h-3.5 w-3.5 text-[var(--cliente-whatsapp)]" aria-hidden="true" />
-                      {notifyHref ? "Avisar cliente" : updateHref ? "Ver resposta" : sourceHref ? "Ver pedido" : "Chat"}
+                      {notifyHref ? "Avisar cliente" : apt.confirmedByAi && sourceHref ? "Conferir conversa" : updateHref ? "Ver resposta" : sourceHref ? "Ver pedido" : "Chat"}
                     </Link>
                   ) : null}
                   {apt.leadId && hasAssistedMeetings && apt.startAt && apt.status !== "canceled" ? (
