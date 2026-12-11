@@ -4024,6 +4024,7 @@ export default function ClienteInboxPage() {
         if (!attempt.reused && ![408, 429].includes(res.status)) acknowledgeTextAttempt(attempt.draftKey, attempt.id, false);
         if (payload.code === "APPOINTMENT_NOTICE_CHANGED" && attempt.appointmentNoticeProof && isCurrent()) {
           setNoticeNeedingRefresh({scope: arrivalScope, proof: attempt.appointmentNoticeProof});
+          return;
         }
         if (res.status === 401 && isCurrent()) {
           setExpiredSessionScope(activeChannelsScope);
@@ -6852,6 +6853,7 @@ export default function ClienteInboxPage() {
               tenantId={tenant.tenantId} chatId={selectedChatId} appointmentId={confirmationAppointmentId}
               composerText={messageText}
               composerProof={appointmentNoticeProof}
+              needsRefresh={noticeSendBlocked}
               requiresTemplate={whatsappWindowClosed}
               disabled={!activeChat || preparingConversation || isOffline || sending || sendingMedia || recordingBusy ||
                 Boolean(replyTo || mediaFiles.length || messageText.trim() && !appointmentNoticeProof)}

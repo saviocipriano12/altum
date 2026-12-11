@@ -11,12 +11,13 @@ import styles from "./conversations.module.css";
 
 type NoticeText = { text: string; proof: AppointmentNoticeProof };
 
-export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, composerText, composerProof, disabled, disabledHint, requiresTemplate, onUse }: {
+export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, composerText, composerProof, needsRefresh, disabled, disabledHint, requiresTemplate, onUse }: {
   tenantId: string;
   appointmentId: string;
   chatId: string;
   composerText: string;
   composerProof?: AppointmentNoticeProof;
+  needsRefresh?: boolean;
   disabled: boolean;
   disabledHint?: string;
   requiresTemplate: boolean;
@@ -111,6 +112,7 @@ export function AppointmentConfirmationDraft({ tenantId, appointmentId, chatId, 
       </div>
       {requiresTemplate ? <p>Use um modelo aprovado do WhatsApp para avisar o cliente.</p>
         : disabled && disabledHint ? <span className={styles.hint}>{disabledHint}</span>
+        : needsRefresh && !review && !replacement && !error ? <p role="alert">A reunião ou as mensagens mudaram. Confira antes de enviar.</p>
         : checked && inserted ? <p role="status">Horário conferido. Revise o texto antes de enviar.</p>
         : !review && !replacement && !error ? <span className={styles.hint}>Confira o horário antes de enviar.</span> : null}
       {error && <p role="status">{error} <Link className="underline" href={commercialHref("agenda", {tenantId, appointmentId, view: "appointments"})}>Ver na Agenda</Link></p>}
