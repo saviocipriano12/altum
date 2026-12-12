@@ -11,6 +11,7 @@ import {
   TrendingUp,
   Users,
   UserRound,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 import type { TenantModuleId } from "@/lib/tenant-entitlements";
@@ -162,6 +163,15 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
     ],
   },
   {
+    id: "automacoes",
+    href: "/cliente/painel/automacoes",
+    label: "Automações",
+    icon: Workflow,
+    group: "grow",
+    module: "automation",
+    capability: "manage_automations",
+  },
+  {
     id: "relatorios",
     href: "/cliente/painel/metricas",
     label: "Relatórios",
@@ -190,19 +200,12 @@ export const CLIENTE_PRIMARY_NAV: ClienteNavItem[] = [
       "/cliente/painel/ia",
       "/cliente/painel/conhecimento",
       "/cliente/painel/handoffs",
-      "/cliente/painel/automacoes",
       BUSINESS_ASK_PATH,
     ],
     subTabs: [
       { href: "/cliente/painel/ia", label: "Controle", capability: "manage_ai", exact: true },
       { href: "/cliente/painel/conhecimento", label: "Conhecimento", capability: "manage_ai" },
       { href: "/cliente/painel/handoffs", label: "Atendimento humano", capability: "respond_inbox" },
-      {
-        href: "/cliente/painel/automacoes",
-        label: "Automações",
-        module: "automation",
-        capability: "manage_automations",
-      },
       {
         href: BUSINESS_ASK_PATH,
         label: "Perguntar à Cyprian",

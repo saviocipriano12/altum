@@ -1,6 +1,14 @@
 .header, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem .75rem; }
 .header { justify-content: space-between; }
 .header h1 { color: var(--cliente-text); font-size: clamp(1.65rem, 4vw, 2.2rem); font-weight: 650; letter-spacing: -.04em; line-height: 1.15; }
+.shortcuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; }
+.shortcuts > :is(a,button) { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; padding: 1rem; background: var(--cliente-card); border: 1px solid var(--cliente-border); border-radius: 1rem; color: var(--cliente-card-text); text-align: start; }
+.shortcuts > :is(a,button):hover { border-color: var(--cliente-primary); }
+.shortcuts > :is(a,button):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 3px; }
+.shortcuts > button:disabled { opacity: .6; cursor: wait; }
+.shortcuts strong { font-size: .95rem; font-weight: 650; }
+.shortcuts p { font-size: .8125rem; line-height: 1.5; color: var(--cliente-card-text-muted); }
+.shortcuts span { display: inline-flex; align-items: center; gap: .3rem; margin-top: auto; padding-top: .25rem; min-height: 2rem; font-size: .8125rem; font-weight: 600; }
 
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; }
 .metrics :global(.client-metric-card) { min-width: 0; }

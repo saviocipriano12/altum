@@ -28,6 +28,7 @@ import type { TenantAutomationActionType } from "@/lib/server/automations";
 import { AUTOMATION_ACTION_LIMIT, automationActivation, automationFieldNumber, automationSearchText, isActiveAutomation } from "@/lib/client-automation-rules";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import styles from "./automation-workspace.module.css";
+import { AutomationShortcuts } from "./automation-shortcuts";
 
 type AutomationActionType = TenantAutomationActionType;
 type AutomationTrigger =
@@ -698,7 +699,7 @@ export default function ClienteAutomacoesPage() {
 }
 
 function AutomationWorkspace() {
-  const { tenant, hasCapability } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1084,6 +1085,17 @@ function AutomationWorkspace() {
       {notice ? <p role="status" className="text-sm">{notice}</p> : null}
       {loadError ? <p role="alert" className={styles.alert}>{loadError}{listLoaded ? " A lista abaixo é da última consulta." : ""}</p> : null}
       {loading ? <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} aria-hidden="true" className="animate-spin" /> Consultando fluxos…</p> : null}
+
+      {tenant?.tenantId && canManage ? <AutomationShortcuts tenantId={tenant.tenantId}
+        whatsapp={hasModule("marketing") && hasModule("whatsapp")}
+        instagram={hasModule("social_automation")} rulesReady={listLoaded}
+        onChooseTemplate={() => {
+          if (templates.current) {
+            templates.current.open = true;
+            templates.current.scrollIntoView({ block: "start" });
+            templates.current.querySelector("summary")?.focus();
+          }
+        }} /> : null}
 
       {listLoaded ? <>
       <section aria-label="Resumo das automações" className={styles.metrics}>

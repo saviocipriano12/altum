@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { CLIENTE_PRIMARY_NAV, isNavItemActive, resolveActiveFamily } from "../app/cliente/painel/components/cliente-navigation.ts";
+
+test("automation rules have one primary navigation owner and keep campaign channel routes available", () => {
+  const owners = CLIENTE_PRIMARY_NAV.filter(item => isNavItemActive("/cliente/painel/automacoes", item));
+  assert.deepEqual(owners.map(item => item.id), ["automacoes"]);
+  assert.equal(resolveActiveFamily("/cliente/painel/automacoes").label, "Automações");
+  assert.equal(resolveActiveFamily("/cliente/painel/disparos").id, "campanhas");
+  assert.equal(resolveActiveFamily("/cliente/painel/automacoes/instagram").id, "campanhas");
+});
 
 async function source(path: string) {
   return readFile(new URL(`../${path}`, import.meta.url), "utf8");

@@ -157,7 +157,6 @@ export function ClienteSidebar({ isOpen, onClose, onOpenTour }: Props) {
         if (item.module && !hasModule(item.module)) return [];
         if (item.id !== "assistente" || hasCapability("manage_ai")) return [item];
         if (BUSINESS_ASK_CAPABILITIES.some(hasCapability)) return [{ ...item, href: BUSINESS_ASK_PATH, label: "Perguntar à Cyprian" }];
-        if (hasModule("automation") && hasCapability("manage_automations")) return [{ ...item, href: "/cliente/painel/automacoes", label: "Automações" }];
         return [];
       }),
     [canManageSettings, hasCapability, hasModule]
