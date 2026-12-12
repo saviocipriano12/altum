@@ -16,6 +16,7 @@ import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount
 import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
+import { ReplySuggestion } from "./reply-suggestion";
 import ScheduledFollowUp from "./scheduled-follow-up";
 import CustomerCallbackReview from "./customer-callback-review";
 import { clientLoginHref } from "@/lib/client-access";
@@ -7180,16 +7181,13 @@ export default function ClienteInboxPage() {
           )}
           {suggestedMessage && !postSaleTaskId && !confirmationAppointmentId && selectedChatId && composerMode === "message" &&
             !messageText.trim() && !mediaFiles.length && !recordingBusy ? (
-            <aside className={styles.suggestion} aria-label={pendingHandoff ? "Rascunho de atendimento" : "Sugestão da Cyprian"}>
-              <div><strong><Bot size={15} /> {pendingHandoff ? "Rascunho de atendimento" : "Sugestão da Cyprian"}</strong>
-                <button type="button" className={styles.secondaryButton} disabled={!canOperate || sending || sendingMedia}
-                  onClick={() => {
-                    setMessageText(current => current.trim() ? current : suggestedMessage);
-                    messageInputRef.current?.focus({ preventScroll: true });
-                  }}>Usar rascunho</button>
-              </div>
-              <p>{suggestedMessage}</p><span className={styles.hint}>Revise antes de enviar.</span>
-            </aside>
+            <ReplySuggestion key={JSON.stringify([tenant?.tenantId, viewerId, selectedChatId, suggestedMessage])}
+              text={suggestedMessage} handoff={pendingHandoff} disabled={!canOperate || sending || sendingMedia}
+              onUse={() => {
+                setMessageText(current => current.trim() ? current : suggestedMessage);
+                messageInputRef.current?.focus({ preventScroll: true });
+              }}
+              onDismiss={() => messageInputRef.current?.focus({ preventScroll: true })} />
           ) : null}
           {selectedChatId ? (
             <div className={styles.composerTabs} role="group" aria-label="Tipo de composição">

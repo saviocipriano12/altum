@@ -150,10 +150,6 @@
 .task { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--cliente-border-subtle, var(--cliente-border)); }
 .task strong { font-size: 12.5px; font-weight: 600; }
 
-.suggestion { margin: 6px 12px; padding: 10px 12px; flex-shrink: 0; background: var(--cliente-ai-soft); border: 1px solid color-mix(in srgb, var(--cliente-ai) 20%, transparent); border-radius: 9px; }
-.suggestion > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.suggestion strong { display: inline-flex; gap: 6px; align-items: center; color: var(--cliente-ai); font-size: 12px; }
-.suggestion p { font-size: 12px; line-height: 1.45; color: var(--cliente-card-text); margin-top: 5px; }
 
 .composerTabs { display: flex; gap: 4px; padding: 5px 12px; background: var(--cliente-card); flex-shrink: 0; border-top: 1px solid var(--cliente-border); }
 .composerTabs button { min-height: 30px; border-radius: 6px; padding: 5px 10px; color: var(--cliente-card-text-soft); font-size: 12px; font-weight: 500; }
@@ -200,6 +196,13 @@
 @media (min-width: 1280px) {
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace) { grid-template-columns: 296px minmax(0, 1fr) !important; }
 }
+@media (min-width: 1280px) and (max-width: 1439px) {
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace) { grid-template-columns: 260px minmax(0, 1fr) !important; }
+}
+@media (min-width: 1280px) and (max-height: 800px) {
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-header),
+  :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-composer) { padding: .55rem .75rem; }
+}
 @media (min-width: 1440px) {
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace[data-has-context="true"]) { grid-template-columns: clamp(15.5rem, 17vw, 18.25rem) minmax(0, 1fr) clamp(15.5rem, 17vw, 19rem) !important; }
 }
@@ -219,8 +222,6 @@
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-header) { max-height: 25%; }
   :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-thread-wall) { min-height: 0; }
   .desktopEmpty { display: none; }
-  .suggestion { max-height: calc(var(--inbox-viewport-height, 100dvh) * .24); overflow-y: auto; }
-  .suggestion p { max-height: 54px; overflow-y: auto; }
   .tools { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .surface *, .connectDialog * { scroll-behavior: auto !important; transition: none !important; } }

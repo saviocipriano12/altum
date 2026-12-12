@@ -13,6 +13,7 @@ import {
 } from "@/lib/client-business-chat";
 import { hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { AssistantAnswer } from "@/app/cliente/painel/components/assistant-answer";
 import styles from "./business-chat.module.css";
 
 const STARTER_QUESTIONS = [
@@ -277,7 +278,7 @@ function Answer({ answer }: { answer: BusinessAnswer }) {
       <StateBadge label="Leitura dos registros" tone="neutral" />
       <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">A IA está temporariamente indisponível. A resposta usa os dados consultados.</p>
     </div> : null}
-    <p className={styles.answerText}>{answer.text}</p>
+    <AssistantAnswer text={answer.text} />
     {sources.length || metrics.length || answer.asOf ? <details className={styles.evidence}>
       <summary>Dados usados na resposta</summary>
       {answer.asOf ? <p className="mt-1 text-xs text-[var(--cliente-card-text-muted)]">Consulta em {new Date(answer.asOf).toLocaleString("pt-BR")}</p> : null}

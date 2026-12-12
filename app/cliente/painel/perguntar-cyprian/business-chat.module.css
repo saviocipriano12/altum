@@ -23,7 +23,6 @@
 .question { justify-self: end; width: fit-content; background: var(--cliente-surface-muted); white-space: pre-wrap; }
 .answer { justify-self: start; max-width: 100%; width: fit-content; border-inline-start: 2px solid var(--cliente-ai); background: var(--cliente-card); }
 .answer h3 { margin-bottom: .25rem; font-weight: 650; }
-.answerText { white-space: pre-wrap; line-height: 1.55; }
 .evidence { margin-top: .65rem; padding-top: .45rem; border-top: 1px solid var(--cliente-border); }
 .evidence summary, .suggestions summary { padding-block: .38rem; cursor: pointer; font-size: .8125rem; font-weight: 650; }
 .sources { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .35rem; font-size: .75rem; }

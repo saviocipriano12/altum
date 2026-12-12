@@ -1,0 +1,20 @@
+.answer { min-width: 0; line-height: 1.65; overflow-wrap: anywhere; }
+.answer > :first-child { margin-top: 0; }
+.answer > :last-child { margin-bottom: 0; }
+.answer p { margin-block: .65rem; white-space: pre-wrap; }
+.answer :is(h3,h4,h5,h6) { margin-block: 1rem .4rem; font-size: 1em; font-weight: 650; line-height: 1.4; }
+.answer :is(ul,ol) { margin-block: .6rem; padding-inline-start: 1.4rem; }
+.answer ul { list-style: disc; }
+.answer ol { list-style: decimal; }
+.answer li + li { margin-top: .4rem; }
+.answer strong { font-weight: 650; }
+.answer a { color: inherit; text-decoration: underline; text-underline-offset: .2em; }
+.answer blockquote { border-inline-start: 2px solid var(--cliente-ai); padding-inline-start: .8rem; margin-block: .8rem; color: var(--cliente-card-text-muted); }
+.answer pre { overflow: auto; padding: .75rem; border-radius: .6rem; background: var(--cliente-surface-muted); font-size: .85em; }
+.answer code { font-size: .9em; }
+.answer hr { margin-block: 1rem; border-color: var(--cliente-border); }
+.table { max-width: 100%; overflow-x: auto; margin-block: .8rem; border: 1px solid var(--cliente-border); border-radius: .65rem; }
+.table table { border-collapse: collapse; width: 100%; min-width: 24rem; font-size: .9em; }
+.table :is(th,td) { text-align: start; vertical-align: top; padding: .65rem .75rem; border-bottom: 1px solid var(--cliente-border); }
+.table th { font-weight: 650; background: var(--cliente-surface-muted); }
+.table tr:last-child td { border-bottom: 0; }
