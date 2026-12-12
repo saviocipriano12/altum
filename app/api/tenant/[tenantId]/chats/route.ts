@@ -14,6 +14,7 @@ import { compareConversationOrder } from "@/lib/conversation-order";
 import { hydrateWhatsAppGroupNames } from "@/lib/server/messaging/whatsapp-group-name";
 import { isOpenUnassignedConversation, projectChatAssigneeName, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { loadCurrentTenantMemberNames } from "@/lib/server/current-tenant-member-names";
+import { hasWhatsAppOptOut } from "@/lib/server/whatsapp-compliance";
 
 type ChatStateItem = {
   aiEnabled: boolean;
@@ -55,6 +56,7 @@ type ContactProfileItem = {
 
 type LeadSignalItem = {
   id: string;
+  automaticContactBlocked: boolean;
   phone?: string;
   heat?: string;
   aiCommercialTemperature?: string;
@@ -182,7 +184,8 @@ function matchesChatFilters(chat: ChatListItem, filters: ChatFilters) {
     return false;
   }
 
-  const paused = chat.isGroup === true || Boolean(chat.aiState && (chat.aiState.aiEnabled === false || isFuture(chat.aiState.pausedUntil)));
+  const paused = chat.isGroup === true || chat.automaticContactBlocked === true ||
+    Boolean(chat.aiState && (chat.aiState.aiEnabled === false || isFuture(chat.aiState.pausedUntil)));
   if (filters.ai === "ai_active" && paused) return false;
   if (filters.ai === "ai_paused" && !paused) return false;
   if (filters.ai === "human_owned" && !chat.aiState?.humanOwnerUserId) return false;
@@ -228,6 +231,7 @@ async function getChatEnrichmentForPage(
     };
     const signal: LeadSignalItem = {
       id: doc.id,
+      automaticContactBlocked: hasWhatsAppOptOut(data),
       phone,
       heat: cleanString(data.heat, 40),
       aiCommercialTemperature: cleanString(data.aiCommercialTemperature, 40),
@@ -369,6 +373,8 @@ export async function GET(
             leadSignals.byPhone.get(phoneKey(contactPhone));
           return {
             ...chat,
+            automaticContactBlocked: chat.isGroup !== true && (hasWhatsAppOptOut(chat) ||
+              leadSignals.byLeadId.get(leadId)?.automaticContactBlocked === true),
             contactName:
               cleanString(chat.contactName, 180) ||
               profile?.name ||

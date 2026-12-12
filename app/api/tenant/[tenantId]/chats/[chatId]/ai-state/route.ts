@@ -11,6 +11,7 @@ import { recordLeadConversionStep } from "@/lib/server/conversion-trail";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertChatCommercialAccess } from "@/lib/server/commercial-access";
 import { isCommercialOsManaged } from "@/lib/server/commercial-os/activation-readiness";
+import { assertAutomaticContactConsent, ContactOptOutError } from "@/lib/server/contact-delivery-consent";
 
 type Body = {
   action?: "pause" | "resume" | "takeover" | "retry";
@@ -321,6 +322,7 @@ export async function POST(
     if (action === "retry") {
       const settings = (await adminDb.collection("tenant_settings").doc(tenantId).get()).data();
       if (isCommercialOsManaged(settings)) throw new CommercialChatResumeError();
+      await assertAutomaticContactConsent({ tenantId, chatId, origin: "ai" });
       const currentState = await getChatState(tenantId, chatId);
       const stillPaused =
         currentState.aiEnabled === false ||
@@ -358,6 +360,9 @@ export async function POST(
       state: serializeState(updatedState),
     });
   } catch (error) {
+    if (error instanceof ContactOptOutError) {
+      return NextResponse.json({ error: "O contato está bloqueado para envios automáticos.", code: "contact_opt_out" }, { status: 409 });
+    }
     if (error instanceof HandoffClaimConflict) {
       return NextResponse.json({ error: error.message, code: "handoff_claim_changed" }, { status: 409 });
     }

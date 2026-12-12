@@ -16,8 +16,9 @@ const statusLabels: Record<Schedule["status"], string> = {
   cancelled: "Retorno cancelado", attention: "Confira o envio na conversa",
 };
 
-export default function ScheduledFollowUp({tenantId, chatId, channelsHref, scheduleId, lastInboundAt}: {
+export default function ScheduledFollowUp({tenantId, chatId, channelsHref, scheduleId, lastInboundAt, automaticContactBlocked}: {
   tenantId: string; chatId: string; channelsHref?: string | null; scheduleId?: string; lastInboundAt?: number;
+  automaticContactBlocked?: boolean;
 }) {
   const endpoint = "/api/tenant/" + encodeURIComponent(tenantId) + "/chats/" + encodeURIComponent(chatId) + "/scheduled-follow-up";
   const scope = JSON.stringify([scheduleId, lastInboundAt]);
@@ -38,7 +39,8 @@ export default function ScheduledFollowUp({tenantId, chatId, channelsHref, sched
   const scheduledText = schedule?.content?.kind === "text" ? schedule.content.text : schedule?.content?.displayText;
   const canCancel = schedule?.canCancelBeforeDelivery ?? (schedule?.status === "scheduled" || schedule?.status === "queued");
   const pending = schedule?.status === "scheduled" || schedule?.status === "queued";
-  const canSchedule = Boolean(data?.channel && (!schedule || schedule.status === "cancelled" || schedule.status === "sent"));
+  const canSchedule = !automaticContactBlocked &&
+    Boolean(data?.channel && (!schedule || schedule.status === "cancelled" || schedule.status === "sent"));
   let triggerLabel = "Retorno";
   if (pending) triggerLabel = schedule.status === "queued" ? "Retorno na fila" : statusLabels.scheduled;
   if (schedule?.status === "attention" || (pending && data?.reason)) triggerLabel = "Rever retorno";

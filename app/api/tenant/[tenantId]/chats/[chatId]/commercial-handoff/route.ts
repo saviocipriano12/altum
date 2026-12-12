@@ -11,6 +11,7 @@ import { transferCommercialCase } from "@/lib/server/commercial-os/case-store";
 import { getActiveOperatingPlan, getOperatingPlanReturnAgent } from "@/lib/server/commercial-os/operating-plan";
 import { getCommercialHandoffNoticeStatus } from "@/lib/server/commercial-os/handoff-notice";
 import { readActiveCommercialHandoff } from "@/lib/server/commercial-os/handoff-view";
+import { ContactOptOutError } from "@/lib/server/contact-delivery-consent";
 
 export async function GET(req: Request,
   context: { params: Promise<{ tenantId: string; chatId: string }> }) {
@@ -96,6 +97,9 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       returnFromHuman: { chatId, membership } });
     return NextResponse.json(result);
   } catch (error) {
+    if (error instanceof ContactOptOutError) {
+      return NextResponse.json({ error: "O contato está bloqueado para envios automáticos.", code: "contact_opt_out" }, { status: 409 });
+    }
     if (error instanceof RouteAuthError || error instanceof TenantAccessError) {
       return NextResponse.json({ error: error.message, code: error.code },
         { status: error instanceof RouteAuthError ? error.status : 403 });

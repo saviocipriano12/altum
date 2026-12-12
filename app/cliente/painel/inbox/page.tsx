@@ -181,6 +181,7 @@ type ChatAiState = {
 
 type ChatItem = {
   isGroup?: boolean;
+  automaticContactBlocked?: boolean;
   opportunityUnlinked?: boolean;
   groupJid?: string;
   groupName?: string;
@@ -1039,8 +1040,8 @@ function getTaskTone(task: LeadTask) {
   return "neutral" as const;
 }
 
-function isAiPaused(chat: Pick<ChatItem, "aiState" | "isGroup"> | null | undefined) {
-  if (chat?.isGroup) return true;
+function isAiPaused(chat: Pick<ChatItem, "aiState" | "isGroup" | "automaticContactBlocked"> | null | undefined) {
+  if (chat?.isGroup || chat?.automaticContactBlocked) return true;
   if (!chat?.aiState) return false;
   if (chat.aiState.aiEnabled === false) return true;
   const pausedUntil = toDate(chat.aiState.pausedUntil);
@@ -3666,6 +3667,7 @@ export default function ClienteInboxPage() {
   const activeChatRecord = detail?.chat?.id === selectedChat?.id ? (detail?.chat ?? null) : selectedChat;
   const activeChat = useMemo(() => activeChatRecord ? presentChat(activeChatRecord) : null, [activeChatRecord, presentChat]);
   const activeChatOwnerName = activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável";
+  const automaticContactBlocked = activeChat?.automaticContactBlocked === true || selectedChat?.automaticContactBlocked === true;
   const aiPaused = useMemo(() => isAiPaused(activeChat), [activeChat]);
   const aiStateDescription = useMemo(() => getAiStateDescription(activeChat), [activeChat]);
   const awaitingHuman = aiPaused && activeChat?.aiState?.pauseReason === "handoff_requested";
@@ -3675,6 +3677,7 @@ export default function ClienteInboxPage() {
   const attendance = activeChat && inboxAttendanceState({
     status: activeChat.status,
     group: activeChat.isGroup,
+    automaticContactBlocked,
     opportunityUnlinked: activeChat.opportunityUnlinked,
     awaitingHuman,
     humanOwned: commercialHumanActive || Boolean(humanOwnerId),
@@ -3688,15 +3691,16 @@ export default function ClienteInboxPage() {
   const canManageScheduledFollowUp = canOperate && hasModule("crm") && activeChat?.id === selectedChatId &&
     Boolean(activeChat?.leadId) && !activeChat?.isGroup && ["whatsapp", "site_chat"].includes(activeChat?.channel || "") &&
     (Boolean(activeChat?.commercialFollowUpId) ||
-      (!activeChat?.opportunityUnlinked && !["resolved", "archived", "closed", "merged"].includes(activeChat?.status || "")));
+      (!automaticContactBlocked && !activeChat?.opportunityUnlinked && !["resolved", "archived", "closed", "merged"].includes(activeChat?.status || "")));
   const canTakeoverThread = canOperate && (!humanOwnerId || awaitingHuman && humanOwnerId === viewerId);
   const commercialWorkflow = commercialCase?.workflow
     ? COMMERCIAL_WORKFLOW_COPY[commercialCase.workflow.state] : null;
   const canReturnToCommercialAgent = Boolean(commercialExecution?.status === "active" && commercialCase &&
     (commercialCase.owner?.kind === "human" || commercialCase.humanOverride && !commercialCase.owner) &&
     (canManageQueue || commercialCase.owner?.id === tenant?.userId) && canOperate && activeChat &&
-    !activeChat.opportunityUnlinked && !activeChat.isGroup && activeChat.status !== "resolved" && activeChat.status !== "archived");
-  const aiRetryAvailable = useMemo(() => shouldOfferAiRetry(activeChat), [activeChat]);
+    !automaticContactBlocked && !activeChat.opportunityUnlinked && !activeChat.isGroup &&
+    activeChat.status !== "resolved" && activeChat.status !== "archived");
+  const aiRetryAvailable = !automaticContactBlocked && shouldOfferAiRetry(activeChat);
   const activeChannelConfig = useMemo(
     () => channelsScope && channelsScope === activeChannelsScope
       ? tenantChannels.find((channel) => channel.id === activeChat?.channelId &&
@@ -4375,7 +4379,7 @@ export default function ClienteInboxPage() {
 
   async function handleToggleAi() {
     if (activeChat?.isGroup) { setError("Respostas automaticas da IA ficam desativadas em grupos."); return; }
-    if (!tenant?.tenantId || !selectedChatId || !canOperate || commercialExecution) return;
+    if (!tenant?.tenantId || !selectedChatId || !canOperate || commercialExecution || automaticContactBlocked) return;
 
     setUpdatingAi(true);
     setError(null);
@@ -4388,9 +4392,10 @@ export default function ClienteInboxPage() {
           pausedMinutes: 240,
         }),
       });
-      const payload = (await res.json()) as { error?: string };
+      const payload = (await res.json()) as { error?: string; code?: string };
       if (!res.ok) {
         setError(payload.error || "Falha ao atualizar estado da IA.");
+        if (payload.code === "contact_opt_out") await refreshSelected(true);
         return;
       }
 
@@ -4527,7 +4532,7 @@ export default function ClienteInboxPage() {
   }
 
   async function handleRetryAi() {
-    if (!tenant?.tenantId || !selectedChatId || !canOperate) return;
+    if (!tenant?.tenantId || !selectedChatId || !canOperate || automaticContactBlocked) return;
 
     setRetryingAi(true);
     setError(null);
@@ -4539,9 +4544,10 @@ export default function ClienteInboxPage() {
           action: "retry",
         }),
       });
-      const payload = (await res.json()) as { error?: string };
+      const payload = (await res.json()) as { error?: string; code?: string };
       if (!res.ok) {
         setError(payload.error || "Falha ao reprocessar a ultima mensagem.");
+        if (payload.code === "contact_opt_out") await refreshSelected(true);
         return;
       }
 
@@ -5398,7 +5404,7 @@ export default function ClienteInboxPage() {
           >
             Marcar resolvida
           </button>
-          {!commercialExecution ? <button
+          {!commercialExecution && !automaticContactBlocked ? <button
             type="button"
             onClick={() => void handleToggleAi()}
             disabled={!selectedChat || updatingAi || !canOperate}
@@ -6162,7 +6168,8 @@ export default function ClienteInboxPage() {
       {tenant?.tenantId && activeChat?.id && !activeChat.isGroup && hasCapability("manage_settings") ? <HistoryLinkControl
         key={`${tenant.tenantId}:${tenant.userId}:${activeChat.id}`} tenantId={tenant.tenantId} chatId={activeChat.id} /> : null}
       {attendance ? <p className="mt-2 text-[var(--cliente-card-text-soft)]">
-        {awaitingHuman ? aiStateDescription : commercialAgentActive && commercialWorkflow ? commercialWorkflow.label : attendance.detail}
+        {automaticContactBlocked ? attendance.detail
+          : awaitingHuman ? aiStateDescription : commercialAgentActive && commercialWorkflow ? commercialWorkflow.label : attendance.detail}
       </p> : null}
       {canReturnToCommercialAgent ? (
         <button type="button" onClick={() => void handleReturnToCommercialAgent()} disabled={updatingAi}
@@ -6194,7 +6201,7 @@ export default function ClienteInboxPage() {
             {savingMeta ? "Salvando…" : "Salvar responsável"}
           </button>
         ) : null}
-        {canOperate && !commercialExecution && !activeChat?.isGroup ? (
+        {canOperate && !commercialExecution && !activeChat?.isGroup && !automaticContactBlocked ? (
           <button type="button" className={styles.secondaryButton} disabled={updatingAi} onClick={() => void handleToggleAi()}>
             {aiPaused ? "Reativar IA" : "Pausar IA"}
           </button>
@@ -6874,7 +6881,7 @@ export default function ClienteInboxPage() {
                     {activeChat ? <span className="hidden sm:inline-flex"><StateBadge label={activeResponseState.label} tone={activeResponseState.tone} /></span> : null}
                     <span className={styles.owner} title={activeChatOwnerName}>{activeChatOwnerName}</span>
                     {activeSla.breached && <StateBadge label={activeSla.label} tone="danger" />}
-                    {attendance ? <span role="status" title={attendance.detail}>
+                    {attendance && !automaticContactBlocked ? <span role="status" title={attendance.detail}>
                       <StateBadge label={attendance.label} tone={attendance.tone} />
                     </span> : null}
                   </div>
@@ -6920,7 +6927,7 @@ export default function ClienteInboxPage() {
                 {canManageScheduledFollowUp && tenant?.tenantId && activeChat ? (
                   <ScheduledFollowUp key={JSON.stringify([arrivalScope, activeChat.leadId])} tenantId={tenant.tenantId} chatId={activeChat.id}
                     scheduleId={activeChat.commercialFollowUpId} lastInboundAt={toDate(activeChat.lastClientMessageAt)?.getTime()}
-                    channelsHref={channelsSettingsHref} />
+                    channelsHref={channelsSettingsHref} automaticContactBlocked={automaticContactBlocked} />
                 ) : null}
                 {selectedChatId ? <button type="button" className={`${styles.primaryButton} hidden sm:inline-flex`} disabled={!canOperate || savingMeta} onClick={() => void handleQuickStatus(["resolved", "archived"].includes(activeChat?.status || "") ? "pending" : "resolved")}>{["resolved", "archived"].includes(activeChat?.status || "") ? "Reabrir" : "Resolver"}</button> : null}
                 {canTakeoverThread ? (
@@ -6936,7 +6943,7 @@ export default function ClienteInboxPage() {
                     {updatingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserRound className="h-3.5 w-3.5" />}
                     <span className="text-xs">{takeoverNeedsReview ? "Conferir" : "Assumir"}</span>
                   </button>
-                ) : canOperate && !commercialExecution && !activeChat?.isGroup ? (
+                ) : canOperate && !commercialExecution && !activeChat?.isGroup && !automaticContactBlocked ? (
                   <button
                     type="button"
                     onClick={() => void handleToggleAi()}
@@ -6996,6 +7003,15 @@ export default function ClienteInboxPage() {
             ) : null}
 
           </div>
+
+          {attendance && automaticContactBlocked ? <div role="status"
+            className="flex shrink-0 items-start gap-2 border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs">
+            <AlertCircle size={16} aria-hidden="true" className="shrink-0 text-[var(--cliente-primary)]" />
+            <div className="min-w-0">
+              <p className="font-semibold text-[var(--cliente-text)]">{attendance.label}</p>
+              <p className="text-[var(--cliente-card-text-soft)]">{attendance.detail}</p>
+            </div>
+          </div> : null}
 
           {handoffVisible ? <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 text-xs">
             <span className="min-w-0 font-medium text-[var(--cliente-card-text)]">Passagem para a equipe</span>

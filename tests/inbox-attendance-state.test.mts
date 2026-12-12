@@ -25,3 +25,13 @@ test("an active operation requires a confirmed agent owner and gives human hando
   assert.equal(inboxAttendanceState({...agent, group: true}), null);
   assert.equal(inboxAttendanceState({...agent, status: "resolved"}), null);
 });
+
+test("an automatic contact block stays visible for AI, human and previously resolved conversations", () => {
+  const input = { automaticContactBlocked: true, commercialExecution: "active", commercialAgentActive: true } as const;
+  for (const state of [input, { ...input, humanOwned: true }, { ...input, status: "resolved" }]) {
+    const attendance = inboxAttendanceState(state);
+    assert.equal(attendance?.label, "Envios automáticos bloqueados");
+    assert.match(attendance?.detail || "", /Respostas manuais/);
+  }
+  assert.equal(inboxAttendanceState({ ...input, group: true }), null);
+});

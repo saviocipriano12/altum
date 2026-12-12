@@ -12,13 +12,13 @@ export class ContactOptOutError extends Error {
 /** This is customer consent, not an exception to human control or an opt-in.
  * A transaction caller tracks these reads before recording a provider attempt.
  * Already accepted external requests cannot be recalled by a local transaction. */
-export async function assertAutomaticContactConsent(job: Row, transaction?: Transaction, acceptedAt?: unknown) {
+export async function assertAutomaticContactConsent(job: Row, transaction?: Transaction, acceptedAt?: unknown, db = adminDb) {
   const ecommerce = job.ecommerceAuthority as { automatic?: boolean } | undefined;
   const automatic = job.origin === "ai" || job.origin === "automation" || job.kind === "campaign_delivery" || ecommerce?.automatic === true || job.scheduledFollowUpId !== undefined;
   if (!automatic || job.kind === "handoff_alert" || job.kind === "social_reply") return;
   const tenantId = clean(job.tenantId), chatId = clean(job.chatId);
   if (!tenantId || !chatId) throw new Error("Falha de integridade: envio automatico sem empresa/conversa.");
-  const chatRef = adminDb.collection("chats").doc(chatId);
+  const chatRef = db.collection("chats").doc(chatId);
   const chat = transaction ? await transaction.get(chatRef) : await chatRef.get();
   const row = chat.data();
   if (!chat.exists || row?.tenantId !== tenantId) throw new Error("Falha de integridade: conversa automatica fora do tenant.");
@@ -26,7 +26,7 @@ export async function assertAutomaticContactConsent(job: Row, transaction?: Tran
   // human takeover and its explicitly authorized ack have a separate contract.
   if (hasWhatsAppOptOut(row)) throw new ContactOptOutError();
   const leadId = clean(row.leadId);
-  const leadRef = leadId ? adminDb.collection("leads").doc(leadId) : null;
+  const leadRef = leadId ? db.collection("leads").doc(leadId) : null;
   const lead = leadRef ? (transaction ? await transaction.get(leadRef) : await leadRef.get()) : null;
   if (lead?.exists && lead.data()?.tenantId !== tenantId) throw new Error("Falha de integridade: contato automatico fora do tenant.");
   if (lead?.exists && hasWhatsAppOptOut(lead.data() || {})) throw new ContactOptOutError();
@@ -37,7 +37,7 @@ export async function assertAutomaticContactConsent(job: Row, transaction?: Tran
   // A later retry/queue must not resurrect an AI answer for a pre-opt-out turn.
   const sourceId = clean(job.aiSourceMessageId);
   if (sourceId) {
-    const ref = adminDb.collection("messages").doc(sourceId);
+    const ref = db.collection("messages").doc(sourceId);
     const source = transaction ? await transaction.get(ref) : await ref.get();
     if (!source.exists || source.data()?.tenantId !== tenantId || source.data()?.chatId !== chatId) throw new Error("Falha de integridade: origem automatica fora do tenant.");
     const sourceAt = readTimestampMs(source.createTime);

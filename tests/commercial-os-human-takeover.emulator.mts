@@ -6,7 +6,7 @@ const projectId = process.env.FIREBASE_AUTH_EMULATOR_HOST
 assert.match(projectId, /^demo-/);
 Object.assign(process.env, {
   FIREBASE_PROJECT_ID: projectId, NEXT_PUBLIC_FIREBASE_PROJECT_ID: projectId, GCLOUD_PROJECT: projectId,
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "",
+  FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "",
   FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
   COMMERCIAL_OS_EXECUTION_ENABLED: "1",
 });
@@ -358,6 +358,13 @@ test("the same case carries customer, Inbox and verified device replies through 
         process.env.COMMERCIAL_OS_EXECUTION_ENABLED = "0";
         assert.equal((await post(managerToken)).status, 409);
         process.env.COMMERCIAL_OS_EXECUTION_ENABLED = "1";
+        await leadRef.update({ whatsappOptOut: true });
+        const blocked = await post(managerToken);
+        assert.equal(blocked.status, 409, await blocked.clone().text());
+        assert.equal((await blocked.json()).code, "contact_opt_out");
+        assert.deepEqual((await getCommercialCase(target))?.owner, { kind: "human", id: userId });
+        assert.equal((await adminDb.collection("chats").doc(chatId).get()).get("assignedTo"), userId);
+        await leadRef.update({ whatsappOptOut: false });
         const response = await post(managerToken);
         assert.equal(response.status, 200);
         assert.equal((await response.json()).status, "transferred");

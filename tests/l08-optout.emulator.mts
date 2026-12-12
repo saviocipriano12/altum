@@ -25,6 +25,9 @@ const {queueTenantCampaignRecipient}=await import('../lib/server/chat-outbound')
 const {admitCampaignRun}=await import('../lib/server/campaign-run-admission');
 const {normalizeOutboundCampaign}=await import('../lib/server/outbound-campaigns');
 const {hasCampaignPhoneOptOut}=await import('../lib/server/whatsapp-campaign-opt-out');
+const { GET: listConversations } = await import("../app/api/tenant/[tenantId]/chats/route");
+const { GET: readConversation } = await import("../app/api/tenant/[tenantId]/chats/[chatId]/route");
+const { POST: updateAssistant } = await import("../app/api/tenant/[tenantId]/chats/[chatId]/ai-state/route");
 const runId=process.env.L08_RUN_ID||Date.now().toString(36);
 assert(/^[a-zA-Z0-9_-]{1,40}$/.test(runId));
 const networkFetch=globalThis.fetch;
@@ -118,6 +121,63 @@ test('quoting an unsubscribe phrase or changing how to receive a proposal keeps 
       assert.equal(await hasCampaignPhoneOptOut(f.tenant, f.phone), false);
       assert.notEqual((await adminDb.collection('chats').doc(f.chat).get()).get('aiPaused'), true);
     });
+  }
+});
+
+test('inbox shows the linked contact restriction, rejects resuming automation and preserves manual takeover', async () => {
+  const f = await fixture();
+  const uid = f.id + '_inbox_owner';
+  const email = uid + '@l08.invalid', password = 'Fictitious-Inbox-L08-only';
+  const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  assert.match(authHost || '', /^127\.0\.0\.1:\d+$/);
+  const chat = adminDb.collection('chats').doc(f.chat);
+  const state = adminDb.collection('chat_state').doc(f.tenant + '_' + f.chat);
+  const lead = adminDb.collection('leads').doc(f.lead);
+  await Promise.all([
+    adminAuth.createUser({ uid, email, password }),
+    adminDb.collection('users').doc(uid).set({ uid, tenantId: f.tenant, role: 'client_owner', status: 'active' }),
+    adminDb.collection('tenant_users').doc(f.tenant + '_' + uid).set({ tenantId: f.tenant, userId: uid, role: 'client_owner', status: 'active' }),
+    chat.update({ lastMessageTime: new Date() }),
+    state.set({ tenantId: f.tenant, chatId: f.chat, aiEnabled: true, lastJobStatus: 'retrying' }),
+    lead.update({ whatsappOptOut: true }),
+  ]);
+  const login = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=qa-only`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, returnSecureToken: true }),
+  });
+  assert.equal(login.status, 200);
+  const { idToken } = await login.json();
+  const params = Promise.resolve({ tenantId: f.tenant, chatId: f.chat });
+  const headers = { authorization: 'Bearer ' + idToken, 'content-type': 'application/json' };
+  const request = (path: string) => new Request('http://127.0.0.1/' + path, { headers });
+  const post = (action: string) => updateAssistant(new Request('http://127.0.0.1/ai-state', {
+    method: 'POST', headers, body: JSON.stringify({ action }),
+  }), { params });
+  try {
+    const detail = await readConversation(request('chat'), { params });
+    assert.equal(detail.status, 200, await detail.clone().text());
+    assert.equal((await detail.json()).chat.automaticContactBlocked, true);
+    for (const [filter, expected] of [['ai_paused', true], ['ai_active', false]] as const) {
+      const list = await listConversations(request('chats?ai=' + filter), { params });
+      assert.equal(list.status, 200, await list.clone().text());
+      const listed = (await list.json()).items.find((item: { id: string }) => item.id === f.chat);
+      assert.equal(Boolean(listed), expected);
+      if (listed) assert.equal(listed.automaticContactBlocked, true);
+    }
+    const before = await state.get();
+    for (const action of ['resume', 'retry']) {
+      const response = await post(action);
+      assert.equal(response.status, 409, await response.clone().text());
+      assert.equal((await response.json()).code, 'contact_opt_out');
+    }
+    assert.ok((await state.get()).updateTime!.isEqual(before.updateTime!));
+    assert.equal((await adminDb.collection('jobs').where('tenantId', '==', f.tenant).get()).size, 0);
+    const takeover = await post('takeover');
+    assert.equal(takeover.status, 200, await takeover.clone().text());
+    assert.equal((await takeover.json()).state.humanOwnerUserId, uid);
+    assert.equal((await lead.get()).get('whatsappOptOut'), true);
+    assert.equal((await chat.get()).get('assignedTo'), uid);
+  } finally {
+    await adminAuth.deleteUser(uid);
   }
 });
 for(const location of ['chat','lead'] as const)test('current '+location+' consent blocks queued AI',async()=>{const f=await fixture(),j=await queue(f);await record('flag-'+location,f,async()=>{await adminDb.collection(location==='chat'?'chats':'leads').doc(location==='chat'?f.chat:f.lead).update({whatsappOptOut:true});const n=calls.length;await processChatOutboundJobs({jobId:j.jobId,limit:1});assert.equal(calls.length,n);assert.equal((await adminDb.collection('chat_outbound_jobs').doc(j.jobId).get()).data()?.errorCode,'CONTACT_OPT_OUT');});});

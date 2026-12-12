@@ -11,6 +11,7 @@ import { canAccessAssignedCommercialRecord } from "@/lib/commercial-record-acces
 import { resolveCurrentChatRecords } from "@/lib/server/current-chat-authority";
 import { TenantAccessError } from "@/lib/server/tenant";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
+import { assertAutomaticContactConsent } from "@/lib/server/contact-delivery-consent";
 
 export class CommercialChatResumeError extends Error {}
 
@@ -80,6 +81,7 @@ export function commitHumanChatControl(input: {
     if (resume) {
       const settings = (await tx.get(adminDb.collection("tenant_settings").doc(input.tenantId))).data();
       if (isCommercialOsManaged(settings)) throw new CommercialChatResumeError();
+      await assertAutomaticContactConsent({ tenantId: input.tenantId, chatId: input.chatId, origin: "ai" }, tx);
     } else if (chat.isGroup !== true) {
       await stageManualCommercialAssignment({ tenantId: input.tenantId, chatId: input.chatId,
         ownerId: input.owner.id, actorId: input.actor.id }, tx);

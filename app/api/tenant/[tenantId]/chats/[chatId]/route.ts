@@ -23,6 +23,7 @@ import { deriveSalesJourney } from "@/lib/sales-journey";
 import { persistConversationAssignment } from "@/lib/server/conversation-assignment";
 import { projectChatAssigneeName, resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { loadCurrentTenantMemberNames } from "@/lib/server/current-tenant-member-names";
+import { hasWhatsAppOptOut } from "@/lib/server/whatsapp-compliance";
 
 type ChatDoc = Record<string, unknown> & {
   tenantId?: string;
@@ -520,6 +521,8 @@ export async function GET(
     // resolveLead returns a presentation projection, which omits assignment
     // aliases. Authorization must use the complete current source record.
     const commercialLead = lead ? (await adminDb.collection("leads").doc(lead.id).get()).data() : null;
+    const linkedConsent = lead?.id === chat.leadId && commercialLead?.tenantId === tenantId &&
+      hasWhatsAppOptOut(commercialLead);
     const canReadLeadProposals = Boolean(commercialLead && commercialLead.tenantId === tenantId &&
       hasTenantCapability(membership, "manage_commercial") && canAccessAssignedCommercialRecord(membership, user.uid, commercialLead));
     const commercialOwnerId = commercialLead?.tenantId === tenantId ? resolveCommercialAssigneeId(commercialLead) : "";
@@ -541,6 +544,7 @@ export async function GET(
       chat: {
         id: chatId,
         ...projectChatAssigneeName(chat, names),
+        automaticContactBlocked: chat.isGroup !== true && (hasWhatsAppOptOut(chat) || linkedConsent === true),
         contactName:
           cleanString(chat.contactName, 180) ||
           contactProfile?.name ||

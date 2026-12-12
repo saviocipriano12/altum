@@ -7,6 +7,7 @@ type AttendanceState = {
 export function inboxAttendanceState(input: {
   status?: string;
   group?: boolean;
+  automaticContactBlocked?: boolean;
   opportunityUnlinked?: boolean;
   awaitingHuman?: boolean;
   humanOwned?: boolean;
@@ -17,7 +18,13 @@ export function inboxAttendanceState(input: {
   companyEnabled?: boolean;
   testRestricted?: boolean;
 }): AttendanceState | null {
-  if (input.group || ["resolved", "archived", "closed", "merged"].includes(input.status || "")) return null;
+  if (input.group) return null;
+  if (input.automaticContactBlocked) return {
+    label: "Envios automáticos bloqueados",
+    detail: "A IA e os retornos programados respeitam o bloqueio do contato. Respostas manuais continuam disponíveis conforme o canal.",
+    tone: "warning",
+  };
+  if (["resolved", "archived", "closed", "merged"].includes(input.status || "")) return null;
   if (input.awaitingHuman) return {
     label: "Aguardando equipe", detail: "A conversa foi encaminhada para atendimento humano.", tone: "warning",
   };

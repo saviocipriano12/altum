@@ -3,6 +3,7 @@ import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { buildManualQueuePatch } from "@/lib/server/chat-operations";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
+import { assertAutomaticContactConsent } from "@/lib/server/contact-delivery-consent";
 import { getTenantCapabilities, type TenantMembership } from "@/lib/server/tenant";
 import { canAccessAssignedCommercialRecord, hasTeamWideCommercialAccess } from "@/lib/commercial-record-access";
 import { commercialOsActivationRefs, isCertifiedCommercialOsExecution } from "./activation-readiness";
@@ -323,6 +324,7 @@ export async function transferCommercialCase(
       if (current.crmBinding && !matchesCommercialCrmBinding(current.crmBinding, await readCommercialCrmBinding(tx, db, tenantId, chat))) {
         throw new Error("commercial_opportunity_binding_changed");
       }
+      await assertAutomaticContactConsent({ tenantId, chatId, origin: "ai" }, tx, undefined, db);
       // Keep the CRM owner. The operator releases only the conversation.
       handoffProjection = { chatRef, stateRef, leadRef: null, recipientName: "", humanOwnerUserId: null,
         chatPatch: { assignedTo: null, ownerId: null, ownerName: null, assignedUserName: null,
