@@ -13,6 +13,7 @@ import { ClienteMobileTopbar } from "@/app/cliente/painel/components/cliente-mob
 import { ClienteTopbar } from "@/app/cliente/painel/components/cliente-topbar";
 import { ClienteSearchDialog } from "@/app/cliente/painel/components/cliente-search-dialog";
 import { ClienteHelpWorkspace } from "@/app/cliente/components/cliente-help";
+import { ClienteSupportWidget } from "@/app/cliente/components/cliente-support-widget";
 import { ClienteFinanceScreenAlert } from "@/app/cliente/components/cliente-finance-screen-alert";
 import { ClienteTrialBanner } from "@/app/cliente/components/cliente-trial-banner";
 import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/cliente-personal-profile";
@@ -173,6 +174,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <Suspense fallback={null}>
+        {!sidebarOpen && !tourOpen && <ClienteSupportWidget />}
         <ClienteBottomNav onOpenMenu={openSidebar} menuOpen={sidebarOpen} />
         {enhancementsReady ? <ClienteCriticalNotifications showPermissionPrompt={pathname !== "/cliente/painel" &&
           pathname !== "/cliente/painel/conta" && pathname !== "/cliente/painel/onboarding" &&

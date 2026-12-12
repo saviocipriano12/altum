@@ -1,0 +1,21 @@
+.launcher { position: fixed; z-index: 65; inset-inline-end: 1rem; bottom: calc(4.75rem + env(safe-area-inset-bottom)); min-height: 3rem; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; padding: .65rem .85rem; border-radius: 2rem; background: var(--cliente-primary); color: var(--cliente-on-primary); box-shadow: 0 4px 18px #0002; font-size: .875rem; font-weight: 600; }
+.dialog { position: fixed; z-index: 70; inset: auto 1rem 1rem auto; margin: 0; padding: 0; width: min(27rem, calc(100vw - 2rem)); height: min(42rem, calc(100dvh - 2rem)); max-width: none; max-height: none; border: 1px solid var(--cliente-border); border-radius: 1rem; color: var(--cliente-card-text); background: var(--cliente-card); box-shadow: 0 8px 40px #0003; overflow: hidden; }
+.dialog[open] { display: grid; grid-template-rows: auto minmax(0,1fr) auto; }
+.dialog::backdrop { background: #0003; }
+.header { display: flex; align-items: center; gap: .4rem; padding: .6rem .75rem; border-bottom: 1px solid var(--cliente-border); }
+.header h2 { flex: 1; font-size: .95rem; font-weight: 650; }
+.header :is(a,button) { display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; border-radius: .6rem; }
+.header :is(a,button):hover { background: var(--cliente-surface-muted); }
+.body { min-width: 0; min-height: 0; overflow: hidden; }
+.footer { border-top: 1px solid var(--cliente-border); padding: .3rem 1rem max(.3rem,env(safe-area-inset-bottom)); font-size: .8125rem; }
+.footer a { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: underline; text-underline-offset: .15em; }
+.loading { padding: 1rem; font-size: .875rem; }
+.launcher:focus-visible,.dialog :is(a,button):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 3px; }
+@media (min-width: 1024px) { .launcher { bottom: 1rem; } }
+@media (max-width: 1279px) { :global(body:has(textarea:focus,input:focus)) .launcher { visibility: hidden; } }
+@media (max-width: 639px) {
+  .launcher { padding: .75rem; width: 3rem; }
+  .launcher span { display: none; }
+  .dialog { inset: var(--support-top,0px) 0 auto; width: 100%; height: var(--support-height,100dvh); border-radius: 0; border: 0; }
+  .header { padding-top: max(.6rem,env(safe-area-inset-top)); }
+}
