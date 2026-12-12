@@ -1,3 +1,6 @@
+import { commercialRecordId } from "./client-commercial-navigation";
+import { conversationSourceHref, isConversationMessageId, scopeConversationSourceHref } from "./conversation-source-link";
+
 export type CampaignRecipientStatus =
   | "scheduled" | "queued" | "paused" | "cancelled" | "pending_confirmation"
   | "sent" | "delivered" | "read" | "skipped" | "failed" | "unavailable";
@@ -70,7 +73,14 @@ export type CampaignRunResults = {
     name: string;
     status: CampaignRecipientStatus;
     reason: CampaignRecipientReason | null;
+    response?: CampaignRecipientResponse;
   }>;
+};
+
+export type CampaignRecipientResponse = {
+  kind: "quoted" | "conversation";
+  at: string;
+  reference?: { chatId: string; messageId: string; generation: string };
 };
 
 export type ScheduledCampaignRun = {
@@ -106,6 +116,20 @@ export function campaignRunHref(tenantId: string, run?: CampaignRunReference) {
     params.set("envio", run.runId);
   }
   return `${CAMPAIGN_RUNS_PATH}?${params}`;
+}
+
+export function campaignReplyHref(tenantId: string, run: CampaignRunReference, reference: CampaignRecipientResponse["reference"]) {
+  if (!commercialRecordId(run.campaignId) || !commercialRecordId(run.runId) || !commercialRecordId(tenantId) || !reference ||
+      !commercialRecordId(reference.chatId) || !isConversationMessageId(reference.messageId) ||
+      !/^\d{12}:\d{9}$/.test(reference.generation)) return null;
+  const href = scopeConversationSourceHref(conversationSourceHref(reference.chatId, reference.messageId, reference.generation), tenantId);
+  if (!href) return null;
+  const [path, search] = href.split("?", 2);
+  const params = new URLSearchParams(search);
+  params.set("messagePurpose", "campaign_reply");
+  params.set("campanha", run.campaignId);
+  params.set("envio", run.runId);
+  return path + "?" + params.toString();
 }
 
 export function scheduledCampaignsHref(tenantId: string, run?: Pick<ScheduledCampaignRun, "campaignId" | "runId">) {

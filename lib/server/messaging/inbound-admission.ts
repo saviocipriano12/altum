@@ -11,6 +11,7 @@ import { commercialObservationEnabled } from "@/lib/server/commercial-os/shadow-
 import { isWhatsAppOptOutMessage } from "@/lib/whatsapp-opt-out-message";
 import { isEvolutionWhatsAppProvider } from "./registry";
 import { appendCampaignPhoneOptOut } from "../whatsapp-campaign-opt-out";
+import { appendCampaignReplyAttribution } from "./campaign-reply-attribution";
 
 const STORE = "inbound_admissions_internal";
 const LEASE_MS = 60_000;
@@ -124,12 +125,6 @@ export async function dispatchInboundAdmission(receiptRef: DocumentReference): P
     const commercialManaged = isCommercialOsManaged(settings.data());
     let queue: QueueResult | null = null;
     await stillOwned();
-    if (data.source === "whatsapp_webhook" && !outOfOrder) {
-      const deliveries = await adminDb.collection("outbound_campaign_deliveries").where("chatId", "==", data.chatId).limit(20).get();
-      const last = deliveries.docs.filter(doc => doc.data().tenantId === data.tenantId && !doc.data().respondedAt)
-        .sort((a, b) => Number(b.data().sentAt?.seconds || b.data().createdAt?.seconds || 0) - Number(a.data().sentAt?.seconds || a.data().createdAt?.seconds || 0))[0];
-      if (last) await last.ref.set({ respondedAt: FieldValue.serverTimestamp(), responseMessageId: data.messageId, responseText: text(message.text).slice(0, 500), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-    }
     if (isOptOut) {
       const patch = { whatsappOptOut: true, marketingOptOut: true, doNotContact: true, optOutReason: "whatsapp_keyword",
         optOutKeywordText: text(message.text).slice(0, 180), optOutAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
@@ -155,6 +150,7 @@ export async function dispatchInboundAdmission(receiptRef: DocumentReference): P
     await adminDb.runTransaction(async tx => {
       const snap = await tx.get(ref);
       if (snap.data()?.token !== token || snap.data()?.status !== "processing") throw new Error("INBOUND_ADMISSION_LEASE_LOST");
+      if (!data.isGroup) await appendCampaignReplyAttribution(tx, { chat: chatSnap, message: messageSnap, outOfOrder });
       tx.update(ref, { status: "done", token: FieldValue.delete(), queueResult: queue, effectiveOutOfOrder: outOfOrder, optOut: isOptOut,
         completedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
       tx.set(receiptRef, { status: isOptOut ? "processed_opt_out" : outOfOrder ? "processed_out_of_order" : "processed", tenantId: data.tenantId,

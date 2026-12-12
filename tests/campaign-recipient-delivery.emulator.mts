@@ -24,8 +24,8 @@ const { admitCampaignRun } = await import("../lib/server/campaign-run-admission.
 const { normalizeOutboundCampaign, dispatchOutboundCampaign, previewOutboundCampaign, enqueueOutboundCampaign, prepareCampaignRecovery, processOutboundCampaignJobs } = await import("../lib/server/outbound-campaigns.ts");
 const { normalizeOutboundTemplate } = await import("../lib/server/chat-outbound-template.ts");
 const { getChatStateDocId } = await import("../lib/server/ai/agent.ts");
-const { persistWhatsappStatusEvents } = await import("../lib/server/whatsapp-delivery-status.ts");
-const { persistInboundMessageWithAdmission } = await import("../lib/server/messaging/inbound-admission.ts");
+const { persistWhatsappStatusEvents, whatsappDeliveryStateRef } = await import("../lib/server/whatsapp-delivery-status.ts");
+const { dispatchInboundAdmission, persistInboundMessageWithAdmission } = await import("../lib/server/messaging/inbound-admission.ts");
 const { getWhatsAppChannelById } = await import("../app/lib/server/whatsapp-channel.ts");
 const { appendCampaignPhoneOptOut, campaignPhoneOptOutRef, hasCampaignPhoneOptOut } = await import("../lib/server/whatsapp-campaign-opt-out.ts");
 const { getCampaignRunResults } = await import("../lib/server/campaign-run-results.ts");
@@ -518,6 +518,93 @@ test("a formatted phone refusal from an import is shown as a campaign exclusion"
   assert.equal(preview.summary.estimatedSend, 0);
   assert.equal(preview.summary.blockedByConsent, 1);
   assert.equal((await lead.get()).get("whatsappCampaignConsent.allowed"), true);
+});
+
+test("campaign replies link once to the sent recipient and respect conversation access", async () => {
+  const input = await fixture("campaign-response");
+  const sent = await deliverCampaignRecipient(input);
+  const deliveries = adminDb.collection("outbound_campaign_deliveries");
+  const deliveredRef = deliveries.doc(sent.deliveryId);
+  const delivered = (await deliveredRef.get()).data()!;
+  const oldRef = deliveries.doc(sent.deliveryId + "_previous");
+  const otherRef = deliveries.doc(sent.deliveryId + "_other_chat");
+  const mappedRef = deliveries.doc(sent.deliveryId + "_mapped");
+  const duplicateRef = deliveries.doc(sent.deliveryId + "_duplicate");
+  const queuedRef = deliveries.doc(sent.deliveryId + "_never_sent");
+  const oldProviderId = "wamid.qa-campaign-old-direct-reply";
+  const foreignProviderId = "wamid.qa-campaign-foreign-chat-reply";
+  const mappedProviderId = "wamid.qa-campaign-receipt-linked-reply";
+  const mappedReceipt = { ...delivered, metaMessageId: mappedProviderId, sentAt: new Date(Date.now() - 3 * 86_400_000) };
+  const tenantSettings = adminDb.collection("tenant_settings").doc(tenantId);
+  const previousSettings = await tenantSettings.get();
+  const chat = adminDb.collection("chats").doc(sent.chatId);
+  const receipts: FirebaseFirestore.DocumentReference[] = [];
+  await Promise.all([
+    oldRef.set({ ...delivered, metaMessageId: oldProviderId, sentAt: new Date(Date.now() - 4 * 86_400_000) }),
+    otherRef.set({ ...delivered, chatId: sent.chatId + "_other", metaMessageId: foreignProviderId }),
+    mappedRef.set(mappedReceipt),
+    duplicateRef.set(mappedReceipt),
+    whatsappDeliveryStateRef(tenantId, input.request.phoneNumberId, mappedProviderId).set({
+      tenantId, phoneNumberId: input.request.phoneNumberId, metaMessageId: mappedProviderId, chatId: sent.chatId,
+      localCampaignDeliveryId: mappedRef.id,
+    }),
+    queuedRef.set({ ...delivered, status: "queued", deliveryStatus: "queued", sentAt: null, metaMessageId: null }),
+    tenantSettings.set({ commercialOs: { executor: "commercial_os", activation: { status: "suspended" }, executionEnabled: false } }, { merge: true }),
+  ]);
+  const channel = await getWhatsAppChannelById(input.channelId);
+  assert.ok(channel);
+  const owner = { id: "qa-owner", tenantId, userId: "qa-owner", role: "client_owner", status: "active", isDefault: true, capabilities: [] } as const;
+  const member = { ...owner, role: "client_agent" as const, userId: "qa-other-person" };
+  async function receive(name: string, quote?: string, outOfOrder = false, source = "whatsapp_webhook") {
+    const receiptRef = adminDb.collection("whatsapp_webhook_events").doc(sent.chatId + "_" + name);
+    const messageRef = adminDb.collection("messages").doc(receiptRef.id + "_message");
+    receipts.push(receiptRef);
+    await persistInboundMessageWithAdmission({ messageRef, receiptRef, channel: channel!, leadId: input.leadId,
+      outOfOrder, senderPhone: input.request.phone, message: {
+        tenantId, chatId: sent.chatId, channelId: input.channelId, channel: "whatsapp", sender: "client",
+        channelPhoneNumberId: input.request.phoneNumberId, source, inboundEventKey: receiptRef.id,
+        text: "Pode me explicar a oferta?", createdAt: new Date(),
+        ...(quote ? { quotedMessage: { providerMessageId: quote } } : {}),
+      } });
+    assert.ok(await dispatchInboundAdmission(receiptRef));
+    return { receiptRef, messageRef };
+  }
+  try {
+    await receive("quoted_other_chat", foreignProviderId);
+    assert.equal((await otherRef.get()).get("responseMessageId"), undefined);
+    assert.equal((await deliveredRef.get()).get("responseMessageId"), undefined);
+    const first = await receive("plain_response");
+    assert.equal((await deliveredRef.get()).get("responseMessageId"), first.messageRef.id);
+    assert.equal((await deliveredRef.get()).get("responseAttribution"), "conversation");
+    await receive("another_plain_response");
+    assert.equal((await deliveredRef.get()).get("responseMessageId"), first.messageRef.id);
+    assert.equal((await oldRef.get()).get("responseMessageId"), undefined);
+    assert.equal((await queuedRef.get()).get("responseMessageId"), undefined);
+    await dispatchInboundAdmission(first.receiptRef);
+    assert.equal((await deliveredRef.get()).get("responseMessageId"), first.messageRef.id);
+
+    const exact = await receive("quote_from_gateway", oldProviderId, true, "whatsapp_gateway");
+    assert.equal((await oldRef.get()).get("responseAttribution"), "quoted");
+    assert.equal((await oldRef.get()).get("responseMessageId"), exact.messageRef.id);
+    assert.equal((await deliveredRef.get()).get("responseMessageId"), first.messageRef.id);
+
+    const mapped = await receive("quote_with_provider_binding", mappedProviderId);
+    assert.equal((await mappedRef.get()).get("responseMessageId"), mapped.messageRef.id);
+    assert.equal((await duplicateRef.get()).get("responseMessageId"), undefined);
+
+    const visible = (await getCampaignRunResults(input, { responseViewer: { ...owner, capabilities: [] } }))?.recipients[0]?.response;
+    assert.equal(visible?.kind, "conversation");
+    assert.equal(visible?.reference?.messageId, first.messageRef.id);
+    assert.equal(visible?.reference?.chatId, sent.chatId);
+    assert.match(visible?.reference?.generation || "", /^\d{12}:\d{9}$/);
+    assert.equal((await getCampaignRunResults(input, { responseViewer: { ...member, capabilities: [] } }))?.recipients[0]?.response?.reference, undefined);
+    await chat.update({ mergedIntoChatId: "merged-chat" });
+    assert.equal((await getCampaignRunResults(input, { responseViewer: { ...owner, capabilities: [] } }))?.recipients[0]?.response?.reference, undefined);
+  } finally {
+    if (previousSettings.exists) await tenantSettings.set(previousSettings.data()!);
+    else await tenantSettings.delete();
+    await Promise.all(receipts.map(ref => ref.delete()));
+  }
 });
 
 test("a late delivery confirmation prevents recovery from reaching the provider", async () => {

@@ -6,6 +6,7 @@ import {
   crmChannelFilter, crmLeadSelection, crmPostSaleLead, readCrmList, readInboxQueue, rememberCrmList, rememberInboxQueue, selectInboxConversation,
 } from "../lib/client-commercial-navigation.ts";
 import { activeSalesChargeReview, commercialFinanceStatus, proposalChargeReviews, upcomingSalesCharges } from "../lib/client-commercial-finance.ts";
+import { campaignReplyHref, campaignRunFromQuery, campaignRunHref } from "../lib/campaign-run-results.ts";
 
 test("a proposal only displays charge reviews from that proposal and customer", () => {
   const action = { type: "review_charge", leadId: "cliente", status: "pending_approval", payload: { budgetId: "proposta" } };
@@ -52,6 +53,24 @@ test("opening another conversation preserves the company and queue without carry
   assert.equal(selectInboxConversation(current, "a"), null);
   assert.equal(selectInboxConversation(current, "other/path"), null);
   assert.equal(selectInboxConversation(new URL("https://cyprian.invalid/cliente/painel/crm"), "b"), null);
+});
+
+test("a campaign reply opens its exact message and returns to the original dispatch", () => {
+  const run = { campaignId: "campanha-a", runId: "envio-a" };
+  const proof = { chatId: "conversa-a", messageId: "mensagem-a", generation: "001799999999:000000001" };
+  const target = new URL(campaignReplyHref(tenantId, run, proof)!, "https://cyprian.invalid");
+  assert.equal(target.pathname, "/cliente/painel/inbox");
+  const expected = { chatId: proof.chatId, messageId: proof.messageId, messageGeneration: proof.generation, messagePurpose: "campaign_reply" };
+  for (const [name, value] of Object.entries(expected)) {
+    assert.equal(target.searchParams.get(name), value);
+  }
+  assert.deepEqual(campaignRunFromQuery(target.searchParams, tenantId), run);
+  assert.equal(campaignRunFromQuery(target.searchParams, "outra-empresa"), null);
+  const closed = query(closeConversationMessage(target, proof.chatId, proof.messageId)!);
+  assert.equal(closed.get("messageId"), null);
+  assert.equal(campaignRunHref(tenantId, campaignRunFromQuery(closed, tenantId)!), campaignRunHref(tenantId, run));
+  assert.equal(campaignRunFromQuery(query(selectInboxConversation(target, "nova")!), tenantId), null);
+  assert.equal(campaignReplyHref(tenantId, run, { ...proof, generation: "old" }), null);
 });
 test("the first conversation chosen for an appointment can return to it, while switching threads clears the appointment context", () => {
   const agenda = commercialHref("agenda", { tenantId, leadId, appointmentId: "meeting-1", view: "appointments", calendar: "list" });

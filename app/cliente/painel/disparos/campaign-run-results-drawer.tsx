@@ -6,7 +6,7 @@ import { CircleHelp, RefreshCw, Search } from "lucide-react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CustomerProfileDrawer } from "@/app/cliente/painel/components/customer-profile-drawer";
 import { ClientActionButton, StateBadge } from "@/app/cliente/painel/components/ui";
-import { campaignAudienceExclusionRows, readCampaignRecoverySource, type CampaignRecipientReason, type CampaignRecipientStatus, type CampaignRunResults } from "@/lib/campaign-run-results";
+import { campaignAudienceExclusionRows, campaignReplyHref, readCampaignRecoverySource, type CampaignRecipientReason, type CampaignRecipientStatus, type CampaignRunResults } from "@/lib/campaign-run-results";
 import { supportCampaignHelpHref } from "@/lib/client-support";
 
 const PAGE_SIZE = 25;
@@ -182,7 +182,8 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
   }
 
   const query = searchable(search);
-  const matching = result?.recipients.filter(item => (filter === "all" || statusLabels[item.status].group === filter)
+  const matching = result?.recipients.filter(item => (filter === "all" ||
+    (filter === "responded" ? Boolean(item.response) : statusLabels[item.status].group === filter))
     && (!query || searchable(item.name).includes(query))) || [];
 
   const preflightRows = result?.preflightExclusions ? campaignAudienceExclusionRows(result.preflightExclusions) : [];
@@ -279,6 +280,7 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
                   onChange={event => { setFilter(event.target.value); setVisible(PAGE_SIZE); }}
                   className="min-h-11 min-w-0 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base sm:text-sm">
                   <option value="all">Todas as situações</option>
+                  <option value="responded">Responderam</option>
                   <option value="sent">Enviados, entregues e lidos</option>
                   <option value="pending">Em andamento</option>
                   {result.cancelled ? <option value="cancelled">Cancelados</option> : null}
@@ -295,11 +297,22 @@ export function CampaignRunResultsDrawer({ tenantId, campaignId, runId, campaign
                   {matching.slice(0, visible).map(item => {
                     const state = statusLabels[item.status];
                     const reason = item.reason ? reasons[item.reason] : null;
+                    const response = item.response;
+                    const replyHref = campaignReplyHref(tenantId, { campaignId, runId }, response?.reference);
                     return (
                       <li key={item.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-3 py-3">
                         <div className="min-w-0 flex-1 basis-[8rem]">
                           <p className="break-words text-sm font-semibold text-[var(--cliente-card-text)]">{item.name}</p>
                           {reason ? <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">{reason}</p> : null}
+                          {response ? <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+                            {response.kind === "quoted" ? "Respondeu ao disparo" : "Respondeu na conversa"} ·{" "}
+                            <time dateTime={response.at}>{new Date(response.at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</time>
+                          </p> : null}
+                          {replyHref ? <Link href={replyHref}
+                            aria-label={`Abrir resposta de ${item.name}`}
+                            className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-[var(--cliente-primary)] underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2">
+                            Abrir resposta
+                          </Link> : null}
                         </div>
                         <StateBadge label={state.label} tone={state.tone} />
                       </li>

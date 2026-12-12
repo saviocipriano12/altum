@@ -27,6 +27,7 @@ import { INBOX_ATTACHMENT_CAPTION_LIMIT, INBOX_ATTACHMENT_COUNT, inboxAttachment
 import { fetchInboxJson, InboxRequestTimeoutError, retryInitialInboxRead } from "@/lib/inbox-request";
 import { inboxResponseState } from "@/lib/inbox-response-state";
 import { inboxAttendanceState } from "@/lib/inbox-attendance-state";
+import { campaignRunFromQuery, campaignRunHref } from "@/lib/campaign-run-results";
 import { handoffQueueHref } from "@/lib/handoff-queue";
 import { isOpenUnassignedConversation } from "@/lib/commercial-record-access";
 import { readInboxMedia } from "@/lib/inbox-media-read";
@@ -4920,10 +4921,14 @@ export default function ClienteInboxPage() {
     ? new URLSearchParams(incomingCommercialLink.href.split("?", 2)[1]) : null;
   const canReturnToProposal = proposalReturn?.get("leadId") === conversationLeadId &&
     proposalReturn?.get("tab") !== "finance" && Boolean(commercialRecordId(proposalReturn?.get("recordId")));
-  const returnLink = incomingCommercialLink?.page === "capture"
+  const linkedCampaignRun = tenant?.tenantId && hasModule("marketing") && hasCapability("manage_automations") &&
+    selectedChatId === searchParams.get("chatId") && campaignRunFromQuery(searchParams, tenant.tenantId);
+  const commercialBack = incomingCommercialLink?.page === "capture"
     || ((incomingCommercialLink?.page === "agenda" || incomingCommercialLink?.page === "crm" || canReturnToProposal) &&
       searchParams.get("chatId") === activeChat?.id)
     ? incomingCommercialLink : null;
+  const returnLink = linkedCampaignRun && tenant?.tenantId
+    ? { href: campaignRunHref(tenant.tenantId, linkedCampaignRun), label: "Voltar ao disparo" } : commercialBack;
   const canSchedule = hasCapability("edit_leads") && hasModule("crm");
   const canEditConversationQualification = canSchedule && Boolean(activeLead && activeChat?.id === selectedChatId &&
     !activeChat?.opportunityUnlinked && !loadingDetail);
@@ -7057,7 +7062,8 @@ export default function ClienteInboxPage() {
               threadTitleRef.current?.focus({ preventScroll: true });
             }} key={`source:${tenant.tenantId}:${tenant.userId}:${selectedChatId}:${searchParams.get("messageId")}:${searchParams.get("messageGeneration")}:${searchParams.get("messageRevision")}`}
               tenantId={tenant.tenantId} chatId={selectedChatId} messageId={searchParams.get("messageId")!} generation={searchParams.get("messageGeneration")} expectedRevision={searchParams.get("messageRevision")}
-              title={searchParams.get("messagePurpose") === "callback" ? "Pedido de retorno"
+              title={searchParams.get("messagePurpose") === "campaign_reply" ? "Resposta do cliente"
+                : searchParams.get("messagePurpose") === "callback" ? "Pedido de retorno"
                 : searchParams.get("messagePurpose") === "qualification" ? "Origem da qualificação"
                 : searchParams.get("messagePurpose") === "proposal_delivery" && canReturnToProposal ? "Mensagem da proposta"
                 : handoffUpdate?.source.messageId === searchParams.get("messageId") ? "Resposta recente do cliente"

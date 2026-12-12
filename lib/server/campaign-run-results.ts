@@ -1,5 +1,11 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { confirmedCampaignFailureNumber, isCampaignComplianceBlockCode, isCampaignRecordId, type CampaignRecipientException, type CampaignRunResults, type ScheduledCampaignRun } from "@/lib/campaign-run-results";
+import { confirmedCampaignFailureNumber, isCampaignComplianceBlockCode, isCampaignRecordId, type CampaignRecipientException, type CampaignRecipientResponse, type CampaignRunResults, type ScheduledCampaignRun } from "@/lib/campaign-run-results";
+import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { isConversationMessageId } from "@/lib/conversation-source-link";
+import { canAccessAssignedCommercialRecord } from "@/lib/commercial-record-access";
+import { currentChatAuthority, loadCurrentChatChannels } from "./current-chat-authority";
+import { observationSnapshotVersion } from "./crm/observation-receipt-identity";
+import type { TenantMembership } from "./tenant";
 import { isFutureCampaignRun, readCampaignRunPlan } from "./campaign-run-admission";
 import { campaignDeliveryId } from "./campaign-recipient-contract";
 import { readTimestampMs } from "./whatsapp-compliance";
@@ -52,9 +58,43 @@ function receiptOutcome(receipt: FirebaseFirestore.DocumentData | undefined): Ou
   return null;
 }
 
+function campaignResponse(receipt: FirebaseFirestore.DocumentData | undefined): CampaignRecipientResponse | undefined {
+  const kind = receipt?.responseAttribution;
+  const at = readTimestampMs(receipt?.respondedAt);
+  if ((kind !== "quoted" && kind !== "conversation") || at === null) return undefined;
+  const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return undefined;
+  return { kind, at: date.toISOString() };
+}
+
+async function accessibleReplyChats(tenantId: string, receipts: Iterable<FirebaseFirestore.DocumentData>, viewer?: TenantMembership) {
+  if (viewer?.tenantId !== tenantId || viewer.status !== "active") return new Map<string, string>();
+  const ids = new Set<string>();
+  for (const receipt of receipts) {
+    const id = commercialRecordId(receipt.chatId);
+    if (id && campaignResponse(receipt) && isConversationMessageId(receipt.responseMessageId)) ids.add(id);
+  }
+  if (!ids.size) return new Map<string, string>();
+  const chats = await adminDb.getAll(...[...ids].map(id => adminDb.collection("chats").doc(id)), { fieldMask: [
+    "tenantId", "channelId", "channelScope", "channelOwnerUserId", "ownerId", "ownerUserId", "assignedTo", "assignedUserId", "responsavelId",
+    "status", "deletedAt", "mergedIntoChatId",
+  ] });
+  const channels = await loadCurrentChatChannels(tenantId, chats.filter(doc => doc.exists).map(doc => doc.data()!));
+  const accessible = new Map<string, string>();
+  for (const doc of chats) {
+    const data = doc.data();
+    const chat = data && currentChatAuthority(tenantId, data, channels);
+    if (chat && !chat.deletedAt && !chat.mergedIntoChatId && chat.status !== "merged" &&
+        canAccessAssignedCommercialRecord(viewer, viewer.userId, chat)) {
+      accessible.set(doc.id, observationSnapshotVersion(doc.createTime));
+    }
+  }
+  return accessible;
+}
+
 export async function getCampaignRunResults(
   input: { tenantId: string; campaignId: string; runId: string },
-  { includeRecipientNames = true } = {},
+  { includeRecipientNames = true, responseViewer }: { includeRecipientNames?: boolean; responseViewer?: TenantMembership } = {},
 ): Promise<CampaignRunResults | null> {
   const { tenantId, campaignId, runId } = input;
   if (![tenantId, campaignId, runId].every(documentId)) return null;
@@ -67,7 +107,8 @@ export async function getCampaignRunResults(
   const activeRun = !cancelled && !["completed", "failed"].includes(run.status);
   const deliveries = adminDb.collection("outbound_campaign_deliveries");
   const receiptFields = ["tenantId", "runId", "campaignId", "leadId", "status", "deliveryStatus", "deliveryErrorCode", "metaMessageId", "sentAt", "phone"];
-  if (includeRecipientNames) receiptFields.push("leadName");
+  if (includeRecipientNames) receiptFields.push("leadName", "respondedAt", "responseAttribution", "chatId",
+    "responseMessageId", "responseMessageGeneration", "responseChatGeneration");
 
   const [receipts, batches, leads] = await Promise.all([
     plan ? adminDb.getAll(...leadIds.map(id => deliveries.doc(campaignDeliveryId(tenantId, runId, id))), { fieldMask: receiptFields })
@@ -89,11 +130,20 @@ export async function getCampaignRunResults(
     }
   }
   const batchById = new Map(batches.map(batch => [batch.id, batch.data()]));
+  const accessible = await accessibleReplyChats(tenantId, receiptByLead.values(), responseViewer);
   const names = new Map(leads.filter(lead => lead.get("tenantId") === tenantId).map(lead => [lead.id, displayName(lead.get("nome"))]));
 
-  const row = (id: string, receipt: FirebaseFirestore.DocumentData | undefined, outcome: Outcome) => ({
-    id, name: displayName(receipt?.leadName) || names.get(id) || "Contato sem nome", ...outcome,
-  });
+  const row = (id: string, receipt: FirebaseFirestore.DocumentData | undefined, outcome: Outcome) => {
+    const response = campaignResponse(receipt);
+    const chatGeneration = accessible.get(receipt?.chatId);
+    if (response && receipt && chatGeneration && chatGeneration === receipt.responseChatGeneration &&
+        isConversationMessageId(receipt.responseMessageId) && typeof receipt.responseMessageGeneration === "string" &&
+        /^\d{12}:\d{9}$/.test(receipt.responseMessageGeneration)) {
+      response.reference = { chatId: receipt.chatId, messageId: receipt.responseMessageId, generation: receipt.responseMessageGeneration };
+    }
+    return { id, name: displayName(receipt?.leadName) || names.get(id) || "Contato sem nome", ...outcome,
+      ...(response ? { response } : {}) };
+  };
   const now = Date.now();
   const recipients = plan ? plan.jobs.flatMap((planned, index) => {
     const stored = batchById.get(`${runId}_${index}`);

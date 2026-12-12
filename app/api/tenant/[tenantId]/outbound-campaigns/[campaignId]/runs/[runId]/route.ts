@@ -5,6 +5,7 @@ import { prepareCampaignRecovery } from "@/lib/server/outbound-campaigns";
 import { CampaignRecoveryError, CampaignRunCancellationError, cancelScheduledCampaignRun } from "@/lib/server/campaign-run-admission";
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { hasTenantModule } from "@/lib/tenant-entitlements";
 
 export async function GET(request: Request, context: { params: Promise<{ tenantId: string; campaignId: string; runId: string }> }) {
   const headers = { "Cache-Control": "private, no-store" };
@@ -12,10 +13,12 @@ export async function GET(request: Request, context: { params: Promise<{ tenantI
     const user = await requireRequestUser(request);
     const scope = await context.params;
     const membership = await assertTenantAccess(user.uid, scope.tenantId);
-    await assertTenantModule(scope.tenantId, "marketing");
+    const entitlements = await assertTenantModule(scope.tenantId, "marketing");
     assertTenantCapability(membership, "manage_automations");
 
-    const result = await getCampaignRunResults(scope);
+    const result = await getCampaignRunResults(scope, {
+      responseViewer: hasTenantModule(entitlements, "inbox") ? membership : undefined,
+    });
     if (!result) return NextResponse.json({ error: "Envio não encontrado." }, { status: 404, headers });
     return NextResponse.json(result, { headers });
   } catch (error) {
