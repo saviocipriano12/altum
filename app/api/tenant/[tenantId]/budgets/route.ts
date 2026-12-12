@@ -1,5 +1,5 @@
 ﻿import { NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type Transaction } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import {
@@ -8,6 +8,7 @@ import {
   assertTenantRole,
   TenantAccessError,
   getTenantSettings,
+  type TenantMembership,
 } from "@/lib/server/tenant";
 import { trackLeadStageOutcome, trackProposalOutcome } from "@/lib/server/ai/learning-outcomes";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
@@ -16,6 +17,7 @@ import { isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
 import { createHash } from "node:crypto";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
+import { proposalCreateRequestId, type ProposalCreateRecovery } from "@/lib/proposal-create-attempt";
 
 type Body = {
   leadId?: string;
@@ -68,6 +70,51 @@ function toTime(value: unknown) {
   return 0;
 }
 
+function proposalCreateRefs(tenantId: string, userId: string, requestId: string) {
+  if (!proposalCreateRequestId.test(requestId)) {
+    throw new RouteAuthError(400, "INVALID_CREATION_REQUEST", "Identificador de criação inválido.");
+  }
+  const hash = createHash("sha256").update(JSON.stringify([tenantId, userId, requestId])).digest("hex");
+  return {
+    receipt: adminDb.collection("jobs").doc(`proposal_create_${hash}`),
+    proposal: adminDb.collection("orcamentos").doc(`proposal_${hash}`),
+  };
+}
+
+async function readProposalCreateReceipt(
+  transaction: Transaction,
+  refs: ReturnType<typeof proposalCreateRefs>,
+  tenantId: string,
+  userId: string,
+) {
+  const receipt = (await transaction.get(refs.receipt)).data();
+  if (!receipt) return null;
+  const leadId = commercialRecordId(receipt.leadId);
+  if (receipt.type !== "crm_proposal_create_receipt" || receipt.protocolVersion !== 1 || receipt.status !== "done" ||
+      receipt.completionMeaning !== "internal_records_committed_no_external_delivery" || typeof receipt.fingerprint !== "string" ||
+      receipt.tenantId !== tenantId || receipt.actorId !== userId || receipt.proposalId !== refs.proposal.id ||
+      !leadId || receipt.crmTransition?.protocol !== 1) {
+    throw new RouteAuthError(409, "CREATION_RECEIPT_CONFLICT", "Comprovante de criação divergente. Solicite revisão.");
+  }
+  return { leadId, fingerprint: receipt.fingerprint, crmTransition: receipt.crmTransition as ProposalTransition };
+}
+
+async function recoverProposalCreation(tenantId: string, userId: string, membership: TenantMembership, requestId: string) {
+  const refs = proposalCreateRefs(tenantId, userId, requestId);
+  return adminDb.runTransaction<ProposalCreateRecovery>(async transaction => {
+    const receipt = await readProposalCreateReceipt(transaction, refs, tenantId, userId);
+    if (!receipt) return { state: "unconfirmed" };
+    const [proposalSnapshot, leadSnapshot] = await transaction.getAll(refs.proposal, adminDb.collection("leads").doc(receipt.leadId));
+    const proposal = proposalSnapshot.data();
+    const lead = leadSnapshot.data();
+    if (!proposal || proposal.tenantId !== tenantId || proposal.leadId !== receipt.leadId || proposal.deletedAt ||
+        !lead || lead.tenantId !== tenantId || lead.deletedAt || !canAccessAssignedCommercialRecord(membership, userId, lead)) {
+      return { state: "unavailable" };
+    }
+    return { state: "saved", proposalId: refs.proposal.id, leadId: receipt.leadId };
+  }, { readOnly: true });
+}
+
 export async function GET(
   req: Request,
   context: { params: Promise<{ tenantId: string }> }
@@ -81,6 +128,12 @@ export async function GET(
     assertTenantCapability(membership, "manage_commercial");
 
     const leadIds = new URL(req.url).searchParams.getAll("leadId");
+    const requestId = req.headers.get("Idempotency-Key");
+    if (requestId !== null) {
+      if (leadIds.length) throw new RouteAuthError(400, "INVALID_CREATION_REQUEST", "Consulte a tentativa sem filtrar por oportunidade.");
+      const recovery = await recoverProposalCreation(tenantId, user.uid, membership, requestId);
+      return NextResponse.json({ tenantId, ...recovery }, { headers: { "Cache-Control": "no-store" } });
+    }
     const leadId = commercialRecordId(leadIds[0]);
     if (leadIds.length > 1 || (leadIds.length === 1 && !leadId)) {
       return NextResponse.json({ error: "A oportunidade selecionada é inválida." }, { status: 400 });
@@ -145,32 +198,25 @@ export async function POST(
     const valorTotal = cleanMoney(body.valorTotal);
     const tenantName = clean(settings?.name, 180) || "Cliente";
     const requestId = req.headers.get("Idempotency-Key");
-    if (requestId !== null && !/^[A-Za-z0-9_-]{8,128}$/.test(requestId)) return NextResponse.json({ error: "Identificador de criacao invalido.", code: "INVALID_CREATION_REQUEST" }, { status: 400 });
-    const key = requestId ? createHash("sha256").update(JSON.stringify([tenantId, user.uid, requestId])).digest("hex") : null;
-    const receiptRef = key ? adminDb.collection("jobs").doc(`proposal_create_${key}`) : null;
-    const ref = key ? adminDb.collection("orcamentos").doc(`proposal_${key}`) : adminDb.collection("orcamentos").doc();
+    const refs = requestId === null ? null : proposalCreateRefs(tenantId, user.uid, requestId);
+    const ref = refs?.proposal ?? adminDb.collection("orcamentos").doc();
     const fingerprint = createHash("sha256").update(JSON.stringify([leadId, titulo, clean(body.tipo, 60) || "Projeto unico", status,
       valorTotal, clean(body.validade, 40) || null, clean(body.resumo, 4000) || null])).digest("hex");
     const leadRef = adminDb.collection("leads").doc(leadId);
-    const result = await adminDb.runTransaction<{ crmTransition: ProposalTransition; replayed: boolean; conflict: boolean }>(async transaction => {
+    const result = await adminDb.runTransaction<{ crmTransition: ProposalTransition; replayed: boolean; conflictingLeadId?: string }>(async transaction => {
       const leadSnap = await transaction.get(leadRef), lead = leadSnap.data();
       if (!lead) throw new RouteAuthError(404, "lead_not_found", "Lead nao encontrado.");
       if (lead.tenantId !== tenantId) throw new RouteAuthError(403, "lead_company_mismatch", "Lead fora do tenant informado.");
       assertAssignedCommercialRecordAccess(membership, user.uid, lead);
-      if (receiptRef) {
-        const receipt = (await transaction.get(receiptRef)).data();
+      if (refs) {
+        const receipt = await readProposalCreateReceipt(transaction, refs, tenantId, user.uid);
         if (receipt) {
-          if (receipt.type !== "crm_proposal_create_receipt" || receipt.protocolVersion !== 1 || receipt.status !== "done" ||
-              receipt.completionMeaning !== "internal_records_committed_no_external_delivery" || typeof receipt.fingerprint !== "string" || receipt.tenantId !== tenantId ||
-              receipt.actorId !== user.uid || receipt.proposalId !== ref.id || !receipt.crmTransition || receipt.crmTransition.protocol !== 1) {
-            throw new RouteAuthError(409, "CREATION_RECEIPT_CONFLICT", "Comprovante de criacao divergente; solicite revisao.");
-          }
           const existing = (await transaction.get(ref)).data();
-          if (!existing || existing.tenantId !== tenantId || existing.leadId !== receipt.leadId) throw new RouteAuthError(409, "CREATION_TARGET_UNAVAILABLE", "Proposta anterior indisponivel; nao sera recriada automaticamente.");
+          if (!existing || existing.tenantId !== tenantId || existing.leadId !== receipt.leadId || existing.deletedAt) throw new RouteAuthError(409, "CREATION_TARGET_UNAVAILABLE", "A proposta anterior foi salva e está indisponível.");
           const originalLead = receipt.leadId === leadId ? lead : (await transaction.get(adminDb.collection("leads").doc(receipt.leadId))).data();
-          if (!originalLead || originalLead.tenantId !== tenantId) throw new RouteAuthError(403, "creation_target_forbidden", "Sem acesso ao cliente da proposta anterior.");
+          if (!originalLead || originalLead.tenantId !== tenantId || originalLead.deletedAt) throw new RouteAuthError(403, "creation_target_forbidden", "Sem acesso ao cliente da proposta anterior.");
           assertAssignedCommercialRecordAccess(membership, user.uid, originalLead);
-          return { crmTransition: receipt.crmTransition as ProposalTransition, replayed: true, conflict: receipt.fingerprint !== fingerprint };
+          return { crmTransition: receipt.crmTransition, replayed: true, conflictingLeadId: receipt.fingerprint !== fingerprint ? receipt.leadId : undefined };
         }
       }
       const previousStage = clean(lead.pipelineStage || lead.stage, 60) || null;
@@ -224,13 +270,14 @@ export async function POST(
           actorId: user.uid, updatedAt: FieldValue.serverTimestamp() },
         updatedAt: FieldValue.serverTimestamp(),
       });
-      if (receiptRef) transaction.create(receiptRef, { type: "crm_proposal_create_receipt", protocolVersion: 1, status: "done",
+      if (refs) transaction.create(refs.receipt, { type: "crm_proposal_create_receipt", protocolVersion: 1, status: "done",
         tenantId, actorId: user.uid, leadId, proposalId: ref.id, fingerprint, crmTransition: transition,
         completionMeaning: "internal_records_committed_no_external_delivery", createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-      return { crmTransition: transition, replayed: false, conflict: false };
+      return { crmTransition: transition, replayed: false };
     });
     const { crmTransition, replayed } = result;
-    if (result.conflict) return NextResponse.json({ error: "Esta tentativa ja criou uma proposta com outros dados. Confira a proposta existente antes de criar outra.", code: "CREATION_REQUEST_CONFLICT", existingProposalId: ref.id }, { status: 409 });
+    if (result.conflictingLeadId) return NextResponse.json({ error: "Esta tentativa já criou uma proposta com outros dados. Confira a proposta existente antes de criar outra.",
+      code: "CREATION_REQUEST_CONFLICT", existingProposalId: ref.id, existingLeadId: result.conflictingLeadId }, { status: 409 });
 
     if (!replayed) await trackProposalOutcome({
       tenantId,

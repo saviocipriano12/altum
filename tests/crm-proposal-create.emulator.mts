@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { catalogProposalDraft } from "../lib/client-catalog-proposal.ts";
+const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+assert.match(firestoreHost, /^(127\.0\.0\.1|localhost):\d+$/);
+assert.match(authHost, /^(127\.0\.0\.1|localhost):\d+$/);
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIRESTORE_EMULATOR_HOST: firestoreHost, FIREBASE_AUTH_EMULATOR_HOST: authHost,
   FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
 const { GET: list, POST: create } = await import("../app/api/tenant/[tenantId]/budgets/route.ts");
@@ -21,7 +25,7 @@ before(async () => {
   await adminDb.collection("tenant_users").doc(`${tenantId}_${uid}`).set({ tenantId, userId: uid, role: "client_agent", status: "active", capabilities: ["manage_commercial"] });
   await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
   await adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, name: "Loja Shopify ficticia" });
-  const auth = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=local-qa", {
+  const auth = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=local-qa`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `${uid}@qa.invalid`, password: "QaProposalCreateOnly2026!", returnSecureToken: true }) });
   assert.equal(auth.status, 200); token = (await auth.json()).idToken;
 });
@@ -50,6 +54,11 @@ function request(leadId: string, status = "Enviado", authenticated = true, reque
     body: JSON.stringify({ leadId, titulo: "Compra ficticia", status, valorTotal: 100, ...extra }) });
 }
 const context = () => ({ params: Promise.resolve({ tenantId }) });
+function recover(requestId: string, authenticated = true, query = "") {
+  return list(new Request("http://127.0.0.1/qa-proposal" + query, { headers: {
+    "Idempotency-Key": requestId, ...(authenticated ? { authorization: `Bearer ${token}` } : {}),
+  } }), context());
+}
 test("the opportunity proposal list is scoped to the current seller and exact lead", async () => {
   const owned = await fixture("list-owned");
   const empty = await fixture("list-empty");
@@ -224,9 +233,45 @@ test("a removed proposal is not resurrected and revoked record access cannot dis
   await input.ref.update({ ownerId: `${tenantId}_other` });
   const denied = await create(request(input.leadId, "Enviado", true, requestId), context()); assert.equal(denied.status, 403);
   assert.equal((await denied.json()).existingProposalId, undefined);
+  const revoked = await recover(requestId);
+  assert.equal(revoked.status, 200);
+  assert.deepEqual(await revoked.json(), { tenantId, state: "unavailable" });
   await input.ref.update({ ownerId: uid }); await adminDb.collection("orcamentos").doc(original.id).delete();
   assert.equal((await create(request(input.leadId, "Enviado", true, requestId), context())).status, 409);
   assert.equal((await adminDb.collection("orcamentos").doc(original.id).get()).exists, false);
+  assert.deepEqual(await (await recover(requestId)).json(), { tenantId, state: "unavailable" });
+});
+
+test("a read-only recovery finds the saved draft on its original opportunity without submitting new fields", async () => {
+  const input = await fixture("recover-original");
+  const next = await fixture("recover-next");
+  const requestId = "qa-recover-original-2026";
+  assert.equal((await recover(requestId, false)).status, 401);
+  assert.equal((await recover("bad/key")).status, 400);
+  assert.equal((await recover(requestId, true, `?leadId=${next.leadId}`)).status, 400);
+  const pending = await recover(requestId);
+  assert.equal(pending.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await pending.json(), { tenantId, state: "unconfirmed" });
+  const budgets = adminDb.collection("orcamentos");
+  const originalCount = () => budgets.where("tenantId", "==", tenantId).where("leadId", "==", input.leadId).count().get();
+  assert.equal((await originalCount()).data().count, 0);
+  const first = await create(request(input.leadId, "Rascunho", true, requestId), context());
+  assert.equal(first.status, 200);
+  const saved = await first.json();
+  const before = await budgets.doc(saved.id).get();
+  const result = await recover(requestId);
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { tenantId, state: "saved", proposalId: saved.id, leadId: input.leadId });
+  assert.ok((await budgets.doc(saved.id).get()).updateTime!.isEqual(before.updateTime!));
+  const nextAttempt = await create(request(next.leadId, "Rascunho", true, requestId), context());
+  assert.equal(nextAttempt.status, 409);
+  const conflict = await nextAttempt.json();
+  assert.equal(conflict.existingProposalId, saved.id);
+  assert.equal(conflict.existingLeadId, input.leadId);
+  assert.equal((await originalCount()).data().count, 1);
+  assert.equal((await budgets.where("tenantId", "==", tenantId).where("leadId", "==", next.leadId).count().get()).data().count, 0);
+  const fresh = await create(request(next.leadId, "Rascunho", true, "qa-recover-next-2026"), context());
+  assert.equal(fresh.status, 200);
 });
 
 test("malformed keys cannot create records and uncertain legacy receipt protocols cannot authorize replay", async () => {
@@ -235,6 +280,7 @@ test("malformed keys cannot create records and uncertain legacy receipt protocol
   const requestId = "qa-protocol-2026", first = await create(request(input.leadId, "Enviado", true, requestId), context()); assert.equal(first.status, 200);
   const receipt = (await adminDb.collection("jobs").where("tenantId", "==", tenantId).where("leadId", "==", input.leadId).get()).docs[0];
   await receipt.ref.update({ protocolVersion: 999 });
+  assert.equal((await recover(requestId)).status, 409);
   assert.equal((await create(request(input.leadId, "Enviado", true, requestId), context())).status, 409);
   await receipt.ref.update({ protocolVersion: 1, status: "processing" });
   assert.equal((await create(request(input.leadId, "Enviado", true, requestId), context())).status, 409);
