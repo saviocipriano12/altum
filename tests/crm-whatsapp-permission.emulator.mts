@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { randomUUID } from "node:crypto";
 
+const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+assert.match(firestoreHost, /^127\.0\.0\.1:\d+$/);
+assert.match(authHost, /^127\.0\.0\.1:\d+$/);
 Object.assign(process.env, {
   FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
-  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIRESTORE_EMULATOR_HOST: firestoreHost, FIREBASE_AUTH_EMULATOR_HOST: authHost,
   FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
 });
 
@@ -35,7 +39,7 @@ async function session(key: string, role: string) {
     set("users", uid, { uid, role, status: "active", email, name: "Equipe de teste" }),
     set("tenant_users", tenantId + "_" + uid, { tenantId, userId: uid, role, status: "active" }),
   ]);
-  const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only", {
+  const login = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-only`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
   });
   assert.equal(login.status, 200);
@@ -87,7 +91,8 @@ test("o aceite registrado na ficha entra na campanha e a recusa em outro cadastr
   assert.equal((await previewOutboundCampaign({ tenantId, campaignId })).summary.estimatedSend, 0);
 
   const concurrent = await Promise.all([permission(first, agent, grant), permission(first, agent, grant)]);
-  assert.ok(concurrent.every(result => result.status === 200 && result.data.status === "allowed"));
+  assert.ok(concurrent.every(result => result.status === 200 && result.data.status === "allowed" &&
+    result.data.acceptanceOrigin === "whatsapp"));
   const firstReview = await previewOutboundCampaign({ tenantId, campaignId });
   assert.equal(firstReview.summary.estimatedSend, 1);
   const original = await adminDb.collection("leads").doc(first).get();
@@ -95,7 +100,9 @@ test("o aceite registrado na ficha entra na campanha e a recusa em outro cadastr
   assert.equal(original.get("whatsappCampaignConsent.recordedBy"), tenantId + "_agent");
 
   assert.equal((await permission(alias, owner, { decision: "blocked", phone })).data.status, "blocked");
-  assert.equal((await permission(first, agent)).data.status, "blocked");
+  const afterManualRefusal = await permission(first, agent);
+  assert.equal(afterManualRefusal.data.status, "blocked");
+  assert.equal(afterManualRefusal.data.blockOrigin, "crm");
   assert.equal((await permission(first, agent, grant)).data.code, "phone_blocked");
   assert.equal((await previewOutboundCampaign({ tenantId, campaignId })).summary.blockedByConsent, 1);
   assert.equal(await hasCampaignPhoneOptOut(tenantId + "_foreign", phone), false);
@@ -113,7 +120,8 @@ test("o aceite registrado na ficha entra na campanha e a recusa em outro cadastr
   assert.equal((await permission(first, agent, { ...reauthorize, confirmedAfterRefusal: true, refusalId: "old" })).status, 409);
   const restored = { ...reauthorize, confirmedAfterRefusal: true };
   const repeated = await Promise.all([permission(first, agent, restored), permission(first, agent, restored)]);
-  assert.ok(repeated.every(result => result.status === 200 && result.data.status === "allowed"));
+  assert.ok(repeated.every(result => result.status === 200 && result.data.status === "allowed" && result.data.acceptanceOrigin === "form"));
+  assert.equal((await permission(first, agent)).data.acceptanceOrigin, "form");
   const preference = await getCampaignPhonePreference(tenantId, phone);
   assert.equal(preference.blocked, false);
   assert.ok(preference.reauthorizationId);
@@ -135,8 +143,40 @@ test("o aceite registrado na ficha entra na campanha e a recusa em outro cadastr
     await refusal.commit();
     const afterRefusal = await permission(first, agent);
     assert.equal(afterRefusal.data.status, "blocked");
+    assert.equal(afterRefusal.data.blockOrigin, source === "crm_import" ? "import" : "whatsapp");
     assert.equal(afterRefusal.data.manualRefusalId, undefined);
     assert.equal((await permission(first, agent, restored)).status, 409);
     assert.equal(await hasCampaignPhoneOptOut(tenantId, phone), true);
   }
+});
+
+test("a ficha distingue aceite importado e restrição geral de contato sem liberar o número", async () => {
+  const importedPhone = "5511955554102";
+  const leadId = tenantId + "_import_origin";
+  const lead = await set("leads", leadId, {
+    tenantId, telefone: importedPhone, assignedTo: tenantId + "_agent",
+    whatsappCampaignConsent: { allowed: true, phone: importedPhone, source: "crm_import" },
+  });
+  const allowed = await permission(leadId, agent);
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.data.acceptanceOrigin, "import");
+
+  await lead.update({ doNotContact: true });
+  const contactBlocked = await permission(leadId, agent);
+  assert.equal(contactBlocked.data.status, "blocked");
+  assert.equal(contactBlocked.data.blockOrigin, "contact");
+  assert.equal(contactBlocked.data.manualRefusalId, undefined);
+  assert.equal(contactBlocked.data.acceptanceOrigin, undefined);
+  assert.equal((await permission(leadId, agent, { decision: "allowed", phone: importedPhone, source: "whatsapp" })).status, 409);
+});
+
+test("uma ficha excluída fica indisponível e o formulário antigo não altera a preferência do número", async () => {
+  const stalePhone = "5511955554103";
+  const leadId = tenantId + "_deleted";
+  await set("leads", leadId, {
+    tenantId, telefone: stalePhone, assignedTo: tenantId + "_agent", deletedAt: new Date(),
+  });
+  assert.equal((await permission(leadId, agent)).status, 404);
+  assert.equal((await permission(leadId, agent, { decision: "blocked", phone: stalePhone })).status, 404);
+  assert.equal(await hasCampaignPhoneOptOut(tenantId, stalePhone), false);
 });

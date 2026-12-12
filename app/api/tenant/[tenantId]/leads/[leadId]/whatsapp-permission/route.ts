@@ -26,7 +26,9 @@ async function scopeFor(req: Request, context: Context) {
 type Scope = Awaited<ReturnType<typeof scopeFor>>;
 
 function contactFor(scope: Scope, data: FirebaseFirestore.DocumentData | undefined) {
-  if (!data || data.tenantId !== scope.tenantId) throw new RouteAuthError(404, "contact_not_found", "Contato indisponível.");
+  if (!data || data.tenantId !== scope.tenantId || data.deletedAt) {
+    throw new RouteAuthError(404, "contact_not_found", "Contato indisponível.");
+  }
   assertAssignedCommercialRecordAccess(scope.membership, scope.user.uid, data);
   const raw = typeof data.telefone === "string" ? data.telefone : "";
   return { data, phone: normalizePhone(raw), blockRef: campaignPhoneOptOutRef(scope.tenantId, raw) };
@@ -38,14 +40,25 @@ function permissionFor(contact: ReturnType<typeof contactFor>, refusal: Document
   const preference = readCampaignPhonePreference(refusal);
   if (contactBlocked || preference.blocked) {
     const manualRefusalId = refusal?.get("sourceId");
+    const source = preference.blocked ? refusal?.get("source") : null;
+    let blockOrigin: WhatsAppCampaignPermission["blockOrigin"] = "phone";
+    if (source === "whatsapp_keyword") blockOrigin = "whatsapp";
+    else if (source === "crm_import") blockOrigin = "import";
+    else if (contactBlocked) blockOrigin = "contact";
+    else if (source === "crm_manual") blockOrigin = "crm";
     return {
       status: "blocked",
       phone: contact.phone,
-      ...(!contactBlocked && refusal?.get("source") === "crm_manual" && typeof manualRefusalId === "string" && manualRefusalId
+      blockOrigin,
+      ...(blockOrigin === "crm" && typeof manualRefusalId === "string" && manualRefusalId
         ? { manualRefusalId } : {}),
     };
   }
-  return { status: hasWhatsAppCampaignPermission(contact.data) ? "allowed" : "unrecorded", phone: contact.phone };
+  if (!hasWhatsAppCampaignPermission(contact.data)) return { status: "unrecorded", phone: contact.phone };
+  const consent = contact.data.whatsappCampaignConsent;
+  const acceptanceOrigin = consent.source === "crm_import" ? "import"
+    : WHATSAPP_PERMISSION_SOURCES.find(source => source.id === consent.evidence)?.id;
+  return { status: "allowed", phone: contact.phone, ...(acceptanceOrigin ? { acceptanceOrigin } : {}) };
 }
 
 function errorResponse(error: unknown) {
@@ -123,8 +136,8 @@ export async function PATCH(req: Request, context: Context) {
         detail: decision !== "blocked" ? evidence?.label ?? "" : "O número foi bloqueado para campanhas desta empresa.",
         ...(isReauthorization ? { replacesRefusalId: body.refusalId } : {}),
       });
-      return decision === "blocked" ? { status: "blocked", phone: contact.phone, manualRefusalId: event.id }
-        : { status: "allowed", phone: contact.phone };
+      return decision === "blocked" ? { status: "blocked", phone: contact.phone, blockOrigin: "crm", manualRefusalId: event.id }
+        : { status: "allowed", phone: contact.phone, acceptanceOrigin: evidence?.id };
     });
     return NextResponse.json(result);
   } catch (error) {

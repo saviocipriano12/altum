@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { CrmBadge, CrmButton, CrmSelect } from "@/app/cliente/painel/components/crm-workspace";
 import { WHATSAPP_PERMISSION_SOURCES, type WhatsAppCampaignPermission } from "@/lib/whatsapp-campaign-permission";
@@ -11,6 +11,21 @@ const permissionLabel: Record<WhatsAppCampaignPermission["status"], string> = {
   unrecorded: "Sem autorização registrada",
   allowed: "Recebimento autorizado",
   blocked: "Recebimento bloqueado",
+};
+
+const blockOriginText: Record<NonNullable<WhatsAppCampaignPermission["blockOrigin"]>, string> = {
+  whatsapp: "O contato pediu pelo WhatsApp para parar de receber mensagens.",
+  import: "O número foi marcado na importação para ficar fora das campanhas.",
+  crm: "A equipe registrou uma recusa no CRM para este número.",
+  contact: "Uma restrição geral de contato também impede campanhas para este número.",
+  phone: "Este número tem uma restrição de campanhas registrada na empresa.",
+};
+
+const acceptanceOriginText: Record<NonNullable<WhatsAppCampaignPermission["acceptanceOrigin"]>, string> = {
+  whatsapp: "Aceite registrado em uma conversa no WhatsApp.",
+  form: "Aceite registrado por formulário.",
+  other: "Aceite registrado por outro canal.",
+  import: "Aceite registrado na importação do contato.",
 };
 
 type Decision = "allowed" | "blocked" | "reauthorized";
@@ -51,11 +66,19 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
     if (decision) prompt.current?.focus();
   }, [decision]);
 
-  function refresh() {
+  const refresh = useCallback(() => {
     setPermission(null);
     setReadError("");
     setReadVersion(version => version + 1);
-  }
+  }, []);
+
+  useEffect(() => {
+    function refreshOnReturn() {
+      if (document.visibilityState === "visible" && !decision && !saving) refresh();
+    }
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => document.removeEventListener("visibilitychange", refreshOnReturn);
+  }, [decision, refresh, saving]);
 
   function start(next: Decision) {
     setSaveError("");
@@ -80,6 +103,13 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
       });
       const data = await response.json() as Response;
       if (!response.ok) {
+        if (response.status === 404) {
+          setDecision(null);
+          setPermission(null);
+          setReadError(data.error || "Contato indisponível.");
+          title.current?.focus();
+          return;
+        }
         if (response.status === 409) {
           setDecision(null);
           refresh();
@@ -102,6 +132,10 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
   const canReauthorize = canEdit && permission?.status === "blocked" && Boolean(permission.manualRefusalId);
   const canConfirm = decision === "blocked" || Boolean(source && (decision !== "reauthorized" || confirmedAfterRefusal));
   const reauthorizing = decision === "reauthorized";
+  const originText = permission?.status === "blocked" && permission.blockOrigin
+    ? blockOriginText[permission.blockOrigin]
+    : permission?.status === "allowed" && permission.acceptanceOrigin
+      ? acceptanceOriginText[permission.acceptanceOrigin] : null;
   return (
     <section className={styles.profileDataGroup} aria-labelledby={id}>
       <div className={styles.profileHeadingLine}>
@@ -111,6 +145,7 @@ export function CrmWhatsAppPermission({ tenantId, leadId, canEdit }: {
       {readError ? <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm">{readError}</p><CrmButton type="button" onClick={refresh}>Tentar novamente</CrmButton></div> : null}
       {!permission && !readError ? <p role="status" className="text-sm text-[var(--cliente-card-text-soft)]">Consultando autorização…</p> : null}
       {permission?.status === "no_phone" ? <p className="text-sm text-[var(--cliente-card-text-soft)]">Cadastre um telefone válido na ficha.</p> : null}
+      {originText ? <p className="text-sm text-[var(--cliente-card-text-soft)]">{originText}</p> : null}
       {saveError ? <p role="alert" className="text-sm text-[var(--cliente-danger)]">{saveError}</p> : null}
       {canRecord && !decision ? (
         <div className="flex flex-wrap gap-2">
