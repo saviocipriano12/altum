@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac } from 'node:crypto';
 import { appendFile, writeFile } from 'node:fs/promises';
+import type { WorkStore } from "next/dist/server/app-render/work-async-storage.external.js";
+import type { RequestStore } from "next/dist/server/app-render/work-unit-async-storage.external.js";
 
 process.env.SECRET_ENCRYPTION_KEY='59'.repeat(32);
 process.env.META_APP_SECRET='fictitious-l08-secret';
 assert.equal(process.env.FIREBASE_PROJECT_ID,'demo-altum-qa-lab');
-assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
+assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^127\.0\.0\.1:\d+$/);
+Object.assign(globalThis, { AsyncLocalStorage });
 const {adminAuth,adminDb}=await import('../app/lib/server/firebase-admin');
 const {queueAiConversationText}=await import('../lib/server/ai/text-delivery');
 const {queueTenantChatText,processChatOutboundJobs}=await import('../lib/server/chat-outbound');
 const {getConversationTurnDocId}=await import('../lib/server/ai/turn-coordinator');
 const {POST:inbound}=await import('../app/api/webhooks/whatsapp/route');
+const {workAsyncStorage}=await import("next/dist/server/app-render/work-async-storage.external.js");
+const {workUnitAsyncStorage}=await import("next/dist/server/app-render/work-unit-async-storage.external.js");
 const {sendTenantChatText}=await import('../lib/server/chat-dispatch');
 const {queueWaitingReplyAutomationMessage}=await import('../lib/server/automation-message-delivery');
 const {pauseForAiHandoff,deliverAiHandoffAcknowledgement}=await import('../lib/server/ai/handoff-delivery');
@@ -36,7 +42,7 @@ let sequence=0;
 async function fixture(){
   const id='l8_'+runId+'_'+(++sequence),tenant=id+'_A',chat=id+'_chat',lead=id+'_lead',channel=id+'_channel',source=id+'_source',phone='992000'+String(sequence).padStart(7,'0'),phoneId=id+'_phone';
   await adminDb.collection('tenants').doc(tenant).set({name:'Fictitious L08',status:'active',billingStatus:'active'});
-  await adminDb.collection('tenant_settings').doc(tenant).set({tenantId:tenant,modules:{inbox:true,whatsapp:true},ai:{enabled:false}});
+  await adminDb.collection('tenant_settings').doc(tenant).set({tenantId:tenant,modules:{inbox:true,whatsapp:true},ai:{enabled:true}});
   await adminDb.collection('tenant_channels').doc(channel).set({tenantId:tenant,type:'whatsapp',provider:'meta_whatsapp',status:'active',phoneNumberId:phoneId,accessToken:'fictitious-token',appSecret:process.env.META_APP_SECRET,wabaId:id+'_waba',channelScope:'shared'});
   await adminDb.collection('chats').doc(chat).set({tenantId:tenant,channel:'whatsapp',channelId:channel,channelPhoneNumberId:phoneId,contactExternalId:phone,contactPhone:phone,contactName:'Fictitious recipient',leadId:lead,status:'open',lastClientMessageAt:new Date()});
   await adminDb.collection('leads').doc(lead).set({tenantId:tenant,nome:'Fictitious lead',telefone:phone,status:'novo'});
@@ -53,16 +59,67 @@ async function state(f:Fixture){
   return JSON.parse(JSON.stringify(out));
 }
 async function record(id:string,f:Fixture,fn:()=>Promise<void>){const before=await state(f),n=calls.length;let error:string|null=null;try{await fn();}catch(e){error=String(e);throw e;}finally{await appendFile(process.env.L01_EVIDENCE!+'/lab/l08-optout.jsonl',JSON.stringify({id,runId,before,after:await state(f),transport:calls.slice(n),pass:!error,error})+'\n');}}
-async function optout(f:Fixture){
-  const body={object:'whatsapp_business_account',entry:[{id:f.id+'_waba',changes:[{field:'messages',value:{metadata:{phone_number_id:f.phoneId},contacts:[{wa_id:f.phone,profile:{name:'Fictitious recipient'}}],messages:[{from:f.phone,id:f.id+'_optout',timestamp:String(Math.floor(Date.now()/1000)),type:'text',text:{body:'PARAR'}}]}}]}]};
-  const raw=JSON.stringify(body),r=await inbound(new Request('http://127.0.0.1/inbound',{method:'POST',headers:{'content-type':'application/json','x-hub-signature-256':'sha256='+createHmac('sha256',process.env.META_APP_SECRET!).update(raw).digest('hex')},body:raw}));
-  const result=await r.json();assert.equal(r.status,200);assert.equal(result.status,'ok_opt_out');
+async function receive(f:Fixture, message: string){
+  const payload = {
+    object: 'whatsapp_business_account',
+    entry: [{ id: f.id + '_waba', changes: [{ field: 'messages', value: {
+      metadata: { phone_number_id: f.phoneId },
+      contacts: [{ wa_id: f.phone, profile: { name: 'Fictitious recipient' } }],
+      messages: [{ from: f.phone, id: f.id + '_inbound', timestamp: String(Math.floor(Date.now() / 1000)),
+        type: 'text', text: { body: message } }],
+    } }] }],
+  };
+  const body = JSON.stringify(payload);
+  const signature = createHmac('sha256', process.env.META_APP_SECRET!).update(body).digest('hex');
+  const request = new Request('http://127.0.0.1/inbound', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=' + signature }, body,
+  });
+  const response = await workAsyncStorage.run({ afterContext: { after() {} } } as WorkStore, () =>
+    workUnitAsyncStorage.run({ type: 'request', phase: 'action' } as RequestStore, () => inbound(request)));
+  assert.equal(response.status, 200, await response.clone().text());
+  return response.json();
+}
+async function optout(f:Fixture, message = 'PARAR'){
+  assert.equal((await receive(f, message)).status,'ok_opt_out');
   assert.equal(await hasCampaignPhoneOptOut(f.tenant,f.phone),true);
 }
-before(async()=>{const deadline=Date.now()+45000;while(Date.now()<deadline){try{if((await fetch('http://127.0.0.1:8080/')).status<500)return;}catch{}await new Promise(r=>setTimeout(r,200));}assert.fail('Firestore not ready');});
+before(async()=>{const deadline=Date.now()+45000;while(Date.now()<deadline){try{if((await fetch('http://'+process.env.FIRESTORE_EMULATOR_HOST+'/')).status<500)return;}catch{}await new Promise(r=>setTimeout(r,200));}assert.fail('Firestore not ready');});
 after(async()=>{globalThis.fetch=networkFetch;await writeFile(process.env.L01_EVIDENCE!+'/lab/l08-transport-'+runId+'.json',JSON.stringify(calls,null,2),{flag:'wx'});await adminDb.terminate();});
 test('positive AI delivery remains functional with fictitious transport',async()=>{const f=await fixture(),j=await queue(f);await record('positive-ai',f,async()=>{const n=calls.length;await processChatOutboundJobs({jobId:j.jobId,limit:1});assert.equal(calls.length-n,1);assert.equal((await adminDb.collection('chat_outbound_jobs').doc(j.jobId).get()).data()?.status,'completed');});});
 test('signed PARAR stops an already accepted AI response and replay stays terminal',async()=>{const f=await fixture(),j=await queue(f);await record('signed-optout',f,async()=>{await optout(f);assert.equal((await adminDb.collection('chats').doc(f.chat).get()).data()?.doNotContact,true);const n=calls.length;await processChatOutboundJobs({jobId:j.jobId,limit:1});assert.equal(calls.length,n,'No automatic provider attempt after opt-out');const job=(await adminDb.collection('chat_outbound_jobs').doc(j.jobId).get()).data();assert.equal(job?.status,'dead_letter');assert.equal(job?.errorCode,'CONTACT_OPT_OUT');assert.equal(job?.providerAttemptStartedAt,undefined);await processChatOutboundJobs({jobId:j.jobId,limit:1});assert.equal(calls.length,n);});});
+test('a signed WhatsApp message stops queued AI when the customer asks in a full sentence', async () => {
+  const f = await fixture(), job = await queue(f);
+  await record('explicit-stop-in-conversation', f, async () => {
+    await optout(f, 'Obrigada, mas não me mande mais mensagens, por favor.');
+    const savedChat = await adminDb.collection('chats').doc(f.chat).get();
+    const savedLead = await adminDb.collection('leads').doc(f.lead).get();
+    assert.equal(savedChat.get('doNotContact'), true);
+    assert.equal(savedLead.get('whatsappOptOut'), true);
+    const before = calls.length;
+    await processChatOutboundJobs({ jobId: job.jobId, limit: 1 });
+    const stopped = await adminDb.collection('chat_outbound_jobs').doc(job.jobId).get();
+    assert.equal(stopped.get('errorCode'), 'CONTACT_OPT_OUT');
+    assert.equal(stopped.get('providerAttemptStartedAt'), undefined);
+    assert.equal(calls.length, before);
+  });
+});
+
+test('quoting an unsubscribe phrase or changing how to receive a proposal keeps WhatsApp open', async () => {
+  for (const text of [
+    'O que significa “parar de receber mensagens” na configuração?',
+    'Não quero receber a proposta por e-mail, pode mandar por aqui?',
+  ]) {
+    const f = await fixture();
+    await record('ordinary-customer-message', f, async () => {
+      await adminDb.collection('tenant_settings').doc(f.tenant).update({
+        commercialOs: { executor: 'commercial_os', activation: { status: 'suspended' }, executionEnabled: false },
+      });
+      assert.equal((await receive(f, text)).status, 'ok');
+      assert.equal(await hasCampaignPhoneOptOut(f.tenant, f.phone), false);
+      assert.notEqual((await adminDb.collection('chats').doc(f.chat).get()).get('aiPaused'), true);
+    });
+  }
+});
 for(const location of ['chat','lead'] as const)test('current '+location+' consent blocks queued AI',async()=>{const f=await fixture(),j=await queue(f);await record('flag-'+location,f,async()=>{await adminDb.collection(location==='chat'?'chats':'leads').doc(location==='chat'?f.chat:f.lead).update({whatsappOptOut:true});const n=calls.length;await processChatOutboundJobs({jobId:j.jobId,limit:1});assert.equal(calls.length,n);assert.equal((await adminDb.collection('chat_outbound_jobs').doc(j.jobId).get()).data()?.errorCode,'CONTACT_OPT_OUT');});});
 test('manual message contract is preserved without adding an automatic opt-out exception',async()=>{const f=await fixture(),uid=f.id+'_operator';await adminAuth.createUser({uid,email:uid+'@l08.invalid',password:'Fictitious-L08-only'});await adminDb.collection('users').doc(uid).set({status:'active',role:'client_owner'});await adminDb.collection('tenant_users').doc(f.tenant+'_'+uid).set({tenantId:f.tenant,userId:uid,status:'active',role:'client_owner'});await adminDb.collection('chats').doc(f.chat).update({doNotContact:true});const j=await queueTenantChatText({tenantId:f.tenant,chatId:f.chat,text:'Fictitious human-authorized response',clientRequestId:f.id+'-manual',actor:{id:uid,name:'Fictitious operator'}});await record('manual-existing-contract',f,async()=>{const n=calls.length;await processChatOutboundJobs({jobId:j.jobId,limit:1});assert.equal(calls.length-n,1);assert.equal((await adminDb.collection('chat_outbound_jobs').doc(j.jobId).get()).data()?.status,'completed');});});
 test('consent revoked after preflight is checked in the attempt transaction',async()=>{

@@ -8,6 +8,7 @@ import { enqueueIncomingMessageJob } from "@/lib/server/ai/queue";
 import { isCommercialOsManaged } from "@/lib/server/commercial-os/activation-readiness";
 import { buildInboundObservationJob } from "@/lib/server/commercial-os/observation-job";
 import { commercialObservationEnabled } from "@/lib/server/commercial-os/shadow-ingest";
+import { isWhatsAppOptOutMessage } from "@/lib/whatsapp-opt-out-message";
 import { isEvolutionWhatsAppProvider } from "./registry";
 import { appendCampaignPhoneOptOut } from "../whatsapp-campaign-opt-out";
 
@@ -79,12 +80,6 @@ export async function persistInboundMessageWithAdmission(input: {
     updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   const writes = await batch.commit();
   return { writeTime: writes[0].writeTime, observationRef: observation?.ref };
-}
-
-export function isWhatsAppOptOutMessage(value: string) {
-  const normalized = value.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-  return ["parar", "stop", "sair", "cancelar", "remover", "descadastrar"].includes(normalized) ||
-    ["parar de receber", "pare de mandar", "nao quero receber", "nao mandar mensagem", "remova meu contato", "remover meu contato", "tirar meu contato", "cancelar inscricao"].some(phrase => normalized.includes(phrase));
 }
 
 class AdmissionScopeError extends Error {}

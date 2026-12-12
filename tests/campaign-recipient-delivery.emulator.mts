@@ -474,7 +474,7 @@ test("an inbound refusal on another WhatsApp channel stops the accepted campaign
         messageRef: message, receiptRef: receipt, channel, leadId: alias.leadId, outOfOrder: false,
         senderPhone: alias.request.phone, message: {
           tenantId, channelId: alias.channelId, chatId: alias.chatId, sender: "client",
-          text: "PARAR", inboundEventKey: "qa-refusal", source: "whatsapp_webhook",
+          text: "Não me enviem mais mensagens por aqui, por favor.", inboundEventKey: "qa-refusal", source: "whatsapp_webhook",
         },
       });
     }

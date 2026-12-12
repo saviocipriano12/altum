@@ -19,7 +19,8 @@ import { persistExternalWhatsAppMessage } from "@/lib/server/messaging/whatsapp-
 import { isInboundOpportunityUnlinked, requireInboundOpportunityIntake,
   skipUnlinkedOpportunityIntake, updateExistingInboundOpportunity } from "@/lib/server/messaging/inbound-chat-lead";
 import { resolveWhatsAppGroupName } from "@/lib/server/messaging/whatsapp-group-name";
-import { dispatchInboundAdmission, isWhatsAppOptOutMessage, persistInboundMessageWithAdmission } from "@/lib/server/messaging/inbound-admission";
+import { dispatchInboundAdmission, persistInboundMessageWithAdmission } from "@/lib/server/messaging/inbound-admission";
+import { isWhatsAppOptOutMessage } from "@/lib/whatsapp-opt-out-message";
 import { buildIncomingChatOperationalPatch, resolveFirstResponseSlaMinutes } from "@/lib/server/chat-operations";
 import { findContactProfile, upsertContactProfile } from "@/lib/server/contact-profile";
 import { applyInboundCampaignAttribution, recordInboundLead } from "@/lib/server/lead-intake";
