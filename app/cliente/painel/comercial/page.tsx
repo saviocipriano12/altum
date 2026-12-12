@@ -39,7 +39,8 @@ import {
 } from "@/app/cliente/painel/components/crm-workspace";
 import { clearCommercialCreation, commercialHref, commercialRecordId, commercialReturn, commercialSalesFilter, commercialSalesFilterKey, commercialSalesTabFrom, commercialSalesTabHref, type CommercialSalesTab } from "@/lib/client-commercial-navigation";
 import { activeSalesChargeReview, commercialFinanceStatus, isPlatformSubscriptionFinance, isProjectedProposalRevenue, isProviderSalesFinance, proposalChargeReviews, upcomingSalesCharges, type SalesFinanceRecord } from "@/lib/client-commercial-finance";
-import { getProposalCreateAttempt, completeProposalCreateAttempt, readProposalCreateAttempt, type ProposalCreateRecovery } from "@/lib/proposal-create-attempt";
+import { getProposalCreateAttempt, completeProposalCreateAttempt, readProposalCreateAttempt, proposalCreateStatuses, type ProposalCreateRecovery } from "@/lib/proposal-create-attempt";
+import { clearSavedProposalDrafts, readProposalDraft, removeProposalDraft, writeProposalDraft, type ProposalDraftForm } from "@/lib/proposal-create-draft";
 import { catalogBrowseContext, catalogDetailHref, catalogProposalOffer, clearCatalogProposalCreation } from "@/lib/client-catalog-navigation";
 import { catalogProposalDraft, type CatalogProposalOffer } from "@/lib/client-catalog-proposal";
 import { fetchInboxJson } from "@/lib/inbox-request";
@@ -50,8 +51,9 @@ import { proposalDeliveryConversationHref } from "@/lib/conversation-source-link
 import styles from "./sales-workspace.module.css";
 
 type ProposalRecovery = (ProposalCreateRecovery & { requestId: string }) | { state: "checking" | "error" };
+type ProposalFormView = { scopeKey: string; form: ProposalDraftForm | null; persisted: boolean };
 
-function emptyProposalForm(leadId: string) {
+function emptyProposalForm(leadId: string): ProposalDraftForm {
   return { leadId, titulo: "", tipo: "Projeto unico", status: "Rascunho", valorTotal: "", validade: nextBusinessDate(7), resumo: "" };
 }
 
@@ -159,7 +161,7 @@ type CommercialReview = { kind: "proposal"; item: BudgetItem } |
   { kind: "charge"; item: CommercialChargeAction } |
   { kind: "finance"; item: FinanceItem; status: string };
 
-const BUDGET_STATUSES = ["Rascunho", "Enviado", "Aprovado", "Perdido"];
+const BUDGET_STATUSES = proposalCreateStatuses;
 const FINANCE_STATUSES = [
   { value: "pendente", label: "Pendente" },
   { value: "pago", label: "Pago" },
@@ -323,9 +325,10 @@ function CommercialWorkspace() {
   const [proposalError, setProposalError] = useState<string | null>(null);
   const [proposalRecovery, setProposalRecovery] = useState<ProposalRecovery | null>({ state: "checking" });
   const [proposalRecoveryCheck, setProposalRecoveryCheck] = useState(0);
-  const [offerSeed, setOfferSeed] = useState<{ id: string; name?: string; error?: string; amountRequired?: boolean } | null>(null);
+  const [offerSeed, setOfferSeed] = useState<{ id: string; draft?: ReturnType<typeof catalogProposalDraft>; error?: string } | null>(null);
   const offerRequest = useRef<AbortController | null>(null);
   const budgetSubmission = useRef(false);
+  const recoveringDraft = useRef(false);
   const [savingFinance, setSavingFinance] = useState(false);
   const [financeError, setFinanceError] = useState<{ text: string; uncertain?: boolean } | null>(null);
   const [creatingCharge, setCreatingCharge] = useState(false);
@@ -333,7 +336,8 @@ function CommercialWorkspace() {
   const [copied, setCopied] = useState<string | null>(null);
   const [chargePreview, setChargePreview] = useState<ChargePreview | null>(null);
 
-  const [budgetForm, setBudgetForm] = useState(() => emptyProposalForm(leadFromQuery));
+  const [proposalFormView, setProposalFormView] = useState<ProposalFormView | null>(null);
+  const [confirmDiscardProposalDraft, setConfirmDiscardProposalDraft] = useState(false);
 
   const [financeForm, setFinanceForm] = useState({
     leadId: leadFromQuery,
@@ -511,7 +515,7 @@ function CommercialWorkspace() {
         if (controller.signal.aborted) return;
         if (response.ok && payload.tenantId === tenantId &&
             (payload.state === "unavailable" || payload.state === "unconfirmed" ||
-              (payload.state === "saved" && commercialRecordId(payload.proposalId) && commercialRecordId(payload.leadId)))) {
+              (payload.state === "saved" && commercialRecordId(payload.proposalId) && commercialRecordId(payload.leadId) && /^[a-f0-9]{64}$/.test(payload.fingerprint)))) {
           if (payload.state !== "unconfirmed") setProposalError(null);
           setProposalRecovery({ ...payload, requestId });
           return;
@@ -542,9 +546,7 @@ function CommercialWorkspace() {
       if (!response.ok || payload.tenantId !== tenantId || !Array.isArray(payload.items)) throw new Error("Não foi possível consultar a oferta. Tente novamente.");
       const match = payload.items.find(item => item.type === "catalog" && item.id === offerFromQuery);
       if (!match) throw new Error("A consulta atual do catálogo não encontrou esta oferta.");
-      const draft = catalogProposalDraft(match);
-      setBudgetForm(current => ({ ...current, titulo: draft.name, valorTotal: draft.amount, resumo: draft.scope }));
-      setOfferSeed({ id: offerFromQuery, name: draft.name, amountRequired: draft.amount === "" });
+      setOfferSeed({ id: offerFromQuery, draft: catalogProposalDraft(match) });
     } catch (error) {
       if (!controller.signal.aborted) setOfferSeed({ id: offerFromQuery, error: error instanceof Error ? error.message : "Não foi possível consultar a oferta." });
     } finally {
@@ -561,7 +563,16 @@ function CommercialWorkspace() {
   }, [loadOfferSeed]);
 
   const selectedOffer = offerSeed?.id === offerFromQuery ? offerSeed : null;
-  const offerReady = !offerFromQuery || Boolean(selectedOffer?.name);
+  const offerReady = !offerFromQuery || Boolean(selectedOffer?.draft);
+  const proposalScopeKey = JSON.stringify([tenantId, userId, offerFromQuery, leadFromQuery]);
+  const proposalScope = useMemo(() => tenantId && userId ? { tenantId, userId, offerId: offerFromQuery } : null, [tenantId, userId, offerFromQuery]);
+  const currentProposalForm = proposalFormView?.scopeKey === proposalScopeKey ? proposalFormView : null;
+  const offerDraft = selectedOffer?.draft;
+  const defaultProposal = {
+    ...emptyProposalForm(leadFromQuery),
+    ...(offerDraft ? { titulo: offerDraft.name.slice(0, 180), valorTotal: offerDraft.amount, resumo: offerDraft.scope } : {}),
+  };
+  const budgetForm = currentProposalForm?.form ?? defaultProposal;
   const offerAmountPresent = !offerFromQuery || Boolean(budgetForm.valorTotal.trim());
 
   const activeLeadFilter = useMemo(
@@ -569,16 +580,57 @@ function CommercialWorkspace() {
     [leadFromQuery, leads]
   );
 
+  useEffect(() => {
+    if (drawerMode !== "proposal" || !canOperate || !proposalScope || loading || failedSources.includes("clientes") || currentProposalForm) return;
+    try {
+      const draft = readProposalDraft(sessionStorage, proposalScope, leadFromQuery || undefined);
+      const visible = draft && (!draft.form.leadId || leads.some(lead => lead.id === draft.form.leadId));
+      setProposalFormView({ scopeKey: proposalScopeKey, form: visible ? draft.form : null, persisted: true });
+    } catch {
+      setProposalFormView({ scopeKey: proposalScopeKey, form: null, persisted: false });
+    }
+  }, [canOperate, currentProposalForm, drawerMode, failedSources, leadFromQuery, leads, loading, proposalScope, proposalScopeKey]);
+
+  function rememberProposalForm(form: ProposalDraftForm, attemptId?: string) {
+    if (!proposalScope) return;
+    let persisted = true;
+    try { writeProposalDraft(sessionStorage, proposalScope, form, attemptId); }
+    catch { persisted = false; }
+    setProposalFormView({ scopeKey: proposalScopeKey, form, persisted });
+  }
+
+  function chooseProposalLead(leadId: string) {
+    if (!proposalScope || leadId === budgetForm.leadId) return;
+    const transferring = !budgetForm.leadId && Boolean(leadId) && currentProposalForm?.form;
+    try {
+      const saved = readProposalDraft(sessionStorage, proposalScope, leadId);
+      rememberProposalForm(saved?.form ?? { ...(transferring ? budgetForm : defaultProposal), leadId }, saved?.attemptId);
+      if (transferring && !saved) removeProposalDraft(sessionStorage, proposalScope, "");
+    } catch {
+      rememberProposalForm({ ...(transferring ? budgetForm : defaultProposal), leadId });
+    }
+    setConfirmDiscardProposalDraft(false);
+  }
+
+  function discardProposalDraft() {
+    if (!proposalScope) return;
+    try {
+      removeProposalDraft(sessionStorage, proposalScope, budgetForm.leadId);
+      setProposalFormView({ scopeKey: proposalScopeKey, form: null, persisted: true });
+    } catch {
+      setProposalError("O navegador não conseguiu descartar o rascunho. Tente novamente.");
+    }
+    setConfirmDiscardProposalDraft(false);
+  }
+
   function closeProposal() {
-    if (budgetSubmission.current) return;
+    if (budgetSubmission.current || recoveringDraft.current) return;
     offerRequest.current?.abort();
     offerRequest.current = null;
     setDrawerMode("none");
     setProposalError(null);
     setProposalRecovery({ state: "checking" });
-    if (offerFromQuery) {
-      setBudgetForm(current => ({ ...current, titulo: "", valorTotal: "", resumo: "" }));
-    }
+    setConfirmDiscardProposalDraft(false);
     clearProposalOrigin();
   }
 
@@ -594,14 +646,27 @@ function CommercialWorkspace() {
     setProposalRecoveryCheck(value => value + 1);
   }
 
-  function finishProposalRecovery(open: boolean) {
-    if (!tenantId || !userId || !proposalRecovery ||
+  async function finishProposalRecovery(open: boolean) {
+    if (recoveringDraft.current || !tenantId || !userId || !proposalScope || !proposalRecovery ||
         (proposalRecovery.state !== "saved" && proposalRecovery.state !== "unavailable")) return;
+    recoveringDraft.current = true;
+    setSavingBudget(true);
     try {
+      if (proposalRecovery.state === "saved") {
+        await clearSavedProposalDrafts(sessionStorage, proposalScope, proposalRecovery);
+        if (!activeWorkspace.current) return;
+        const savedLocally = readProposalDraft(sessionStorage, proposalScope, budgetForm.leadId);
+        if (currentProposalForm?.persisted && !savedLocally) {
+          setProposalFormView({ scopeKey: proposalScopeKey, form: null, persisted: true });
+        }
+      }
       completeProposalCreateAttempt(sessionStorage, tenantId, userId, proposalRecovery.requestId);
     } catch {
       setProposalError("Não foi possível liberar este formulário. Confira o armazenamento do navegador e tente novamente.");
       return;
+    } finally {
+      recoveringDraft.current = false;
+      setSavingBudget(false);
     }
     setProposalError(null);
     if (!open || proposalRecovery.state !== "saved") {
@@ -610,7 +675,6 @@ function CommercialWorkspace() {
     }
     const { leadId, proposalId } = proposalRecovery;
     closeProposal();
-    setBudgetForm(emptyProposalForm(leadFromQuery));
     if (leadId === leadFromQuery) {
       setSalesLocation("proposals", { recordId: proposalId, status: "all" });
       void load();
@@ -650,7 +714,7 @@ function CommercialWorkspace() {
     event.preventDefault();
     if (!budgetForm.leadId || (leadFromQuery && !activeLeadFilter) || !offerReady || !offerAmountPresent) return;
     if (!tenant?.tenantId || !canOperate || budgetSubmission.current) return;
-    if (proposalRecoveryBlocksSave) return;
+    if (proposalRecoveryBlocksSave || !proposalScope || !currentProposalForm) return;
     budgetSubmission.current = true;
     setSavingBudget(true);
     setError(null);
@@ -659,6 +723,7 @@ function CommercialWorkspace() {
     let requestId: string | undefined;
     try {
       requestId = getProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId);
+      rememberProposalForm(budgetForm, requestId);
       const res = await authedFetch(`/api/tenant/${tenant.tenantId}/budgets`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": requestId },
@@ -671,22 +736,25 @@ function CommercialWorkspace() {
         code?: string;
         existingProposalId?: string;
         existingLeadId?: string;
+        fingerprint?: string;
         replayed?: boolean;
         retryProtected?: boolean;
       };
       if (!activeWorkspace.current) return;
       const existingProposalId = commercialRecordId(payload.existingProposalId);
       const existingLeadId = commercialRecordId(payload.existingLeadId);
-      if (res.status === 409 && payload.code === "CREATION_REQUEST_CONFLICT" && existingProposalId && existingLeadId) {
-        setProposalRecovery({ state: "saved", requestId, proposalId: existingProposalId, leadId: existingLeadId });
+      if (res.status === 409 && payload.code === "CREATION_REQUEST_CONFLICT" && existingProposalId && existingLeadId &&
+          payload.fingerprint && /^[a-f0-9]{64}$/.test(payload.fingerprint)) {
+        setProposalRecovery({ state: "saved", requestId, proposalId: existingProposalId, leadId: existingLeadId, fingerprint: payload.fingerprint });
         return;
       }
       if (!res.ok || payload.error) throw new Error(payload.error || "Falha ao criar proposta.");
       if (!payload.id || payload.retryProtected !== true) {
         throw new Error("Criação sem confirmação segura. Repita a tentativa.");
       }
+      removeProposalDraft(sessionStorage, proposalScope, budgetForm.leadId);
       completeProposalCreateAttempt(sessionStorage, tenant.tenantId, tenant.userId, requestId);
-      setBudgetForm(emptyProposalForm(leadFromQuery));
+      setProposalFormView({ scopeKey: proposalScopeKey, form: null, persisted: true });
       setDrawerMode("none");
       setProposalRecovery({ state: "checking" });
       clearProposalOrigin();
@@ -1393,7 +1461,6 @@ function CommercialWorkspace() {
             <button type="button" aria-pressed={activeTab === "finance"} onClick={() => switchTab("finance")}><Receipt size={14} aria-hidden="true" />Cobranças</button>
           </nav>
           {canOperate ? <CrmButton type="button" tone="primary" onClick={activeTab === "finance" ? openNewCharge : () => {
-            setBudgetForm(current => ({ ...current, leadId: leadFromQuery || current.leadId }));
             setError(null); setDrawerMode("proposal");
           }}><Plus size={15} aria-hidden="true" />{activeTab === "finance" ? "Nova cobrança" : "Nova proposta"}</CrmButton> : null}
         </div>
@@ -1559,13 +1626,13 @@ function CommercialWorkspace() {
         footer={
           <div className="flex justify-end gap-2">
             <CrmButton type="button" onClick={closeProposal} disabled={savingBudget}>
-              Cancelar
+              Fechar
             </CrmButton>
             <CrmButton
               form="budget-create-form"
               type="submit"
               tone="primary"
-              disabled={!canOperate || savingBudget || proposalRecoveryBlocksSave || !budgetForm.titulo.trim() || !budgetForm.leadId ||
+              disabled={!canOperate || savingBudget || !currentProposalForm || proposalRecoveryBlocksSave || !budgetForm.titulo.trim() || !budgetForm.leadId ||
                 (!!leadFromQuery && !activeLeadFilter) || !offerReady || !offerAmountPresent}
             >
               {savingBudget ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
@@ -1593,17 +1660,17 @@ function CommercialWorkspace() {
                 : "A tentativa anterior já salvou esta proposta."}</p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {proposalRecovery.state === "saved" ? (
-                  <CrmButton type="button" tone="primary" onClick={() => finishProposalRecovery(true)}>Abrir proposta salva</CrmButton>
+                  <CrmButton type="button" tone="primary" disabled={savingBudget} onClick={() => void finishProposalRecovery(true)}>Abrir proposta salva</CrmButton>
                 ) : null}
-                <CrmButton type="button" onClick={() => finishProposalRecovery(false)}>Criar outra proposta</CrmButton>
+                <CrmButton type="button" disabled={savingBudget} onClick={() => void finishProposalRecovery(false)}>Criar outra proposta</CrmButton>
               </div>
             </CrmNotice>
           ) : null}
           {offerFromQuery ? <div className="rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] p-3 text-sm">
-            {selectedOffer?.name ? <p>Oferta escolhida <strong className="break-words">{selectedOffer.name}</strong>. Revise o valor e as condições desta proposta antes de salvar.</p>
+            {offerDraft ? <p>Oferta escolhida <strong className="break-words">{offerDraft.name}</strong>. Revise o valor e as condições desta proposta antes de salvar.</p>
               : selectedOffer?.error ? <><p role="alert">{selectedOffer.error}</p><CrmButton type="button" className="mt-2" onClick={() => void loadOfferSeed()}>Tentar de novo</CrmButton></>
                 : <p role="status">Conferindo a oferta no catálogo…</p>}
-            {selectedOffer?.amountRequired ? <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Informe o valor final combinado em reais.</p> : null}
+            {offerDraft && !offerDraft.amount ? <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">Informe o valor final combinado em reais.</p> : null}
             {catalogBackHref ? <Link href={catalogBackHref} className="mt-2 inline-flex min-h-8 items-center text-xs font-semibold underline">Voltar à ficha da oferta</Link> : null}
           </div> : null}
           {leadFromQuery && !activeLeadFilter ? (
@@ -1617,8 +1684,8 @@ function CommercialWorkspace() {
               id="proposal-lead"
               leads={leads}
               value={budgetForm.leadId}
-              onChange={(leadId) => setBudgetForm((c) => ({ ...c, leadId }))}
-              disabled={!canOperate || !!leadFromQuery || savingBudget}
+              onChange={chooseProposalLead}
+              disabled={!canOperate || !currentProposalForm || !!leadFromQuery || savingBudget}
             />
           </div>
           <div>
@@ -1627,8 +1694,9 @@ function CommercialWorkspace() {
               id="proposal-title"
               autoFocus
               value={budgetForm.titulo}
-              onChange={(event) => setBudgetForm((c) => ({ ...c, titulo: event.target.value }))}
-              disabled={!canOperate || !offerReady || savingBudget}
+              onChange={(event) => rememberProposalForm({ ...budgetForm, titulo: event.target.value })}
+              disabled={!canOperate || !currentProposalForm || !offerReady || savingBudget}
+              maxLength={180}
               placeholder="Ex.: Plano Comercial Anual / Pedido Atacado"
               className="w-full"
             />
@@ -1642,8 +1710,8 @@ function CommercialWorkspace() {
                 min="0"
                 step="0.01"
                 value={budgetForm.valorTotal}
-                onChange={(event) => setBudgetForm((c) => ({ ...c, valorTotal: event.target.value }))}
-                disabled={!canOperate || !offerReady || savingBudget}
+                onChange={(event) => rememberProposalForm({ ...budgetForm, valorTotal: event.target.value })}
+                disabled={!canOperate || !currentProposalForm || !offerReady || savingBudget}
                 required={Boolean(offerFromQuery)}
                 placeholder="0,00"
                 className="w-full"
@@ -1655,8 +1723,8 @@ function CommercialWorkspace() {
                 id="proposal-expiration"
                 type="date"
                 value={budgetForm.validade}
-                onChange={(event) => setBudgetForm((c) => ({ ...c, validade: event.target.value }))}
-                disabled={!canOperate || savingBudget}
+                onChange={(event) => rememberProposalForm({ ...budgetForm, validade: event.target.value })}
+                disabled={!canOperate || !currentProposalForm || !offerReady || savingBudget}
                 className="w-full"
               />
             </div>
@@ -1665,8 +1733,8 @@ function CommercialWorkspace() {
               <CrmSelect
                 id="proposal-status"
                 value={budgetForm.status}
-                onChange={(event) => setBudgetForm((c) => ({ ...c, status: event.target.value }))}
-                disabled={!canOperate || savingBudget}
+                onChange={(event) => rememberProposalForm({ ...budgetForm, status: event.target.value })}
+                disabled={!canOperate || !currentProposalForm || !offerReady || savingBudget}
                 className="w-full"
               >
                 {BUDGET_STATUSES.map((item) => (
@@ -1682,13 +1750,31 @@ function CommercialWorkspace() {
             <CrmTextarea
               id="proposal-scope"
               value={budgetForm.resumo}
-              onChange={(event) => setBudgetForm((c) => ({ ...c, resumo: event.target.value }))}
-              disabled={!canOperate || !offerReady || savingBudget}
+              onChange={(event) => rememberProposalForm({ ...budgetForm, resumo: event.target.value })}
+              disabled={!canOperate || !currentProposalForm || !offerReady || savingBudget}
+              maxLength={4000}
               placeholder="Itens inclusos, prazo de entrega e condições de pagamento..."
               rows={4}
               className="w-full"
             />
           </div>
+          {currentProposalForm?.form ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[var(--cliente-card-text-soft)]" role="status">
+                {currentProposalForm.persisted ? "Rascunho guardado nesta aba." : "O navegador não conseguiu guardar os campos. Mantenha esta tela aberta."}
+              </p>
+              <CrmButton type="button" disabled={savingBudget} onClick={() => setConfirmDiscardProposalDraft(true)}>Descartar rascunho</CrmButton>
+            </div>
+          ) : null}
+          {confirmDiscardProposalDraft ? (
+            <CrmNotice>
+              <p>Descartar os campos deste rascunho?</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <CrmButton type="button" onClick={() => setConfirmDiscardProposalDraft(false)}>Manter rascunho</CrmButton>
+                <CrmButton type="button" disabled={savingBudget || !canOperate} onClick={discardProposalDraft}>Descartar campos</CrmButton>
+              </div>
+            </CrmNotice>
+          ) : null}
         </form>
       </CustomerProfileDrawer>
 

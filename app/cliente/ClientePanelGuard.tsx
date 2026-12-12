@@ -20,6 +20,7 @@ import {
 import { billingDashboardHref, getClientBillingRedirect } from "@/lib/client-billing-redirect";
 import { CLIENT_MCP_CONSENT_PATH, clientLoginHref, clientVerificationHref } from "@/lib/client-access";
 import { getClientRouteAccessRule } from "@/lib/client-route-access";
+import { retainProposalDraftsForUser } from "@/lib/proposal-create-draft";
 import { forgetActiveWorkspace, readActiveWorkspace, workspaceAccessRecoveryHref, workspaceChooserHref, writeActiveWorkspace } from "@/lib/client-workspaces";
 
 type TenantSession = {
@@ -298,6 +299,8 @@ export default function ClientePanelGuard({ children }: { children: React.ReactN
 
     const unsub = onAuthStateChanged(auth, user => {
       if (!active) return;
+      try { retainProposalDraftsForUser(sessionStorage, user?.uid); }
+      catch { /* Restricted storage should not interrupt authentication. */ }
       authResolved = true;
       window.clearTimeout(authTimer);
       request?.abort();

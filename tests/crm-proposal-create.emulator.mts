@@ -261,13 +261,16 @@ test("a read-only recovery finds the saved draft on its original opportunity wit
   const before = await budgets.doc(saved.id).get();
   const result = await recover(requestId);
   assert.equal(result.status, 200);
-  assert.deepEqual(await result.json(), { tenantId, state: "saved", proposalId: saved.id, leadId: input.leadId });
+  const recovered = await result.json();
+  assert.match(recovered.fingerprint, /^[a-f0-9]{64}$/);
+  assert.deepEqual(recovered, { tenantId, state: "saved", proposalId: saved.id, leadId: input.leadId, fingerprint: recovered.fingerprint });
   assert.ok((await budgets.doc(saved.id).get()).updateTime!.isEqual(before.updateTime!));
   const nextAttempt = await create(request(next.leadId, "Rascunho", true, requestId), context());
   assert.equal(nextAttempt.status, 409);
   const conflict = await nextAttempt.json();
   assert.equal(conflict.existingProposalId, saved.id);
   assert.equal(conflict.existingLeadId, input.leadId);
+  assert.equal(conflict.fingerprint, recovered.fingerprint);
   assert.equal((await originalCount()).data().count, 1);
   assert.equal((await budgets.where("tenantId", "==", tenantId).where("leadId", "==", next.leadId).count().get()).data().count, 0);
   const fresh = await create(request(next.leadId, "Rascunho", true, "qa-recover-next-2026"), context());

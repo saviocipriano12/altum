@@ -17,7 +17,7 @@ import { isCrmFieldManuallyOwned } from "@/lib/server/crm/field-ownership";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
 import { createHash } from "node:crypto";
 import { commercialRecordId } from "@/lib/client-commercial-navigation";
-import { proposalCreateRequestId, type ProposalCreateRecovery } from "@/lib/proposal-create-attempt";
+import { normalizeProposalCreation, proposalCreateFingerprintInput, proposalCreateRequestId, type ProposalCreateRecovery } from "@/lib/proposal-create-attempt";
 
 type Body = {
   leadId?: string;
@@ -29,7 +29,6 @@ type Body = {
   resumo?: string | null;
 };
 
-const BUDGET_STATUSES = new Set(["Rascunho", "Enviado", "Aprovado", "Perdido"]);
 type BudgetItem = {
   id: string;
   updatedAt?: unknown;
@@ -41,11 +40,6 @@ type ProposalTransition = { protocol: number; outcome: string; previousStage: st
 function clean(value: unknown, max = 240) {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, max);
-}
-
-function cleanMoney(value: unknown) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Number(parsed.toFixed(2)) : null;
 }
 
 function toTime(value: unknown) {
@@ -111,7 +105,7 @@ async function recoverProposalCreation(tenantId: string, userId: string, members
         !lead || lead.tenantId !== tenantId || lead.deletedAt || !canAccessAssignedCommercialRecord(membership, userId, lead)) {
       return { state: "unavailable" };
     }
-    return { state: "saved", proposalId: refs.proposal.id, leadId: receipt.leadId };
+    return { state: "saved", proposalId: refs.proposal.id, leadId: receipt.leadId, fingerprint: receipt.fingerprint };
   }, { readOnly: true });
 }
 
@@ -188,22 +182,19 @@ export async function POST(
     assertTenantCapability(membership, "manage_commercial");
 
     const body = (await req.json()) as Body;
-    const leadId = clean(body.leadId, 160);
-    const titulo = clean(body.titulo, 180);
+    const creation = normalizeProposalCreation(body);
+    const { leadId, titulo, tipo, status, valorTotal, validade, resumo } = creation;
     if (!leadId || leadId !== body.leadId || leadId.includes("/") || !titulo) {
       return NextResponse.json({ error: "Campos obrigatorios: leadId e titulo." }, { status: 400 });
     }
     const settings = await getTenantSettings(tenantId);
-    const status = BUDGET_STATUSES.has(clean(body.status, 40)) ? clean(body.status, 40) : "Rascunho";
-    const valorTotal = cleanMoney(body.valorTotal);
     const tenantName = clean(settings?.name, 180) || "Cliente";
     const requestId = req.headers.get("Idempotency-Key");
     const refs = requestId === null ? null : proposalCreateRefs(tenantId, user.uid, requestId);
     const ref = refs?.proposal ?? adminDb.collection("orcamentos").doc();
-    const fingerprint = createHash("sha256").update(JSON.stringify([leadId, titulo, clean(body.tipo, 60) || "Projeto unico", status,
-      valorTotal, clean(body.validade, 40) || null, clean(body.resumo, 4000) || null])).digest("hex");
+    const fingerprint = createHash("sha256").update(proposalCreateFingerprintInput(creation)).digest("hex");
     const leadRef = adminDb.collection("leads").doc(leadId);
-    const result = await adminDb.runTransaction<{ crmTransition: ProposalTransition; replayed: boolean; conflictingLeadId?: string }>(async transaction => {
+    const result = await adminDb.runTransaction<{ crmTransition: ProposalTransition; replayed: boolean; conflicting?: { leadId: string; fingerprint: string } }>(async transaction => {
       const leadSnap = await transaction.get(leadRef), lead = leadSnap.data();
       if (!lead) throw new RouteAuthError(404, "lead_not_found", "Lead nao encontrado.");
       if (lead.tenantId !== tenantId) throw new RouteAuthError(403, "lead_company_mismatch", "Lead fora do tenant informado.");
@@ -216,7 +207,7 @@ export async function POST(
           const originalLead = receipt.leadId === leadId ? lead : (await transaction.get(adminDb.collection("leads").doc(receipt.leadId))).data();
           if (!originalLead || originalLead.tenantId !== tenantId || originalLead.deletedAt) throw new RouteAuthError(403, "creation_target_forbidden", "Sem acesso ao cliente da proposta anterior.");
           assertAssignedCommercialRecordAccess(membership, user.uid, originalLead);
-          return { crmTransition: receipt.crmTransition, replayed: true, conflictingLeadId: receipt.fingerprint !== fingerprint ? receipt.leadId : undefined };
+          return { crmTransition: receipt.crmTransition, replayed: true, conflicting: receipt.fingerprint !== fingerprint ? receipt : undefined };
         }
       }
       const previousStage = clean(lead.pipelineStage || lead.stage, 60) || null;
@@ -240,11 +231,11 @@ export async function POST(
         leadName: clean(lead.nome, 180) || "Lead",
         leadCompany: clean(lead.empresa, 180),
         titulo,
-        tipo: clean(body.tipo, 60) || "Projeto unico",
+        tipo,
         status,
         valorTotal,
-        validade: clean(body.validade, 40) || null,
-        resumo: clean(body.resumo, 4000) || null,
+        validade,
+        resumo,
         ownerId: clean(lead.ownerId, 140) || user.uid,
         owner: clean(lead.owner, 180) || user.name,
         createdBy: user.uid,
@@ -276,8 +267,8 @@ export async function POST(
       return { crmTransition: transition, replayed: false };
     });
     const { crmTransition, replayed } = result;
-    if (result.conflictingLeadId) return NextResponse.json({ error: "Esta tentativa já criou uma proposta com outros dados. Confira a proposta existente antes de criar outra.",
-      code: "CREATION_REQUEST_CONFLICT", existingProposalId: ref.id, existingLeadId: result.conflictingLeadId }, { status: 409 });
+    if (result.conflicting) return NextResponse.json({ error: "Esta tentativa já criou uma proposta com outros dados. Confira a proposta existente antes de criar outra.",
+      code: "CREATION_REQUEST_CONFLICT", existingProposalId: ref.id, existingLeadId: result.conflicting.leadId, fingerprint: result.conflicting.fingerprint }, { status: 409 });
 
     if (!replayed) await trackProposalOutcome({
       tenantId,

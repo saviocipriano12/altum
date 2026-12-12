@@ -40,6 +40,6 @@ test("the existing form passes the stable intent, fences double submission and r
   assert.match(fn, /"Idempotency-Key": requestId/); assert.match(fn, /payload\.retryProtected !== true/);
   const catchPart = fn.slice(fn.indexOf("} catch (err)")); assert.doesNotMatch(catchPart, /completeProposalCreateAttempt/);
   assert.match(fn, /CREATION_REQUEST_CONFLICT/);
-  assert.match(fn, /setProposalRecovery\(\{ state: "saved", requestId, proposalId: existingProposalId, leadId: existingLeadId \}\)/);
+  assert.match(fn, /setProposalRecovery\(\{ state: "saved", requestId, proposalId: existingProposalId, leadId: existingLeadId, fingerprint: payload\.fingerprint \}\)/);
   assert.match(page, /router\.push\(commercialHref\("proposals", \{ tenantId, leadId, recordId: proposalId \}\)\)/);
 });
