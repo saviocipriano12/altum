@@ -2,7 +2,8 @@ type AttemptStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export const proposalCreateRequestId = /^[A-Za-z0-9_-]{8,128}$/;
 
 export type ProposalCreateRecovery =
-  | { state: "unconfirmed" | "unavailable" }
+  | { state: "unconfirmed" }
+  | { state: "unavailable" }
   | { state: "saved"; proposalId: string; leadId: string };
 
 function storageKey(tenantId: string, userId: string) {
