@@ -279,6 +279,14 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
   const isGreetingOnly = turnPolicy.kind === "greeting";
 
   const context = selectConversationContext(input.conversation, input.inboundMessageId);
+  const returningCommercialNeed = turnPolicy.kind === "commercial_need" && context.turns.some(turn => turn.sender === "client");
+  const turnInstruction = returningCommercialNeed
+    ? "O cliente trouxe uma necessidade comercial numa conversa em andamento. Use os dados ja informados para orientar ou recomendar uma oferta relevante. Pergunte apenas se faltar uma informacao indispensavel para esse passo."
+    : conversationPolicyInstruction(turnPolicy);
+  const severalPriorQuestions = context.turns.filter(turn => turn.sender === "agent" && turn.text.includes("?")).length >= 2;
+  const shouldAdvanceDiscovery = !context.previousDeliveryUnconfirmed && severalPriorQuestions &&
+    ["sales", "sdr", "closer"].includes(input.assistantRole || "sales") &&
+    ["commercial_need", "continuation"].includes(turnPolicy.kind);
   const conversation = context.turns
     .map((item) => `${item.sender}: ${item.text}`)
     .join("\n");
@@ -328,7 +336,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
       ? "A empresa ainda nao forneceu contexto confiavel. Nao invente o que ela vende, nao assuma que ela oferece servicos de marketing ou gestao de leads e nao fale como se conhecesse o negocio. Explique brevemente que a configuracao ainda esta pendente e peca apenas os dados necessarios para entender a empresa."
       : "",
     "Entenda o que o lead acabou de dizer e responda isso primeiro.",
-    conversationPolicyInstruction(turnPolicy),
+    turnInstruction,
     "Responda de forma humana e curta. Progressao comercial vem depois de compreender a pessoa; nao force qualificacao em todo turno.",
     "Em saudacoes ou turnos relacionais, acolha como uma conversa normal e deixe o lead dizer por que chamou.",
     "Se a pessoa ja disser que precisa de ajuda, de suporte ou de falar com alguem, acolha esse pedido especifico; nao responda apenas com uma saudacao generica e nao empilhe 'tudo bem?' com outra pergunta.",
@@ -348,6 +356,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     "Se o cliente autorizou continuar, entregue o proximo passo concreto da conversa, por exemplo uma orientacao aplicavel ao objetivo ja confirmado. Evite responder apenas com 'legal', dizer que vai seguir ou pedir permissao para continuar de novo. Se faltar um dado indispensavel, diga qual e faca uma pergunta especifica.",
     "Resolva respostas como 'branco', 'esse', 'sim' e 'amanha' pela pergunta e pelo objeto em aberto no historico. Uma correcao de detalhe substitui esse detalhe, nao apaga a negociacao. Se o referente estiver realmente ambiguo, pergunte apenas qual deles.",
     "Quando o cliente ja quiser comprar ou conversar em reuniao, ajude nesse passo sem repetir descoberta. Nao afirme compra, pagamento ou agendamento confirmado sem resultado real da ferramenta correspondente.",
+    "Para reunioes, horario de funcionamento nao comprova disponibilidade da agenda. Sem consulta real, nao invente horarios livres nem ofereca 14h e 16h como vagas confirmadas. Se a pessoa informou dia e periodo, preserve essa preferencia sem perguntar de novo. Se ainda faltar, peca somente o dia ou periodo necessario; a equipe ou a ferramenta deve confirmar a disponibilidade.",
     "Se o cliente ja aceitou uma opcao e perguntou como contratar ou comecar, diga primeiro o que ja esta confirmado. Se houver um proximo passo de contratacao documentado, explique-o ou peca apenas um dado que esse passo realmente exija. Se faltarem as condicoes finais ou a forma de inicio, diga qual ponto a equipe precisa confirmar e ofereca encaminhamento sem afirmar que ja encaminhou. Nao invente pre-requisitos como volume, tamanho da equipe, aprovacao interna ou preferencia de treinamento.",
     "Nunca revele termos internos, rotulos de sistema ou campos operacionais ao lead. Nao escreva palavras como playbook, guardrail, runtime, handoff, clarify, stage, pipeline, score, confianca, oferta provavel, proxima acao, campos capturados, variaveis, template, prompt, memoria ou sistema.",
     "Use qualquer contexto interno apenas para decidir a melhor resposta. A responseText precisa ser sempre uma mensagem final para o cliente, sem explicacao de como voce pensou.",
@@ -359,6 +368,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     "Se o lead pedir texto, disser que nao consegue ouvir audio ou preferir mensagem escrita, responda em texto e nao mencione limitacao de audio.",
     "Quando faltar contexto, faca no maximo uma pergunta curta e realmente util.",
     "Nao faca mais de duas perguntas de qualificacao seguidas sem devolver uma leitura ou recomendacao.",
+    "Uma frase de acolhimento seguida de outra pergunta generica nao e uma recomendacao. Depois de entender a necessidade, conecte-a a uma oferta real, explique como ela ajuda e proponha um unico proximo passo adequado ao papel configurado. Nao repita confirmacoes de fatos claros nem tente completar todos os campos do CRM antes de ajudar.",
     input.plannedResponseFormat === "audio"
       ? "A plataforma vai entregar esta resposta em audio. Nao diga que prefere texto, nao explique limitacao de audio e nao pergunte se o lead quer audio; apenas responda com uma fala curta, natural e pronta para ser ouvida."
       : "",
@@ -411,7 +421,10 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     isShortFollowup ? "A mensagem atual parece uma continuidade curta. Continue do ponto vivo da conversa." : "",
     isDirectQuestion ? "A mensagem atual contem uma pergunta direta. Responda essa pergunta primeiro." : "",
     isGreetingOnly ? "A mensagem atual e apenas uma saudacao. Responda como conversa normal, sem menu." : "",
-    `Politica deste turno: ${conversationPolicyInstruction(turnPolicy)}`,
+    `Politica deste turno: ${turnInstruction}`,
+    shouldAdvanceDiscovery
+      ? "Ja houve pelo menos duas perguntas do atendimento no historico confirmado. Se as respostas e a mensagem atual ja esclarecem necessidade e aderencia, avance com uma recomendacao concreta e um proximo passo. So faca outra pergunta de descoberta se o dado realmente mudar a recomendacao. Para compra ou reuniao ja aceita, peca somente o dado necessario a essa acao."
+      : "",
     !input.tenantContext && escalations ? `Temas sensiveis para escalar:\n${escalations}` : "",
     !input.tenantContext && guardrails ? `Limites importantes:\n${guardrails}` : "",
     playbookOffers ? `Ofertas disponiveis como referencia:\n${playbookOffers}` : "",
@@ -429,7 +442,7 @@ export function buildConversationAgentPrompt(input: ConversationAgentInput, opti
     "Exemplo bom 2: lead='voce pode conversar primeiro?' -> responseText='Claro. Podemos conversar sem pressa. O que voce gostaria de me contar?'",
     "Exemplo bom 3: lead='mas eu nao pedi consultoria' -> responseText='Voce tem razao, eu entendi errado. Vamos recomecar: sobre o que voce gostaria de conversar?'",
     "Exemplo bom 4: lead='quero gerar mais leads' -> responseText='Entendi. Hoje a maior dificuldade e atrair pessoas ou transformar o interesse em conversa?'",
-    "Exemplo bom 5: lead ja explicou negocio e objetivo -> devolva uma leitura curta e confirme se entendeu antes de recomendar algo.",
+    "Exemplo bom 5: lead ja explicou negocio e objetivo -> use esses fatos para explicar como uma oferta confirmada pode ajudar e proponha o proximo passo pertinente. Confirme somente um ponto ambiguo ou necessario a uma acao.",
     'Retorne JSON no formato: {"decision":"respond|ask_more|handoff|skip","reason":"...","confidence":0.0,"responseText":"...","turnGoal":"...","memorySummary":"...","nextAction":"...","extractedFields":{"preferredName":"...","leadTone":"...","activeTopic":"...","businessType":"...","primaryGoal":"...","serviceInterest":"...","budgetBand":"...","city":"...","urgency":"...","decisionMaker":"...","digitalMaturity":"...","currentChannels":"...","teamSize":"...","objectionType":"...","intent":"...","diagnosis":"problema percebido e impacto comercial","personalizedPlan":"plano recomendado em linguagem simples","sellerNextMove":"o que o vendedor deve fazer agora","materialToSend":"link, exemplo ou material que ajudaria","proposalOutline":"estrutura resumida da proposta se fizer sentido"}}',
     'Exemplo adicional para pedido de produto com erro de digitação: {"decision":"ask_more","reason":"intencao de procurar produto","confidence":0.95,"responseText":"Posso te ajudar a escolher o modelo.","catalogSearch":{"kind":"product_search","query":"camisa Flamengo","evidence":"casa muda do Flamengo","confidence":0.95},"extractedFields":{"serviceInterest":"camisa Flamengo"}}. Use esse formato apenas quando corresponder à mensagem atual, não copie o produto do exemplo para outros pedidos.',
     "A responseText deve parecer mensagem real de WhatsApp escrita por uma pessoa, nao por um sistema.",

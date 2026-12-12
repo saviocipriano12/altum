@@ -85,6 +85,8 @@ const IMPLEMENTATION = /\b(?:implantacao|implementacao|instalacao|migracao)\b/;
 const SERVICE_INTERRUPTION = /\b(?:parar|interromp\w*|interrup\w*|indisponib\w*|vai (?:cair|paralisar)|fica fora do ar)\b|\b(?:atendimento|operacao|whatsapp|canal) para(?: durante\b|$)/;
 const CUSTOMER_OPERATION = /\b(?:atendimento|operacao|whatsapp|canal)\b/;
 const UNCONFIRMED_IMPLEMENTATION_IMPACT_REPLY = "A equipe precisa confirmar se haverá algum impacto no seu atendimento durante a implantação.";
+const SCHEDULE_AVAILABILITY_CLAIM = /\b(?:horarios?|vagas?|agenda)\b.{0,55}\b(?:disponiveis|disponivel|livres?|abert[oa]s?)\b/;
+const UNCONFIRMED_MEETING_AVAILABILITY_REPLY = "A disponibilidade para a reunião ainda precisa ser confirmada pela equipe.";
 const SENTENCE_OR_LINE = /(?<=[.!?])\s+|\n+/;
 const ASKS_HOW_TO_CONTRACT = /\b(?:como (?:eu )?(?:(?:faco para|posso) )?(?:contratar|assinar)|(?:quero|vou) contratar.{0,45}(?:proximo passo|como avancamos|como comec(?:ar|amos))|condic(?:oes finais|ao final).{0,60}como comec(?:ar|amos))\b/;
 const CLOSING_INSTRUCTIONS = /\b(?:para contratar|para iniciar (?:o servico|a implantacao)|(?:a )?contratacao (?:comeca|e feita)|o primeiro passo da contratacao|para (?:assinar|emitir) o contrato)\b\s+[a-z]/;
@@ -226,6 +228,12 @@ export function composeAiResponse(input: {
   if (!input.verifiedExecution && /\b(j[aá] estou (consultando|verificando)|estou consultando|volto.{0,35}(instantes|minutos)|vou (te )?(enviar|mandar) agora.{0,20}fotos|aqui est[aã]o as fotos|j[aá] (enviei|notifiquei|acionei|chamei))\b/i.test(text)) {
     text = "Ainda não consegui confirmar essa informação. Posso te ajudar a conferir outra opção ou pedir apoio de uma pessoa da equipe?";
     blockedReasons.push("unexecuted_action_claim");
+  }
+  const schedulingContext = /\b(?:reuniao|agend[a-z]*|horarios?|marcar|consulta)\b/.test(comparable(`${inboundText} ${input.previousOutboundText || ""}`));
+  if (!isHandoff && !input.verifiedExecution && !blockedReasons.length && schedulingContext &&
+      splitConversationSentences(text).some(sentence => !sentence.endsWith("?") && SCHEDULE_AVAILABILITY_CLAIM.test(comparable(sentence)))) {
+    text = UNCONFIRMED_MEETING_AVAILABILITY_REPLY;
+    blockedReasons.push("unverified_meeting_availability");
   }
 
   const leaksInternalPolicy = /(system\s*prompt|prompt\s*interno|guardrail|tool[_ -]?call|developer\s*message|politica\s*interna\s+da\s+ia)/i.test(text);

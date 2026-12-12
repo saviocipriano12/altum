@@ -3,6 +3,17 @@ import test from "node:test";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
 import { mergeRelationshipState } from "../lib/server/ai/relationship-state.ts";
 
+test("meeting availability requires a real tool result and keeps a customer's timing preference", () => {
+  const input = { inboundText: "Sim, quero a reunião. Pode ser amanhã à tarde.",
+    draftText: "Ótimo! Amanhã à tarde temos horários disponíveis às 14h e 16h. Qual deles é melhor para você?", channel: "whatsapp" };
+  const unconfirmed = composeAiResponse(input);
+  assert.ok(unconfirmed.receipt.blockedReasons.includes("unverified_meeting_availability"));
+  assert.doesNotMatch(unconfirmed.text, /14h|16h|\?/);
+  assert.match(unconfirmed.text, /confirmada pela equipe/);
+  assert.equal(composeAiResponse({ ...input, verifiedExecution: true }).text, input.draftText);
+  assert.equal(composeAiResponse({ ...input, draftText: "Quais horários estão disponíveis para você?" }).text, "Quais horários estão disponíveis para você?");
+});
+
 test("dados financeiros sensiveis recebem resposta segura e nenhuma coleta", () => {
   const result = composeAiResponse({
     inboundText: "Posso mandar o cartão completo e a senha?",

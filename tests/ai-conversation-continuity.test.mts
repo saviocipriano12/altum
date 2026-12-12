@@ -10,6 +10,28 @@ const base: ConversationAgentInput = { tenantId: "qa-continuity", chatId: "qa-ch
   toneOfVoice: "natural", businessSummary: "Loja de moveis", guardrails: [], tier: "essential", autonomyMode: "copilot", reasoningLevel: "balanced",
   responseStyle: "concise", conversation: [], kbDocs: [], preferredProviders: ["openai"] };
 
+test("commercial discovery advances after prior questions while pauses and support keep their own purpose", () => {
+  const conversation: ConversationAgentInput["conversation"] = [
+    { id: "u1", sender: "client", text: "Tenho uma loja virtual e quero vender mais." },
+    { id: "a1", sender: "agent", text: "A loja já está pronta?" },
+    { id: "u2", sender: "client", text: "Sim, já está vendendo." },
+    { id: "a2", sender: "agent", text: "Você quer trazer mais clientes?" },
+  ];
+  const input = { ...base, conversation, inboundText: "Sim", assistantRole: "sales" as const };
+  const prompt = buildConversationAgentPrompt(input);
+  assert.match(prompt.userPrompt, /Ja houve pelo menos duas perguntas/);
+  assert.doesNotMatch(prompt.systemPrompt, /confirme se entendeu antes de recomendar/);
+  const need = buildConversationAgentPrompt({ ...input, inboundText: "Quero vender mais pela minha loja" });
+  assert.doesNotMatch(need.systemPrompt, /entenda o momento com uma pergunta contextual/);
+  assert.match(need.systemPrompt, /conversa em andamento/);
+  for (const inboundText of ["Preciso de um tempo para decidir", "Não pedi uma proposta", "Qual é o preço?"]) {
+    assert.doesNotMatch(buildConversationAgentPrompt({ ...input, inboundText }).userPrompt, /Ja houve pelo menos duas perguntas/);
+  }
+  assert.doesNotMatch(buildConversationAgentPrompt({ ...input, assistantRole: "support" }).userPrompt, /Ja houve pelo menos duas perguntas/);
+  const uncertain = [...conversation.slice(0, -1), { ...conversation.at(-1)!, deliveryStatus: "pending_confirmation" }];
+  assert.doesNotMatch(buildConversationAgentPrompt({ ...input, conversation: uncertain }).userPrompt, /Ja houve pelo menos duas perguntas/);
+});
+
 test("preserves a full previous question and its product after the former 220-character cut", () => {
   const text = `${"Informacao de produto. ".repeat(20)}Para o armario Aurora de duas portas, voce prefere branco ou amadeirado?`;
   const messages = buildOpenAiConversationMessages({ ...base, conversation: [{ id: "old", sender: "agent", text }, { id: "current", sender: "client", text: "Branco" }] });

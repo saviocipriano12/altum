@@ -48,7 +48,7 @@ export function requestsHumanHandoff(value: string) {
   });
 }
 
-const asksForDecisionTime = /^(?:pode me dar|me da|posso ter) (?:um tempo|mais tempo|um prazo|(?:\d{1,2}|um|uma|dois|duas|tres|quatro|cinco|alguns|algumas) (?:dias?|semanas?)|ate (?:amanha|domingo|segunda|terca|quarta|quinta|sexta|sabado)(?: feira)?) (?:para|pra) (?:pensar|avaliar|decidir)\??$/;
+const asksForDecisionTime = /^(?:pode me dar|me da|posso ter|(?:eu )?(?:preciso|gostaria) de|(?:eu )?quero) (?:um tempo|mais tempo|um prazo|(?:\d{1,2}|um|uma|dois|duas|tres|quatro|cinco|alguns|algumas) (?:dias?|semanas?)|ate (?:amanha|domingo|segunda|terca|quarta|quinta|sexta|sabado)(?: feira)?) (?:para|pra) (?:pensar|avaliar|decidir)\??$/;
 const beforeDecisionPause = /^(?:(?:entendi|certo|beleza|ta bom|ok|obrigad[oa])(?: (?:mas|por enquanto))? )+/;
 const afterDecisionPause = / (?:e )?(?:eu |nos |a gente )?(?:te avis[oa]|te avisamos|te dou um retorno|te damos um retorno|entr[oa] em contato|entramos em contato|volt[oa] a falar|voltamos a falar)(?: depois)?$/;
 const thinkingItOver = /^(?:(?:eu|nos) )?(?:vou|vamos|quero|preciso|prefiro|deixa eu) (?:pensar|avaliar|analisar)(?: (?:melhor|um pouco|com calma|sobre isso|(?:essa|a) (?:proposta|opcao))){0,2}(?: antes de decidir)?$/;

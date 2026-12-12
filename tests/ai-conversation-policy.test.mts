@@ -51,7 +51,8 @@ test("customer callbacks preserve the exact time and ignore unrelated text and u
 test("a buyer consulting their team owns the next step unless they ask for help or a callback", () => {
   for (const text of ["Vou falar com a minha sócia e te aviso.", "Preciso alinhar com o financeiro.",
     "A gente vai conversar com nossa equipe. Nós voltamos a falar.", "Pode me dar até sexta pra avaliar?",
-    "Me dá dois dias para pensar?", "Vamos falar com nosso sócio e te damos um retorno."]) {
+    "Me dá dois dias para pensar?", "Vamos falar com nosso sócio e te damos um retorno.",
+    "Preciso de um tempo para decidir", "Gostaria de mais tempo para avaliar", "Eu preciso de dois dias para pensar", "Quero mais tempo para avaliar"]) {
     const policy = classifyConversationTurn(text);
     assert.equal(policy.kind, "decision_pause", text);
     assert.equal(policy.maxQuestions, 0);
