@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": ["../next-env.d.ts", "./inbox-opportunity-attempt.test.mts", "./commercial-os-crm-fields.emulator.mts", "./crm-opportunities.emulator.mts", "../app/cliente/painel/inbox/page.tsx", "../app/cliente/painel/inbox/conversation-opportunity-switch.tsx"],
+  "exclude": ["../node_modules", "../.next", "../.qa-artifacts", "../_benchmark"]
+}

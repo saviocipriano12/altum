@@ -1,5 +1,15 @@
 /* Conversas uses the client palette across the queue, thread and customer context. */
 .surface { min-width: 0; }
+.opportunitySwitch { margin-top: 12px; min-width: 0; }
+.opportunityChoices { display: grid; gap: 10px; min-width: 0; }
+.opportunityChoices label { margin-top: 0; }
+.opportunityChoices select, .opportunityChoices input { width: 100%; min-width: 0; max-width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--cliente-border); border-radius: var(--cliente-radius-md); background: var(--cliente-input-bg); color: var(--cliente-card-text); font-size: 13px; }
+.opportunityChoices select:focus-visible, .opportunityChoices input:focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
+.opportunitySwitch button { min-height: 44px; white-space: normal; }
+.opportunityChoices .textButton { justify-self: start; }
+.opportunityForm { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--cliente-border); min-width: 0; }
+.opportunityRecovery { display: grid; gap: 10px; }
+.opportunityStatus { margin-top: 8px; overflow-wrap: anywhere; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card) { background: var(--cliente-card) !important; border: 1px solid var(--cliente-border) !important; border-radius: var(--cliente-radius-xl) !important; box-shadow: none !important; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.client-panel-card)::before { display: none !important; }
 :global(.client-portal[data-client-style="v4"]) .surface :global(.inbox-workspace) { gap: 0 !important; }

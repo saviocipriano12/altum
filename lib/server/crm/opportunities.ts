@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { commercialPotentialValue } from "@/lib/crm-commercial-record";
+import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { crmContactLookupFields } from "@/lib/server/crm/contact-lookup";
@@ -91,7 +92,8 @@ export async function listContactOpportunities(actor: Actor) {
   return adminDb.runTransaction(async tx => {
     const current=await source(tx,actor,false), contact=await identity(tx,actor,current.snapshot);
     const items = await opportunityItems(tx, actor, current.membership, contact, current.snapshot);
-    return {sourceRevision:revision(current.snapshot),contactId:contact.data ? contact.ref.id : null,items};
+    return {sourceRevision:revision(current.snapshot),sourceOwnerUserId:resolveCommercialAssigneeId(current.row) || null,
+      contactId:contact.data ? contact.ref.id : null,items};
   }, { readOnly:true });
 }
 

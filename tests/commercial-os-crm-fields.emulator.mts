@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { adminAuth, adminDb } from "@/app/lib/server/firebase-admin";
 import { GET, DELETE as deleteLead } from "@/app/api/tenant/[tenantId]/leads/[leadId]/route";
@@ -10,6 +10,8 @@ import { GET as getInboxChat } from "@/app/api/tenant/[tenantId]/chats/[chatId]/
 import { GET as readInboxHandoff, POST as returnInboxToAi } from "@/app/api/tenant/[tenantId]/chats/[chatId]/commercial-handoff/route";
 import { DELETE as purgeFromTrash, POST as restoreFromTrash } from "@/app/api/tenant/[tenantId]/trash/route";
 import { GET as getConversationOpportunities, POST as changeConversationOpportunity } from "@/app/api/tenant/[tenantId]/chats/[chatId]/commercial-opportunity/route";
+import { PATCH as selectConversationContextRoute } from "@/app/api/tenant/[tenantId]/chats/[chatId]/commercial-context/route";
+import { getUnambiguousConversationLead } from "@/lib/server/crm/conversation-commercial-context";
 import { commercialCrmGeneration, readCommercialCrmFields } from "@/lib/server/commercial-os/crm-fields";
 import { getConversationCaseRoute, recordRoutedCommercialEvent, switchActiveCommercialCase } from "@/lib/server/commercial-os/case-routing";
 import { commercialProviderDispatchFenceRef } from "@/lib/server/commercial-os/provider-dispatch-fence";
@@ -31,7 +33,7 @@ import { InboundOpportunityUnlinked, isInboundOpportunityUnlinked, mergeInboundC
 import { recordInboundLead } from "@/lib/server/lead-intake";
 import { whatsappChatIdentityId } from "@/lib/server/whatsapp-chat-identity";
 import { CANONICAL_INBOUND_EVENT_VERSION } from "@/lib/server/messaging/inbound-event";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, Transaction } from "firebase-admin/firestore";
 
 const enabled = Boolean(process.env.FIREBASE_AUTH_EMULATOR_HOST && process.env.FIRESTORE_EMULATOR_HOST);
 const suffix = randomUUID().slice(0, 12), uid = `crm-fields-${suffix}`;
@@ -376,6 +378,7 @@ test("an authenticated operator can switch and revisit opportunities without lea
   const { current, options } = await initial.json();
   assert.deepEqual(options, [{ id: second.id, title: "Boné" }]);
   assert.equal(current.expectedLeadId, first.id);
+  assert.equal(current.ownerUserId, uid);
   const request = { ...current, switchId: "choose-cap", targetLeadId: second.id };
   assert.equal((await switchTo(request, false)).status, 401);
   assert.equal((await switchTo({ ...request, targetLeadId: unrelated.id })).status, 409);
@@ -386,6 +389,17 @@ test("an authenticated operator can switch and revisit opportunities without lea
   assert.equal(paused.status, 409);
   assert.equal((await paused.json()).code, "opportunity_send_in_progress");
   await fence.delete();
+
+  const originalCreate = Transaction.prototype.create;
+  const failedSelection = mock.method(Transaction.prototype, "create", function (this: Transaction, ref: FirebaseFirestore.DocumentReference, data: FirebaseFirestore.WithFieldValue<FirebaseFirestore.DocumentData>) {
+    if (ref.parent.id === "commercial_context_events") throw new Error("QA_MANAGED_SELECTION_FAILURE");
+    return originalCreate.call(this, ref, data);
+  });
+  try {
+    assert.equal((await switchTo({ ...request, switchId: "selection-proof-failure" })).status, 500);
+    assert.equal((await chat.get()).get("leadId"), first.id);
+    assert.equal((await getConversationCaseRoute({ tenantId, chatId: chat.id }))?.version, current.expectedRouteVersion);
+  } finally { failedSelection.mock.restore(); }
 
   const late = adminDb.collection("messages").doc();
   await late.set({ tenantId, chatId: chat.id, sender: "client", text: "Na verdade, camisa M." });
@@ -399,6 +413,18 @@ test("an authenticated operator can switch and revisit opportunities without lea
   assert.equal(repeated.status, 200);
   assert.equal((await repeated.json()).status, "duplicate");
   assert.deepEqual((await getCommercialCase({ tenantId, caseId: entered.activeCaseId }))?.owner, { kind: "human", id: uid });
+  assert.equal((await chat.get()).get("leadId"), second.id);
+  const answeringTarget = await getUnambiguousConversationLead({ tenantId, chatId: chat.id });
+  assert.ok(answeringTarget.ok, "The real Inbox switch must also select the target for conversation intelligence");
+  assert.equal(answeringTarget.leadId, second.id);
+  assert.ok(answeringTarget.selectionId);
+  assert.equal((await chat.collection("commercial_context_events").get()).size, 1);
+  const selectedChat = await chat.get();
+  const bypass = await selectConversationContextRoute(new Request(endpoint, { method: "PATCH", headers,
+    body: JSON.stringify({ revision: `${selectedChat.updateTime!.seconds}:${selectedChat.updateTime!.nanoseconds}`,
+      requestId: "bypass-live-case", mode: "opportunity", leadId: first.id }) }), context);
+  assert.equal(bypass.status, 409);
+  assert.equal((await bypass.json()).code, "managed_context_required");
   assert.equal((await chat.get()).get("leadId"), second.id);
   for (const staleLink of [first.id, null]) {
     await mergeInboundChatPreservingLead({ chatRef: chat, tenantId, observedLeadId: staleLink,
@@ -494,7 +520,7 @@ test("an authenticated operator can switch and revisit opportunities without lea
   const scope = { tenantId, channel: "whatsapp" as const, channelId, contact: phone,
     identityId: whatsappChatIdentityId({ tenantId, channelId, phone }) };
   assert.equal(await isInboundOpportunityUnlinked(scope), true);
-  await assert.rejects(() => recordInboundLead({ tenantId, sourceType: "whatsapp_inbound", nome: "Cliente QA", telefone: phone },
+  await assert.rejects(() => recordInboundLead({ tenantId, sourceType: "whatsapp_inbound", sourceLabel: "WhatsApp de teste", channel: "whatsapp", nome: "Cliente QA", telefone: phone },
     requireInboundOpportunityIntake(scope)), InboundOpportunityUnlinked);
   await mergeInboundChatPreservingLead({ chatRef: chat, tenantId, observedLeadId: null, discoveredLeadId: first.id, patch: { lastMessage: "Mensagem nova" } });
   assert.equal((await chat.get()).get("leadId"), null);

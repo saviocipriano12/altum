@@ -212,13 +212,34 @@ test("manual intake leaves an omitted forecast unknown, preserves explicit zero 
   assert.equal(after.data().count,before.data().count);
 });
 
-test("the limited pipeline reports partial coverage and counts missing values without pretending to count people",async()=>{
+test("the opportunity source revision carries the canonical responsible seller rather than a stale owner alias",async()=>{
+  const target=await source(); await target.ref.update({assignedTo:uid,ownerId:peer});
+  const listed=await list(req(),target.context); assert.equal(listed.status,200);
+  const current=await listed.json(); assert.equal(current.sourceOwnerUserId,uid);
+  const created=await create(req({title:"Recompra com o responsável atual",requestId:`owner_${target.leadId}`,
+    expectedSourceRevision:current.sourceRevision,ownerUserId:current.sourceOwnerUserId}),target.context);
+  assert.equal(created.status,201);
+  const opportunity=await adminDb.collection("leads").doc((await created.json()).opportunityId).get();
+  assert.equal(opportunity.get("assignedTo"),uid); assert.equal(opportunity.get("ownerId"),uid);
+});
+
+test("the limited pipeline reports partial coverage and counts missing values without pretending to count people",async t=>{
+  const coverageTenant = `${tenantId}_coverage_only`;
+  for (const [collection, sourceId, targetId] of [["tenant_users", `${tenantId}_${uid}`, `${coverageTenant}_${uid}`],
+    ["tenant_entitlements", tenantId, coverageTenant], ["pipeline", tenantId, coverageTenant]]) {
+    const source = await adminDb.collection(collection).doc(sourceId).get();
+    await adminDb.collection(collection).doc(targetId).set({ ...source.data(), tenantId: coverageTenant });
+  }
+  t.after(async () => {
+    for (const collection of ["leads", "tenant_users", "tenant_entitlements", "pipeline"])
+      for (const doc of (await adminDb.collection(collection).where("tenantId", "==", coverageTenant).get()).docs) await adminDb.recursiveDelete(doc.ref);
+  });
   const batch=adminDb.batch();
-  for(let index=0;index<245;index++)batch.create(adminDb.collection("leads").doc(`${tenantId}_coverage_${String(index).padStart(3,"0")}`),{
-    tenantId,ownerId:uid,nome:"Pessoa fictícia",recordKind:"opportunity",opportunityTitle:`Compra ${index}`,contactId:`${tenantId}_same_person`,pipelineStage:"entrada",potentialValue:index===0?0:null,
+  for(let index=0;index<245;index++)batch.create(adminDb.collection("leads").doc(`${coverageTenant}_${String(index).padStart(3,"0")}`),{
+    tenantId:coverageTenant,ownerId:uid,nome:"Pessoa fictícia",recordKind:"opportunity",opportunityTitle:`Compra ${index}`,contactId:`${coverageTenant}_same_person`,pipelineStage:"entrada",potentialValue:index===0?0:null,
   });
   await batch.commit();
-  const response=await pipeline(req(),{params:Promise.resolve({tenantId})});assert.equal(response.status,200);
+  const response=await pipeline(req(),{params:Promise.resolve({tenantId:coverageTenant})});assert.equal(response.status,200);
   const result=await response.json(),items=result.columns.flatMap((column:{items:unknown[]})=>column.items);
   assert.equal(items.length,240);assert.deepEqual(result.coverage,{scope:"loaded_accessible_records",limit:240,hasMore:true});
   assert.equal(result.summary.recordCount,240);assert.equal(result.summary.explicitOpportunityCount,240);assert.equal(result.summary.legacyRecordCount,0);

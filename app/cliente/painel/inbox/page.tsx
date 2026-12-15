@@ -10,6 +10,7 @@ import { ReferencedConversationMessage } from "@/components/client/referenced-co
 import { CommercialMediaInsight } from "@/components/client/commercial-evidence-fact";
 import { CommercialQualificationReview } from "@/components/client/commercial-qualification-review";
 import { OpportunityProposals } from "@/app/cliente/painel/components/opportunity-proposals";
+import { ConversationOpportunitySwitch } from "./conversation-opportunity-switch";
 import { InboxAudioRecorderControls, VoiceMessagePlayer } from "./voice-message-player";
 import { InstagramStoryPreview } from "./instagram-story-preview";
 import { ConversationChannelBadge, ConversationChannelMark, formatChannelAccount, formatChannelLabel } from "./conversation-channel-badge";
@@ -2019,116 +2020,6 @@ function CommercialMetric({
       </div>
     </div>
   );
-}
-
-type OpportunityChoices = {
-  current: { expectedLeadId: string | null; expectedRouteVersion: number; expectedCaseVersion: number };
-  options: Array<{ id: string; title: string }>;
-};
-
-function ConversationOpportunitySwitch({ tenantId, chatId, unlinked, onChange }: {
-  tenantId: string; chatId: string; unlinked: boolean; onChange: () => Promise<void>;
-}) {
-  const [choices, setChoices] = useState<OpportunityChoices | null>(null);
-  const [selected, setSelected] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [newTitle, setNewTitle] = useState("");
-  const attempt = useRef<{ intent: string; switchId: string } | null>(null);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-
-  const endpoint = `/api/tenant/${encodeURIComponent(tenantId)}/chats/${encodeURIComponent(chatId)}/commercial-opportunity`;
-
-  async function showChoices() {
-    setBusy(true);
-    setMessage("");
-    try {
-      const { response, payload } = await fetchInboxJson<OpportunityChoices & { error?: string }>((signal) => authedFetch(endpoint, { signal }));
-      if (!mounted.current) return;
-      if (!response.ok) {
-        setMessage(payload.error || "Não foi possível consultar as oportunidades deste cliente.");
-        return;
-      }
-      setChoices(payload);
-      setSelected("");
-      attempt.current = null;
-    } catch {
-      if (mounted.current) setMessage("Não foi possível consultar as oportunidades deste cliente.");
-    } finally {
-      if (mounted.current) setBusy(false);
-    }
-  }
-
-  async function confirmSwitch(target: string | null, createTitle?: string) {
-    if (!choices || target === "" || busy) return;
-    setBusy(true);
-    setMessage("");
-    const intent = JSON.stringify([target, createTitle]);
-    if (attempt.current?.intent !== intent) attempt.current = { intent, switchId: crypto.randomUUID() };
-    try {
-      const { response, payload } = await fetchInboxJson<{ error?: string }>((signal) => authedFetch(endpoint, {
-        method: "POST", signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...choices.current, targetLeadId: target, createTitle, switchId: attempt.current?.switchId }),
-      }));
-      if (!mounted.current) return;
-      if (!response.ok) {
-        setMessage(payload.error || "Não foi possível confirmar a troca de oportunidade.");
-        if (response.status === 409) {
-          setChoices(null);
-          await onChange();
-        }
-        return;
-      }
-      if (createTitle) {
-        setNewTitle("");
-        await showChoices();
-        if (mounted.current) setMessage("Oportunidade criada. Selecione-a para vincular ao atendimento.");
-        return;
-      }
-      setChoices(null);
-      setMessage(target ? "Oportunidade vinculada. As próximas mensagens serão registradas nela."
-        : "A conversa continua com a equipe. A oportunidade anterior pode ser arquivada no CRM.");
-      await onChange();
-    } catch {
-      if (mounted.current) setMessage("A troca está sem confirmação. Você pode tentar novamente ou atualizar a conversa.");
-    } finally {
-      if (mounted.current) setBusy(false);
-    }
-  }
-
-  return <div className="mt-3">
-    {!choices ? <button type="button" className={styles.secondaryButton} disabled={busy} onClick={() => void showChoices()}>
-      {busy ? "Carregando…" : unlinked ? "Vincular uma oportunidade" : "Trocar oportunidade"}
-    </button> : <div className="space-y-2">
-      {choices.options.length ? <>
-        <label>Outra oportunidade<select value={selected} onChange={event => setSelected(event.target.value)} disabled={busy}>
-          <option value="">Selecione uma oportunidade</option>
-          {choices.options.map(option => <option key={option.id} value={option.id}>{option.title}</option>)}
-        </select></label>
-        <p className={styles.hint}>As próximas mensagens ficam vinculadas à oportunidade escolhida. O atendimento continua com a equipe.</p>
-        <button type="button" className={styles.secondaryButton} onClick={() => void confirmSwitch(selected)} disabled={!selected || busy}>
-          {busy ? "Vinculando…" : "Vincular oportunidade"}
-        </button>
-      </> : <p className={styles.hint}>As oportunidades cadastradas ou recuperadas para este cliente aparecem aqui.</p>}
-      {choices.current.expectedLeadId ? <button className={styles.secondaryButton} type="button" disabled={busy}
-        onClick={() => {
-          if (window.confirm("Manter a conversa com a equipe e desvincular esta oportunidade?")) void confirmSwitch(null);
-        }}>Manter conversa sem oportunidade</button> : null}
-      {choices.current.expectedLeadId === null ? <form className="space-y-2" onSubmit={event => {
-        event.preventDefault();
-        if (newTitle.trim()) void confirmSwitch(null, newTitle.trim());
-      }}>
-        <label>Nova oportunidade<input value={newTitle} onChange={event => setNewTitle(event.target.value)} maxLength={180} disabled={busy} /></label>
-        <button className={styles.secondaryButton} type="submit" disabled={!newTitle.trim() || busy}>Criar oportunidade</button>
-      </form> : null}
-      <button className={`${styles.textButton} ml-2`} type="button" disabled={busy} onClick={() => { setChoices(null); setMessage(""); }}>Fechar</button>
-    </div>}
-    {message ? <p className={`${styles.hint} mt-2`} role="status">{message}</p> : null}
-  </div>;
 }
 
 function InboxTemplateComposer({ tenantId, userId, chatId, channelId, contact, disabled, offline, settingsHref, attempts, onQueued }: {
@@ -6036,8 +5927,8 @@ export default function ClienteInboxPage() {
     </section> : null}
     {!loadingDetail && (activeLead || !activeChat?.isGroup || activeChat.opportunityUnlinked) ? (
       <section className={styles.contextCard}>
-        <h2>Oportunidade</h2>
-        <p className="mt-1.5 font-semibold">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Sem oportunidade vinculada"}</p>
+        <h2 id="inbox-opportunity-title" tabIndex={-1}>Oportunidade</h2>
+        <p className="mt-1.5 font-semibold" aria-live="polite" aria-atomic="true">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Sem oportunidade vinculada"}</p>
         {activeLead ? <>
           <dl><div><dt>Valor</dt><dd>{activeLead.potentialValue == null ? "Não informado" : formatMoney(activeLead.potentialValue)}</dd></div></dl>
           <label>
@@ -6085,15 +5976,19 @@ export default function ClienteInboxPage() {
             </Link>
           </div>
         </> : null}
-        {tenant?.tenantId && activeChat?.id && commercialExecution && canOperate && hasCapability("edit_leads") &&
-          (commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride) &&
+        {tenant?.tenantId && activeChat?.id && canOperate && hasModule("crm") && hasCapability("edit_leads") && !activeChat.isGroup &&
+          (commercialExecution ? commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride : !!activeLead) &&
           !["resolved", "archived"].includes(activeChat.status || "") ? <ConversationOpportunitySwitch
-            key={`${tenant.tenantId}:${activeChat.id}`} tenantId={tenant.tenantId} chatId={activeChat.id}
+            key={JSON.stringify([tenant.tenantId, tenant.userId, activeChat.id, activeLead?.id, Boolean(commercialExecution)])}
+            tenantId={tenant.tenantId} userId={tenant.userId} chatId={activeChat.id} leadId={activeLead?.id} managed={Boolean(commercialExecution)}
             unlinked={activeChat.opportunityUnlinked === true} onChange={async () => {
               const current = selectedChatContextRef.current;
               if (current.tenantId !== tenant.tenantId || current.chatId !== activeChat.id) return;
               selectedChatLoadGateRef.current.invalidate();
               await loadSelectedChat(activeChat.id, { silent: true, withMessages: false });
+              requestAnimationFrame(() => {
+                if (selectedChatContextRef.current === current) conversationContextRef.current?.querySelector<HTMLElement>("#inbox-opportunity-title")?.focus({ preventScroll: true });
+              });
             }} /> : null}
       </section>
     ) : null}

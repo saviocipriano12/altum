@@ -63,15 +63,18 @@ export async function GET(req: Request, { params }: Context) {
     if (!route || !(linkedLeadId || isUnlinked) || chat.isGroup === true || chat.groupJid ||
         chat.status === "resolved" || chat.status === "archived") throw new Error("opportunity_chat_unavailable");
     const commercialCase = await getCommercialCase({ tenantId, caseId: route.activeCaseId });
-    if (!commercialCase || !getOpportunitySwitchHandler(chat, commercialCase, user.uid, membership)) {
+    const handler = commercialCase && getOpportunitySwitchHandler(chat, commercialCase, user.uid, membership);
+    if (!commercialCase || !handler) {
       throw new Error("opportunity_requires_takeover");
     }
     const activeLeadId = commercialCase.crmBinding?.leadId || linkedLeadId;
+    const sourceListing = activeLeadId && !isUnlinked
+      ? await listContactOpportunities({ tenantId, sourceLeadId: activeLeadId, userId: user.uid, userName: user.name }) : null;
     const items = route.unlinkedContactId && isUnlinked
       ? await listUnlinkedConversationOpportunities({ tenantId, userId: user.uid }, route.unlinkedContactId)
-      : activeLeadId ? (await listContactOpportunities({ tenantId, sourceLeadId: activeLeadId, userId: user.uid, userName: user.name })).items : [];
+      : sourceListing?.items || [];
     return NextResponse.json({ current: { expectedLeadId: linkedLeadId, expectedRouteVersion: route.version,
-      expectedCaseVersion: commercialCase.version }, options: items.filter(item => item.id !== activeLeadId)
+      expectedCaseVersion: commercialCase.version, sourceLeadId: activeLeadId, sourceRevision: sourceListing?.sourceRevision || null, ownerUserId: handler }, options: items.filter(item => item.id !== activeLeadId)
       .map(({ id, title }) => ({ id, title })) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorResponse(error);

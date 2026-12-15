@@ -12,6 +12,7 @@ import type { CaseEventKind, CommercialCase, RecordedEvent } from "./case-store"
 import { commercialWorkflowPatch } from "./case-workflow";
 import { commercialCrmGeneration, matchesCommercialCrmBinding, readCommercialCrmBinding, type CommercialCrmBinding } from "./crm-fields";
 import { commercialProviderDispatchFenceRef } from "./provider-dispatch-fence";
+import { conversationSelectionRecord } from "@/lib/server/crm/conversation-selection-record";
 
 export type ConversationCaseRoute = {
   tenantId: string;
@@ -345,7 +346,7 @@ export async function switchConversationOpportunity(input: {
       if (prior.get("tenantId") !== tenantId || prior.get("chatId") !== chatId ||
           prior.get("targetLeadId") !== targetLeadId || prior.get("actorId") !== input.userId ||
           prior.get("createTitle") !== input.createTitle) throw new Error("switch_id_conflict");
-      return { status: "duplicate" as const };
+      return { status: "duplicate" as const, ...(typeof prior.get("opportunityId") === "string" ? { opportunityId: prior.get("opportunityId") as string } : {}) };
     }
     if (route.version !== input.expectedRouteVersion || chat.leadId !== input.expectedLeadId) throw new Error("stale_route_version");
     const isUnlinked = input.expectedLeadId === null;
@@ -368,11 +369,13 @@ export async function switchConversationOpportunity(input: {
         userId: input.userId, userName: input.userName, ownerId: handler, title: input.createTitle, requestId: switchId });
       tx.create(receipt, { tenantId, chatId, switchId, actorId: input.userId, targetLeadId: null, createTitle: input.createTitle,
         opportunityId, createdAt: FieldValue.serverTimestamp() });
-      return { status: "created" as const };
+      return { status: "created" as const, opportunityId };
     }
     const { from, target, contactId } = await readVerifiedConversationOpportunity(tx, { tenantId, userId: input.userId,
       userName: input.userName, sourceLeadId: old.crmBinding?.leadId || input.expectedLeadId,
       unlinkedContactId: route.unlinkedContactId }, targetLeadId);
+    const contact = await tx.get(adminDb.collection("contacts").doc(contactId));
+    if (!contact.exists || contact.get("tenantId") !== tenantId) throw new Error("opportunity_case_conflict");
     const oldGeneration = from && commercialCrmGeneration(from), generation = target && commercialCrmGeneration(target);
     if ((from && !oldGeneration) || (target && !generation)) throw new Error("opportunity_chat_unavailable");
     const fromBinding: CommercialCrmBinding | null = from && oldGeneration ? { leadId: from.id, generation: oldGeneration } : null;
@@ -418,7 +421,11 @@ export async function switchConversationOpportunity(input: {
     tx.update(oldRef, { ...(fromBinding ? { crmBinding: fromBinding } : {}), routeActive: false, version: old.version + 1, updatedAt: now });
     tx.update(routeRef, { activeCaseId: nextId, version: routeVersion, lastOpportunitySwitchAt: now,
       unlinkedContactId: binding ? FieldValue.delete() : contactId, updatedAt: now });
-    tx.update(chatRef, { leadId: targetLeadId, opportunityUnlinked: binding ? FieldValue.delete() : true, updatedAt: now });
+    const selected = conversationSelectionRecord({ tenantId, chat: chatSnap, target, contact, actorId: input.userId,
+      actorName: input.userName, requestId: `managed:${switchId}`, requestHash: digest("managed", switchId, targetLeadId || ""), beforeLeadId: from?.id || null });
+    tx.create(selected.eventRef, selected.event);
+    tx.update(chatRef, { leadId: targetLeadId, commercialContext: selected.selection,
+      opportunityUnlinked: binding ? FieldValue.delete() : true, updatedAt: now });
     for (const item of work) if (item.exists && ["pending", "retry", "processing"].includes(item.get("status"))) {
       tx.update(item.ref, { requiresHumanReview: true, ...(item.get("status") === "processing" ? {} : { status: "needs_attention" }),
         lastOutcome: "opportunity_switched", updatedAt: now });

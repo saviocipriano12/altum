@@ -9,6 +9,8 @@ import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess } from "@/lib/server/commercial-access";
 import { contactLinkReader, contactLinkedLeadIds } from "./contact-links";
 import { observationSnapshotVersion as version } from "./observation-receipt-identity";
+import { conversationSelectionRecord } from "./conversation-selection-record";
+import { isCommercialOsManaged } from "@/lib/server/commercial-os/activation-readiness";
 
 export class ConversationSelectionError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -25,6 +27,8 @@ async function authority(tx: FirebaseFirestore.Transaction, actor: Actor, write:
   if (write) assertTenantCapability(membership, "respond_inbox");
   const chat = await tx.get(adminDb.collection("chats").doc(actor.chatId)), row = chat.data();
   if (!row || row.tenantId !== actor.tenantId) throw new ConversationSelectionError(404, "chat_not_found", "Conversa não encontrada.");
+  if (write && isCommercialOsManaged((await tx.get(adminDb.collection("tenant_settings").doc(actor.tenantId))).data()))
+    throw new ConversationSelectionError(409, "managed_context_required", "Assuma a conversa e use a troca de oportunidade na ficha do atendimento.");
   if (row.isGroup === true || row.conversationType === "group" || /@g\.us$/i.test(String(row.groupJid || row.contactPhone || "")))
     throw new ConversationSelectionError(409, "group_context_unsupported", "Conversas em grupo não podem ser vinculadas a uma negociação individual.");
   const access = { ...row };
@@ -93,15 +97,11 @@ export async function selectConversationContext(actor: Actor, body: unknown) {
         if (targetPerson.id !== person.id || !targetPerson.createTime!.isEqual(person.createTime!)) throw changed();
       }
     }
-    const selection = { version: 1, id, mode: input.mode, leadId: input.mode === "opportunity" ? target.id : null,
-      leadGeneration: input.mode === "opportunity" ? version(target.createTime) : null,
-      contactId: person?.id || null, contactGeneration: version(person?.createTime), chatGeneration: version(chat.createTime),
-      actorId: actor.userId, actorName: actor.userName, selectedAt: FieldValue.serverTimestamp() };
+    const { selection, event } = conversationSelectionRecord({ tenantId: actor.tenantId, chat, target: input.mode === "opportunity" ? target : null,
+      contact: person, actorId: actor.userId, actorName: actor.userName, requestId: String(input.requestId), requestHash, beforeLeadId: lead.id });
     tx.update(chat.ref, { commercialContext: selection,
       ...(input.mode === "opportunity" ? { leadId: target.id } : {}), updatedAt: FieldValue.serverTimestamp() });
-    tx.create(ref, { tenantId: actor.tenantId, chatId: actor.chatId, type: "commercial_context_selected", requestHash,
-      before: { leadId: lead.id, selectionId: row.commercialContext?.id || null }, selection,
-      actorId: actor.userId, actorName: actor.userName, createdAt: FieldValue.serverTimestamp() });
+    tx.create(ref, event);
     return { selectionId: id, deduped: false, isCurrent: true, automaticAnswerReady: false };
   });
 }
