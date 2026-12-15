@@ -2,6 +2,7 @@ type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type InboxOpportunityScope = { tenantId: string; chatId: string; userId: string };
 export type InboxOpportunityAttempt =
   | { kind: "selection"; requestId: string; revision: string; leadId: string }
+  | { kind: "relationship"; requestId: string; revision: string }
   | { kind: "creation"; requestId: string; sourceLeadId: string; sourceRevision: string; title: string; ownerUserId?: string }
   | { kind: "managed"; requestId: string; expectedLeadId: string | null; targetLeadId: string | null;
       expectedRouteVersion: number; expectedCaseVersion: number; createTitle?: string };
@@ -16,6 +17,7 @@ function checked(value: unknown): InboxOpportunityAttempt {
   if (!row || typeof row !== "object" || !id(row.requestId)) throw invalid();
   if (row.kind === "selection" && revision(row.revision) && id(row.leadId))
     return { kind: row.kind, requestId: row.requestId, revision: row.revision, leadId: row.leadId };
+  if (row.kind === "relationship" && revision(row.revision)) return { kind: row.kind, requestId: row.requestId, revision: row.revision };
   if (row.kind === "creation" && id(row.sourceLeadId) && revision(row.sourceRevision) && title(row.title) && (row.ownerUserId === undefined || id(row.ownerUserId)))
     return { kind: row.kind, requestId: row.requestId, sourceLeadId: row.sourceLeadId, sourceRevision: row.sourceRevision, title: row.title,
       ...(row.ownerUserId ? { ownerUserId: row.ownerUserId } : {}) };
@@ -59,6 +61,8 @@ export function inboxOpportunityRequest(scope: InboxOpportunityScope, value: Inb
   const path = `${base}/chats/${encodeURIComponent(scope.chatId)}`;
   if (attempt.kind === "selection") return { url: `${path}/commercial-context`, method: "PATCH",
     body: { revision: attempt.revision, requestId: attempt.requestId, mode: "opportunity", leadId: attempt.leadId } };
+  if (attempt.kind === "relationship") return { url: `${path}/commercial-context`, method: "PATCH",
+    body: { revision: attempt.revision, requestId: attempt.requestId, mode: "relationship", leadId: null } };
   return { url: `${path}/commercial-opportunity`, method: "POST", body: { switchId: attempt.requestId,
     expectedLeadId: attempt.expectedLeadId, targetLeadId: attempt.targetLeadId, expectedRouteVersion: attempt.expectedRouteVersion,
     expectedCaseVersion: attempt.expectedCaseVersion, ...(attempt.createTitle ? { createTitle: attempt.createTitle } : {}) } };

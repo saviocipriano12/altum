@@ -4,6 +4,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { aiCommercialSelectionId } from "@/lib/ai-commercial-selection";
 import { isExactCrmRecordId } from "@/lib/crm-observation-identity";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import { readMatchingRelationshipFenceTarget, type ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 
 export class AiOutboundContextChanged extends Error {
   readonly code = "AI_OUTBOUND_CONTEXT_CHANGED";
@@ -21,7 +22,18 @@ export function checkedCommercialFence(value: unknown): ConversationCommercialFe
     messageId: row.messageId, messageVersion: row.messageVersion, ...(row.selectionId ? { selectionId: row.selectionId } : {}) };
 }
 
-type OutboundContext = { version: 1; chatGeneration: Timestamp; leadId: string | null; selectionId: string | null;
+export function checkedRelationshipFence(value: unknown): ConversationRelationshipFence {
+  const row = value as ConversationRelationshipFence;
+  if (!row || ![row.tenantId, row.chatId, row.selectionId].every(item => isExactCrmRecordId(item)) || !isExactCrmRecordId(row.messageId, 300) ||
+      ![row.chatGeneration, row.messageVersion].every(item => item instanceof Timestamp) ||
+      (row.referenceLeadId === null ? row.referenceLeadGeneration !== null : !isExactCrmRecordId(row.referenceLeadId) || !(row.referenceLeadGeneration instanceof Timestamp)) ||
+      (row.contactId === null ? row.contactGeneration !== null : !isExactCrmRecordId(row.contactId) || !(row.contactGeneration instanceof Timestamp))) throw new AiOutboundContextChanged();
+  return { tenantId: row.tenantId, chatId: row.chatId, selectionId: row.selectionId, chatGeneration: row.chatGeneration,
+    referenceLeadId: row.referenceLeadId, referenceLeadGeneration: row.referenceLeadGeneration, contactId: row.contactId, contactGeneration: row.contactGeneration,
+    messageId: row.messageId, messageVersion: row.messageVersion };
+}
+
+type OutboundContext = { version: 1; chatGeneration: Timestamp; leadId: string | null; selectionId: string | null; relationshipFence?: ConversationRelationshipFence;
   sourceMessageId: string; sourceVersion: Timestamp | null; commercialFence: ConversationCommercialFence | null };
 
 export function aiOutboundContextDigest(value: unknown): string {
@@ -40,26 +52,30 @@ function sourceAllowed(source: DocumentSnapshot, tenantId: string, chatId: strin
 
 /** Freeze the original answering authority. An outbox worker must never bind an
  * old answer to whichever purchase happens to be selected when it wakes up. */
-export async function prepareAiOutboundContext(job: Record<string, unknown>, chat: DocumentSnapshot, fence?: ConversationCommercialFence) {
+export async function prepareAiOutboundContext(job: Record<string, unknown>, chat: DocumentSnapshot, fence?: ConversationCommercialFence, support?: ConversationRelationshipFence) {
   if (job.origin !== "ai") {
-    if (fence) throw new AiOutboundContextChanged();
+    if (fence || support) throw new AiOutboundContextChanged();
     return null;
   }
   const tenantId = String(job.tenantId), chatId = String(job.chatId), sourceMessageId = String(job.aiSourceMessageId || "");
   if (sourceMessageId && !isExactCrmRecordId(sourceMessageId, 300)) throw new AiOutboundContextChanged();
   const selectionId = aiCommercialSelectionId(chat.data());
   const commercialFence = fence ? checkedCommercialFence(fence) : null;
-  if (selectionId && !commercialFence || commercialFence && (commercialFence.tenantId !== tenantId || commercialFence.chatId !== chatId ||
+  const relationshipFence = support ? checkedRelationshipFence(support) : undefined;
+  if (commercialFence && relationshipFence || selectionId && !commercialFence && !relationshipFence ||
+      relationshipFence && (relationshipFence.tenantId !== tenantId || relationshipFence.chatId !== chatId || relationshipFence.messageId !== sourceMessageId || relationshipFence.selectionId !== selectionId) ||
+      commercialFence && (commercialFence.tenantId !== tenantId || commercialFence.chatId !== chatId ||
       commercialFence.messageId !== sourceMessageId || (commercialFence.selectionId || null) !== selectionId)) throw new AiOutboundContextChanged();
   return adminDb.runTransaction(async tx => {
     const current = await tx.get(chat.ref);
     if (!current.exists || current.get("tenantId") !== tenantId || !current.createTime?.isEqual(chat.createTime!) ||
         aiCommercialSelectionId(current.data()) !== selectionId) throw new AiOutboundContextChanged();
     if (commercialFence && !await matchesConversationCommercialFence(tx, commercialFence)) throw new AiOutboundContextChanged();
+    if (relationshipFence && !await readMatchingRelationshipFenceTarget(tx, relationshipFence)) throw new AiOutboundContextChanged();
     const source = sourceMessageId ? await tx.get(adminDb.collection("messages").doc(sourceMessageId)) : null;
     if (source && !sourceAllowed(source, tenantId, chatId)) throw new AiOutboundContextChanged();
     return { version: 1, chatGeneration: current.createTime!, leadId: current.get("leadId") || null, selectionId, sourceMessageId,
-      sourceVersion: source?.exists ? source.updateTime! : null, commercialFence } satisfies OutboundContext;
+      sourceVersion: source?.exists ? source.updateTime! : null, commercialFence, ...(relationshipFence ? { relationshipFence } : {}) } satisfies OutboundContext;
   }, { readOnly: true });
 }
 
@@ -82,7 +98,11 @@ export async function assertAiOutboundConversationContext(job: Record<string, un
         context.sourceMessageId !== String(job.aiSourceMessageId || "") ||
         context.sourceMessageId && !isExactCrmRecordId(context.sourceMessageId, 300) ||
         context.sourceVersion !== null && !(context.sourceVersion instanceof Timestamp)) throw new AiOutboundContextChanged();
-    if (context.commercialFence) {
+    if (context.relationshipFence) {
+      const fence = checkedRelationshipFence(context.relationshipFence);
+      if (context.commercialFence || fence.tenantId !== tenantId || fence.chatId !== chatId || fence.messageId !== context.sourceMessageId || fence.selectionId !== context.selectionId ||
+          !context.sourceVersion?.isEqual(fence.messageVersion) || !await readMatchingRelationshipFenceTarget(tx, fence)) throw new AiOutboundContextChanged();
+    } else if (context.commercialFence) {
       const fence = checkedCommercialFence(context.commercialFence);
       if (fence.tenantId !== tenantId || fence.chatId !== chatId || fence.messageId !== context.sourceMessageId ||
           (fence.selectionId || null) !== context.selectionId || !context.sourceVersion?.isEqual(fence.messageVersion) ||

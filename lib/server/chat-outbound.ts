@@ -49,6 +49,7 @@ import { assertAppointmentNoticeAuthority, AppointmentNoticeChanged } from "./cr
 import { normalizeAppointmentNoticeProof, sameAppointmentNoticeProof, type AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 import { assertAiOutboundConversationContext } from "./ai/outbound-conversation-context";
 import type { ConversationCommercialFence } from "./crm/conversation-commercial-context";
+import type { ConversationRelationshipFence } from "./crm/conversation-relationship-context";
 
 type QueuedMedia = {
   tenantId: string;
@@ -66,6 +67,7 @@ type QueuedMedia = {
 
 type QueuedText = {
   conversationFence?: ConversationCommercialFence;
+  relationshipFence?: ConversationRelationshipFence;
   tenantId: string;
   chatId: string;
   text: string;
@@ -130,7 +132,7 @@ export async function queueTenantChatText(input: QueuedText) {
     clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId),
   });
   return commitChatOutboundEnqueue({
-    tenantId, chatId, identity, actor: input.actor, replyToId, preview: text, conversationFence: input.conversationFence,
+    tenantId, chatId, identity, actor: input.actor, replyToId, preview: text, conversationFence: input.conversationFence, relationshipFence: input.relationshipFence,
     stateId: getChatStateDocId(tenantId, chatId), pauseAi: input.origin !== "ai",
     beforeCommit: input.atomicHandoffPause && handoffAckAuthorization ? async (batch, chat) => {
       if (handoffAckAuthorization.pausedUntilMs <= Date.now()) throw new HandoffPauseConflictError();
@@ -173,7 +175,7 @@ export async function queueTenantChatText(input: QueuedText) {
   });
 }
 
-export async function queueTenantHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; handoffReason?: string; conversationFence?: ConversationCommercialFence }) {
+export async function queueTenantHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; handoffReason?: string; conversationFence?: ConversationCommercialFence; relationshipFence?: ConversationRelationshipFence }) {
   const clientRequestId = handoffAcknowledgementRequestId(input.sourceMessageId);
   const identity = createChatOutboundIdentity({ tenantId: input.tenantId, chatId: input.chatId, clientRequestId });
   const [job, chat, state] = await adminDb.getAll(adminDb.collection("chat_outbound_jobs").doc(identity.jobId), adminDb.collection("chats").doc(input.chatId),
@@ -185,6 +187,7 @@ export async function queueTenantHandoffAcknowledgement(input: { tenantId: strin
     ownerId: String(chat.data()?.assignedTo || chat.data()?.ownerId || "") || null };
   const enqueue = (proof: HandoffAckAuthorization) => queueTenantChatText({ tenantId: input.tenantId, chatId: input.chatId, text: input.text, origin: "ai", aiSourceMessageId: input.sourceMessageId,
     conversationFence: input.conversationFence,
+    relationshipFence: input.relationshipFence,
     actor: { id: "altum_ai", name: input.agentName }, clientRequestId, handoffAckAuthorization: proof, atomicHandoffPause: true,
     handoffReason: input.handoffReason });
   try { return await enqueue(authorization); }
@@ -231,6 +234,7 @@ export async function queueTenantChatKnowledgeMedia(input: KnowledgeMediaRequest
 
 export async function queueTenantChatVoice(input: {
   conversationFence?: ConversationCommercialFence;
+  relationshipFence?: ConversationRelationshipFence;
   tenantId: string; chatId: string; text: string; voice?: string; maxChars?: number; aiSourceMessageId: string;
   aiDeliveryExpiresAt?: Date; actor: ChatDispatchActor; clientRequestId: string;
 }) {
@@ -239,7 +243,7 @@ export async function queueTenantChatVoice(input: {
   const request = normalizeAiVoiceRequest(input);
   const identity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId) });
   return commitChatOutboundEnqueue({ tenantId, chatId, identity, actor: input.actor, replyToId: null,
-    preview: request.transcript, stateId: getChatStateDocId(tenantId, chatId), pauseAi: false, conversationFence: input.conversationFence,
+    preview: request.transcript, stateId: getChatStateDocId(tenantId, chatId), pauseAi: false, conversationFence: input.conversationFence, relationshipFence: input.relationshipFence,
     fingerprint: createChatOutboundFingerprint(["ai-voice-v1", tenantId, chatId, aiSourceMessageId, request]),
     build: (chat) => {
       if (chat.channel && chat.channel !== "whatsapp") throw new Error("Resposta em voz automatica disponivel apenas para WhatsApp.");

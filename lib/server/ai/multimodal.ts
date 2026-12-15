@@ -1,5 +1,6 @@
 import { inflateSync } from "node:zlib";
 import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import type { ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 import { loadInboundEnrichmentSource, commitInboundMessageEnrichment } from "@/lib/server/ai/inbound-enrichment-write";
 import { hasCurrentInboundEnrichment } from "@/lib/server/ai/inbound-enrichment-source";
 import { captureMessageMediaSource, assertMessageMediaSource, writeMessageMediaReference, assertMediaPathScope, MessageMediaSourceChanged, type MessageMediaSource } from "@/lib/server/message-media-source";
@@ -584,6 +585,7 @@ export async function enrichInboundMessageForAgent(input: {
   messageId: string;
   message: Record<string, unknown>;
   conversationFence?: ConversationCommercialFence;
+  relationshipFence?: ConversationRelationshipFence;
 }) {
   const type = normalizeMessageType(input.message.type);
   const rawText = cleanText(input.message.text, 1600);
@@ -597,10 +599,11 @@ export async function enrichInboundMessageForAgent(input: {
       visualAnalysis: null,
       source: "text" as const,
       conversationFence: input.conversationFence,
+      relationshipFence: input.relationshipFence,
     };
   }
 
-  const contextChanged = () => ({ normalizedText: "", summary: null, visualAnalysis: null, source: "context_changed" as const, conversationFence: undefined });
+  const contextChanged = () => ({ normalizedText: "", summary: null, visualAnalysis: null, source: "context_changed" as const, conversationFence: undefined, relationshipFence: undefined });
   const source = await loadInboundEnrichmentSource(input);
   if (!source) return contextChanged();
   const existingNormalized = cleanText(input.message.aiNormalizedText, 1600);
@@ -611,6 +614,7 @@ export async function enrichInboundMessageForAgent(input: {
       visualAnalysis: parseVisualAnalysis(input.message.aiVisualAnalysis),
       source: "cached" as const,
       conversationFence: input.conversationFence,
+      relationshipFence: input.relationshipFence,
     };
   }
 
@@ -683,6 +687,7 @@ export async function enrichInboundMessageForAgent(input: {
       visualAnalysis,
       source: type as "audio" | "image" | "video" | "document",
       conversationFence: saved.conversationFence,
+      relationshipFence: saved.relationshipFence,
     };
   } catch (error) {
     const fallback =
@@ -709,6 +714,7 @@ export async function enrichInboundMessageForAgent(input: {
       visualAnalysis: null,
       source: "fallback" as const,
       conversationFence: saved.conversationFence,
+      relationshipFence: saved.relationshipFence,
     };
   }
 }

@@ -1,0 +1,202 @@
+import test, { before, after, afterEach, mock } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { FieldValue, Timestamp } from "firebase-admin/firestore";
+Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", GCLOUD_PROJECT: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "synthetic-local-provider", ALTUM_CRM_SEMANTIC_ENABLED: "0" });
+const originalFetch = globalThis.fetch;
+const prompts: string[] = [];
+let beforeProviderResponse: (() => Promise<void>) | null = null;
+globalThis.fetch = async (request, options) => {
+  const url = new URL(request instanceof Request ? request.url : String(request));
+  if (["127.0.0.1", "localhost"].includes(url.hostname)) return originalFetch(request, options);
+  assert.equal(url.hostname, "api.openai.com", "Only simulated AI endpoints are allowed");
+  if (url.pathname === "/v1/embeddings") return Response.json({ data: [{ embedding: Array(64).fill(0.1) }], usage: { prompt_tokens: 5, total_tokens: 5 } });
+  assert.equal(url.pathname, "/v1/chat/completions"); prompts.push(String(options?.body)); await beforeProviderResponse?.();
+  return Response.json({ choices: [{ message: { content: JSON.stringify({ decision: "respond", reason: "Ajudar com o acesso", confidence: 0.95,
+    responseText: "Na tela de entrada, escolha recuperar acesso e confira sua caixa de e-mail. Qual aviso aparece na tela?",
+    nextAction: "resolver_acesso", memorySummary: "Cliente precisa recuperar o acesso e conferir o aviso da tela.",
+    extractedFields: { budgetBand: "DADO_COMERCIAL_INDESEJADO" }, pipelineStage: "ganho" }) } }], usage: { prompt_tokens: 100, completion_tokens: 40 } });
+};
+const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
+const { selectConversationContext, readConversationSelection } = await import("../lib/server/crm/conversation-context-selection.ts");
+const { getUnambiguousConversationLead } = await import("../lib/server/crm/conversation-commercial-context.ts");
+const { getRelationshipConversationFence } = await import("../lib/server/crm/conversation-relationship-context.ts");
+const { queueTenantChatText, processChatOutboundJobs } = await import("../lib/server/chat-outbound.ts");
+const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/server/ai/queue.ts");
+const { getSelectedConversationRuntimeDocId, getConversationRuntimeDocId, getLeadMemoryDocId } = await import("../lib/server/ai/runtime-state.ts");
+const { getChatStateDocId } = await import("../lib/server/chat-state-identity.ts");
+const { commitInboundMessageEnrichment } = await import("../lib/server/ai/inbound-enrichment-write.ts");
+const { readRelationshipSuggestion } = await import("../lib/server/ai/relationship-suggestion.ts");
+const { handleIncomingMessage } = await import("../lib/server/ai/agent.ts");
+const tenantId = `qa_relationship_${Date.now()}_${randomUUID().slice(0, 6)}`, userId = `${tenantId}_owner`;
+before(async () => {
+  await adminDb.collection("users").doc(userId).set({ tenantId, status: "active", role: "client_owner" });
+  await adminDb.collection("tenant_users").doc(`${tenantId}_${userId}`).set({ tenantId, userId, status: "active", role: "client_owner" });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", billingStatus: "active" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, inbox: true, ai: true } });
+  await adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, ai: { enabled: true, provider: "openai", preferredProviders: ["openai"], assistantRole: "sales", agentName: "Lia",
+    businessSummary: "Empresa fictícia de tecnologia. Para recuperar acesso, use a opção da tela de entrada e confira a caixa de e-mail.", objective: "Atender e vender.", mandatoryQuestions: ["Qual seu orçamento para comprar?"], autonomyMode: "hybrid", voiceReplyEnabled: false } });
+});
+afterEach(() => { beforeProviderResponse = null; });
+after(async () => {
+  globalThis.fetch = originalFetch;
+  for (const collection of ["users", "tenant_users", "tenants", "tenant_entitlements", "tenant_settings", "contacts", "leads", "chats", "messages", "chat_outbound_jobs", "chat_outbound_locks", "chat_state", "ai_conversation_state", "ai_lead_memory", "ai_relationship_turns", "lead_tasks", "jobs", "ai_logs", "ai_queue_metrics", "audit_logs", "tenant_usage_monthly", "ai_usage_ledger", "ai_usage_monthly", "ai_conversation_turns", "conversation_turns", "notifications"])
+    for (const doc of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
+  await adminDb.terminate();
+});
+async function fixture() {
+  const id = `${tenantId}_${randomUUID()}`, lead = adminDb.collection("leads").doc(`${id}_sale`), contact = adminDb.collection("contacts").doc(`${id}_person`), chat = adminDb.collection("chats").doc(`${id}_chat`);
+  await contact.set({ tenantId, leadIds: [lead.id] });
+  await lead.set({ tenantId, contactId: contact.id, pipelineStage: "ganho", nome: "Cliente fictício", ownerId: userId, notes: "PRIVATE_PREVIOUS_PURCHASE" });
+  await chat.set({ tenantId, leadId: lead.id, channel: "site_chat", status: "open", assignedTo: userId });
+  const actor = { tenantId, chatId: chat.id, userId, userName: "Gestor fictício" };
+  const select = async () => selectConversationContext(actor, { revision: (await readConversationSelection(actor)).revision, requestId: randomUUID(), mode: "relationship", leadId: null });
+  await select();
+  const legacyRuntime = adminDb.collection("ai_conversation_state").doc(getConversationRuntimeDocId(tenantId, chat.id));
+  const saleMemory = adminDb.collection("ai_lead_memory").doc(getLeadMemoryDocId(tenantId, lead.id));
+  await legacyRuntime.set({ tenantId, chatId: chat.id, leadId: lead.id, summary: "PRIVATE_PREVIOUS_PURCHASE_MEMORY" });
+  await saleMemory.set({ tenantId, leadId: lead.id, summary: "PRIVATE_PREVIOUS_PURCHASE_SUMMARY" });
+  const source = adminDb.collection("messages").doc();
+  await source.set({ tenantId, chatId: chat.id, leadId: lead.id, sender: "client", type: "text", text: "Preciso de ajuda para acessar minha conta.", createdAt: FieldValue.serverTimestamp() });
+  const fence = await getRelationshipConversationFence({ tenantId, chatId: chat.id, messageId: source.id });
+  assert.ok(fence);
+  const queue = (requestId = randomUUID()) => queueTenantChatText({ tenantId, chatId: chat.id, origin: "ai", aiSourceMessageId: source.id, relationshipFence: fence,
+    text: "Vamos conferir o acesso. Qual mensagem aparece ao tentar entrar?", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: requestId });
+  return { lead, chat, contact, source, actor, select, fence, queue, legacyRuntime, saleMemory };
+}
+test("support scope proves the human selection but never becomes a commercial target", async () => {
+  const f = await fixture(); assert.equal(f.fence.referenceLeadId, f.lead.id);
+  assert.deepEqual(await getUnambiguousConversationLead({ tenantId, chatId: f.chat.id }), { ok: false, reason: "no_commercial_lead" });
+});
+test("a scoped support response delivers once without changing the previous purchase", async () => {
+  const f = await fixture(), before = await f.lead.get(), requestId = randomUUID();
+  const queued = await f.queue(requestId); const result = await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 });
+  assert.equal(result.results[0]?.status, "sent");
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).get("status"), "completed");
+  assert.equal((await f.queue(requestId)).jobId, queued.jobId); assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!));
+  const responses = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(responses.size, 1);
+});
+for (const changed of ["selection", "message", "contact_generation", "lead_generation", "chat_generation", "proof", "digest"] as const) {
+  test(`a queued support answer is blocked after changed ${changed}`, async () => {
+    const f = await fixture(), queued = await f.queue();
+    if (changed === "selection") await f.select();
+    if (changed === "message") await f.source.update({ text: "Agora quero falar de outro assunto." });
+    if (changed === "contact_generation") { const row = (await f.contact.get()).data()!; await f.contact.delete(); await f.contact.set(row); }
+    if (changed === "lead_generation") { const row = (await f.lead.get()).data()!; await f.lead.delete(); await f.lead.set(row); }
+    if (changed === "chat_generation") { const row = (await f.chat.get()).data()!; await f.chat.delete(); await f.chat.set(row); }
+    if (changed === "proof") await f.chat.collection("commercial_context_events").doc(f.fence.selectionId).update({ "selection.actorId": "different_actor" });
+    if (changed === "digest") await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).update({ "aiConversationContext.relationshipFence.selectionId": "changed_selection" });
+    assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+    assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).get("providerAttemptStartedAt"), undefined);
+  });
+}
+test("a message imported after selection with an earlier occurrence cannot authorize support", async () => {
+  const f = await fixture(); await f.source.update({ createdAt: Timestamp.fromMillis(1000) });
+  assert.equal(await getRelationshipConversationFence({ tenantId, chatId: f.chat.id, messageId: f.source.id }), null);
+});
+test("source tenant, group scope and missing proof are refused", async () => {
+  const f = await fixture();
+  await f.source.update({ tenantId: "another-tenant" }); assert.equal(await getRelationshipConversationFence({ tenantId, chatId: f.chat.id, messageId: f.source.id }), null);
+  await f.source.update({ tenantId }); await f.chat.update({ isGroup: true }); assert.equal(await getRelationshipConversationFence({ tenantId, chatId: f.chat.id, messageId: f.source.id }), null);
+  await f.chat.update({ isGroup: false }); await f.chat.collection("commercial_context_events").doc(f.fence.selectionId).delete();
+  assert.equal(await getRelationshipConversationFence({ tenantId, chatId: f.chat.id, messageId: f.source.id }), null);
+});
+test("an explicit support selection still refuses unfenced AI and non-AI scope injection", async () => {
+  const f = await fixture();
+  await assert.rejects(() => queueTenantChatText({ tenantId, chatId: f.chat.id, origin: "ai", aiSourceMessageId: f.source.id, text: "Unscoped", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() }));
+  await assert.rejects(() => queueTenantChatText({ tenantId, chatId: f.chat.id, relationshipFence: f.fence, text: "Injected", actor: { id: userId, name: "Gestor fictício" }, clientRequestId: randomUUID() }));
+});
+
+async function runAgent(f: Awaited<ReturnType<typeof fixture>>) {
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  const result = await processAiJobNow(queued.jobId);
+  return { queued, result };
+}
+const outgoing = (chatId: string) => adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", chatId).where("aiGenerated", "==", true).get();
+
+test("the real queued agent answers support with isolated memory and no commercial mutations", async () => {
+  const f = await fixture(), count = prompts.length, before = await f.lead.get(), memoryBefore = await f.saleMemory.get(), runtimeBefore = await f.legacyRuntime.get();
+  const { result } = await runAgent(f); assert.equal(result?.ok, true);
+  assert.equal(prompts.length, count + 1); assert.doesNotMatch(prompts.at(-1)!, /PRIVATE_PREVIOUS_PURCHASE|Qual seu orçamento para comprar/);
+  assert.match(prompts.at(-1)!, /support|suporte/i);
+  const sent = await outgoing(f.chat.id); assert.equal(sent.size, 1); assert.equal(sent.docs[0].get("status"), "sent");
+  const runtime = await adminDb.collection("ai_conversation_state").doc(getSelectedConversationRuntimeDocId(tenantId, f.chat.id, f.fence.selectionId)).get();
+  assert.equal(runtime.get("contextMode"), "relationship"); assert.equal(runtime.get("leadId"), null);
+  assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!)); assert.ok((await f.saleMemory.get()).updateTime!.isEqual(memoryBefore.updateTime!)); assert.ok((await f.legacyRuntime.get()).updateTime!.isEqual(runtimeBefore.updateTime!));
+  assert.equal((await adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", f.lead.id).get()).size, 0);
+});
+test("changing the support selection while the model responds cancels the old reply", async () => {
+  const f = await fixture(), count = prompts.length;
+  beforeProviderResponse = async () => { await f.select(); };
+  await runAgent(f); assert.equal(prompts.length, count + 1); assert.equal((await outgoing(f.chat.id)).size, 0);
+  assert.equal((await adminDb.collection("ai_conversation_state").doc(getSelectedConversationRuntimeDocId(tenantId, f.chat.id, f.fence.selectionId)).get()).exists, false);
+});
+test("an explicit request for a human queues one handoff and preserves the previous sale", async () => {
+  const f = await fixture(); await f.source.update({ text: "Quero falar com um atendente humano." }); const before = await f.lead.get(), count = prompts.length;
+  const { result } = await runAgent(f); assert.equal(result?.ok, true); assert.equal(prompts.length, count);
+  const state = await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, f.chat.id)).get();
+  assert.equal(state.get("handoffQueueActive"), true); assert.equal(state.get("aiEnabled"), false); assert.equal((await outgoing(f.chat.id)).size, 1);
+  assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!));
+});
+test("copilot support creates a suggestion without sending or pausing the conversation", async () => {
+  const f = await fixture(), settings = adminDb.collection("tenant_settings").doc(tenantId);
+  await settings.update({ "ai.operatingProfile.autonomyMode": "copilot" });
+  try { const { result } = await runAgent(f); assert.equal(result?.ok, true); assert.equal((await outgoing(f.chat.id)).size, 0);
+    const log = await adminDb.collection("ai_logs").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).get(); assert.equal(log.size, 1); assert.ok(log.docs[0].get("suggestedResponse"));
+    const input = { tenantId, chatId: f.chat.id, messageId: f.source.id };
+    assert.equal((await readRelationshipSuggestion(input))?.text, log.docs[0].get("suggestedResponse"));
+    await f.chat.update({ lastAgentMessageAt: new Date(Date.now() + 1) }); assert.equal(await readRelationshipSuggestion(input), null);
+  } finally { await settings.update({ "ai.operatingProfile.autonomyMode": "hybrid" }); }
+});
+test("new purchase intent in support hands off without reopening or creating a sale", async () => {
+  const f = await fixture(), count = prompts.length, before = await f.lead.get();
+  await f.source.update({ text: "Quero contratar um plano novo." }); assert.equal((await runAgent(f)).result?.ok, true);
+  assert.equal(prompts.length, count); assert.equal((await outgoing(f.chat.id)).size, 1);
+  assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!));
+  assert.equal((await adminDb.collection("leads").where("tenantId", "==", tenantId).where("contactId", "==", f.contact.id).get()).size, 1);
+});
+test("a reviewed replay reuses a committed response plan after its acknowledgement was lost", async () => {
+  const f = await fixture(), count = prompts.length, original = adminDb.runTransaction; let lost = false;
+  const fault = mock.method(adminDb, "runTransaction", async function(this: typeof adminDb, ...args: Parameters<typeof original>) {
+    const result = await Reflect.apply(original, this, args);
+    if (!lost && result && typeof result === "object" && "version" in result && result.version === 1 && "model" in result && "fence" in result && "text" in result) { lost = true; throw new Error("QA_SUPPORT_PLAN_ACK_LOST"); }
+    return result;
+  });
+  try { await runAgent(f); } finally { fault.mock.restore(); }
+  assert.equal(lost, true); assert.equal(prompts.length, count + 1);
+  assert.equal((await handleIncomingMessage({ tenantId, chatId: f.chat.id, messageId: f.source.id })).decision, "respond");
+  assert.equal(prompts.length, count + 1); assert.equal((await outgoing(f.chat.id)).size, 1);
+});
+test("a long support conversation resumes after a simulated 49 hours with its own summary and recent history", async () => {
+  const f = await fixture(); assert.equal((await runAgent(f)).result?.ok, true);
+  const count = prompts.length, started = Date.now();
+  for (let i = 1; i <= 40; i++) await adminDb.collection("messages").doc().set({ tenantId, chatId: f.chat.id, leadId: f.lead.id,
+    commercialSelectionId: f.fence.selectionId, sender: i % 2 ? "client" : "agent", status: "sent", type: "text", text: `SUPPORT_STEP_${String(i).padStart(2, "0")}: conferência de acesso realizada.`, createdAt: Timestamp.fromMillis(started + i * 60_000) });
+  const source = adminDb.collection("messages").doc();
+  await source.set({ tenantId, chatId: f.chat.id, leadId: f.lead.id, sender: "client", type: "text", text: "Voltei. Já conferi o endereço e continuo vendo a mensagem de conta não encontrada.", createdAt: Timestamp.fromMillis(started + 40 * 60_000 + 49 * 3600_000) });
+  assert.equal((await runAgent({ ...f, source })).result?.ok, true); assert.equal(prompts.length, count + 1);
+  const prompt = prompts.at(-1)!;
+  assert.match(prompt, /SUPPORT_STEP_40/); assert.match(prompt, /recuperar o acesso/); assert.match(prompt, /2 dias/); assert.doesNotMatch(prompt, /PRIVATE_PREVIOUS_PURCHASE/);
+  const sent = await outgoing(f.chat.id); assert.equal(sent.size, 2);
+  const newest = sent.docs.find(row => row.get("aiSourceMessageId") === source.id)!;
+  assert.match(newest.get("text"), /encaminhar.*equipe/i); assert.doesNotMatch(newest.get("text"), /posso seguir pelo próximo passo/i);
+});
+test("a source edited after queue admission never reaches the support model", async () => {
+  const f = await fixture(), count = prompts.length;
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  await f.source.update({ text: "Texto alterado depois do aceite." }); await processAiJobNow(queued.jobId);
+  assert.equal(prompts.length, count); assert.equal((await outgoing(f.chat.id)).size, 0);
+});
+test("same-millisecond event times keep a strictly later stored support message eligible", async () => {
+  const f = await fixture(), selection = (await f.chat.get()).get("commercialContext");
+  await f.source.update({ createdAt: selection.selectedAt });
+  assert.ok(await getRelationshipConversationFence({ tenantId, chatId: f.chat.id, messageId: f.source.id }));
+});
+test("support enrichment renews only its source fence and never schedules a purchase observation", async () => {
+  const f = await fixture(), before = await f.lead.get(), source = await f.source.get();
+  const result = await commitInboundMessageEnrichment({ tenantId, chatId: f.chat.id, messageId: f.source.id, source, relationshipFence: f.fence,
+    patch: { aiNormalizedText: "Preciso de ajuda com acesso", aiMultimodalSummary: "Áudio transcrito: preciso de ajuda com acesso" } });
+  assert.equal(result.applied, true); assert.ok(result.applied && result.relationshipFence); assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!));
+  assert.equal((await adminDb.collection("jobs").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("type", "==", "crm_conversation_observation").get()).size, 0);
+});

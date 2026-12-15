@@ -188,6 +188,7 @@ type ChatItem = {
   isGroup?: boolean;
   automaticContactBlocked?: boolean;
   opportunityUnlinked?: boolean;
+  commercialContext?: { mode?: "opportunity" | "relationship" };
   groupJid?: string;
   groupName?: string;
   id: string;
@@ -470,6 +471,7 @@ type LeadSummary = {
 
 type ChatDetailPayload = {
   chat: ChatItem;
+  relationshipSuggestion?: { text: string; selectionId: string; messageId: string } | null;
   salesJourney?: SalesJourneyRecommendation | null;
   aiState?: ChatAiState;
   lead?: LeadSummary | null;
@@ -3559,6 +3561,7 @@ export default function ClienteInboxPage() {
 
   const activeChatRecord = detail?.chat?.id === selectedChat?.id ? (detail?.chat ?? null) : selectedChat;
   const activeChat = useMemo(() => activeChatRecord ? presentChat(activeChatRecord) : null, [activeChatRecord, presentChat]);
+  const relationshipMode = activeChat?.commercialContext?.mode === "relationship";
   const activeChatOwnerName = activeChat?.assignedUserName || activeChat?.ownerName || "Sem responsável";
   const automaticContactBlocked = activeChat?.automaticContactBlocked === true || selectedChat?.automaticContactBlocked === true;
   const aiPaused = useMemo(() => isAiPaused(activeChat), [activeChat]);
@@ -4776,10 +4779,11 @@ export default function ClienteInboxPage() {
   }
 
   const activeLeadRecord = detail?.chat?.id === selectedChatId ? detail?.lead || null : null;
-  const activeLead = useMemo(() => activeLeadRecord && personalName && viewerId === activeLeadRecord.ownerId
+  const referenceLead = useMemo(() => activeLeadRecord && personalName && viewerId === activeLeadRecord.ownerId
     ? { ...activeLeadRecord, owner: personalName } : activeLeadRecord, [activeLeadRecord, personalName, viewerId]);
+  const activeLead = relationshipMode ? null : referenceLead;
   const conversationOrigin = commercialConversationOrigin(searchParams, tenant?.tenantId, selectedChatId);
-  const conversationLeadId = activeLead?.id || activeChat?.leadId;
+  const conversationLeadId = relationshipMode ? undefined : activeLead?.id || activeChat?.leadId;
   const incomingCommercialLink = commercialReturn(searchParams, tenant?.tenantId, conversationLeadId);
   const canManageProposals = hasCapability("manage_commercial");
   const proposalReturn = incomingCommercialLink?.page === "proposals" && canManageProposals && hasModule("crm")
@@ -4823,12 +4827,12 @@ export default function ClienteInboxPage() {
   const aiPausedConversations = filteredChats.filter((chat) => isAiPaused(chat)).length;
   const linkedLeadConversations = filteredChats.filter((chat) => chat.leadId).length;
   const pendingHandoff = activeChat?.aiState?.handoffPending === true || awaitingHuman;
-  const salesJourney = detail?.chat?.id === selectedChatId ? detail?.salesJourney : null;
+  const salesJourney = detail?.chat?.id === selectedChatId && !relationshipMode ? detail?.salesJourney : null;
   const canDraftReply = activeChat && activeChat.id === selectedChatId && !activeChat.isGroup && !replyTo &&
     !["resolved", "archived"].includes(activeChat.status || "") && !whatsappWindowClosed && !salesJourney?.requiresTemplate;
   let suggestedMessage = "";
   if (canDraftReply && !pendingHandoff) {
-    suggestedMessage = salesJourney?.suggestedMessage.trim() || "";
+    suggestedMessage = relationshipMode ? detail?.chat?.id === selectedChatId ? detail.relationshipSuggestion?.text.trim() || "" : "" : salesJourney?.suggestedMessage.trim() || "";
   } else if (canDraftReply && activeChat.aiState?.pauseReason === "human_takeover" &&
       viewerId && humanOwnerId === viewerId && !loadingMessages && !messagesLoadError) {
     suggestedMessage = buildInboxHandoffDraft({
@@ -5902,8 +5906,13 @@ export default function ClienteInboxPage() {
     </section> : null}
     {!loadingDetail && (activeLead || !activeChat?.isGroup || activeChat.opportunityUnlinked) ? (
       <section className={styles.contextCard}>
-        <h2 id="inbox-opportunity-title" tabIndex={-1}>Oportunidade</h2>
-        <p className="mt-1.5 font-semibold" aria-live="polite" aria-atomic="true">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Sem oportunidade vinculada"}</p>
+        <h2 id="inbox-opportunity-title" tabIndex={-1}>{relationshipMode ? "Atendimento" : "Oportunidade"}</h2>
+        <p className="mt-1.5 font-semibold" aria-live="polite" aria-atomic="true">{relationshipMode ? "Sem negociação em andamento" : activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Sem oportunidade vinculada"}</p>
+        {relationshipMode ? <>
+          <p className={styles.hint}>As próximas mensagens são tratadas como suporte, sem alterar uma compra.</p>
+          {referenceLead && tenant?.tenantId && hasModule("crm") ? <Link className={styles.textButton} onNavigate={rememberQueue}
+            href={commercialHref("crm", { tenantId: tenant.tenantId, leadId: referenceLead.id, returnTo: conversationOrigin })}>Ver registro anterior no CRM</Link> : null}
+        </> : null}
         {activeLead ? <>
           <dl><div><dt>Valor</dt><dd>{activeLead.potentialValue == null ? "Não informado" : formatMoney(activeLead.potentialValue)}</dd></div></dl>
           {tenant?.tenantId && <ConversationStageControl key={JSON.stringify([arrivalScope, activeLead.id])}
@@ -5949,10 +5958,10 @@ export default function ClienteInboxPage() {
           </div>
         </> : null}
         {tenant?.tenantId && activeChat?.id && canOperate && hasModule("crm") && hasCapability("edit_leads") && !activeChat.isGroup &&
-          (commercialExecution ? commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride : !!activeLead) &&
+          (commercialExecution ? commercialCase?.owner?.kind === "human" || commercialCase?.humanOverride : !!referenceLead) &&
           !["resolved", "archived"].includes(activeChat.status || "") ? <ConversationOpportunitySwitch
-            key={JSON.stringify([tenant.tenantId, tenant.userId, activeChat.id, activeLead?.id, Boolean(commercialExecution)])}
-            tenantId={tenant.tenantId} userId={tenant.userId} chatId={activeChat.id} leadId={activeLead?.id} managed={Boolean(commercialExecution)}
+            key={JSON.stringify([tenant.tenantId, tenant.userId, activeChat.id, referenceLead?.id, Boolean(commercialExecution), relationshipMode])}
+            tenantId={tenant.tenantId} userId={tenant.userId} chatId={activeChat.id} leadId={referenceLead?.id} managed={Boolean(commercialExecution)} relationship={relationshipMode}
             unlinked={activeChat.opportunityUnlinked === true} onChange={async () => {
               const current = selectedChatContextRef.current;
               if (current.tenantId !== tenant.tenantId || current.chatId !== activeChat.id) return;

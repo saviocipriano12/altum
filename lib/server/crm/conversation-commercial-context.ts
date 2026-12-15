@@ -70,7 +70,10 @@ export function messageInCommercialTarget(message: FirebaseFirestore.DocumentSna
   const later = (value: FirebaseFirestore.Timestamp) => !!after && (value.seconds > after.seconds || value.seconds === after.seconds && value.nanoseconds > after.nanoseconds);
   // A delayed history import may be stored today but still describe yesterday's
   // purchase. Neither a forged future date nor a late storage write is enough.
-  return !!time && !!occurred && later(time) && later(occurred);
+  // Event timestamps can share a millisecond with the selection. The immutable
+  // storage create time must still be strictly later, so an older record with
+  // an edited date cannot cross the boundary.
+  return !!time && !!occurred && later(time) && (later(occurred) || occurred.isEqual(after!));
 }
 
 export async function getUnambiguousConversationLead(input: { tenantId: string; chatId: string }) {

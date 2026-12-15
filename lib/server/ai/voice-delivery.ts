@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { AiVoicePreparationError, AiVoiceDeliveryPendingError } from "./voice-delivery-errors";
 import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import type { ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 
 export async function deliverAiConversationVoice(input: {
   conversationFence?: ConversationCommercialFence;
+  relationshipFence?: ConversationRelationshipFence;
   tenantId: string; chatId: string; sourceMessageId: string; text: string; agentName: string;
   voice?: string; maxChars?: number; freshUntil?: Date;
 }) {

@@ -6,6 +6,8 @@ import { AI_EXECUTION_LEASE_MS, AiExecutionAuthorityError, withAiExecutionAuthor
 import { AiOutboundContextChanged } from "./outbound-conversation-context";
 import { HandlerContinuationReviewError, resumeConfirmedHandoffEffects, processPendingHandoffFinalizations } from "./handler-continuation";
 import { handleIncomingMessage } from "@/lib/server/ai/agent";
+import { getRelationshipConversationFence } from "@/lib/server/crm/conversation-relationship-context";
+import { versionAfter } from "@/lib/server/crm/observation-source-binding";
 import {
   AI_QUEUE_DEAD_LETTER_ALERT_THRESHOLD,
   AI_QUEUE_RECURRING_AUTH_ALERT_THRESHOLD,
@@ -873,7 +875,9 @@ async function processOneClaimedJob(job: ClaimedJob) {
     if (!await advanceExecution(job)) return { ok: false, retried: false, deadLetter: false, skipped: true };
     // CRM intelligence is independent from automatic replies. This preserves
     // commercial facts even when the tenant has the response agent paused.
-    const crmObservation = await enqueueConversationCommercialObservation({
+    const relationshipFence = job.commercialSelectionId ? await getRelationshipConversationFence({ tenantId: job.tenantId, chatId: job.chatId, messageId: job.messageId }) : null;
+    const supportSourceChanged = relationshipFence && versionAfter(observationSnapshotVersion(relationshipFence.messageVersion), job.originNotAfter);
+    const crmObservation = relationshipFence ? null : await enqueueConversationCommercialObservation({
       tenantId: job.tenantId,
       chatId: job.chatId,
       messageId: job.messageId,
@@ -882,13 +886,14 @@ async function processOneClaimedJob(job: ClaimedJob) {
       source: "inbound_message",
       originNotAfter: job.originNotAfter,
     });
-    if (crmObservation.status !== "skipped") await processConversationCommercialObservationJobs({ jobId: crmObservation.jobId, limit: 1 }).catch((error) => {
+    if (crmObservation && crmObservation.status !== "skipped") await processConversationCommercialObservationJobs({ jobId: crmObservation.jobId, limit: 1 }).catch((error) => {
       console.error("Falha ao processar observacao inbound para CRM:", error);
     });
-    const result = crmObservation.status === "skipped" ? { decision: "skip" as const, reason: "source_changed_since_admission" } : await withAiExecutionAuthority(job, () => handleIncomingMessage({
+    const result = supportSourceChanged || crmObservation?.status === "skipped" ? { decision: "skip" as const, reason: "source_changed_since_admission" } : await withAiExecutionAuthority(job, () => handleIncomingMessage({
       tenantId: job.tenantId,
       chatId: job.chatId,
       messageId: job.messageId,
+      ...(relationshipFence ? { relationshipFence } : {}),
     }));
 
     if (!await advanceExecution(job, result)) return { ok: false, retried: false, deadLetter: false, skipped: true };

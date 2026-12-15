@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": ["../next-env.d.ts", "./ai-relationship-conversation.emulator.mts", "./inbox-opportunity-attempt.test.mts", "../lib/server/ai/agent.ts", "../lib/server/ai/relationship-agent.ts", "../app/cliente/painel/inbox/page.tsx", "../app/api/tenant/[tenantId]/chats/[chatId]/route.ts"],
+  "exclude": ["../node_modules", "../.next", "../.qa-artifacts", "../_benchmark"]
+}

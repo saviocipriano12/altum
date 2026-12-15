@@ -6,6 +6,7 @@ import { prepareAiExecutionAuthority } from "./execution-authority";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { extractLeadAttributionSummary } from "@/lib/server/attribution";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import { readMatchingRelationshipFenceTarget, type ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 import { countConversationQuestions, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
   mergeRelationshipState,
@@ -309,19 +310,21 @@ export function getSelectedConversationRuntimeDocId(tenantId: string, chatId: st
   return `selected_${createHash("sha256").update(JSON.stringify([tenantId, chatId, selectionId])).digest("hex")}`;
 }
 
-async function runtimeScope(tx: FirebaseFirestore.Transaction, tenantId: string, chatId: string, fence?: ConversationCommercialFence) {
+async function runtimeScope(tx: FirebaseFirestore.Transaction, tenantId: string, chatId: string, fence?: ConversationCommercialFence, support?: ConversationRelationshipFence) {
   if (![tenantId, chatId].every(id => isExactCrmRecordId(id))) return null;
   await prepareAiExecutionAuthority(tenantId, chatId, tx);
   const chat = await tx.get(adminDb.collection("chats").doc(chatId));
   if (!chat.exists || chat.data()?.tenantId !== tenantId) return null;
   if (fence && (fence.tenantId !== tenantId || fence.chatId !== chatId || !await matchesConversationCommercialFence(tx, fence))) return null;
-  const selectionId = fence?.selectionId;
+  if (support && (fence || support.tenantId !== tenantId || support.chatId !== chatId || !await readMatchingRelationshipFenceTarget(tx, support))) return null;
+  const selectionId = support?.selectionId || fence?.selectionId;
   if (chat.data()?.commercialContext !== undefined && !selectionId) return null;
-  return { chat, selectionId, id: selectionId ? getSelectedConversationRuntimeDocId(tenantId, chatId, selectionId) : getConversationRuntimeDocId(tenantId, chatId) };
+  return { chat, selectionId, relationship: Boolean(support), id: selectionId ? getSelectedConversationRuntimeDocId(tenantId, chatId, selectionId) : getConversationRuntimeDocId(tenantId, chatId) };
 }
 
 function matchesRuntimeParent(row: Record<string, unknown>, scope: NonNullable<Awaited<ReturnType<typeof runtimeScope>>>, tenantId: string, chatId: string) {
   return row.tenantId === tenantId && row.chatId === chatId &&
+    (!scope.relationship || !row.leadId && row.contextMode === "relationship") &&
     (!scope.selectionId || row.chatGeneration instanceof Timestamp) &&
     (!scope.chat.data()?.leadId || !row.leadId || scope.chat.data()?.leadId === row.leadId) &&
     (row.selectionId || "") === (scope.selectionId || "") &&
@@ -396,11 +399,12 @@ export async function upsertConversationRuntimeState(input: {
   specialistTransferReason?: string | null;
   specialistDecisionKey?: string | null;
   conversationFence?: ConversationCommercialFence;
+  relationshipFence?: ConversationRelationshipFence;
 }) {
   const occurredAtMs = Number(input.sourceOccurredAtMs) > 0 ? Math.round(Number(input.sourceOccurredAtMs)) : Date.now();
   return adminDb.runTransaction(async (tx) => {
-    const scope = await runtimeScope(tx, input.tenantId, input.chatId, input.conversationFence);
-    if (!scope || scope.chat.data()?.leadId && scope.chat.data()?.leadId !== input.leadId ||
+    const scope = await runtimeScope(tx, input.tenantId, input.chatId, input.conversationFence, input.relationshipFence);
+    if (!scope || (scope.relationship ? Boolean(input.leadId) || input.relationshipFence?.messageId !== input.sourceMessageId : scope.chat.data()?.leadId && scope.chat.data()?.leadId !== input.leadId) ||
         input.conversationFence && (input.conversationFence.leadId !== input.leadId || input.conversationFence.messageId !== input.sourceMessageId))
       return { applied: false, reason: "context_changed" as const };
     const ref = adminDb.collection("ai_conversation_state").doc(scope.id);
@@ -427,6 +431,7 @@ export async function upsertConversationRuntimeState(input: {
       chatId: input.chatId,
       chatGeneration: scope.chat.createTime!,
       ...(scope.selectionId ? { selectionId: scope.selectionId } : {}),
+      ...(scope.relationship ? { contextMode: "relationship" } : {}),
       leadId: input.leadId || null,
       stage,
       intent: intent || null,
@@ -626,9 +631,9 @@ export async function upsertLeadMemory(input: {
   });
 }
 
-export async function getConversationRuntimeState(tenantId: string, chatId: string, conversationFence?: ConversationCommercialFence): Promise<AltumConversationRuntimeState | null> {
+export async function getConversationRuntimeState(tenantId: string, chatId: string, conversationFence?: ConversationCommercialFence, relationshipFence?: ConversationRelationshipFence): Promise<AltumConversationRuntimeState | null> {
   return adminDb.runTransaction(async tx => {
-  const scope = await runtimeScope(tx, tenantId, chatId, conversationFence);
+  const scope = await runtimeScope(tx, tenantId, chatId, conversationFence, relationshipFence);
   if (!scope) return null;
   const snap = await tx.get(adminDb.collection("ai_conversation_state").doc(scope.id));
   if (!snap.exists) return null;

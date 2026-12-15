@@ -11,12 +11,13 @@ import type { runLeadAutomations } from "@/lib/server/automations";
 import { HANDOFF_FINALIZATION_POLICY, handoffEffectIsCommercial, readConfirmedHandoff, readHandoffDisposition,
   cancelUnattemptedHandoffAck, type HandoffFinalizationProof } from "./handoff-finalization";
 import { normalizeOutboundText } from "@/lib/server/chat-outbound-payload";
-import { checkedCommercialFence } from "./outbound-conversation-context";
+import { checkedCommercialFence, checkedRelationshipFence } from "./outbound-conversation-context";
 import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import type { ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 
 type Result = { decision: "respond" | "ask_more" | "handoff" | "skip"; reason: string };
 type Context = { tenantId: string; chatId: string; messageId: string };
-type HandoffDelivery = { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; authorizePause: boolean; conversationFence?: ConversationCommercialFence };
+type HandoffDelivery = { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; authorizePause: boolean; conversationFence?: ConversationCommercialFence; relationshipFence?: ConversationRelationshipFence };
 export type HandlerEffect =
   | { kind: "log"; input: { logDocId: string; data: FirebaseFirestore.DocumentData } }
   | { kind: "usage"; input: Parameters<typeof logAiUsage>[0] }
@@ -48,8 +49,10 @@ function checkedHandoffDelivery(value: HandoffDelivery, context: Context): Hando
       typeof value.agentName !== "string" || !value.agentName.trim() || value.agentName.length > 180 || typeof value.authorizePause !== "boolean") throw new HandlerContinuationReviewError();
   if (value.conversationFence && (value.conversationFence.tenantId !== context.tenantId || value.conversationFence.chatId !== context.chatId ||
       value.conversationFence.messageId !== context.messageId)) throw new HandlerContinuationReviewError();
+  if (value.relationshipFence && (value.conversationFence || value.relationshipFence.tenantId !== context.tenantId || value.relationshipFence.chatId !== context.chatId || value.relationshipFence.messageId !== context.messageId)) throw new HandlerContinuationReviewError();
   return { tenantId: context.tenantId, chatId: context.chatId, sourceMessageId: context.messageId,
     ...(value.conversationFence ? { conversationFence: checkedCommercialFence(value.conversationFence) } : {}),
+    ...(value.relationshipFence ? { relationshipFence: checkedRelationshipFence(value.relationshipFence) } : {}),
     agentName: value.agentName, text: normalizeOutboundText(value.text), authorizePause: value.authorizePause };
 }
 function validate(row: FirebaseFirestore.DocumentData, context: Context) {

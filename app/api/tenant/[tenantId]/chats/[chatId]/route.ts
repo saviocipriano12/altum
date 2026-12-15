@@ -534,7 +534,11 @@ export async function GET(
       lead ? listLeadFinance(tenantId, lead.id) : [],
     ]);
     const commercialSummary = buildCommercialSummary(leadBudgets, leadFinance);
-    const salesJourney = lead
+    const supportSelection = (chat as Record<string, unknown>).commercialContext as { mode?: unknown } | undefined;
+    const relationshipMode = supportSelection?.mode === "relationship";
+    const relationshipSuggestion = relationshipMode && aiState?.lastMessageId
+      ? await (await import("@/lib/server/ai/relationship-suggestion")).readRelationshipSuggestion({ tenantId, chatId, messageId: aiState.lastMessageId }) : null;
+    const salesJourney = lead && !relationshipMode
       ? deriveSalesJourney({ lead, chats: [chat], settings: settings as Record<string, unknown> })
       : null;
 
@@ -567,6 +571,7 @@ export async function GET(
       leadFinance: leadFinance.slice(0, 6),
       commercialSummary,
       salesJourney,
+      relationshipSuggestion,
       aiState: serializeAiState(aiState),
       notes,
       teamMembers,

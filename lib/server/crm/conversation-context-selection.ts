@@ -52,7 +52,7 @@ export async function readConversationSelection(actor: Actor) {
     return { revision: version(chat.updateTime), lead: { id: lead.id, ...commercialRecordIdentity(lead.data()!) },
       selection: chat.data()!.commercialContext || null,
       answeringAgentContext: chat.data()!.commercialContext?.mode === "opportunity" ? "selection_scoped"
-        : chat.data()!.commercialContext ? "relationship_without_commercial_agent" : "legacy_policy",
+        : chat.data()!.commercialContext ? "relationship_scoped" : "legacy_policy",
       historyBoundary: chat.data()!.commercialContext ? "new_messages_only" : "legacy_history" };
   }, { readOnly: true });
 }

@@ -2,6 +2,7 @@ import { Timestamp, type DocumentSnapshot, type QueryDocumentSnapshot } from "fi
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { conversationDeliveryStatus, isConversationReplyTurn } from "./conversation-context";
 import { messageInCommercialTarget, readMatchingCommercialFenceTarget, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import { messageInRelationshipTarget, readMatchingRelationshipFenceTarget, type ConversationRelationshipFence, type RelationshipConversationTarget } from "@/lib/server/crm/conversation-relationship-context";
 
 const HISTORY_LIMIT = 24;
 const PAGE_SIZE = 75;
@@ -32,11 +33,11 @@ function compareTime(left: Timestamp, right: Timestamp) {
 }
 
 function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot, chatBornAt: Timestamp | undefined, leadId?: string,
-  target?: NonNullable<Awaited<ReturnType<typeof readMatchingCommercialFenceTarget>>>) {
+  target?: NonNullable<Awaited<ReturnType<typeof readMatchingCommercialFenceTarget>>> | RelationshipConversationTarget) {
   const anchor = eventTime(source);
   const storedAt = source.createTime!;
   const candidates = rows.filter(row => {
-    if (row.id === source.id || (target?.selectionId && !messageInCommercialTarget(row, target)) || (chatBornAt && compareTime(row.createTime, chatBornAt) < 0) ||
+    if (row.id === source.id || (target?.selectionId && !("referenceLeadId" in target ? messageInRelationshipTarget(row, target) : messageInCommercialTarget(row, target))) || (chatBornAt && compareTime(row.createTime, chatBornAt) < 0) ||
         ["internal_note", "activity", "system"].includes(String(row.get("type") || "").toLowerCase())) return false;
     const timestamp = compareTime(eventTime(row), anchor);
     const storage = compareTime(row.createTime, storedAt);
@@ -66,23 +67,27 @@ function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot,
 /** Anchor to the client message being processed. A busy queue or a late history import
  * cannot substitute later customer turns for the conversation that preceded it. */
 export async function readConversationThroughSource(input: {
-  tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string; conversationFence?: ConversationCommercialFence;
+  tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string; conversationFence?: ConversationCommercialFence; relationshipFence?: ConversationRelationshipFence;
 }): Promise<DocumentSnapshot[]> {
-  const { tenantId, chatId, source, chatBornAt, leadId } = input;
+  const { tenantId, chatId, source, chatBornAt } = input;
+  const support = input.relationshipFence;
+  const leadId = support ? support.referenceLeadId || undefined : input.leadId;
+  if (support && input.conversationFence || support && (support.tenantId !== tenantId || support.chatId !== chatId || support.messageId !== source.id || !source.updateTime?.isEqual(support.messageVersion))) return [];
   if (!source.exists || source.get("tenantId") !== tenantId || source.get("chatId") !== chatId ||
       conversationMessageRemoved(source.data()!) || conversationMessageSender(source.get("sender")) !== "client" ||
       source.get("leadId") && source.get("leadId") !== leadId) return [];
   const fence = input.conversationFence;
   if (fence && (fence.tenantId !== tenantId || fence.chatId !== chatId || fence.leadId !== leadId ||
       fence.messageId !== source.id || !source.updateTime?.isEqual(fence.messageVersion))) return [];
-  const target = fence ? await adminDb.runTransaction(tx => readMatchingCommercialFenceTarget(tx, fence), { readOnly: true }) : undefined;
-  if (fence && (!target || !messageInCommercialTarget(source, target))) return [];
+  const target = support ? await adminDb.runTransaction(tx => readMatchingRelationshipFenceTarget(tx, support), { readOnly: true }) : fence ? await adminDb.runTransaction(tx => readMatchingCommercialFenceTarget(tx, fence), { readOnly: true }) : undefined;
+  if (support && (!target || !("referenceLeadId" in target) || !messageInRelationshipTarget(source, target))) return [];
+  if (fence && (!target || "referenceLeadId" in target || !messageInCommercialTarget(source, target))) return [];
 
   const scoped = adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", chatId);
   const createdAt = source.get("createdAt");
   const ordered = scoped.orderBy("createdAt", "desc");
   const bounded = createdAt instanceof Timestamp ? ordered.where("createdAt", "<=", createdAt) : ordered;
-  const query = createdAt instanceof Timestamp && target?.selectedAfter ? bounded.where("createdAt", ">", target.selectedAfter) : bounded;
+  const query = createdAt instanceof Timestamp && target?.selectedAfter ? bounded.where("createdAt", ">=", target.selectedAfter) : bounded;
   const rows: QueryDocumentSnapshot[] = [];
   let cursor: QueryDocumentSnapshot | undefined;
   let turns: DocumentSnapshot[] = [];

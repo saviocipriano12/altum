@@ -13,11 +13,11 @@ function failureMessage(error: unknown, fallback: string) {
   return error instanceof Error && !["TypeError", "SyntaxError", "SecurityError", "QuotaExceededError"].includes(error.name) ? error.message : fallback;
 }
 type Choices = { options: Option[]; sourceLeadId?: string | null; sourceRevision?: string | null; ownerUserId?: string } & (
-  | { kind: "standard"; revision: string }
+  | { kind: "standard"; revision: string; relationship: boolean }
   | { kind: "managed"; expectedLeadId: string | null; expectedRouteVersion: number; expectedCaseVersion: number });
 
-export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId, managed, unlinked, onChange }: {
-  tenantId: string; chatId: string; userId: string; leadId?: string; managed: boolean; unlinked: boolean; onChange: () => Promise<void>;
+export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId, managed, unlinked, relationship = false, onChange }: {
+  tenantId: string; chatId: string; userId: string; leadId?: string; managed: boolean; unlinked: boolean; relationship?: boolean; onChange: () => Promise<void>;
 }) {
   const scope = { tenantId, chatId, userId }, fieldId = useId();
   const [choices, setChoices] = useState<Choices | null>(null);
@@ -48,13 +48,14 @@ export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId
     } else {
       if (!leadId) throw new Error("Abra a ficha do cliente para conferir o vínculo da conversa.");
       const [context, listing] = await Promise.all([
-        read<{ revision: string; lead: { id: string } }>(`${path}/commercial-context`, signal),
+        read<{ revision: string; lead: { id: string }; selection?: { mode?: string } | null }>(`${path}/commercial-context`, signal),
         read<{ sourceRevision: string; sourceOwnerUserId?: string | null; items: Option[] }>(`/api/tenant/${encodeURIComponent(tenantId)}/leads/${encodeURIComponent(leadId)}/opportunities`, signal),
       ]);
       if (!context.response.ok || !listing.response.ok) throw new Error(context.payload.error || listing.payload.error || "Não foi possível consultar as oportunidades deste cliente.");
       if (context.payload.lead.id !== leadId) throw new Error("A oportunidade da conversa mudou. Atualize a ficha e tente novamente.");
-      if (!signal.aborted) setChoices({ kind: "standard", revision: context.payload.revision, sourceLeadId: leadId,
-        sourceRevision: listing.payload.sourceRevision, ownerUserId: listing.payload.sourceOwnerUserId || undefined, options: listing.payload.items.filter(item => item.id !== leadId) });
+      const support = context.payload.selection?.mode === "relationship";
+      if (!signal.aborted) setChoices({ kind: "standard", revision: context.payload.revision, relationship: support, sourceLeadId: leadId,
+        sourceRevision: listing.payload.sourceRevision, ownerUserId: listing.payload.sourceOwnerUserId || undefined, options: listing.payload.items.filter(item => support || item.id !== leadId) });
     }
     if (!signal.aborted) {
       setSelected(selectedId); setCreating(false);
@@ -96,7 +97,7 @@ export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId
         return;
       }
       const isCreation = attempt.kind === "creation" || attempt.kind === "managed" && !!attempt.createTitle;
-      if (isCreation ? !payload.opportunityId : attempt.kind === "selection" ? !payload.selectionId : !["switched", "duplicate"].includes(payload.status || ""))
+      if (isCreation ? !payload.opportunityId : attempt.kind === "selection" || attempt.kind === "relationship" ? !payload.selectionId : !["switched", "duplicate"].includes(payload.status || ""))
         throw new Error("A alteração está sem confirmação. Retome o mesmo pedido para conferir.");
       completeInboxOpportunityAttempt(sessionStorage, scope, attempt); setPending(null);
       accepted = isCreation ? "creation" : "selection";
@@ -107,6 +108,7 @@ export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId
       } else {
         setChoices(null);
         setMessage(payload.isCurrent === false ? "O pedido anterior foi confirmado, mas a conversa mudou depois. Confira a oportunidade atual."
+          : attempt.kind === "relationship" ? "As próximas mensagens serão tratadas como suporte, sem alterar a compra anterior."
           : attempt.kind === "managed" && attempt.targetLeadId === null ? "A conversa continua com a equipe, sem oportunidade vinculada."
           : "Oportunidade vinculada às próximas mensagens.");
         await onChange();
@@ -121,7 +123,10 @@ export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId
   function selectOpportunity(targetLeadId: string | null) {
     if (!choices || busy || pending) return;
     const requestId = crypto.randomUUID();
-    if (choices.kind === "standard") { if (targetLeadId) void perform({ kind: "selection", requestId, revision: choices.revision, leadId: targetLeadId }); }
+    if (choices.kind === "standard") {
+      if (targetLeadId) void perform({ kind: "selection", requestId, revision: choices.revision, leadId: targetLeadId });
+      else void perform({ kind: "relationship", requestId, revision: choices.revision });
+    }
     else void perform({ kind: "managed", requestId, expectedLeadId: choices.expectedLeadId, expectedRouteVersion: choices.expectedRouteVersion,
       expectedCaseVersion: choices.expectedCaseVersion, targetLeadId });
   }
@@ -136,14 +141,14 @@ export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId
   const canCreate = choices && (!!choices.sourceLeadId && !!choices.sourceRevision || choices.kind === "managed" && choices.expectedLeadId === null);
   return <div className={styles.opportunitySwitch}>
     {!choices && !pending ? <button ref={trigger} type="button" className={styles.secondaryButton} disabled={busy} onClick={() => void showChoices()}>
-      <ArrowLeftRight size={14} aria-hidden="true" /> {busy ? "Carregando…" : unlinked ? "Vincular uma oportunidade" : "Trocar oportunidade"}
+      <ArrowLeftRight size={14} aria-hidden="true" /> {busy ? "Carregando…" : unlinked || relationship ? "Vincular uma oportunidade" : "Trocar oportunidade"}
     </button> : null}
     {pending && (!busy || !choices) ? <div className={styles.opportunityRecovery}>
       <p>{busy ? "Confirmando a alteração…" : "Confira a alteração que ficou sem confirmação."}</p>
       <button type="button" className={styles.primaryButton} disabled={busy} onClick={() => void perform(pending)}>{busy ? "Conferindo…" : "Retomar alteração"}</button>
     </div> : choices ? <div className={styles.opportunityChoices}>
       {choices.options.length ? <>
-        <label htmlFor={`${fieldId}-select`}>Outra oportunidade</label>
+        <label htmlFor={`${fieldId}-select`}>Oportunidade para este atendimento</label>
         <select ref={selectField} id={`${fieldId}-select`} value={selected} onChange={event => setSelected(event.target.value)} disabled={busy}>
           <option value="">Selecione uma oportunidade</option>
           {choices.options.map(option => <option key={option.id} value={option.id}>{option.title}</option>)}
@@ -162,6 +167,9 @@ export function ConversationOpportunitySwitch({ tenantId, chatId, userId, leadId
       {choices.kind === "managed" && choices.expectedLeadId ? <button type="button" className={styles.textButton} disabled={busy} onClick={() => {
         if (window.confirm("Manter a conversa com a equipe e desvincular esta oportunidade?")) selectOpportunity(null);
       }}>Manter conversa sem oportunidade</button> : null}
+      {choices.kind === "standard" && !choices.relationship ? <button type="button" className={styles.textButton} disabled={busy} onClick={() => {
+        if (window.confirm("Tratar as próximas mensagens como suporte, sem alterar a oportunidade atual? A IA continua respeitando suas configurações e pausas.")) selectOpportunity(null);
+      }}>Atender sem negociação</button> : null}
       <button type="button" className={styles.textButton} disabled={busy} onClick={() => { setChoices(null); setMessage(""); requestAnimationFrame(() => trigger.current?.focus()); }}>Fechar</button>
     </div> : null}
     {message ? <p className={`${styles.hint} ${styles.opportunityStatus}`} role="status">{message}</p> : null}

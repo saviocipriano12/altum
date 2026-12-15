@@ -10,6 +10,8 @@ import { writeScopedChatState } from "@/lib/server/chat-state-store";
 import { activeHandoff, hasHandoffRequest } from "@/lib/server/handoff-queue-state";
 import { completeHandlerEffects, prepareHandlerHandoffEffects, resumeHandlerEffects, HandlerContinuationReviewError, type HandlerEffect } from "@/lib/server/ai/handler-continuation";
 import { prepareAiExecutionAuthority } from "@/lib/server/ai/execution-authority";
+import { getRelationshipConversationFence, readMatchingRelationshipFenceTarget, type ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
+import { aiOutboundContextDigest } from "@/lib/server/ai/outbound-conversation-context";
 import { readConversationTurn } from "@/lib/server/ai/conversation-turn-store";
 import { normalizePhone } from "@/app/lib/server/phone";
 import { buildOutgoingChatOperationalPatch } from "@/lib/server/chat-operations";
@@ -738,6 +740,7 @@ export type HandleIncomingMessageInput = {
   tenantId: string;
   chatId: string;
   messageId: string;
+  relationshipFence?: ConversationRelationshipFence;
 };
 
 export type HandleIncomingMessageResult = {
@@ -5086,7 +5089,11 @@ export async function handleIncomingMessage(
   }
 
   let conversationFence: ConversationCommercialFence | undefined;
-  if (sanitizeText(chatData.leadId, 180)) {
+  let relationshipFence: ConversationRelationshipFence | undefined;
+  if (chatData.commercialContext && typeof chatData.commercialContext === "object" && "mode" in chatData.commercialContext && chatData.commercialContext.mode === "relationship") {
+    relationshipFence = await getRelationshipConversationFence({ tenantId, chatId, messageId }) || undefined;
+    if (!relationshipFence) return { decision: "skip", reason: "relationship_context_changed" };
+  } else if (sanitizeText(chatData.leadId, 180)) {
     const target = await getUnambiguousConversationLead({ tenantId, chatId });
     if (!target.ok) return { decision: "skip", reason: target.reason };
     if (target.leadId !== chatData.leadId || (incomingMessage.leadId && incomingMessage.leadId !== target.leadId)) {
@@ -5099,6 +5106,9 @@ export async function handleIncomingMessage(
   }
 
   if (!tenantSettings) return { decision: "skip", reason: "tenant_ai_settings_unavailable" };
+  if (input.relationshipFence && (!relationshipFence || aiOutboundContextDigest(input.relationshipFence) !== aiOutboundContextDigest(relationshipFence))) {
+    return { decision: "skip", reason: "relationship_context_changed" };
+  }
   const aiConfig = parseAiConfig(tenantSettings);
   // Restrict before state restoration, transcription, catalog/model calls or CRM actions.
   if (!isAiConversationInTestScope({ rollout: aiConfig.rollout, tenantId, chatId })) {
@@ -5111,7 +5121,7 @@ export async function handleIncomingMessage(
     ? Math.max(0, startedAt - inboundReceivedAt.getTime())
     : null;
   const incomingSender = String(incomingMessage.sender || "").toLowerCase();
-  const leadId = sanitizeText(chatData.leadId, 160) || undefined;
+  const leadId = relationshipFence ? undefined : sanitizeText(chatData.leadId, 160) || undefined;
 
   if (incomingSender !== "client") {
     return { decision: "skip", reason: "not_client_message" };
@@ -5123,7 +5133,17 @@ export async function handleIncomingMessage(
     messageId,
     message: incomingMessage,
     conversationFence,
+    relationshipFence,
   });
+  if (relationshipFence) {
+    if (!multimodal.relationshipFence) return { decision: "skip", reason: "relationship_context_changed" };
+    relationshipFence = multimodal.relationshipFence;
+    if (!await adminDb.runTransaction(tx => readMatchingRelationshipFenceTarget(tx, relationshipFence!), { readOnly: true })) return { decision: "skip", reason: "relationship_context_changed" };
+    if (!messageSnap.updateTime?.isEqual(relationshipFence.messageVersion)) {
+      messageSnap = await messageSnap.ref.get();
+      if (!messageSnap.updateTime?.isEqual(relationshipFence.messageVersion)) return { decision: "skip", reason: "relationship_context_changed" };
+    }
+  }
   if (conversationFence) {
     if (!multimodal.conversationFence) return { decision: "skip", reason: "conversation_commercial_context_changed" };
     conversationFence = multimodal.conversationFence;
@@ -5322,6 +5342,13 @@ export async function handleIncomingMessage(
       latencyMs: Date.now() - startedAt,
     });
     return { decision: "skip", reason: "human_takeover_active" };
+  }
+
+  if (relationshipFence) {
+    const { handleRelationshipMessage } = await import("./relationship-agent");
+    return handleRelationshipMessage({ tenantId, chatId, messageId, fence: relationshipFence, chat: chatSnap, source: messageSnap,
+      inboundText, config: aiConfig, knowledge: await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode),
+      useProvider: shouldUseProviderLlm, shouldRespond: rolloutDecision.shouldRespond, logDocId });
   }
 
   const trustedAudioText = messageType.toLowerCase() === "audio" &&

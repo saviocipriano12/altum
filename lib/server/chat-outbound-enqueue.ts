@@ -8,6 +8,7 @@ import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { prepareAiExecutionAuthority } from "@/lib/server/ai/execution-authority";
 import { prepareAiOutboundContext, aiOutboundContextDigest } from "@/lib/server/ai/outbound-conversation-context";
 import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import type { ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 
 type Identity = ReturnType<typeof createChatOutboundIdentity>;
 type Row = Record<string, unknown>;
@@ -30,6 +31,7 @@ export async function commitChatOutboundEnqueue(input: {
   internalOnly?: boolean;
   preserveChatActivity?: boolean;
   conversationFence?: ConversationCommercialFence;
+  relationshipFence?: ConversationRelationshipFence;
   beforeCommit?: (batch: FirebaseFirestore.WriteBatch, chat: Row) => Promise<void>;
   build: (chat: Row) => { message: Row; job: Row };
 }) {
@@ -85,7 +87,7 @@ export async function commitChatOutboundEnqueue(input: {
     const currentSequence = input.internalOnly ? 0 : Number(chatData.outboundSequence || 0);
     if (!Number.isSafeInteger(currentSequence) || currentSequence < 0 || currentSequence >= Number.MAX_SAFE_INTEGER) throw new Error("Sequencia de envio invalida; reconciliacao necessaria.");
     const { message: messageData, job: jobData } = input.build(chatData);
-    const aiConversationContext = await prepareAiOutboundContext({ ...jobData, tenantId, chatId }, chat, input.conversationFence);
+    const aiConversationContext = await prepareAiOutboundContext({ ...jobData, tenantId, chatId }, chat, input.conversationFence, input.relationshipFence);
     const batch = adminDb.batch();
     if (!input.internalOnly) batch.create(messageRef, {
       ...messageData, tenantId, chatId, sender: "agent", senderId: input.actor.id, senderName: input.actor.name,

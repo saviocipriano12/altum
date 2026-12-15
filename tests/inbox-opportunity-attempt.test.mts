@@ -15,6 +15,13 @@ test("a pending request survives reload and reuses its exact identifier and payl
     body: { revision: "123:456", requestId: "selected-once", mode: "opportunity", leadId: "purchase" } });
   assert.deepEqual(save(s, scope, selection), selection);
 });
+test("support selection survives reload with an explicit null commercial target", () => {
+  const s = storage(), attempt: InboxOpportunityAttempt = { kind: "relationship", requestId: "support-once", revision: "123:456" };
+  save(s, scope, attempt);
+  assert.deepEqual(request(scope, read(s, scope)!), { url: "/api/tenant/company/chats/chat/commercial-context", method: "PATCH",
+    body: { revision: "123:456", requestId: "support-once", mode: "relationship", leadId: null } });
+  assert.deepEqual(save(s, scope, attempt), attempt);
+});
 test("pending creation retains the original source when the conversation is linked elsewhere after a lost acknowledgement", () => {
   const s = storage(), creation: InboxOpportunityAttempt = { kind: "creation", requestId: "create-once", sourceLeadId: "old-purchase", sourceRevision: "100:22", title: "Renovação" };
   save(s, scope, creation);

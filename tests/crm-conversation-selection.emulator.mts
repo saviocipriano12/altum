@@ -205,6 +205,18 @@ test("late historical imports and edited future dates cannot cross the selection
   assert.equal((await f.purchase.get()).data()?.customFields?.orcamento, undefined);
 });
 
+test("same-millisecond events require strictly later storage and cannot revive an earlier record", async () => {
+  const f = await fixture(), earlier = await f.message("Meu orçamento é 1000 reais");
+  assert.equal((await f.select()).status, 200);
+  const selectedAt = (await f.chat.get()).get("commercialContext.selectedAt");
+  await earlier.update({ createdAt: selectedAt, leadId: f.purchase.id });
+  assert.equal((await observe({ tenantId, chatId: f.chat.id, messageId: earlier.id })).observed, false);
+  const current = await f.message("Meu orçamento é 6500 reais", true);
+  await current.update({ createdAt: selectedAt });
+  assert.equal((await observe({ tenantId, chatId: f.chat.id, messageId: current.id })).observed, true);
+  assert.match((await f.purchase.get()).data()?.customFields.orcamento, /6500/);
+});
+
 test("known millisecond dates remain supported while invalid imported dates fail closed", async () => {
   const f = await fixture(); assert.equal((await f.select()).status, 200);
   const numeric = await f.message("Meu orçamento é 6500 reais", true);
