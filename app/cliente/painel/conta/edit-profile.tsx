@@ -61,6 +61,9 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
   const [vertical, setVertical] = useState(50);
   const [saving, setSaving] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [checkedProfile, setCheckedProfile] = useState<ClientPersonalProfile | null>(null);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState<ClientPersonalProfile | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -71,6 +74,7 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const inFlight = useRef(false);
   const selected = useRef(0);
+  const profileCheck = useRef<AbortController | null>(null);
   const cleanName = normalizePersonalName(name);
   const editingPhoto = mode === "photo";
   const dirty = editingPhoto ? photoChoice !== "keep" : cleanName !== base.name;
@@ -87,14 +91,14 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
     if (canvas.current && source && photoChoice === "replace") renderCrop(canvas.current, source, zoom, horizontal, vertical);
   }, [horizontal, photoChoice, source, vertical, zoom]);
 
-  useEffect(() => () => { selected.current += 1; }, []);
+  useEffect(() => () => { selected.current += 1; profileCheck.current?.abort(); }, []);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty && !unconfirmed) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [dirty, unconfirmed]);
 
   async function choosePhoto(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
@@ -139,6 +143,7 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
     inFlight.current = true;
     setSaving(true);
     setError("");
+    setCheckedProfile(null);
     try {
       const form = new FormData();
       form.set("name", cleanName);
@@ -149,25 +154,60 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
       const result = await response.json();
       if (response.status === 409 && result.profile) {
         setConflict(result.profile);
+        setCheckedProfile(result.profile);
+        setUnconfirmed(false);
         setError("Seu perfil mudou em outra aba ou aparelho. Confira a versão atual antes de salvar de novo.");
         return;
       }
       if (!response.ok) {
+        if (response.status >= 500 || response.status === 408) setUnconfirmed(true);
         setError(result.error || "Não foi possível salvar seu perfil.");
         return;
       }
       onSaved(result as ClientPersonalProfile);
     } catch {
-      setError("Não conseguimos confirmar o salvamento. Suas alterações continuam aqui. Tente novamente.");
+      setUnconfirmed(true);
+      setError("Não conseguimos confirmar o salvamento. Suas alterações continuam aqui. Confira o perfil salvo antes de continuar.");
     } finally {
       inFlight.current = false;
       setSaving(false);
     }
   }
 
-  function cancelEdit() {
+  async function checkSavedProfile() {
     if (inFlight.current) return;
-    if (!dirty || window.confirm("Descartar as alterações no perfil?")) onCancel();
+    const controller = new AbortController();
+    profileCheck.current = controller; inFlight.current = true;
+    setChecking(true); setError("");
+    try {
+      const response = await authedFetch(endpoint, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) });
+      if (!response.ok) throw new Error("Perfil indisponível");
+      const current = await response.json() as ClientPersonalProfile;
+      if (controller.signal.aborted) return;
+      if (normalizePersonalName(current.name) !== current.name || !Number.isSafeInteger(current.revision) || current.revision < base.revision ||
+          current.avatar !== null && (typeof current.avatar !== "string" || !current.avatar.startsWith("data:image/webp;base64,"))) throw new Error("Perfil inválido");
+      // Confirm the desired state only when it can be compared exactly. A new
+      // photo is normalized on the server and must be reviewed visually.
+      if (current.revision > base.revision && (!editingPhoto && current.name === cleanName || editingPhoto && photoChoice === "remove" && current.avatar === null)) {
+        onSaved(current, true); return;
+      }
+      setCheckedProfile(current);
+      if (current.revision !== base.revision) {
+        setConflict(current); setUnconfirmed(false);
+        setError("O perfil salvo é diferente da versão que você abriu. Confira os dados abaixo antes de continuar.");
+      }
+    } catch {
+      if (!controller.signal.aborted) setError("Não foi possível conferir o perfil salvo. Suas alterações continuam aqui. Tente conferir novamente.");
+    } finally {
+      if (profileCheck.current === controller) { profileCheck.current = null; inFlight.current = false; }
+      if (!controller.signal.aborted) setChecking(false);
+    }
+  }
+
+  function cancelEdit() {
+    if (inFlight.current && !profileCheck.current) return;
+    const question = unconfirmed ? "O salvamento está sem confirmação. A alteração pode já ter sido salva. Fechar a edição?" : "Descartar as alterações no perfil?";
+    if ((!dirty && !unconfirmed) || window.confirm(question)) { profileCheck.current?.abort(); onCancel(); }
   }
 
   return <dialog ref={dialog} aria-labelledby="profile-editor-title" onCancel={(event) => { event.preventDefault(); cancelEdit(); }}
@@ -177,9 +217,9 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
     {!editingPhoto && <label className="grid gap-1 text-sm font-medium">
       Nome
       <input ref={nameInput} value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" maxLength={CLIENT_PROFILE_NAME_MAX}
-        required disabled={saving} className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base" />
+        required disabled={saving || checking} className="min-h-11 rounded-lg border border-[var(--cliente-border)] bg-[var(--cliente-card)] px-3 text-base" />
     </label>}
-    {editingPhoto && <fieldset aria-labelledby="profile-editor-title" disabled={saving} className="grid gap-3">
+    {editingPhoto && <fieldset aria-labelledby="profile-editor-title" disabled={saving || checking} className="grid gap-3">
       {photoChoice === "replace" ? (
         <div className="grid items-center gap-4 rounded-xl bg-[var(--cliente-panel-soft)] p-3 sm:grid-cols-[minmax(0,10rem)_1fr]">
           <canvas ref={canvas} width={CLIENT_AVATAR_EDGE} height={CLIENT_AVATAR_EDGE}
@@ -208,11 +248,21 @@ function ProfileForm({ initialProfile, mode, onSaved, onCancel }: {
       </div>
     </fieldset>}
     {error && <p role="alert" className="text-sm text-[var(--cliente-danger)]">{error}</p>}
+    {unconfirmed && !conflict && <button type="button" disabled={saving || checking} className={`${outlineClass} justify-self-start`} onClick={() => void checkSavedProfile()}>
+      {checking ? "Conferindo perfil…" : "Conferir perfil salvo"}
+    </button>}
+    {checkedProfile && <section aria-labelledby="profile-saved-title" className="grid gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-3">
+      <h4 id="profile-saved-title" className="text-sm font-semibold">Perfil salvo na conta</h4>
+      <div className="flex min-w-0 items-center gap-3"><ClientePersonalAvatar name={checkedProfile.name} image={checkedProfile.avatar} size="large" />
+        <p className="min-w-0 break-words text-sm">{checkedProfile.name}</p></div>
+      <p className="text-sm text-[var(--cliente-text-muted)]">{conflict ? "Confira esta versão antes de carregar os dados."
+        : "Este é o perfil salvo no momento. Suas alterações continuam no formulário."}</p>
+    </section>}
     {conflict && <button type="button" className={`${outlineClass} justify-self-start`} onClick={() => {
       if (window.confirm("Carregar o perfil atualizado e descartar as alterações desta edição?")) onSaved(conflict, true);
     }}>Carregar perfil atualizado</button>}
     <div className="flex flex-wrap gap-2">
-      <button type="submit" disabled={!dirty || !cleanName || saving || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)] hover:bg-[var(--cliente-primary-hover)]`}>
+      <button type="submit" disabled={!dirty || !cleanName || saving || checking || preparing || Boolean(conflict)} className={`${buttonClass} bg-[var(--cliente-primary)] text-[var(--cliente-on-primary)] hover:bg-[var(--cliente-primary-hover)]`}>
         {saving ? "Salvando…" : editingPhoto ? "Salvar foto" : "Salvar nome"}
       </button>
       <button type="button" disabled={saving} onClick={cancelEdit} className={outlineClass}>Cancelar edição</button>
