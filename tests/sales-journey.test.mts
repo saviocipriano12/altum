@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deriveSalesJourney, inferSalesMotion } from "../lib/sales-journey.ts";
+import { intent } from "./fixtures/buyer-intent.mts";
 
 const NOW = new Date("2026-08-23T15:00:00.000Z");
 
@@ -10,7 +11,7 @@ test("barbearia fecha oferecendo horarios, sem inventar reuniao", () => {
   const result = deriveSalesJourney({
     now: NOW,
     settings,
-    lead: { nome: "Joao", pipelineStage: "em_negociacao" },
+    lead: { nome: "Joao", pipelineStage: "em_negociacao", aiBuyerIntent: intent("meeting_requested", "Vamos agendar um horário.") },
     chats: [{ channel: "whatsapp", lastClientMessageAt: "2026-08-23T14:55:00.000Z" }],
   });
   assert.equal(result.action, "offer_time_slots");

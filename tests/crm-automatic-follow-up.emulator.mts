@@ -17,6 +17,7 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
   const { getChatStateDocId } = await import("../lib/server/chat-state-identity");
   const { runAutomaticFollowUpCandidatePass } = await import("../lib/server/crm/automatic-follow-up-worker");
   const { runScheduledCommercialFollowUpPass } = await import("../lib/server/crm/scheduled-follow-up");
+  const { observeConversationCommercialState } = await import("../lib/server/crm/conversation-intelligence");
   const tenantId = "qa_auto_return_" + randomUUID().replaceAll("-", "");
   const uid = tenantId + "_owner", channelId = tenantId + "_wa";
   const email = uid + "@qa.invalid", password = randomUUID() + "Aa!1";
@@ -273,6 +274,28 @@ test("a configured assistant resumes a quiet opportunity once and rechecks autho
     } finally {
       t.mock.timers.reset();
     }
+    // A later factual question does not withdraw an earlier request for time.
+    async function recordEarlierPause(fixture: Awaited<ReturnType<typeof deliver>>) {
+      const source = adminDb.collection("messages").doc(fixture.chat.id + "_earlier_pause");
+      await source.set({ tenantId, chatId: fixture.chat.id, leadId: fixture.lead.id, sender: "client", type: "text",
+        text: "Vou pensar. Eu te aviso quando decidir.", createdAt: new Date(Date.now() - 10_000) });
+      assert.equal((await observeConversationCommercialState({ tenantId, chatId: fixture.chat.id, messageId: source.id })).observed, true);
+      assert.equal((await fixture.lead.get()).get("aiBuyerIntent.kind"), "decision_pause");
+    }
+    const pausedBeforeSchedule = await deliver("pausa_anterior_a_pergunta", false, "O histórico fica salvo?");
+    await recordEarlierPause(pausedBeforeSchedule);
+    assert.deepEqual(await runAutomaticFollowUpCandidatePass(5), { scheduled: 0, skipped: 1, pending: 0 });
+    const pausedAfterSchedule = await deliver("pausa_anterior_validada_apos_agendamento", false, "Posso usar no computador?");
+    assert.equal((await runAutomaticFollowUpCandidatePass(5)).scheduled, 1);
+    const [pausedJob] = (await jobs.where("tenantId", "==", tenantId).where("type", "==", "commercial_scheduled_follow_up")
+      .where("chatId", "==", pausedAfterSchedule.chat.id).get()).docs;
+    await recordEarlierPause(pausedAfterSchedule);
+    t.mock.timers.enable({ apis: ["Date"], now: pausedJob.get("executeAfter").toMillis() + 1000 });
+    try {
+      assert.equal((await runScheduledCommercialFollowUpPass(5)).sent, 0);
+      assert.equal((await pausedJob.ref.get()).get("status"), "cancelled");
+      assert.match((await pausedJob.ref.get()).get("endReason"), /cliente pediu tempo/i);
+    } finally { t.mock.timers.reset(); }
   } finally {
     globalThis.fetch = originalFetch;
     for (const collection of await adminDb.listCollections()) {

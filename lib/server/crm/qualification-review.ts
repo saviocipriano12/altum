@@ -8,6 +8,9 @@ import { currentCommercialField } from "@/lib/crm-current-facts";
 import { loadTenantPipelineInTransaction } from "@/lib/server/crm/pipeline";
 import { evaluateLeadQualification } from "@/lib/server/crm/qualification";
 import { buildLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
+import { readBuyerIntent } from "@/lib/buyer-intent";
+import { buyerIntentFence, buyerIntentSourceMatches } from "./buyer-intent";
+import { matchesConversationCommercialFence } from "./conversation-commercial-context";
 
 export class QualificationReviewError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -77,6 +80,12 @@ export async function saveQualificationReview(context: Context, body: unknown) {
       const { stages } = await loadTenantPipelineInTransaction(tx, context.tenantId);
       const chats = await tx.get(adminDb.collection("chats").where("tenantId", "==", context.tenantId).where("leadId", "==", context.leadId).limit(1));
       const nextLead = { ...row, customFields: { ...custom, ...Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, (value as string).trim()])) }, aiFieldEvidence: nextEvidence };
+      const intent = readBuyerIntent(nextLead);
+      if (intent) {
+        const source = await tx.get(adminDb.collection("messages").doc(intent.messageId));
+        if (intent.tenantId !== context.tenantId || intent.leadId !== context.leadId || !buyerIntentSourceMatches(intent, source) ||
+            !await matchesConversationCommercialFence(tx, buyerIntentFence(intent))) Object.assign(nextLead, { aiBuyerIntent: null });
+      }
       const signal = record(record(row.qualification).aiSignal);
       const qualification = evaluateLeadQualification({ lead: nextLead, stages, aiSignals: Object.keys(signal).length ? [signal] : [], relatedChats: chats.docs.map(doc => doc.data()) });
       projection.qualification = qualification;

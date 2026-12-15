@@ -1,6 +1,7 @@
 import { suggestPipelineStageForAiAction } from "@/lib/ai-next-actions";
 import { normalizePipelineStageId, type PipelineStageDefinition } from "@/lib/pipeline";
 import { currentCommercialField } from "@/lib/crm-current-facts";
+import { readBuyerIntent, isBuyingIntent, qualificationDisposition, type BuyerIntent } from "@/lib/buyer-intent";
 
 export type LeadQualificationReason = {
   code: string;
@@ -24,6 +25,7 @@ export type LeadQualification = {
     nextAction: string | null;
     confidence: number | null;
   };
+  buyerIntent?: BuyerIntent | null;
   updatedAt: string;
 };
 
@@ -43,35 +45,6 @@ function asRecord(value: unknown) {
 
 function createReason(input: LeadQualificationReason) {
   return input;
-}
-
-function inferBand(score: number, nextAction: string | null) {
-  if (nextAction === "assumir_handoff_humano") {
-    return {
-      band: "handoff" as const,
-      label: "Pronto para handoff",
-      nextAction: "alertar_humano",
-    };
-  }
-  if (score >= 75) {
-    return {
-      band: "sales_ready" as const,
-      label: "Pronto para proposta ou reuniao",
-      nextAction: "agendar_reuniao_ou_proposta",
-    };
-  }
-  if (score >= 45) {
-    return {
-      band: "warming" as const,
-      label: "Em qualificacao ativa",
-      nextAction: "aprofundar_descoberta",
-    };
-  }
-  return {
-    band: "cold" as const,
-    label: "Precisa qualificar melhor",
-    nextAction: "coletar_contexto_minimo",
-  };
 }
 
 export function evaluateLeadQualification(input: {
@@ -347,10 +320,11 @@ export function evaluateLeadQualification(input: {
 
   score = Math.max(0, Math.min(100, score));
 
-  const band = inferBand(score, aiNextAction);
-  const scoreStage = score >= 80
-      ? "proposta"
-      : score >= 55
+  const buyerIntent = readBuyerIntent(input.lead);
+  const band = qualificationDisposition(score, aiNextAction, buyerIntent);
+  const ready = isBuyingIntent(buyerIntent);
+  const holding = buyerIntent && ["evaluating", "decision_pause", "callback_requested", "declined", "human_requested"].includes(buyerIntent.kind) || aiNextAction === "aguardar_retorno_cliente";
+  const scoreStage = score >= 55
         ? "qualificacao"
         : score >= 30
           ? "contato"
@@ -358,13 +332,15 @@ export function evaluateLeadQualification(input: {
   const currentStage = normalizePipelineStageId(input.lead.pipelineStage || input.lead.stage || "captado");
   // Preserve configured labels/descriptions and terminal flags. Never invent a
   // default column or map an unknown custom stage merely by its position.
-  const recommendedStage = suggestPipelineStageForAiAction(aiNextAction, input.stages) ||
+  const recommendedStage = input.stages.find(stage => stage.id === currentStage)?.isTerminal || holding ? currentStage :
+    suggestPipelineStageForAiAction(ready ? band.nextAction : aiNextAction && !/proposta|agendar|checkout|fechar|sugerir_oferta/.test(aiNextAction) ? aiNextAction : null, input.stages) ||
     input.stages.find(stage => stage.id === scoreStage && !stage.isTerminal)?.id ||
     input.stages.find(stage => stage.id === currentStage)?.id ||
     input.stages.find(stage => !stage.isTerminal)?.id || currentStage;
 
   return {
     score,
+    buyerIntent,
     band: band.band,
     label: band.label,
     recommendedStage: normalizePipelineStageId(recommendedStage),

@@ -12,10 +12,11 @@ type SourceNavigation = NonNullable<ComponentProps<typeof CommercialEvidenceFact
 const buttonClass = "inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold disabled:opacity-50";
 const secondaryButton = `${buttonClass} border border-[var(--cliente-border)] text-[var(--cliente-card-text)]`;
 
-export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange, evidence, returnTo, onConversationSource }: {
+export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSaved, onEditingChange, evidence, returnTo, onConversationSource, statusLabel }: {
   tenantId: string; leadId: string; canEdit: boolean; onSaved: () => Promise<void>;
   onEditingChange?: (editing: boolean) => void; evidence: Evidence[]; returnTo?: string;
   onConversationSource?: (href: string, event: Parameters<SourceNavigation>[0]) => void;
+  statusLabel?: string;
 }) {
   const titleId = useId();
   const [opened, setOpened] = useState(false);
@@ -187,6 +188,7 @@ export function CommercialQualificationReview({ tenantId, leadId, canEdit, onSav
         className={`${buttonClass} text-[var(--cliente-primary)]`}
         onClick={event => opened ? closeReview() : openReview(event)}>{opened ? "Cancelar" : onConversationSource ? "Editar dados" : "Editar"}</button> : null}
     </div>
+    {statusLabel && !opened ? <p className="mb-2 text-sm text-[var(--cliente-card-text-soft)]">{statusLabel}</p> : null}
     {notice ? <p role="status" className="mb-2 text-xs text-[var(--cliente-card-text-soft)]">{notice}</p> : null}
     {opened ? <form onSubmit={saveReview} className="space-y-3 pb-2" aria-busy={Boolean(busy)}>
       {busy === "read" ? <p role="status" className="text-sm text-[var(--cliente-card-text-soft)]">Carregando dados…</p> : null}

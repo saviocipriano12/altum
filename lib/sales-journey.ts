@@ -1,3 +1,5 @@
+import { isBuyingIntent, protectsCustomerTiming, readBuyerIntent } from "./buyer-intent";
+
 export type SalesMotion =
   | "consultative"
   | "appointment"
@@ -97,7 +99,6 @@ const ACTION_LABELS: Record<SalesAction, string> = {
 
 const WON_STAGES = new Set(["fechado", "ganho", "won", "cliente", "venda_concluida", "pago"]);
 const LOST_STAGES = new Set(["perdido", "lost", "descartado"]);
-const READY_STAGES = new Set(["proposta_enviada", "negociacao", "em_negociacao", "checkout_enviado", "avaliacao"]);
 
 function text(value: unknown, max = 600) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -239,14 +240,14 @@ export function deriveSalesJourney(input: SalesJourneyInput): SalesJourneyRecomm
   const objection = inferObjection(lead, chats);
   const lastInboundAt = Math.max(time(lead.lastInboundAt), time(lead.aiLastInboundAt), ...chats.map((chat) => time(chat.lastClientMessageAt)));
   const lastOutboundAt = Math.max(time(lead.lastOutboundAt), ...chats.map((chat) => time(chat.lastAgentMessageAt)));
-  const lastInteractionAt = Math.max(lastInboundAt, lastOutboundAt, time(latest.lastMessageTime), time(lead.updatedAt), time(lead.createdAt));
   const channel = normalize(latest.channel || lead.channel || lead.origem);
   const attempt = Math.max(1, Number(latest.followUpCount || lead.followUpCount || lead.contactAttempts || 1));
   const isWon = WON_STAGES.has(stage) || Boolean(lead.convertedAt || lead.wonAt || lead.paidAt);
   const isLost = LOST_STAGES.has(stage);
   const inboundWaiting = lastInboundAt > 0 && lastInboundAt >= lastOutboundAt;
   const hasOutbound = lastOutboundAt > 0;
-  const isReady = READY_STAGES.has(stage) || includesAny(normalize(lead.aiNextAction), ["proposta", "checkout", "agendar", "fechar"]);
+  const buyerIntent = readBuyerIntent(lead);
+  const isReady = isBuyingIntent(buyerIntent);
 
   let lifecycle: SalesLifecycle = "new";
   let action: SalesAction = "send_first_contact";
@@ -271,7 +272,14 @@ export function deriveSalesJourney(input: SalesJourneyInput): SalesJourneyRecomm
       ? "A venda já foi concluída; use o histórico antes de sugerir complemento, recompra ou upgrade."
       : "Primeiro confirme entrega, acesso e satisfação; o upsell vem depois do valor entregue.";
     dueAt = action === "suggest_next_offer" ? now.toISOString() : new Date(Math.max(nowMs, saleAt + 24 * 3_600_000)).toISOString();
-  } else if (objection && inboundWaiting) {
+  } else if (buyerIntent?.kind === "declined") {
+    lifecycle = "nurture"; action = "move_to_nurture"; urgency = "waiting"; dueAt = null;
+    reason = "O cliente informou que não quer prosseguir. Respeite a decisão antes de uma nova abordagem.";
+  } else if (protectsCustomerTiming(buyerIntent) && !inboundWaiting) {
+    lifecycle = "awaiting_reply"; action = "wait_for_reply"; urgency = "waiting"; dueAt = null;
+    reason = buyerIntent?.kind === "callback_requested" ? "O cliente pediu um retorno específico. Confira o pedido na Agenda antes de outra abordagem."
+      : "O cliente pediu tempo para avaliar. Aguarde a retomada ou um novo prazo combinado.";
+  } else if (objection && inboundWaiting && !buyerIntent) {
     lifecycle = "objection";
     action = "handle_objection";
     urgency = "now";

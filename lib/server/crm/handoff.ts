@@ -107,6 +107,7 @@ export async function buildLeadHandoffContext(input: {
   leadId: string;
   lead: Record<string, unknown>;
   qualification: {
+    band?: string;
     score: number;
     aiSignal: { decision: string | null; nextAction: string | null; confidence: number | null };
   };
@@ -184,15 +185,15 @@ export async function buildLeadHandoffContext(input: {
 
   const aiSignal = input.qualification.aiSignal;
   const shouldHandoff =
-    aiSignal.decision === "handoff" ||
-    aiSignal.nextAction === "assumir_handoff_humano" ||
-    input.qualification.score >= 80;
+    input.qualification.band === "handoff" ||
+    input.qualification.band === "sales_ready" ||
+    aiSignal.decision === "handoff" || aiSignal.nextAction === "assumir_handoff_humano";
 
   const reasonCode =
-    aiSignal.nextAction === "assumir_handoff_humano"
+    input.qualification.band === "handoff" || aiSignal.decision === "handoff" || aiSignal.nextAction === "assumir_handoff_humano"
       ? "ai_requested_handoff"
-      : input.qualification.score >= 80
-        ? "sales_ready_high_score"
+      : input.qualification.band === "sales_ready"
+        ? "buyer_requested_commercial_step"
         : "monitoring";
 
   return {

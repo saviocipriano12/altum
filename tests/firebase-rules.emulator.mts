@@ -126,6 +126,21 @@ test("o CRM pode atualizar o contato e a autorização de campanha é gravada pe
   await assertFails(updateDoc(lead, { "whatsappCampaignConsent.allowed": false }));
 });
 
+test("a intenção do comprador só pode ser registrada pelo servidor", async () => {
+  const manager = environment.authenticatedContext(identities.tenantOwner).firestore();
+  const lead = doc(manager, "leads", `buyer-intent-rules-${Date.now()}`);
+  const record = { tenantId: "tenant-a", nome: "Contato QA" };
+  await assertFails(setDoc(lead, { ...record, aiBuyerIntent: { kind: "purchase_requested" } }));
+  await assertSucceeds(setDoc(lead, record));
+  await assertFails(updateDoc(lead, { aiBuyerIntent: { kind: "purchase_requested" } }));
+  await environment.withSecurityRulesDisabled(async context => {
+    await updateDoc(doc(context.firestore(), "leads", lead.id), { aiBuyerIntent: { kind: "evaluating" } });
+  });
+  await assertSucceeds(updateDoc(lead, { nome: "Nome revisado" }));
+  await assertFails(updateDoc(lead, { "aiBuyerIntent.kind": "purchase_requested" }));
+  await assertFails(updateDoc(lead, { aiBuyerIntent: deleteField() }));
+});
+
 test("índice do CRM não aceita chaves forjadas nem dados de contato divergentes", async () => {
   const manager = environment.authenticatedContext(identities.tenantOwner).firestore();
   const lead = doc(manager, "leads", "indexed-contact");

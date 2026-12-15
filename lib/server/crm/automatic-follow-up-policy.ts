@@ -13,6 +13,9 @@ import { proactiveTime } from "@/lib/server/ai/proactive-activity";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { observationSnapshotVersion } from "./observation-receipt-identity";
 import { loadTenantPipelineInTransaction, TenantPipelineConfigurationError } from "./pipeline";
+import { protectsCustomerTiming, readBuyerIntent } from "@/lib/buyer-intent";
+import { buyerIntentFence } from "./buyer-intent";
+import { matchesConversationCommercialFence } from "./conversation-commercial-context";
 
 export const automaticFollowUpCandidateType = "commercial_automatic_follow_up_candidate";
 export const automaticFollowUpPolicyRef = (tenantId: string) => adminDb.collection("automatic_follow_up_policies").doc(tenantId);
@@ -68,6 +71,13 @@ function automaticReturnHold(inbound: DocumentSnapshot, tenantId: string, chatId
   }
   if (closesAutomaticFollowUp(message)) return "O cliente encerrou a conversa ou recusou a proposta.";
   return null;
+}
+
+async function savedCustomerTimingHold(tx: Transaction, tenantId: string, lead: DocumentSnapshot) {
+  const intent = readBuyerIntent(lead.data() || {});
+  return intent && intent.tenantId === tenantId && intent.leadId === lead.id && protectsCustomerTiming(intent) &&
+    await matchesConversationCommercialFence(tx, buyerIntentFence(intent))
+    ? "O cliente pediu tempo, um retorno específico ou encerrou a negociação. Confira a orientação registrada na conversa." : null;
 }
 
 async function assertNoAppointmentForAutomaticReturn(tx: Transaction, input: {
@@ -134,7 +144,7 @@ export async function readAutomaticFollowUpCandidate(tx: Transaction, input: {
       proactiveTime(outgoing.createTime) < policy.activatedAt ||
       aiConversationTextIdentity({ tenantId, chatId: chat.id, sourceMessageId: inboundMessageId, slot: "primary" }).jobId !== jobId) return null;
   const inbound = await tx.get(adminDb.collection("messages").doc(inboundMessageId));
-  if (automaticReturnHold(inbound, tenantId, chat.id, leadId)) return null;
+  if (automaticReturnHold(inbound, tenantId, chat.id, leadId) || await savedCustomerTimingHold(tx, tenantId, lead)) return null;
   const chatGeneration = observationSnapshotVersion(chat.createTime);
   const proof = { revision: policy.revision, sourceMessageId: message.id, inboundMessageId, chatGeneration, leadId,
     leadGeneration: observationSnapshotVersion(lead.createTime) };
@@ -173,7 +183,7 @@ export async function assertAutomaticFollowUpPolicy(tx: Transaction, input: {
     throw new AutomaticFollowUpUnavailable();
   }
   await assertTenantModule(tenantId, "ai");
-  const hold = automaticReturnHold(inbound, tenantId, chat.id, lead.id);
+  const hold = automaticReturnHold(inbound, tenantId, chat.id, lead.id) || await savedCustomerTimingHold(tx, tenantId, lead);
   if (hold) throw new AutomaticFollowUpUnavailable(hold);
   const { stages } = await loadTenantPipelineInTransaction(tx, tenantId).catch(error => {
     if (error instanceof TenantPipelineConfigurationError) {

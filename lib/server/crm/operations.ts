@@ -14,6 +14,8 @@ import { commitAutomaticLeadPatch, isCrmFieldManuallyOwned } from "@/lib/server/
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { prepareConversationProjectionEffects, type ConversationProjectionTask } from "@/lib/server/crm/conversation-projection-effects";
 import { conversationStageTransitionId, processConversationStageTransition } from "@/lib/server/crm/conversation-stage-transition";
+import { buyerIntentFence, leadWithCurrentBuyerIntent } from "./buyer-intent";
+import { protectsCustomerTiming } from "@/lib/buyer-intent";
 
 type GenericRow = { id: string } & Record<string, unknown>;
 
@@ -172,15 +174,16 @@ type LeadCommercialInput = {
 };
 
 export async function readLeadCommercialSummary(input: LeadCommercialInput) {
-  const [stages, aiSignals, relatedChats, settings] = await Promise.all([
+  const [stages, aiSignals, relatedChats, settings, currentLead] = await Promise.all([
     loadTenantPipelineStages(input.tenantId),
     listRecentAiSignals(input.tenantId, input.leadId),
     listRelatedChats(input.tenantId, input.leadId, cleanText(input.lead.telefone, 40)),
     getTenantSettings(input.tenantId),
+    leadWithCurrentBuyerIntent(input.tenantId, input.leadId, input.lead),
   ]);
 
   const qualification = evaluateLeadQualification({
-    lead: input.lead,
+    lead: currentLead,
     stages,
     aiSignals,
     relatedChats,
@@ -190,7 +193,7 @@ export async function readLeadCommercialSummary(input: LeadCommercialInput) {
     stages,
   });
   const salesJourney = deriveSalesJourney({
-    lead: input.lead,
+    lead: currentLead,
     chats: relatedChats,
     settings: settings as Record<string, unknown>,
   });
@@ -306,7 +309,7 @@ export async function syncLeadCommercialState(input: {
   const policyStage = analysis.stages.find((item) => item.id === policyStageId) || analysis.stages[0];
   const journey = analysis.salesJourney;
   const journeyDueAt = journey.dueAt ? new Date(journey.dueAt) : null;
-  if (!input.customerControlsTiming && policyStage && !policyStage.isTerminal && journeyDueAt && journey.action !== "move_to_nurture") {
+  if (!input.customerControlsTiming && !protectsCustomerTiming(analysis.qualification.buyerIntent || null) && policyStage && !policyStage.isTerminal && journeyDueAt && journey.action !== "move_to_nurture") {
     const journeyTaskType = journey.action === "send_proposal"
       ? "proposta"
       : journey.action === "offer_time_slots" || journey.action === "schedule_visit"
@@ -317,7 +320,7 @@ export async function syncLeadCommercialState(input: {
     taskPlan.push({
       title: `${journey.actionLabel}: ${cleanText(lead.nome, 140) || "contato"}`,
       type: journeyTaskType,
-      priority: journey.urgency === "now" || analysis.qualification.score >= 70 ? "high" : "medium",
+      priority: journey.urgency === "now" || analysis.qualification.band === "sales_ready" ? "high" : "medium",
       dueAt: journeyDueAt,
       reasonCode: `sales_journey_${journey.action}`,
       taskKey: buildTaskKey(`sales_journey_${journey.action}`, policyStage.id),
@@ -335,12 +338,15 @@ export async function syncLeadCommercialState(input: {
     });
   }
 
+  const intent = analysis.qualification.buyerIntent;
+  const effectFence = input.conversationFence || (intent ? buyerIntentFence(intent) : undefined);
   const committed = await commitAutomaticLeadPatch({ tenantId: input.tenantId, leadId: input.leadId,
     expectedVersion: leadSnap.updateTime!, patch,
-    ...(input.conversationFence ? {
-      verifyContext: (tx: FirebaseFirestore.Transaction) => matchesConversationCommercialFence(tx, input.conversationFence!),
+    ...(effectFence ? {
+      verifyContext: async (tx: FirebaseFirestore.Transaction) => await matchesConversationCommercialFence(tx, effectFence) &&
+        (!intent || await matchesConversationCommercialFence(tx, buyerIntentFence(intent))),
       prepareEffects: (tx: FirebaseFirestore.Transaction, current: FirebaseFirestore.DocumentData) => prepareConversationProjectionEffects(tx, current, {
-        fence: input.conversationFence!, stages: analysis.stages, tasks: taskPlan,
+        fence: effectFence, stages: analysis.stages, tasks: taskPlan,
         actorId: input.actorId || "crm_automation", actorName: input.actorName || "CRM Automation",
         ...(shouldAdvanceStage ? { stageChange: { previous: currentStage, next: analysis.qualification.recommendedStage } } : {}),
       }),
@@ -348,19 +354,19 @@ export async function syncLeadCommercialState(input: {
   if (!committed) return null;
 
   if (shouldAdvanceStage) {
-    if (!input.conversationFence) await leadRef.collection("events").add({
+    if (!effectFence) await leadRef.collection("events").add({
       type: "crm_stage_auto_advanced", title: "CRM avancou stage automaticamente",
       detail: `${currentStage} -> ${analysis.qualification.recommendedStage}`, reasonCode: "qualification_stage_upgrade",
       actorId: input.actorId || "crm_automation", actorName: input.actorName || "CRM Automation", createdAt: FieldValue.serverTimestamp(),
     });
-    if (input.conversationFence) await processConversationStageTransition(conversationStageTransitionId(input.conversationFence), input.tenantId);
+    if (effectFence) await processConversationStageTransition(conversationStageTransitionId(effectFence), input.tenantId);
     else await runPipelineStageSideEffects({
       tenantId: input.tenantId, leadId: input.leadId, previousStage: currentStage, nextStage: analysis.qualification.recommendedStage,
       actorId: input.actorId || "crm_automation", actorName: input.actorName || "CRM Automation", source: "crm_auto_stage_advance",
       metadata: { reasonCode: "qualification_stage_upgrade", score: analysis.qualification.score },
     });
   }
-  if (!input.conversationFence) for (const task of taskPlan) await ensureLeadTask({
+  if (!effectFence) for (const task of taskPlan) await ensureLeadTask({
     tenantId: input.tenantId, leadId: input.leadId, ...task, actorId: input.actorId, actorName: input.actorName, existingTasks,
   });
 

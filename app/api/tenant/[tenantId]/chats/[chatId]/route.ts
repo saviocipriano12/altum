@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { leadWithCurrentBuyerIntent } from "@/lib/server/crm/buyer-intent";
 import { commercialRecordIdentity, commercialPotentialValue } from "@/lib/crm-commercial-record";
 import { resolveWhatsAppGroupName } from "@/lib/server/messaging/whatsapp-group-name";
 import { FieldValue, type DocumentSnapshot } from "firebase-admin/firestore";
@@ -539,7 +540,7 @@ export async function GET(
     const relationshipSuggestion = relationshipMode && aiState?.lastMessageId
       ? await (await import("@/lib/server/ai/relationship-suggestion")).readRelationshipSuggestion({ tenantId, chatId, messageId: aiState.lastMessageId }) : null;
     const salesJourney = lead && !relationshipMode
-      ? deriveSalesJourney({ lead, chats: [chat], settings: settings as Record<string, unknown> })
+      ? deriveSalesJourney({ lead: await leadWithCurrentBuyerIntent(tenantId, lead.id, lead), chats: [chat], settings: settings as Record<string, unknown> })
       : null;
 
     return NextResponse.json({

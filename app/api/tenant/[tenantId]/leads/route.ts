@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { leadWithCurrentBuyerIntent, withBuyerReadinessPresentation } from "@/lib/server/crm/buyer-intent";
 import { commercialRecordIdentity, commercialPotentialValue, parseCommercialPotentialValue, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -24,6 +25,8 @@ const MAX_LEAD_SIGNAL_IDS = 80;
 
 type LeadItem = CommercialRecordIdentity & {
   id: string;
+  tenantId?: string;
+  aiBuyerIntent?: unknown;
   nome?: string;
   email?: string;
   telefone?: string;
@@ -185,9 +188,11 @@ async function readLeadPageChatSummary(tenantId: string, leads: LeadItem[], comp
   }
 }
 
-function leadPageSignals(leads: LeadItem[], chatRows: ChatRow[] | null, settings: Record<string, unknown>) {
-  return leads.map((lead) => {
-    if (!chatRows) return { id: lead.id, chatSummary: null };
+async function leadPageSignals(tenantId: string, leads: LeadItem[], chatRows: ChatRow[] | null, settings: Record<string, unknown>) {
+  return Promise.all(leads.map(async (lead) => {
+    const currentLead = withBuyerReadinessPresentation(await leadWithCurrentBuyerIntent(tenantId, lead.id, lead));
+    const readiness = { qualification: currentLead.qualification };
+    if (!chatRows) return { id: lead.id, ...readiness, chatSummary: null };
     const phone = normalizePhone(lead.telefone);
     const related = chatRows.filter(chat => typeof chat.leadId === "string" && chat.leadId
       ? chat.leadId === lead.id : Boolean(phone && normalizePhone(chat.contactPhone) === phone));
@@ -199,11 +204,12 @@ function leadPageSignals(leads: LeadItem[], chatRows: ChatRow[] | null, settings
     const lastInteractionAt = related.map(chat => chat.lastMessageTime || chat.updatedAt || null).sort((a, b) => toTime(b) - toTime(a))[0] || null;
     return {
       id: lead.id,
+      ...readiness,
       contactPhotoUrl: lead.contactPhotoUrl || related.map(chat => cleanString(chat.contactPhotoUrl)).find(Boolean) || "",
       chatSummary: { total: related.length, open, pending, resolved, unresolved, highPriority, lastInteractionAt },
-      salesJourney: deriveSalesJourney({ lead, chats: related, settings }),
+      salesJourney: deriveSalesJourney({ lead: currentLead, chats: related, settings }),
     };
-  });
+  }));
 }
 
 export async function GET(
@@ -234,7 +240,7 @@ export async function GET(
           ? [{ ...record, ...commercialRecordIdentity(record), id: doc.id, timeline: [] } satisfies LeadItem] : [];
       });
       const rows = await readLeadPageChatSummary(tenantId, allowed, true, membership, user.uid);
-      return NextResponse.json({ ok: true, tenantId, items: leadPageSignals(allowed, rows, {}) });
+      return NextResponse.json({ ok: true, tenantId, items: await leadPageSignals(tenantId, allowed, rows, {}) });
     }
     const deferSignals = compact && url.searchParams.get("signals") === "deferred";
     const requestedLimit = Number(url.searchParams.get("limit") || DEFAULT_LEADS_LIMIT);
@@ -257,6 +263,8 @@ export async function GET(
         const data = doc.data() as Record<string, unknown>;
         return {
           id: doc.id,
+          tenantId,
+          aiBuyerIntent: data.aiBuyerIntent,
           ...commercialRecordIdentity(data),
           nome: typeof data.nome === "string" ? data.nome : "Lead",
           email: typeof data.email === "string" ? data.email : "",
@@ -319,7 +327,7 @@ export async function GET(
       .sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt));
 
     const chatRows = deferSignals ? null : await readLeadPageChatSummary(tenantId, leads, compact, membership, user.uid);
-    const signals = leadPageSignals(leads, chatRows, settings as Record<string, unknown>);
+    const signals = await leadPageSignals(tenantId, leads, chatRows, settings as Record<string, unknown>);
     const items = leads.map((lead, index) => ({ ...lead, ...signals[index] }));
 
     const total = Math.max(0, Number(totalSnap.data().count || 0));

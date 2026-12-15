@@ -152,4 +152,34 @@ test("failure of the lead query remains an explicit CRM error", async () => {
   }
 });
 
+test("list, deferred signals and board require current buyer evidence rather than an old cached ready label", async () => {
+  const { intentVersion } = await import("../lib/server/crm/buyer-intent");
+  const lead = adminDb.collection("leads").doc(leadId), chat = adminDb.collection("chats").doc(chatId);
+  const source = adminDb.collection("messages").doc(tenantId + "_proposal_request");
+  await source.set({ tenantId, chatId, leadId, sender: "client", type: "text", text: "Quero receber uma proposta.", createdAt: new Date() });
+  const [leadSnapshot, chatSnapshot, message] = await Promise.all([lead.get(), chat.get(), source.get()]);
+  await lead.update({ aiBuyerIntent: { schemaVersion: 1, kind: "proposal_requested", source: "customer_message", excerpt: message.get("text"),
+    tenantId, leadId, chatId, messageId: source.id, messageVersion: intentVersion(message.updateTime), messageGeneration: intentVersion(message.createTime),
+    leadGeneration: intentVersion(leadSnapshot.createTime), chatGeneration: intentVersion(chatSnapshot.createTime), contactId: null, contactGeneration: null,
+    selectionId: null, occurredAtMs: Date.now(), sourceOrder: `${String(message.createTime!.seconds).padStart(12, "0")}:${String(message.createTime!.nanoseconds).padStart(9, "0")}` },
+    qualification: { score: 100, band: "sales_ready", label: "Old ready label", nextAction: "preparar_proposta_comercial" } });
+  const live = await (await list()).json();
+  assert.equal(live.items[0].qualification.band, "sales_ready", "A valid request must survive the mapped lead DTO");
+  await source.update({ text: "Estou só comparando, obrigada." });
+  for (const query of ["view=compact", "view=compact&signals=deferred", "view=signals&leadId=" + leadId]) {
+    const response = await list(query);
+    assert.equal(response.status, 200);
+    const { items } = await response.json();
+    assert.equal(items[0].qualification.band, "warming", query);
+    assert.equal(items[0].qualification.buyerIntent, null);
+  }
+  const response = await getPipeline(new Request("http://127.0.0.1/pipeline", { headers: { authorization: "Bearer " + token } }),
+    { params: Promise.resolve({ tenantId }) });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  const boardLead = result.columns.flatMap((column: { items: Array<{ id: string; qualification: { band: string } }> }) => column.items).find((item: { id: string }) => item.id === leadId);
+  assert.equal(boardLead.qualification.band, "warming");
+  assert.equal((await lead.get()).get("qualification.label"), "Old ready label", "Display refresh must not rewrite historical records");
+});
+
 after(async () => { await adminDb.terminate(); });

@@ -6,6 +6,8 @@ import { crmObservationIdentity } from "@/lib/crm-observation-identity";
 import { commercialObservationReceiptIdentity, observationSnapshotVersion } from "@/lib/server/crm/observation-receipt-identity";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { extractObservedBuyerCompany, extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { readBuyerIntent, detectBuyerIntent, type BuyerIntent } from "@/lib/buyer-intent";
+import { buyerIntentFence, buyerIntentSourceMatches, intentVersion } from "./buyer-intent";
 import { readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
 import { conversationDeliveryStatus, isConversationReplyTurn, isUnconfirmedConversationTurn,
@@ -304,6 +306,17 @@ export async function observeConversationCommercialState(input: {
   const timingKind = timingContent && classifyConversationTurn(timingContent.text, String(timingRow?.type || "text"),
     timingContent.kind === "audio_transcription").kind;
   const customerControlsTiming = timingKind === "decision_pause" || timingKind === "customer_callback";
+  let buyerIntent: BuyerIntent | null = null;
+  for (const item of conversation) {
+    if (item.sender !== "client") continue;
+    const detected = detectBuyerIntent(item.text), snapshot = eligibleSources.find(doc => doc.id === item.id);
+    if (!detected || !snapshot?.createTime || !snapshot.updateTime) continue;
+    buyerIntent = { schemaVersion: 1, ...detected, source: "customer_message", tenantId, leadId, chatId, messageId: item.id,
+      messageVersion: intentVersion(snapshot.updateTime), messageGeneration: intentVersion(snapshot.createTime),
+      leadGeneration: intentVersion(commercialTarget.generation), chatGeneration: intentVersion(commercialTarget.chatGeneration), selectionId: commercialTarget.selectionId || null,
+      contactId: commercialTarget.contactId, contactGeneration: commercialTarget.contactGeneration ? intentVersion(commercialTarget.contactGeneration) : null,
+      occurredAtMs: timestamp(item.createdAt), sourceOrder: `${String(snapshot.createTime.seconds).padStart(12, "0")}:${String(snapshot.createTime.nanoseconds).padStart(9, "0")}` };
+  }
   const extracted: Record<string, string> = {};
   const evidence: Record<string, { messageId: string; excerpt: string; occurredAtMs: number; kind: string; enrichmentToken: string; sourceOrder?: string; sourceRevision?: string }> = {};
   let contractContextMessageIds: string[] = [];
@@ -422,6 +435,7 @@ export async function observeConversationCommercialState(input: {
       }
     }
     const evidenceIds = new Set([...Object.values(evidence).map(item => item.messageId), ...contractContextMessageIds]);
+    if (buyerIntent) evidenceIds.add(buyerIntent.messageId);
     if (customerControlsTiming && timingMessage) evidenceIds.add(timingMessage.id);
     if (budgetPromptId) evidenceIds.add(budgetPromptId);
     const evidenceSources = eligibleSources.filter(doc => evidenceIds.has(doc.id));
@@ -430,6 +444,13 @@ export async function observeConversationCommercialState(input: {
       if (currentSources.some((doc, index) => !doc.exists || !evidenceSources[index].createTime || !evidenceSources[index].updateTime ||
           !doc.createTime?.isEqual(evidenceSources[index].createTime!) || !doc.updateTime?.isEqual(evidenceSources[index].updateTime!))) return "context_changed";
     }
+    const priorIntent = readBuyerIntent(freshLead.data() || {});
+    const priorSource = priorIntent ? await transaction.get(adminDb.collection("messages").doc(priorIntent.messageId)) : null;
+    const priorValid = priorIntent && priorIntent.tenantId === tenantId && priorIntent.leadId === leadId &&
+      await matchesConversationCommercialFence(transaction, buyerIntentFence(priorIntent)) && priorSource && buyerIntentSourceMatches(priorIntent, priorSource);
+    const newerIntent = buyerIntent && (!priorValid || buyerIntent.messageId === priorIntent!.messageId ||
+      buyerIntent.occurredAtMs > priorIntent!.occurredAtMs || buyerIntent.occurredAtMs === priorIntent!.occurredAtMs && buyerIntent.sourceOrder >= priorIntent!.sourceOrder);
+    const intentPatch = newerIntent ? { aiBuyerIntent: buyerIntent } : !priorValid && priorIntent ? { aiBuyerIntent: FieldValue.delete() } : {};
     for (const item of Object.values(evidence)) {
       const original = evidenceSources.find(doc => doc.id === item.messageId);
       if (original?.createTime) item.sourceOrder = `${String(original.createTime.seconds).padStart(12, "0")}:${String(original.createTime.nanoseconds).padStart(9, "0")}`;
@@ -452,6 +473,7 @@ export async function observeConversationCommercialState(input: {
     if (commerceContextPatch) transaction.update(adminDb.collection("chats").doc(chatId), { commerceConversationContext: commerceContextPatch });
     transaction.set(adminDb.collection("leads").doc(leadId), {
       ...fieldPatch,
+      ...intentPatch,
       ...(commerceInterestPatch ? { commerceInterest: commerceInterestPatch } : {}),
       aiCommercialReadState: readProjection,
       ...(sourceContent.mediaContext && source === "client" && sourceTime >= timestamp(freshLead.data()?.aiLatestMediaInsight?.occurredAtMs) ? {

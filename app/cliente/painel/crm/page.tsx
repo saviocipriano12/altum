@@ -2164,6 +2164,7 @@ function CrmWorkspaceContent() {
           className={styles.profileDisclosure} /> : null}
         {tenant?.tenantId && (canOperate || selectedAiEvidence.length > 0) ? (
           <CommercialQualificationReview key={`${detailScope}:${canOperate}`} tenantId={tenant.tenantId} leadId={selectedLead.id} canEdit={canOperate}
+            statusLabel={detail?.qualification?.label || selectedLead.qualification?.label}
             onSaved={() => loadDetail(selectedLead.id)} onEditingChange={setReviewingQualification}
             evidence={selectedAiEvidence} returnTo={includeConversationSignals ? walletReturnHref(selectedLead.id) : undefined} />
         ) : null}
@@ -2470,7 +2471,7 @@ function CrmWorkspaceContent() {
             {selectedLead.notes ? <div><dt>Observações</dt><dd>{selectedLead.notes}</dd></div> : null}
             {selectedLead.heat ? <div><dt>Temperatura</dt><dd>{selectedLead.heat}</dd></div> : null}
             {typeof (selectedLead.score ?? detail?.qualification?.score) === "number" ? (
-              <div><dt>Pontuação</dt><dd>{selectedLead.score ?? detail?.qualification?.score}</dd></div>
+              <div><dt>Pontuação de perfil</dt><dd>{selectedLead.score ?? detail?.qualification?.score}</dd></div>
             ) : null}</dl>
           {canMoveStage ? <details className={styles.profileDisclosure}><summary>Mudar etapa</summary>{stageControl}</details> : null}
           {canManageAssignments ? (

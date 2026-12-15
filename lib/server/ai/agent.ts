@@ -3,6 +3,8 @@ import { FieldValue } from "firebase-admin/firestore";
 import { qualificationEvidenceAllowsMemoryUpdate } from "@/lib/crm-qualification-policy";
 import { extractObservedBuyerBudget, extractObservedBuyerCompany, extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { commercialFactMeaningIssue } from "@/lib/server/crm/commercial-fact-meaning";
+import { qualificationDisposition, readBuyerIntent } from "@/lib/buyer-intent";
+import { leadWithCurrentBuyerIntent } from "@/lib/server/crm/buyer-intent";
 import { asksForOwnBudgetInContext } from "./conversation-policy";
 import { readObservedBuyerBudget } from "./buyer-budget-recall";
 import { findBuyerContextRecall } from "./buyer-context-recall";
@@ -2822,13 +2824,6 @@ function mapTemperatureToScore(temperature?: string | null) {
   return 55;
 }
 
-function mapTemperatureToQualificationBand(temperature?: string | null) {
-  const normalized = sanitizeText(temperature, 20).toLowerCase();
-  if (normalized === "hot") return "sales_ready";
-  if (normalized === "warm") return "warming";
-  return "cold";
-}
-
 function hasMinimumClosingContext(input: {
   plannerConfidence: number;
   businessType?: string | null;
@@ -3196,6 +3191,8 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
   ].filter(Boolean);
   const mergedTags = Array.from(new Set([...currentTags, ...aiTags])).slice(0, 12);
 
+  const buyerIntent = readBuyerIntent(await leadWithCurrentBuyerIntent(input.tenantId, leadId, leadData));
+  const disposition = qualificationDisposition(qualificationScore, input.plan.decision === "handoff" ? "assumir_handoff_humano" : input.plan.nextAction || null, buyerIntent);
   const leadPatch: Record<string, unknown> = {
     tenantId: input.tenantId,
     aiConversationStage: input.plan.stateAfter,
@@ -3242,20 +3239,11 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
     aiMemory,
     qualification: {
       score: qualificationScore,
-      band:
-        input.plan.decision === "handoff"
-          ? "handoff"
-          : mapTemperatureToQualificationBand(input.plan.commercialTemperature || null),
-      label:
-        input.plan.decision === "handoff"
-          ? "Pronto para handoff humano"
-          : input.plan.commercialTemperature === "hot"
-            ? "Pronto para proposta"
-            : input.plan.commercialTemperature === "warm"
-              ? "Em aquecimento comercial"
-              : "Descoberta em andamento",
+      band: disposition.band,
+      label: disposition.label,
+      buyerIntent,
       recommendedStage: null,
-      nextAction: input.plan.nextAction || null,
+      nextAction: disposition.nextAction,
       missingFields,
       reasons: [
         aiMemory.businessType

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { leadWithCurrentBuyerIntent, withBuyerReadinessPresentation } from "@/lib/server/crm/buyer-intent";
 import { commercialRecordIdentity, commercialPotentialValue, commercialValueCoverage, type CommercialRecordIdentity } from "@/lib/crm-commercial-record";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
@@ -254,10 +255,10 @@ export async function GET(
 
     const now = Date.now();
     const stageMap = new Map(stages.map((stage) => [stage.id, stage]));
-    const leads = leadsSnap.docs
+    const leads = (await Promise.all(leadsSnap.docs
       .slice(0, 240)
       .filter(doc => canAccessAssignedCommercialRecord(membership, user.uid, doc.data()))
-      .map((doc) => formatLead(doc.id, doc.data() as Record<string, unknown>))
+      .map(async (doc) => formatLead(doc.id, withBuyerReadinessPresentation(await leadWithCurrentBuyerIntent(tenantId, doc.id, doc.data()))))))
       .sort((a, b) => getStageStartedAt(b) - getStageStartedAt(a));
 
     const columns = stages.map((stage) => {
