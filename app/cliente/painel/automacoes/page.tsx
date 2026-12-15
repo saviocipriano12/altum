@@ -29,6 +29,8 @@ import { AUTOMATION_ACTION_LIMIT, automationActivation, automationFieldNumber, a
 import { fetchInboxJson } from "@/lib/inbox-request";
 import styles from "./automation-workspace.module.css";
 import { AutomationShortcuts } from "./automation-shortcuts";
+import AutomaticFollowUpSettings from "../ia/automatic-follow-up-settings";
+import { canConfigureAutomaticReturn } from "@/lib/client-automatic-follow-up";
 
 type AutomationActionType = TenantAutomationActionType;
 type AutomationTrigger =
@@ -1096,6 +1098,9 @@ function AutomationWorkspace() {
             templates.current.querySelector("summary")?.focus();
           }
         }} /> : null}
+
+      {tenant?.tenantId && canConfigureAutomaticReturn({ hasCapability, hasModule })
+        ? <AutomaticFollowUpSettings tenantId={tenant.tenantId} /> : null}
 
       {listLoaded ? <>
       <section aria-label="Resumo das automações" className={styles.metrics}>
