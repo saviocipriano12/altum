@@ -5,6 +5,10 @@ import { isConversationReplyTurn, isUndeliveredConversationTurn, selectConversat
 
 const PRICE_QUESTION = /\b(?:quanto (?:custa|fica)|qual (?:e )?(?:o |a )?(?:preco|valor|mensalidade)|(?:saber|informar) (?:o |a )?(?:preco|valor|mensalidade))\s+(?:(?:do|da|o|a|de)\s+)?((?:plano|pacote|servico) .+)$/;
 const FIXED_PRICE = /^(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s+custa\s+R\$\s*(\d+(?:\.\d{3})*(?:,\d{2})?)(\s+(?:(?:por|ao)\s+(?:m[êe]s|ano)|mensais|anuais|[àa] vista))?\.?$/iu;
+export function parsePublishedFixedPriceSentence(sentence: string) {
+  const match = sentence.match(FIXED_PRICE);
+  return match ? { name: match[1], amount: match[2], cadence: match[3] || "", text: sentence } : null;
+}
 const CONTRACT_CHOICE = /\b(?:quero|vou|gostaria de)\s+(?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servico) .+)$/;
 const CONTRACT_QUESTION = /\bcomo(?: eu)?(?: faco para| posso)?\s+(?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servico) .+)$/;
 const CONTRACT_CONTACT = /^para (?:contratar|assinar)\s+(?:(?:o|a)\s+)?((?:plano|pacote|servi[cç]o)\s+[\p{L}\d][\p{L}\d -]{0,68}?)\s*,\s*informe\s+(?:o\s+|seu\s+)?e-?mail profissional para a equipe preparar a minuta\.?$/iu;

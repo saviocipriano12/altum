@@ -5,6 +5,7 @@ import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
 import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { verifiedBudgetRecallWithoutAmounts } from "./buyer-budget-recall";
 import { disclosesAccessCredential, mentionsPaymentSecrets, offersOrDisclosesAccessCredential, solicitsAccessCredential } from "./credential-guidance";
+import { preservePublishedAccessScope } from "./published-access-scope";
 import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetAndGoal, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
@@ -186,6 +187,7 @@ export function composeAiResponse(input: {
   observedBuyerBudget?: string | null;
   pricePolicySources?: readonly { content: string }[];
   closingProcessSources?: readonly { type?: string; content: string; schedulingRules?: string | null }[];
+  knowledgeSources?: readonly { type: string; content: string; useInAi?: boolean }[];
   buyerEmailPreviouslyShared?: boolean;
   verifiedInventory?: boolean;
   verifiedPayment?: boolean;
@@ -421,6 +423,12 @@ export function composeAiResponse(input: {
   const privacy = enforceRelationshipPrivacyBoundary({ inboundText, responseText: text });
   if (privacy.applied) transformations.push(`privacy_boundary:${privacy.reason}`);
   if (!input.preserveLineBreaks || privacy.applied || !sameContent(privacy.text, text)) text = privacy.text;
+  if (!privacy.applied) {
+    const access = preservePublishedAccessScope(text, input.knowledgeSources || []);
+    if (access.constrained) transformations.push("published_access_scope_preserved");
+    if (access.unverified) blockedReasons.push("unverified_access_scope");
+    if (access.constrained || access.unverified) text = access.text;
+  }
   const relationship = removeAnsweredRelationshipQuestions(text, input.relationshipState || null);
   if (relationship.removedFactKeys.length) transformations.push("answered_question_removed");
   if (!input.preserveLineBreaks || relationship.removedFactKeys.length || !sameContent(relationship.text, text)) text = relationship.text;

@@ -30,10 +30,13 @@ export function verifiedBudgetRecallWithoutAmounts(inbound: string, reply: strin
   const proven = declared ?? observed;
   if (!proven) return reply;
   const expected = amount(proven);
-  if (expected === null || /\b(?:pre[cç]o|custa|custar|cobramos|cobrado|mensalidade|desconto|parcelamos|pagar[aá]|pague)\b/i.test(reply)) return reply;
+  if (expected === null) return reply;
   return reply.replace(/R\$\s*\d+(?:[.,]\d+)*(?:\s*(?:mil|k)\b)?|\b\d+(?:[.,]\d+)*\s+(?:mil\s+)?reais?\b/gi, (currency, offset: number) => {
     const prefix = reply.slice(Math.max(0, offset - 90), offset);
-    const attributed = /(?:seu|vosso|nosso)\s+(?:limite|teto|or[cç]amento)[^.!?;]{0,65}$|or[cç]amento\s+(?:informado|que voc[eê] (?:informou|falou|passou))[^.!?;]{0,50}$/i.test(prefix);
-    return attributed && amount(currency) === expected ? "[orçamento informado]" : currency;
+    const confirmedCustomerContext = /\bentendi que voc[eê]s?\b[^.!?;]*$/i.test(reply.slice(0, offset));
+    const attribution = prefix.match(/(?:seu|vosso|nosso)\s+(?:limite|teto|or[cç]amento)[^.!?;]{0,65}$|or[cç]amento\s+(?:informado|que voc[eê] (?:informou|falou|passou))[^.!?;]{0,50}$/i)?.[0]
+      || (confirmedCustomerContext ? prefix.match(/\bcom um or[cç]amento\s+(?:de\s+)?(?:at[eé]\s+)?$/i)?.[0] : undefined);
+    const isQuote = attribution && /\b(?:pre[cç]o|custa|custar|cobramos|cobrado|mensalidade|desconto|parcelamos|pagar[aá]|pague|plano|produto|pacote|servi[cç]o|assinatura)\b/i.test(attribution);
+    return attribution && !isQuote && amount(currency) === expected ? "[orçamento informado]" : currency;
   });
 }

@@ -5,6 +5,8 @@ import { extractObservedBuyerBudget, extractObservedCommercialFacts, readContext
 import { asksForOwnBudgetInContext } from "./conversation-policy";
 import { readObservedBuyerBudget } from "./buyer-budget-recall";
 import { findBuyerContextRecall } from "./buyer-context-recall";
+import { containsPublishedPriceClaim, verifyPublishedCatalogReplyPrice } from "./published-catalog-price";
+import { containsPublishedAccessClaim } from "./published-access-scope";
 import { singleCatalogOfferId, referencesExplicitCatalogOffer, isGenericCatalogPriceRequest } from "@/lib/ai-catalog-conversation-context";
 import { commercialFieldDefinitions, currentCommercialField, type CommercialField } from "@/lib/crm-current-facts";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -32,7 +34,7 @@ import {
 import { runConversationAgent } from "@/lib/server/ai/router";
 import { boundedConversationText, conversationDeliveryStatus, isUnconfirmedConversationTurn } from "@/lib/server/ai/conversation-context";
 import { conversationMessageRemoved, conversationMessageSender, readConversationThroughSource } from "@/lib/server/ai/conversation-history";
-import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
+import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, parsePublishedFixedPriceSentence, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { aiConversationTextIdentity, deliverAiConversationText } from "@/lib/server/ai/text-delivery";
 import { normalizeAppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 import { appointmentHandoffReasons } from "@/lib/inbox-handoff-context";
@@ -1995,14 +1997,16 @@ function summarizeForResponsible(messages: ConversationMessage[]) {
   return bullets.slice(0, 5);
 }
 
+type RetrievedKnowledge = { docs: KbDoc[]; facts: KbDoc[]; complete: boolean; readAt: number };
+const PUBLISHED_PRICE_MAX_AGE_MS = 120_000;
 async function fetchKbDocs(
   tenantId: string,
   inboundText: string,
   retrievalMode: "keyword" | "hybrid" | "semantic" = "keyword",
   includeCatalogFallback = false,
   turnPolicy?: ConversationTurnPolicy
-) {
-  if (turnPolicy && !turnPolicy.shouldRetrieveKnowledge) return [];
+): Promise<RetrievedKnowledge> {
+  if (turnPolicy && !turnPolicy.shouldRetrieveKnowledge) return { docs: [], facts: [], complete: false, readAt: Date.now() };
   const snap = await adminDb
     .collection("kb_docs")
     .where("tenantId", "==", tenantId)
@@ -2167,7 +2171,13 @@ async function fetchKbDocs(
     .filter((item) => item.content || item.retrievalContent);
 
   const rawCatalogCount = snap.docs.filter(doc => String(doc.get("type") || "faq").toLowerCase() === "catalog").length;
-  const singleOffer = singleCatalogOfferId(baseDocs, snap.size < MAX_KB_DOCS && rawCatalogCount === 1);
+  let singleOffer = singleCatalogOfferId(baseDocs, snap.size < MAX_KB_DOCS && rawCatalogCount === 1);
+  const singleName = baseDocs.find(doc => doc.id === singleOffer)?.productName;
+  if (singleOffer && singleName && baseDocs.some(doc => ["faq", "policy"].includes(doc.type) && doc.useInAi !== false &&
+      splitConversationSentences(doc.content).some(sentence => {
+        const declaration = parsePublishedFixedPriceSentence(sentence);
+        return declaration && normalizeComparable(declaration.name) !== normalizeComparable(singleName);
+      }))) singleOffer = null;
   const allowCatalog = turnPolicy?.allowCatalog === true || Boolean(detectVerifiedCommercialFactRequest(inboundText)) ||
     Boolean(extractObservedBuyerBudget(inboundText) && referencesExplicitCatalogOffer(inboundText, baseDocs));
   const messageWords = normalizeWords(inboundText);
@@ -2190,9 +2200,11 @@ async function fetchKbDocs(
 
   const minimumScore = knowledgeScoreThreshold(retrievalMode);
   const matched = scored.filter(
-    (doc) => doc.score >= minimumScore && (doc.type !== "catalog" || allowCatalog)
+    (doc) => (doc.score >= minimumScore || Boolean(doc.singleCatalogOffer && doc.productName && isGenericCatalogPriceRequest(inboundText))) &&
+      (doc.type !== "catalog" || allowCatalog)
   );
-  if (!includeCatalogFallback) return matched.slice(0, 40);
+  const facts = { facts: baseDocs, complete: snap.size < MAX_KB_DOCS, readAt: Date.now() };
+  if (!includeCatalogFallback) return { docs: matched.slice(0, 40), ...facts };
   const fallbackCatalog = scored.filter(
     (doc) =>
       doc.type === "catalog" &&
@@ -2201,7 +2213,7 @@ async function fetchKbDocs(
   );
   const merged = new Map<string, KbDoc>();
   for (const doc of [...matched, ...fallbackCatalog]) merged.set(doc.id, doc);
-  return Array.from(merged.values()).slice(0, 60);
+  return { docs: Array.from(merged.values()).slice(0, 60), ...facts };
 }
 
 async function fetchConversation(input: Parameters<typeof readConversationThroughSource>[0]) {
@@ -5356,8 +5368,10 @@ export async function handleIncomingMessage(
 
   if (relationshipFence) {
     const { handleRelationshipMessage } = await import("./relationship-agent");
+    const supportKnowledge = await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode);
     return handleRelationshipMessage({ tenantId, chatId, messageId, fence: relationshipFence, chat: chatSnap, source: messageSnap,
-      inboundText, config: aiConfig, knowledge: await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode),
+      inboundText, config: aiConfig, knowledge: supportKnowledge.docs, publishedKnowledge: supportKnowledge.facts,
+      refreshPublishedKnowledge: async () => (await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode)).facts,
       useProvider: shouldUseProviderLlm, shouldRespond: rolloutDecision.shouldRespond, logDocId, preparedResponseOnly: input.preparedRelationshipResponseOnly });
   }
 
@@ -5370,7 +5384,7 @@ export async function handleIncomingMessage(
     ? readExplicitAppointmentPreference(callbackTiming, inboundReceivedAt.getTime(), tenantSettings.timezone)
     : null;
   const customerCallbackAt = callbackTime && Date.parse(callbackTime.startAt) > Date.now() ? callbackTime.startAt : null;
-  const [conversationHistory, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
+  const [conversationHistory, knowledge, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
     fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId, conversationFence,
       historyLimit: asksForOwnBudgetInContext(inboundText) ? 80 : undefined }),
     fetchKbDocs(
@@ -5385,6 +5399,9 @@ export async function handleIncomingMessage(
     getTenantLearningHints(tenantId),
     loadTenantPipelineStages(tenantId),
   ]);
+  const kbDocs = knowledge.docs;
+  const verifyPublishedPrice = (replyText: string, observedBuyerBudget?: string | null, source = knowledge) => verifyPublishedCatalogReplyPrice({ inboundText, replyText, observedBuyerBudget,
+    facts: source.facts, complete: source.complete && Date.now() - source.readAt <= PUBLISHED_PRICE_MAX_AGE_MS });
   // Keep the ordinary prompt window bounded; the larger, equally scoped read is only evidence for a budget recall.
   const conversation = asksForOwnBudgetInContext(inboundText) ? conversationHistory.slice(-24) : conversationHistory;
   const retrievedContext = conversationFence;
@@ -5927,6 +5944,7 @@ export async function handleIncomingMessage(
         inboundText,
         leadMemory,
       }) || "Sem resposta candidata gerada para este turno.";
+    const shadowPrice = verifyPublishedPrice(shadowDraftText, observedBuyerBudget);
     const shadowComposition = composeAiResponse({
       trustedAudioText,
       verifiedCallbackTime: Boolean(customerCallbackAt),
@@ -5943,13 +5961,14 @@ export async function handleIncomingMessage(
       verifiedUrls: liveCatalogTurn?.verifiedUrls,
       repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
       preserveLineBreaks: Boolean(liveCatalogTurn),
-      verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
+      verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : shadowPrice.verified,
       liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
-      publishedPriceReply: choice.reason === "published_named_price",
+      publishedPriceReply: !liveCatalogTurn && shadowPrice.verified,
       verifiedBuyerBudgetReply: choice.reason === "buyer_budget_recalled" ? recordedBudgetReply?.text : null,
       observedBuyerBudget,
       pricePolicySources: kbDocs,
       closingProcessSources: kbDocs,
+      knowledgeSources: knowledge.facts,
       buyerEmailPreviouslyShared,
       previousBuyerText,
       verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
@@ -7130,11 +7149,21 @@ const handlerEffects: HandlerEffect[] = [];
     liveCatalogTurn = { ...liveCatalogTurn, verifiedPrice: false, verifiedInventory: false,
       responseText: "Preciso verificar o estoque novamente antes de confirmar a disponibilidade. Posso pedir à equipe para conferir?" };
   }
+  const compositionDraft = liveCatalogTurn ? liveCatalogTurn.responseText : secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : finalOutboundText;
+  let finalKnowledge = knowledge;
+  if (!liveCatalogTurn && (containsPublishedPriceClaim(inboundText, compositionDraft, observedBuyerBudget) || containsPublishedAccessClaim(compositionDraft))) {
+    try { finalKnowledge = await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode, false, turnPolicy); }
+    catch {
+      console.warn("published_fact_refresh_failed");
+      finalKnowledge = { docs: [], facts: [], complete: false, readAt: Date.now() };
+    }
+  }
+  const catalogReplyPrice = verifyPublishedPrice(compositionDraft, observedBuyerBudget, finalKnowledge);
   const responseComposition = composeAiResponse({
     trustedAudioText,
     verifiedCallbackTime: Boolean(customerCallbackAt),
     inboundText,
-    draftText: liveCatalogTurn ? liveCatalogTurn.responseText : secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : finalOutboundText,
+    draftText: compositionDraft,
     channel: chatChannel,
     messageType,
     decision: choice.decision,
@@ -7146,13 +7175,14 @@ const handlerEffects: HandlerEffect[] = [];
     verifiedUrls: liveCatalogTurn?.verifiedUrls,
     repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
     preserveLineBreaks: Boolean(liveCatalogTurn),
-    verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
+    verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : catalogReplyPrice.verified,
     liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
-    publishedPriceReply: choice.reason === "published_named_price",
+    publishedPriceReply: !liveCatalogTurn && catalogReplyPrice.verified,
     verifiedBuyerBudgetReply: choice.reason === "buyer_budget_recalled" ? recordedBudgetReply?.text : null,
     observedBuyerBudget,
-    pricePolicySources: kbDocs,
+    pricePolicySources: finalKnowledge.facts,
     closingProcessSources: kbDocs,
+    knowledgeSources: finalKnowledge.facts,
     buyerEmailPreviouslyShared,
     previousBuyerText,
     verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : hasVerifiedCommercialFactSource("inventory", kbDocs),
@@ -7183,7 +7213,9 @@ const handlerEffects: HandlerEffect[] = [];
   }
   const primaryTextToSend = secondaryResponseText ? responseText : finalOutboundText;
   const catalogDeliveryFreshUntil = !appointmentConfirmation && liveCatalogTurn?.checkedAt && (liveCatalogTurn.verifiedPrice || liveCatalogTurn.verifiedInventory)
-    ? new Date(Date.parse(liveCatalogTurn.checkedAt) + 30_000) : undefined;
+    ? new Date(Date.parse(liveCatalogTurn.checkedAt) + 30_000)
+    : !appointmentConfirmation && !liveCatalogTurn && verifyPublishedPrice(finalOutboundText, observedBuyerBudget, finalKnowledge).verified
+      ? new Date(finalKnowledge.readAt + PUBLISHED_PRICE_MAX_AGE_MS) : undefined;
   if (liveCatalogTurn) {
     await saveConversationCatalogInterest({ tenantId, chatId, leadId, messageId, turn: liveCatalogTurn,
       allowCrmWrite: specialistExecution.allowedTools.includes("crm_write") && actionPlanAllows(actionPlan, "update_crm_context"),

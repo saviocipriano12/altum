@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
-import { readObservedBuyerBudget } from "../lib/server/ai/buyer-budget-recall.ts";
+import { readObservedBuyerBudget, verifiedBudgetRecallWithoutAmounts } from "../lib/server/ai/buyer-budget-recall.ts";
 import { findBuyerContextRecall } from "../lib/server/ai/buyer-context-recall.ts";
 
 const inboundText = "Voltei depois de dois dias. Lembra quantos vendedores eu tenho, qual plano discutimos e qual orçamento eu falei?";
@@ -15,6 +15,12 @@ test("a first message's declared budget does not erase a useful response about t
   assert.match(unsupported.text, /orçamento/);
   const withdrawn = composeAiResponse({ inboundText: "Ainda não defini meu orçamento.", draftText, observedBuyerBudget: "735" });
   assert.ok(withdrawn.receipt.blockedReasons.includes("unverified_price"));
+  const acknowledgement = "Entendi que vocês precisam organizar o atendimento, com um orçamento de até R$ 735 por mês.";
+  assert.equal(composeAiResponse({ inboundText, draftText: acknowledgement }).text, acknowledgement);
+  for (const invalid of [acknowledgement.replace("735", "700"), "O Plano Equipe funciona com um orçamento de até R$ 735 por mês."]) {
+    assert.equal(verifiedBudgetRecallWithoutAmounts(inboundText, invalid, "735"), invalid);
+    assert.notEqual(composeAiResponse({ inboundText, draftText: invalid }).text, invalid);
+  }
 });
 test("combined recall preserves the source-verified buyer budget without granting price authority", () => {
   const result = composeAiResponse({ inboundText, draftText, observedBuyerBudget: "735" });

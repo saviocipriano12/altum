@@ -86,6 +86,66 @@ test("the selected history excludes untagged messages from before the purchase s
   assert.deepEqual(history.map(row => row.id), [f.source.id]);
 });
 
+for (const [kind, amount, cadence, expected] of [
+  ["exact", 490, "mensais", true], ["real relative clause", 490, "mensais", true], ["wrong amount", 590, "mensais", false],
+  ["wrong cadence", 490, "anuais", false], ["paused", 490, "mensais", false],
+  ["foreign", 490, "mensais", false], ["changed during generation", 490, "mensais", false],
+  ["generic question", 490, "mensais", true],
+  ["another published offer", 490, "mensais", false], ["named with another published offer", 490, "mensais", true],
+] as const) test(`a first reply grounds its named price in the exact tenant offer: ${kind}`, async () => {
+  const f = await fixture(), doc = adminDb.collection("kb_docs").doc(`${f.chat.id}_price`), alternative = adminDb.collection("kb_docs").doc(`${f.chat.id}_alternative_price`), beforeOld = await f.oldLead.get();
+  await doc.set({ tenantId: kind === "foreign" ? `${tenantId}_foreign` : tenantId, type: "catalog", productName: "Plano Equipe",
+    productCategory: "servico", availability: kind === "paused" ? "paused" : "active", currency: "BRL", priceFrom: 490, priceTo: 490,
+    content: "Plano Equipe por R$ 490 mensais para até seis vendedores. Centraliza conversas e responsáveis." });
+  if (kind.includes("another published offer")) await alternative.set({ tenantId, type: "policy", content: "O Plano Completo custa R$ 990 por mês." });
+  await f.source.update({ text: kind === "generic question" || kind === "another published offer" ? "Qual é o valor?"
+    : kind === "named with another published offer" ? "Quanto custa o Plano Equipe?"
+    : "Somos cinco vendedores em aparelhos separados e perdemos mensagens sem responsável. Meu limite é R$ 735 por mês. Estou só comparando." });
+  responseOverride = `O Plano Equipe por R$ ${amount} ${cadence} atende até seis vendedores e organiza as conversas da equipe.`;
+  if (kind === "real relative clause") responseOverride = "Oi Marina, entendi que vocês são cinco vendedores e querem evitar perder mensagens, com um orçamento de até R$ 735 por mês. Nosso Plano Equipe, que custa R$ 490 mensais para até seis vendedores, pode ajudar a organizar o atendimento com filas de WhatsApp e histórico para cada vendedor. Se quiser, posso te explicar melhor como funciona para quando decidir avançar.";
+  if (kind === "changed during generation") beforeProviderResponse = async () => {
+    await doc.update({ priceFrom: 590, priceTo: 590, content: "Plano Equipe por R$ 590 mensais para até seis vendedores." });
+  };
+  try {
+    const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+    const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+    assert.equal(outgoing.size, 1);
+    if (expected) {
+      assert.equal(outgoing.docs[0].get("text"), responseOverride);
+      const outbox = await adminDb.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).get();
+      assert.equal(outbox.size, 1);
+      const expires = outbox.docs[0].get("aiDeliveryExpiresAt")?.toMillis();
+      assert.ok(expires > outgoing.docs[0].createTime.toMillis());
+      assert.ok(expires - outgoing.docs[0].createTime.toMillis() <= 120_000);
+      await processAiJobNow(queued.jobId);
+      assert.equal((await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get()).size, 1);
+      assert.equal((await outbox.docs[0].ref.get()).get("aiDeliveryExpiresAt").toMillis(), expires);
+    } else assert.doesNotMatch(outgoing.docs[0].get("text"), new RegExp(String(amount)));
+    assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+  } finally { await doc.delete(); await alternative.delete(); }
+});
+
+for (const mode of ["own", "foreign", "changed"] as const) test(`a history answer uses only its own published permission rule: ${mode}`, async () => {
+  const foreign = mode === "foreign";
+  const f = await fixture(), doc = adminDb.collection("kb_docs").doc(`${f.chat.id}_access`), beforeOld = await f.oldLead.get();
+  await doc.set({ tenantId: foreign ? `${tenantId}_foreign` : tenantId, type: "faq",
+    content: foreign ? "O histórico é visível para todos os vendedores. PRIVATE_OTHER_TENANT_RULE"
+      : mode === "changed" ? "O histórico é visível para todos os vendedores." : "O histórico respeita as permissões de cada vendedor." });
+  await f.source.update({ text: "O histórico fica visível para qualquer vendedor?" });
+  responseOverride = "O histórico fica visível para todos os vendedores da equipe.";
+  if (mode === "changed") beforeProviderResponse = async () => { await doc.update({ content: "O histórico respeita as permissões de cada vendedor." }); };
+  try {
+    const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+    const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+    assert.equal(outgoing.size, 1);
+    assert.doesNotMatch(outgoing.docs[0].get("text"), /todos os vendedores|PRIVATE_OTHER_TENANT_RULE/);
+    assert.match(outgoing.docs[0].get("text"), foreign ? /não tenho a regra de acesso confirmada/ : /permissões de cada vendedor/);
+    assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+  } finally { await doc.delete(); }
+});
+
 for (const [question, reply, action] of [
   ["Os vendedores precisam compartilhar a minha senha?", "Não, cada vendedor tem seu próprio acesso e não precisa compartilhar senha.", "aguardar nova dúvida ou interesse para apresentar proposta"],
   ["O histórico fica visível para qualquer vendedor?", "O histórico respeita as permissões de cada vendedor.", "aguardar interesse para apresentar proposta"],

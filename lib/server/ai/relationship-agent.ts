@@ -6,6 +6,7 @@ import { compileTenantAiContext } from "./tenant-context";
 import { classifyConversationTurn, requestsHumanHandoff } from "./conversation-policy";
 import { composeAiResponse } from "./response-composer";
 import { readConversationThroughSource, conversationMessageSender } from "./conversation-history";
+import { containsPublishedAccessClaim } from "./published-access-scope";
 import { boundedConversationText, conversationDeliveryStatus } from "./conversation-context";
 import { getConversationRuntimeState } from "./runtime-state";
 import { completeHandlerEffects, prepareHandlerHandoffEffects, resumeHandlerEffects, type HandlerEffect } from "./handler-continuation";
@@ -25,7 +26,8 @@ const instruction = "Atendimento sem negociação selecionada. Resolva a dúvida
 export async function handleRelationshipMessage(input: {
   tenantId: string; chatId: string; messageId: string; fence: ConversationRelationshipFence;
   chat: DocumentSnapshot; source: DocumentSnapshot; inboundText: string; config: Config; knowledge: KbDoc[];
-  useProvider: boolean; shouldRespond: boolean; logDocId: string; preparedResponseOnly?: boolean;
+  useProvider: boolean; shouldRespond: boolean; logDocId: string; preparedResponseOnly?: boolean; publishedKnowledge?: KbDoc[];
+  refreshPublishedKnowledge?: () => Promise<KbDoc[]>;
 }) {
   const { tenantId, chatId, messageId, config, fence } = input, context = { tenantId, chatId, messageId };
   const valid = () => adminDb.runTransaction(tx => readMatchingRelationshipFenceTarget(tx, fence), { readOnly: true });
@@ -69,8 +71,14 @@ export async function handleRelationshipMessage(input: {
     const draft = handoff ? "Vou encaminhar seu pedido à equipe, com o contexto desta conversa, para ajudar você a continuar."
       : turn.kind === "greeting" ? "Olá! Como posso ajudar?" : turn.kind === "relational" ? "Por nada! Se precisar, estou por aqui."
       : turn.kind === "decision_pause" ? "Tudo bem. Quando quiser, pode retomar por aqui." : model!.responseText!;
+    let publishedKnowledge = input.publishedKnowledge || knowledge;
+    if (!handoff && containsPublishedAccessClaim(draft) && input.refreshPublishedKnowledge) {
+      try { publishedKnowledge = await input.refreshPublishedKnowledge(); } catch { publishedKnowledge = []; }
+      if (!await valid()) return { decision: "skip" as const, reason: "relationship_context_changed" };
+    }
     const composed = handoff ? null : composeAiResponse({ inboundText: input.inboundText, draftText: draft, channel: String(input.chat.get("channel") || "whatsapp"),
-      assistantRole: "support", decision: "respond", responseGoal: "resolver_duvida", previousOutboundText: memory?.lastOutboundText, allowUrls: false });
+      assistantRole: "support", decision: "respond", responseGoal: "resolver_duvida", previousOutboundText: memory?.lastOutboundText, allowUrls: false,
+      knowledgeSources: publishedKnowledge });
     const stalled = composed?.receipt.transformations.includes("repeated_outbound_repaired") === true;
     if (stalled) handoff = true;
     const response = stalled ? "Vou encaminhar à equipe o que você já explicou, para continuar a análise sem repetir as mesmas orientações." : composed?.text || draft;
