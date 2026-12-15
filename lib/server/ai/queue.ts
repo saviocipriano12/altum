@@ -63,6 +63,7 @@ type AiJobDoc = {
   lockedAt?: unknown;
   lastErrorCode?: string;
   lastReasonCode?: string;
+  preparedRelationshipResponse?: unknown;
 };
 
 type AiConversationTurnDoc = {
@@ -85,6 +86,7 @@ type ClaimedJob = {
   claimToken: string;
   chatGeneration: FirebaseFirestore.Timestamp;
   commercialSelectionId?: string | null;
+  hasPreparedRelationshipResponse?: boolean;
 };
 
 type ExecutionResult = { decision: "respond" | "ask_more" | "handoff" | "skip"; reason: string };
@@ -674,6 +676,7 @@ async function claimJob(jobId: string): Promise<ClaimedJob | null> {
       claimToken,
       chatGeneration: chat.createTime,
       commercialSelectionId: aiCommercialSelectionId(chat.data()),
+      ...(data.preparedRelationshipResponse ? { hasPreparedRelationshipResponse: true } : {}),
     } satisfies ClaimedJob;
   });
 }
@@ -875,8 +878,10 @@ async function processOneClaimedJob(job: ClaimedJob) {
     if (!await advanceExecution(job)) return { ok: false, retried: false, deadLetter: false, skipped: true };
     // CRM intelligence is independent from automatic replies. This preserves
     // commercial facts even when the tenant has the response agent paused.
-    const relationshipFence = job.commercialSelectionId ? await getRelationshipConversationFence({ tenantId: job.tenantId, chatId: job.chatId, messageId: job.messageId }) : null;
-    const supportSourceChanged = relationshipFence && versionAfter(observationSnapshotVersion(relationshipFence.messageVersion), job.originNotAfter);
+    const { readPreparedRelationshipResponse } = await import("./relationship-plan");
+    const preparedResponse = job.hasPreparedRelationshipResponse ? await withAiExecutionAuthority(job, () => readPreparedRelationshipResponse(job)) : null;
+    const relationshipFence = preparedResponse?.fence || (job.commercialSelectionId ? await getRelationshipConversationFence({ tenantId: job.tenantId, chatId: job.chatId, messageId: job.messageId }) : null);
+    const supportSourceChanged = !preparedResponse && relationshipFence && versionAfter(observationSnapshotVersion(relationshipFence.messageVersion), job.originNotAfter);
     const crmObservation = relationshipFence ? null : await enqueueConversationCommercialObservation({
       tenantId: job.tenantId,
       chatId: job.chatId,
@@ -894,6 +899,7 @@ async function processOneClaimedJob(job: ClaimedJob) {
       chatId: job.chatId,
       messageId: job.messageId,
       ...(relationshipFence ? { relationshipFence } : {}),
+      ...(preparedResponse ? { preparedRelationshipResponseOnly: true } : {}),
     }));
 
     if (!await advanceExecution(job, result)) return { ok: false, retried: false, deadLetter: false, skipped: true };
@@ -973,6 +979,10 @@ async function processAiJobNowInWorker(jobId: string) {
       (toDate(existing.lockedAt)?.getTime() || 0) <= Date.now() - LOCK_TTL_MS) {
       await recoverExpiredAiJob(normalizedJobId);
     }
+    if (existing?.type === JOB_TYPE && existing.preparedRelationshipResponse?.planId) {
+      const { recoverRelationshipResponsePlan } = await import("./relationship-plan");
+      await recoverRelationshipResponsePlan(existing.preparedRelationshipResponse.planId);
+    }
     const claimed = await claimJob(normalizedJobId);
     if (!claimed) return null;
 
@@ -1050,6 +1060,8 @@ async function processAiQueueInWorker(options?: { limit?: number; drain?: boolea
     // Terminal incoming roots do not appear in the claim queue. Their confirmed
     // handoff tails still have an observation-only, receipt-backed recovery path.
     await processPendingHandoffFinalizations({ limit: requested });
+    const { recoverPendingRelationshipResponses } = await import("./relationship-plan");
+    await recoverPendingRelationshipResponses({ limit: requested });
     for (let batch = 0; batch < maxBatches; batch += 1) {
       let claimedInBatch = 0;
       result.batches += 1;

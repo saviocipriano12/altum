@@ -741,6 +741,7 @@ export type HandleIncomingMessageInput = {
   chatId: string;
   messageId: string;
   relationshipFence?: ConversationRelationshipFence;
+  preparedRelationshipResponseOnly?: boolean;
 };
 
 export type HandleIncomingMessageResult = {
@@ -5348,7 +5349,7 @@ export async function handleIncomingMessage(
     const { handleRelationshipMessage } = await import("./relationship-agent");
     return handleRelationshipMessage({ tenantId, chatId, messageId, fence: relationshipFence, chat: chatSnap, source: messageSnap,
       inboundText, config: aiConfig, knowledge: await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode),
-      useProvider: shouldUseProviderLlm, shouldRespond: rolloutDecision.shouldRespond, logDocId });
+      useProvider: shouldUseProviderLlm, shouldRespond: rolloutDecision.shouldRespond, logDocId, preparedResponseOnly: input.preparedRelationshipResponseOnly });
   }
 
   const trustedAudioText = messageType.toLowerCase() === "audio" &&

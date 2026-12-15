@@ -23,6 +23,8 @@ const { getUnambiguousConversationLead } = await import("../lib/server/crm/conve
 const { getRelationshipConversationFence } = await import("../lib/server/crm/conversation-relationship-context.ts");
 const { queueTenantChatText, processChatOutboundJobs } = await import("../lib/server/chat-outbound.ts");
 const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/server/ai/queue.ts");
+const { relationshipResponsePlanRef, recoverRelationshipResponsePlan, recoverPendingRelationshipResponses } = await import("../lib/server/ai/relationship-plan.ts");
+const { CONVERSATION_TURN_COLLECTION, getConversationTurnDocId } = await import("../lib/server/ai/turn-coordinator.ts");
 const { getSelectedConversationRuntimeDocId, getConversationRuntimeDocId, getLeadMemoryDocId } = await import("../lib/server/ai/runtime-state.ts");
 const { getChatStateDocId } = await import("../lib/server/chat-state-identity.ts");
 const { commitInboundMessageEnrichment } = await import("../lib/server/ai/inbound-enrichment-write.ts");
@@ -114,6 +116,22 @@ async function runAgent(f: Awaited<ReturnType<typeof fixture>>) {
   return { queued, result };
 }
 const outgoing = (chatId: string) => adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", chatId).where("aiGenerated", "==", true).get();
+async function interruptPreparedResponse(f: Awaited<ReturnType<typeof fixture>>) {
+  const original = adminDb.runTransaction; let interrupted = false;
+  const fault = mock.method(adminDb, "runTransaction", async function(this: typeof adminDb, ...args: Parameters<typeof original>) {
+    const result = await Reflect.apply(original, this, args);
+    if (!interrupted && result && typeof result === "object" && "version" in result && result.version === 2 && "model" in result && "fence" in result && "text" in result) {
+      interrupted = true; throw new Error("QA_SUPPORT_PREPARED_ACK_LOST");
+    }
+    return result;
+  });
+  let run: Awaited<ReturnType<typeof runAgent>>;
+  try { run = await runAgent(f); } finally { fault.mock.restore(); }
+  assert.equal(interrupted, true);
+  const plan = relationshipResponsePlanRef({ tenantId, chatId: f.chat.id, messageId: f.source.id }), root = adminDb.collection("jobs").doc(run!.queued.jobId);
+  assert.equal((await plan.get()).get("recoveryStatus"), "pending");
+  return { plan, root, run: run! };
+}
 
 test("the real queued agent answers support with isolated memory and no commercial mutations", async () => {
   const f = await fixture(), count = prompts.length, before = await f.lead.get(), memoryBefore = await f.saleMemory.get(), runtimeBefore = await f.legacyRuntime.get();
@@ -160,7 +178,7 @@ test("a reviewed replay reuses a committed response plan after its acknowledgeme
   const f = await fixture(), count = prompts.length, original = adminDb.runTransaction; let lost = false;
   const fault = mock.method(adminDb, "runTransaction", async function(this: typeof adminDb, ...args: Parameters<typeof original>) {
     const result = await Reflect.apply(original, this, args);
-    if (!lost && result && typeof result === "object" && "version" in result && result.version === 1 && "model" in result && "fence" in result && "text" in result) { lost = true; throw new Error("QA_SUPPORT_PLAN_ACK_LOST"); }
+    if (!lost && result && typeof result === "object" && "version" in result && result.version === 2 && "model" in result && "fence" in result && "text" in result) { lost = true; throw new Error("QA_SUPPORT_PLAN_ACK_LOST"); }
     return result;
   });
   try { await runAgent(f); } finally { fault.mock.restore(); }
@@ -181,6 +199,120 @@ test("a long support conversation resumes after a simulated 49 hours with its ow
   const sent = await outgoing(f.chat.id); assert.equal(sent.size, 2);
   const newest = sent.docs.find(row => row.get("aiSourceMessageId") === source.id)!;
   assert.match(newest.get("text"), /encaminhar.*equipe/i); assert.doesNotMatch(newest.get("text"), /posso seguir pelo próximo passo/i);
+});
+
+test("the queue automatically resumes an acknowledged plan without another model call or duplicate delivery", async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f);
+  assert.equal((await outgoing(f.chat.id)).size, 0); assert.equal(prompts.length, count + 1);
+  await root.update({ availableAt: new Date(0) });
+  assert.equal((await processAiJobNow(root.id))?.ok, true);
+  assert.equal((await outgoing(f.chat.id)).size, 1); assert.equal(prompts.length, count + 1);
+  assert.equal(await recoverRelationshipResponsePlan(plan.id), "finalized");
+  await processAiJobNow(root.id); assert.equal((await outgoing(f.chat.id)).size, 1);
+});
+
+test("an expired executing root with a frozen support response is recovered by the worker path", async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f);
+  await root.update({ status: "processing", executionPhase: "executing", claimToken: randomUUID(), lockedAt: new Date(Date.now() - 120_000) });
+  assert.equal((await processAiJobNow(root.id))?.ok, true);
+  assert.equal((await root.get()).get("status"), "done"); assert.equal((await outgoing(f.chat.id)).size, 1); assert.equal(prompts.length, count + 1);
+  assert.equal(await recoverRelationshipResponsePlan(plan.id), "finalized");
+});
+
+test("concurrent recovery requests reuse one prepared response and one delivery", async () => {
+  const f = await fixture(), count = prompts.length, { root } = await interruptPreparedResponse(f);
+  await root.update({ status: "processing", executionPhase: "executing", claimToken: randomUUID(), lockedAt: new Date(Date.now() - 120_000) });
+  await Promise.all([processAiJobNow(root.id), processAiJobNow(root.id)]);
+  assert.equal((await root.get()).get("status"), "done"); assert.equal((await outgoing(f.chat.id)).size, 1); assert.equal(prompts.length, count + 1);
+});
+
+test("losing the root completion acknowledgement never reopens a confirmed response", async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f);
+  await root.update({ availableAt: new Date(0) }); const original = adminDb.runTransaction; let lost = false;
+  const fault = mock.method(adminDb, "runTransaction", async function(this: typeof adminDb, ...args: Parameters<typeof original>) {
+    const result = await Reflect.apply(original, this, args);
+    if (!lost && result === true && (await root.get()).get("status") === "done") { lost = true; throw new Error("QA_ROOT_COMPLETION_ACK_LOST"); }
+    return result;
+  });
+  try { await processAiJobNow(root.id); } finally { fault.mock.restore(); }
+  assert.equal(lost, true); assert.equal((await root.get()).get("status"), "done");
+  await processAiJobNow(root.id); assert.equal((await plan.get()).get("recoveryStatus"), "finalized");
+  assert.equal((await outgoing(f.chat.id)).size, 1); assert.equal(prompts.length, count + 1);
+});
+
+test("removing the selection cannot turn a prepared support reply into a legacy sales attempt", async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f);
+  await f.chat.update({ commercialContext: FieldValue.delete() }); await root.update({ availableAt: new Date(0) });
+  await processAiJobNow(root.id);
+  assert.equal((await plan.get()).get("recoveryStatus"), "cancelled");
+  assert.equal((await outgoing(f.chat.id)).size, 0); assert.equal(prompts.length, count + 1);
+});
+
+test("a conflicting turn identity goes to review without stopping the recovery scan", async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f);
+  await adminDb.collection(CONVERSATION_TURN_COLLECTION).doc(getConversationTurnDocId(tenantId, f.chat.id)).update({ tenantId: "different_company" });
+  try {
+    assert.equal(await recoverRelationshipResponsePlan(plan.id), "review");
+    assert.equal((await plan.get()).get("recoveryReason"), "coordination_identity_conflict");
+    assert.equal(prompts.length, count + 1); assert.equal((await root.get()).get("status"), "retrying");
+  } finally { await adminDb.collection(CONVERSATION_TURN_COLLECTION).doc(getConversationTurnDocId(tenantId, f.chat.id)).update({ tenantId }); }
+});
+
+test("an execution with no frozen plan is never reauthorized by the recovery scan", async () => {
+  const f = await fixture(), count = prompts.length, queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  const root = adminDb.collection("jobs").doc(queued.jobId);
+  await root.update({ status: "reconciliation_required", executionPhase: "executing", lastReasonCode: "interrupted_execution_requires_reconciliation" });
+  await recoverPendingRelationshipResponses({ limit: 100 }); await processAiJobNow(root.id);
+  assert.equal((await root.get()).get("status"), "reconciliation_required"); assert.equal(prompts.length, count); assert.equal((await outgoing(f.chat.id)).size, 0);
+});
+
+test("recovery respects retry backoff before reusing a prepared response", async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f);
+  await root.update({ availableAt: new Date(Date.now() + 60_000) });
+  assert.equal(await recoverRelationshipResponsePlan(plan.id), "unchanged"); assert.equal(await processAiJobNow(root.id), null);
+  assert.equal(prompts.length, count + 1); assert.equal((await outgoing(f.chat.id)).size, 0);
+});
+
+for (const change of ["selection", "source", "plan", "root_generation", "root_metadata", "missing_plan", "attempt_limit"] as const) test(`prepared support recovery cannot bypass changed ${change}`, async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f);
+  await root.update({ availableAt: new Date(0), status: "reconciliation_required", lastReasonCode: "interrupted_execution_requires_reconciliation" });
+  if (change === "selection") await f.select();
+  if (change === "source") await f.source.update({ text: "Agora preciso de outro assunto." });
+  if (change === "plan") await plan.update({ "payload.text": "Texto alterado sem aprovação." });
+  if (change === "root_generation") { const data = (await root.get()).data()!; await root.delete(); await root.set(data); }
+  if (change === "root_metadata") await root.update({ claimChatGeneration: { malformed: true } });
+  if (change === "missing_plan") await plan.delete();
+  if (change === "attempt_limit") await root.update({ attempts: 6, maxAttempts: 6 });
+  await recoverRelationshipResponsePlan(plan.id); await processAiJobNow(root.id);
+  assert.equal(prompts.length, count + 1); assert.equal((await outgoing(f.chat.id)).size, 0);
+  assert.notEqual((await root.get()).get("status"), "pending");
+});
+
+test("changing copilot to automatic mode never upgrades a previously prepared suggestion into a send", async () => {
+  const f = await fixture(), settings = adminDb.collection("tenant_settings").doc(tenantId), count = prompts.length;
+  await settings.update({ "ai.operatingProfile.autonomyMode": "copilot" });
+  try {
+    const { root, plan } = await interruptPreparedResponse(f); assert.equal((await plan.get()).get("payload.delivery.mode"), "copilot");
+    await settings.update({ "ai.operatingProfile.autonomyMode": "hybrid" }); await root.update({ availableAt: new Date(0) });
+    assert.equal((await processAiJobNow(root.id))?.ok, true); assert.equal((await outgoing(f.chat.id)).size, 0); assert.equal(prompts.length, count + 1);
+  } finally { await settings.update({ "ai.operatingProfile.autonomyMode": "hybrid" }); }
+});
+
+test("a company pause after preparation prevents recovery from sending the stored response", async () => {
+  const f = await fixture(), count = prompts.length, { root, plan } = await interruptPreparedResponse(f), settings = adminDb.collection("tenant_settings").doc(tenantId);
+  await settings.update({ "ai.responsePaused": true });
+  try {
+    await root.update({ availableAt: new Date(0) }); await processAiJobNow(root.id);
+    assert.equal((await outgoing(f.chat.id)).size, 0); assert.equal(prompts.length, count + 1);
+    assert.equal((await root.get()).get("status"), "done"); assert.equal(await recoverRelationshipResponsePlan(plan.id), "finalized");
+  } finally { await settings.update({ "ai.responsePaused": false }); }
+});
+
+test("a scheduled recovery scan finalizes completed plans without reopening incoming roots", async () => {
+  const f = await fixture(); await runAgent(f); const count = prompts.length;
+  await recoverPendingRelationshipResponses({ limit: 100 });
+  assert.equal((await relationshipResponsePlanRef({ tenantId, chatId: f.chat.id, messageId: f.source.id }).get()).get("recoveryStatus"), "finalized");
+  assert.equal(prompts.length, count); assert.equal((await outgoing(f.chat.id)).size, 1);
 });
 test("a source edited after queue admission never reaches the support model", async () => {
   const f = await fixture(), count = prompts.length;

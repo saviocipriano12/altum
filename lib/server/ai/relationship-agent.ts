@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { FieldValue, type DocumentSnapshot } from "firebase-admin/firestore";
+import type { DocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import type { parseAiConfig, KbDoc } from "./agent";
 import { runConversationAgent, type ConversationAgentResult } from "./router";
@@ -13,37 +12,30 @@ import { completeHandlerEffects, prepareHandlerHandoffEffects, resumeHandlerEffe
 import { deliverAiConversationText } from "./text-delivery";
 import { deliverAiConversationVoice } from "./voice-delivery";
 import { AiVoicePreparationError } from "./voice-delivery-errors";
-import { aiOutboundContextDigest, checkedRelationshipFence, AiOutboundContextChanged } from "./outbound-conversation-context";
+import { AiOutboundContextChanged } from "./outbound-conversation-context";
 import { readMatchingRelationshipFenceTarget, type ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
+import { relationshipResponsePlanRef, checkedRelationshipResponse, freezeRelationshipResponse, type RelationshipResponsePayload } from "./relationship-plan";
 
 type Config = ReturnType<typeof parseAiConfig>;
-type Payload = { version: 1; fence: ConversationRelationshipFence; text: string; decision: "respond" | "handoff"; reason: string;
-  summary: string; provider: ConversationAgentResult["provider"]; model: string; inputTokens: number; outputTokens: number; estimatedCostUsd: number };
 const clean = (value: unknown, max: number) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
 const instruction = "Atendimento sem negociação selecionada. Resolva a dúvida atual com as informações publicadas da empresa. Não aplique perguntas de qualificação, não recupere orçamento de uma compra antiga e não pressione uma venda. Não pode criar proposta, cobrança, pagamento, reunião ou modificar o CRM. Nunca afirme que executou algo sem confirmação. Se precisar consultar uma compra, peça apenas o identificador necessário e encaminhe para a equipe; não presuma qual pedido é. Se surgir intenção de nova compra ou reunião, encaminhe para um vendedor com o contexto. Responda primeiro e faça no máximo uma pergunta útil, sem repetir informações já dadas.";
-function checkedPayload(row: FirebaseFirestore.DocumentData, fence: ConversationRelationshipFence): Payload {
-  const payload = row.payload as Payload;
-  if (!payload || payload.version !== 1 || !["respond", "handoff"].includes(payload.decision) || typeof payload.text !== "string" || !payload.text.trim() || payload.text.length > 2400 ||
-      typeof payload.summary !== "string" || typeof payload.reason !== "string" || row.digest !== aiOutboundContextDigest(payload) ||
-      aiOutboundContextDigest(checkedRelationshipFence(payload.fence)) !== aiOutboundContextDigest(fence)) throw new AiOutboundContextChanged();
-  return payload;
-}
 
 /** Support shares the durable reply/turn machinery, but has no commercial
  * target or CRM tool. Model suggestions cannot grant one. */
 export async function handleRelationshipMessage(input: {
   tenantId: string; chatId: string; messageId: string; fence: ConversationRelationshipFence;
   chat: DocumentSnapshot; source: DocumentSnapshot; inboundText: string; config: Config; knowledge: KbDoc[];
-  useProvider: boolean; shouldRespond: boolean; logDocId: string;
+  useProvider: boolean; shouldRespond: boolean; logDocId: string; preparedResponseOnly?: boolean;
 }) {
   const { tenantId, chatId, messageId, config, fence } = input, context = { tenantId, chatId, messageId };
   const valid = () => adminDb.runTransaction(tx => readMatchingRelationshipFenceTarget(tx, fence), { readOnly: true });
   if (!await valid()) return { decision: "skip" as const, reason: "relationship_context_changed" };
-  const planRef = adminDb.collection("ai_relationship_turns").doc(createHash("sha256").update(JSON.stringify([tenantId, chatId, messageId])).digest("hex"));
+  const planRef = relationshipResponsePlanRef(context);
   const previous = await planRef.get();
-  let payload: Payload;
-  if (previous.exists) payload = checkedPayload(previous.data()!, fence);
+  let payload: RelationshipResponsePayload;
+  if (previous.exists) payload = checkedRelationshipResponse(previous.data()!, fence);
   else {
+    if (input.preparedResponseOnly) throw new AiOutboundContextChanged();
     const [history, memory] = await Promise.all([
       readConversationThroughSource({ ...context, source: input.source, chatBornAt: input.chat.createTime, relationshipFence: fence }),
       getConversationRuntimeState(tenantId, chatId, undefined, fence),
@@ -82,19 +74,17 @@ export async function handleRelationshipMessage(input: {
     const stalled = composed?.receipt.transformations.includes("repeated_outbound_repaired") === true;
     if (stalled) handoff = true;
     const response = stalled ? "Vou encaminhar à equipe o que você já explicou, para continuar a análise sem repetir as mesmas orientações." : composed?.text || draft;
-    payload = { version: 1, fence, text: clean(response || draft, 1800), decision: handoff ? "handoff" : "respond",
+    const willSend = input.shouldRespond && !config.responsePaused && config.autonomyMode !== "copilot";
+    const voice = config.voiceReplyEnabled && input.chat.get("channel") === "whatsapp" && (config.voiceReplyMode === "always" || input.source.get("type") === "audio");
+    payload = { version: 2, fence, text: clean(response || draft, 1800), decision: handoff ? "handoff" : "respond",
       reason: stalled ? "relationship_stalled_handoff" : handoff ? purchase ? "relationship_sales_handoff" : "relationship_support_handoff" : "relationship_support_response",
       summary: clean(model?.memorySummary || input.inboundText, 260), provider: model?.provider || "altum_rules", model: model?.model || "relationship_rules_v1",
-      inputTokens: model?.inputTokens || 0, outputTokens: model?.outputTokens || 0, estimatedCostUsd: model?.estimatedCostUsd || 0 };
-    payload = await adminDb.runTransaction(async tx => {
-      if (!await readMatchingRelationshipFenceTarget(tx, fence)) throw new AiOutboundContextChanged();
-      const existing = await tx.get(planRef);
-      if (existing.exists) return checkedPayload(existing.data()!, fence);
-      tx.create(planRef, { tenantId, chatId, messageId, payload, digest: aiOutboundContextDigest(payload), createdAt: FieldValue.serverTimestamp() });
-      return payload;
-    });
+      inputTokens: model?.inputTokens || 0, outputTokens: model?.outputTokens || 0, estimatedCostUsd: model?.estimatedCostUsd || 0,
+      delivery: { mode: !willSend ? "copilot" : voice && !handoff ? "voice" : "text", agentName: config.agentName,
+        ...(willSend && voice && !handoff ? { voice: config.voiceReplyVoice, maxChars: config.voiceReplyMaxChars } : {}) } };
+    payload = await freezeRelationshipResponse(payload);
   }
-  const sending = input.shouldRespond && !config.responsePaused && config.autonomyMode !== "copilot";
+  const sending = input.shouldRespond && !config.responsePaused && config.autonomyMode !== "copilot" && payload.delivery?.mode !== "copilot";
   const decision = sending ? payload.decision : "skip" as const;
   const effects: HandlerEffect[] = [
     { kind: "log", input: { logDocId: input.logDocId, data: { ...context, decision, reason: sending ? payload.reason : "relationship_suggestion_only", contextMode: "relationship",
@@ -108,14 +98,14 @@ export async function handleRelationshipMessage(input: {
   ];
   if (sending && payload.decision === "handoff") {
     await prepareHandlerHandoffEffects({ ...context, result: { decision: "handoff", reason: payload.reason }, effects,
-      delivery: { ...context, sourceMessageId: messageId, relationshipFence: fence, agentName: config.agentName, text: payload.text, authorizePause: true } });
+      delivery: { ...context, sourceMessageId: messageId, relationshipFence: fence, agentName: payload.delivery?.agentName || config.agentName, text: payload.text, authorizePause: true } });
     return (await resumeHandlerEffects(context))!;
   }
   if (sending) {
-    const voice = config.voiceReplyEnabled && input.chat.get("channel") === "whatsapp" && (config.voiceReplyMode === "always" || input.source.get("type") === "audio");
-    const delivery = { ...context, sourceMessageId: messageId, relationshipFence: fence, text: payload.text, agentName: config.agentName };
+    const voice = payload.delivery ? payload.delivery.mode === "voice" : config.voiceReplyEnabled && input.chat.get("channel") === "whatsapp" && (config.voiceReplyMode === "always" || input.source.get("type") === "audio");
+    const delivery = { ...context, sourceMessageId: messageId, relationshipFence: fence, text: payload.text, agentName: payload.delivery?.agentName || config.agentName };
     if (voice) {
-      try { await deliverAiConversationVoice({ ...delivery, voice: config.voiceReplyVoice, maxChars: config.voiceReplyMaxChars }); }
+      try { await deliverAiConversationVoice({ ...delivery, voice: payload.delivery?.voice || config.voiceReplyVoice, maxChars: payload.delivery?.maxChars || config.voiceReplyMaxChars }); }
       catch (error) { if (!(error instanceof AiVoicePreparationError)) throw error; await deliverAiConversationText({ ...delivery, slot: "primary" }); }
     } else await deliverAiConversationText({ ...delivery, slot: "primary" });
   }
