@@ -6,6 +6,7 @@ import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts"
 import { verifiedBudgetRecallWithoutAmounts } from "./buyer-budget-recall";
 import { disclosesAccessCredential, mentionsPaymentSecrets, offersOrDisclosesAccessCredential, solicitsAccessCredential } from "./credential-guidance";
 import { preservePublishedAccessScope } from "./published-access-scope";
+import { preservePublishedOperationalScope } from "./published-operational-scope";
 import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetAndGoal, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
@@ -428,6 +429,10 @@ export function composeAiResponse(input: {
     if (access.constrained) transformations.push("published_access_scope_preserved");
     if (access.unverified) blockedReasons.push("unverified_access_scope");
     if (access.constrained || access.unverified) text = access.text;
+    const operation = preservePublishedOperationalScope(text, input.knowledgeSources || []);
+    if (operation.constrained) transformations.push("published_operational_scope_preserved");
+    if (operation.unverified) blockedReasons.push("unverified_operational_assignment");
+    if (operation.constrained || operation.unverified) text = operation.text;
   }
   const relationship = removeAnsweredRelationshipQuestions(text, input.relationshipState || null);
   if (relationship.removedFactKeys.length) transformations.push("answered_question_removed");

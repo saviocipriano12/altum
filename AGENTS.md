@@ -1,15 +1,24 @@
 # AGENTS
 
-## Redesign da area do cliente da Altum
+## Redesign da area do cliente da Cyprian
 
 Estas regras valem como diretriz permanente para as proximas tarefas de redesign da area do cliente.
+
+## Missao e estado do trabalho
+
+- O repositorio no GitHub continua sendo `saviocipriano12/altum`; o produto e uma unica plataforma chamada Cyprian, na branch `codex/cyprian-rebrand`.
+- Melhorar a plataforma inteira, area por area: funcionalidade, clareza, design, responsividade, desempenho, integracoes e recuperacao de falhas. Reaproveitar a base existente e completar as jornadas.
+- A missao e as evidencias ficam em `../../outputs/Proxima-etapa-Cyprian.md` nesta pasta de trabalho; `../../ONDE-ESTA-A-CYPRIAN.md` identifica a revisao local e as pastas usadas. Em outro checkout, localizar esses documentos antes de supor que o contexto foi perdido.
+- Orientacao vigente: melhorar e validar localmente. Nao fazer nova publicacao nem push que possa dispara-la enquanto essa suspensao nao for revogada pelo usuario. Uma nova instrucao explicita de publicacao prevalece sobre esta orientacao.
+- Distinguir codigo implementado, verificacao feita e pendencias. Testes de um lote nao homologam um modulo ou a plataforma inteira.
+- Exemplos locais e chamadas de provedor simuladas devem usar empresas ficticias e emuladores. Nao usar configuracao de producao em scripts que limpem dados de teste.
 
 ## 1. Escopo
 
 - O redesign atual e somente da area do cliente.
 - Priorizar `app/cliente/painel`.
 - Nao alterar `app/admin`.
-- Nao alterar backend, APIs, banco de dados ou autenticacao sem pedido explicito.
+- A missao aprovada inclui completar backend, APIs, dados e autenticacao quando isso for necessario para fechar as jornadas do cliente. Preservar permissoes, isolamento entre empresas, historico e compatibilidade.
 - Nao remover funcionalidades existentes.
 - Nao quebrar rotas antigas.
 - Mudancas em `app/globals.css` devem ser evitadas ou cuidadosamente escopadas para nao afetar admin ou paginas publicas.
@@ -27,7 +36,7 @@ A area do cliente deve deixar de parecer um painel tecnico cheio de modulos solt
 - propostas
 - campanhas
 - relatorios
-- IA e Assistente Altum
+- IA e Assistente Cyprian
 
 Promessa principal do produto para o cliente final:
 
@@ -48,9 +57,10 @@ Leitura pratica dessa promessa:
 - Agenda
 - Produtos & Servicos
 - Campanhas
+- Automacoes
 - Relatorios
-- Perguntar a Altum
-- Assistente Altum
+- Perguntar a Cyprian
+- Assistente Cyprian
 - Configuracoes
 
 ## 4. Mapeamento conceitual
@@ -65,11 +75,11 @@ Leitura pratica dessa promessa:
 - Ecommerce, Shopify, Nuvemshop, WooCommerce, VTEX, Tray e Loja Integrada -> Configuracoes > Integracoes
 - Pedidos, carrinho abandonado, rastreio, recompra e upsell ecommerce -> Conversas, Clientes & Oportunidades, Campanhas e Relatorios
 - Metricas -> Relatorios
-- Inteligencia, Copiloto e perguntas sobre o negocio -> Perguntar a Altum
-- IA -> Assistente Altum
-- Conhecimento -> Assistente Altum > Base de conhecimento
-- Handoffs -> Assistente Altum > Escaladas para humano ou Controle da IA
-- Automacoes -> Assistente Altum ou Configuracoes
+- Inteligencia, Copiloto e perguntas sobre o negocio -> Perguntar a Cyprian
+- IA -> Assistente Cyprian
+- Conhecimento -> Assistente Cyprian > Base de conhecimento
+- Handoffs -> Assistente Cyprian > Escaladas para humano ou Controle da IA
+- Automacoes -> area principal de Automacoes, com entrada clara para disparos, Instagram e rotinas comerciais. Controles tecnicos ficam em segunda camada.
 - Go-live -> Configuracoes > Implantacao
 - Logs -> Configuracoes > Avancado ou perfil tecnico
 
@@ -77,13 +87,14 @@ Leitura pratica dessa promessa:
 
 - SaaS moderno, limpo e comercial.
 - Evitar excesso de bege e laranja.
-- Azul e indigo como cor principal.
+- Preto e branco na interface geral; laranja da marca na selecao e nos destaques de acao. Nao usar azul ou indigo como cor principal.
 - Verde para WhatsApp, conversa e sucesso.
-- Roxo para IA e Assistente Altum.
-- Laranja para alerta, pendencia e implantacao.
+- Roxo para IA e Assistente Cyprian.
+- Laranja da marca na navegacao selecionada e nos destaques; distinguir pendencias e alertas por texto e icone.
 - Vermelho para erro e risco.
 - Cards brancos, bordas sutis e sombras leves.
 - Tipografia clara.
+- Tipografia proxima da simplicidade das interfaces Apple, com hierarquia e leitura confortaveis; controles familiares, curvas suaves e espaco bem aproveitado. Conferir notebook e celular com teclado aberto.
 - Menos texto explicativo.
 - Mais clareza de acao.
 
@@ -96,17 +107,17 @@ Usar referencias conhecidas apenas como familiaridade de UX, sem copiar marcas, 
 - Inicio: Linear, Stripe e Notion
 - Campanhas e Captacao: Meta Business Suite, Mailchimp e Typeform
 - Relatorios: Stripe, Google Analytics simplificado e HubSpot Reports
-- Assistente Altum: ChatGPT, Intercom e Zendesk
+- Assistente Cyprian: ChatGPT, Intercom e Zendesk
 
 ## 7. Cores por contexto
 
-- A marca Altum manda na interface geral.
+- A marca Cyprian manda na interface geral.
 - Verde aparece em WhatsApp, conversa e sucesso.
 - Gradiente Instagram apenas em contexto de Instagram.
 - Azul Meta apenas em contexto de Meta e Facebook.
 - Cores Google apenas em contexto de Google Ads.
 - Roxo em IA.
-- Laranja em alerta e pendencia.
+- Laranja da marca nos elementos selecionados e nos destaques de acao.
 - Vermelho em erro e risco.
 
 ## 8. Cuidados de implementacao
@@ -129,7 +140,7 @@ Usar referencias conhecidas apenas como familiaridade de UX, sem copiar marcas, 
 - `Atendente`: ver apenas o necessario para responder conversas, acompanhar clientes, mover etapa e registrar proxima acao.
 - `Gestor comercial`: ver operacao, funil, propostas, agenda, campanhas e relatorios.
 - `Admin do cliente`: ver equipe, empresa, canais, permissoes e configuracoes operacionais do negocio.
-- `Tecnico ou Altum`: ver automacoes, comportamento da IA, escaladas, implantacao, logs e avancado.
+- `Tecnico ou Cyprian`: ver automacoes, comportamento da IA, escaladas, implantacao, logs e avancado.
 
 Regras permanentes:
 

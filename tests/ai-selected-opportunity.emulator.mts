@@ -22,7 +22,13 @@ let beforeProviderResponse: (() => Promise<void>) | null = null;
 let responseOverride: string | null = null;
 let nextActionOverride: string | null = null;
 let extractedFieldsOverride: Record<string, string> | null = null;
-afterEach(() => { beforeProviderResponse = null; responseOverride = null; nextActionOverride = null; extractedFieldsOverride = null; });
+afterEach(async () => {
+  beforeProviderResponse = null; responseOverride = null; nextActionOverride = null; extractedFieldsOverride = null;
+  // Each case supplies its own knowledge. A leftover offer changes the next
+  // case's catalog cardinality, including when an assertion interrupts cleanup.
+  const knowledge = await adminDb.collection("kb_docs").where("tenantId", "==", tenantId).get();
+  await Promise.all(knowledge.docs.map(doc => doc.ref.delete()));
+});
 globalThis.fetch = async (request, options) => {
   const url = new URL(request instanceof Request ? request.url : String(request));
   if (["localhost", "127.0.0.1"].includes(url.hostname)) return transport(request, options);
@@ -198,6 +204,132 @@ for (const validSource of [true, false]) test(`queued long recall ${validSource 
   if (validSource) { assert.match(outgoing.docs[0].get("text"), /735/); assert.match(outgoing.docs[0].get("text"), /5 vendedores/); }
   else assert.doesNotMatch(outgoing.docs[0].get("text"), /735/);
   assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+});
+
+for (const mode of ["sent", "delivered", "uncertain", "removed", "foreign", "earlier purchase", "ambiguous", "revised"] as const)
+test(`a plan-only recall uses current sent history from the selected purchase: ${mode}`, async () => {
+  const f = await fixture(), beforeOld = await f.oldLead.get();
+  await f.old.update({ text: "Recomendei o Plano Completo por R$ 999." });
+  const plan = adminDb.collection("messages").doc();
+  if (mode !== "earlier purchase") await plan.set({ tenantId: mode === "foreign" ? tenantId + "_other" : tenantId,
+    chatId: f.chat.id, leadId: f.purchase.id, sender: "agent", type: "text", status: mode === "uncertain" ? "sending" : mode === "delivered" ? "delivered" : "sent",
+    ...(mode === "removed" ? { deletedAt: FieldValue.serverTimestamp() } : {}),
+    text: mode === "ambiguous" ? "Temos o Plano Equipe e o Plano Completo." : "Recomendei o Plano Equipe por R$ 490 mensais.", createdAt: FieldValue.serverTimestamp() });
+  if (mode === "revised") await plan.update({ text: "Corrigindo: recomendei o Plano Completo por R$ 890 mensais." });
+  for (let index = 0; index < 26; index++) await adminDb.collection("messages").doc().set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id,
+    sender: index % 2 ? "agent" : "client", type: "text", text: index % 2 ? "Podemos continuar por aqui." : "Ainda estou comparando.", status: "sent", createdAt: FieldValue.serverTimestamp() });
+  const question = adminDb.collection("messages").doc();
+  await question.set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, sender: "client", type: "text", text: "Qual foi o plano que você recomendou para isso?", createdAt: FieldValue.serverTimestamp() });
+  const modelCalls = prompts.length;
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: question.id, dedupeKey: question.id, debounceMs: 0 });
+  assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+  assert.equal(prompts.length, modelCalls, "Historical plan recall does not need another model inference");
+  const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(outgoing.size, 1);
+  const text = outgoing.docs[0].get("text");
+  if (["sent", "delivered"].includes(mode)) assert.equal(text, "Conversamos sobre o Plano Equipe.");
+  else if (mode === "revised") assert.equal(text, "Conversamos sobre o Plano Completo.");
+  else if (mode === "ambiguous") assert.equal(text, "Conversamos sobre o Plano Equipe e o Plano Completo. Não identifiquei uma única recomendação.");
+  else assert.match(text, /não encontrei uma única opção/i);
+  assert.doesNotMatch(text, /R\$|490|890|999|valor correto/);
+  assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+});
+
+for (const mode of ["unpublished", "manual", "conditional", "other plan", "edited", "disabled", "permission", "self permission", "guarantee", "state claim", "price preserved"] as const)
+test(`the queued agent grounds operational assignment claims in current documentation: ${mode}`, async () => {
+  const f = await fixture(), rule = adminDb.collection("kb_docs").doc(f.chat.id + "_assignment"), beforeOld = await f.oldLead.get();
+  const manual = "O gestor pode redistribuir a conversa se alguém estiver de folga.";
+  const conditional = "Quando a distribuição automática de conversas está ativada, ela respeita as regras de equipe e capacidade.";
+  if (mode !== "unpublished") await rule.set({ tenantId, type: "policy", tags: ["conversas", "responsável", "mensagens"],
+    content: ["conditional", "edited", "disabled"].includes(mode) ? conditional : mode === "other plan"
+      ? "Quando ativada no Plano Completo, a distribuição automática de conversas respeita a equipe." : mode === "state claim"
+        ? "A distribuição automática de conversas está ativada." : manual });
+  if (mode === "edited") beforeProviderResponse = async () => { await rule.update({ content: manual }); };
+  if (mode === "disabled") beforeProviderResponse = async () => { await rule.update({ useInAi: false }); };
+  if (mode === "price preserved") await adminDb.collection("kb_docs").doc(f.chat.id + "_price_with_scope").set({ tenantId, type: "catalog",
+    productName: "Plano Equipe", availability: "active", currency: "BRL", priceFrom: 490, priceTo: 490, content: "Plano Equipe por R$ 490 mensais." });
+  await f.source.update({ text: mode === "price preserved" ? "Quanto custa o Plano Equipe?" : "Meu receio é deixar mensagens sem responsável. Como organizo isso?" });
+  responseOverride = mode === "permission" ? "Qualquer atendente pode redistribuir as conversas." : mode === "self permission"
+    ? "Você pode passar a conversa para outro da equipe, garantindo continuidade." : mode === "guarantee"
+    ? "O controle ajuda a garantir que nenhuma mensagem fique sem responsável." : mode === "price preserved"
+      ? "O Plano Equipe custa R$ 490 mensais e distribui automaticamente as conversas."
+      : "No Plano Equipe, cada mensagem é automaticamente atribuída a um vendedor responsável.";
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+  const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(outgoing.size, 1);
+  const text = outgoing.docs[0].get("text");
+  if (mode === "conditional") assert.equal(text, conditional);
+  else if (["permission", "self permission"].includes(mode)) assert.equal(text, manual);
+  else assert.doesNotMatch(text, /cada mensagem|Plano Completo|garante que nenhuma/);
+  if (mode === "guarantee") assert.doesNotMatch(text, /garantir que nenhuma|sem responsável/);
+  if (["manual", "edited"].includes(mode)) assert.match(text, /gestor pode redistribuir/);
+  if (mode === "state claim") assert.doesNotMatch(text, /está ativada/);
+  if (mode === "price preserved") assert.match(text, /Plano Equipe custa R\$ 490 mensais/);
+  assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+  await rule.delete();
+});
+
+for (const role of ["sales", "post_sales", "support"] as const)
+test(`historical offer recall is read-only and available to the configured ${role} role`, async () => {
+  const f = await fixture(), beforeOld = await f.oldLead.get();
+  await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.assistantRole": role });
+  try {
+    await adminDb.collection("messages").add({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, sender: "agent", type: "text",
+      text: "Conversamos sobre o Plano Equipe.", status: "sent", createdAt: FieldValue.serverTimestamp() });
+    const question = adminDb.collection("messages").doc();
+    await question.set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, sender: "client", type: "text", text: "Qual foi o plano que você recomendou para isso?", createdAt: FieldValue.serverTimestamp() });
+    const modelCalls = prompts.length;
+    const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: question.id, dedupeKey: question.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(queued.jobId))?.ok, true); assert.equal(prompts.length, modelCalls);
+    const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+    assert.equal(outgoing.docs[0].get("text"), "Conversamos sobre o Plano Equipe.");
+    assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+  } finally { await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.assistantRole": "sdr" }); }
+});
+
+for (const mode of ["published", "missing", "edited", "disabled"] as const)
+test(`a provider timeout answers the stated responsibility concern using current facts: ${mode}`, async () => {
+  const f = await fixture(), rule = adminDb.collection("kb_docs").doc(f.chat.id + "_timeout_rule");
+  await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.assistantRole": "sales" });
+  try {
+    if (mode !== "missing") await rule.set({ tenantId, type: "faq", tags: ["mensagens", "responsável"], content: "O gestor pode redistribuir a conversa se alguém estiver de folga." });
+    beforeProviderResponse = async () => {
+      if (mode === "edited") await rule.update({ content: "O administrador pode redistribuir as conversas entre os vendedores." });
+      if (mode === "disabled") await rule.update({ useInAi: false });
+      const error = new Error("Synthetic provider timeout"); error.name = "AbortError"; throw error;
+    };
+    await f.source.update({ text: "Entendi. Meu maior receio continua sendo deixar mensagem sem uma pessoa responsável." });
+    const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+    const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+    assert.equal(outgoing.size, 1); const text = outgoing.docs[0].get("text");
+    assert.doesNotMatch(text, /me conta|qual.*necessidade|cada mensagem.*automatic/i);
+    if (mode === "published") assert.match(text, /gestor pode redistribuir/);
+    else if (mode === "edited") { assert.match(text, /administrador pode redistribuir/); assert.doesNotMatch(text, /O gestor/); }
+    else assert.match(text, /regra de responsáveis.*confirmada/);
+  } finally { await rule.delete(); await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.assistantRole": "sdr" }); }
+});
+
+test("a sales prospect asking about implementation stays in presales and can recall the plan afterwards", async () => {
+  const f = await fixture(), rule = adminDb.collection("kb_docs").doc(f.chat.id + "_setup");
+  await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.assistantRole": "sales" });
+  try {
+    await rule.set({ tenantId, type: "faq", tags: ["implantação"], content: "A implantação acontece em até sete dias úteis após a contratação." });
+    await f.source.update({ text: "Como funciona o prazo de implantação? Não precisa confirmar nenhuma data ainda." });
+    responseOverride = "A implantação do Plano Equipe tem prazo de até sete dias úteis após a contratação.";
+    let queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+    const runtime = await adminDb.collection("ai_conversation_state").doc(getSelectedConversationRuntimeDocId(tenantId, f.chat.id, f.fence.selectionId!)).get();
+    assert.equal(runtime.get("activeSpecialist"), "sales");
+    const question = adminDb.collection("messages").doc();
+    await question.set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, sender: "client", type: "text", text: "Qual plano discutimos?", createdAt: FieldValue.serverTimestamp() });
+    const modelCalls = prompts.length;
+    queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: question.id, dedupeKey: question.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(queued.jobId))?.ok, true); assert.equal(prompts.length, modelCalls);
+    const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+    assert.ok(outgoing.docs.some(doc => doc.get("text") === "Conversamos sobre o Plano Equipe."));
+  } finally { await rule.delete(); await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.assistantRole": "sdr" }); }
 });
 
 for (const [name, text, kind] of [

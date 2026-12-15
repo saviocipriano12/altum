@@ -191,9 +191,11 @@ export function superviseAiSpecialist(input: {
   if (input.pendingAppointmentChange) return decide(configuredRole, "configured_specialist", 0.99);
 
   const supportIncident = /\b(erro|falha|nao funciona|parou de funcionar|nao chegou|travou|cobranca indevida|problema|cancelar|reembolso)\b/.test(text);
+  const prospectiveSetup = /\b(?:se eu (?:contratar|comprar|assinar)|antes de (?:contratar|comprar|assinar)|como (?:sera|seria)|quando eu (?:contratar|comprar|assinar))\b/.test(text);
   const existingCustomer =
     configuredRole === "post_sales" ||
-    /\b(ja sou cliente|meu contrato|minha conta|minha assinatura|implantacao|onboarding|renovacao)\b/.test(text) ||
+    /\bja (?:sou|somos) clientes?\b/.test(text) ||
+    !prospectiveSetup && /\b(?:meu contrato|minha conta|minha assinatura|(?:minha|nossa) implantacao (?:nao funciona|parou|esta atrasad\w*))\b/.test(text) ||
     ["customer", "onboarding", "retention", "closed_won"].includes(clean(input.runtimeState?.stage, 60).toLowerCase());
   if (supportIncident) {
     return decide(existingCustomer ? "post_sales" : "support", existingCustomer ? "post_sale_continuity" : "active_support_incident", 0.94);

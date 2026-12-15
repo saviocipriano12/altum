@@ -8,6 +8,8 @@ import { leadWithCurrentBuyerIntent } from "@/lib/server/crm/buyer-intent";
 import { asksForOwnBudgetInContext } from "./conversation-policy";
 import { readObservedBuyerBudget } from "./buyer-budget-recall";
 import { findBuyerContextRecall } from "./buyer-context-recall";
+import { asksForDiscussedOfferRecall, findDiscussedOfferRecall } from "./discussed-offer-recall";
+import { containsOperationalAssignmentClaim, concernsConversationResponsibility, replyToResponsibilityConcern } from "./published-operational-scope";
 import { containsPublishedPriceClaim, verifyPublishedCatalogReplyPrice } from "./published-catalog-price";
 import { containsPublishedAccessClaim } from "./published-access-scope";
 import { singleCatalogOfferId, referencesExplicitCatalogOffer, isGenericCatalogPriceRequest } from "@/lib/ai-catalog-conversation-context";
@@ -1699,6 +1701,9 @@ function makeLeadFacingReply(input: {
       ? `Oi, ${knownFirstName}! Tudo bem? Pode falar — como eu posso te ajudar?`
       : "Oi! Tudo bem? Pode falar — como eu posso te ajudar?";
   }
+
+  const responsibilityReply = replyToResponsibilityConcern(input.inboundText, input.kbDocs);
+  if (responsibilityReply) return responsibilityReply;
 
   if (asksSpecificQuestion(input.inboundText)) {
     return buildKnowledgeQuestionReply(input.inboundText, input.kbDocs);
@@ -5386,7 +5391,7 @@ export async function handleIncomingMessage(
   const customerCallbackAt = callbackTime && Date.parse(callbackTime.startAt) > Date.now() ? callbackTime.startAt : null;
   const [conversationHistory, knowledge, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
     fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId, conversationFence,
-      historyLimit: asksForOwnBudgetInContext(inboundText) ? 80 : undefined }),
+      historyLimit: asksForOwnBudgetInContext(inboundText) || asksForDiscussedOfferRecall(inboundText) ? 80 : undefined }),
     fetchKbDocs(
       tenantId,
       inboundText,
@@ -5402,8 +5407,8 @@ export async function handleIncomingMessage(
   const kbDocs = knowledge.docs;
   const verifyPublishedPrice = (replyText: string, observedBuyerBudget?: string | null, source = knowledge) => verifyPublishedCatalogReplyPrice({ inboundText, replyText, observedBuyerBudget,
     facts: source.facts, complete: source.complete && Date.now() - source.readAt <= PUBLISHED_PRICE_MAX_AGE_MS });
-  // Keep the ordinary prompt window bounded; the larger, equally scoped read is only evidence for a budget recall.
-  const conversation = asksForOwnBudgetInContext(inboundText) ? conversationHistory.slice(-24) : conversationHistory;
+  // Keep the prompt bounded; the larger, equally scoped read is evidence for historical recall only.
+  const conversation = asksForOwnBudgetInContext(inboundText) || asksForDiscussedOfferRecall(inboundText) ? conversationHistory.slice(-24) : conversationHistory;
   const retrievedContext = conversationFence;
   if (retrievedContext && !await adminDb.runTransaction(
     tx => matchesConversationCommercialFence(tx, retrievedContext),
@@ -5621,6 +5626,8 @@ export async function handleIncomingMessage(
     !shouldHandoff(inboundText) && !matchesEscalationTopic(inboundText, aiConfig.escalationTopics);
   const canUsePublishedReply = canUseCommercialReply && shouldUseProviderLlm && tenantContextConfigured &&
     (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer");
+  const recordedOfferReply = canUseCommercialReply && budgetTurnIndex >= 0
+    ? findDiscussedOfferRecall(inboundText, budgetConversation, messageId, kbDocs.map(doc => doc.productName)) : null;
   const recordedBudgetReply = canUseCommercialReply && budgetTurnIndex >= 0 &&
     ["sdr", "sales", "closer", "consultant"].includes(effectiveAssistantRole)
     ? findBuyerBudgetRecall(inboundText, budgetConversation, messageId) || findBuyerContextRecall(inboundText, budgetConversation, messageId,
@@ -5636,7 +5643,7 @@ export async function handleIncomingMessage(
   const meetingChangeForTeam = meetingRequest && !canPrepareAppointment && appointmentChange
     ? appointmentChange === "cancel" ? "cancel" : "reschedule"
     : undefined;
-  const directReply = recordedBudgetReply || (canUsePublishedReply
+  const directReply = recordedOfferReply || recordedBudgetReply || (canUsePublishedReply
     ? findDirectPublishedReply(inboundText, kbDocs) ||
       findReferencedPublishedPrice(inboundText, kbDocs, conversation, messageId)
     : null);
@@ -5732,6 +5739,14 @@ export async function handleIncomingMessage(
   };
   const providerChainError = llmRun?.providerChainError || unexpectedProviderError || null;
   const providerFallbackTriggered = Boolean(llmRun?.providerFallbackTriggered || rawLlmResult?.fallbackUsed);
+  let fallbackDocs = kbDocs;
+  let responsibilityFallback: string | null = null;
+  if (providerChainError && !customerSetsTiming && !confirmedTeamHandoff && concernsConversationResponsibility(inboundText) &&
+    specialistExecution.allowedTools.includes("knowledge_read")) {
+    try { fallbackDocs = (await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode, false, turnPolicy)).docs; }
+    catch { fallbackDocs = []; }
+    responsibilityFallback = replyToResponsibilityConcern(inboundText, fallbackDocs);
+  }
   const fallbackChoice = tenantContextConfigured
     ? decide({ inboundText, kbDocs, tenantAi: aiConfig })
     : {
@@ -5800,12 +5815,16 @@ export async function handleIncomingMessage(
     ? {
         decision: "respond" as const,
         reason: { price: "published_named_price", contract: "published_contract_email_step",
-          contract_process: "published_contract_process", contract_contact_received: "published_contract_email_received", buyer_budget: "buyer_budget_recalled" }[publishedReply.kind],
+          contract_process: "published_contract_process", contract_contact_received: "published_contract_email_received", buyer_budget: "buyer_budget_recalled", discussed_offer: "discussed_offer_recalled" }[publishedReply.kind],
         confidence: 0.99,
         nextAction: { price: "responder_preco_consultado", contract: "solicitar_email_profissional",
-          contract_process: "explicar_processo_de_contratacao", contract_contact_received: "confirmar_minuta_com_equipe", buyer_budget: "confirmar_orcamento_informado" }[publishedReply.kind],
+          contract_process: "explicar_processo_de_contratacao", contract_contact_received: "confirmar_minuta_com_equipe", buyer_budget: "confirmar_orcamento_informado", discussed_offer: "responder_plano_discutido" }[publishedReply.kind],
         ledBy: "fallback" as const,
         responseText: publishedReply.text,
+      }
+    : responsibilityFallback ? {
+        decision: "respond" as const, reason: "documented_responsibility_fallback", confidence: 0.9,
+        nextAction: "responder_preocupacao_sobre_responsavel", ledBy: "fallback" as const, responseText: responsibilityFallback,
       }
     : documentedDetailReply ? {
         decision: "respond" as const,
@@ -5857,7 +5876,9 @@ export async function handleIncomingMessage(
     messageType: sanitizeText(incomingMessage.type, 40) || null,
     trustedAudioText,
     choice,
-    llmDecision: liveCatalogTurn ? liveCatalogTurn.decision : choice.decision === "handoff"
+    // A grounded history answer does not require a model response. In particular,
+    // support's missing-model fail-safe must not turn this read-only reply into a handoff.
+    llmDecision: recordedOfferReply && publishedReply === recordedOfferReply ? choice.decision : liveCatalogTurn ? liveCatalogTurn.decision : choice.decision === "handoff"
       ? "handoff"
       : llmResult?.decision || specialistOutputValidation.decision,
     llmReason: choice.reason || llmResult?.reason || null,
@@ -5915,7 +5936,7 @@ export async function handleIncomingMessage(
   });
   const checkoutActionAuthorized = actionPlanAllows(actionPlan, "prepare_checkout");
   const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
-  const usedDeterministicReply = directPublishedReply || documentedDetailReply || confirmedTeamHandoff || customerSetsTiming;
+  const usedDeterministicReply = directPublishedReply || documentedDetailReply || responsibilityFallback || confirmedTeamHandoff || customerSetsTiming;
   const effectiveProvider = usedDeterministicReply ? "altum_rules" : llmResult?.provider || runtimeProvider;
   const effectiveModel = usedDeterministicReply ? "altum_rules_v1" : llmResult?.model || runtimeModel;
   const decisionReasonForQueue =
@@ -5926,7 +5947,7 @@ export async function handleIncomingMessage(
       : choice.reason;
   const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText :
     choice.reason.startsWith("published_") || choice.reason.startsWith("offer_selection_required_") ||
-      choice.reason === "buyer_budget_recalled" || choice.reason === "documented_capability_detail"
+      choice.reason === "buyer_budget_recalled" || choice.reason === "discussed_offer_recalled" || choice.reason === "documented_responsibility_fallback" || choice.reason === "documented_capability_detail"
     ? choice.responseText || ""
     : "";
   const providerFallbackToolCalls = [
@@ -6899,7 +6920,7 @@ const handlerEffects: HandlerEffect[] = [];
     inboundText,
     messageType: sanitizeText(incomingMessage.type, 40) || null,
     multimodalSummary: multimodal.summary || null,
-    kbDocs: specialistExecution.allowedTools.includes("knowledge_read") ? kbDocs : [],
+    kbDocs: specialistExecution.allowedTools.includes("knowledge_read") ? fallbackDocs : [],
     conversation,
     contactName: preferredContactName || null,
     buyerBudget,
@@ -7149,9 +7170,15 @@ const handlerEffects: HandlerEffect[] = [];
     liveCatalogTurn = { ...liveCatalogTurn, verifiedPrice: false, verifiedInventory: false,
       responseText: "Preciso verificar o estoque novamente antes de confirmar a disponibilidade. Posso pedir à equipe para conferir?" };
   }
-  const compositionDraft = liveCatalogTurn ? liveCatalogTurn.responseText : secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : finalOutboundText;
+  let compositionDraft = liveCatalogTurn ? liveCatalogTurn.responseText : secondaryResponseText ? `${responseText}\n${secondaryResponseText}` : finalOutboundText;
+  if (choice.reason === "discussed_offer_recalled") {
+    const currentHistory = await fetchConversation({ tenantId, chatId, source: messageSnap, chatBornAt: chatSnap.createTime,
+      leadId, conversationFence, historyLimit: 80 });
+    compositionDraft = findDiscussedOfferRecall(inboundText, currentHistory, messageId,
+      kbDocs.map(doc => doc.productName))?.text || "Não encontrei uma única opção confirmada nas mensagens enviadas desta negociação.";
+  }
   let finalKnowledge = knowledge;
-  if (!liveCatalogTurn && (containsPublishedPriceClaim(inboundText, compositionDraft, observedBuyerBudget) || containsPublishedAccessClaim(compositionDraft))) {
+  if (!liveCatalogTurn && (containsPublishedPriceClaim(inboundText, compositionDraft, observedBuyerBudget) || containsPublishedAccessClaim(compositionDraft) || containsOperationalAssignmentClaim(compositionDraft))) {
     try { finalKnowledge = await fetchKbDocs(tenantId, inboundText, aiConfig.runtimePolicy.retrievalMode, false, turnPolicy); }
     catch {
       console.warn("published_fact_refresh_failed");

@@ -66,6 +66,14 @@ test("incidente de cliente ativo vai para pos-venda antes de expansao", () => {
   assert.equal(result.mode, "transfer");
 });
 
+test("questions about future setup do not turn a prospect into an existing customer", () => {
+  for (const inboundText of ["Como funciona o prazo de implantação? Não precisa confirmar nenhuma data ainda.",
+    "Como funciona o onboarding?", "Como funciona a renovação?", "Se eu contratar, como será minha conta?"]) {
+    assert.equal(decision({ configuredRole: "sales", inboundText }).selectedSpecialist, "sales", inboundText);
+  }
+  assert.equal(decision({ configuredRole: "sales", inboundText: "Minha implantação não funciona." }).selectedSpecialist, "post_sales");
+});
+
 test("suporte nao pode ser desviado para closer por pedido comercial", () => {
   const result = decision({ configuredRole: "support", inboundText: "Quero saber o preco e fechar." });
   assert.equal(result.selectedSpecialist, "support");
