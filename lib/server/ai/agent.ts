@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { qualificationEvidenceAllowsMemoryUpdate } from "@/lib/crm-qualification-policy";
-import { extractObservedBuyerBudget, extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { extractObservedBuyerBudget, extractObservedBuyerCompany, extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { commercialFactMeaningIssue } from "@/lib/server/crm/commercial-fact-meaning";
 import { asksForOwnBudgetInContext } from "./conversation-policy";
 import { readObservedBuyerBudget } from "./buyer-budget-recall";
 import { findBuyerContextRecall } from "./buyer-context-recall";
@@ -3320,7 +3321,7 @@ async function executeAltumAgentActionsUnchecked(input: ExecuteAltumAgentActions
     setAiFieldEvidence("telefone", extractedPhone, "agent_extracted");
     actions.push("enrich_lead_phone");
   }
-  if (canWriteCompany && extractedCompany && !currentLeadCompany) {
+  if (canWriteCompany && extractedCompany && !currentLeadCompany && qualificationEvidenceAllowsMemoryUpdate(fieldEvidence.empresa)) {
     leadPatch.empresa = extractedCompany;
     setAiFieldEvidence("empresa", extractedCompany, "agent_extracted");
     actions.push("enrich_lead_company");
@@ -4413,11 +4414,20 @@ export function mergeExtractedFieldsForCrm(
   heuristic?: Record<string, string> | null,
   model?: Record<string, string> | null,
   allowInferredBudget = true,
+  meaningSource?: string,
 ) {
   const deterministic = normalizeExtractedFieldsForCrm(heuristic) || {};
   const inferred = normalizeExtractedFieldsForCrm(model) || {};
+  if (meaningSource !== undefined) {
+    for (const field of ["company", "businessType", "decisionMaker", "need", "deadline"] as const) {
+      const value = inferred[field];
+      if (value && (!normalizeComparable(meaningSource).includes(normalizeComparable(value)) ||
+          commercialFactMeaningIssue(field, value, meaningSource))) delete inferred[field];
+    }
+  }
   if (!allowInferredBudget) delete inferred.budgetBand;
   const merged = { ...deterministic, ...inferred };
+  if (deterministic.company) merged.company = deterministic.company;
   if (heuristic && Object.hasOwn(heuristic, "budgetBand")) {
     if (deterministic.budgetBand) merged.budgetBand = deterministic.budgetBand;
     else delete merged.budgetBand;
@@ -4864,6 +4874,8 @@ export function extractBusinessFields(inboundText: string, tenantAi: Pick<Tenant
   if (!normalizedText) return undefined;
 
   const extracted: Record<string, string> = deriveDeterministicConversationFields(normalizedText);
+  const company = extractObservedBuyerCompany(inboundText);
+  if (company) extracted.company = company;
   const lowerText = normalizedText.toLowerCase();
 
   for (const field of tenantAi.playbookOffers.length ? tenantAi.playbookOffers : []) {
@@ -4887,7 +4899,7 @@ export function extractBusinessFields(inboundText: string, tenantAi: Pick<Tenant
   const observedCity = extractObservedCommercialFacts(normalizedText).city;
   if (observedCity) extracted.city = sanitizeText(observedCity, 40);
 
-  if (textHasAny(normalizedText, ["eu que decido", "sou o dono", "sou a dona", "sou proprietario", "sou proprietaria"])) {
+  if (extractObservedCommercialFacts(normalizedText).decisionMaker) {
     extracted.decisionMaker = "lead e decisor principal";
   }
 
@@ -5845,7 +5857,7 @@ export async function handleIncomingMessage(
     : conversationalChoice);
   const allowInferredBudget = !previousBudgetTurn || !isUnconfirmedConversationTurn(previousBudgetTurn);
   const extractedFields = mergeExtractedFieldsForCrm(heuristicExtractedFields,
-    liveCatalogTurn ? undefined : llmResult?.extractedFields, allowInferredBudget) || null;
+    liveCatalogTurn ? undefined : llmResult?.extractedFields, allowInferredBudget, inboundText) || null;
   // The passive CRM observer records the draft recipient under its own purpose.
   if (contractContact && extractedFields) {
     delete extractedFields.email;

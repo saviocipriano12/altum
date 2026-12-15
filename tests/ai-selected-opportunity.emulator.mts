@@ -21,7 +21,8 @@ const prompts: Array<Array<{ role: string; content: string }>> = [];
 let beforeProviderResponse: (() => Promise<void>) | null = null;
 let responseOverride: string | null = null;
 let nextActionOverride: string | null = null;
-afterEach(() => { beforeProviderResponse = null; responseOverride = null; nextActionOverride = null; });
+let extractedFieldsOverride: Record<string, string> | null = null;
+afterEach(() => { beforeProviderResponse = null; responseOverride = null; nextActionOverride = null; extractedFieldsOverride = null; });
 globalThis.fetch = async (request, options) => {
   const url = new URL(request instanceof Request ? request.url : String(request));
   if (["localhost", "127.0.0.1"].includes(url.hostname)) return transport(request, options);
@@ -31,6 +32,7 @@ globalThis.fetch = async (request, options) => {
   return Response.json({ choices: [{ message: { content: JSON.stringify({ decision: "respond", reason: "Organizar a negociação atual", confidence: 0.94,
     responseText: responseOverride || "Vamos organizar a distribuição por vendedor e combinar os retornos da equipe. Como vocês distribuem as conversas hoje?",
     nextAction: nextActionOverride || "qualificar_contexto_minimo", memorySummary: "A negociação atual trata da distribuição de conversas da equipe.",
+    extractedFields: extractedFieldsOverride || undefined,
   }) } }], usage: { prompt_tokens: 100, completion_tokens: 40 } });
 };
 before(async () => {
@@ -84,6 +86,22 @@ test("the selected history excludes untagged messages from before the purchase s
   const history = await readConversationThroughSource({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, source: f.snapshot,
     chatBornAt: f.target.chatGeneration, conversationFence: f.fence });
   assert.deepEqual(history.map(row => row.id), [f.source.id]);
+});
+
+for (const mode of ["empty", "existing", "manually cleared"] as const) test(`a buyer company goes to identity without inventing a niche or overriding reviewed data: ${mode}`, async () => {
+  const f = await fixture(), beforeOld = await f.oldLead.get();
+  if (mode === "existing") await f.purchase.update({ empresa: "Empresa revisada" });
+  if (mode === "manually cleared") await f.purchase.update({ empresa: "", aiFieldEvidence: { empresa: { source: "manual", value: "", manualOverride: true } } });
+  await f.source.update({ text: "Sou Marina da Casa Demonstração. Somos cinco vendedores e perdemos mensagens sem responsável. Estou só comparando e não preciso contratar agora." });
+  responseOverride = "Podemos organizar as filas e os responsáveis pelas conversas da equipe.";
+  extractedFieldsOverride = { preferredName: "Marina", niche: "Casa Demonstração", owner: "Marina", company: "Horizonte Systems" };
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+  const row = (await f.purchase.get()).data()!;
+  assert.equal(row.empresa, mode === "empty" ? "Casa Demonstração" : mode === "existing" ? "Empresa revisada" : "");
+  assert.equal(row.customFields?.nicho, undefined); assert.equal(row.customFields?.decisor, undefined);
+  if (mode === "manually cleared") assert.equal(row.aiFieldEvidence.empresa.source, "manual");
+  assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
 });
 
 for (const [kind, amount, cadence, expected] of [

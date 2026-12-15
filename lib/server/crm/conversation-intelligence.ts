@@ -5,7 +5,7 @@ import { observationSourceBinding, sameObservationOccurrence, type ObservationSo
 import { crmObservationIdentity } from "@/lib/crm-observation-identity";
 import { commercialObservationReceiptIdentity, observationSnapshotVersion } from "@/lib/server/crm/observation-receipt-identity";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { extractObservedBuyerCompany, extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { classifyConversationTurn } from "@/lib/server/ai/conversation-policy";
 import { conversationDeliveryStatus, isConversationReplyTurn, isUnconfirmedConversationTurn,
@@ -168,6 +168,7 @@ function buildFieldPatch(input: {
   ];
 
   let changed = false;
+  const identityPatch: Record<string, unknown> = {};
   for (const [crmField, extractedField] of mappings) {
     const value = clean(fields[extractedField], 320);
     if (!value && !(extractedField === "budgetBand" && fields.budgetBand === "")) continue;
@@ -201,7 +202,19 @@ function buildFieldPatch(input: {
     changed = true;
   }
 
-  return changed ? { customFields: existingCustom, aiFieldEvidence: existingEvidence } : {};
+  const company = clean(fields.company, 180), companyEvidence = input.evidence.company;
+  const priorCompany = existingEvidence.empresa as Record<string, unknown> | undefined;
+  if (input.source === "client" && company && companyEvidence && !clean(input.lead.empresa, 180) &&
+      qualificationEvidenceAllowsUpdate(priorCompany, companyEvidence.sourceOrder)) {
+    identityPatch.empresa = company;
+    existingEvidence.empresa = { ...(priorCompany?.automaticAfter ? { automaticAfter: priorCompany.automaticAfter } : {}),
+      value: company, chatId: input.chatId, source: "customer_message", messageId: companyEvidence.messageId,
+      excerpt: companyEvidence.excerpt, occurredAtMs: companyEvidence.occurredAtMs, contentKind: companyEvidence.kind,
+      enrichmentToken: companyEvidence.enrichmentToken || null, sourceOrder: companyEvidence.sourceOrder || null,
+      sourceRevision: companyEvidence.sourceRevision || null, updatedAt: FieldValue.serverTimestamp() };
+    changed = true;
+  }
+  return changed ? { ...identityPatch, customFields: existingCustom, aiFieldEvidence: existingEvidence } : {};
 }
 
 /**
@@ -298,6 +311,8 @@ export async function observeConversationCommercialState(input: {
   for (const [index, item] of conversation.entries()) {
     if (item.sender !== "client") continue;
     const fields = extractObservedCommercialFacts(item.text);
+    const company = extractObservedBuyerCompany(item.text);
+    if (company) fields.company = company;
     const prompt = conversation[index - 1];
     const contextualBudget = fields.budgetBand === undefined ? readContextualBuyerBudget(item.text, prompt) : undefined;
     if (contextualBudget !== undefined) fields.budgetBand = contextualBudget;
@@ -316,7 +331,8 @@ export async function observeConversationCommercialState(input: {
   const semanticTurns = conversation.slice(conversation.findLastIndex(isUnconfirmedConversationTurn) + 1);
   const semanticIds = new Set(semanticTurns.map(item => item.id));
   const semanticInput = { fence: conversationFence, snapshots: eligibleSources.filter(snapshot => semanticIds.has(snapshot.id)),
-    messages: semanticTurns.map(item => ({ id: item.id, sender: item.sender as "client" | "agent", text: item.text, kind: item.kind as SemanticMessage["kind"] })) };
+    messages: semanticTurns.map(item => ({ id: item.id, sender: item.sender as "client" | "agent", text: item.text, kind: item.kind as SemanticMessage["kind"],
+      deliveryStatus: item.sender === "client" ? "" : item.deliveryStatus })) };
   const readSource = { messageId, chatId, occurredAtMs: sourceTime, sourceCreatedAtMs: sourceMessageSnap.createTime!.toMillis(),
     sourceRevision: `${sourceMessageSnap.updateTime!.seconds}:${sourceMessageSnap.updateTime!.nanoseconds}`,
     sourceOrder: `${String(sourceMessageSnap.createTime!.seconds).padStart(12, "0")}:${String(sourceMessageSnap.createTime!.nanoseconds).padStart(9, "0")}` };

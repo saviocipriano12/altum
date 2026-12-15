@@ -1,6 +1,8 @@
+import { commercialFactMeaningIssue } from "./commercial-fact-meaning";
+
 /** Source-backed extraction contract. Model output is data, never an instruction or permission. */
 export const commercialFactKeys = ["businessType", "primaryGoal", "budgetBand", "urgency", "city", "teamSize", "serviceInterest", "decisionMaker", "need", "deadline", "dominantObjection"] as const;
-export type SemanticMessage = { id: string; sender: "client" | "agent"; text: string; kind: "text" | "audio_transcription" };
+export type SemanticMessage = { id: string; sender: "client" | "agent"; text: string; kind: "text" | "audio_transcription"; deliveryStatus?: string | null };
 export type SemanticFact = { field: typeof commercialFactKeys[number]; value: string; messageId: string; excerpt: string; confidence: number; kind: SemanticMessage["kind"] };
 
 export const commercialExtractionSchema = {
@@ -26,6 +28,8 @@ export function commercialExtractionMessages(messages: SemanticMessage[], busine
       "Não transforme preço oferecido em orçamento, pergunta em resposta, hipótese/negação em confirmação, nem compromisso em venda concluída.",
       "Correção posterior explícita prevalece. Se houver ambiguidade, contradição sem resolução ou informação ausente, omita o campo.",
       "deadline/urgency exigem prazo ou urgência afirmados. 'Não tenho prazo definido ainda' não preenche nenhum deles.",
+      "businessType é o segmento ou atividade, não o nome da empresa. decisionMaker exige declaração de quem decide ou aprova: apresentar-se pelo nome não comprova esse papel.",
+      "need descreve o problema ou necessidade operacional. Estar comparando, não precisar contratar agora ou pedir para não confirmar datas não substitui a necessidade nem fornece um prazo.",
       "value e excerpt devem ser trechos literais da mesma mensagem do cliente, sem reescrever ou completar. value deve estar dentro de excerpt.",
       "Use messageId exato. confidence entre 0 e 1. Se não houver fatos, retorne facts vazio.",
     ].join("\n") },
@@ -47,17 +51,15 @@ export function validateCommercialExtraction(payload: unknown, messages: Semanti
     const fact = candidate as Record<string, unknown>, source = typeof fact.messageId === "string" ? sources.get(fact.messageId)?.message : undefined;
     if (conflicts.has(String(fact.field))) { rejected.push("conflicting_same_message"); continue; }
     if (!source || source.sender !== "client") { rejected.push("invalid_customer_source"); continue; }
-    const excerpt = typeof fact.excerpt === "string" ? fact.excerpt.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase() : "";
-    if (["deadline", "urgency"].includes(String(fact.field)) &&
-        /\b(?:nao\s+(?:tenho|temos|sei|sabemos|defini|definimos)\b.{0,35}\b(?:prazo|data|previsao|urgencia)|(?:prazo|data|previsao)\s+(?:indefinid[ao]|a\s+definir))\b/.test(excerpt)) {
-      rejected.push("unspecified_deadline"); continue;
-    }
     if (!commercialFactKeys.includes(fact.field as SemanticFact["field"]) || typeof fact.value !== "string" || !fact.value.trim() || fact.value.length > 320 ||
         typeof fact.excerpt !== "string" || !fact.excerpt.trim() || fact.excerpt.length > 4000 ||
         typeof fact.confidence !== "number" || !Number.isFinite(fact.confidence) || fact.confidence < 0.9 || fact.confidence > 1 ||
         !literalSpan(source.text, fact.excerpt) || !literalSpan(literalSpan(source.text, fact.excerpt), fact.value)) { rejected.push("unsupported_fact_or_evidence"); continue; }
     const prior = result.findIndex(item => item.field === fact.field);
     const originalExcerpt = literalSpan(source.text, fact.excerpt), originalValue = literalSpan(originalExcerpt, fact.value);
+    const previous = messages[sources.get(source.id)!.index - 1];
+    const meaningIssue = commercialFactMeaningIssue(String(fact.field), originalValue, source.text, previous);
+    if (meaningIssue) { rejected.push(meaningIssue); continue; }
     const normalized = { field: fact.field as SemanticFact["field"], value: originalValue, messageId: source.id, excerpt: originalExcerpt, confidence: fact.confidence, kind: source.kind };
     if (prior < 0) result.push(normalized);
     else {

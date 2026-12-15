@@ -83,6 +83,24 @@ export function isStandaloneBuyerBudget(value: string) {
   return buyerBudgetPatterns.some((pattern) => [...normalized.matchAll(pattern)].some((match) => match[0] === normalized));
 }
 
+/** Keep an explicitly declared buyer company in identity, not in its business segment. */
+export function extractObservedBuyerCompany(value: string): string | undefined {
+  const companies = new Set<string>();
+  for (const sentence of splitConversationSentences(buyerStatements(value))) {
+    const name = sentence.match(/\b(?:(?:minha|nossa) empresa\s+(?:se chama|[ée] chamada)|(?:o )?nome da (?:minha |nossa )?empresa [ée])\s+([^.!?;,]{2,120})/i)?.[1]
+      || sentence.match(/\b(?:trabalho (?:na|no)|represento (?:a|o))\s+([^.!?;,]{2,120})/i)?.[1]
+      || sentence.match(/\b(?:empresa|neg[oó]cio|loja)\s+(?:se chama|chamad[ao])\s+([^.!?;,]{2,120})/i)?.[1];
+    const introduction = sentence.match(/\b(?:sou|eu sou|me chamo)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ -]{0,60}?)\s+(?:da|do)\s+([^.!?;,]{2,120})/i);
+    const normalized = normalizeCommercialText(sentence);
+    if (/\b(?:nao|nunca)\s+(?:sou|trabalho|represento)|\b(?:nao|nunca)\s+(?:minha|nossa) empresa\b/.test(normalized)) continue;
+    const person = introduction?.[1] || "";
+    const affiliation = introduction && !/\b(?:fa|cliente|consumidor|usuario|visitante|admirador)\b/.test(normalizeCommercialText(person)) ? introduction[2] : undefined;
+    const company = (name || affiliation)?.split(/\s+e\s+(?:somos|temos|queremos|precisamos|atuamos|trabalhamos|vendemos|atendemos|buscamos|usamos|estamos|gostaria|gostariamos|pretendo|pretendemos)\b/i)[0].trim();
+    if (company) companies.add(company);
+  }
+  return companies.size === 1 ? [...companies][0] : undefined;
+}
+
 /** Conservative extraction for the passive CRM observer; never invent missing facts. */
 export function extractObservedCommercialFacts(value: string) {
   const text = buyerStatements(value);

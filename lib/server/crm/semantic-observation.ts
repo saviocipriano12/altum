@@ -6,6 +6,7 @@ import { isTenantBillingBlocked } from "@/lib/server/tenant";
 import { buildAiRuntimePolicy, normalizeTenantAiOperatingProfile } from "@/lib/server/ai/operating-layer";
 import { usageMonthDocId } from "@/lib/server/ai/usage-ledger";
 import { observedMessageContent } from "@/lib/server/ai/inbound-enrichment-source";
+import { conversationDeliveryStatus } from "@/lib/server/ai/conversation-context";
 import { normalizeAiConversationRollout, isAiConversationInTestScope } from "@/lib/ai-conversation-rollout";
 import { readMatchingCommercialFenceTarget, messageInCommercialTarget, type ConversationCommercialFence } from "./conversation-commercial-context";
 import { extractCommercialFactsWithModel, validateCommercialExtraction, type SemanticMessage, type SemanticFact } from "./semantic-extraction";
@@ -15,6 +16,9 @@ type Outcome = { status: string; facts: SemanticFact[]; runId?: string; settings
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const key = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const version = (value?: FirebaseFirestore.Timestamp) => value ? `${value.seconds}:${value.nanoseconds}` : "";
+const eventTime = (value: unknown) => typeof value === "number" ? value : value instanceof Date ? value.getTime()
+  : value && typeof value === "object" && "toDate" in value && typeof value.toDate === "function" ? value.toDate().getTime()
+  : value && typeof value === "object" && "_seconds" in value && typeof value._seconds === "number" ? value._seconds * 1000 : 0;
 
 /** Controlled rollout: no additional calls for companies outside this exact allowlist. */
 function admitted(tenantId: string) {
@@ -39,10 +43,13 @@ export async function observeSemanticCommercialFacts(input: Input): Promise<Outc
     const row = snapshot.data()!, content = observedMessageContent(row, snapshot.createTime);
     const sender = String(row.sender || "").trim().toLowerCase();
     return { id: snapshot.id, text: content.text.replace(/\s+/g, " ").trim().slice(0, 4000), kind: content.kind,
-      sender: sender === "client" || sender === "system" ? sender : "agent" };
-  }).filter(message => message.text && message.sender !== "system");
+      sender: sender === "client" || sender === "system" ? sender : "agent", deliveryStatus: sender === "client" ? "" : conversationDeliveryStatus(row),
+      eventAt: eventTime(row.createdAt || row.receivedAt), storedAt: snapshot.createTime };
+  }).filter(message => message.text && message.sender !== "system").sort((left, right) => left.eventAt - right.eventAt ||
+    (left.storedAt?.seconds || 0) - (right.storedAt?.seconds || 0) || (left.storedAt?.nanoseconds || 0) - (right.storedAt?.nanoseconds || 0));
   if (expected.length !== input.messages.length || new Set(input.messages.map(message => message.id)).size !== input.messages.length ||
-      input.messages.some(message => !expected.some(row => row.id === message.id && row.text === message.text && row.sender === message.sender && row.kind === message.kind))) {
+      input.messages.some((message, index) => { const row = expected[index]; return !row || row.id !== message.id || row.text !== message.text || row.sender !== message.sender ||
+        row.kind !== message.kind || row.deliveryStatus !== (message.deliveryStatus || ""); })) {
     throw new Error("CRM_SEMANTIC_UNPROVEN_INPUT");
   }
   if (!input.messages.some(message => message.sender === "client")) return { status: "no_customer_text", facts: [] };

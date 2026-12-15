@@ -21,6 +21,7 @@ const tenantScope = new Set([tenantId, other]);
 process.env.ALTUM_CRM_SEMANTIC_TENANTS = tenantId;
 const originalFetch = globalThis.fetch;
 let duringCall: ((messages: { id: string; sender: string }[]) => Promise<void>) | undefined;
+let factsOverride: ((messages: Array<{ id: string; text: string; sender: string }>) => unknown[]) | undefined;
 globalThis.fetch = async (url, init) => {
   const address = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
   if (["127.0.0.1", "localhost"].includes(address.hostname)) return originalFetch(url, init);
@@ -28,7 +29,7 @@ globalThis.fetch = async (url, init) => {
   const body = JSON.parse(String(init?.body)), messages = JSON.parse(body.messages[1].content).messages;
   const source = messages.find((message: { sender: string }) => message.sender === "client");
   await duringCall?.(messages);
-  return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ facts: [
+  return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ facts: factsOverride ? factsOverride(messages) : [
     { field: "budgetBand", value: "três mil reais", messageId: source.id, excerpt: source.text, confidence: 0.95 },
   ] }) } }], usage: { prompt_tokens: 100, completion_tokens: 50 } });
 };
@@ -42,6 +43,7 @@ after(async () => {
 async function fixture(tenant = tenantId, limit = 100) {
   tenantScope.add(tenant);
   duringCall = undefined;
+  factsOverride = undefined;
   const id = `${tenant}_${++sequence}`, lead = adminDb.collection("leads").doc(`${id}_lead`), chat = adminDb.collection("chats").doc(`${id}_chat`), message = adminDb.collection("messages").doc(`${id}_message`);
   await adminDb.collection("tenant_settings").doc(tenant).set({ tenantId: tenant, ai: { enabled: true, responsePaused: true,
     operatingProfile: { preferredProviders: ["openai"], monthlyUsageCap: limit, monthlyBudgetUsd: 100, extractionModelOverride: "gpt-4.1-mini" } } });
@@ -69,6 +71,61 @@ test("continuous observer fills CRM using semantic buyer facts, caches retry and
   assert.equal(receipts.size, 1); assert.equal(receipts.docs[0].data().status, "completed");
   const usage = await adminDb.collection("ai_usage_ledger").doc(receipts.docs[0].id).get();
   assert.equal(usage.data()?.inputTokens, 100); assert.equal(usage.data()?.estimatedCostUsd, null);
+});
+
+test("real conversation classifications preserve the need and do not invent business type, approver or deadline", async () => {
+  const f = await fixture();
+  const text = "Sou Marina da Casa Demonstração. Somos cinco vendedores e perdemos mensagens sem responsável. Estou só comparando e não preciso contratar agora.";
+  await f.message.update({ text });
+  factsOverride = messages => {
+    const source = messages.find(row => row.id === f.message.id)!;
+    return [["businessType", "Casa Demonstração"], ["decisionMaker", "Marina"], ["need", "perdemos mensagens sem responsável"],
+      ["need", "não preciso contratar agora"], ["urgency", "não preciso contratar agora"]].map(([field, value]) =>
+      ({ field, value, messageId: source.id, excerpt: source.text, confidence: 0.95 }));
+  };
+  await observe(f.input);
+  let row = (await f.lead.get()).data()!;
+  assert.equal(row.customFields.necessidade, "perdemos mensagens sem responsável");
+  assert.equal(row.customFields.nicho, undefined); assert.equal(row.customFields.decisor, undefined);
+  assert.equal(row.customFields.urgencia, "não preciso contratar agora");
+  assert.ok(!row.qualification.reasonCodes.includes("business_type_mapped"));
+  assert.ok(!row.qualification.reasonCodes.includes("decision_maker_mapped"));
+  const follow = f.message.parent.doc(`${f.message.id}_timing`);
+  await follow.set({ tenantId, chatId: f.chat.id, leadId: f.lead.id, sender: "client", type: "text", createdAt: new Date(Date.now() + 1000),
+    text: "Como funciona o prazo de implantação? Não precisa confirmar nenhuma data ainda." });
+  factsOverride = messages => [{ field: "deadline", value: "Não precisa confirmar nenhuma data ainda", messageId: follow.id,
+    excerpt: messages.find(row => row.id === follow.id)!.text, confidence: 0.95 }];
+  await observe({ ...f.input, messageId: follow.id });
+  row = (await f.lead.get()).data()!;
+  assert.equal(row.customFields.prazo, undefined); assert.equal(row.customFields.necessidade, "perdemos mensagens sem responsável");
+  assert.equal(row.aiFieldEvidence["custom.necessidade"].messageId, f.message.id);
+  const actual = f.message.parent.doc(`${f.message.id}_actual`);
+  await actual.set({ tenantId, chatId: f.chat.id, leadId: f.lead.id, sender: "client", type: "text", createdAt: new Date(Date.now() + 2000),
+    text: "Somos uma marcenaria. Quem aprova a compra é o João. Preciso implantar até sexta-feira." });
+  factsOverride = messages => [["businessType", "marcenaria"], ["decisionMaker", "João"], ["deadline", "até sexta-feira"]].map(([field, value]) =>
+    ({ field, value, messageId: actual.id, excerpt: messages.find(row => row.id === actual.id)!.text, confidence: 0.95 }));
+  await observe({ ...f.input, messageId: actual.id });
+  row = (await f.lead.get()).data()!;
+  assert.equal(row.customFields.nicho, "marcenaria"); assert.equal(row.customFields.decisor, "João");
+  assert.equal(row.customFields.prazo, "até sexta-feira"); assert.equal(row.customFields.necessidade, "perdemos mensagens sem responsável");
+});
+
+for (const status of ["read", "failed", "confirmation_pending"] as const) test(`a short approver reply requires a question with its actual transport status: ${status}`, async () => {
+  const f = await fixture(), question = f.message.parent.doc(`${f.message.id}_question`), now = Date.now();
+  await question.set({ tenantId, chatId: f.chat.id, leadId: f.lead.id, sender: "agent", type: "text", text: "Quem aprova a compra?",
+    deliveryStatus: status, createdAt: new Date(now - 1000) });
+  await f.message.update({ text: "João", createdAt: new Date(now) });
+  factsOverride = () => [{ field: "decisionMaker", value: "João", excerpt: "João", messageId: f.message.id, confidence: 0.95 }];
+  await observe(f.input);
+  assert.equal((await f.lead.get()).get("customFields.decisor"), status === "read" ? "João" : undefined);
+  const questionSnap = await question.get(), messageSnap = await f.message.get();
+  const forged = { ...f.semanticInput, fence: { ...f.semanticInput.fence, messageVersion: messageSnap.updateTime! }, snapshots: [questionSnap, messageSnap], messages: [
+    { id: question.id, sender: "agent" as const, kind: "text" as const, text: "Quem aprova a compra?", deliveryStatus: status === "read" ? "failed" : "read" },
+    { id: f.message.id, sender: "client" as const, kind: "text" as const, text: "João" },
+  ] };
+  await assert.rejects(semantic(forged), /UNPROVEN_INPUT/);
+  const real = { ...forged, messages: [{ ...forged.messages[0], deliveryStatus: status }, forged.messages[1]] };
+  await assert.rejects(semantic({ ...real, messages: [...real.messages].reverse() }), /UNPROVEN_INPUT/);
 });
 
 test("a literal amount guessed by the model cannot bypass an intervening uncertain delivery", async () => {
