@@ -1,0 +1,28 @@
+.page { max-width: 76rem; margin-inline: auto; min-width: 0; }
+.heading { margin-bottom: 1.25rem; }
+.heading h1 { font-size: clamp(1.65rem,4vw,2.2rem); font-weight: 650; letter-spacing: -.04em; line-height: 1.15; }
+.heading p { margin-top: .4rem; color: var(--cliente-card-text-muted); font-size: .875rem; }
+.layout { display: grid; gap: 1rem; min-width: 0; }
+.index,.guide { min-width: 0; border: 1px solid var(--cliente-border); border-radius: 1rem; background: var(--cliente-card); }
+.index { padding: .75rem; align-self: start; }
+.search { display: flex; align-items: center; gap: .5rem; padding: .5rem .65rem; border: 1px solid var(--cliente-border); border-radius: .65rem; }
+.search input { min-width: 0; width: 100%; font-size: 1rem; background: transparent; border: 0; color: inherit; outline-offset: 4px; }
+.index nav { margin-top: .85rem; max-height: min(28rem,60dvh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.index nav section + section { margin-top: 1rem; }
+.index nav h2 { margin: 0 .5rem .25rem; color: var(--cliente-card-text-muted); font-size: .75rem; font-weight: 600; }
+.index nav a { display: flex; align-items: center; min-height: 2.75rem; padding: .5rem; border-radius: .5rem; font-size: .8125rem; line-height: 1.4; }
+.index nav a:hover { background: var(--cliente-surface-muted); }
+.index nav a[aria-current="page"] { background: var(--cliente-selection-soft); color: var(--cliente-card-text); box-shadow: inset 3px 0 var(--cliente-selection); font-weight: 600; }
+.guide { padding: clamp(1rem,3vw,2rem); align-self: start; font-size: .9375rem; line-height: 1.65; overflow-wrap: anywhere; }
+.guide > h2 { font-size: clamp(1.2rem,3vw,1.6rem); font-weight: 650; line-height: 1.25; }
+.description { margin-top: .6rem; color: var(--cliente-card-text-muted); }
+.guide section { margin-top: 1.5rem; }
+.guide h3 { font-size: .875rem; font-weight: 650; margin-bottom: .4rem; }
+.guide ol { list-style: decimal; padding-inline-start: 1.5rem; }
+.guide li + li { margin-top: .8rem; }
+.action { display: inline-flex; align-items: center; gap: .5rem; margin-top: 1.75rem; min-height: 2.75rem; padding: .5rem .9rem; border-radius: .65rem; background: var(--cliente-primary); color: var(--cliente-on-primary); font-weight: 600; font-size: .875rem; }
+.browse { display: block; min-height: 2.75rem; font-size: .875rem; font-weight: 600; }
+.empty { padding: 1rem .5rem; font-size: .875rem; }
+.page :is(a,button,input):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 2px; }
+@media (max-width: 899px) { .catalog[data-open="false"] { display: none; } }
+@media (min-width: 900px) { .layout { grid-template-columns: 18rem minmax(0,1fr); } .browse { display: none; } .catalog { display: block; } .index nav { max-height: max(18rem,calc(100dvh - 16rem)); } }

@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, MessageCircle, X } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CLIENT_SUPPORT_PATH, supportRequestHistoryHref } from "@/lib/client-support";
+import { clientGuideHref } from "@/lib/client-guides";
 import styles from "./cliente-support-widget.module.css";
 
 const Conversation = dynamic(() => import("@/app/cliente/painel/suporte/support-workspace").then(module => module.FloatingSupportConversation), {
@@ -69,7 +70,7 @@ export function ClienteSupportWidget() {
         <button type="button" autoFocus aria-label="Minimizar suporte" onClick={() => dialog.current?.close()}><X size={20} aria-hidden="true" /></button>
       </header>
       <div className={styles.body}>{source && <Conversation key={scope} sourceHref={source} />}</div>
-      <footer className={styles.footer}><Link href={supportRequestHistoryHref(tenant.tenantId)} onClick={() => dialog.current?.close()}>Meus pedidos de suporte</Link></footer>
+      <footer className={styles.footer}><Link href={clientGuideHref(tenant.tenantId)} onClick={() => dialog.current?.close()}>Guias de uso</Link><Link href={supportRequestHistoryHref(tenant.tenantId)} onClick={() => dialog.current?.close()}>Meus pedidos de suporte</Link></footer>
     </dialog>
   </>;
 }

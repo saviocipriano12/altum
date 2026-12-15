@@ -18,6 +18,7 @@ import type { TenantModuleId } from "@/lib/tenant-entitlements";
 import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
 import { BUSINESS_ASK_CAPABILITIES, BUSINESS_ASK_PATH } from "@/lib/client-business-chat";
 import { CLIENT_SUPPORT_PATH } from "@/lib/client-support";
+import { CLIENT_GUIDES_PATH } from "@/lib/client-guides";
 
 export type ClienteSubTab = {
   href: string;
@@ -272,6 +273,7 @@ export function isNavItemActive(pathname: string, item: ClienteNavItem) {
 }
 
 export function resolveActiveFamily(pathname: string): ClienteNavItem {
+  if (isRouteMatch(pathname, CLIENT_GUIDES_PATH)) return { id: "guias", href: CLIENT_GUIDES_PATH, label: "Guias de uso", icon: CircleHelp, group: "system" };
   if (isNavItemActive(pathname, CLIENTE_ACCOUNT_NAV)) return CLIENTE_ACCOUNT_NAV;
   if (isNavItemActive(pathname, CLIENTE_SUPPORT_NAV)) return CLIENTE_SUPPORT_NAV;
   if (

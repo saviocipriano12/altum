@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { CLIENT_SETTINGS_INDEX } from "@/lib/client-settings-index";
+import { clientGuideHref, guideForClientPath } from "@/lib/client-guides";
 import { CLIENT_SUPPORT_EMAIL, CLIENT_SUPPORT_PATH, CLIENT_SUPPORT_PHONE, clientSupportContactLinks } from "@/lib/client-support";
 import { ArrowLeft, ArrowRight, ArrowUpRight, CircleHelp, Copy, Mail, MessageCircle, Sparkles, X } from "lucide-react";
 import styles from "./cliente-help.module.css";
@@ -10,6 +11,7 @@ import styles from "./cliente-help.module.css";
 const supportMessage = "Olá, preciso de ajuda com a plataforma Cyprian.";
 type HelpWorkspace = {
   tenantId: string; pathname: string; companyChannels: boolean; personalWhatsApp: boolean; billing: boolean;
+  guideIds?: string[];
 };
 
 export const ClienteHelpWorkspace = createContext<HelpWorkspace | null>(null);
@@ -56,6 +58,8 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
   const channelsHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/canais`);
   const personalHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/meu-whatsapp`);
   const billingHref = helpDestination(workspace, `${CLIENT_SETTINGS_INDEX}/faturamento`);
+  const currentGuide = guideForClientPath(supportOrigin || path);
+  const guide = currentGuide && workspace?.guideIds?.includes(currentGuide.id) ? currentGuide : null;
 
   async function copy(value: string, field: string, fallback: HTMLElement | null) {
     const attempt = ++copySequence.current;
@@ -117,6 +121,11 @@ export function ClienteHelp({ compact = false, label = "Ajuda", subject, guidanc
           </button>
         </header>
         {open && <div className={styles.body}>
+          {workspace && <section className={styles.guides} aria-label="Guias de uso">
+            {guide && <><h3>{guide.title}</h3><p>{guide.description}</p>
+              <Link href={clientGuideHref(workspace.tenantId, guide.id)} className={styles.shortcut} onClick={() => dialog.current?.close()}>Ver passo a passo desta área <ArrowRight size={15} aria-hidden="true" /></Link></>}
+            <Link href={clientGuideHref(workspace.tenantId)} className={styles.shortcut} onClick={() => dialog.current?.close()}>Todos os guias de uso <ArrowRight size={15} aria-hidden="true" /></Link>
+          </section>}
           {assistantHref && <Link href={assistantHref} onClick={() => dialog.current?.close()}
             className="flex min-h-12 items-center gap-2 rounded-xl border border-[var(--cliente-border)] bg-[var(--cliente-ai-soft)] px-3 text-sm font-semibold text-[var(--cliente-ai)]">
             <Sparkles size={18} aria-hidden="true" /> Conversar com o assistente de suporte

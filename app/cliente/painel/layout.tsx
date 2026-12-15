@@ -20,6 +20,8 @@ import { ClientePersonalProfileProvider } from "@/app/cliente/painel/components/
 import { CLIENT_SETTINGS_INDEX, canOpenClientSettings, clientSettingsHref } from "@/lib/client-settings-index";
 import { CLIENT_READINESS_PATH, clientReadinessHref } from "@/lib/client-readiness-navigation";
 import { CLIENT_SUPPORT_PATH } from "@/lib/client-support";
+import { availableClientGuides } from "@/lib/client-guides";
+import { canManageClientBilling } from "@/lib/tenant-billing-access";
 import { workspaceReturnHref } from "@/lib/client-workspaces";
 import { inboxChannelReturnHref } from "@/lib/inbox-channel-setup";
 import { InboxDraftSessionProvider } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
@@ -100,6 +102,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
     companyChannels: hasCapability("manage_channels"),
     personalWhatsApp: hasModule("whatsapp") && hasCapability("manage_personal_channel"),
     billing: tenant.tenantRole === "client_owner" || tenant.tenantRole === "client_admin",
+    guideIds: availableClientGuides({ hasCapability, hasModule, billing: canManageClientBilling(tenant.tenantRole) }).map(guide => guide.id),
   } : null;
   const { density } = useClienteShell();
   const compact = density === "compact";
