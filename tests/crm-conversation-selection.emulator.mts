@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { before, after, mock } from "node:test";
 import { randomUUID } from "node:crypto";
+import { FieldValue } from "firebase-admin/firestore";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "",
   FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "" });
@@ -54,7 +55,9 @@ async function fixture() {
     requestId: randomUUID(), mode: leadId ? "opportunity" : "relationship", leadId, ...extra }), context);
   const message = async (text: string, selected = false) => {
     const ref = adminDb.collection("messages").doc(`${prefix}_${randomUUID()}`);
-    await ref.set({ tenantId, chatId: chat.id, ...(selected ? { leadId: purchase.id } : {}), sender: "client", text, createdAt: new Date() });
+    // These scenarios require a turn after the selection, on the database's
+    // clock. A millisecond client clock can precede a just-committed cutoff.
+    await ref.set({ tenantId, chatId: chat.id, ...(selected ? { leadId: purchase.id } : {}), sender: "client", text, createdAt: FieldValue.serverTimestamp() });
     return ref;
   };
   return { lead, purchase, person, chat, context, read, select, message };
@@ -180,8 +183,13 @@ test("a recreated target or chat and a selection without its matching event cann
 test("answering agent cannot restore another purchase's memory or call a provider for a selected context", async () => {
   const f = await fixture(); assert.equal((await f.select()).status, 200);
   const message = await f.message("Meu orçamento é 2000 reais", true);
-  const result = await handleIncomingMessage({ tenantId, chatId: f.chat.id, messageId: message.id });
-  assert.equal(result.decision, "skip"); assert.equal(result.reason, "selected_commercial_context_agent_pending");
+  // Reach the purchase-context gate rather than stopping earlier on the plan.
+  const entitlements = adminDb.collection("tenant_entitlements").doc(tenantId);
+  await entitlements.update({ "modules.ai": true });
+  try {
+    const result = await handleIncomingMessage({ tenantId, chatId: f.chat.id, messageId: message.id });
+    assert.equal(result.decision, "skip"); assert.equal(result.reason, "selected_commercial_context_agent_pending");
+  } finally { await entitlements.update({ "modules.ai": false }); }
 });
 
 test("late historical imports and edited future dates cannot cross the selection boundary", async () => {
@@ -200,7 +208,7 @@ test("late historical imports and edited future dates cannot cross the selection
 test("known millisecond dates remain supported while invalid imported dates fail closed", async () => {
   const f = await fixture(); assert.equal((await f.select()).status, 200);
   const numeric = await f.message("Meu orçamento é 6500 reais", true);
-  await numeric.update({ createdAt: Date.now() });
+  await numeric.update({ createdAt: Math.ceil((await numeric.get()).createTime!.toMillis()) });
   assert.equal((await observe({ tenantId, chatId: f.chat.id, messageId: numeric.id })).observed, true);
   assert.match((await f.purchase.get()).data()?.customFields.orcamento, /6500/);
   const invalid = await f.message("Meu orçamento é 8000 reais", true);
