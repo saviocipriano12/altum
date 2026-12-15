@@ -69,6 +69,8 @@ type PipelineLead = CommercialRecordIdentity & {
 
 type Body = {
   stages?: Array<Partial<PipelineStageDefinition>>;
+  expectedStages?: unknown;
+  requestId?: unknown;
 };
 
 function cleanText(value: unknown, max = 160) {
@@ -361,9 +363,10 @@ export async function POST(
     if (validationError) return NextResponse.json({ error: validationError }, { status: 400 });
     const stages = normalizePipelineStages(body.stages);
 
-    await saveTenantPipelineStages({ tenantId, stages, actorId: user.uid, actorName: user.name });
+    const result = await saveTenantPipelineStages({ tenantId, stages, actorId: user.uid, actorName: user.name,
+      expectedStages: body.expectedStages, requestId: body.requestId });
 
-    return NextResponse.json({ ok: true, tenantId, stages });
+    return NextResponse.json({ ok: true, tenantId, ...result });
   } catch (error) {
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });

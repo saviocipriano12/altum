@@ -1,5 +1,8 @@
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
+import { createHash } from "node:crypto";
+import { RouteAuthError } from "@/app/lib/server/route-auth";
+import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
 import { getBusinessProfilePipelineStages } from "@/lib/business-profiles";
 import {
   getPipelineStageDefinition,
@@ -148,19 +151,66 @@ export async function loadTenantPipelineConfig(tenantId: string) {
 
 export async function saveTenantPipelineStages(input: {
   tenantId: string; stages: PipelineStageDefinition[]; actorId: string; actorName: string;
+  expectedStages?: unknown; requestId?: unknown;
 }) {
   const validationError = validateCustomizedPipelineStages(input.stages);
   if (validationError) throw new Error(validationError);
+  const stages = normalizePipelineStages(input.stages), guarded = input.requestId !== undefined || input.expectedStages !== undefined;
+  if (guarded && (typeof input.requestId !== "string" || !/^[a-zA-Z0-9_-]{12,100}$/.test(input.requestId) || validateCustomizedPipelineStages(input.expectedStages))) {
+    throw new RouteAuthError(400, "invalid_pipeline_attempt", "Atualize o editor antes de salvar o funil.");
+  }
+  if (guarded && !stages.some(stage => !stage.isTerminal)) throw new RouteAuthError(400, "pipeline_needs_open_stage", "Mantenha pelo menos uma etapa em andamento.");
+  const expected = guarded ? normalizePipelineStages(input.expectedStages) : null;
+  const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const fingerprint = digest({ stages, expected });
   const ref = adminDb.collection("pipeline").doc(input.tenantId);
-  await adminDb.runTransaction(async (transaction) => {
-    const current = await transaction.get(ref);
-    if (current.exists && current.data()?.tenantId && current.data()?.tenantId !== input.tenantId) throw new Error("Funil de outra empresa.");
+  const receiptRef = guarded ? adminDb.collection("tenants").doc(input.tenantId).collection("pipeline_configuration_receipts").doc(digest([input.tenantId, input.actorId, input.requestId])) : null;
+  return adminDb.runTransaction(async (transaction) => {
+    if (guarded) await assertTransactionalTenantAuthority(transaction, { tenantId: input.tenantId, userId: input.actorId, capability: "manage_pipeline", module: "crm" });
+    const receipt = receiptRef ? await transaction.get(receiptRef) : null;
+    if (receipt?.exists) {
+      if (receipt.get("fingerprint") !== fingerprint || receipt.get("actorId") !== input.actorId || receipt.get("tenantId") !== input.tenantId) throw new RouteAuthError(409, "pipeline_attempt_mismatch", "Esta tentativa já foi usada para outra alteração.");
+    }
+    let current: Awaited<ReturnType<typeof loadTenantPipelineInTransaction>>;
+    try { current = await loadTenantPipelineInTransaction(transaction, input.tenantId); }
+    catch (error) {
+      if (receipt?.exists && error instanceof TenantPipelineConfigurationError) throw new RouteAuthError(409, "pipeline_current_unavailable", "Seu salvamento anterior foi confirmado, mas o funil atual precisa de revisão. Nenhuma alteração foi reaplicada.");
+      if (error instanceof TenantPipelineConfigurationError) throw new RouteAuthError(409, "pipeline_changed", "O funil atual não pôde ser validado. Suas alterações não foram gravadas; preserve sua edição e confira a configuração.");
+      throw error;
+    }
+    if (receipt?.exists) {
+      return { stages: current.stages, replayed: true, isCurrent: JSON.stringify(current.stages) === JSON.stringify(stages) };
+    }
+    if (expected && JSON.stringify(current.stages) !== JSON.stringify(expected)) throw new RouteAuthError(409, "pipeline_changed", "O funil mudou desde que você abriu o editor. Suas alterações não foram gravadas; confira a versão atual.");
+    const removedStages = current.stages.filter(stage => !stages.some(next => next.id === stage.id));
+    const changedKinds = current.stages.filter(stage => stages.some(next => next.id === stage.id && Boolean(next.isTerminal) !== Boolean(stage.isTerminal)));
+    if (removedStages.length) {
+      const automations = await transaction.get(adminDb.collection("automations").where("tenantId", "==", input.tenantId));
+      if (automations.docs.some(doc => doc.get("enabled") !== false && doc.get("status") !== "paused" && (doc.get("actions") || []).some((action: { type?: string; stageId?: string }) => action.type === "move_stage" && removedStages.some(stage => stage.id === normalizePipelineStageId(action.stageId, ""))))) {
+        throw new RouteAuthError(409, "pipeline_stage_automation", "Uma automação ativa move oportunidades para uma etapa removida. Ajuste ou pause o fluxo antes de remover a etapa.");
+      }
+    }
+    const followUp = await transaction.get(adminDb.collection("automatic_follow_up_policies").doc(input.tenantId));
+    if (followUp.get("enabled") === true && !stages.some(stage => stage.id === normalizePipelineStageId(followUp.get("stageId"), "") && !stage.isTerminal)) {
+      throw new RouteAuthError(409, "pipeline_stage_follow_up", "A retomada automática usa uma etapa que ficaria encerrada ou seria removida. Ajuste ou pause a retomada antes de salvar.");
+    }
+    // A configuration deletion is infrequent. Project only the two stage fields
+    // once, so old case/spacing/accent variants cannot escape the same
+    // normalization used by the CRM. No customer bodies are loaded or changed.
+    const stageHeaders = removedStages.length || changedKinds.length ? await transaction.get(adminDb.collection("leads").where("tenantId", "==", input.tenantId).select("pipelineStage", "stage")) : null;
+    for (const removed of [...removedStages, ...changedKinds]) {
+      if (stageHeaders?.docs.some(doc => normalizePipelineStageId(doc.get("pipelineStage") || doc.get("stage")) === removed.id)) {
+        throw new RouteAuthError(409, "pipeline_stage_in_use", `A etapa “${removed.label}” ainda tem oportunidades. Mova esses registros antes de remover a etapa ou mudar seu tipo.`);
+      }
+    }
     transaction.set(ref, {
-      tenantId: input.tenantId, stages: input.stages,
+      tenantId: input.tenantId, stages,
       // Manual configuration must survive future starter-kit/blueprint applications.
       blueprintManaged: false, starterKitManaged: false, customizationSource: "manual",
       updatedAt: FieldValue.serverTimestamp(), updatedBy: input.actorId, updatedByName: input.actorName,
     }, { merge: true });
+    if (receiptRef) transaction.create(receiptRef, { tenantId: input.tenantId, actorId: input.actorId, fingerprint, createdAt: FieldValue.serverTimestamp() });
+    return { stages, replayed: false, isCurrent: true };
   });
 }
 

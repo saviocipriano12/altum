@@ -148,6 +148,7 @@ export function validateCustomizedPipelineStages(value: unknown): string | null 
     const id = normalizePipelineStageId(stage.id || stage.label, "");
     if (!id || !cleanText(stage.label, 60)) return "Toda etapa precisa de identificador e nome.";
     if (ids.has(id)) return "As etapas precisam ter identificadores diferentes.";
+    if (stage.isTerminal !== undefined && typeof stage.isTerminal !== "boolean") return "Informe se a etapa está aberta ou encerrada.";
     ids.add(id);
   }
   return null;
@@ -177,7 +178,7 @@ export function normalizePipelineStages(value: unknown): PipelineStageDefinition
       color: cleanText(source.color, 20) || DEFAULT_STAGE_COLORS[index] || defaultStage.color,
       position:
         typeof source.position === "number" && Number.isFinite(source.position) ? source.position : index,
-      isTerminal: Boolean(source.isTerminal ?? semanticDefault?.isTerminal ?? false),
+      isTerminal: ["ganho", "perdido", "won", "lost", "closed_won", "closed_lost", "pago", "venda_concluida"].includes(id) || Boolean(source.isTerminal ?? semanticDefault?.isTerminal ?? false),
       slaHours:
         source.slaHours === null
           ? null

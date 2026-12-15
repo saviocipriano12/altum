@@ -778,6 +778,11 @@ function CrmWorkspaceContent() {
   const unavailableLeadIds = useRef(new Set<string>());
   const [unavailableBookmark, setUnavailableBookmark] = useState<string | null>(null);
   const [stageEditorTenant, setStageEditorTenant] = useState<string | null>(null);
+  const stageEditorReturn = useRef<HTMLElement | null>(null);
+  function closeStageEditor() {
+    setStageEditorTenant(null);
+    window.requestAnimationFrame(() => stageEditorReturn.current?.focus({ preventScroll: true }));
+  }
   const [pipelineCoverage, setPipelineCoverage] = useState<{
     tenantId: string;
     occupied: Set<string>;
@@ -2661,8 +2666,9 @@ function CrmWorkspaceContent() {
 
       {view === "pipeline" && tenant?.tenantId && canManagePipeline && stageEditorTenant === tenant.tenantId ? (
         <CrmStageEditor
-          key={tenant.tenantId}
+          key={`${tenant.tenantId}:${tenant.userId}`}
           tenantId={tenant.tenantId}
+          userId={tenant.userId || ""}
           stages={stages}
           canRemoveStage={(id) => !stages.some((stage) => stage.id === id) || (
             !leads.some((lead) => normalizeStage(lead) === id) &&
@@ -2672,11 +2678,12 @@ function CrmWorkspaceContent() {
               !pipelineCoverage.occupied.has(id)
             ))
           )}
-          onClose={() => setStageEditorTenant(null)}
-          onSaved={(savedStages) => {
+          onClose={closeStageEditor}
+          onSaved={(savedStages, message) => {
             if (activePipelineTenant.current !== tenant.tenantId) return;
             setStages(savedStages);
-            setStageEditorTenant(null);
+            setNotice(message || "Etapas salvas.");
+            closeStageEditor();
             if (stageFilter !== "all" && !savedStages.some((stage) => stage.id === stageFilter)) setStageFilter("all");
           }}
         />
@@ -2735,7 +2742,11 @@ function CrmWorkspaceContent() {
                     </CrmButton>
                   ) : null}
                   {view === "pipeline" && canManagePipeline && stages.length > 0 && pipelineCoverage?.tenantId === tenant?.tenantId && stageEditorTenant !== tenant?.tenantId ? (
-                    <CrmButton type="button" disabled={loading} onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); setStageEditorTenant(tenant?.tenantId ?? null); }}>
+                    <CrmButton type="button" disabled={loading} onClick={event => {
+                      const menu = event.currentTarget.closest("details");
+                      stageEditorReturn.current = menu?.querySelector("summary") || event.currentTarget;
+                      menu?.removeAttribute("open"); setStageEditorTenant(tenant?.tenantId ?? null);
+                    }}>
                       <Pencil size={15} aria-hidden="true" /> Editar etapas
                     </CrmButton>
                   ) : null}
