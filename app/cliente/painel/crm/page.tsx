@@ -1204,7 +1204,7 @@ function CrmWorkspaceContent() {
   }, [leadFromQuery, postSaleLead]);
 
   useEffect(() => {
-    const media = window.matchMedia("(min-width: 1280px)");
+    const media = window.matchMedia("(min-width: 1600px)");
     const sync = () => setIsDesktopCrmViewport(media.matches);
     sync();
     media.addEventListener("change", sync);
@@ -2114,8 +2114,8 @@ function CrmWorkspaceContent() {
           </div>
         )}
         {registeredReturnHref && registeredActivity && !returnShownInPostSale && (
-          <div className={styles.profileNext}>
-            <p>Próximo retorno</p>
+          <div className={styles.profileNext} data-overdue={Boolean(registeredActivity.dueAt && Date.parse(registeredActivity.dueAt) < Date.now())}>
+            <p>{registeredActivity.dueAt && Date.parse(registeredActivity.dueAt) < Date.now() ? "Retorno vencido" : "Próximo retorno"}</p>
             <Link href={registeredReturnHref} className={styles.profileReturnLink}
               aria-label={`Abrir retorno na Agenda: ${registeredActivity.title}`}>
               <strong>{registeredActivity.title}</strong>
@@ -2925,10 +2925,12 @@ function CrmWorkspaceContent() {
                         style={{ borderTopColor: definition?.color, borderTopWidth: 3 }}
                         className={`${styles.stageColumn} ${dropStage === column.stage ? "ring-2 ring-inset ring-[var(--cliente-primary)]" : ""}`}
                       >
-                        <div className="border-b border-[var(--cliente-border)] px-3 py-2.5">
-                          <h3 className="text-sm font-black text-[var(--cliente-card-text)]">{getPipelineStageLabel(column.stage)}</h3>
-                          {definition?.description ? <p title={definition.description} className="mt-1 line-clamp-2 text-xs text-[var(--cliente-card-text-soft)]">{definition.description}</p> : null}
-                          <p className="mt-1 text-xs text-[var(--cliente-card-text-soft)]">
+                        <div className={styles.stageHeader}>
+                          {definition?.description ? <details className={styles.stageHelp}>
+                            <summary><h3>{getPipelineStageLabel(column.stage)}</h3></summary>
+                            <p>{definition.description}</p>
+                          </details> : <h3>{getPipelineStageLabel(column.stage)}</h3>}
+                          <p>
                             {responseFilterIncomplete && !column.items.length ? "Consulta pendente" : `${column.items.length} ${column.items.length === 1 ? "oportunidade" : "oportunidades"}`}
                             {responseFilterIncomplete && column.items.length ? " até agora" : ""}
                             {column.knownValueCount ? ` · ${formatCrmMoney(column.totalValue)}` : ""}{column.unknownValueCount && column.knownValueCount ? ` · ${column.unknownValueCount} sem valor` : ""}
@@ -2938,8 +2940,9 @@ function CrmWorkspaceContent() {
                           {!loading && column.items.length === 0 && !responseFilterIncomplete ? <CrmEmpty title="Nenhum resultado nesta etapa" /> : null}
                           {column.items.map(lead => {
                             const active = (showDesktopDetails || showLeadDrawer) && selectedLeadId === lead.id;
+                            const overdue = pipelineCoverage?.tenantId === tenant?.tenantId && pipelineCoverage?.overdue.has(lead.id);
                             const action = hasModule("inbox") && leadNeedsResponse(lead) ? "Responder cliente"
-                              : pipelineCoverage?.tenantId === tenant?.tenantId && pipelineCoverage?.overdue.has(lead.id) ? "Revisar prazo vencido"
+                              : overdue ? "Revisar prazo vencido"
                                 : lead.salesJourney?.actionLabel || lead.aiNextAction || lead.qualification?.nextAction;
 
                             return (
@@ -2963,7 +2966,9 @@ function CrmWorkspaceContent() {
                                   className={styles.boardLead} data-draggable={canMoveStage}>
                                   <CrmAvatar name={lead.nome} subtitle={lead.opportunityTitle || lead.empresa || lead.telefone || lead.email}
                                     photoUrl={leadPhotoUrl(lead)} size="sm" />
-                                  {action ? <span className={styles.boardNext}>{formatAiAction(action)}</span> : null}
+                                  <span className={styles.boardOwner}><UsersRound size={13} aria-hidden="true" />{lead.owner || (lead.ownerId ? "Responsável atribuído" : "Sem responsável")}</span>
+                                  <span className={styles.boardNext} data-empty={!action}>{action ? formatAiAction(action) : "Definir próximo passo"}</span>
+                                  {overdue ? <span className={styles.overdueBadge}>Prazo vencido</span> : null}
                                 </button>
                                 {typeof lead.potentialValue === "number" || canMoveStage || hasModule("inbox") ? (
                                   <div className={styles.boardFooter}>
